@@ -7,11 +7,17 @@ publish = false
 description = "Browser worker host services shared by the BoardStudio workers and page: offline policy, CAD job protocol, qualification and CAD worker."
 
 [features]
-cad = ["dep:boardstudio-core-kernel", "dep:boardstudio-model", "dep:serde_json"]
+cad = [
+    "dep:boardstudio-contracts",
+    "dep:boardstudio-core-kernel",
+    "dep:boardstudio-model",
+    "dep:serde_json",
+]
 # Test-only hooks the page suite drives through boardstudio-web-host's test-support.
 test-support = []
 
 [dependencies]
+boardstudio-contracts = { path = "../../../contracts/rust", optional = true }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel", optional = true }
 boardstudio-model = { path = "../../../core/crates/model", optional = true }
 serde = { version = "1", features = ["derive"] }

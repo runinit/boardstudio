@@ -6,18 +6,22 @@
 //! observations with asset-level error bounds to decide whether a source-level
 //! tolerance band is supported.
 
-use boardstudio_contracts::{is_sha256_hex, validate_affine_row_transform, CadStepImportOptions};
+pub use boardstudio_contracts::{
+    checked_pair_buffer_bytes, ClosestPointsWitness, ContactWitness, MeshObservation,
+    RawCollisionQuery as CadCollisionQuery, TrianglePairProvenance, TriangleProvenance,
+};
+#[cfg(test)]
+use boardstudio_contracts::{
+    CadStepImportOptions, RawCollisionOperand as CadCollisionOperand, MAX_PAIR_BUFFER_BYTES,
+};
 use js_sys::{Float64Array, Uint32Array};
 use parry3d_f64::{
     math::{Pose, Vector},
     query::{ClosestPoints, DefaultQueryDispatcher, QueryDispatcher},
     shape::{SubShapeId, TriMesh, TriMeshFlags, Triangle},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use wasm_bindgen::{prelude::wasm_bindgen, JsValue};
-
-/// Aggregate byte cap across the four transferred typed buffers (64 MiB).
-pub const MAX_PAIR_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
 /// Conservative coordinate overflow envelope in millimetres so squared distances
 /// in f64 cannot overflow. This is a numeric guard, not an accuracy bound.
@@ -26,174 +30,6 @@ const MAX_SAFE_COORD_MM: f64 = 1e100;
 /// Relative/absolute comparison slack between mesh-level distance and selected
 /// triangle-pair closest-point witness distance.
 const CLOSEST_POINTS_SLACK_MM: f64 = 1e-6;
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CadCollisionOperand {
-    pub model_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generated_geometry_identity: Option<String>,
-    #[serde(default)]
-    pub import_options: CadStepImportOptions,
-    pub row_transform_f64: [f64; 16],
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CadCollisionQuery {
-    pub left: CadCollisionOperand,
-    pub right: CadCollisionOperand,
-    pub clearance_threshold_mm: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requested_accuracy_mm: Option<f64>,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct TriangleProvenance {
-    pub triangle_index: u32,
-    pub face_occurrence_index: u32,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct TrianglePairProvenance {
-    pub left: TriangleProvenance,
-    pub right: TriangleProvenance,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ContactWitness {
-    pub triangles: TrianglePairProvenance,
-    pub point1_mm: [f64; 3],
-    pub point2_mm: [f64; 3],
-    pub normal1: [f64; 3],
-    pub normal2: [f64; 3],
-    /// Parry's signed distance for this selected triangle-pair contact only.
-    /// It is not a global mesh or solid penetration depth.
-    pub triangle_pair_contact_dist_mm: f64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ClosestPointsWitness {
-    pub triangles: TrianglePairProvenance,
-    pub point1_mm: [f64; 3],
-    pub point2_mm: [f64; 3],
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum MeshObservation {
-    #[serde(rename_all = "camelCase")]
-    SurfaceIntersecting {
-        intersection_triangles: TrianglePairProvenance,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        contact_witness: Option<ContactWitness>,
-    },
-    #[serde(rename_all = "camelCase")]
-    SurfaceSeparated {
-        surface_distance_mm: f64,
-        closest_points: ClosestPointsWitness,
-    },
-    #[serde(rename_all = "camelCase")]
-    Uncertain {
-        reason: String,
-        #[serde(default)]
-        partial_intersection: bool,
-    },
-}
-
-pub fn checked_pair_buffer_bytes(
-    left_positions_len: usize,
-    left_tags_len: usize,
-    right_positions_len: usize,
-    right_tags_len: usize,
-) -> Result<usize, String> {
-    let total = left_positions_len
-        .checked_mul(std::mem::size_of::<f64>())
-        .and_then(|bytes| {
-            left_tags_len
-                .checked_mul(std::mem::size_of::<u32>())
-                .and_then(|tag_bytes| bytes.checked_add(tag_bytes))
-        })
-        .and_then(|bytes| {
-            right_positions_len
-                .checked_mul(std::mem::size_of::<f64>())
-                .and_then(|right_bytes| bytes.checked_add(right_bytes))
-        })
-        .and_then(|bytes| {
-            right_tags_len
-                .checked_mul(std::mem::size_of::<u32>())
-                .and_then(|tag_bytes| bytes.checked_add(tag_bytes))
-        })
-        .ok_or_else(|| "Collision pair buffer sizes overflow usize".to_string())?;
-    if total > MAX_PAIR_BUFFER_BYTES {
-        return Err(format!(
-            "Collision pair buffers ({total} bytes) exceed the {MAX_PAIR_BUFFER_BYTES} byte limit"
-        ));
-    }
-    Ok(total)
-}
-
-impl CadCollisionQuery {
-    pub fn validate(&self) -> Result<(), String> {
-        if !self.clearance_threshold_mm.is_finite() || self.clearance_threshold_mm < 0.0 {
-            return Err(
-                "Invalid collision query: clearanceThresholdMm must be finite and non-negative"
-                    .into(),
-            );
-        }
-        if let Some(accuracy) = self.requested_accuracy_mm {
-            if !accuracy.is_finite() || accuracy <= 0.0 {
-                return Err(
-                    "Invalid collision query: requestedAccuracyMm must be finite and positive"
-                        .into(),
-                );
-            }
-        }
-        self.left.validate("left")?;
-        self.right.validate("right")?;
-        Ok(())
-    }
-}
-
-impl CadCollisionOperand {
-    fn validate(&self, side: &str) -> Result<(), String> {
-        if self.model_id.trim().is_empty() {
-            return Err(format!(
-                "Invalid collision query: {side}.modelId must not be empty"
-            ));
-        }
-        match (&self.source_sha256, &self.generated_geometry_identity) {
-            (Some(sha), None) if is_sha256_hex(sha) => {}
-            (None, Some(identity)) if !identity.trim().is_empty()
-                && self.import_options == CadStepImportOptions::default() => {}
-            _ => return Err(format!("Invalid collision query: {side} requires exactly one valid sourceSha256 or generatedGeometryIdentity; generated operands require default STEP importOptions")),
-        }
-        if let Some(target) = self.import_options.target_deflection_mm {
-            if !target.is_finite() || target <= 0.0 {
-                return Err(format!("Invalid collision query: {side}.importOptions.targetDeflectionMm must be finite and positive"));
-            }
-        }
-        if let Some(budget) = self.import_options.preview_repair_budget_mm {
-            if !budget.is_finite() || budget <= 0.0 {
-                return Err(format!(
-                    "Invalid collision query: {side}.importOptions.previewRepairBudgetMm must be finite and positive"
-                ));
-            }
-        }
-        validate_affine_transform(&self.row_transform_f64, side)
-    }
-}
-
-fn validate_affine_transform(matrix: &[f64; 16], side: &str) -> Result<(), String> {
-    validate_affine_row_transform(matrix)
-        .map_err(|error| format!("Invalid collision query: {side} {error}"))
-}
 
 fn validate_soup_lengths(positions_len: usize, tags_len: usize, side: &str) -> Result<(), String> {
     if positions_len == 0 || !positions_len.is_multiple_of(9) {
@@ -550,10 +386,6 @@ pub fn query_collision_mesh_pair(
         .map_err(super::js_error)
 }
 
-// New owner-side wrappers preserve the existing private mesh implementation.
-pub(super) fn validate_qualified_request(query: &CadCollisionQuery) -> Result<(), String> {
-    query.validate()
-}
 pub(super) fn observe_qualified_world(
     left_positions: &[f64],
     left_tags: &[u32],

@@ -4,128 +4,12 @@ use crate::cad_jobs::{
     CadCollisionMeshPair, CadCollisionOperand, CadCollisionQuery, CadSnapshotIdentity,
     CadStepImportOptions, MAX_CAD_REVISION, is_sha256_hex, validate_affine_row_transform,
 };
-use serde::{Deserialize, Deserializer, Serialize};
-
-fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
-    Option::deserialize(d)
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ImportOptions {
-    #[serde(deserialize_with = "nullable")]
-    pub preview_repair_budget_mm: Option<f64>,
-    #[serde(deserialize_with = "nullable")]
-    pub target_deflection_mm: Option<f64>,
-}
-
-impl From<CadStepImportOptions> for ImportOptions {
-    fn from(value: CadStepImportOptions) -> Self {
-        Self {
-            preview_repair_budget_mm: value.preview_repair_budget_mm,
-            target_deflection_mm: value.target_deflection_mm,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
-pub enum Source {
-    #[serde(rename = "vendor-step", rename_all = "camelCase")]
-    VendorStep {
-        source_sha256: String,
-        import_options: ImportOptions,
-    },
-    #[serde(rename = "generated-body", rename_all = "camelCase")]
-    GeneratedBody {
-        body_id: String,
-        revision: u64,
-        geometry_identity: String,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AnalysisRef {
-    pub worker_generation: String,
-    pub mesh_identity: String,
-    pub source: Source,
-    pub derivation_identity: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MeshSettings {
-    #[serde(deserialize_with = "nullable")]
-    pub target_deflection_mm: Option<f64>,
-    pub selected_deflection_mm: f64,
-    pub angular_rad: f64,
-    #[serde(deserialize_with = "nullable")]
-    pub preview_repair_budget_mm: Option<f64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "profile", deny_unknown_fields)]
-pub enum SourceLimits {
-    #[serde(rename = "planar-final-v2", rename_all = "camelCase")]
-    Planar {
-        max_source_bytes: u32,
-        max_source_records: u32,
-        max_decimal_characters: u32,
-        minimum_decimal_exponent: i32,
-        maximum_decimal_exponent: i32,
-        minimum_exponent: i32,
-        maximum_exponent: i32,
-        max_final_triangles: u32,
-        max_direct_bound_mm: f64,
-        corner_snap_distance_squared_mm2: f64,
-    },
-    #[serde(rename = "analytic-generated-v1", rename_all = "camelCase")]
-    Generated {
-        max_final_triangles: u32,
-        minimum_nonzero_magnitude: f64,
-        maximum_magnitude: f64,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AnalysisMesh {
-    pub version: String,
-    pub mesh_identity: String,
-    pub source_proof: String,
-    pub settings: MeshSettings,
-    pub source_limits: SourceLimits,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", deny_unknown_fields)]
-pub enum SourceQualification {
-    #[serde(rename = "unknown")]
-    Unknown { reasons: Vec<String> },
-    #[serde(rename = "bounded", rename_all = "camelCase")]
-    Bounded {
-        class: String,
-        version: u32,
-        direct_bound_mm: f64,
-        source_precision_mm: f64,
-        total_bound_mm: f64,
-        mesh_identity: String,
-        accounting: String,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Snapshot {
-    pub token: String,
-    pub session_epoch: String,
-    pub document_id: String,
-    pub board_id: String,
-    #[serde(deserialize_with = "nullable")]
-    pub instance_id: Option<String>,
-    pub revision: u64,
-}
+pub use boardstudio_contracts::qualification::{
+    AnalysisMesh, AnalysisRef, Binding, ContactBoxPair, ContactRegion, Containment,
+    ContainmentExclusion, ImportOptions, Limits, MeshDistance, MeshSettings, QueryQualification,
+    Snapshot, Source, SourceLimits, SourceQualification, WorldSourceBound, derivation_identity,
+    is_canonical_u64_decimal,
+};
 
 impl From<&CadSnapshotIdentity> for Snapshot {
     fn from(value: &CadSnapshotIdentity) -> Self {
@@ -138,209 +22,6 @@ impl From<&CadSnapshotIdentity> for Snapshot {
             revision: value.revision,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Binding {
-    pub snapshot_revision: u64,
-    pub snapshot: Snapshot,
-    pub worker_generation: String,
-    pub left_model_id: String,
-    pub right_model_id: String,
-    pub left_mesh_identity: String,
-    pub right_mesh_identity: String,
-    pub left_analysis: AnalysisRef,
-    pub right_analysis: AnalysisRef,
-    pub left_mesh: AnalysisMesh,
-    pub right_mesh: AnalysisMesh,
-    pub left_row_transform_f64: [f64; 16],
-    pub right_row_transform_f64: [f64; 16],
-    pub clearance_threshold_mm: f64,
-    #[serde(deserialize_with = "nullable")]
-    pub requested_accuracy_mm: Option<f64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Limits {
-    pub max_triangles: u32,
-    pub max_node_pairs: u32,
-    pub max_exact_pairs: u32,
-    pub max_contact_boxes: u32,
-    pub minimum_exponent: i32,
-    pub maximum_exponent: i32,
-    pub requested_numerical_width_mm: f64,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            max_triangles: 4096,
-            max_node_pairs: 100_000,
-            max_exact_pairs: 2048,
-            max_contact_boxes: 8,
-            minimum_exponent: -128,
-            maximum_exponent: 128,
-            requested_numerical_width_mm: 1e-10,
-        }
-    }
-}
-
-impl Limits {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.max_triangles == 0
-            || self.max_triangles > 4096
-            || self.max_node_pairs == 0
-            || self.max_node_pairs > 100_000
-            || self.max_exact_pairs == 0
-            || self.max_exact_pairs > 2048
-            || self.max_contact_boxes == 0
-            || self.max_contact_boxes > 8
-            || self.minimum_exponent < -128
-            || self.maximum_exponent > 128
-            || self.minimum_exponent > self.maximum_exponent
-            || !positive(self.requested_numerical_width_mm)
-            || self.requested_numerical_width_mm > 1e-10
-        {
-            return Err("invalid qualification limits or unsupported cap increase".into());
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", deny_unknown_fields)]
-pub enum MeshDistance {
-    #[serde(rename = "unknown")]
-    Unknown { reasons: Vec<String> },
-    #[serde(rename = "bounded", rename_all = "camelCase")]
-    Bounded {
-        lower_mm: f64,
-        upper_mm: f64,
-        witness_triangles: [u32; 2],
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", deny_unknown_fields)]
-pub enum WorldSourceBound {
-    #[serde(rename = "unknown")]
-    Unknown { reasons: Vec<String> },
-    #[serde(rename = "bounded", rename_all = "camelCase")]
-    Bounded {
-        mesh_identity: String,
-        method: String,
-        norm_upper: f64,
-        direct_bound_mm: f64,
-        source_precision_mm: f64,
-        transform_rounding_mm: f64,
-        total_bound_mm: f64,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ContactBoxPair {
-    pub left_mm: [[f64; 3]; 2],
-    pub right_mm: [[f64; 3]; 2],
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", deny_unknown_fields)]
-pub enum ContactRegion {
-    #[serde(rename = "unknown")]
-    Unknown { reasons: Vec<String> },
-    #[serde(rename = "boxes", rename_all = "camelCase")]
-    Boxes {
-        source_inflation_mm: [f64; 2],
-        pairs: Vec<ContactBoxPair>,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "state")]
-pub enum Containment {
-    #[serde(rename = "unknown")]
-    Unknown { reasons: Vec<String> },
-    #[serde(rename = "ruledOut")]
-    RuledOut {
-        #[serde(flatten)]
-        evidence: ContainmentExclusion,
-    },
-    #[serde(rename = "containedLeft", rename_all = "camelCase")]
-    ContainedLeft { correspondence_version: String },
-    #[serde(rename = "containedRight", rename_all = "camelCase")]
-    ContainedRight { correspondence_version: String },
-}
-
-impl<'de> Deserialize<'de> for Containment {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-        let mut value = serde_json::Value::deserialize(deserializer)?;
-        let object = value
-            .as_object_mut()
-            .ok_or_else(|| D::Error::custom("containment object required"))?;
-        let state = object
-            .remove("state")
-            .ok_or_else(|| D::Error::custom("containment state required"))?;
-        match state.as_str() {
-            Some("ruledOut") => serde_json::from_value(value)
-                .map(|evidence| Self::RuledOut { evidence })
-                .map_err(D::Error::custom),
-            Some("unknown") if object.len() == 1 && object.contains_key("reasons") => {
-                serde_json::from_value(object["reasons"].clone())
-                    .map(|reasons| Self::Unknown { reasons })
-                    .map_err(D::Error::custom)
-            }
-            Some(direction @ ("containedLeft" | "containedRight"))
-                if object.len() == 1 && object.contains_key("correspondenceVersion") =>
-            {
-                let correspondence_version =
-                    serde_json::from_value(object["correspondenceVersion"].clone())
-                        .map_err(D::Error::custom)?;
-                Ok(if direction == "containedLeft" {
-                    Self::ContainedLeft {
-                        correspondence_version,
-                    }
-                } else {
-                    Self::ContainedRight {
-                        correspondence_version,
-                    }
-                })
-            }
-            _ => Err(D::Error::custom("invalid containment state or fields")),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "method", deny_unknown_fields)]
-pub enum ContainmentExclusion {
-    #[serde(rename = "slab", rename_all = "camelCase")]
-    Slab {
-        axis: u32,
-        left_upper_mm: f64,
-        right_lower_mm: f64,
-    },
-    #[serde(rename = "parity", rename_all = "camelCase")]
-    Parity {
-        correspondence_version: String,
-        component_count: [u32; 2],
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct QueryQualification {
-    pub version: u32,
-    pub algorithm: String,
-    pub binding: Binding,
-    pub limits: Limits,
-    pub mesh_distance: MeshDistance,
-    pub source_bounds: [WorldSourceBound; 2],
-    pub contact_region: ContactRegion,
-    pub containment: Containment,
 }
 
 /// Only successful boundary validation creates the value assessment consumes.
@@ -361,9 +42,6 @@ fn nonnegative(value: f64) -> bool {
 }
 fn reasons_valid(reasons: &[String]) -> bool {
     !reasons.is_empty() && reasons.iter().all(|r| !r.trim().is_empty())
-}
-fn decimal(value: &str) -> bool {
-    value.parse::<u64>().is_ok_and(|n| n.to_string() == value)
 }
 
 /// Error-free addition determines whether the rounded endpoint needs one ULP.
@@ -460,31 +138,6 @@ fn encloses_scaled_plus_rounding(bound: f64, local: f64, norm: f64, rounding: f6
 
 pub fn pair_error_budget(lower: f64, upper: f64, left: f64, right: f64) -> f64 {
     add_up(add_up(mul_up(add_up(upper, -lower), 0.5), left), right)
-}
-
-pub fn derivation_identity(source: &Source, mesh: &AnalysisMesh) -> String {
-    let selected = |value: Option<f64>| value.map(|v| format!("{:016x}", v.to_bits()));
-    match source {
-        Source::GeneratedBody {
-            geometry_identity, ..
-        } => format!(
-            "{geometry_identity}/deflection={}/analytic-generated-v1",
-            selected(mesh.settings.target_deflection_mm).unwrap_or_else(|| "default".into())
-        ),
-        Source::VendorStep {
-            source_sha256,
-            import_options,
-        } => {
-            let mut key = source_sha256.clone();
-            if let Some(bits) = selected(import_options.preview_repair_budget_mm) {
-                key.push_str(&format!(":repair={bits}"));
-            }
-            if let Some(bits) = selected(import_options.target_deflection_mm) {
-                key.push_str(&format!(":deflection={bits}"));
-            }
-            format!("vendor-step-analysis-v2/{key}")
-        }
-    }
 }
 
 pub fn validate_analysis(
@@ -786,8 +439,8 @@ pub(crate) fn validate_query_qualification_for_checked_meshes(
     let binding = &report.binding;
     if binding.snapshot_revision != binding.snapshot.revision
         || binding.snapshot.revision > MAX_CAD_REVISION
-        || !decimal(&binding.snapshot.token)
-        || !decimal(&binding.snapshot.session_epoch)
+        || !is_canonical_u64_decimal(&binding.snapshot.token)
+        || !is_canonical_u64_decimal(&binding.snapshot.session_epoch)
         || binding.snapshot.document_id.is_empty()
         || binding.snapshot.board_id.is_empty()
         || binding
@@ -1302,7 +955,7 @@ mod tests {
                 .is_err(),
                 "source/slab evidence cannot survive preflight refusal"
             );
-            let mut unknown = unavailable(report.binding.clone(), report.limits.clone());
+            let mut unknown = unavailable(report.binding.clone(), report.limits);
             let reasons = || vec!["preflight resource cap".into()];
             unknown.mesh_distance = MeshDistance::Unknown { reasons: reasons() };
             unknown.source_bounds =

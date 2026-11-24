@@ -405,11 +405,12 @@ pub(crate) fn prepared_pair(
             right_lower,
         }) = query::slab(a, b)
         {
-            report.containment = Containment::Slab {
-                method: "slab".into(),
-                axis: axis as u32,
-                left_upper_mm: left_upper,
-                right_lower_mm: right_lower,
+            report.containment = crate::qualification::Containment::RuledOut {
+                evidence: crate::qualification::ContainmentExclusion::Slab {
+                    axis: axis as u32,
+                    left_upper_mm: left_upper,
+                    right_lower_mm: right_lower,
+                },
             };
         } else {
             report.containment = Containment::Unknown {

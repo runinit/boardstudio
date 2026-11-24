@@ -2,15 +2,19 @@
 use crate::cad_qualification::{
     self, AnalysisMesh, AnalysisRef, SourceQualification, ValidatedQueryQualification,
 };
+pub use boardstudio_contracts::{
+    CadStepImportOptions, ClosestPointsWitness as CadClosestPointsWitness,
+    ContactWitness as CadContactWitness, MAX_PAIR_BUFFER_BYTES as MAX_COLLISION_QUERY_BYTES,
+    MAX_SAFE_INTEGER, MAX_SAFE_INTEGER as MAX_CAD_REVISION,
+    MeshObservation as CadCollisionObservation, QualifiedCollisionOperand as CadCollisionOperand,
+    QualifiedCollisionQuery as CadCollisionQuery, RawCollisionQuery,
+    TrianglePairProvenance as CadTrianglePairProvenance,
+    TriangleProvenance as CadTriangleProvenance, checked_pair_buffer_bytes, is_sha256_hex,
+    triangle_tag_buffer_bytes, validate_affine_row_transform, validate_triangle_tag_buffers,
+};
 use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::*;
-pub use boardstudio_model::model::{
-    CadStepImportOptions, is_sha256_hex, validate_affine_row_transform,
-};
 use serde::{Deserialize, Serialize};
-
-pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-pub use MAX_SAFE_INTEGER as MAX_CAD_REVISION;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,101 +39,12 @@ pub enum CadOperation {
     CollisionQuery,
 }
 
-pub const MAX_COLLISION_QUERY_BYTES: usize = 64 * 1024 * 1024;
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CadCollisionQuery {
-    pub left: CadCollisionOperand,
-    pub right: CadCollisionOperand,
-    pub clearance_threshold_mm: f64,
-    #[serde(deserialize_with = "required_accuracy")]
-    pub requested_accuracy_mm: Option<f64>,
-    pub qualification_limits: crate::cad_qualification::Limits,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CadCollisionOperand {
-    pub model_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generated_geometry_identity: Option<String>,
-    #[serde(default)]
-    pub import_options: CadStepImportOptions,
-    pub row_transform_f64: [f64; 16],
-    pub analysis_ref: Option<crate::cad_qualification::AnalysisRef>,
-    pub analysis_mesh: Option<crate::cad_qualification::AnalysisMesh>,
-}
-
-fn required_accuracy<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<f64>, D::Error> {
-    Option::deserialize(deserializer)
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CadCollisionMeshPair {
     pub left_positions_mm_f64: Vec<f64>,
     pub left_triangle_face_occurrence_indices: Vec<u32>,
     pub right_positions_mm_f64: Vec<f64>,
     pub right_triangle_face_occurrence_indices: Vec<u32>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct CadTriangleProvenance {
-    pub triangle_index: u32,
-    pub face_occurrence_index: u32,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct CadTrianglePairProvenance {
-    pub left: CadTriangleProvenance,
-    pub right: CadTriangleProvenance,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CadContactWitness {
-    pub triangles: CadTrianglePairProvenance,
-    pub point1_mm: [f64; 3],
-    pub point2_mm: [f64; 3],
-    pub normal1: [f64; 3],
-    pub normal2: [f64; 3],
-    pub triangle_pair_contact_dist_mm: f64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CadClosestPointsWitness {
-    pub triangles: CadTrianglePairProvenance,
-    pub point1_mm: [f64; 3],
-    pub point2_mm: [f64; 3],
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum CadCollisionObservation {
-    #[serde(rename_all = "camelCase")]
-    SurfaceIntersecting {
-        intersection_triangles: CadTrianglePairProvenance,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        contact_witness: Option<CadContactWitness>,
-    },
-    #[serde(rename_all = "camelCase")]
-    SurfaceSeparated {
-        surface_distance_mm: f64,
-        closest_points: CadClosestPointsWitness,
-    },
-    #[serde(rename_all = "camelCase")]
-    Uncertain {
-        reason: String,
-        #[serde(default)]
-        partial_intersection: bool,
-    },
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -654,16 +569,6 @@ fn valid_triangle_face_indices(positions: &[f64], tags: &[u32], occurrences: usi
     tags.len() == positions.len() / 9 && tags.iter().all(|&index| (index as usize) < occurrences)
 }
 
-pub(crate) fn validate_triangle_tag_buffers(positions: usize, tags: usize) -> bool {
-    positions != 0 && positions.is_multiple_of(9) && tags == positions / 9
-}
-
-fn triangle_tag_buffer_bytes(positions: usize, tags: usize) -> usize {
-    positions
-        .saturating_mul(size_of::<f64>())
-        .saturating_add(tags.saturating_mul(size_of::<u32>()))
-}
-
 pub fn validate_generated_analysis(
     metadata: &CadGeneratedAnalysisRequest,
     revision: u64,
@@ -721,7 +626,8 @@ pub fn validate_generated_analysis(
     let positions = &analysis.surface_positions_mm_f64;
     let tags = &analysis.triangle_face_occurrence_indices;
     if !validate_triangle_tag_buffers(positions.len(), tags.len())
-        || triangle_tag_buffer_bytes(positions.len(), tags.len()) > MAX_COLLISION_QUERY_BYTES
+        || triangle_tag_buffer_bytes(positions.len(), tags.len())
+            .is_none_or(|bytes| bytes > MAX_COLLISION_QUERY_BYTES)
         || positions.iter().any(|value| !value.is_finite())
         || !valid_triangle_face_indices(positions, tags, analysis.face_occurrences.len())
         || analysis
@@ -958,37 +864,9 @@ pub fn validate_vendor_step(
 }
 
 pub fn validate_collision_query(query: &CadCollisionQuery) -> Result<(), String> {
-    query.qualification_limits.validate()?;
-    if !query.clearance_threshold_mm.is_finite() || query.clearance_threshold_mm < 0.0 {
-        return Err("collision clearanceThresholdMm must be finite and non-negative".into());
-    }
-    if let Some(accuracy) = query.requested_accuracy_mm
-        && (!accuracy.is_finite() || accuracy <= 0.0)
-    {
-        return Err("collision requestedAccuracyMm must be finite and positive".into());
-    }
-    for operand in [&query.left, &query.right] {
-        if operand.model_id.trim().is_empty() {
-            return Err("collision operand modelId must not be empty".into());
-        }
-        match (&operand.source_sha256, &operand.generated_geometry_identity) {
-            (Some(sha), None) if is_sha256_hex(sha) => {}
-            (None, Some(identity))
-                if !identity.trim().is_empty()
-                    && operand.import_options == CadStepImportOptions::default() => {}
-            _ => {
-                return Err(
-                    "collision operand requires exactly one valid STEP or generated identity"
-                        .into(),
-                );
-            }
-        }
-        operand.import_options.validate()?;
-        validate_affine_row_transform(&operand.row_transform_f64)
-            .map_err(|error| error.to_string())?;
-        crate::cad_qualification::validate_operand(operand)?;
-    }
-    Ok(())
+    query.validate_base()?;
+    crate::cad_qualification::validate_operand(&query.left)?;
+    crate::cad_qualification::validate_operand(&query.right)
 }
 
 pub fn validate_collision_mesh_pair(meshes: &CadCollisionMeshPair) -> Result<(), String> {
@@ -1006,13 +884,12 @@ pub fn validate_collision_mesh_pair(meshes: &CadCollisionMeshPair) -> Result<(),
 
 /// Validate both sides before callers copy or transfer the buffers.
 pub fn validate_collision_mesh_pair_buffers(pair: [(&[f64], &[u32]); 2]) -> Result<(), String> {
-    let total_bytes = pair
-        .iter()
-        .map(|(positions, tags)| triangle_tag_buffer_bytes(positions.len(), tags.len()))
-        .fold(0usize, usize::saturating_add);
-    if total_bytes > MAX_COLLISION_QUERY_BYTES {
-        return Err("collision mesh buffers exceed the 64 MiB limit".into());
-    }
+    checked_pair_buffer_bytes(
+        pair[0].0.len(),
+        pair[0].1.len(),
+        pair[1].0.len(),
+        pair[1].1.len(),
+    )?;
     for (positions, tags) in pair {
         if !validate_triangle_tag_buffers(positions.len(), tags.len())
             || positions.len() / 3 > u32::MAX as usize

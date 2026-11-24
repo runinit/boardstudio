@@ -74,64 +74,44 @@ pub struct WireReply {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    deny_unknown_fields,
+    bound(deserialize = "P: Deserialize<'de>")
+)]
 pub struct WireRequest<P = PreparedCaseAssemblyIR> {
-    #[serde(flatten)]
-    pub header: CadEnvelope,
+    pub request_id: String,
+    pub job_id: String,
+    pub identity: CadSnapshotIdentity,
+    pub operation: CadOperation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared: Option<P>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_import_options: Option<CadStepImportOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collision_query: Option<CadCollisionQuery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_analysis_request: Option<crate::cad_jobs::CadGeneratedAnalysisRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keycaps: Option<KeycapsInput>,
     #[serde(skip)]
     pub collision_meshes: Option<CadCollisionMeshPair>,
     #[serde(skip)]
     pub input_bytes: Vec<u8>,
+    #[serde(default)]
     pub packaged_step: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct FlatWireRequest {
-    request_id: String,
-    job_id: String,
-    identity: CadSnapshotIdentity,
-    operation: CadOperation,
-    prepared: Option<boardstudio_model::model::PreparedCaseAssemblyIR>,
-    #[serde(default)]
-    source_sha256: Option<String>,
-    #[serde(default)]
-    step_import_options: Option<CadStepImportOptions>,
-    #[serde(default)]
-    collision_query: Option<CadCollisionQuery>,
-    #[serde(default)]
-    generated_analysis_request: Option<crate::cad_jobs::CadGeneratedAnalysisRequest>,
-    #[serde(default)]
-    keycaps: Option<KeycapsInput>,
-    #[serde(default)]
-    packaged_step: bool,
-}
-
-impl From<FlatWireRequest> for WireRequest {
-    fn from(raw: FlatWireRequest) -> Self {
-        Self {
-            header: CadEnvelope {
-                request_id: raw.request_id,
-                job_id: raw.job_id,
-                identity: raw.identity,
-                operation: raw.operation,
-            },
-            prepared: raw.prepared,
-            source_sha256: raw.source_sha256,
-            step_import_options: raw.step_import_options,
-            collision_query: raw.collision_query,
-            generated_analysis_request: raw.generated_analysis_request,
-            keycaps: raw.keycaps,
-            collision_meshes: None,
-            input_bytes: Vec::new(),
-            packaged_step: raw.packaged_step,
+impl<P> WireRequest<P> {
+    pub fn header(&self) -> CadEnvelope {
+        CadEnvelope {
+            request_id: self.request_id.clone(),
+            job_id: self.job_id.clone(),
+            identity: self.identity.clone(),
+            operation: self.operation,
         }
     }
 }
@@ -141,14 +121,6 @@ impl From<FlatWireRequest> for WireRequest {
 pub struct KeycapsInput {
     revision: u64,
     specs: Vec<KeycapSpec>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct KeycapsCadRequest {
-    #[serde(flatten)]
-    header: CadEnvelope,
-    keycaps: KeycapsInput,
 }
 
 struct Pending {
@@ -258,12 +230,10 @@ impl CadWorker {
         validate_request(request)?;
         self.ready().await?;
         let wire = WireRequest {
-            header: CadEnvelope {
-                request_id: request.request_id.clone(),
-                job_id: request.job_id.clone(),
-                identity: request.identity.clone(),
-                operation: request.operation,
-            },
+            request_id: request.request_id.clone(),
+            job_id: request.job_id.clone(),
+            identity: request.identity.clone(),
+            operation: request.operation,
             prepared: request.prepared.as_ref(),
             source_sha256: request.source_sha256.clone(),
             step_import_options: request.step_import_options,
@@ -278,14 +248,14 @@ impl CadWorker {
             serde_json::to_string(&wire).map_err(|error| CadWorkerError(error.to_string()))?;
         let reply = self
             .request_frame_with_payloads(
-                &wire.header.request_id,
+                &wire.request_id,
                 &frame,
                 &request.input_bytes,
                 request.collision_meshes.as_ref(),
             )
             .await;
         if reply.is_err() {
-            let _ = self.cancel(&wire.header.job_id);
+            let _ = self.cancel(&wire.job_id);
         }
         reply
     }
@@ -343,14 +313,20 @@ impl CadWorker {
             })
             .collect::<Vec<_>>();
         let revision = identity.revision;
-        let frame = serde_json::to_string(&KeycapsCadRequest {
-            header: CadEnvelope {
-                request_id: request_id.clone(),
-                job_id: job_id.clone(),
-                identity: identity.clone(),
-                operation,
-            },
-            keycaps: KeycapsInput { revision, specs },
+        let frame = serde_json::to_string(&WireRequest::<PreparedCaseAssemblyIR> {
+            request_id: request_id.clone(),
+            job_id: job_id.clone(),
+            identity: identity.clone(),
+            operation,
+            prepared: None,
+            source_sha256: None,
+            step_import_options: None,
+            collision_query: None,
+            generated_analysis_request: None,
+            keycaps: Some(KeycapsInput { revision, specs }),
+            collision_meshes: None,
+            input_bytes: Vec::new(),
+            packaged_step: false,
         })
         .map_err(|error| CadWorkerError(error.to_string()))?;
         let reply = self
@@ -834,7 +810,7 @@ impl WorkerQueue {
             || self
                 .pending
                 .iter()
-                .any(|(request, _)| request.header.job_id == job)
+                .any(|(request, _)| request.job_id == job)
         {
             self.cancelled.insert(job.into());
         }
@@ -950,8 +926,8 @@ pub fn receive_worker_message(
     let frame = Reflect::get(&data, &"frame".into())?
         .as_string()
         .ok_or_else(|| JsValue::from_str("CAD request omitted frame"))?;
-    let mut request: WireRequest = match serde_json::from_str::<FlatWireRequest>(&frame) {
-        Ok(request) => request.into(),
+    let mut request: WireRequest = match serde_json::from_str(&frame) {
+        Ok(request) => request,
         Err(error) => {
             let header: CadEnvelope =
                 serde_json::from_str(&frame).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -967,13 +943,11 @@ pub fn receive_worker_message(
             );
         }
     };
-    if let Some(message) =
-        keycap_operation_error(&request.header.operation, request.keycaps.is_some())
-    {
+    if let Some(message) = keycap_operation_error(&request.operation, request.keycaps.is_some()) {
         return post_reply(
             scope,
             WireReply {
-                header: request.header,
+                header: request.header(),
                 outcome: CadReplyOutcome::Failed,
                 error: Some(message.into()),
             },
@@ -983,7 +957,7 @@ pub fn receive_worker_message(
     }
     if let Some(keycaps) = request.keycaps.as_ref()
         && (request.prepared.is_some()
-            || keycaps.revision != request.header.identity.revision
+            || keycaps.revision != request.identity.revision
             || keycaps.specs.is_empty()
             || keycaps.specs.len() > MAX_KEYCAPS_PER_REQUEST)
     {
@@ -991,11 +965,11 @@ pub fn receive_worker_message(
             "Keycap CAD input does not match its captured revision",
         ));
     }
-    if request.header.identity.revision > crate::cad_jobs::MAX_CAD_REVISION {
+    if request.identity.revision > crate::cad_jobs::MAX_CAD_REVISION {
         return post_reply(
             scope,
             WireReply {
-                header: request.header,
+                header: request.header(),
                 outcome: CadReplyOutcome::Failed,
                 error: Some("CAD revision is outside the exact JavaScript integer range".into()),
             },
@@ -1009,14 +983,14 @@ pub fn receive_worker_message(
     {
         request.input_bytes = Uint8Array::new(&buffer).to_vec();
     }
-    if request.header.operation == CadOperation::CollisionQuery {
+    if request.operation == CadOperation::CollisionQuery {
         match decode_query_buffers(&data) {
             Ok(meshes) => request.collision_meshes = Some(meshes),
             Err(error) => {
                 return post_reply(
                     scope,
                     WireReply {
-                        header: request.header,
+                        header: request.header(),
                         outcome: CadReplyOutcome::Failed,
                         error: Some(error),
                     },
@@ -1032,21 +1006,21 @@ pub fn receive_worker_message(
         if queue
             .pending
             .iter()
-            .any(|(item, _)| item.header.request_id == request.header.request_id)
-            || queue.active_request.as_ref() == Some(&request.header.request_id)
+            .any(|(item, _)| item.request_id == request.request_id)
+            || queue.active_request.as_ref() == Some(&request.request_id)
         {
             return Err(JsValue::from_str("duplicate in-flight CAD request id"));
         }
         if queue
             .latest_snapshot
             .as_ref()
-            .is_some_and(|old| !same_scope(old, &request.header.identity))
+            .is_some_and(|old| !same_scope(old, &request.identity))
         {
             queue.evidence.clear();
             queue.evidence_recency.clear();
             queue.retained_bytes = 0;
         }
-        queue.latest_snapshot = Some(request.header.identity.clone());
+        queue.latest_snapshot = Some(request.identity.clone());
         queue.pending.push_back((request, input_bytes));
     }
     pump_worker(queue.clone(), scope.clone(), module.clone());
@@ -1114,8 +1088,8 @@ fn pump_worker(
         match queue.pending.pop_front() {
             Some(request) => {
                 queue.active = true;
-                queue.active_job = Some(request.0.header.job_id.clone());
-                queue.active_request = Some(request.0.header.request_id.clone());
+                queue.active_job = Some(request.0.job_id.clone());
+                queue.active_request = Some(request.0.request_id.clone());
                 request
             }
             None => return,
@@ -1126,8 +1100,8 @@ fn pump_worker(
     let next_module = module.clone();
     spawn_local(async move {
         let (request, bytes) = request;
-        let completed_job_id = request.header.job_id.clone();
-        let completed_request_id = request.header.request_id.clone();
+        let completed_job_id = request.job_id.clone();
+        let completed_request_id = request.request_id.clone();
         let reply = run_request(&queue, &module, request, bytes).await;
         match reply {
             Ok((wire, result)) => {
