@@ -10,16 +10,16 @@ use crate::Expr;
 use crate::Result;
 use crate::build::{at, atom, effects, form, layer, nums, placement, string};
 use crate::context::RenderContext;
-use crate::params::ParamSpec;
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 4] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "MH"),
-    ParamSpec::number("hole_size", 2.2),
-    ParamSpec::number("hole_drill", 2.2),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side,
+    str("designator", "MH"),
+    num("hole_size", 2.2),
+    num("hole_drill", 2.2),
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/mounting_hole_npth",
@@ -27,7 +27,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Custom,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "MIT",
         author: "@ceoloide",

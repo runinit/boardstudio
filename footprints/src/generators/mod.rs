@@ -9,6 +9,7 @@ use crate::registry::{GeneratorSpec, Registry};
 
 pub mod ceoloide;
 pub mod infused_kim;
+pub(crate) mod switch_shared;
 pub(crate) mod util;
 
 /// Every bundled generator.

@@ -5,53 +5,27 @@
 //! SPDX-License-Identifier: MIT
 //! Authors: @nxtk
 use crate::Result;
-use crate::context::RenderContext;
+use crate::context::{NetRef, RenderContext};
 use crate::error::GeneratorError;
-use crate::generators::util::{json_string, kicad_model};
-use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::generators::switch_shared::{emit_keycap_rect, outer_pad_rratio};
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, KeycapParameters, License};
+use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 34] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "S"),
-    ParamSpec::boolean("reversible", false),
-    ParamSpec::boolean("solder", true),
-    ParamSpec::boolean("hotswap", true),
-    ParamSpec::number("keycap_width", 18.0),
-    ParamSpec::number("keycap_height", 18.0),
-    ParamSpec::boolean("include_corner_marks", false),
-    ParamSpec::boolean("include_centerhole_net", false),
-    ParamSpec::boolean("include_keycap", true),
-    ParamSpec::boolean("include_stem_outline", false),
-    ParamSpec::boolean("include_led_outline", false),
-    ParamSpec::boolean("include_socket_silks", false),
-    ParamSpec::boolean("include_socket_fabs", false),
-    ParamSpec::boolean("include_custom_solder_pads", false),
-    ParamSpec::boolean("allow_soldermask_bridges", true),
-    ParamSpec::number("outer_pad_width_front", 2.6),
-    ParamSpec::number("outer_pad_width_back", 2.6),
-    ParamSpec::string(
-        "switch_3dmodel_filename",
-        "${KIPRJMOD}/models/boardstudio/gdek/KS33.stp",
-    ),
-    ParamSpec::number("pcb_thickness", 1.6),
-    ParamSpec::array("switch_3dmodel_xyz_offset", "[]"),
-    ParamSpec::array("switch_3dmodel_xyz_rotation", "[]"),
-    ParamSpec::array("switch_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::string("hotswap_3dmodel_filename", ""),
-    ParamSpec::array("hotswap_3dmodel_xyz_offset", "[0,0,0]"),
-    ParamSpec::array("hotswap_3dmodel_xyz_rotation", "[0,0,0]"),
-    ParamSpec::array("hotswap_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::string("keycap_3dmodel_filename", ""),
-    ParamSpec::array("keycap_3dmodel_xyz_offset", "[0,0,0]"),
-    ParamSpec::array("keycap_3dmodel_xyz_rotation", "[0,0,0]"),
-    ParamSpec::array("keycap_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::net("from"),
-    ParamSpec::net("to"),
-    ParamSpec::net_default("CENTERHOLE", "GND"),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side, str("designator", "S"), bool("reversible", false), bool("solder", true), bool("hotswap", true),
+    num("keycap_width", 18.0), num("keycap_height", 18.0), bool("include_corner_marks", false),
+    bool("include_centerhole_net", false), bool("include_keycap", true), bool("include_stem_outline", false),
+    bool("include_led_outline", false), bool("include_socket_silks", false), bool("include_socket_fabs", false),
+    bool("include_custom_solder_pads", false), bool("allow_soldermask_bridges", true),
+    num("outer_pad_width_front", 2.6), num("outer_pad_width_back", 2.6),
+    str("switch_3dmodel_filename", "${KIPRJMOD}/models/boardstudio/gdek/KS33.stp"), num("pcb_thickness", 1.6),
+    arr("switch_3dmodel_xyz_offset", "[]"), arr("switch_3dmodel_xyz_rotation", "[]"), arr("switch_3dmodel_xyz_scale", "[1,1,1]"),
+    model_c("hotswap", "", "[0,0,0]", "[0,0,0]", "[1,1,1]"),
+    model_c("keycap", "", "[0,0,0]", "[0,0,0]", "[1,1,1]"),
+    nets["from", "to"], net("CENTERHOLE", "GND"),
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/switch_gateron_ks27_ks33",
@@ -62,13 +36,50 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
         width: "keycap_width",
         height: "keycap_height",
     }),
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "MIT",
         author: "@nxtk",
     },
     body: crate::registry::Body::Text(body),
 };
+
+const CORNER_MARKS_KS: &str =
+    "-7 -6 -7 -7; -7 7 -7 6; -7 7 -6 7; -6 -7 -7 -7; 6 7 7 7; 7 -7 6 -7; 7 -7 7 -6; 7 6 7 7";
+const STEM_LEFT: &str = "PS -0.525791 -3.207186 -0.869467 -3.131537 -1.202949 -3.019174 -1.522327 -2.871414 -1.823858 -2.689989 -2.104005 -2.477027 -2.359485 -2.235023 -2.389234 -2.2 -4.7 -2.2 -4.7 2.2 -2.389234 2.2 -2.359485 2.235023 -2.104005 2.477027 -1.823858 2.689989 -1.522327 2.871414 -1.202949 3.019174 -0.869467 3.131537 -0.525791 3.207186 -0.175951 3.245234 0 3.245234 0 2.845178 -0.165713 2.845178 -0.494897 2.806702 -0.817389 2.73027 -1.128827 2.616916 -1.425 2.468172 -1.701902 2.286051 -1.955789 2.073015 -2.183227 1.831945 -2.38114 1.566101 -2.546853 1.279078 -2.678124 0.974757 -2.773178 0.657255 -2.830729 0.330865 -2.85 0 -2.830729 -0.330865 -2.773178 -0.657255 -2.678124 -0.974757 -2.546853 -1.279078 -2.38114 -1.566101 -2.183227 -1.831945 -1.955789 -2.073015 -1.701902 -2.286051 -1.425 -2.468172 -1.128827 -2.616916 -0.817389 -2.73027 -0.494897 -2.806702 -0.165713 -2.845178 0 -2.845178 0 -3.245234 -0.175951 -3.245234";
+const STEM_CROSS: &str = "PS -0.55 -0.55 -0.55 -2 0.55 -2 0.55 -0.55 2 -0.55 2 0.55 0.55 0.55 0.55 2 -0.55 2 -0.55 0.55 -2 0.55 -2 -0.55";
+const FAB_F: &str = "-6.65 6.525 -6.65 4.975; -6.55 4.875 -5.025 4.875; -5.025 4.875 -5.025 3.675; -5.025 4.875 -5.025 6.625; -5.025 6.625 -6.55 6.625; -5.025 6.625 -5.025 7.825; -4.925 3.575 0.788397 3.575; -4.925 7.925 -0.775 7.925; -0.675 7.825 -0.675 7.325; -0.475 7.125 0.625 7.125; 0.825 7.325 0.825 7.825; 0.925 7.925 1.022371 7.925; 2.642949 2.658975 1.288397 3.441026; 2.742949 7.008975 1.272371 7.858013; 6.725 2.525 3.142949 2.525; 6.725 6.875 3.242949 6.875; 6.825 3.825 6.825 2.625; 6.825 3.825 8.35 3.825; 6.825 5.575 6.825 3.825; 6.825 6.775 6.825 5.575; 8.35 5.575 6.825 5.575; 8.45 3.925 8.45 5.475; A -6.65 4.975 -6.620711 4.904289 -6.55 4.875; A -6.55 6.625 -6.620711 6.595711 -6.65 6.525; A -5.025 3.675 -4.995711 3.604289 -4.925 3.575; A -4.925 7.925 -4.995711 7.895711 -5.025 7.825; A -0.675 7.325 -0.616421 7.183579 -0.475 7.125; A -0.675 7.825 -0.704289 7.895711 -0.775 7.925; A 0.625 7.125 0.76642 7.183579 0.825 7.325; A 0.925 7.925 0.854288 7.895711 0.825 7.825; A 1.272371 7.858013 1.151778 7.907947 1.022371 7.925; A 1.288397 3.441026 1.047216 3.540926 0.788397 3.575; A 2.642949 2.658975 2.884134 2.559088 3.142949 2.525; A 2.742949 7.008975 2.984134 6.909088 3.242949 6.875; A 6.725 2.525 6.795709 2.55429 6.825 2.625; A 6.825 6.775 6.795711 6.845711 6.725 6.875; A 8.35 3.825 8.420709 3.85429 8.45 3.925; A 8.45 5.475 8.420711 5.545711 8.35 5.575; CN -2.6 5.75 -1.1 5.75; CN 4.4 4.7 5.9 4.7";
+const FAB_B: &str = "-8.45 5.475 -8.45 3.925; -8.35 3.825 -6.825 3.825; -6.825 2.625 -6.825 3.825; -6.825 3.825 -6.825 5.575; -6.825 5.575 -8.35 5.575; -6.825 5.575 -6.825 6.775; -3.242949 6.875 -6.725 6.875; -3.142949 2.525 -6.725 2.525; -1.288397 3.441026 -2.642949 2.658975; -1.272371 7.858013 -2.742949 7.008975; -1.022371 7.925 -0.925 7.925; -0.825 7.825 -0.825 7.325; -0.788397 3.575 4.925 3.575; -0.625 7.125 0.475 7.125; 0.675 7.325 0.675 7.825; 0.775 7.925 4.925 7.925; 5.025 3.675 5.025 4.875; 5.025 4.875 6.55 4.875; 5.025 6.625 5.025 4.875; 5.025 7.825 5.025 6.625; 6.55 6.625 5.025 6.625; 6.65 4.975 6.65 6.525; A -8.45 3.925 -8.420711 3.854289 -8.35 3.825; A -8.35 5.575 -8.420711 5.545711 -8.45 5.475; A -6.825 2.625 -6.795711 2.554289 -6.725 2.525; A -6.725 6.875 -6.795711 6.845711 -6.825 6.775; A -3.242949 6.875 -2.98413 6.909077 -2.742949 7.008975; A -3.142949 2.525 -2.88413 2.559077 -2.642949 2.658975; A -1.022371 7.925 -1.15178 7.907962 -1.272371 7.858013; A -0.825 7.325 -0.766421 7.183579 -0.625 7.125; A -0.825 7.825 -0.854289 7.895711 -0.925 7.925; A -0.788397 3.575 -1.047216 3.540927 -1.288397 3.441026; A 0.475 7.125 0.616421 7.183579 0.675 7.325; A 0.775 7.925 0.704289 7.895711 0.675 7.825; A 4.925 3.575 4.995711 3.604289 5.025 3.675; A 5.025 7.825 4.995711 7.895711 4.925 7.925; A 6.55 4.875 6.620711 4.904289 6.65 4.975; A 6.65 6.525 6.620711 6.595711 6.55 6.625; CN -4.4 4.7 -2.85 4.7; CN 2.6 5.75 4.15 5.75";
+const SILK_F: &str = "-5.025 7.825 -5.025 7.225; -4.325 7.925 -4.925 7.925; 0.788397 3.575 -0.75 3.575; 2.642949 2.658975 1.288397 3.441026; 4.681346 2.525 3.142949 2.525; 6.725 2.525 6.125 2.525; 6.725 6.875 6.125 6.875; 6.825 3.225 6.825 2.625; 6.825 6.775 6.825 6.175; A -4.925 7.925 -4.995711 7.895711 -5.025 7.825; A 1.288397 3.441026 1.047216 3.540926 0.788397 3.575; A 2.642949 2.658975 2.884131 2.559086 3.142949 2.525; A 6.725 2.525 6.795711 2.554289 6.825 2.625; A 6.825 6.775 6.795711 6.845711 6.725 6.875";
+const SILK_B: &str = "-6.825 2.625 -6.825 3.225; -6.825 6.175 -6.825 6.775; -6.125 2.525 -6.725 2.525; -6.125 6.875 -6.725 6.875; -3.142949 2.525 -4.681346 2.525; -1.288397 3.441026 -2.642949 2.658975; 0.75 3.575 -0.788397 3.575; 4.925 7.925 4.325 7.925; 5.025 7.225 5.025 7.825; A -6.825 2.625 -6.795711 2.554289 -6.725 2.525; A -6.725 6.875 -6.795711 6.845711 -6.825 6.775; A -3.142949 2.525 -2.884135 2.559092 -2.642949 2.658975; A -0.788397 3.575 -1.047216 3.540926 -1.288397 3.441026; A 5.025 7.825 4.995711 7.895711 4.925 7.925";
+const CUSTOM_POLY: &str = "-0.19509 -0.980785 -0.382683 -0.92388 -0.55557 -0.83147 -2.35557 0.21853 -2.507107 0.342893 -2.63147 0.49443 -2.72388 0.667317 -2.780785 0.85491 -2.8 1.05 -2.780785 1.24509 -2.72388 1.432683 -2.63147 1.60557 -2.507107 1.757107 -2.35557 1.88147 -2.182683 1.97388 -1.99509 2.030785 -1.8 2.05 -1.60491 2.030785 -1.417317 1.97388 -1.24443 1.88147 0.55557 0.83147 0.707107 0.707107 0.83147 0.55557 0.92388 0.382683 0.980785 0.19509 1 0 0.980785 -0.19509 0.92388 -0.382683 0.83147 -0.55557 0.707107 -0.707107 0.55557 -0.83147 0.382683 -0.92388 0.19509 -0.980785 0 -1";
+const LAYERS_ALL: &str = "\"*.Cu\" \"*.Mask\"";
+
+fn push_custom_solder_pad(
+    w: &mut SexprWriter,
+    name: &str,
+    xy: [f64; 2],
+    rot: f64,
+    layer: &str,
+    net: &NetRef,
+    mx: bool,
+) {
+    w.raw("\n  (pad ").quoted(name).atom("smd custom").at(xy, Some(rot)).raw(" (size 1 1) (layers ").quoted(layer)
+        .raw(") (thermal_bridge_angle 90) (options (clearance outline) (anchor circle))\n    (primitives (gr_poly (pts");
+    let mut it = CUSTOM_POLY.split_whitespace();
+    while let (Some(x), Some(y)) = (it.next(), it.next()) {
+        w.raw(" (xy ");
+        if !mx || x == "0" {
+            w.raw(x);
+        } else if let Some(r) = x.strip_prefix('-') {
+            w.raw(r);
+        } else {
+            w.raw("-").raw(x);
+        }
+        w.atom(y).close();
+    }
+    w.raw(") (width 0.1) (fill yes)))").net(net).close();
+}
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     if p.flag("hotswap") && p.flag("reversible") {
@@ -89,536 +100,324 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     ] {
         p.vec3(name)?;
     }
-    let keycap_xo = 0.5 * p.number("keycap_width");
-    let keycap_yo = 0.5 * p.number("keycap_height");
-    let hotswap = p.flag("hotswap");
+    let (hotswap, reversible, side) = (p.flag("hotswap"), p.flag("reversible"), p.side());
     // Combined hotswap and solder moves the solder holes to the other side.
-    let solder_offset_y = if hotswap && p.flag("solder") { "-" } else { "" };
-
+    let solder_y_sign = if hotswap && p.flag("solder") {
+        -1.0
+    } else {
+        1.0
+    };
     // KS-33 feet define the mounting plane; hotswap mounts opposite the footprint.
-    let model_center_x = 60.0;
-    let model_mount_z = 3.25;
-    let model_back = p.side() == "B";
-    let model_rotation = p
+    let (model_cx, model_z, back) = (60.0, 3.25, side == "B");
+    let model_rot = p
         .vec3("switch_3dmodel_xyz_rotation")?
-        .unwrap_or(if hotswap {
-            if model_back {
-                [180.0, 0.0, 0.0]
-            } else {
-                [0.0, 180.0, 0.0]
-            }
-        } else if model_back {
-            [0.0, 0.0, 180.0]
-        } else {
-            [0.0, 0.0, 0.0]
+        .unwrap_or(match (hotswap, back) {
+            (true, true) => [180.0, 0.0, 0.0],
+            (true, false) => [0.0, 180.0, 0.0],
+            (false, true) => [0.0, 0.0, 180.0],
+            (false, false) => [0.0, 0.0, 0.0],
         });
-    let model_offset = p.vec3("switch_3dmodel_xyz_offset")?.unwrap_or([
-        if model_back == hotswap {
-            -model_center_x
-        } else {
-            model_center_x
-        },
+    let model_off = p.vec3("switch_3dmodel_xyz_offset")?.unwrap_or([
+        if back == hotswap { -model_cx } else { model_cx },
         0.0,
         if hotswap {
-            model_mount_z - p.number("pcb_thickness")
+            model_z - p.number("pcb_thickness")
         } else {
-            -model_mount_z
+            -model_z
         },
     ]);
+    let (rot, mut w) = (p.rotation(), SexprWriter::kicad7(16 * 1024, p.rotation()));
+    let c3 = |k| [0, 1, 2].map(|i| p.component(k, i));
 
-    let common_top = format!(
-        r####"
-  (footprint "ceoloide:switch_gateron_ks27_ks33"
-    (layer "{e0}.Cu")
-    {e1}
-    (property "Reference" {e2}
-      (at 0 8.8 {e3})
-      (layer "{e0}.SilkS")
-      {e4}
-      (effects (font (size 1 1) (thickness 0.15)))
+    w.fp_head(
+        "ceoloide:switch_gateron_ks27_ks33",
+        side_layer(side, "Cu"),
+        p,
     )
-    (attr exclude_from_pos_files exclude_from_bom{e5})
-
-    {e6}
-    (pad "" thru_hole circle (at 0 0 {e3}) (size 5.6 5.6) (drill 5.1) (layers "*.Cu" "*.Mask") {e7})
-    "####,
-        e0 = p.side(),
-        e1 = p.at(),
-        e2 = json_string(p.reference()),
-        e3 = n(p.rotation()),
-        e4 = p.ref_hide(),
-        e5 = if p.flag("allow_soldermask_bridges") {
-            " allow_soldermask_bridges".to_string()
-        } else {
-            "".to_string()
-        },
-        e6 = "",
-        e7 = if p.flag("include_centerhole_net") {
-            p.net("CENTERHOLE").to_string()
-        } else {
-            "".to_string()
-        }
+    .ref_prop(p, [0.0, 8.8], Some(rot), side_layer(side, "SilkS"))
+    .raw(if p.flag("allow_soldermask_bridges") {
+        "\n  (attr exclude_from_pos_files exclude_from_bom allow_soldermask_bridges)"
+    } else {
+        "\n  (attr exclude_from_pos_files exclude_from_bom)"
+    })
+    .tht(
+        "",
+        "circle",
+        [0.0, 0.0],
+        [5.6, 5.6],
+        Drill::Circle(5.1),
+        p.flag("include_centerhole_net")
+            .then(|| p.net("CENTERHOLE")),
     );
 
-    const CORNER_MARKS: &str = r####"
-    
-    (fp_line (start -7 -6) (end -7 -7) (stroke (width 0.15) (type solid)) (layer "Dwgs.User"))
-    (fp_line (start -7 7) (end -7 6) (stroke (width 0.15) (type solid)) (layer "Dwgs.User"))
-    (fp_line (start -7 7) (end -6 7) (stroke (width 0.15) (type solid)) (layer "Dwgs.User"))
-    (fp_line (start -6 -7) (end -7 -7) (stroke (width 0.15) (type solid)) (layer "Dwgs.User"))
-    (fp_line (start 6 7) (end 7 7) (stroke (width 0.15) (type solid)) (layer "Dwgs.User"))
-    (fp_line (start 7 -7) (end 6 -7) (stroke (width 0.15) (type solid)) (layer "Dwgs.User"))
-    (fp_line (start 7 -7) (end 7 -6) (stroke (width 0.15) (type solid)) (layer "Dwgs.User"))
-    (fp_line (start 7 6) (end 7 7) (stroke (width 0.15) (type solid)) (layer "Dwgs.User"))
-    "####;
-    let led_outline = format!(
-        r####"
-    
-    {e1}
-    "####,
-        e1 = if p.side() == "B" {
-            "\r\n    (fp_rect (start -3.2 -6.3) (end 1.8 -4.05) (stroke (width 0.15) (type solid)) (fill none) (layer \"Dwgs.User\"))\r\n    ".to_string()
-        } else {
-            "\r\n    (fp_rect (start -1.8 -6.3) (end 3.2 -4.05) (stroke (width 0.15) (type solid)) (fill none) (layer \"Dwgs.User\"))\r\n    ".to_string()
-        }
-    );
-
-    const STEM_OUTLINE: &str = r####"
-    
-    (fp_poly (pts (xy -0.525791 -3.207186) (xy -0.869467 -3.131537) (xy -1.202949 -3.019174) (xy -1.522327 -2.871414) (xy -1.823858 -2.689989) (xy -2.104005 -2.477027) (xy -2.359485 -2.235023) (xy -2.389234 -2.2) (xy -4.7 -2.2) (xy -4.7 2.2) (xy -2.389234 2.2) (xy -2.359485 2.235023) (xy -2.104005 2.477027) (xy -1.823858 2.689989) (xy -1.522327 2.871414) (xy -1.202949 3.019174) (xy -0.869467 3.131537) (xy -0.525791 3.207186) (xy -0.175951 3.245234) (xy 0 3.245234) (xy 0 2.845178) (xy -0.165713 2.845178) (xy -0.494897 2.806702) (xy -0.817389 2.73027) (xy -1.128827 2.616916) (xy -1.425 2.468172) (xy -1.701902 2.286051) (xy -1.955789 2.073015) (xy -2.183227 1.831945) (xy -2.38114 1.566101) (xy -2.546853 1.279078) (xy -2.678124 0.974757) (xy -2.773178 0.657255) (xy -2.830729 0.330865) (xy -2.85 0) (xy -2.830729 -0.330865) (xy -2.773178 -0.657255) (xy -2.678124 -0.974757) (xy -2.546853 -1.279078) (xy -2.38114 -1.566101) (xy -2.183227 -1.831945) (xy -1.955789 -2.073015) (xy -1.701902 -2.286051) (xy -1.425 -2.468172) (xy -1.128827 -2.616916) (xy -0.817389 -2.73027) (xy -0.494897 -2.806702) (xy -0.165713 -2.845178) (xy 0 -2.845178) (xy 0 -3.245234) (xy -0.175951 -3.245234)) (stroke (width 0.001) (type solid)) (fill solid) (layer "Dwgs.User"))
-    (fp_poly (pts (xy 0.525791 -3.207186) (xy 0.869467 -3.131537) (xy 1.202949 -3.019174) (xy 1.522327 -2.871414) (xy 1.823858 -2.689989) (xy 2.104005 -2.477027) (xy 2.359485 -2.235023) (xy 2.389234 -2.2) (xy 4.7 -2.2) (xy 4.7 2.2) (xy 2.389234 2.2) (xy 2.359485 2.235023) (xy 2.104005 2.477027) (xy 1.823858 2.689989) (xy 1.522327 2.871414) (xy 1.202949 3.019174) (xy 0.869467 3.131537) (xy 0.525791 3.207186) (xy 0.175951 3.245234) (xy 0 3.245234) (xy 0 2.845178) (xy 0.165713 2.845178) (xy 0.494897 2.806702) (xy 0.817389 2.73027) (xy 1.128827 2.616916) (xy 1.425 2.468172) (xy 1.701902 2.286051) (xy 1.955789 2.073015) (xy 2.183227 1.831945) (xy 2.38114 1.566101) (xy 2.546853 1.279078) (xy 2.678124 0.974757) (xy 2.773178 0.657255) (xy 2.830729 0.330865) (xy 2.85 0) (xy 2.830729 -0.330865) (xy 2.773178 -0.657255) (xy 2.678124 -0.974757) (xy 2.546853 -1.279078) (xy 2.38114 -1.566101) (xy 2.183227 -1.831945) (xy 1.955789 -2.073015) (xy 1.701902 -2.286051) (xy 1.425 -2.468172) (xy 1.128827 -2.616916) (xy 0.817389 -2.73027) (xy 0.494897 -2.806702) (xy 0.165713 -2.845178) (xy 0 -2.845178) (xy 0 -3.245234) (xy 0.175951 -3.245234)) (stroke (width 0.001) (type solid)) (fill solid) (layer "Dwgs.User"))
-    "####;
-    const STEM_CROSS_OUTLINE: &str = r####"
-    
-    (fp_poly (pts (xy -0.55 -0.55) (xy -0.55 -2) (xy 0.55 -2) (xy 0.55 -0.55) (xy 2 -0.55) (xy 2 0.55) (xy 0.55 0.55) (xy 0.55 2) (xy -0.55 2) (xy -0.55 0.55) (xy -2 0.55) (xy -2 -0.55)) (stroke (width 0) (type solid)) (fill solid) (layer "Dwgs.User"))
-    "####;
-    let keycap_marks = format!(
-        r####"
-    (fp_rect (start {e0} {e1}) (end {e2} {e3}) (layer "Dwgs.User") (stroke (width 0.15) (type solid)) (fill none))
-    "####,
-        e0 = n(keycap_xo),
-        e1 = n(keycap_yo),
-        e2 = n(-keycap_xo),
-        e3 = n(-keycap_yo)
-    );
-
-    const HOTSWAP_FAB_FRONT: &str = r####"
-    (fp_line (start -6.65 6.525) (end -6.65 4.975) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start -6.55 4.875) (end -5.025 4.875) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start -5.025 4.875) (end -5.025 3.675) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start -5.025 4.875) (end -5.025 6.625) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start -5.025 6.625) (end -6.55 6.625) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start -5.025 6.625) (end -5.025 7.825) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start -4.925 3.575) (end 0.788397 3.575) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start -4.925 7.925) (end -0.775 7.925) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start -0.675 7.825) (end -0.675 7.325) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start -0.475 7.125) (end 0.625 7.125) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 0.825 7.325) (end 0.825 7.825) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 0.925 7.925) (end 1.022371 7.925) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 2.642949 2.658975) (end 1.288397 3.441026) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 2.742949 7.008975) (end 1.272371 7.858013) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 6.725 2.525) (end 3.142949 2.525) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 6.725 6.875) (end 3.242949 6.875) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 6.825 3.825) (end 6.825 2.625) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 6.825 3.825) (end 8.35 3.825) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 6.825 5.575) (end 6.825 3.825) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 6.825 6.775) (end 6.825 5.575) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 8.35 5.575) (end 6.825 5.575) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_line (start 8.45 3.925) (end 8.45 5.475) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start -6.65 4.975) (mid -6.620711 4.904289) (end -6.55 4.875) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start -6.55 6.625) (mid -6.620711 6.595711) (end -6.65 6.525) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start -5.025 3.675) (mid -4.995711 3.604289) (end -4.925 3.575) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start -4.925 7.925) (mid -4.995711 7.895711) (end -5.025 7.825) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start -0.675 7.325) (mid -0.616421 7.183579) (end -0.475 7.125) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start -0.675 7.825) (mid -0.704289 7.895711) (end -0.775 7.925) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start 0.625 7.125) (mid 0.76642 7.183579) (end 0.825 7.325) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start 0.925 7.925) (mid 0.854288 7.895711) (end 0.825 7.825) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start 1.272371 7.858013) (mid 1.151778 7.907947) (end 1.022371 7.925) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start 1.288397 3.441026) (mid 1.047216 3.540926) (end 0.788397 3.575) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start 2.642949 2.658975) (mid 2.884134 2.559088) (end 3.142949 2.525) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start 2.742949 7.008975) (mid 2.984134 6.909088) (end 3.242949 6.875) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start 6.725 2.525) (mid 6.795709 2.55429) (end 6.825 2.625) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start 6.825 6.775) (mid 6.795711 6.845711) (end 6.725 6.875) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start 8.35 3.825) (mid 8.420709 3.85429) (end 8.45 3.925) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_arc (start 8.45 5.475) (mid 8.420711 5.545711) (end 8.35 5.575) (stroke (width 0.001) (type solid)) (layer "F.Fab"))
-    (fp_circle (center -2.6 5.75) (end -1.1 5.75) (stroke (width 0.001) (type solid)) (fill none) (layer "F.Fab"))
-    (fp_circle (center 4.4 4.7) (end 5.9 4.7) (stroke (width 0.001) (type solid)) (fill none) (layer "F.Fab"))
-    "####;
-
-    const HOTSWAP_FAB_BACK: &str = r####"
-    (fp_line (start -8.45 5.475) (end -8.45 3.925) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -8.35 3.825) (end -6.825 3.825) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -6.825 2.625) (end -6.825 3.825) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -6.825 3.825) (end -6.825 5.575) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -6.825 5.575) (end -8.35 5.575) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -6.825 5.575) (end -6.825 6.775) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -3.242949 6.875) (end -6.725 6.875) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -3.142949 2.525) (end -6.725 2.525) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -1.288397 3.441026) (end -2.642949 2.658975) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -1.272371 7.858013) (end -2.742949 7.008975) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -1.022371 7.925) (end -0.925 7.925) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -0.825 7.825) (end -0.825 7.325) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -0.788397 3.575) (end 4.925 3.575) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start -0.625 7.125) (end 0.475 7.125) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start 0.675 7.325) (end 0.675 7.825) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start 0.775 7.925) (end 4.925 7.925) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start 5.025 3.675) (end 5.025 4.875) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start 5.025 4.875) (end 6.55 4.875) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start 5.025 6.625) (end 5.025 4.875) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start 5.025 7.825) (end 5.025 6.625) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start 6.55 6.625) (end 5.025 6.625) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_line (start 6.65 4.975) (end 6.65 6.525) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start -8.45 3.925) (mid -8.420711 3.854289) (end -8.35 3.825) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start -8.35 5.575) (mid -8.420711 5.545711) (end -8.45 5.475) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start -6.825 2.625) (mid -6.795711 2.554289) (end -6.725 2.525) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start -6.725 6.875) (mid -6.795711 6.845711) (end -6.825 6.775) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start -3.242949 6.875) (mid -2.98413 6.909077) (end -2.742949 7.008975) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start -3.142949 2.525) (mid -2.88413 2.559077) (end -2.642949 2.658975) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start -1.022371 7.925) (mid -1.15178 7.907962) (end -1.272371 7.858013) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start -0.825 7.325) (mid -0.766421 7.183579) (end -0.625 7.125) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start -0.825 7.825) (mid -0.854289 7.895711) (end -0.925 7.925) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start -0.788397 3.575) (mid -1.047216 3.540927) (end -1.288397 3.441026) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start 0.475 7.125) (mid 0.616421 7.183579) (end 0.675 7.325) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start 0.775 7.925) (mid 0.704289 7.895711) (end 0.675 7.825) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start 4.925 3.575) (mid 4.995711 3.604289) (end 5.025 3.675) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start 5.025 7.825) (mid 4.995711 7.895711) (end 4.925 7.925) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start 6.55 4.875) (mid 6.620711 4.904289) (end 6.65 4.975) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_arc (start 6.65 6.525) (mid 6.620711 6.595711) (end 6.55 6.625) (stroke (width 0.001) (type solid)) (layer "B.Fab"))
-    (fp_circle (center -4.4 4.7) (end -2.85 4.7) (stroke (width 0.001) (type solid)) (fill none) (layer "B.Fab"))
-    (fp_circle (center 2.6 5.75) (end 4.15 5.75) (stroke (width 0.001) (type solid)) (fill none) (layer "B.Fab"))
-    "####;
-
-    let hotswap_silk_front = format!(
-        r####"
-    (fp_line (start -5.025 7.825) (end -5.025 7.225) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_line (start -4.325 7.925) (end -4.925 7.925) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_line (start 0.788397 3.575) (end -0.75 3.575) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_line (start 2.642949 2.658975) (end 1.288397 3.441026) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_line (start 4.681346 2.525) (end 3.142949 2.525) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_line (start 6.725 2.525) (end 6.125 2.525) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_line (start 6.725 6.875) (end 6.125 6.875) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_line (start 6.825 3.225) (end 6.825 2.625) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_line (start 6.825 6.775) (end 6.825 6.175) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_arc (start -4.925 7.925) (mid -4.995711 7.895711) (end -5.025 7.825) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_arc (start 1.288397 3.441026) (mid 1.047216 3.540926) (end 0.788397 3.575) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_arc (start 2.642949 2.658975) (mid 2.884131 2.559086) (end 3.142949 2.525) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_arc (start 6.725 2.525) (mid 6.795711 2.554289) (end 6.825 2.625) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    (fp_arc (start 6.825 6.775) (mid 6.795711 6.845711) (end 6.725 6.875) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
-    
-    {e0}
-    "####,
-        e0 = if p.flag("reversible") {
-            "".to_string()
-        } else {
-            "\r\n    (fp_arc (start -5.025 3.675) (mid -4.995711 3.604289) (end -4.925 3.575) (stroke (width 0.15) (type solid)) (layer \"F.SilkS\"))\r\n    (fp_line (start -5.025 4.275) (end -5.025 3.675) (stroke (width 0.15) (type solid)) (layer \"F.SilkS\"))\r\n    (fp_line (start -4.325 3.575) (end -4.925 3.575) (stroke (width 0.15) (type solid)) (layer \"F.SilkS\"))\r\n    ".to_string()
-        }
-    );
-
-    let hotswap_silk_back = format!(
-        r####"
-    (fp_line (start -6.825 2.625) (end -6.825 3.225) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_line (start -6.825 6.175) (end -6.825 6.775) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_line (start -6.125 2.525) (end -6.725 2.525) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_line (start -6.125 6.875) (end -6.725 6.875) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_line (start -3.142949 2.525) (end -4.681346 2.525) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_line (start -1.288397 3.441026) (end -2.642949 2.658975) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_line (start 0.75 3.575) (end -0.788397 3.575) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_line (start 4.925 7.925) (end 4.325 7.925) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_line (start 5.025 7.225) (end 5.025 7.825) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_arc (start -6.825 2.625) (mid -6.795711 2.554289) (end -6.725 2.525) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_arc (start -6.725 6.875) (mid -6.795711 6.845711) (end -6.825 6.775) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_arc (start -3.142949 2.525) (mid -2.884135 2.559092) (end -2.642949 2.658975) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_arc (start -0.788397 3.575) (mid -1.047216 3.540926) (end -1.288397 3.441026) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    (fp_arc (start 5.025 7.825) (mid 4.995711 7.895711) (end 4.925 7.925) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
-    
-    {e0}
-    "####,
-        e0 = if p.flag("reversible") {
-            "".to_string()
-        } else {
-            "\r\n    (fp_arc (start 4.925 3.575) (mid 4.995711 3.604289) (end 5.025 3.675) (stroke (width 0.15) (type solid)) (layer \"B.SilkS\"))\r\n    (fp_line (start 5.025 3.675) (end 5.025 4.275) (stroke (width 0.15) (type solid)) (layer \"B.SilkS\"))\r\n    (fp_line (start 4.925 3.575) (end 4.325 3.575) (stroke (width 0.15) (type solid)) (layer \"B.SilkS\"))\r\n    ".to_string()
-        }
-    );
-
-    let hotswap_front_full = format!(
-        r####"
-    (pad "1" smd roundrect (at -5.55 5.75 {e0}) (size 4 2.5) (layers "F.Cu") (roundrect_rratio 0.1) {e1})
-    (pad "" smd roundrect (at -6.25 5.75 {e0}) (size 2.6 2.5) (layers "F.Paste" "F.Mask") (roundrect_rratio 0.1))
-    "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("from")
-    );
-
-    let hotswap_back_full = format!(
-        r####"
-    (pad "2" smd roundrect (at 5.55 5.75 {e0}) (size 4 2.5) (layers "B.Cu") (roundrect_rratio 0.1) {e1})
-    (pad "" smd roundrect (at 6.25 5.75 {e0}) (size 2.6 2.5) (layers "B.Paste" "B.Mask") (roundrect_rratio 0.1))
-    "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("to")
-    );
-
-    let hotswap_front = format!(
-        r####"
-    (pad {e0} thru_hole circle (at -2.6 5.75 {e1}) (size 3.5 3.5) (drill 3) (layers "*.Cu" "*.Mask") {e2})
-    (pad "2" thru_hole circle (at 4.4 4.7 {e1}) (size 3.5 3.5) (drill 3) (layers "*.Cu" "*.Mask") {e3})
-
-    (pad "2" smd roundrect (at {e4} 4.7 {e1}) (size {e5} 2.5) (layers "F.Cu") (roundrect_rratio 0.1) {e3})
-    (pad "" smd roundrect (at {e6} 4.7 {e1}) (size {e7} 2.5) (layers "F.Paste" "F.Mask") (roundrect_rratio 0.1))
-
-    {e8}
-    "####,
-        e0 = if p.flag("reversible") {
-            "\"\"".to_string()
-        } else {
-            "\"1\"".to_string()
-        },
-        e1 = n(p.rotation()),
-        e2 = p.net("from"),
-        e3 = p.net("to"),
-        e4 = n(7.35 - (2.6 - p.number("outer_pad_width_front")) / 2.0),
-        e5 = n(p.number("outer_pad_width_front") + 1.4),
-        e6 = n(8.05 - (2.6 - p.number("outer_pad_width_front")) / 2.0),
-        e7 = n(p.number("outer_pad_width_front")),
-        e8 = if !(p.flag("reversible")) {
-            hotswap_front_full.clone()
-        } else {
-            format!(
-                r####"(pad "1" smd roundrect (at -6.25 5.75 {e0}) (size 2.6 2.5) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.1) {e1})"####,
-                e0 = n(p.rotation()),
-                e1 = p.net("from")
-            )
-        }
-    );
-
-    let hotswap_back = format!(
-        r####"
-    (pad "1" thru_hole circle (at -4.4 4.7 {e0}) (size 3.5 3.5) (drill 3) (layers "*.Cu" "*.Mask") {e1})
-    (pad {e2} thru_hole circle (at 2.6 5.75 {e0}) (size 3.5 3.5) (drill 3) (layers "*.Cu" "*.Mask") {e3})
-
-    
-    (pad "1" smd roundrect (at {e4} 4.7 {e0}) (size {e5} 2.5) (layers "B.Cu") (roundrect_rratio 0.1) {e1})
-    (pad "" smd roundrect (at {e6} 4.7 {e0}) (size {e7} 2.5) (layers "B.Paste" "B.Mask") (roundrect_rratio {e8}))
-    
-    {e9}
-    "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("from"),
-        e2 = if p.flag("reversible") {
-            "\"\"".to_string()
-        } else {
-            "\"2\"".to_string()
-        },
-        e3 = p.net("to"),
-        e4 = n(-7.35 + (2.6 - p.number("outer_pad_width_back")) / 2.0),
-        e5 = n(p.number("outer_pad_width_back") + 1.4),
-        e6 = n(-8.05 + (2.6 - p.number("outer_pad_width_back")) / 2.0),
-        e7 = n(p.number("outer_pad_width_back")),
-        e8 = if (2.5 / p.number("outer_pad_width_back")) <= (1.0) {
-            n(0.1)
-        } else {
-            n(0.1 * (2.5 / p.number("outer_pad_width_back")))
-        },
-        e9 = if !(p.flag("reversible")) {
-            hotswap_back_full.clone()
-        } else {
-            format!(
-                r####"(pad "2" smd roundrect (at 6.25 5.75 {e0}) (size 2.6 2.5) (layers "B.Cu" "B.Paste" "B.Mask") (roundrect_rratio 0.1) {e1})"####,
-                e0 = n(p.rotation()),
-                e1 = p.net("to")
-            )
-        }
-    );
-
-    let solder_back = format!(
-        r####"
-    (pad "1" thru_hole circle (at -2.6 {e0}5.75 {e1}) (size 2.1 2.1) (drill 1.25) (layers "*.Cu" "*.Mask") {e2})
-    (pad "2" thru_hole circle (at 4.4 {e0}4.7 {e1}) (size 2.1 2.1) (drill 1.25) (layers "*.Cu" "*.Mask") {e3})
-    "####,
-        e0 = solder_offset_y,
-        e1 = n(p.rotation()),
-        e2 = p.net("from"),
-        e3 = p.net("to")
-    );
-
-    let solder_front = format!(
-        r####"
-    (pad "1" thru_hole circle (at -4.4 {e0}4.7 {e1}) (size 2.1 2.1) (drill 1.25) (layers "*.Cu" "*.Mask") {e2})
-    (pad "2" thru_hole circle (at 2.6 {e0}5.75 {e1}) (size 2.1 2.1) (drill 1.25) (layers "*.Cu" "*.Mask") {e3})
-    "####,
-        e0 = solder_offset_y,
-        e1 = n(p.rotation()),
-        e2 = p.net("from"),
-        e3 = p.net("to")
-    );
-
-    let solder_custom_reversible_top = format!(
-        r####"
-    (pad "" thru_hole circle (at -4.4 -4.7) (size 1.8 1.8) (drill 1.25) (layers "*.Cu" "*.Mask") {e0})
-    (pad "" thru_hole circle (at -2.6 -5.75) (size 1.8 1.8) (drill 1.25) (layers "*.Cu" "*.Mask") {e0})
-    (pad "1" smd custom (at -2.6 -5.75 {e1}) (size 1 1) (layers "F.Cu") (thermal_bridge_angle 90) (options (clearance outline) (anchor circle))
-      (primitives (gr_poly (pts (xy -0.19509 -0.980785) (xy -0.382683 -0.92388) (xy -0.55557 -0.83147) (xy -2.35557 0.21853) (xy -2.507107 0.342893) (xy -2.63147 0.49443) (xy -2.72388 0.667317) (xy -2.780785 0.85491) (xy -2.8 1.05) (xy -2.780785 1.24509) (xy -2.72388 1.432683) (xy -2.63147 1.60557) (xy -2.507107 1.757107) (xy -2.35557 1.88147) (xy -2.182683 1.97388) (xy -1.99509 2.030785) (xy -1.8 2.05) (xy -1.60491 2.030785) (xy -1.417317 1.97388) (xy -1.24443 1.88147) (xy 0.55557 0.83147) (xy 0.707107 0.707107) (xy 0.83147 0.55557) (xy 0.92388 0.382683) (xy 0.980785 0.19509) (xy 1 0) (xy 0.980785 -0.19509) (xy 0.92388 -0.382683) (xy 0.83147 -0.55557) (xy 0.707107 -0.707107) (xy 0.55557 -0.83147) (xy 0.382683 -0.92388) (xy 0.19509 -0.980785) (xy 0 -1)) (width 0.1) (fill yes)))
-      {e0})
-    (pad "1" smd custom (at -2.6 -5.75 {e1}) (size 1 1) (layers "B.Cu") (thermal_bridge_angle 90) (options (clearance outline) (anchor circle))
-      (primitives (gr_poly (pts (xy -0.19509 -0.980785) (xy -0.382683 -0.92388) (xy -0.55557 -0.83147) (xy -2.35557 0.21853) (xy -2.507107 0.342893) (xy -2.63147 0.49443) (xy -2.72388 0.667317) (xy -2.780785 0.85491) (xy -2.8 1.05) (xy -2.780785 1.24509) (xy -2.72388 1.432683) (xy -2.63147 1.60557) (xy -2.507107 1.757107) (xy -2.35557 1.88147) (xy -2.182683 1.97388) (xy -1.99509 2.030785) (xy -1.8 2.05) (xy -1.60491 2.030785) (xy -1.417317 1.97388) (xy -1.24443 1.88147) (xy 0.55557 0.83147) (xy 0.707107 0.707107) (xy 0.83147 0.55557) (xy 0.92388 0.382683) (xy 0.980785 0.19509) (xy 1 0) (xy 0.980785 -0.19509) (xy 0.92388 -0.382683) (xy 0.83147 -0.55557) (xy 0.707107 -0.707107) (xy 0.55557 -0.83147) (xy 0.382683 -0.92388) (xy 0.19509 -0.980785) (xy 0 -1)) (width 0.1) (fill yes)))
-      {e0})
-
-    (pad "" thru_hole circle (at 2.6 -5.75) (size 1.8 1.8) (drill 1.25) (layers "*.Cu" "*.Mask") {e2})
-    (pad "" thru_hole circle (at 4.4 -4.7) (size 1.8 1.8) (drill 1.25) (layers "*.Cu" "*.Mask") {e2})
-    (pad "2" smd custom (at 2.6 -5.75 {e1}) (size 1 1) (layers "F.Cu") (thermal_bridge_angle 90) (options (clearance outline) (anchor circle))
-      (primitives (gr_poly (pts (xy 0.19509 -0.980785) (xy 0.382683 -0.92388) (xy 0.55557 -0.83147) (xy 2.35557 0.21853) (xy 2.507107 0.342893) (xy 2.63147 0.49443) (xy 2.72388 0.667317) (xy 2.780785 0.85491) (xy 2.8 1.05) (xy 2.780785 1.24509) (xy 2.72388 1.432683) (xy 2.63147 1.60557) (xy 2.507107 1.757107) (xy 2.35557 1.88147) (xy 2.182683 1.97388) (xy 1.99509 2.030785) (xy 1.8 2.05) (xy 1.60491 2.030785) (xy 1.417317 1.97388) (xy 1.24443 1.88147) (xy -0.55557 0.83147) (xy -0.707107 0.707107) (xy -0.83147 0.55557) (xy -0.92388 0.382683) (xy -0.980785 0.19509) (xy -1 0) (xy -0.980785 -0.19509) (xy -0.92388 -0.382683) (xy -0.83147 -0.55557) (xy -0.707107 -0.707107) (xy -0.55557 -0.83147) (xy -0.382683 -0.92388) (xy -0.19509 -0.980785) (xy 0 -1)) (width 0.1) (fill yes)))
-      {e2})
-    (pad "2" smd custom (at 2.6 -5.75 {e1}) (size 1 1) (layers "B.Cu") (thermal_bridge_angle 90) (options (clearance outline) (anchor circle))
-      (primitives (gr_poly (pts (xy 0.19509 -0.980785) (xy 0.382683 -0.92388) (xy 0.55557 -0.83147) (xy 2.35557 0.21853) (xy 2.507107 0.342893) (xy 2.63147 0.49443) (xy 2.72388 0.667317) (xy 2.780785 0.85491) (xy 2.8 1.05) (xy 2.780785 1.24509) (xy 2.72388 1.432683) (xy 2.63147 1.60557) (xy 2.507107 1.757107) (xy 2.35557 1.88147) (xy 2.182683 1.97388) (xy 1.99509 2.030785) (xy 1.8 2.05) (xy 1.60491 2.030785) (xy 1.417317 1.97388) (xy 1.24443 1.88147) (xy -0.55557 0.83147) (xy -0.707107 0.707107) (xy -0.83147 0.55557) (xy -0.92388 0.382683) (xy -0.980785 0.19509) (xy -1 0) (xy -0.980785 -0.19509) (xy -0.92388 -0.382683) (xy -0.83147 -0.55557) (xy -0.707107 -0.707107) (xy -0.55557 -0.83147) (xy -0.382683 -0.92388) (xy -0.19509 -0.980785) (xy 0 -1)) (width 0.1) (fill yes)))
-      {e2})
-
-    "####,
-        e0 = p.net("from"),
-        e1 = n(p.rotation()),
-        e2 = p.net("to")
-    );
-
-    let solder_custom_reversible_bottom = format!(
-        r####"
-    (pad "" thru_hole circle (at -4.4 4.7) (size 1.8 1.8) (drill 1.25) (layers "*.Cu" "*.Mask") {e0})
-    (pad "" thru_hole circle (at -2.6 5.75) (size 1.8 1.8) (drill 1.25) (layers "*.Cu" "*.Mask") {e0})
-    (pad "1" smd custom (at -4.4 4.7 {e1}) (size 1 1) (layers "F.Cu") (thermal_bridge_angle 90) (options (clearance outline) (anchor circle)) 
-      (primitives (gr_poly (pts (xy 0.19509 -0.980785) (xy 0.382683 -0.92388) (xy 0.55557 -0.83147) (xy 2.35557 0.21853) (xy 2.507107 0.342893) (xy 2.63147 0.49443) (xy 2.72388 0.667317) (xy 2.780785 0.85491) (xy 2.8 1.05) (xy 2.780785 1.24509) (xy 2.72388 1.432683) (xy 2.63147 1.60557) (xy 2.507107 1.757107) (xy 2.35557 1.88147) (xy 2.182683 1.97388) (xy 1.99509 2.030785) (xy 1.8 2.05) (xy 1.60491 2.030785) (xy 1.417317 1.97388) (xy 1.24443 1.88147) (xy -0.55557 0.83147) (xy -0.707107 0.707107) (xy -0.83147 0.55557) (xy -0.92388 0.382683) (xy -0.980785 0.19509) (xy -1 0) (xy -0.980785 -0.19509) (xy -0.92388 -0.382683) (xy -0.83147 -0.55557) (xy -0.707107 -0.707107) (xy -0.55557 -0.83147) (xy -0.382683 -0.92388) (xy -0.19509 -0.980785) (xy 0 -1)) (width 0.1) (fill yes)))
-       {e0})
-    (pad "1" smd custom (at -4.4 4.7 {e1}) (size 1 1) (layers "B.Cu") (thermal_bridge_angle 90) (options (clearance outline) (anchor circle)) 
-      (primitives (gr_poly (pts (xy 0.19509 -0.980785) (xy 0.382683 -0.92388) (xy 0.55557 -0.83147) (xy 2.35557 0.21853) (xy 2.507107 0.342893) (xy 2.63147 0.49443) (xy 2.72388 0.667317) (xy 2.780785 0.85491) (xy 2.8 1.05) (xy 2.780785 1.24509) (xy 2.72388 1.432683) (xy 2.63147 1.60557) (xy 2.507107 1.757107) (xy 2.35557 1.88147) (xy 2.182683 1.97388) (xy 1.99509 2.030785) (xy 1.8 2.05) (xy 1.60491 2.030785) (xy 1.417317 1.97388) (xy 1.24443 1.88147) (xy -0.55557 0.83147) (xy -0.707107 0.707107) (xy -0.83147 0.55557) (xy -0.92388 0.382683) (xy -0.980785 0.19509) (xy -1 0) (xy -0.980785 -0.19509) (xy -0.92388 -0.382683) (xy -0.83147 -0.55557) (xy -0.707107 -0.707107) (xy -0.55557 -0.83147) (xy -0.382683 -0.92388) (xy -0.19509 -0.980785) (xy 0 -1)) (width 0.1) (fill yes)))
-       {e0})
-
-    (pad "" thru_hole circle (at 2.6 5.75) (size 1.8 1.8) (drill 1.25) (layers "*.Cu" "*.Mask") {e2})
-    (pad "" thru_hole circle (at 4.4 4.7) (size 1.8 1.8) (drill 1.25) (layers "*.Cu" "*.Mask") {e2})
-    (pad "2" smd custom (at 4.4 4.7 {e1}) (size 1 1) (layers "F.Cu") (thermal_bridge_angle 90) (options (clearance outline) (anchor circle))
-      (primitives (gr_poly (pts (xy -0.19509 -0.980785) (xy -0.382683 -0.92388) (xy -0.55557 -0.83147) (xy -2.35557 0.21853) (xy -2.507107 0.342893) (xy -2.63147 0.49443) (xy -2.72388 0.667317) (xy -2.780785 0.85491) (xy -2.8 1.05) (xy -2.780785 1.24509) (xy -2.72388 1.432683) (xy -2.63147 1.60557) (xy -2.507107 1.757107) (xy -2.35557 1.88147) (xy -2.182683 1.97388) (xy -1.99509 2.030785) (xy -1.8 2.05) (xy -1.60491 2.030785) (xy -1.417317 1.97388) (xy -1.24443 1.88147) (xy 0.55557 0.83147) (xy 0.707107 0.707107) (xy 0.83147 0.55557) (xy 0.92388 0.382683) (xy 0.980785 0.19509) (xy 1 0) (xy 0.980785 -0.19509) (xy 0.92388 -0.382683) (xy 0.83147 -0.55557) (xy 0.707107 -0.707107) (xy 0.55557 -0.83147) (xy 0.382683 -0.92388) (xy 0.19509 -0.980785) (xy 0 -1)) (width 0.1) (fill yes)))
-      {e2})
-    (pad "2" smd custom (at 4.4 4.7 {e1}) (size 1 1) (layers "B.Cu") (thermal_bridge_angle 90) (options (clearance outline) (anchor circle)) 
-      (primitives (gr_poly (pts (xy -0.19509 -0.980785) (xy -0.382683 -0.92388) (xy -0.55557 -0.83147) (xy -2.35557 0.21853) (xy -2.507107 0.342893) (xy -2.63147 0.49443) (xy -2.72388 0.667317) (xy -2.780785 0.85491) (xy -2.8 1.05) (xy -2.780785 1.24509) (xy -2.72388 1.432683) (xy -2.63147 1.60557) (xy -2.507107 1.757107) (xy -2.35557 1.88147) (xy -2.182683 1.97388) (xy -1.99509 2.030785) (xy -1.8 2.05) (xy -1.60491 2.030785) (xy -1.417317 1.97388) (xy -1.24443 1.88147) (xy 0.55557 0.83147) (xy 0.707107 0.707107) (xy 0.83147 0.55557) (xy 0.92388 0.382683) (xy 0.980785 0.19509) (xy 1 0) (xy 0.980785 -0.19509) (xy 0.92388 -0.382683) (xy 0.83147 -0.55557) (xy 0.707107 -0.707107) (xy 0.55557 -0.83147) (xy 0.382683 -0.92388) (xy 0.19509 -0.980785) (xy 0 -1)) (width 0.1) (fill yes)))
-      {e2})
-    "####,
-        e0 = p.net("from"),
-        e1 = n(p.rotation()),
-        e2 = p.net("to")
-    );
-
-    let switch_3dmodel = kicad_model(
-        p.text("switch_3dmodel_filename"),
-        model_offset,
-        [
-            p.component("switch_3dmodel_xyz_scale", 0),
-            p.component("switch_3dmodel_xyz_scale", 1),
-            p.component("switch_3dmodel_xyz_scale", 2),
-        ],
-        model_rotation,
-        "    ",
-    );
-
-    let hotswap_3dmodel = kicad_model(
-        p.text("hotswap_3dmodel_filename"),
-        [
-            p.component("hotswap_3dmodel_xyz_offset", 0),
-            p.component("hotswap_3dmodel_xyz_offset", 1),
-            p.component("hotswap_3dmodel_xyz_offset", 2),
-        ],
-        [
-            p.component("hotswap_3dmodel_xyz_scale", 0),
-            p.component("hotswap_3dmodel_xyz_scale", 1),
-            p.component("hotswap_3dmodel_xyz_scale", 2),
-        ],
-        [
-            p.component("hotswap_3dmodel_xyz_rotation", 0),
-            p.component("hotswap_3dmodel_xyz_rotation", 1),
-            p.component("hotswap_3dmodel_xyz_rotation", 2),
-        ],
-        "\t  ",
-    );
-
-    let keycap_3dmodel = kicad_model(
-        p.text("keycap_3dmodel_filename"),
-        [
-            p.component("keycap_3dmodel_xyz_offset", 0),
-            p.component("keycap_3dmodel_xyz_offset", 1),
-            p.component("keycap_3dmodel_xyz_offset", 2),
-        ],
-        [
-            p.component("keycap_3dmodel_xyz_scale", 0),
-            p.component("keycap_3dmodel_xyz_scale", 1),
-            p.component("keycap_3dmodel_xyz_scale", 2),
-        ],
-        [
-            p.component("keycap_3dmodel_xyz_rotation", 0),
-            p.component("keycap_3dmodel_xyz_rotation", 1),
-            p.component("keycap_3dmodel_xyz_rotation", 2),
-        ],
-        "\t  ",
-    );
-
-    const COMMON_BOTTOM: &str = r####"
-  )
-    "####;
-
-    let (side, reversible) = (p.side(), p.flag("reversible"));
-    let mut out = common_top;
     if p.flag("include_corner_marks") {
-        out += CORNER_MARKS;
+        w.style(StrokeStyle::StrokeLayer)
+            .draw("Dwgs.User", "0.15", CORNER_MARKS_KS);
     }
     if p.flag("include_keycap") {
-        out += &keycap_marks;
+        emit_keycap_rect(&mut w, p, StrokeStyle::LayerStroke);
     }
     if p.flag("include_led_outline") {
-        out += &led_outline;
+        let (x1, x2) = if side == "B" {
+            (-3.2, 1.8)
+        } else {
+            (-1.8, 3.2)
+        };
+        w.style(StrokeStyle::StrokeLayer).rect(
+            [x1, -6.3, x2, -4.05],
+            "Dwgs.User",
+            0.15,
+            Some("none"),
+        );
     }
     if p.flag("include_stem_outline") {
-        out += STEM_OUTLINE;
-        out += STEM_CROSS_OUTLINE;
+        w.style(StrokeStyle::StrokeLayer)
+            .draw("Dwgs.User", "0.001", STEM_LEFT)
+            .draw_mx("Dwgs.User", "0.001", STEM_LEFT)
+            .draw("Dwgs.User", "0", STEM_CROSS);
     }
     if hotswap {
+        let (from_net, to_net) = (p.net("from"), p.net("to"));
         if reversible || side == "F" {
-            out += &hotswap_front;
+            let ow = p.number("outer_pad_width_front");
+            w.tht(
+                if reversible { "" } else { "1" },
+                "circle",
+                [-2.6, 5.75],
+                [3.5, 3.5],
+                Drill::Circle(3.0),
+                Some(from_net),
+            )
+            .tht(
+                "2",
+                "circle",
+                [4.4, 4.7],
+                [3.5, 3.5],
+                Drill::Circle(3.0),
+                Some(to_net),
+            )
+            .smd_r(
+                "2",
+                [7.35 - (2.6 - ow) / 2.0, 4.7],
+                [ow + 1.4, 2.5],
+                "\"F.Cu\"",
+                0.1,
+                Some(to_net),
+            )
+            .smd_r(
+                "",
+                [8.05 - (2.6 - ow) / 2.0, 4.7],
+                [ow, 2.5],
+                "\"F.Paste\" \"F.Mask\"",
+                0.1,
+                None,
+            );
+            if !reversible {
+                w.smd_r(
+                    "1",
+                    [-5.55, 5.75],
+                    [4.0, 2.5],
+                    "\"F.Cu\"",
+                    0.1,
+                    Some(from_net),
+                )
+                .smd_r(
+                    "",
+                    [-6.25, 5.75],
+                    [2.6, 2.5],
+                    "\"F.Paste\" \"F.Mask\"",
+                    0.1,
+                    None,
+                );
+            } else {
+                w.smd_r(
+                    "1",
+                    [-6.25, 5.75],
+                    [2.6, 2.5],
+                    "\"F.Cu\" \"F.Paste\" \"F.Mask\"",
+                    0.1,
+                    Some(from_net),
+                );
+            }
             if p.flag("include_socket_silks") {
-                out += &hotswap_silk_front;
+                w.style(StrokeStyle::StrokeLayer)
+                    .draw("F.SilkS", "0.15", SILK_F);
+                if !reversible {
+                    w.draw("F.SilkS", "0.15", "A -5.025 3.675 -4.995711 3.604289 -4.925 3.575; -5.025 4.275 -5.025 3.675; -4.325 3.575 -4.925 3.575");
+                }
             }
             if p.flag("include_socket_fabs") {
-                out += HOTSWAP_FAB_FRONT;
+                w.style(StrokeStyle::StrokeLayer)
+                    .draw("F.Fab", "0.001", FAB_F);
             }
         }
         if reversible || side == "B" {
-            out += &hotswap_back;
+            let ow = p.number("outer_pad_width_back");
+            w.tht(
+                "1",
+                "circle",
+                [-4.4, 4.7],
+                [3.5, 3.5],
+                Drill::Circle(3.0),
+                Some(from_net),
+            )
+            .tht(
+                if reversible { "" } else { "2" },
+                "circle",
+                [2.6, 5.75],
+                [3.5, 3.5],
+                Drill::Circle(3.0),
+                Some(to_net),
+            )
+            .smd_r(
+                "1",
+                [-7.35 + (2.6 - ow) / 2.0, 4.7],
+                [ow + 1.4, 2.5],
+                "\"B.Cu\"",
+                0.1,
+                Some(from_net),
+            )
+            .smd_r(
+                "",
+                [-8.05 + (2.6 - ow) / 2.0, 4.7],
+                [ow, 2.5],
+                "\"B.Paste\" \"B.Mask\"",
+                outer_pad_rratio(2.5, ow),
+                None,
+            );
+            if !reversible {
+                w.smd_r("2", [5.55, 5.75], [4.0, 2.5], "\"B.Cu\"", 0.1, Some(to_net))
+                    .smd_r(
+                        "",
+                        [6.25, 5.75],
+                        [2.6, 2.5],
+                        "\"B.Paste\" \"B.Mask\"",
+                        0.1,
+                        None,
+                    );
+            } else {
+                w.smd_r(
+                    "2",
+                    [6.25, 5.75],
+                    [2.6, 2.5],
+                    "\"B.Cu\" \"B.Paste\" \"B.Mask\"",
+                    0.1,
+                    Some(to_net),
+                );
+            }
             if p.flag("include_socket_silks") {
-                out += &hotswap_silk_back;
+                w.style(StrokeStyle::StrokeLayer)
+                    .draw("B.SilkS", "0.15", SILK_B);
+                if !reversible {
+                    w.draw("B.SilkS", "0.15", "A 4.925 3.575 4.995711 3.604289 5.025 3.675; 5.025 3.675 5.025 4.275; 4.925 3.575 4.325 3.575");
+                }
             }
             if p.flag("include_socket_fabs") {
-                out += HOTSWAP_FAB_BACK;
+                w.style(StrokeStyle::StrokeLayer)
+                    .draw("B.Fab", "0.001", FAB_B);
             }
         }
-        if !p.text("hotswap_3dmodel_filename").is_empty() {
-            out += &hotswap_3dmodel;
-        }
+        w.model_p(
+            p,
+            "hotswap",
+            c3("hotswap_3dmodel_xyz_offset"),
+            c3("hotswap_3dmodel_xyz_rotation"),
+        );
     }
     if p.flag("solder") {
+        let (fn_, tn) = (p.net("from"), p.net("to"));
         if reversible && p.flag("include_custom_solder_pads") {
-            out += if hotswap {
-                &solder_custom_reversible_top
+            let (y47, y575, left_mx) = if hotswap {
+                (-4.7, -5.75, false)
             } else {
-                &solder_custom_reversible_bottom
+                (4.7, 5.75, true)
             };
+            w.tht_at(
+                "",
+                "circle",
+                ([-4.4, y47], None),
+                [1.8, 1.8],
+                Drill::Circle(1.25),
+                (LAYERS_ALL, Some(fn_)),
+            )
+            .tht_at(
+                "",
+                "circle",
+                ([-2.6, y575], None),
+                [1.8, 1.8],
+                Drill::Circle(1.25),
+                (LAYERS_ALL, Some(fn_)),
+            );
+            let p1 = if hotswap { [-2.6, -5.75] } else { [-4.4, 4.7] };
+            let p2 = if hotswap { [2.6, -5.75] } else { [4.4, 4.7] };
+            for l in ["F.Cu", "B.Cu"] {
+                push_custom_solder_pad(&mut w, "1", p1, rot, l, fn_, left_mx);
+            }
+            w.tht_at(
+                "",
+                "circle",
+                ([2.6, y575], None),
+                [1.8, 1.8],
+                Drill::Circle(1.25),
+                (LAYERS_ALL, Some(tn)),
+            )
+            .tht_at(
+                "",
+                "circle",
+                ([4.4, y47], None),
+                [1.8, 1.8],
+                Drill::Circle(1.25),
+                (LAYERS_ALL, Some(tn)),
+            );
+            for l in ["F.Cu", "B.Cu"] {
+                push_custom_solder_pad(&mut w, "2", p2, rot, l, tn, !left_mx);
+            }
         } else {
             if reversible || side == "F" {
-                out += &solder_front;
+                w.tht(
+                    "1",
+                    "circle",
+                    [-4.4, solder_y_sign * 4.7],
+                    [2.1, 2.1],
+                    Drill::Circle(1.25),
+                    Some(fn_),
+                )
+                .tht(
+                    "2",
+                    "circle",
+                    [2.6, solder_y_sign * 5.75],
+                    [2.1, 2.1],
+                    Drill::Circle(1.25),
+                    Some(tn),
+                );
             }
             if reversible || side == "B" {
-                out += &solder_back;
+                w.tht(
+                    "1",
+                    "circle",
+                    [-2.6, solder_y_sign * 5.75],
+                    [2.1, 2.1],
+                    Drill::Circle(1.25),
+                    Some(fn_),
+                )
+                .tht(
+                    "2",
+                    "circle",
+                    [4.4, solder_y_sign * 4.7],
+                    [2.1, 2.1],
+                    Drill::Circle(1.25),
+                    Some(tn),
+                );
             }
         }
     }
-    if !p.text("switch_3dmodel_filename").is_empty() {
-        out += &switch_3dmodel;
-    }
-    if !p.text("keycap_3dmodel_filename").is_empty() {
-        out += &keycap_3dmodel;
-    }
-    out += COMMON_BOTTOM;
-    Ok(out)
+    w.model_p(p, "switch", model_off, model_rot)
+        .model_p(
+            p,
+            "keycap",
+            c3("keycap_3dmodel_xyz_offset"),
+            c3("keycap_3dmodel_xyz_rotation"),
+        )
+        .raw("\n  )\n");
+    Ok(w.finish())
 }

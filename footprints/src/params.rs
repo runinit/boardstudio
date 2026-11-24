@@ -114,6 +114,122 @@ impl ParamSpec {
     pub const SIDE: ParamSpec = ParamSpec::string("side", "F");
 }
 
+/// Declarative builder for generator parameter tables preserving exact declaration order.
+#[allow(unused_macros)]
+macro_rules! param_specs {
+    (@acc [$($done:expr,)*]) => {
+        &[$($done),*]
+    };
+    (@acc [$($done:expr,)*] ,) => {
+        &[$($done),*]
+    };
+    (@acc [$($done:expr,)*] side $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [$($done,)* $crate::params::ParamSpec::SIDE,]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] str($name:expr, $def:expr $(,)?) $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [$($done,)* $crate::params::ParamSpec::string($name, $def),]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] bool($name:expr, $def:expr $(,)?) $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [$($done,)* $crate::params::ParamSpec::boolean($name, $def),]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] num($name:expr, $def:expr $(,)?) $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [$($done,)* $crate::params::ParamSpec::number($name, $def),]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] net($name:expr $(,)?) $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [$($done,)* $crate::params::ParamSpec::net($name),]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] net($name:expr, $def:expr $(,)?) $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [$($done,)* $crate::params::ParamSpec::net_default($name, $def),]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] arr($name:expr, $json:expr $(,)?) $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [$($done,)* $crate::params::ParamSpec::array($name, $json),]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] nets[$($name:expr),+ $(,)?] $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [$($done,)* $($crate::params::ParamSpec::net($name),)+]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] net_defaults[$(($name:expr, $def:expr $(,)?)),+ $(,)?] $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [$($done,)* $($crate::params::ParamSpec::net_default($name, $def),)+]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] strs[$(($name:expr, $def:expr $(,)?)),+ $(,)?] $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [$($done,)* $($crate::params::ParamSpec::string($name, $def),)+]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] model_c($pfx:literal, $fd:expr, $od:expr, $rd:expr, $sd:expr $(,)?) $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [
+                $($done,)*
+                $crate::params::ParamSpec::string(concat!($pfx, "_3dmodel_filename"), $fd),
+                $crate::params::ParamSpec::array(concat!($pfx, "_3dmodel_xyz_offset"), $od),
+                $crate::params::ParamSpec::array(concat!($pfx, "_3dmodel_xyz_rotation"), $rd),
+                $crate::params::ParamSpec::array(concat!($pfx, "_3dmodel_xyz_scale"), $sd),
+            ]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] model_i($pfx:literal, $fd:expr $(,)?) $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [
+                $($done,)*
+                $crate::params::ParamSpec::string(concat!($pfx, "_3dmodel_filename"), $fd),
+                $crate::params::ParamSpec::array(concat!($pfx, "_3dmodel_xyz_scale"), "[]"),
+                $crate::params::ParamSpec::array(concat!($pfx, "_3dmodel_xyz_rotation"), "[]"),
+                $crate::params::ParamSpec::array(concat!($pfx, "_3dmodel_xyz_offset"), "[]"),
+            ]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] model_is($pfx:literal, $fd:expr $(,)?) $(, $($rest:tt)*)?) => {
+        $crate::params::param_specs!(
+            @acc [
+                $($done,)*
+                $crate::params::ParamSpec::string(concat!($pfx, "_3dmodel_filename"), $fd),
+                $crate::params::ParamSpec::string(concat!($pfx, "_3dmodel_side"), ""),
+                $crate::params::ParamSpec::array(concat!($pfx, "_3dmodel_xyz_scale"), "[]"),
+                $crate::params::ParamSpec::array(concat!($pfx, "_3dmodel_xyz_rotation"), "[]"),
+                $crate::params::ParamSpec::array(concat!($pfx, "_3dmodel_xyz_offset"), "[]"),
+            ]
+            $($($rest)*)?
+        )
+    };
+    (@acc [$($done:expr,)*] $($bad:tt)+) => {
+        compile_error!(concat!("invalid param_specs! entry: ", stringify!($($bad)+)))
+    };
+    ($($items:tt)*) => {
+        $crate::params::param_specs!(@acc [] $($items)*)
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use param_specs;
+
 /// A saved parameter value that a generator's declared schema does not accept.
 ///
 /// Null is absent, as it is at render, so it is never a problem.

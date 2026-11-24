@@ -9,17 +9,13 @@
 //! printed "undefined"; the label is now empty.
 use crate::Result;
 use crate::context::RenderContext;
-use crate::generators::util::json_string;
-use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::generators::util::CROSSHAIR;
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
+use crate::sexpr_writer::SexprWriter;
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 3] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "P"),
-    ParamSpec::boolean("enabled", true),
-];
+static PARAMS: &[ParamSpec] = param_specs!(side, str("designator", "P"), bool("enabled", true));
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/utility_point_debugger",
@@ -27,7 +23,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Utility,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@infused-kim + @ceoloide improvements",
@@ -39,33 +35,21 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     if !p.flag("enabled") {
         return Ok(String::new());
     }
-    Ok(format!(
-        r#"
-  (footprint "ceoloide:utility_point_debugger"
-    (layer "F.Cu")
-    {at}
-    (property "Reference" {reference}
-      (at 0 2)
-      (layer "Dwgs.User")
-      {hide}
-      (effects (font (size 1 1) (thickness 0.15)))
-    )
-    (fp_line (start -0.6 0) (end 0.6 0) (layer "Dwgs.User") (stroke (width 0.05) (type solid)))
-    (fp_line (start 0 -0.6) (end 0 0.6) (layer "Dwgs.User") (stroke (width 0.05) (type solid)))
-    (fp_line (start 0.6 0) (end 0.5 -0.1) (layer "Dwgs.User") (stroke (width 0.05) (type solid)))
-    (fp_line (start 0.6 0) (end 0.5 0.1) (layer "Dwgs.User") (stroke (width 0.05) (type solid)))
-    (fp_line (start 0 -0.6) (end 0.1 -0.5) (layer "Dwgs.User") (stroke (width 0.05) (type solid)))
-    (fp_line (start 0 -0.6) (end -0.1 -0.5) (layer "Dwgs.User") (stroke (width 0.05) (type solid)))
-    (fp_text user ""
-      (at -0.3 -0.05 {rotation})
-      (layer "Dwgs.User")
-      (effects (font (size 0.0254 0.0254) (thickness 0.001)))
-    )
-  )
-"#,
-        at = p.at(),
-        reference = json_string(p.reference()),
-        hide = p.ref_hide(),
-        rotation = n(p.rotation()),
-    ))
+    let mut w = SexprWriter::kicad7(1024, p.rotation());
+    w.fp_head("ceoloide:utility_point_debugger", "F.Cu", p)
+        .raw("\n  (property \"Reference\"")
+        .quoted(p.reference())
+        .raw(" (at 0 2) (layer \"Dwgs.User\") (effects (font (size 1 1) (thickness 0.15))))")
+        .draw("Dwgs.User", "0.05", CROSSHAIR)
+        .text_ex(
+            "user",
+            "",
+            true,
+            ([-0.3, -0.05], Some(p.rotation())),
+            "Dwgs.User",
+            [0.0254, 0.0254, 0.001],
+            (None, false),
+        )
+        .raw("\n)\n");
+    Ok(w.finish())
 }

@@ -14,22 +14,22 @@ use serde_json::Value;
 use crate::Result;
 use crate::context::RenderContext;
 use crate::error::GeneratorError;
-use crate::generators::util::yes_no;
-use crate::number::{js_number as n, js_to_number};
-use crate::params::ParamSpec;
+use crate::number::js_to_number;
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
+use crate::sexpr_writer::SexprWriter;
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 8] = [
-    ParamSpec::SIDE,
-    ParamSpec::net_default("net", ""),
-    ParamSpec::number("width", 0.25),
-    ParamSpec::number("via_size", 0.6),
-    ParamSpec::number("via_drill", 0.3),
-    ParamSpec::boolean("locked", false),
-    ParamSpec::array("routes", "[]"),
-    ParamSpec::string("route", ""),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side,
+    net("net", ""),
+    num("width", 0.25),
+    num("via_size", 0.6),
+    num("via_drill", 0.3),
+    bool("locked", false),
+    arr("routes", "[]"),
+    str("route", ""),
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/utility_router",
@@ -37,7 +37,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Utility,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "MIT",
         author: "@yanshay + @ceoloide improvements",
@@ -45,142 +45,119 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     body: crate::registry::Body::Text(body),
 };
 
-type Position = [f64; 2];
-
 fn rejected(message: impl Into<String>) -> GeneratorError {
     GeneratorError::rejected(SPEC.source, None, message)
 }
 
 /// `(x y)`, `(x,y)` or `( x , y )` to numbers; missing numbers are NaN.
-fn parse_position(text: &str) -> Result<Position> {
-    let spaced = text.replace(' ', ",");
-    let mut collapsed = String::new();
-    for c in spaced.chars() {
-        if !(c == ',' && collapsed.ends_with(',')) {
-            collapsed.push(c);
-        }
-    }
-    let chars: Vec<char> = collapsed.chars().collect();
-    let mut json = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
+fn parse_position(text: &str) -> Result<[f64; 2]> {
+    let mut json = String::with_capacity(text.len());
+    let mut prev_comma = false;
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let ch = if c == ' ' { ',' } else { c };
+        match ch {
+            ',' if prev_comma => continue,
             '(' => {
                 json.push('[');
-                while chars.get(i + 1) == Some(&',') {
-                    i += 1;
-                }
+                prev_comma = true;
+                continue;
             }
             ',' if chars.get(i + 1) == Some(&')') => {}
             ')' => json.push(']'),
-            c => json.push(c),
+            other => json.push(other),
         }
-        i += 1;
+        prev_comma = ch == ',';
     }
-    let value: Value = serde_json::from_str(&json)
-        .map_err(|_| rejected(format!("Invalid position encountered: {json}")))?;
-    let Value::Array(items) = value else {
+    let Value::Array(items) = serde_json::from_str::<Value>(&json)
+        .map_err(|_| rejected(format!("Invalid position encountered: {json}")))?
+    else {
         return Err(rejected(format!("Invalid position encountered: {json}")));
     };
-    let number = |index: usize| match items.get(index) {
-        Some(Value::Number(value)) => value.as_f64().unwrap_or(f64::NAN),
-        Some(Value::String(text)) => js_to_number(text),
-        Some(Value::Bool(flag)) => f64::from(u8::from(*flag)),
+    let num_at = |i: usize| match items.get(i) {
+        Some(Value::Number(v)) => v.as_f64().unwrap_or(f64::NAN),
+        Some(Value::String(s)) => js_to_number(s),
+        Some(Value::Bool(b)) => f64::from(u8::from(*b)),
         Some(Value::Null) => 0.0,
         _ => f64::NAN,
     };
-    Ok([number(0), number(1)])
+    Ok([num_at(0), num_at(1)])
 }
 
-fn traces(p: &RenderContext<'_>, route: &str, net: u32) -> Result<String> {
+fn push_traces(w: &mut SexprWriter, p: &RenderContext<'_>, route: &str, net: u32) -> Result<()> {
     let chars: Vec<char> = route.chars().collect();
-    let locked = yes_no(p.flag("locked"));
-    let mut out = String::new();
+    let locked = Some(p.flag("locked"));
+    let (width, via_size, via_drill) = (
+        p.number("width"),
+        p.number("via_size"),
+        p.number("via_drill"),
+    );
     let mut layer: Option<&str> = None;
-    let mut start: Option<Position> = None;
+    let mut start: Option<[f64; 2]> = None;
     let mut i = 0;
     while i < chars.len() {
-        match chars[i].to_lowercase().to_string().as_str() {
-            "f" => layer = Some("F.Cu"),
-            "b" => layer = Some("B.Cu"),
-            "v" => {
-                let Some(position) = start else {
-                    return Err(rejected(
-                        "Can't place via when position is not set, use (x,y) to set position",
-                    ));
-                };
-                out.push_str(&format!(
-                    "\n  (via\n    (at {})\n    (size {})\n    (drill {})\n    (layers \"F.Cu\" \"B.Cu\")\n    (locked {locked})\n    (net {net})\n  )\n",
-                    p.eaxy(position[0], position[1]),
-                    n(p.number("via_size")),
-                    n(p.number("via_drill")),
-                ));
+        match chars[i].to_ascii_lowercase() {
+            'f' => layer = Some("F.Cu"),
+            'b' => layer = Some("B.Cu"),
+            'v' => {
+                let pos = start.ok_or_else(|| {
+                    rejected("Can't place via when position is not set, use (x,y) to set position")
+                })?;
+                w.via(p, pos, [via_size, via_drill], locked, net);
                 layer = match layer {
                     Some("F.Cu") => Some("B.Cu"),
                     Some("B.Cu") => Some("F.Cu"),
                     other => other,
                 };
             }
-            "(" => {
-                let mut tuple = String::from("(");
-                i += 1;
-                while i < chars.len() {
-                    tuple.push(chars[i]);
-                    if chars[i] == ')' {
-                        break;
-                    }
+            '(' => {
+                let begin = i;
+                while i + 1 < chars.len() && chars[i] != ')' {
                     i += 1;
                 }
-                let position = parse_position(&tuple)?;
+                let tuple: String = chars[begin..=i].iter().collect();
+                let pos = parse_position(&tuple)?;
                 if let Some(from) = start {
-                    let Some(layer) = layer else {
-                        return Err(rejected(
-                            "Can't place segment before layer is set, use 'f' or 'b', to set starting layer",
-                        ));
-                    };
-                    out.push_str(&format!(
-                        "\n  (segment\n    (start {})\n    (end {})\n    (width {})\n    (locked {locked})\n    (layer {layer})\n    (net {net})\n  )\n",
-                        p.eaxy(from[0], from[1]),
-                        p.eaxy(position[0], position[1]),
-                        n(p.number("width")),
-                    ));
+                    let l = layer.ok_or_else(|| rejected("Can't place segment before layer is set, use 'f' or 'b', to set starting layer"))?;
+                    w.seg(p, from, pos, width, (l, locked), net);
                 }
-                start = Some(position);
+                start = Some(pos);
             }
-            "<" => {
+            '<' => {
                 return Err(rejected(format!(
                     "Global nets are not yet supported (character position {i}). See https://github.com/ergogen/ergogen/pull/109"
                 )));
             }
-            "x" | "|" => start = None,
-            " " => {}
-            other => {
+            'x' | '|' => start = None,
+            ' ' => {}
+            _ => {
                 return Err(rejected(format!(
-                    "Unsupported character '{other}' at position {i}."
+                    "Unsupported character '{}' at position {i}.",
+                    chars[i]
                 )));
             }
         }
         i += 1;
     }
-    Ok(out)
+    Ok(())
 }
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     let net = p.net("net").index;
-    let mut combined = String::new();
+    let mut w = SexprWriter::kicad5(1024, 0.0);
     let route = p.text("route");
     if !route.is_empty() {
-        combined.push_str(&traces(p, route, net)?);
+        push_traces(&mut w, p, route, net)?;
     }
-    for route in p.list("routes") {
-        let Value::String(route) = route else {
+    for entry in p.list("routes") {
+        let Value::String(s) = entry else {
             return Err(GeneratorError::InvalidParameter {
                 generator: SPEC.source.to_owned(),
                 parameter: "routes".to_owned(),
                 expected: "a list of text",
             });
         };
-        combined.push_str(&traces(p, route, net)?);
+        push_traces(&mut w, p, s, net)?;
     }
-    Ok(combined)
+    Ok(w.finish())
 }

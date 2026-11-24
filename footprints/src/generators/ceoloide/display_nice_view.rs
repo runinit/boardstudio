@@ -6,53 +6,22 @@
 //! Author: @infused-kim + @ceoloide improvements
 use super::display_shared;
 use crate::Result;
-use crate::context::NetRef;
-use crate::context::RenderContext;
-use crate::generators::util::json_string;
-use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::context::{NetRef, RenderContext};
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
+use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 28] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "DISP"),
-    ParamSpec::boolean("reversible", false),
-    ParamSpec::boolean("include_traces", true),
-    ParamSpec::number("gnd_trace_width", 0.25),
-    ParamSpec::number("signal_trace_width", 0.25),
-    ParamSpec::boolean("invert_jumpers_position", false),
-    ParamSpec::boolean("invert_labels_position", false),
-    ParamSpec::boolean("include_silkscreen", true),
-    ParamSpec::boolean("include_labels", true),
-    ParamSpec::boolean("include_courtyard", true),
-    ParamSpec::string(
-        "niceview_3dmodel_filename",
-        "${KIPRJMOD}/models/boardstudio/infused-kim/Nice_View.step",
-    ),
-    ParamSpec::array("niceview_3dmodel_xyz_offset", "[]"),
-    ParamSpec::array("niceview_3dmodel_xyz_rotation", "[]"),
-    ParamSpec::array("niceview_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::string(
-        "pin_socket_3dmodel_filename",
-        "${KIPRJMOD}/models/boardstudio/kicad/PinSocket_1x05_P2.54mm_Vertical.step",
-    ),
-    ParamSpec::array("pin_socket_3dmodel_xyz_offset", "[]"),
-    ParamSpec::array("pin_socket_3dmodel_xyz_rotation", "[]"),
-    ParamSpec::array("pin_socket_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::string(
-        "pin_header_3dmodel_filename",
-        "${KIPRJMOD}/models/boardstudio/infused-kim/PinHeader_2.54mm_1x-5.step",
-    ),
-    ParamSpec::array("pin_header_3dmodel_xyz_offset", "[]"),
-    ParamSpec::array("pin_header_3dmodel_xyz_rotation", "[]"),
-    ParamSpec::array("pin_header_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::net_default("MOSI", "MOSI"),
-    ParamSpec::net_default("SCK", "SCK"),
-    ParamSpec::net_default("VCC", "VCC"),
-    ParamSpec::net_default("GND", "GND"),
-    ParamSpec::net_default("CS", "CS"),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side, str("designator", "DISP"), bool("reversible", false), bool("include_traces", true),
+    num("gnd_trace_width", 0.25), num("signal_trace_width", 0.25), bool("invert_jumpers_position", false),
+    bool("invert_labels_position", false), bool("include_silkscreen", true), bool("include_labels", true),
+    bool("include_courtyard", true),
+    model_c("niceview", "${KIPRJMOD}/models/boardstudio/infused-kim/Nice_View.step", "[]", "[]", "[1,1,1]"),
+    model_c("pin_socket", "${KIPRJMOD}/models/boardstudio/kicad/PinSocket_1x05_P2.54mm_Vertical.step", "[]", "[]", "[1,1,1]"),
+    model_c("pin_header", "${KIPRJMOD}/models/boardstudio/infused-kim/PinHeader_2.54mm_1x-5.step", "[]", "[]", "[1,1,1]"),
+    net_defaults[("MOSI", "MOSI"), ("SCK", "SCK"), ("VCC", "VCC"), ("GND", "GND"), ("CS", "CS")],
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/display_nice_view",
@@ -60,7 +29,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Custom,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@infused-kim + @ceoloide improvements",
@@ -68,39 +37,34 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     body: crate::registry::Body::Text(body),
 };
 
+const SILK_F: &str = "-6.41 15.37 -6.41 18.03; 6.41 18.03 -6.41 18.03; 6.41 15.37 6.41 18.03; 6.41 15.37 -6.41 15.37";
+const SILK_B: &str = "6.41 15.37 6.41 18.03; 6.41 15.37 -6.41 15.37; 6.41 18.03 -6.41 18.03; -6.41 15.37 -6.41 18.03";
+const CRTYD: &str =
+    "6.88 14.9 6.88 18.45; 6.88 18.45 -6.82 18.45; -6.82 18.45 -6.82 14.9; -6.82 14.9 6.88 14.9";
+const BODY_DWGS: &str = "5.4 13.4 5.4 -11.9; -5.4 13.4 -5.4 -11.9; 5.4 -11.9 -5.4 -11.9; -5.4 13.4 5.4 13.4; -7 -18 7 -18; 7 18 -7 18; -7 18 -7 -18; 7 18 7 -18";
+
 fn body(p: &RenderContext<'_>) -> Result<String> {
     let (reversible, side) = (p.flag("reversible"), p.side());
     let dst_nets: Vec<NetRef> = ["MOSI", "SCK", "VCC", "GND", "CS"]
         .iter()
-        .map(|name| p.net(name).clone())
+        .map(|k| p.net(k).clone())
         .collect();
-    let local_nets: Vec<NetRef> = vec![
+    let local_nets = vec![
         p.local_net("1")?,
         p.local_net("2")?,
         p.net("VCC").clone(),
         p.local_net("4")?,
         p.local_net("5")?,
     ];
-    let display_shared::DisplayJumperNets {
-        dst_nets,
-        socket_nets,
-        jumpers_offset,
-        labels_offset,
-        jumpers_front_top,
-        jumpers_front_bottom,
-        jumpers_back_top,
-        jumpers_back_bottom,
-    } = display_shared::display_jumper_nets(p, dst_nets, local_nets);
-    let mut label_vcc_offset = 3.75;
-    if p.flag("invert_labels_position") {
-        label_vcc_offset = 0.0;
-    }
+    let dn = display_shared::display_jumper_nets(p, dst_nets, local_nets);
+    let label_vcc_off = if p.flag("invert_labels_position") {
+        0.0
+    } else {
+        3.75
+    };
 
     // Place the independently authored models on their shared five-pin row.
-    let socket_height = 8.5;
-    let display_height = socket_height + 1.8;
-    let header_height = socket_height - 2.0;
-    let back = side == "B";
+    let (socket_h, back) = (8.5, side == "B");
     for name in [
         "niceview_3dmodel_xyz_scale",
         "pin_socket_3dmodel_xyz_scale",
@@ -108,387 +72,196 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     ] {
         p.vec3(name)?;
     }
-    let display_offset = p.vec3("niceview_3dmodel_xyz_offset")?.unwrap_or(if back {
-        [7.0, 18.0, display_height]
+    let disp_off = p.vec3("niceview_3dmodel_xyz_offset")?.unwrap_or(if back {
+        [7.0, 18.0, socket_h + 1.8]
     } else {
-        [-7.0, -18.0, display_height]
+        [-7.0, -18.0, socket_h + 1.8]
     });
-    let display_rotation = p.vec3("niceview_3dmodel_xyz_rotation")?.unwrap_or([
+    let disp_rot = p.vec3("niceview_3dmodel_xyz_rotation")?.unwrap_or([
         0.0,
         0.0,
         if back { 180.0 } else { 0.0 },
     ]);
-    let header_offset = p.vec3("pin_header_3dmodel_xyz_offset")?.unwrap_or(if back {
-        [-0.0124, 16.732, header_height]
+    let hdr_off = p.vec3("pin_header_3dmodel_xyz_offset")?.unwrap_or(if back {
+        [-0.0124, 16.732, socket_h - 2.0]
     } else {
-        [0.0124, -16.732, header_height]
+        [0.0124, -16.732, socket_h - 2.0]
     });
-    let header_rotation = p.vec3("pin_header_3dmodel_xyz_rotation")?.unwrap_or([
+    let hdr_rot = p.vec3("pin_header_3dmodel_xyz_rotation")?.unwrap_or([
         0.0,
         0.0,
         if back { 90.0 } else { -90.0 },
     ]);
-    let socket_offset = p.vec3("pin_socket_3dmodel_xyz_offset")?.unwrap_or(if back {
+    let sock_off = p.vec3("pin_socket_3dmodel_xyz_offset")?.unwrap_or(if back {
         [5.08, 16.7, 0.0]
     } else {
         [-5.08, -16.7, 0.0]
     });
-    let socket_rotation = p.vec3("pin_socket_3dmodel_xyz_rotation")?.unwrap_or([
+    let sock_rot = p.vec3("pin_socket_3dmodel_xyz_rotation")?.unwrap_or([
         0.0,
         0.0,
         if back { 90.0 } else { -90.0 },
     ]);
 
-    let top = format!(
-        r####"
-  (footprint "ceoloide:display_nice_view"
-    (layer {e0}.Cu)
-    {e1}
-    (property "Reference" {e2}
-      (at 0 20 {e3})
-      (layer "{e0}.SilkS")
-      {e4}
-      (effects (font (size 1 1) (thickness 0.15)))
-    )
-    (attr exclude_from_pos_files exclude_from_bom)
-    "####,
-        e0 = p.side(),
-        e1 = p.at(),
-        e2 = json_string(p.reference()),
-        e3 = n(p.rotation()),
-        e4 = p.ref_hide()
-    );
+    let (rot, r90, r270) = (p.rotation(), 90.0 + p.rotation(), 270.0 + p.rotation());
+    let mut w = SexprWriter::kicad7(8192, rot);
+    w.raw("\n(footprint")
+        .quoted("ceoloide:display_nice_view")
+        .layer_tok(side_layer(side, "Cu"), false)
+        .atom(&p.at())
+        .ref_prop(p, [0.0, 20.0], Some(rot), side_layer(side, "SilkS"))
+        .atom("(attr exclude_from_pos_files exclude_from_bom)");
 
-    let front_silkscreen = String::from(
-        r####"
-    (fp_line (start -6.41 15.37) (end -6.41 18.03) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 6.41 18.03) (end -6.41 18.03) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 6.41 15.37) (end 6.41 18.03) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 6.41 15.37) (end -6.41 15.37) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    "####,
-    );
-
-    let front_courtyard = String::from(
-        r####"
-    (fp_line (start 6.88 14.9) (end 6.88 18.45) (layer "F.CrtYd") (stroke (width 0.15) (type solid)))
-    (fp_line (start 6.88 18.45) (end -6.82 18.45) (layer "F.CrtYd") (stroke (width 0.15) (type solid)))
-    (fp_line (start -6.82 18.45) (end -6.82 14.9) (layer "F.CrtYd") (stroke (width 0.15) (type solid)))
-    (fp_line (start -6.82 14.9) (end 6.88 14.9) (layer "F.CrtYd") (stroke (width 0.15) (type solid)))
-    "####,
-    );
-
-    let front_jumpers = format!(
-        r####"
-    (pad "14" smd rect (at -5.08 {e0} {e1}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e2})
-    (pad "15" smd rect (at -2.54 {e0} {e1}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e3})
-    (pad "16" smd rect (at 2.54 {e0} {e1}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e4})
-    (pad "17" smd rect (at 5.08 {e0} {e1}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e5})
-
-    (pad "10" smd rect (at -5.08 {e6} {e1}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e7})
-    (pad "11" smd rect (at -2.54 {e6} {e1}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e8})
-    (pad "12" smd rect (at 2.54 {e6} {e1}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e9})
-    (pad "13" smd rect (at 5.08 {e6} {e1}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e10})
-    "####,
-        e0 = n(14.05 + jumpers_offset),
-        e1 = n(90.0 + p.rotation()),
-        e2 = jumpers_front_top[0],
-        e3 = jumpers_front_top[1],
-        e4 = jumpers_front_top[3],
-        e5 = jumpers_front_top[4],
-        e6 = n(14.95 + jumpers_offset),
-        e7 = jumpers_front_bottom[0],
-        e8 = jumpers_front_bottom[1],
-        e9 = jumpers_front_bottom[3],
-        e10 = jumpers_front_bottom[4]
-    );
-
-    let back_silkscreen = String::from(
-        r####"
-    (fp_line (start 6.41 15.37) (end 6.41 18.03) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 6.41 15.37) (end -6.41 15.37) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 6.41 18.03) (end -6.41 18.03) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start -6.41 15.37) (end -6.41 18.03) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    "####,
-    );
-
-    let back_courtyard = String::from(
-        r####"
-    (fp_line (start 6.88 14.9) (end 6.88 18.45) (layer "B.CrtYd") (stroke (width 0.15) (type solid)))
-    (fp_line (start 6.88 18.45) (end -6.82 18.45) (layer "B.CrtYd") (stroke (width 0.15) (type solid)))
-    (fp_line (start -6.82 18.45) (end -6.82 14.9) (layer "B.CrtYd") (stroke (width 0.15) (type solid)))
-    (fp_line (start -6.82 14.9) (end 6.88 14.9) (layer "B.CrtYd") (stroke (width 0.15) (type solid)))
-    "####,
-    );
-
-    let back_jumpers = format!(
-        r####"
-    (pad "24" smd rect (at 5.08 {e0} {e1}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e2})
-    (pad "25" smd rect (at 2.54 {e0} {e1}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e3})
-    (pad "26" smd rect (at -2.54 {e0} {e1}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e4})
-    (pad "27" smd rect (at -5.08 {e0} {e1}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e5})
-
-    (pad "20" smd rect (at 5.08 {e6} {e1}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e7})
-    (pad "21" smd rect (at 2.54 {e6} {e1}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e8})
-    (pad "22" smd rect (at -2.54 {e6} {e1}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e9})
-    (pad "23" smd rect (at -5.08 {e6} {e1}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e10})
-    "####,
-        e0 = n(14.05 + jumpers_offset),
-        e1 = n(270.0 + p.rotation()),
-        e2 = jumpers_back_top[0],
-        e3 = jumpers_back_top[1],
-        e4 = jumpers_back_top[3],
-        e5 = jumpers_back_top[4],
-        e6 = n(14.95 + jumpers_offset),
-        e7 = jumpers_back_bottom[0],
-        e8 = jumpers_back_bottom[1],
-        e9 = jumpers_back_bottom[3],
-        e10 = jumpers_back_bottom[4]
-    );
-
-    let silkscreen_labels_front = format!(
-        r####"
-    (fp_text user "{e0}" (at -5.08 {e1} {e2}) (unlocked yes) (layer "F.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify {e3}))
-    )
-    (fp_text user "{e4}" (at -2.48 {e1} {e2}) (unlocked yes) (layer "F.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify {e5}))
-    )
-    (fp_text user "{e6}" (at 0.15 {e7} {e2}) (unlocked yes) (layer "F.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify {e5}))
-    )
-    (fp_text user "{e8}" (at 2.62 {e1} {e2}) (unlocked yes) (layer "F.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify {e5}))
-    )
-    (fp_text user "{e9}" (at 5.12 {e1} {e2}) (unlocked yes) (layer "F.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify {e5}))
-    )
-    "####,
-        e0 = dst_nets[0].name,
-        e1 = n(14.75 + labels_offset),
-        e2 = n(90.0 + p.rotation()),
-        e3 = if !(p.flag("invert_labels_position")) {
-            "right".to_string()
-        } else {
-            "left".to_string()
-        },
-        e4 = dst_nets[1].name,
-        e5 = if !(p.flag("invert_labels_position")) {
-            "right".to_string()
-        } else {
-            "left".to_string()
-        },
-        e6 = dst_nets[2].name,
-        e7 = n(14.75 + label_vcc_offset),
-        e8 = dst_nets[3].name,
-        e9 = dst_nets[4].name
-    );
-
-    let silkscreen_labels_back = format!(
-        r####"
-    (fp_text user "{e0}" (at 5.22 {e1} {e2}) (unlocked yes) (layer "B.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify {e3} mirror))
-    )
-    (fp_text user "{e4}" (at 2.72 {e1} {e2}) (unlocked yes) (layer "B.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify {e3} mirror))
-    )
-    (fp_text user "{e5}" (at 0.15 {e6} {e2}) (unlocked yes) (layer "B.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify {e3} mirror))
-    )
-    (fp_text user "{e7}" (at -2.38 {e1} {e2}) (unlocked yes) (layer "B.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify {e3} mirror))
-    )
-    (fp_text user "{e8}" (at -4.98 {e1} {e2}) (unlocked yes) (layer "B.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify {e3} mirror))
-    )
-    "####,
-        e0 = if reversible {
-            dst_nets[0].name.clone()
-        } else {
-            dst_nets[4].name.clone()
-        },
-        e1 = n(14.75 + labels_offset),
-        e2 = n(90.0 + p.rotation()),
-        e3 = if !(p.flag("invert_labels_position")) {
-            "left".to_string()
-        } else {
-            "right".to_string()
-        },
-        e4 = if p.flag("reversible") {
-            dst_nets[1].name.clone()
-        } else {
-            dst_nets[3].name.clone()
-        },
-        e5 = dst_nets[2].name.clone(),
-        e6 = n(14.75 + label_vcc_offset),
-        e7 = if p.flag("reversible") {
-            dst_nets[3].name.clone()
-        } else {
-            dst_nets[1].name.clone()
-        },
-        e8 = if p.flag("reversible") {
-            dst_nets[4].name.clone()
-        } else {
-            dst_nets[0].name.clone()
-        }
-    );
-
-    let niceview_3dmodel = display_shared::ceoloide_model(
-        p.text("niceview_3dmodel_filename"),
-        display_offset,
-        [
-            p.component("niceview_3dmodel_xyz_scale", 0),
-            p.component("niceview_3dmodel_xyz_scale", 1),
-            p.component("niceview_3dmodel_xyz_scale", 2),
-        ],
-        display_rotation,
-    );
-
-    let pin_socket_3dmodel = display_shared::ceoloide_model(
-        p.text("pin_socket_3dmodel_filename"),
-        socket_offset,
-        [
-            p.component("pin_socket_3dmodel_xyz_scale", 0),
-            p.component("pin_socket_3dmodel_xyz_scale", 1),
-            p.component("pin_socket_3dmodel_xyz_scale", 2),
-        ],
-        socket_rotation,
-    );
-
-    let pin_header_3dmodel = display_shared::ceoloide_model(
-        p.text("pin_header_3dmodel_filename"),
-        header_offset,
-        [
-            p.component("pin_header_3dmodel_xyz_scale", 0),
-            p.component("pin_header_3dmodel_xyz_scale", 1),
-            p.component("pin_header_3dmodel_xyz_scale", 2),
-        ],
-        header_rotation,
-    );
-
-    let bottom = format!(
-        r####"
-    (pad "1" thru_hole oval (at -5.08 16.7 {e0}) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") {e1})
-    (pad "2" thru_hole oval (at -2.54 16.7 {e0}) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") {e2})
-    (pad "3" thru_hole oval (at 0 16.7 {e0}) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") {e3})
-    (pad "4" thru_hole oval (at 2.54 16.7 {e0}) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") {e4})
-    (pad "5" thru_hole circle (at 5.08 16.7 {e0}) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") {e5})
-
-    (fp_line (start 5.4 13.4) (end 5.4 -11.9) (layer Dwgs.User) (stroke (width 0.15) (type solid)))
-    (fp_line (start -5.4 13.4) (end -5.4 -11.9) (layer Dwgs.User) (stroke (width 0.15) (type solid)))
-    (fp_line (start 5.4 -11.9) (end -5.4 -11.9) (layer Dwgs.User) (stroke (width 0.15) (type solid)))
-    (fp_line (start -5.4 13.4) (end 5.4 13.4) (layer Dwgs.User) (stroke (width 0.15) (type solid)))
-
-    (fp_line (start -7 -18) (end 7 -18) (layer Dwgs.User) (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 18) (end -7 18) (layer Dwgs.User) (stroke (width 0.15) (type solid)))
-    (fp_line (start -7 18) (end -7 -18) (layer Dwgs.User) (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 18) (end 7 -18) (layer Dwgs.User) (stroke (width 0.15) (type solid)))
-  )
-    "####,
-        e0 = n(270.0 + p.rotation()),
-        e1 = socket_nets[0],
-        e2 = socket_nets[1],
-        e3 = socket_nets[2],
-        e4 = socket_nets[3],
-        e5 = socket_nets[4]
-    );
-
-    let traces_bottom = format!(
-        r####"
-  (segment (start {e0}) (end {e1}) (width {e2}) (layer "F.Cu") (net {e3}))
-  (segment (start {e4}) (end {e5}) (width {e6}) (layer "F.Cu") (net {e7}))
-  (segment (start {e8}) (end {e9}) (width {e2}) (layer "F.Cu") (net {e10}))
-  (segment (start {e11}) (end {e12}) (width {e2}) (layer "F.Cu") (net {e13}))
-  (segment (start {e0}) (end {e1}) (width {e2}) (layer "B.Cu") (net {e3}))
-  (segment (start {e4}) (end {e5}) (width {e2}) (layer "B.Cu") (net {e7}))
-  (segment (start {e8}) (end {e9}) (width {e6}) (layer "B.Cu") (net {e10}))
-  (segment (start {e11}) (end {e12}) (width {e2}) (layer "B.Cu") (net {e13}))
-    "####,
-        e0 = p.eaxy(-5.08, 16.7),
-        e1 = p.eaxy(-5.08, 18.45),
-        e2 = n(p.number("signal_trace_width")),
-        e3 = socket_nets[0].index,
-        e4 = p.eaxy(-2.54, 16.7),
-        e5 = p.eaxy(-2.54, 18.45),
-        e6 = n(p.number("gnd_trace_width")),
-        e7 = socket_nets[1].index,
-        e8 = p.eaxy(2.54, 16.7),
-        e9 = p.eaxy(2.54, 18.45),
-        e10 = socket_nets[3].index,
-        e11 = p.eaxy(5.08, 16.7),
-        e12 = p.eaxy(5.08, 18.45),
-        e13 = socket_nets[4].index
-    );
-
-    let traces_top = format!(
-        r####"
-  (segment (start {e0}) (end {e1}) (width {e2}) (layer "F.Cu") (net {e3}))
-  (segment (start {e4}) (end {e5}) (width {e6}) (layer "F.Cu") (net {e7}))
-  (segment (start {e8}) (end {e9}) (width {e2}) (layer "F.Cu") (net {e10}))
-  (segment (start {e11}) (end {e12}) (width {e2}) (layer "F.Cu") (net {e13}))
-  (segment (start {e0}) (end {e1}) (width {e2}) (layer "B.Cu") (net {e3}))
-  (segment (start {e4}) (end {e5}) (width {e2}) (layer "B.Cu") (net {e7}))
-  (segment (start {e8}) (end {e9}) (width {e6}) (layer "B.Cu") (net {e10}))
-  (segment (start {e11}) (end {e12}) (width {e2}) (layer "B.Cu") (net {e13}))
-    "####,
-        e0 = p.eaxy(-5.08, 16.7),
-        e1 = p.eaxy(-5.08, 14.95),
-        e2 = n(p.number("signal_trace_width")),
-        e3 = socket_nets[0].index,
-        e4 = p.eaxy(-2.54, 16.7),
-        e5 = p.eaxy(-2.54, 14.95),
-        e6 = n(p.number("gnd_trace_width")),
-        e7 = socket_nets[1].index,
-        e8 = p.eaxy(2.54, 16.7),
-        e9 = p.eaxy(2.54, 14.95),
-        e10 = socket_nets[3].index,
-        e11 = p.eaxy(5.08, 16.7),
-        e12 = p.eaxy(5.08, 14.95),
-        e13 = socket_nets[4].index
-    );
-
-    let mut out = top;
+    let (jf, jb) = if !p.flag("invert_labels_position") {
+        ("right", "left mirror")
+    } else {
+        ("left", "right mirror")
+    };
     if side == "F" || reversible {
         if p.flag("include_silkscreen") {
-            out += &front_silkscreen;
+            w.draw("F.SilkS", "0.12", SILK_F);
             if p.flag("include_labels") {
-                out += &silkscreen_labels_front;
+                for (i, (x, y)) in [
+                    (-5.08, 14.75 + dn.labels_offset),
+                    (-2.48, 14.75 + dn.labels_offset),
+                    (0.15, 14.75 + label_vcc_off),
+                    (2.62, 14.75 + dn.labels_offset),
+                    (5.12, 14.75 + dn.labels_offset),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    w.text_ex(
+                        "user",
+                        &dn.dst_nets[i].name,
+                        true,
+                        ([x, y], Some(r90)),
+                        "F.SilkS",
+                        [1.0, 1.0, 0.15],
+                        (Some(jf), true),
+                    );
+                }
             }
         }
         if p.flag("include_courtyard") {
-            out += &front_courtyard;
+            w.draw("F.CrtYd", "0.15", CRTYD);
         }
     }
     if side == "B" || reversible {
         if p.flag("include_silkscreen") {
-            out += &back_silkscreen;
+            w.draw("B.SilkS", "0.12", SILK_B);
             if p.flag("include_labels") {
-                out += &silkscreen_labels_back;
+                for (i, (x, y)) in [
+                    (5.22, 14.75 + dn.labels_offset),
+                    (2.72, 14.75 + dn.labels_offset),
+                    (0.15, 14.75 + label_vcc_off),
+                    (-2.38, 14.75 + dn.labels_offset),
+                    (-4.98, 14.75 + dn.labels_offset),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let ni = if reversible { i } else { 4 - i };
+                    w.text_ex(
+                        "user",
+                        &dn.dst_nets[ni].name,
+                        true,
+                        ([x, y], Some(r90)),
+                        "B.SilkS",
+                        [1.0, 1.0, 0.15],
+                        (Some(jb), true),
+                    );
+                }
             }
         }
         if p.flag("include_courtyard") {
-            out += &back_courtyard;
+            w.draw("B.CrtYd", "0.15", CRTYD);
         }
     }
     if reversible {
-        out += &front_jumpers;
-        out += &back_jumpers;
+        let ys = [14.05 + dn.jumpers_offset, 14.95 + dn.jumpers_offset];
+        w.rot(r90);
+        display_shared::emit_jumper_row_pair(
+            &mut w,
+            &[-5.08, -2.54, 2.54, 5.08],
+            ys,
+            "\"F.Cu\" \"F.Paste\" \"F.Mask\"",
+            (["14", "15", "16", "17"], ["10", "11", "12", "13"]),
+            (
+                [
+                    &dn.jumpers_front_top[0],
+                    &dn.jumpers_front_top[1],
+                    &dn.jumpers_front_top[3],
+                    &dn.jumpers_front_top[4],
+                ],
+                [
+                    &dn.jumpers_front_bottom[0],
+                    &dn.jumpers_front_bottom[1],
+                    &dn.jumpers_front_bottom[3],
+                    &dn.jumpers_front_bottom[4],
+                ],
+            ),
+        );
+        w.rot(r270);
+        display_shared::emit_jumper_row_pair(
+            &mut w,
+            &[5.08, 2.54, -2.54, -5.08],
+            ys,
+            "\"B.Cu\" \"B.Paste\" \"B.Mask\"",
+            (["24", "25", "26", "27"], ["20", "21", "22", "23"]),
+            (
+                [
+                    &dn.jumpers_back_top[0],
+                    &dn.jumpers_back_top[1],
+                    &dn.jumpers_back_top[3],
+                    &dn.jumpers_back_top[4],
+                ],
+                [
+                    &dn.jumpers_back_bottom[0],
+                    &dn.jumpers_back_bottom[1],
+                    &dn.jumpers_back_bottom[3],
+                    &dn.jumpers_back_bottom[4],
+                ],
+            ),
+        );
     }
-    if !p.text("niceview_3dmodel_filename").is_empty() {
-        out += &niceview_3dmodel;
+    w.model_p(p, "niceview", disp_off, disp_rot)
+        .model_p(p, "pin_socket", sock_off, sock_rot)
+        .model_p(p, "pin_header", hdr_off, hdr_rot)
+        .rot(r270);
+    for (i, x) in [-5.08, -2.54, 0.0, 2.54, 5.08].into_iter().enumerate() {
+        w.tht(
+            ["1", "2", "3", "4", "5"][i],
+            if i == 4 { "circle" } else { "oval" },
+            [x, 16.7],
+            [1.7, 1.7],
+            Drill::Circle(1.0),
+            Some(&dn.socket_nets[i]),
+        );
     }
-    if !p.text("pin_socket_3dmodel_filename").is_empty() {
-        out += &pin_socket_3dmodel;
-    }
-    if !p.text("pin_header_3dmodel_filename").is_empty() {
-        out += &pin_header_3dmodel;
-    }
-    out += &bottom;
+    w.style(StrokeStyle::LayerStrokeBare)
+        .draw("Dwgs.User", "0.15", BODY_DWGS)
+        .raw("\n  )\n");
     if p.flag("include_traces") && reversible {
-        out += if p.flag("invert_jumpers_position") {
-            &traces_bottom
+        let y_end = if p.flag("invert_jumpers_position") {
+            18.45
         } else {
-            &traces_top
+            14.95
         };
+        display_shared::emit_display_traces(
+            &mut w,
+            p,
+            [-5.08, -2.54, 2.54, 5.08],
+            y_end,
+            [
+                dn.socket_nets[0].index,
+                dn.socket_nets[1].index,
+                dn.socket_nets[3].index,
+                dn.socket_nets[4].index,
+            ],
+            1,
+            2,
+        );
     }
-    Ok(out)
+    Ok(w.finish())
 }

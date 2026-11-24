@@ -19,6 +19,7 @@ pub mod number;
 pub mod params;
 pub mod registry;
 pub mod sexpr;
+pub(crate) mod sexpr_writer;
 pub mod types;
 
 pub use error::{GeneratorError, Result};

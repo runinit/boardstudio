@@ -9,12 +9,12 @@
 //! SPDX-License-Identifier: CC-BY-NC-SA-4.0
 //! Author: @infused-kim + @ceoloide improvements
 use crate::Result;
-use crate::context::RenderContext;
+use crate::context::{NetRef, RenderContext};
 use crate::error::GeneratorError;
-use crate::generators::util::json_string;
 use crate::number::js_number as n;
+use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 
-const PIN_NAMES: [[&str; 2]; 12] = [
+pub(crate) const PIN_NAMES: [[&str; 2]; 12] = [
     ["P1", "RAW"],
     ["P0", "GND"],
     ["GND", "RST"],
@@ -28,6 +28,15 @@ const PIN_NAMES: [[&str; 2]; 12] = [
     ["P8", "P16"],
     ["P9", "P10"],
 ];
+const BOARD_OUTLINE: &str = "-8.89 -16.51 8.89 -16.51; -8.89 -16.51 -8.89 16.57; 8.89 -16.51 8.89 16.57; -8.89 16.57 8.89 16.57";
+const SOCKET_SILK_F: &str = "6.29 -14.03 8.95 -14.03; 6.29 -14.03 6.29 16.57; 6.29 16.57 8.95 16.57; -6.29 -14.03 -6.29 16.57; 8.95 -14.03 8.95 16.57; -8.95 -14.03 -6.29 -14.03; -8.95 -14.03 -8.95 16.57; -8.95 16.57 -6.29 16.57";
+const SOCKET_SILK_B: &str = "-6.29 -14.03 -8.95 -14.03; -6.29 -14.03 -6.29 16.57; -6.29 16.57 -8.95 16.57; -8.95 -14.03 -8.95 16.57; 8.95 -14.03 6.29 -14.03; 8.95 -14.03 8.95 16.57; 8.95 16.57 6.29 16.57; 6.29 -14.03 6.29 16.57";
+const CHEV_OF: &str = "-0.5 -0.625 -0.25 -0.625 0.25 0 -0.25 0.625 -0.5 0.625";
+const CHEV_IF: &str = "-0.65 -0.625 0.5 -0.625 0.5 0.625 -0.65 0.625 -0.15 0";
+const CHEV_OB: &str = "-0.5 0.625 -0.25 0.625 0.25 0 -0.25 -0.625 -0.5 -0.625";
+const CHEV_IB: &str = "-0.65 0.625 0.5 0.625 0.5 -0.625 -0.65 -0.625 -0.15 0";
+const PAD_F: &str = "\"F.Cu\" \"F.Paste\" \"F.Mask\"";
+const PAD_B: &str = "\"B.Cu\" \"B.Paste\" \"B.Mask\"";
 
 pub(crate) fn pin_label(p: &RenderContext<'_>, pin: &str) -> String {
     let label = p.text(&format!("{pin}_label"));
@@ -38,534 +47,290 @@ pub(crate) fn pin_label(p: &RenderContext<'_>, pin: &str) -> String {
     }
 }
 
-pub(crate) fn traces_row(p: &RenderContext<'_>, row: usize, invert_pins: bool) -> Result<String> {
-    let row_num = row as f64;
-    let net_left = p.net(PIN_NAMES[row][usize::from(invert_pins)]).index;
-    let net_right = p.net(PIN_NAMES[row][usize::from(!invert_pins)]).index;
-    Ok(format!(
-        r####"
-  (segment (start {e0}) (end {e1}) (width 0.25) (layer "F.Cu") (net {e2}))
-  (segment (start {e3}) (end {e4}) (width 0.25) (layer "F.Cu") (net {e5}))
-
-  (segment (start {e6}) (end {e7}) (width 0.25) (layer "F.Cu") (net {e8}))
-  (segment (start {e6}) (end {e7}) (width 0.25) (layer "B.Cu") (net {e8}))
-  (segment (start {e9}) (end {e10}) (width 0.25) (layer "F.Cu") (net {e11}))
-  (segment (start {e10}) (end {e9}) (width 0.25) (layer "B.Cu") (net {e11}))
-
-  (segment (start {e12}) (end {e13}) (width 0.25) (layer "B.Cu") (net {e2}))
-  (segment (start {e14}) (end {e15}) (width 0.25) (layer "B.Cu") (net {e2}))
-  (segment (start {e16}) (end {e17}) (width 0.25) (layer "B.Cu") (net {e2}))
-  (segment (start {e15}) (end {e16}) (width 0.25) (layer "B.Cu") (net {e2}))
-  (segment (start {e17}) (end {e12}) (width 0.25) (layer "B.Cu") (net {e2}))
-
-  (segment (start {e18}) (end {e19}) (width 0.25) (layer "B.Cu") (net {e5}))
-  (segment (start {e20}) (end {e21}) (width 0.25) (layer "B.Cu") (net {e5}))
-  (segment (start {e19}) (end {e22}) (width 0.25) (layer "B.Cu") (net {e5}))
-  (segment (start {e22}) (end {e23}) (width 0.25) (layer "B.Cu") (net {e5}))
-  (segment (start {e23}) (end {e20}) (width 0.25) (layer "B.Cu") (net {e5}))
-        "####,
-        e0 = p.eaxy(
-            if p.flag("use_rectangular_jumpers") {
-                4.58
-            } else {
-                4.775
-            },
-            -12.7 + (row_num * 2.54)
-        ),
-        e1 = p.eaxy(3.4, -12.7 + (row_num * 2.54)),
-        e2 = net_right,
-        e3 = p.eaxy(
-            if p.flag("use_rectangular_jumpers") {
-                -4.58
-            } else {
-                -4.775
-            },
-            -12.7 + (row_num * 2.54)
-        ),
-        e4 = p.eaxy(-3.4, -12.7 + (row_num * 2.54)),
-        e5 = net_left,
-        e6 = p.eaxy(-7.62, -12.7 + (row_num * 2.54)),
-        e7 = p.eaxy(-5.5, -12.7 + (row_num * 2.54)),
-        e8 = p.local_net(&n(24.0 - row_num))?.index,
-        e9 = p.eaxy(5.5, -12.7 + (row_num * 2.54)),
-        e10 = p.eaxy(7.62, -12.7 + (row_num * 2.54)),
-        e11 = p.local_net(&n(1.0 + row_num))?.index,
-        e12 = p.eaxy(-2.604695, 0.23 + (row_num * 2.54) - 12.7),
-        e13 = p.eaxy(3.17, 0.23 + (row_num * 2.54) - 12.7),
-        e14 = p.eaxy(-4.775, 0.0 + (row_num * 2.54) - 12.7),
-        e15 = p.eaxy(-4.425305, 0.0 + (row_num * 2.54) - 12.7),
-        e16 = p.eaxy(-3.700305, 0.725 + (row_num * 2.54) - 12.7),
-        e17 = p.eaxy(-3.099695, 0.725 + (row_num * 2.54) - 12.7),
-        e18 = p.eaxy(4.775, 0.0 + (row_num * 2.54) - 12.7),
-        e19 = p.eaxy(4.425305, 0.0 + (row_num * 2.54) - 12.7),
-        e20 = p.eaxy(2.594695, -0.22 + (row_num * 2.54) - 12.7),
-        e21 = p.eaxy(-3.18, -0.22 + (row_num * 2.54) - 12.7),
-        e22 = p.eaxy(3.700305, -0.725 + (row_num * 2.54) - 12.7),
-        e23 = p.eaxy(3.099695, -0.725 + (row_num * 2.54) - 12.7)
-    ))
-}
-
-pub(crate) fn traces(p: &RenderContext<'_>, invert_pins: bool) -> Result<String> {
-    let mut out = String::new();
-    for row in 0..12 {
-        if row < 4 || !p.flag("only_required_jumpers") {
-            out += &traces_row(p, row, invert_pins)?;
-        }
+fn push_chevron_pad(
+    w: &mut SexprWriter,
+    name: &str,
+    at: ([f64; 2], f64),
+    layers: &str,
+    net: &NetRef,
+    pts: &str,
+) {
+    w.raw("\n    (pad ").quoted(name).atom("smd custom").at(at.0, Some(at.1))
+        .atom("(size 0.2 0.2) (layers ").raw(layers).close().net(net)
+        .raw("\n      (zone_connect 2)\n      (options (clearance outline) (anchor rect))\n      (primitives\n        (gr_poly (pts");
+    let mut it = pts.split_whitespace();
+    while let (Some(x), Some(y)) = (it.next(), it.next()) {
+        w.raw(" (xy").atom(x).atom(y).close();
     }
-    Ok(out)
+    w.raw(") (width 0) (fill yes))\n    ))");
 }
 
-/// Row-rendering switches shared by both ProMicro footprints.
-#[derive(Clone, Copy)]
-pub(crate) struct SocketRowOptions {
-    extra_pin_row: usize,
-    invert_pins: bool,
-    show_via_labels: bool,
-    show_silk_labels: bool,
-}
-
-pub(crate) fn socket_row(
+fn emit_traces_row(
+    w: &mut SexprWriter,
     p: &RenderContext<'_>,
     row: usize,
-    left: &str,
-    right: &str,
-    options: SocketRowOptions,
-) -> Result<String> {
-    let row_num = row as f64;
-    let row_offset_y = 2.54 * row_num;
-    let socket_hole_num_left = 24.0 - row_num;
-    let socket_hole_num_right = 1.0 + row_num;
-    let via_num_left = 124.0 - row_num;
-    let via_num_right = 101.0 + row_num;
-    let net_left = p.net(left).to_string();
-    let net_right = p.net(right).to_string();
-    let via_label_left = pin_label(p, left);
-    let via_label_right = pin_label(p, right);
-    // Labels printed on the PCB; a reversible footprint aligns them with the
-    // pins on the side opposite the controller.
-    let net_silk_front_left = via_label_left.clone();
-    let net_silk_front_right = via_label_right.clone();
-    let net_silk_back_left = via_label_right.clone();
-    let net_silk_back_right = via_label_left.clone();
+    invert_pins: bool,
+) -> Result<()> {
+    let (r, y) = (row as f64, -12.7 + (row as f64) * 2.54);
+    let (net_l, net_r) = (
+        p.net(PIN_NAMES[row][usize::from(invert_pins)]).index,
+        p.net(PIN_NAMES[row][usize::from(!invert_pins)]).index,
+    );
+    let xj = if p.flag("use_rectangular_jumpers") {
+        4.58
+    } else {
+        4.775
+    };
+    let (ll, lr) = (
+        p.local_net(&n(24.0 - r))?.index,
+        p.local_net(&n(1.0 + r))?.index,
+    );
+    w.seg(p, [xj, y], [3.4, y], 0.25, ("F.Cu", None), net_r)
+        .seg(p, [-xj, y], [-3.4, y], 0.25, ("F.Cu", None), net_l)
+        .seg(p, [-7.62, y], [-5.5, y], 0.25, ("F.Cu", None), ll)
+        .seg(p, [-7.62, y], [-5.5, y], 0.25, ("B.Cu", None), ll)
+        .seg(p, [5.5, y], [7.62, y], 0.25, ("F.Cu", None), lr)
+        .seg(p, [7.62, y], [5.5, y], 0.25, ("B.Cu", None), lr);
+    for &(ax, ay, bx, by, net) in &[
+        (-2.604695, 0.23, 3.17, 0.23, net_r),
+        (-4.775, 0.0, -4.425305, 0.0, net_r),
+        (-3.700305, 0.725, -3.099695, 0.725, net_r),
+        (-4.425305, 0.0, -3.700305, 0.725, net_r),
+        (-3.099695, 0.725, -2.604695, 0.23, net_r),
+        (4.775, 0.0, 4.425305, 0.0, net_l),
+        (2.594695, -0.22, -3.18, -0.22, net_l),
+        (4.425305, 0.0, 3.700305, -0.725, net_l),
+        (3.700305, -0.725, 3.099695, -0.725, net_l),
+        (3.099695, -0.725, 2.594695, -0.22, net_l),
+    ] {
+        w.seg(
+            p,
+            [ax, ay + (r * 2.54) - 12.7],
+            [bx, by + (r * 2.54) - 12.7],
+            0.25,
+            ("B.Cu", None),
+            net,
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn traces(w: &mut SexprWriter, p: &RenderContext<'_>, invert_pins: bool) -> Result<()> {
+    for row in 0..12 {
+        if row < 4 || !p.flag("only_required_jumpers") {
+            emit_traces_row(w, p, row, invert_pins)?;
+        }
+    }
+    Ok(())
+}
+
+fn silk_label_x(label: &str, jumpers_here: bool) -> f64 {
+    if jumpers_here {
+        if label.encode_utf16().count() > 2 {
+            1.45
+        } else {
+            2.04
+        }
+    } else {
+        4.47
+    }
+}
+
+fn emit_socket_row(
+    w: &mut SexprWriter,
+    p: &RenderContext<'_>,
+    row: usize,
+    lr_pins: (&str, &str),
+    opts: (usize, bool, bool, bool),
+) -> Result<()> {
+    let (extra_pin_row, invert_pins, show_via_labels, show_silk_labels) = opts;
+    let (r, y, rot) = (row as f64, -12.7 + 2.54 * (row as f64), p.rotation());
+    let (sock_l, sock_r, via_l, via_r) = (n(24.0 - r), n(1.0 + r), n(124.0 - r), n(101.0 + r));
+    let (net_l, net_r, lbl_l, lbl_r) = (
+        p.net(lr_pins.0),
+        p.net(lr_pins.1),
+        pin_label(p, lr_pins.0),
+        pin_label(p, lr_pins.1),
+    );
     let reversible = p.flag("reversible");
-    let jumpers_here = reversible && (row_num < 4.0 || !p.flag("only_required_jumpers"));
-    let (extra, only_required) = (
+    let jumpers_here = reversible && (r < 4.0 || !p.flag("only_required_jumpers"));
+    let (extra, only_req) = (
         p.flag("include_extra_pins"),
         p.flag("only_required_jumpers"),
     );
 
-    let socket_row_base = format!(
-        r####"
-    {e0}
-    (pad "{e1}" thru_hole circle (at -7.62 {e2} {e3}) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") {e4})
-    (pad "{e5}" thru_hole circle (at 7.62 {e2} {e3}) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") {e6})
-      "####,
-        e0 = "",
-        e1 = n(socket_hole_num_left),
-        e2 = n(-12.7 + row_offset_y),
-        e3 = n(p.rotation()),
-        e4 = if jumpers_here {
-            p.local_net(&n(socket_hole_num_left))?.to_string()
-        } else {
-            net_left.clone()
-        },
-        e5 = n(socket_hole_num_right),
-        e6 = if jumpers_here {
-            p.local_net(&n(socket_hole_num_right))?.to_string()
-        } else {
-            net_right.clone()
-        }
+    // Always allocate both row local nets in declaration order to match Ergogen's eager template evaluation.
+    let (ll, lr) = (p.local_net(&sock_l)?, p.local_net(&sock_r)?);
+    w.tht(
+        &sock_l,
+        "circle",
+        [-7.62, y],
+        [1.7, 1.7],
+        Drill::Circle(1.0),
+        Some(if jumpers_here { &ll } else { net_l }),
+    )
+    .tht(
+        &sock_r,
+        "circle",
+        [7.62, y],
+        [1.7, 1.7],
+        Drill::Circle(1.0),
+        Some(if jumpers_here { &lr } else { net_r }),
     );
-    let socket_row_vias = format!(
-        r####"
-    {e0}
-    (pad "{e1}" thru_hole circle (at -3.4 {e2} {e3}) (size {e4} {e4}) (drill {e5}) (layers "*.Cu" "*.Mask") {e6})
-    (pad "{e7}" thru_hole circle (at 3.4 {e2} {e3}) (size {e4} {e4}) (drill {e5}) (layers "*.Cu" "*.Mask") {e8})
-      "####,
-        e0 = "",
-        e1 = n(via_num_left),
-        e2 = n(-12.7 + row_offset_y),
-        e3 = n(p.rotation()),
-        e4 = n(p.number("via_size")),
-        e5 = n(p.number("via_drill")),
-        e6 = net_left,
-        e7 = n(via_num_right),
-        e8 = net_right
-    );
-    let socket_row_rectangular_jumpers = format!(
-        r####"
-    {e0}
-    (pad "{e1}" smd rect (at -5.48 {e2} {e3}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e4})
-    (pad "{e5}" smd rect (at -4.58 {e2} {e3}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e6})
 
-    {e7}
-    (pad "{e8}" smd rect (at 4.58 {e2} {e3}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e9})
-    (pad "{e10}" smd rect (at 5.48 {e2} {e3}) (size 0.6 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e11})
-
-    {e12}
-    (pad "{e1}" smd rect (at -5.48 {e2} {e3}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e4})
-    (pad "{e8}" smd rect (at -4.58 {e2} {e3}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e9})
-
-    {e13}
-    (pad "{e5}" smd rect (at 4.58 {e2} {e3}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e6})
-    (pad "{e10}" smd rect (at 5.48 {e2} {e3}) (size 0.6 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e11})
-        "####,
-        e0 = "",
-        e1 = n(socket_hole_num_left),
-        e2 = n(-12.7 + row_offset_y),
-        e3 = n(p.rotation()),
-        e4 = p.local_net(&n(socket_hole_num_left))?,
-        e5 = n(via_num_left),
-        e6 = net_left,
-        e7 = "",
-        e8 = n(via_num_right),
-        e9 = net_right,
-        e10 = n(socket_hole_num_right),
-        e11 = p.local_net(&n(socket_hole_num_right))?,
-        e12 = "",
-        e13 = ""
-    );
-    let socket_row_chevron_jumpers = format!(
-        r####"
-    {e0}
-    (pad "{e1}" smd custom (at -5.5 {e2} {e3}) (size 0.2 0.2) (layers "F.Cu" "F.Paste" "F.Mask") {e4}
-      (zone_connect 2)
-      (options (clearance outline) (anchor rect))
-      (primitives
-        (gr_poly (pts
-          (xy -0.5 -0.625) (xy -0.25 -0.625) (xy 0.25 0) (xy -0.25 0.625) (xy -0.5 0.625)
-      ) (width 0) (fill yes))
-    ))
-    (pad "{e5}" smd custom (at -4.775 {e2} {e3}) (size 0.2 0.2) (layers "F.Cu" "F.Paste" "F.Mask") {e6}
-      (zone_connect 2)
-      (options (clearance outline) (anchor rect))
-      (primitives
-        (gr_poly (pts
-          (xy -0.65 -0.625) (xy 0.5 -0.625) (xy 0.5 0.625) (xy -0.65 0.625) (xy -0.15 0)
-      ) (width 0) (fill yes))
-    ))
-
-    {e7}
-    (pad "{e8}" smd custom (at 4.775 {e2} {e9}) (size 0.2 0.2) (layers "F.Cu" "F.Paste" "F.Mask") {e10}
-      (zone_connect 2)
-      (options (clearance outline) (anchor rect))
-      (primitives
-        (gr_poly (pts
-          (xy -0.65 -0.625) (xy 0.5 -0.625) (xy 0.5 0.625) (xy -0.65 0.625) (xy -0.15 0)
-      ) (width 0) (fill yes))
-    ))
-    (pad "{e11}" smd custom (at 5.5 {e2} {e9}) (size 0.2 0.2) (layers "F.Cu" "F.Paste" "F.Mask") {e12}
-      (zone_connect 2)
-      (options (clearance outline) (anchor rect))
-      (primitives
-        (gr_poly (pts
-          (xy -0.5 -0.625) (xy -0.25 -0.625) (xy 0.25 0) (xy -0.25 0.625) (xy -0.5 0.625)
-      ) (width 0) (fill yes))
-    ))
-
-    {e13}
-    (pad "{e1}" smd custom (at -5.5 {e2} {e3}) (size 0.2 0.2) (layers "B.Cu" "B.Paste" "B.Mask") {e4}
-      (zone_connect 2)
-      (options (clearance outline) (anchor rect))
-      (primitives
-        (gr_poly (pts
-          (xy -0.5 0.625) (xy -0.25 0.625) (xy 0.25 0) (xy -0.25 -0.625) (xy -0.5 -0.625)
-      ) (width 0) (fill yes))
-    ))
-
-    (pad "{e8}" smd custom (at -4.775 {e2} {e3}) (size 0.2 0.2) (layers "B.Cu" "B.Paste" "B.Mask") {e10}
-      (zone_connect 2)
-      (options (clearance outline) (anchor rect))
-      (primitives
-        (gr_poly (pts
-          (xy -0.65 0.625) (xy 0.5 0.625) (xy 0.5 -0.625) (xy -0.65 -0.625) (xy -0.15 0)
-      ) (width 0) (fill yes))
-    ))
-
-    {e14}
-    (pad "{e5}" smd custom (at 4.775 {e2} {e9}) (size 0.2 0.2) (layers "B.Cu" "B.Paste" "B.Mask") {e6}
-      (zone_connect 2)
-      (options (clearance outline) (anchor rect))
-      (primitives
-        (gr_poly (pts
-          (xy -0.65 0.625) (xy 0.5 0.625) (xy 0.5 -0.625) (xy -0.65 -0.625) (xy -0.15 0)
-      ) (width 0) (fill yes))
-    ))
-    (pad "{e11}" smd custom (at 5.5 {e2} {e9}) (size 0.2 0.2) (layers "B.Cu" "B.Paste" "B.Mask") {e12}
-      (zone_connect 2)
-      (options (clearance outline) (anchor rect))
-      (primitives
-        (gr_poly (pts
-          (xy -0.5 0.625) (xy -0.25 0.625) (xy 0.25 0) (xy -0.25 -0.625) (xy -0.5 -0.625)
-      ) (width 0) (fill yes))
-    ))
-        "####,
-        e0 = "",
-        e1 = n(socket_hole_num_left),
-        e2 = n(-12.7 + row_offset_y),
-        e3 = n(p.rotation()),
-        e4 = p.local_net(&n(socket_hole_num_left))?,
-        e5 = n(via_num_left),
-        e6 = net_left,
-        e7 = "",
-        e8 = n(via_num_right),
-        e9 = n(180.0 + p.rotation()),
-        e10 = net_right,
-        e11 = n(socket_hole_num_right),
-        e12 = p.local_net(&n(socket_hole_num_right))?,
-        e13 = "",
-        e14 = ""
-    );
-    let mut socket_row = socket_row_base;
     if jumpers_here {
-        socket_row += &socket_row_vias;
-        socket_row += if p.flag("use_rectangular_jumpers") {
-            &socket_row_rectangular_jumpers
+        let (vs, vd) = (p.number("via_size"), p.number("via_drill"));
+        w.tht(
+            &via_l,
+            "circle",
+            [-3.4, y],
+            [vs, vs],
+            Drill::Circle(vd),
+            Some(net_l),
+        )
+        .tht(
+            &via_r,
+            "circle",
+            [3.4, y],
+            [vs, vs],
+            Drill::Circle(vd),
+            Some(net_r),
+        );
+        if p.flag("use_rectangular_jumpers") {
+            for (name, x, layers, net) in [
+                (&sock_l, -5.48, PAD_F, &ll),
+                (&via_l, -4.58, PAD_F, net_l),
+                (&via_r, 4.58, PAD_F, net_r),
+                (&sock_r, 5.48, PAD_F, &lr),
+                (&sock_l, -5.48, PAD_B, &ll),
+                (&via_r, -4.58, PAD_B, net_r),
+                (&via_l, 4.58, PAD_B, net_l),
+                (&sock_r, 5.48, PAD_B, &lr),
+            ] {
+                w.smd(name, [x, y], [0.6, 1.2], layers, Some(net));
+            }
         } else {
-            &socket_row_chevron_jumpers
-        };
-    }
-    if options.show_silk_labels {
-        let hide_extra = row != options.extra_pin_row;
-        if reversible || p.flag("show_silk_labels_on_both_sides") || p.side() == "F" {
-            if hide_extra
-                || !extra
-                || (extra && options.invert_pins && !reversible)
-                || (extra && !only_required && reversible)
-            {
-                socket_row += &format!(
-                    r####"
-    (fp_text user {e0} (at -{e1} {e2} {e3}) (layer "F.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)))
-    )
-            "####,
-                    e0 = json_string(&net_silk_front_left),
-                    e1 = n(if jumpers_here {
-                        if net_silk_front_left.encode_utf16().count() > 2 {
-                            1.45
-                        } else {
-                            2.04
-                        }
-                    } else {
-                        4.47
-                    }),
-                    e2 = n(-12.7 + row_offset_y),
-                    e3 = n(p.rotation())
-                );
-            }
-            if hide_extra
-                || !extra
-                || (extra && !options.invert_pins && !reversible)
-                || (extra && !only_required && reversible)
-            {
-                socket_row += &format!(
-                    r####"
-    (fp_text user {e0} (at {e1} {e2} {e3}) (layer "F.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)))
-    )
-            "####,
-                    e0 = json_string(&net_silk_front_right),
-                    e1 = n(if jumpers_here {
-                        if net_silk_front_right.encode_utf16().count() > 2 {
-                            1.45
-                        } else {
-                            2.04
-                        }
-                    } else {
-                        4.47
-                    }),
-                    e2 = n(-12.7 + row_offset_y),
-                    e3 = n(p.rotation())
-                );
-            }
-        }
-        if reversible || p.flag("show_silk_labels_on_both_sides") || p.side() == "B" {
-            if hide_extra
-                || !extra
-                || (extra && !options.invert_pins && !reversible)
-                || (extra && !only_required && reversible)
-            {
-                socket_row += &format!(
-                    r####"
-    (fp_text user {e0} (at {e1}{e2} {e3} {e4}) (layer "B.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify mirror))
-    )
-            "####,
-                    e0 = json_string(&net_silk_back_left),
-                    e1 = if p.flag("reversible") {
-                        "-".to_string()
-                    } else {
-                        "".to_string()
-                    },
-                    e2 = n(if jumpers_here {
-                        if net_silk_back_left.encode_utf16().count() > 2 {
-                            1.45
-                        } else {
-                            2.04
-                        }
-                    } else {
-                        4.47
-                    }),
-                    e3 = n(-12.7 + row_offset_y),
-                    e4 = n(p.rotation())
-                );
-            }
-            if hide_extra
-                || !extra
-                || (extra && options.invert_pins && !reversible)
-                || (extra && !only_required && reversible)
-            {
-                socket_row += &format!(
-                    r####"
-    (fp_text user {e0} (at {e1}{e2} {e3} {e4}) (layer "B.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify mirror))
-    )
-            "####,
-                    e0 = json_string(&net_silk_back_right),
-                    e1 = if p.flag("reversible") {
-                        "".to_string()
-                    } else {
-                        "-".to_string()
-                    },
-                    e2 = n(if jumpers_here {
-                        if net_silk_back_right.encode_utf16().count() > 2 {
-                            1.45
-                        } else {
-                            2.04
-                        }
-                    } else {
-                        4.47
-                    }),
-                    e3 = n(-12.7 + row_offset_y),
-                    e4 = n(p.rotation())
-                );
+            let r180 = 180.0 + rot;
+            for &(name, x, rp, layers, net, pts) in &[
+                (&sock_l, -5.5, rot, PAD_F, &ll, CHEV_OF),
+                (&via_l, -4.775, rot, PAD_F, net_l, CHEV_IF),
+                (&via_r, 4.775, r180, PAD_F, net_r, CHEV_IF),
+                (&sock_r, 5.5, r180, PAD_F, &lr, CHEV_OF),
+                (&sock_l, -5.5, rot, PAD_B, &ll, CHEV_OB),
+                (&via_r, -4.775, rot, PAD_B, net_r, CHEV_IB),
+                (&via_l, 4.775, r180, PAD_B, net_l, CHEV_IB),
+                (&sock_r, 5.5, r180, PAD_B, &lr, CHEV_OB),
+            ] {
+                push_chevron_pad(w, name, ([x, y], rp), layers, net, pts);
             }
         }
     }
-    if options.show_via_labels && jumpers_here {
-        socket_row += &format!(
-            r####"
-    {e0}
-    (fp_text user {e1} (at -3.262 {e2} {e3}) (layer "F.Fab")
-      (effects (font (size 0.5 0.5) (thickness 0.08)))
-    )
-    (fp_text user {e4} (at 3.262 {e2} {e3}) (layer "F.Fab")
-      (effects (font (size 0.5 0.5) (thickness 0.08)))
-    )
 
-    {e5}
-    (fp_text user {e1} (at -3.262 {e2} {e6}) (layer "B.Fab")
-      (effects (font (size 0.5 0.5) (thickness 0.08)) (justify mirror))
-    )
-    (fp_text user {e4} (at 3.262 {e2} {e6}) (layer "B.Fab")
-      (effects (font (size 0.5 0.5) (thickness 0.08)) (justify mirror))
-    )
-          "####,
-            e0 = "",
-            e1 = json_string(&via_label_left),
-            e2 = n(-13.5 + row_offset_y),
-            e3 = n(p.rotation()),
-            e4 = json_string(&via_label_right),
-            e5 = "",
-            e6 = n(180.0 + p.rotation())
+    if show_silk_labels {
+        let hide_extra = row != extra_pin_row;
+        let show_a = hide_extra
+            || !extra
+            || (extra && invert_pins && !reversible)
+            || (extra && !only_req && reversible);
+        let show_b = hide_extra
+            || !extra
+            || (extra && !invert_pins && !reversible)
+            || (extra && !only_req && reversible);
+        let both = p.flag("show_silk_labels_on_both_sides");
+        if reversible || both || p.side() == "F" {
+            if show_a {
+                w.text(
+                    "user",
+                    &lbl_l,
+                    [-silk_label_x(&lbl_l, jumpers_here), y],
+                    Some(rot),
+                    "F.SilkS",
+                    None,
+                );
+            }
+            if show_b {
+                w.text(
+                    "user",
+                    &lbl_r,
+                    [silk_label_x(&lbl_r, jumpers_here), y],
+                    Some(rot),
+                    "F.SilkS",
+                    None,
+                );
+            }
+        }
+        if reversible || both || p.side() == "B" {
+            // Mirror labels on back layer; reversible layouts flip left/right assignments.
+            if show_b {
+                let x = silk_label_x(&lbl_r, jumpers_here);
+                w.text(
+                    "user",
+                    &lbl_r,
+                    [if reversible { -x } else { x }, y],
+                    Some(rot),
+                    "B.SilkS",
+                    Some("mirror"),
+                );
+            }
+            if show_a {
+                let x = silk_label_x(&lbl_l, jumpers_here);
+                w.text(
+                    "user",
+                    &lbl_l,
+                    [if reversible { x } else { -x }, y],
+                    Some(rot),
+                    "B.SilkS",
+                    Some("mirror"),
+                );
+            }
+        }
+    }
+
+    if show_via_labels && jumpers_here {
+        let (yf, r180) = (-13.5 + 2.54 * r, 180.0 + rot);
+        w.text_ex(
+            "user",
+            &lbl_l,
+            true,
+            ([-3.262, yf], Some(rot)),
+            "F.Fab",
+            [0.5, 0.5, 0.08],
+            (None, false),
+        )
+        .text_ex(
+            "user",
+            &lbl_r,
+            true,
+            ([3.262, yf], Some(rot)),
+            "F.Fab",
+            [0.5, 0.5, 0.08],
+            (None, false),
+        )
+        .text_ex(
+            "user",
+            &lbl_l,
+            true,
+            ([-3.262, yf], Some(r180)),
+            "B.Fab",
+            [0.5, 0.5, 0.08],
+            (Some("mirror"), false),
+        )
+        .text_ex(
+            "user",
+            &lbl_r,
+            true,
+            ([3.262, yf], Some(r180)),
+            "B.Fab",
+            [0.5, 0.5, 0.08],
+            (Some("mirror"), false),
         );
     }
-    Ok(socket_row)
-}
-
-pub(crate) fn socket_rows(
-    p: &RenderContext<'_>,
-    extra_pin_row: usize,
-    invert_pins: bool,
-    show_via_labels: bool,
-    show_silk_labels: bool,
-) -> Result<String> {
-    let reversible = p.flag("reversible");
-    let mut out = String::new();
-    for (row, pins) in PIN_NAMES.iter().enumerate() {
-        let left = pins[usize::from(invert_pins)];
-        let right = pins[usize::from(!invert_pins)];
-        let options = SocketRowOptions {
-            extra_pin_row,
-            invert_pins,
-            show_via_labels,
-            show_silk_labels,
-        };
-        out += &socket_row(p, row, left, right, options)?;
-    }
-    // Socket silkscreen; the first pin is marked according to orientation.
-    if show_silk_labels {
-        if reversible || p.flag("show_silk_labels_on_both_sides") || p.side() == "F" {
-            out += &format!(
-                r####"
-    (fp_line (start 6.29 -14.03) (end 8.95 -14.03) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 6.29 -14.03) (end 6.29 16.57) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 6.29 16.57) (end 8.95 16.57) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start -6.29 -14.03) (end -6.29 16.57) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 8.95 -14.03) (end 8.95 16.57) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start -8.95 -14.03) (end -6.29 -14.03) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start -8.95 -14.03) (end -8.95 16.57) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start -8.95 16.57) (end -6.29 16.57) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start {e0}6.29 -11.43) (end {e0}8.95 -11.43) (layer "F.SilkS") (stroke (width 0.12) (type solid)))
-            "####,
-                e0 = if invert_pins {
-                    "".to_string()
-                } else {
-                    "-".to_string()
-                }
-            );
-        }
-        if reversible || p.flag("show_silk_labels_on_both_sides") || p.side() == "B" {
-            out += &format!(
-                r####"
-    (fp_line (start -6.29 -14.03) (end -8.95 -14.03) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start -6.29 -14.03) (end -6.29 16.57) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start -6.29 16.57) (end -8.95 16.57) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start -8.95 -14.03) (end -8.95 16.57) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 8.95 -14.03) (end 6.29 -14.03) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 8.95 -14.03) (end 8.95 16.57) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 8.95 16.57) (end 6.29 16.57) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start 6.29 -14.03) (end 6.29 16.57) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-    (fp_line (start {e0}8.95 -11.43) (end {e0}6.29 -11.43) (layer "B.SilkS") (stroke (width 0.12) (type solid)))
-          "####,
-                e0 = if invert_pins {
-                    if reversible { "-" } else { "" }
-                } else if reversible {
-                    ""
-                } else {
-                    "-"
-                }
-            );
-        }
-    }
-    Ok(out)
-}
-
-pub(crate) fn instructions_text(p: &RenderContext<'_>) -> String {
-    format!(
-        r####"
-    (fp_text user "R hand back side (M{e0})" (at 0 -15.245 {e1}) (layer "F.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)))
-    )
-    (fp_text user "L hand back side (M{e0})" (at 0 -15.245 {e1}) (layer "B.SilkS")
-      (effects (font (size 1 1) (thickness 0.15)) (justify mirror))
-    )
-    "####,
-        e0 = if !(p.flag("reverse_mount")) {
-            "\u{2191}".to_string()
-        } else {
-            "\u{2193}".to_string()
-        },
-        e1 = n(p.rotation())
-    )
+    Ok(())
 }
 
 pub(crate) fn invert_pins(p: &RenderContext<'_>) -> bool {
-    let (side, reversible, reverse_mount) =
-        (p.side(), p.flag("reversible"), p.flag("reverse_mount"));
-    (side == "B" && !reverse_mount && !reversible)
-        || (side == "F" && reverse_mount && !reversible)
-        || (!reverse_mount && reversible)
+    let (side, rev, rm) = (p.side(), p.flag("reversible"), p.flag("reverse_mount"));
+    (side == "B" && !rm && !rev) || (side == "F" && rm && !rev) || (!rm && rev)
 }
 
 pub(crate) fn reject_inverted_jumpers(source: &str, p: &RenderContext<'_>) -> Result<()> {
@@ -577,4 +342,82 @@ pub(crate) fn reject_inverted_jumpers(source: &str, p: &RenderContext<'_>) -> Re
         ));
     }
     Ok(())
+}
+
+pub(crate) fn render_promicro_body(
+    p: &RenderContext<'_>,
+    fp_name: &str,
+    extra_pin_row: usize,
+    usb_lines: &str,
+    model: [[f64; 3]; 3],
+    emit_extra_pins: impl FnOnce(&mut SexprWriter, &RenderContext<'_>, bool),
+) -> Result<String> {
+    let (reversible, invert, rot) = (p.flag("reversible"), invert_pins(p), p.rotation());
+    let mut w = SexprWriter::kicad7(32 * 1024, rot);
+    w.fp_head(fp_name, side_layer(p.side(), "Cu"), p)
+        .ref_prop(p, [0.0, -15.0], Some(rot), side_layer(p.side(), "SilkS"))
+        .atom("(attr exclude_from_pos_files exclude_from_bom)")
+        .draw("Dwgs.User", "0.15", usb_lines)
+        .draw("Dwgs.User", "0.15", BOARD_OUTLINE);
+
+    let (show_silk, show_via) = (p.flag("show_silk_labels"), p.flag("show_via_labels"));
+    for (row, pins) in PIN_NAMES.iter().enumerate() {
+        emit_socket_row(
+            &mut w,
+            p,
+            row,
+            (pins[usize::from(invert)], pins[usize::from(!invert)]),
+            (extra_pin_row, invert, show_via, show_silk),
+        )?;
+    }
+    if show_silk {
+        let both = p.flag("show_silk_labels_on_both_sides");
+        if reversible || both || p.side() == "F" {
+            let s = if invert { 1.0 } else { -1.0 };
+            w.draw("F.SilkS", "0.12", SOCKET_SILK_F).line(
+                [s * 6.29, -11.43, s * 8.95, -11.43],
+                "F.SilkS",
+                0.12,
+            );
+        }
+        if reversible || both || p.side() == "B" {
+            let s = if invert != reversible { 1.0 } else { -1.0 };
+            w.draw("B.SilkS", "0.12", SOCKET_SILK_B).line(
+                [s * 8.95, -11.43, s * 6.29, -11.43],
+                "B.SilkS",
+                0.12,
+            );
+        }
+    }
+    emit_extra_pins(&mut w, p, invert);
+
+    if reversible && p.flag("show_instructions") {
+        let arrow = if p.flag("reverse_mount") {
+            "\u{2193}"
+        } else {
+            "\u{2191}"
+        };
+        w.text(
+            "user",
+            &format!("R hand back side (M{arrow})"),
+            [0.0, -15.245],
+            Some(rot),
+            "F.SilkS",
+            None,
+        )
+        .text(
+            "user",
+            &format!("L hand back side (M{arrow})"),
+            [0.0, -15.245],
+            Some(rot),
+            "B.SilkS",
+            Some("mirror"),
+        );
+    }
+    w.model_kicad(p.text("mcu_3dmodel_filename"), model[0], model[1], model[2])
+        .raw("\n  )\n");
+    if reversible && p.flag("include_traces") {
+        traces(&mut w, p, invert)?;
+    }
+    Ok(w.finish())
 }

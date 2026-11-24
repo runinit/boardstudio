@@ -7,25 +7,26 @@
 use crate::Result;
 use crate::context::RenderContext;
 use crate::error::GeneratorError;
-use crate::generators::util::{json_string, points_text, yes_no};
+use crate::generators::util::{points_text, yes_no};
 use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
+use crate::sexpr_writer::SexprWriter;
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 11] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("name", ""),
-    ParamSpec::boolean("locked", false),
-    ParamSpec::boolean("tracks_allowed", true),
-    ParamSpec::boolean("vias_allowed", true),
-    ParamSpec::boolean("pads_allowed", true),
-    ParamSpec::boolean("copperpour_allowed", true),
-    ParamSpec::boolean("footprints_allowed", true),
-    ParamSpec::string("outline_type", "edge"),
-    ParamSpec::number("hatch_pitch", 1.0),
-    ParamSpec::array("points", "[[0,0],[420,0],[420,297],[0,297]]"),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side,
+    str("name", ""),
+    bool("locked", false),
+    bool("tracks_allowed", true),
+    bool("vias_allowed", true),
+    bool("pads_allowed", true),
+    bool("copperpour_allowed", true),
+    bool("footprints_allowed", true),
+    str("outline_type", "edge"),
+    num("hatch_pitch", 1.0),
+    arr("points", "[[0,0],[420,0],[420,297],[0,297]]"),
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/utility_keepout_zone",
@@ -33,7 +34,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Utility,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "MIT",
         author: "@ceoloide",
@@ -43,7 +44,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     let pitch = p.number("hatch_pitch");
-    if pitch < 0.0 || pitch > 2.0 {
+    if !(0.0..=2.0).contains(&pitch) {
         return Err(GeneratorError::rejected(
             SPEC.source,
             Some("hatch_pitch"),
@@ -55,58 +56,22 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     }
     let polygon_pts = points_text(SPEC.source, p, "points")?;
     let name = p.text("name");
-    let allowed = |parameter: &str| {
-        if p.flag(parameter) {
-            "allowed"
-        } else {
-            "not_allowed"
-        }
-    };
-    Ok(format!(
-        r#"
-  (zone
-    (net 0)
-    (net_name "")
-    (locked {locked})
-    (layers "{side}.Cu")
-    {name_form}
-    (hatch {outline_type} {pitch})
-    (connect_pads
-      (clearance 0)
-    )
-    (min_thickness 0.25)
-    (filled_areas_thickness no)
-    (keepout
-      (tracks {tracks})
-      (vias {vias})
-      (pads {pads})
-      (copperpour {copperpour})
-      (footprints {footprints})
-    )
-    (fill
-      (thermal_gap 0.5)
-      (thermal_bridge_width 0.5)
-    )
-    (polygon
-      (pts
-        {polygon_pts}
-      )
-    )
-  )
-"#,
-        locked = yes_no(p.flag("locked")),
-        side = p.side(),
-        name_form = if name.is_empty() {
-            String::new()
-        } else {
-            format!("(name {})", json_string(name))
-        },
-        outline_type = p.text("outline_type"),
-        pitch = n(pitch),
-        tracks = allowed("tracks_allowed"),
-        vias = allowed("vias_allowed"),
-        pads = allowed("pads_allowed"),
-        copperpour = allowed("copperpour_allowed"),
-        footprints = allowed("footprints_allowed"),
-    ))
+    let allow = |k: &str| if p.flag(k) { "allowed" } else { "not_allowed" };
+    let mut w = SexprWriter::kicad7(512, 0.0);
+    w.raw("\n  (zone (net 0) (net_name \"\") (locked ")
+        .raw(yes_no(p.flag("locked")))
+        .raw(") (layers \"")
+        .raw(p.side())
+        .raw(".Cu\")");
+    if !name.is_empty() {
+        w.raw(" (name").quoted(name).close();
+    }
+    w.raw(" (hatch ").raw(p.text("outline_type")).num(pitch)
+        .raw(") (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no) (keepout (tracks ")
+        .raw(allow("tracks_allowed")).raw(") (vias ").raw(allow("vias_allowed"))
+        .raw(") (pads ").raw(allow("pads_allowed")).raw(") (copperpour ").raw(allow("copperpour_allowed"))
+        .raw(") (footprints ").raw(allow("footprints_allowed"))
+        .raw(")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts ")
+        .raw(&polygon_pts).raw(")))\n");
+    Ok(w.finish())
 }

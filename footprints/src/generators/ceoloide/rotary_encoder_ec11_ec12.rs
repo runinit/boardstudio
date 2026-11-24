@@ -7,36 +7,19 @@
 use crate::Result;
 use crate::context::RenderContext;
 use crate::error::GeneratorError;
-use crate::generators::util::{json_string, kicad_model};
-use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
+use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 22] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "RE"),
-    ParamSpec::boolean("reversible", false),
-    ParamSpec::boolean("include_momentary_switch_pads", true),
-    ParamSpec::boolean("include_plate_hole_marking", false),
-    ParamSpec::boolean("include_silkscreen", true),
-    ParamSpec::boolean("include_plated_mounting_holes", true),
-    ParamSpec::number("mounting_holes_position", 5.6),
-    ParamSpec::number("mounting_holes_height", 2.3),
-    ParamSpec::number("mounting_holes_width", 1.5),
-    ParamSpec::number("encoder_pads_position", 7.5),
-    ParamSpec::number("signal_hole_width", 1.0),
-    ParamSpec::number("signal_hole_height", 0.5),
-    ParamSpec::string("encoder_3dmodel_filename", ""),
-    ParamSpec::array("encoder_3dmodel_xyz_offset", "[0,0,0]"),
-    ParamSpec::array("encoder_3dmodel_xyz_rotation", "[0,0,0]"),
-    ParamSpec::array("encoder_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::net_default("S1", ""),
-    ParamSpec::net_default("S2", ""),
-    ParamSpec::net_default("A", "RE_A"),
-    ParamSpec::net_default("B", "GND"),
-    ParamSpec::net_default("C", "RE_C"),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side, str("designator", "RE"), bool("reversible", false), bool("include_momentary_switch_pads", true),
+    bool("include_plate_hole_marking", false), bool("include_silkscreen", true), bool("include_plated_mounting_holes", true),
+    num("mounting_holes_position", 5.6), num("mounting_holes_height", 2.3), num("mounting_holes_width", 1.5),
+    num("encoder_pads_position", 7.5), num("signal_hole_width", 1.0), num("signal_hole_height", 0.5),
+    model_c("encoder", "", "[0,0,0]", "[0,0,0]", "[1,1,1]"),
+    net_defaults[("S1", ""), ("S2", ""), ("A", "RE_A"), ("B", "GND"), ("C", "RE_C")],
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/rotary_encoder_ec11_ec12",
@@ -44,7 +27,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Encoder,
     matrix_terminals: Some(("S1", "S2")),
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "MIT",
         author: "@ceoloide",
@@ -53,208 +36,107 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
 };
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
-    const SIGNAL_PAD_MARGIN: f64 = 0.6;
-    let (hole_width, hole_height) = (
+    let (hw, hh) = (
         p.number("signal_hole_width"),
         p.number("signal_hole_height"),
     );
-    if [hole_width, hole_height]
-        .iter()
-        .any(|value| !value.is_finite() || *value <= 0.0)
-    {
+    if [hw, hh].iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return Err(GeneratorError::rejected(
             SPEC.source,
             Some("signal_hole_width"),
             "Encoder signal hole dimensions must be positive numbers",
         ));
     }
-    p.vec3("encoder_3dmodel_xyz_offset")?;
-    p.vec3("encoder_3dmodel_xyz_rotation")?;
-    p.vec3("encoder_3dmodel_xyz_scale")?;
+    for name in [
+        "encoder_3dmodel_xyz_offset",
+        "encoder_3dmodel_xyz_rotation",
+        "encoder_3dmodel_xyz_scale",
+    ] {
+        p.vec3(name)?;
+    }
+
+    let (side, rot) = (p.side(), p.rotation());
+    let text_sfx = if p.flag("include_silkscreen") {
+        "SilkS"
+    } else {
+        "Fab"
+    };
     // Equal dimensions emit a round drill for part-specific mounting patterns.
-    let signal_drill = if hole_width == hole_height {
-        n(hole_width)
+    let drill = if hw == hh {
+        Drill::Circle(hw)
     } else {
-        format!("oval {} {}", n(hole_width), n(hole_height))
+        Drill::Oval(hw, hh)
     };
-    let signal_size = format!(
-        r####"{e0} {e1}"####,
-        e0 = n(hole_width + SIGNAL_PAD_MARGIN),
-        e1 = n(hole_height + SIGNAL_PAD_MARGIN)
-    );
+    let (pw, ph) = (hw + 0.6, hh + 0.6);
 
-    let common_top = format!(
-        r####"
-  (footprint "ceoloide:rotary_encoder_ec11_ec12"
-    (layer "{e0}.Cu")
-    {e1}
-    (property "Reference" {e2}
-      (at 0 -8.5)
-      (layer "{e0}.{e3}")
-      {e4}
-      (effects (font (size 1 1) (thickness 0.15)){e5})
-    ){e6}
-    (attr through_hole)
-    (pad "A" thru_hole oval (at 2.5 {e7} {e8}) (size {e9}) (drill {e10}) (layers "*.Cu" "*.Mask") {e11})
-    (pad "B" thru_hole oval (at 0 {e7} {e8}) (size {e9}) (drill {e10}) (layers "*.Cu" "*.Mask") {e12})
-    (pad "C" thru_hole oval (at -2.5 {e7} {e8}) (size {e9}) (drill {e10}) (layers "*.Cu" "*.Mask") {e13})
-    "####,
-        e0 = p.side(),
-        e1 = p.at(),
-        e2 = json_string(p.reference()),
-        e3 = if p.flag("include_silkscreen") {
-            "SilkS".to_string()
-        } else {
-            "Fab".to_string()
-        },
-        e4 = p.ref_hide(),
-        e5 = if p.side() == "B" {
-            " (justify mirror)".to_string()
-        } else {
-            "".to_string()
-        },
-        e6 = if p.flag("reversible") && !(!p.ref_hide().is_empty()) {
-            format!(
-                r####"
-    (fp_text user {e0}
-      (at 0 -8.5)
-      (layer "{e1}.{e2}")
-      (effects (font (size 1 1) (thickness 0.15)){e3})
-    )"####,
-                e0 = json_string(p.reference()),
-                e1 = if p.side() == "B" {
-                    "F".to_string()
-                } else {
-                    "B".to_string()
-                },
-                e2 = if p.flag("include_silkscreen") {
-                    "SilkS".to_string()
-                } else {
-                    "Fab".to_string()
-                },
-                e3 = if p.side() == "F" {
-                    " (justify mirror)".to_string()
-                } else {
-                    "".to_string()
-                }
-            )
-        } else {
-            "".to_string()
-        },
-        e7 = n(p.number("encoder_pads_position")),
-        e8 = n(p.rotation()),
-        e9 = signal_size.clone(),
-        e10 = signal_drill,
-        e11 = p.net("A"),
-        e12 = p.net("B"),
-        e13 = p.net("C")
-    );
-
-    let momentary_switch_pads = format!(
-        r####"
-    (pad "S1" thru_hole oval (at -2.5 -7 {e0}) (size {e1}) (drill {e2}) (layers "*.Cu" "*.Mask") {e3})
-    (pad "S2" thru_hole oval (at 2.5 -7 {e0}) (size {e1}) (drill {e2}) (layers "*.Cu" "*.Mask") {e4})
-    "####,
-        e0 = n(p.rotation()),
-        e1 = signal_size.clone(),
-        e2 = signal_drill,
-        e3 = p.net("S1"),
-        e4 = p.net("S2")
-    );
-
-    let plated_mp = format!(
-        r####"
-    (pad "" thru_hole roundrect
-      (at -{e0} 0 {e1})
-      (size {e2} {e3})
-      (drill oval {e4} {e5})
-      (layers "*.Cu" "*.Mask")
-      (roundrect_rratio 0)
-      (chamfer_ratio 0.2)
-      (chamfer top_right top_left)
+    let mut w = SexprWriter::kicad7(4096, rot);
+    w.fp_head(
+        "ceoloide:rotary_encoder_ec11_ec12",
+        side_layer(side, "Cu"),
+        p,
     )
-    (pad "" thru_hole roundrect
-      (at {e0} 0 {e1})
-      (size {e2} {e3})
-      (drill oval {e4} {e5})
-      (layers "*.Cu" "*.Mask")
-      (roundrect_rratio 0)
-      (chamfer_ratio 0.2)
-      (chamfer bottom_right bottom_left)
-    )
-    "####,
-        e0 = n(p.number("mounting_holes_position")),
-        e1 = n(p.rotation() - 90.0),
-        e2 = n(p.number("mounting_holes_height") + 0.3),
-        e3 = n(p.number("mounting_holes_width") + 0.3),
-        e4 = n(p.number("mounting_holes_height")),
-        e5 = n(p.number("mounting_holes_width"))
-    );
+    .raw("\n  (property \"Reference\"")
+    .quoted(p.reference())
+    .raw(" (at 0 -8.5)")
+    .layer_tok(side_layer(side, text_sfx), true)
+    .raw(" (effects (font (size 1 1) (thickness 0.15))")
+    .raw(if side == "B" {
+        " (justify mirror)))"
+    } else {
+        "))"
+    });
+    if p.flag("reversible") {
+        let rev_side = if side == "B" { "F" } else { "B" };
+        w.text(
+            "user",
+            p.reference(),
+            [0.0, -8.5],
+            None,
+            side_layer(rev_side, text_sfx),
+            (side == "F").then_some("mirror"),
+        );
+    }
+    w.atom("(attr through_hole)");
 
-    let npth_mp = format!(
-        r####"
-    (pad "" np_thru_hole oval
-      (at -{e0} 0 {e1})
-      (size {e2} {e3})
-      (drill oval {e2} {e3})
-      (layers "*.Cu" "*.Mask")
-    )    
-    (pad "" np_thru_hole oval
-      (at {e0} 0 {e1})
-      (size {e2} {e3})
-      (drill oval {e2} {e3})
-      (layers "*.Cu" "*.Mask")
-    )
-    "####,
-        e0 = n(p.number("mounting_holes_position")),
-        e1 = n(p.rotation() - 90.0),
-        e2 = n(p.number("mounting_holes_height")),
-        e3 = n(p.number("mounting_holes_width"))
-    );
-
-    const PLATE_HOLE: &str = r####"
-    (fp_rect (start -5.9 -6) (end 5.9 6) (layer "Dwgs.User") (stroke (width 0.15) (type solid)) (fill none))
-    "####;
-
-    let encoder_3dmodel = kicad_model(
-        p.text("encoder_3dmodel_filename"),
-        [
-            p.component("encoder_3dmodel_xyz_offset", 0),
-            p.component("encoder_3dmodel_xyz_offset", 1),
-            p.component("encoder_3dmodel_xyz_offset", 2),
-        ],
-        [
-            p.component("encoder_3dmodel_xyz_scale", 0),
-            p.component("encoder_3dmodel_xyz_scale", 1),
-            p.component("encoder_3dmodel_xyz_scale", 2),
-        ],
-        [
-            p.component("encoder_3dmodel_xyz_rotation", 0),
-            p.component("encoder_3dmodel_xyz_rotation", 1),
-            p.component("encoder_3dmodel_xyz_rotation", 2),
-        ],
-        "    ",
-    );
-
-    const COMMON_BOTTOM: &str = r####"
-  )
-    "####;
-
-    let mut out = common_top;
+    let enc_y = p.number("encoder_pads_position");
+    for (name, x, net) in [("A", 2.5, "A"), ("B", 0.0, "B"), ("C", -2.5, "C")] {
+        w.tht(name, "oval", [x, enc_y], [pw, ph], drill, Some(p.net(net)));
+    }
     if p.flag("include_momentary_switch_pads") {
-        out += &momentary_switch_pads;
+        for (name, x, net) in [("S1", -2.5, "S1"), ("S2", 2.5, "S2")] {
+            w.tht(name, "oval", [x, -7.0], [pw, ph], drill, Some(p.net(net)));
+        }
     }
-    out += if p.flag("include_plated_mounting_holes") {
-        &plated_mp
+    let (mp_x, mp_h, mp_w, mp_rot) = (
+        p.number("mounting_holes_position"),
+        p.number("mounting_holes_height"),
+        p.number("mounting_holes_width"),
+        rot - 90.0,
+    );
+    w.rot(mp_rot);
+    if p.flag("include_plated_mounting_holes") {
+        for (x, chamfer) in [
+            (-mp_x, "top_right top_left"),
+            (mp_x, "bottom_right bottom_left"),
+        ] {
+            w.raw("\n  (pad \"\" thru_hole roundrect").at([x, 0.0], Some(mp_rot))
+                .raw(" (size").pair(mp_h + 0.3, mp_w + 0.3).raw(") (drill oval").pair(mp_h, mp_w)
+                .raw(") (layers \"*.Cu\" \"*.Mask\") (roundrect_rratio 0) (chamfer_ratio 0.2) (chamfer ").raw(chamfer).raw("))");
+        }
     } else {
-        &npth_mp
-    };
+        for x in [-mp_x, mp_x] {
+            w.npth("oval", [x, 0.0], [mp_h, mp_w], Drill::Oval(mp_h, mp_w));
+        }
+    }
     if p.flag("include_plate_hole_marking") {
-        out += PLATE_HOLE;
+        w.rect([-5.9, -6.0, 5.9, 6.0], "Dwgs.User", 0.15, Some("none"));
     }
-    if !p.text("encoder_3dmodel_filename").is_empty() {
-        out += &encoder_3dmodel;
-    }
-    out += COMMON_BOTTOM;
-    Ok(out)
+    w.model_p(
+        p,
+        "encoder",
+        [0, 1, 2].map(|i| p.component("encoder_3dmodel_xyz_offset", i)),
+        [0, 1, 2].map(|i| p.component("encoder_3dmodel_xyz_rotation", i)),
+    )
+    .raw("\n  )\n");
+    Ok(w.finish())
 }

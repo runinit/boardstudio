@@ -6,28 +6,27 @@
 //! Authors: @infused-kim + @ceoloide & @dieseltravis improvements
 use crate::Result;
 use crate::context::RenderContext;
-use crate::generators::util::json_string;
-use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
+use crate::sexpr_writer::SexprWriter;
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 14] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "TXT"),
-    ParamSpec::string("layer", "SilkS"),
-    ParamSpec::boolean("reversible", false),
-    ParamSpec::number("thickness", 0.15),
-    ParamSpec::number("height", 1.0),
-    ParamSpec::number("width", 1.0),
-    ParamSpec::boolean("mirrored", false),
-    ParamSpec::boolean("knockout", false),
-    ParamSpec::boolean("bold", false),
-    ParamSpec::boolean("italic", false),
-    ParamSpec::string("align", ""),
-    ParamSpec::string("face", ""),
-    ParamSpec::string("text", ""),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side,
+    str("designator", "TXT"),
+    str("layer", "SilkS"),
+    bool("reversible", false),
+    num("thickness", 0.15),
+    num("height", 1.0),
+    num("width", 1.0),
+    bool("mirrored", false),
+    bool("knockout", false),
+    bool("bold", false),
+    bool("italic", false),
+    str("align", ""),
+    str("face", ""),
+    str("text", ""),
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/utility_text",
@@ -35,7 +34,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Utility,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@infused-kim + @ceoloide & @dieseltravis improvements",
@@ -43,52 +42,57 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     body: crate::registry::Body::Text(body),
 };
 
-fn text_on(p: &RenderContext<'_>, side: &str, align: &str, mirrored: bool) -> String {
+fn emit_text_on(
+    w: &mut SexprWriter,
+    p: &RenderContext<'_>,
+    side: &str,
+    align: &str,
+    mirrored: bool,
+) {
     let face = p.text("face");
-    let justify = format!("(justify {align} {})", if mirrored { "mirror" } else { "" });
-    format!(
-        r#"
-  (gr_text {text}
-    {at}
-    (layer {layer} {knockout})
-    (effects
-      (font {face}
-        (size {height} {width})
-        (thickness {thickness})
-        {bold}
-        {italic}
-      )
-      {justify}
-    )
-  )
-"#,
-        text = json_string(p.text("text")),
-        at = p.at(),
-        layer = json_string(&format!("{side}.{}", p.text("layer"))),
-        knockout = if p.flag("knockout") { "knockout" } else { "" },
-        face = if face.is_empty() {
-            String::new()
-        } else {
-            format!("(face {})", json_string(face))
-        },
-        height = n(p.number("height")),
-        width = n(p.number("width")),
-        thickness = n(p.number("thickness")),
-        bold = if p.flag("bold") { "(bold yes)" } else { "" },
-        italic = if p.flag("italic") { "(italic yes)" } else { "" },
-        justify = if !align.is_empty() || mirrored {
-            justify
-        } else {
-            String::new()
-        },
-    )
+    w.raw("\n  (gr_text")
+        .quoted(p.text("text"))
+        .raw(" ")
+        .raw(&p.at())
+        .raw(" (layer")
+        .quoted(&format!("{side}.{}", p.text("layer")));
+    if p.flag("knockout") {
+        w.raw(" knockout");
+    }
+    w.raw(") (effects (font");
+    if !face.is_empty() {
+        w.raw(" (face").quoted(face).close();
+    }
+    w.raw(" (size")
+        .pair(p.number("height"), p.number("width"))
+        .raw(") (thickness")
+        .num(p.number("thickness"))
+        .close();
+    if p.flag("bold") {
+        w.raw(" (bold yes)");
+    }
+    if p.flag("italic") {
+        w.raw(" (italic yes)");
+    }
+    w.close();
+    if !align.is_empty() || mirrored {
+        w.raw(" (justify ").raw(align);
+        if mirrored {
+            w.raw(" mirror");
+        }
+        w.close();
+    }
+    w.raw("))\n");
 }
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     let align = p.text("align");
+    let mut w = SexprWriter::kicad7(512, 0.0);
     if p.flag("reversible") {
-        Ok(text_on(p, "F", align, false) + &text_on(p, "B", align, true))
+        emit_text_on(&mut w, p, "F", align, false);
+        emit_text_on(&mut w, p, "B", align, true);
     } else {
-        Ok(text_on(p, p.side(), align, p.flag("mirrored")))
+        emit_text_on(&mut w, p, p.side(), align, p.flag("mirrored"));
     }
+    Ok(w.finish())
 }
