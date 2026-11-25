@@ -275,9 +275,14 @@ pub fn Objects(
     let pcb_workspace = workspace() == Workspace::Pcb;
     let scope_generation = use_context::<super::SelectionAdapter>().generation;
     let generation = scope_generation();
-    let version = use_context::<Signal<u64>>();
-    let _ = version();
-    let existing_half = use_existing_half(runtime.clone(), version, workspace, scope_generation);
+    let store = boardstudio_web_ui_model::try_use_app_store();
+    if let Some(store) = store {
+        let _ = store.scope.read();
+        let _ = store.selection.read();
+        let _ = store.scene.read();
+        let _ = store.snapshot_meta.read();
+    }
+    let existing_half = use_existing_half(runtime.clone(), workspace, scope_generation);
     let existing_half_active = existing_half.projection.is_some();
     let local_pair_created = use_signal(|| None::<MirroredPairCreated>);
     let mut pair_created = pair_created.unwrap_or(local_pair_created);
@@ -285,8 +290,16 @@ pub fn Objects(
     let Some(snapshot) = model.accepted.as_ref() else {
         return rsx! {};
     };
-    let resolved = boardstudio_application::resolved_document(&snapshot.document);
-    let document = resolved.as_ref();
+    let raw = boardstudio_web_ui_model::store::PtrArc(snapshot.document.clone());
+    let resolved = use_memo(use_reactive((&raw,), move |(raw,)| {
+        store
+            .and_then(|store| (store.resolved_document)())
+            .unwrap_or_else(|| match boardstudio_application::resolved_document(&raw) {
+                std::borrow::Cow::Borrowed(_) => raw,
+                std::borrow::Cow::Owned(document) => std::sync::Arc::new(document).into(),
+            })
+    }))();
+    let document = &*resolved;
     let board_id = model.active_board_id.clone();
     let active_scope = runtime.scope();
     let instance_scope = active_scope.clone();
@@ -311,20 +324,19 @@ pub fn Objects(
         document.id.clone(),
         board_id.clone(),
     );
-    use_effect(use_reactive(
-        (&disclosure_scope, &defaults, &created_pair),
-        move |(_, defaults, created_pair)| {
-            expanded.write().extend(defaults);
-            if let Some(created) = created_pair {
-                let mut tree = expanded.write();
-                tree.insert(format!("half:{}", created.left_layout_id));
-                tree.insert(format!("half:{}", created.right_layout_id));
-                tree.insert(format!("matrix:{}", created.left_matrix_id));
-                tree.insert(format!("matrix:{}", created.right_matrix_id));
-                pair_created.set(None);
-            }
-        },
-    ));
+    let defaults_changed = use_changed((disclosure_scope, defaults.clone()));
+    if (defaults_changed || created_pair.is_some()) && !defaults.is_subset(&expanded.peek()) {
+        expanded.write().extend(defaults);
+    }
+    if let Some(created) = created_pair {
+        expanded.write().extend([
+            format!("half:{}", created.left_layout_id),
+            format!("half:{}", created.right_layout_id),
+            format!("matrix:{}", created.left_matrix_id),
+            format!("matrix:{}", created.right_matrix_id),
+        ]);
+        pair_created.set(None);
+    }
     let instances: Vec<_> = document
         .hardware
         .as_ref()
@@ -343,11 +355,16 @@ pub fn Objects(
     let grouping_choice = use_memo(move || if by_part() { "part" } else { "layout" }.to_owned());
     let group_by_part = by_part();
     let items = use_memo(use_reactive(
-        (&source, &board_id, &current_expanded, &group_by_part),
-        |(source, board_id, expanded, by_part)| {
+        (
+            &source,
+            &resolved,
+            &board_id,
+            &current_expanded,
+            &group_by_part,
+        ),
+        |(source, resolved, board_id, expanded, by_part)| {
             let snapshot = &source.0;
-            let resolved = boardstudio_application::resolved_document(&snapshot.document);
-            let document = resolved.as_ref();
+            let document = &*resolved;
             let mut items = if by_part {
                 grouped_part_tree(
                     &ReadModel {
@@ -418,15 +435,12 @@ pub fn Objects(
         mirror_links::layout_for_matrix(&document.layouts, &board_id, matrix_id)
             .map(|layout| layout.id.clone())
     });
-    let layout_target_for_effect = layout_target;
-    use_effect(use_reactive(
-        (&selected_layout_target,),
-        move |(selected_layout_target,)| {
-            if let Some(mut layout_target) = layout_target_for_effect {
-                layout_target.set(selected_layout_target);
-            }
-        },
-    ));
+    if use_changed(selected_layout_target.clone())
+        && let Some(mut target) = layout_target
+        && *target.peek() != selected_layout_target
+    {
+        target.set(selected_layout_target);
+    }
     let local_add_menu_open = use_signal(|| false);
     let use_external_add_action = add_object_menu_open.is_some();
     let mut add_menu_open = add_object_menu_open.unwrap_or(local_add_menu_open);
@@ -436,9 +450,9 @@ pub fn Objects(
         board_id.clone(),
         workspace(),
     );
-    use_effect(use_reactive((&add_menu_owner,), move |_| {
-        add_menu_open.set(false)
-    }));
+    if use_changed(add_menu_owner) && *add_menu_open.peek() {
+        add_menu_open.set(false);
+    }
     let board_name = document
         .boards
         .iter()
@@ -964,6 +978,17 @@ fn focus_add_object() {
 }
 
 /// The stored Objects grouping.
+/// Detect changes in inputs to locally editable or externally writable tree state.
+#[cfg(target_arch = "wasm32")]
+fn use_changed<T: PartialEq + 'static>(value: T) -> bool {
+    let mut previous = use_hook(|| CopyValue::new(None));
+    if previous.read().as_ref() == Some(&value) {
+        return false;
+    }
+    previous.set(Some(value));
+    true
+}
+
 #[cfg(target_arch = "wasm32")]
 fn stored_object_view() -> bool {
     web_sys::window()

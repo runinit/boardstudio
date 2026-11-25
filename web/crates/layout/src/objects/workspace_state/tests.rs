@@ -112,7 +112,39 @@ fn handle_resets_layout_interactions_when_selection_or_owner_changes() {
         *state.transform_tool().peek(),
         Some(LayoutTransformTool::Stagger)
     );
+    let transform_owner = (None, 1, None, Workspace::Layout, false);
+    state.observe_transform_tool_owner(transform_owner.clone());
+    state.observe_transform_tool_owner(transform_owner);
+    assert_eq!(
+        *state.transform_tool().peek(),
+        Some(LayoutTransformTool::Stagger)
+    );
+    state.observe_transform_tool_owner((None, 2, None, Workspace::Layout, false));
+    assert!(state.transform_tool().peek().is_none());
+
+    state
+        .transform_tool()
+        .set(Some(LayoutTransformTool::Stagger));
     workspace.set(Workspace::Keycaps);
     flush(&mut dom);
     assert!(state.transform_tool().peek().is_none());
+    // The shared design toolbar currently writes this signal outside Layout.
+    state
+        .pending_anchor_pick()
+        .set(
+            selected
+                .peek()
+                .as_ref()
+                .map(|s| MatrixTransformInspectorOwner {
+                    scope: s.scope.clone(),
+                    matrix_id: "matrix".into(),
+                    context: s.context.clone(),
+                }),
+        );
+    state.assembly_3d().set(false);
+    flush(&mut dom);
+    assert!(state.pending_anchor_pick().peek().is_some());
+    state.assembly_3d().set(true);
+    flush(&mut dom);
+    assert!(state.pending_anchor_pick().peek().is_none());
 }

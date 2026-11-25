@@ -11,7 +11,8 @@ use boardstudio_web_ui_model::{
     tree::{ScopedTreeContext, TreeContext},
 };
 use dioxus::prelude::*;
-use std::{cell::RefCell, rc::Rc};
+#[cfg(test)]
+use std::rc::Rc;
 
 pub type TransformToolOwner = (Option<Scope>, u64, Option<String>, Workspace, bool);
 
@@ -76,7 +77,7 @@ pub struct ComponentInspectorDrafts {
 #[derive(Clone, Copy)]
 struct TransformToolState {
     tool: Signal<Option<LayoutTransformTool>>,
-    owner: Signal<Option<TransformToolOwner>>,
+    owner: CopyValue<Option<TransformToolOwner>>,
     handles: Signal<bool>,
     splay_affect: Signal<MatrixSplayAffect>,
 }
@@ -124,7 +125,7 @@ pub fn use_layout_workspace_state(
         command_menu,
         transform_state: TransformToolState {
             tool: use_signal(|| None),
-            owner: use_signal(|| None),
+            owner: use_hook(|| CopyValue::new(None)),
             handles: use_signal(|| true),
             splay_affect: use_signal(|| MatrixSplayAffect::Following),
         },
@@ -150,26 +151,22 @@ pub fn use_layout_workspace_state(
     };
     // Reset the tab only when the selection changes, not on unrelated revisions.
     let observed_context = selected_context();
-    let previous_context = use_hook(|| Rc::new(RefCell::new(observed_context.clone())));
-    use_effect(use_reactive!(|observed_context| {
-        if previous_context.borrow().as_ref() != observed_context.as_ref() {
+    let mut previous_context = use_hook(|| CopyValue::new(observed_context.clone()));
+    if *previous_context.read() != observed_context {
+        previous_context.set(observed_context);
+        if *state.inspector_tab.peek() != LayoutInspectorTab::Properties {
             state.inspector_tab.set(LayoutInspectorTab::Properties);
         }
-        *previous_context.borrow_mut() = observed_context.clone();
-    }));
+    }
     let observed_workspace = workspace();
-    use_effect(use_reactive!(|observed_workspace| {
-        if observed_workspace != Workspace::Layout {
-            state.transform_state.tool.set(None);
-        }
-    }));
-    let observed_assembly_3d = state.assembly_3d()();
-    use_effect(use_reactive!(|observed_assembly_3d| {
-        if observed_assembly_3d {
-            state.anchor_picks.splay_origin.set(None);
-            state.anchor_picks.anchor.set(None);
-        }
-    }));
+    // Other workspaces still receive the writable assembly signal from presentation.
+    let external_assembly = observed_workspace != Workspace::Layout && (state.assembly_3d)();
+    if external_assembly {
+        state.clear_assembly_picks();
+    }
+    if observed_workspace != Workspace::Layout && state.transform_state.tool.peek().is_some() {
+        state.transform_state.tool.set(None);
+    }
     state
 }
 
@@ -232,26 +229,26 @@ impl LayoutWorkspaceState {
     pub fn set_assembly_3d(mut self, assembly_3d: bool) {
         self.assembly_3d.set(assembly_3d);
         if assembly_3d {
-            self.anchor_picks.splay_origin.set(None);
-            self.anchor_picks.anchor.set(None);
+            self.clear_assembly_picks();
         }
     }
 
-    pub fn observe_transform_tool_owner(self, owner: TransformToolOwner) {
-        let mut state = self;
-        let owner = owner.clone();
-        use_effect(use_reactive!(|owner| {
-            if state
-                .transform_state
-                .owner
-                .peek()
-                .as_ref()
-                .is_some_and(|previous| previous != &owner)
-            {
-                state.transform_state.tool.set(None);
+    fn clear_assembly_picks(self) {
+        for mut pick in [self.anchor_picks.splay_origin, self.anchor_picks.anchor] {
+            if pick.peek().is_some() {
+                pick.set(None);
             }
-            state.transform_state.owner.set(Some(owner));
-        }));
+        }
+    }
+
+    pub fn observe_transform_tool_owner(mut self, owner: TransformToolOwner) {
+        let mut previous = self.transform_state.owner.write();
+        if previous.as_ref() == Some(&owner) {
+            return;
+        }
+        if previous.replace(owner).is_some() && self.transform_state.tool.peek().is_some() {
+            self.transform_state.tool.set(None);
+        }
     }
 }
 

@@ -503,19 +503,19 @@ mod browser {
             ws: Workspace,
             prefs: &Option<SetupGuidePreferences>,
         ) {
-            let (drop_chooser, drop_active, drop_preparing) = {
-                let s = self.ui.peek();
+            let (chooser, active, preparing) = self.ui.with_peek(|s| {
                 (
-                    s.chooser.is_some()
-                        && !chooser_live(s.chooser.as_ref(), &self.host.runtime, gen_id, ws),
-                    s.active.as_ref().is_some_and(|p| {
-                        !self.owner_current(&p.owner, m, gen_id, ws, Workspace::Layout, prefs)
-                    }),
-                    s.preparing.as_ref().is_some_and(|(_, o)| {
-                        !self.owner_current(o, m, gen_id, ws, o.source_workspace, prefs)
-                    }),
+                    s.chooser.clone(),
+                    s.active.as_ref().map(|p| p.owner.clone()),
+                    s.preparing.as_ref().map(|(_, o)| o.clone()),
                 )
-            };
+            });
+            let drop_chooser = chooser.is_some()
+                && !chooser_live(chooser.as_ref(), &self.host.runtime, gen_id, ws);
+            let drop_active = active
+                .is_some_and(|o| !self.owner_current(&o, m, gen_id, ws, Workspace::Layout, prefs));
+            let drop_preparing = preparing
+                .is_some_and(|o| !self.owner_current(&o, m, gen_id, ws, o.source_workspace, prefs));
             if !drop_chooser && !drop_active && !drop_preparing {
                 return;
             }
@@ -584,8 +584,9 @@ mod browser {
                 (h.adapter.selected_context)(),
             )
         });
+        let chooser = ui.read().chooser.clone();
         let ordinary_ctrl = chooser_live(
-            ui.read().chooser.as_ref(),
+            chooser.as_ref(),
             &h.runtime,
             (h.generation)(),
             (h.workspace)(),
@@ -597,17 +598,26 @@ mod browser {
             .as_ref()
             .is_some_and(|s| guide_wiring(&(h.guide_preferences)(), &s.document.id));
 
-        let (obs_ver, obs_gen, obs_ws, obs_guide) = (
-            (h.version)(),
-            (h.generation)(),
-            (h.workspace)(),
-            (h.guide_preferences)(),
-        );
+        let source = boardstudio_web_ui_model::try_use_app_store().map(|store| {
+            (
+                (store.snapshot_meta)(),
+                (store.scope)(),
+                (store.lifecycle)(),
+                (store.durability)(),
+            )
+        });
         let c_eff = c.clone();
-        use_effect(use_reactive!(|obs_ver, obs_gen, obs_ws, obs_guide| {
-            let _ = obs_ver;
-            c_eff.prune_with(&c_eff.host.runtime.model(), obs_gen, obs_ws, &obs_guide);
-        }));
+        use_effect(use_reactive(
+            (
+                &source,
+                &(h.generation)(),
+                &(h.workspace)(),
+                &(h.guide_preferences)(),
+            ),
+            move |(_, generation, workspace, guide)| {
+                c_eff.prune_with(&c_eff.host.runtime.model(), generation, workspace, &guide);
+            },
+        ));
 
         let latest = use_hook(|| Rc::new(RefCell::new((c.clone(), guard.clone(), ordinary_ctrl))));
         *latest.borrow_mut() = (c, guard, ordinary_ctrl);
@@ -648,7 +658,7 @@ mod browser {
             move |_| {
                 let (c, _, _) = latest.borrow().clone();
                 if chooser_live(
-                    c.ui.read().chooser.as_ref(),
+                    c.ui.with(|s| s.chooser.clone()).as_ref(),
                     &c.host.runtime,
                     (c.host.generation)(),
                     (c.host.workspace)(),
@@ -687,34 +697,29 @@ mod browser {
             cancel_placement(&c);
         });
 
-        let (projection, busy, error) = {
-            let s = ui.read();
-            let projection = s
-                .active
-                .as_ref()
-                .filter(|p| {
-                    owner_live(
-                        &p.owner,
-                        &h.runtime,
-                        &h.runtime.model(),
-                        (h.generation)(),
-                        (h.workspace)(),
-                        Workspace::Layout,
-                        &(h.guide_preferences)(),
-                    )
-                })
-                .cloned();
-            (projection, s.preparing.is_some(), s.error.clone())
+        let (active, busy, error) = {
+            let state = ui.read();
+            (
+                state.active.clone(),
+                state.preparing.is_some(),
+                state.error.clone(),
+            )
         };
+        let projection = active.filter(|placement| {
+            owner_live(
+                &placement.owner,
+                &h.runtime,
+                &h.runtime.model(),
+                (h.generation)(),
+                (h.workspace)(),
+                Workspace::Layout,
+                &(h.guide_preferences)(),
+            )
+        });
         let owns_canvas = busy || projection.is_some();
         use_effect(use_reactive(
-            (
-                &(h.version)(),
-                &(h.workspace)(),
-                &(h.generation)(),
-                &owns_canvas,
-            ),
-            move |(_, _, _, owns)| {
+            (&(h.workspace)(), &(h.generation)(), &owns_canvas),
+            move |(_, _, owns)| {
                 if !owns {
                     inter.end(CanvasMode::PlacingPart);
                 }
@@ -1025,7 +1030,7 @@ mod browser {
         let def_id = src_def.as_ref().map(|d| d.id.clone()).unwrap_or(def_id);
         let kind = src_def.as_ref().map(|d| d.kind.clone()).unwrap_or(kind);
         let pcb_live = chooser_live(
-            ui.read().chooser.as_ref(),
+            ui.with(|s| s.chooser.clone()).as_ref(),
             &c.host.runtime,
             gen_id,
             source_ws,

@@ -66,6 +66,9 @@ pub fn use_workspace_matrix_transform(
     splay_affect: Signal<MatrixSplayAffect>,
 ) -> MatrixTransformInspectorMount {
     let catalogue = use_signal(Vec::<PartDefinition>::new);
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.document.read();
+    }
     let rev = runtime
         .model()
         .accepted
@@ -644,8 +647,11 @@ pub fn MatrixTransformInspector(
     on_cancel_anchor_pick: EventHandler<()>,
     on_navigate_anchor_part: EventHandler<TreeContext>,
 ) -> Element {
-    let _ = use_context::<Signal<u64>>()();
-    let _ = try_use_context::<boardstudio_web_ui_shared::DurabilityVersion>().map(|d| d.0());
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.document.read();
+        let _ = store.scene.read();
+    }
     let mut error = use_signal(|| None::<String>);
     let Some(projection) = mount.projection() else {
         return rsx! {};

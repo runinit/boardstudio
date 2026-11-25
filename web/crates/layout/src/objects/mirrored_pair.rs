@@ -337,15 +337,8 @@ impl PairUi {
     }
 }
 
-fn owner_live(
-    rt: &Runtime,
-    owner: &MirroredPairOwner,
-    ws: Workspace,
-    gen_id: u64,
-    open: Option<&MirroredPairOwner>,
-) -> bool {
-    if open != Some(owner)
-        || ws != Workspace::Layout
+fn owner_live(rt: &Runtime, owner: &MirroredPairOwner, ws: Workspace, gen_id: u64) -> bool {
+    if ws != Workspace::Layout
         || gen_id != owner.scope_generation
         || rt.scope().as_ref() != Some(&owner.scope)
     {
@@ -358,11 +351,12 @@ fn owner_live(
 
 pub fn use_mirrored_pair(
     runtime: Rc<Runtime>,
-    version: Signal<u64>,
+    _version: Signal<u64>,
     workspace: Signal<Workspace>,
     scope_generation: Signal<u64>,
     on_created: EventHandler<MirroredPairCreated>,
 ) -> MirroredPairSession {
+    super::matrix_preparation::use_creation_source();
     let inter = use_context::<LayoutInteraction>();
     let mut ui = use_signal(PairUi::default);
     let alive = use_hook(|| Rc::new(Cell::new(true)));
@@ -377,7 +371,17 @@ pub fn use_mirrored_pair(
     });
 
     use_effect(use_reactive(
-        (&version(), &workspace(), &scope_generation()),
+        (
+            &(
+                runtime.scope(),
+                runtime
+                    .model()
+                    .accepted
+                    .map(|s| (s.token, s.document.revision)),
+            ),
+            &workspace(),
+            &scope_generation(),
+        ),
         {
             let rt = runtime.clone();
             move |(_, ws, generation)| {
@@ -468,13 +472,9 @@ pub fn use_mirrored_pair(
             else {
                 return;
             };
-            if !owner_live(
-                &rt,
-                &req.owner,
-                workspace(),
-                scope_generation(),
-                ui.read().open.as_ref(),
-            ) {
+            if !ui.with(|s| s.open.as_ref() == Some(&req.owner))
+                || !owner_live(&rt, &req.owner, workspace(), scope_generation())
+            {
                 return;
             }
             match project_pair(&act.matrix, &act.ids, &act.request, req.center) {
@@ -494,13 +494,8 @@ pub fn use_mirrored_pair(
         move |req: MirroredPairMove| {
             let owner = req.owner;
             if inter.current() != Some(CanvasMode::PlacingMirroredPair)
-                || !owner_live(
-                    &rt,
-                    &owner,
-                    workspace(),
-                    scope_generation(),
-                    ui.read().open.as_ref(),
-                )
+                || !ui.with(|s| s.open.as_ref() == Some(&owner))
+                || !owner_live(&rt, &owner, workspace(), scope_generation())
             {
                 return;
             }
@@ -564,46 +559,39 @@ pub fn use_mirrored_pair(
         }
     });
 
-    let (form, placement, owns_canvas, can_open) = {
+    let (mut form, placement, owns_canvas) = {
         let s = ui.read();
         let form = s
-            .form_state
-            .setup_is_visible()
-            .then(|| {
-                s.open.clone().map(|owner| MirroredPairFormProjection {
-                    editable: s.form_state.setup_is_editable()
-                        && s.preparing.is_none()
-                        && owner_live(
-                            &runtime,
-                            &owner,
-                            workspace(),
-                            scope_generation(),
-                            s.open.as_ref(),
-                        ),
-                    owner,
-                    values: s.form_state.values.clone(),
-                    error: s.error.clone(),
-                    status: s.status.clone(),
-                })
-            })
-            .flatten();
+            .open
+            .as_ref()
+            .filter(|_| s.form_state.setup_is_visible())
+            .map(|owner| MirroredPairFormProjection {
+                editable: s.form_state.setup_is_editable() && s.preparing.is_none(),
+                owner: owner.clone(),
+                values: s.form_state.values.clone(),
+                error: s.error.clone(),
+                status: s.status.clone(),
+            });
         let owns_canvas = s.open.is_some() || s.preparing.is_some() || s.placement.is_some();
-        let can_open = inter.current().is_none()
-            && !owns_canvas
-            && matrix_source(
-                &runtime,
-                &runtime.model(),
-                runtime.scope().as_ref(),
-                workspace(),
-            )
-            .is_some();
         (
             form,
             s.placement.as_ref().map(|a| a.placement.clone()),
             owns_canvas,
-            can_open,
         )
     };
+    if let Some(form) = &mut form {
+        form.editable =
+            form.editable && owner_live(&runtime, &form.owner, workspace(), scope_generation());
+    }
+    let can_open = inter.current().is_none()
+        && !owns_canvas
+        && matrix_source(
+            &runtime,
+            &runtime.model(),
+            runtime.scope().as_ref(),
+            workspace(),
+        )
+        .is_some();
     use_effect(use_reactive((&owns_canvas,), move |(owns,)| {
         if !owns {
             inter.end(CanvasMode::PlacingMirroredPair);
@@ -702,8 +690,11 @@ fn start_preview(
     }
     let (rt, alive, acc, owner) = (rt.clone(), alive.clone(), snap.clone(), req.owner.clone());
     spawn_local(async move {
-        let cur =
-            || alive.get() && owner_live(&rt, &owner, ws(), gen_sig(), ui.read().open.as_ref());
+        let cur = || {
+            alive.get()
+                && ui.with(|s| s.open.as_ref() == Some(&owner))
+                && owner_live(&rt, &owner, ws(), gen_sig())
+        };
         let prep = prepare_matrix_definitions(
             left_mid,
             board_id,

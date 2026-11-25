@@ -159,8 +159,12 @@ pub fn SelectedKeysActions() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let adapter = use_context::<SelectionAdapter>();
     let workspace = use_context::<WorkspaceState>().0;
-    let version = use_context::<Signal<u64>>();
-    let _ = version();
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.document.read();
+        let _ = store.scene.read();
+        let _ = store.selection.read();
+    }
     let retained = use_hook(|| Rc::new(RefCell::new(None::<(Owner, Targets, u64)>)));
     let commit = use_scoped_commit(runtime.clone());
     // Track every explicit `selected_context.set(...)` (including same-context ghost

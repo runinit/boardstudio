@@ -254,9 +254,17 @@ pub fn use_matrix_placement(
         input,
     };
 
+    let source = boardstudio_web_ui_model::try_use_app_store().map(|store| {
+        (
+            (store.snapshot_meta)(),
+            (store.scope)(),
+            (store.lifecycle)(),
+            (store.durability)(),
+        )
+    });
     use_effect(use_reactive(
         (
-            &(ctx.input.version)(),
+            &source,
             &(ctx.input.workspace)(),
             &(ctx.input.scope_generation)(),
         ),

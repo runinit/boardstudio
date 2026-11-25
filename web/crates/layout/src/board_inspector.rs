@@ -95,7 +95,14 @@ pub fn use_board_inspector(
         tracker.value
     };
     let projection = project_current(&runtime, selected.as_ref(), context.clone(), generation);
-    let _ = use_context::<Signal<u64>>()();
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.snapshot_meta.read();
+        let _ = store.document.read();
+        let _ = store.scene.read();
+        let _ = store.selection.read();
+        let _ = store.lifecycle.read();
+    }
     let on_rename = use_callback({
         let runtime = runtime.clone();
         let context_generation = context_generation.clone();

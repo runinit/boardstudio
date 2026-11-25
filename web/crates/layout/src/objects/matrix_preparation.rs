@@ -90,6 +90,18 @@ pub(super) async fn prepare_matrix_definitions(
     Ok(Some(prepared))
 }
 
+pub(super) fn use_creation_source() {
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.snapshot_meta.read();
+        let _ = store.document.read();
+        let _ = store.lifecycle.read();
+        let _ = store.durability.read();
+        let _ = store.gesture.read();
+        let _ = store.display_preview.read();
+    }
+}
+
 pub(super) fn matrix_source<'a>(
     runtime: &Runtime,
     model: &'a ReadModel,

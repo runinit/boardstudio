@@ -112,12 +112,13 @@ use boardstudio_web_layout_core::matrix_setup_logic::create_matrix_resolver;
 /// completes; that operation always settles against its captured scope and never retargets.
 pub fn use_matrix_setup(
     runtime: Rc<Runtime>,
-    version: Signal<u64>,
+    _version: Signal<u64>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     anchor_scope: Signal<Option<Scope>>,
     workspace: Signal<Workspace>,
     scope_generation: Signal<u64>,
 ) -> MatrixSetupMount {
+    super::matrix_preparation::use_creation_source();
     let alive = use_hook(|| Rc::new(Cell::new(true)));
     use_drop({
         let alive = alive.clone();
@@ -130,18 +131,17 @@ pub fn use_matrix_setup(
     let status = use_signal(|| None::<String>);
 
     use_effect(use_reactive(
-        (&version(), &workspace(), &scope_generation()),
+        (&runtime.scope(), &workspace(), &scope_generation()),
         {
-            let runtime = runtime.clone();
             let mut open = open;
             let mut preparing = preparing;
             let mut error = error;
             let mut status = status;
-            move |(_, workspace, _)| {
+            move |(scope, workspace, _)| {
                 // Commits land synchronously, so the open entry only needs
                 // reactive cleanup when its scope leaves the Layout workspace.
                 if open.read().as_ref().is_some_and(|owner| {
-                    workspace != Workspace::Layout || runtime.scope().as_ref() != Some(&owner.scope)
+                    workspace != Workspace::Layout || scope.as_ref() != Some(&owner.scope)
                 }) {
                     open.set(None);
                     preparing.set(None);
@@ -376,7 +376,7 @@ pub fn use_matrix_setup(
         }
     });
 
-    let projection = open.read().clone().map(|owner| MatrixSetupProjection {
+    let projection = open().map(|owner| MatrixSetupProjection {
         editable: preparing.read().is_none() && setup_owner_live(&runtime, &owner, workspace()),
         can_cancel: true,
         owner,

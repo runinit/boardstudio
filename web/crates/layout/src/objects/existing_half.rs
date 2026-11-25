@@ -93,25 +93,23 @@ fn mirror_existing_half_resolver(
 
 pub fn use_existing_half(
     runtime: Rc<Runtime>,
-    version: Signal<u64>,
     workspace: Signal<Workspace>,
     scope_generation: Signal<u64>,
 ) -> ExistingHalfMount {
+    super::matrix_preparation::use_creation_source();
     let open = use_signal(|| None::<ExistingHalfOwner>);
     let error = use_signal(|| None::<String>);
 
     use_effect(use_reactive(
-        (&version(), &workspace(), &scope_generation()),
+        (&runtime.scope(), &workspace(), &scope_generation()),
         {
-            let runtime = runtime.clone();
             let mut open = open;
             let mut error = error;
-            move |(_, current_workspace, _)| {
+            move |(scope, current_workspace, _)| {
                 // Commits land synchronously, so the open entry only needs
                 // reactive cleanup when its scope leaves the Layout workspace.
                 if open.read().as_ref().is_some_and(|owner| {
-                    current_workspace != Workspace::Layout
-                        || runtime.scope().as_ref() != Some(&owner.scope)
+                    current_workspace != Workspace::Layout || scope.as_ref() != Some(&owner.scope)
                 }) {
                     open.set(None);
                     error.set(None);
@@ -276,8 +274,8 @@ pub fn use_existing_half(
         }
     });
 
-    let projection = open.read().as_ref().map(|owner| {
-        let editable = owner_is_current(&runtime, owner, workspace());
+    let projection = open().map(|owner| {
+        let editable = owner_is_current(&runtime, &owner, workspace());
         ExistingHalfProjection {
             owner: owner.clone(),
             editable,

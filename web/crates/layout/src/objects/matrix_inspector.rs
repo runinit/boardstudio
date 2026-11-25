@@ -171,7 +171,10 @@ impl MatrixInspectorMount {
 
 #[component]
 pub fn MatrixInspector(mount: MatrixInspectorMount) -> Element {
-    let _ = use_context::<Signal<u64>>()();
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.document.read();
+    }
     let mut error = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
     let mut templates = use_signal(Vec::<PartDefinition>::new);

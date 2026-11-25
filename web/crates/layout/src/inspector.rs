@@ -34,7 +34,10 @@ fn parse_axis(raw: &str, label: &str) -> Result<f64, String> {
 #[component]
 pub fn Inspector() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let _ = use_context::<Signal<u64>>()();
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.document.read();
+        let _ = store.selection.read();
+    }
     let commit = use_scoped_commit(runtime.clone());
     let model = runtime.model();
     let selected = model.accepted.as_ref().and_then(|s| {
