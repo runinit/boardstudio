@@ -333,7 +333,7 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
         save_attempt_id,
         result: SaveResult::Committed,
     };
-    let opened = session.complete_step(persist(save_attempt_id));
+    let opened = session.complete(persist(save_attempt_id));
     assert_eq!(
         opened.dirty,
         DirtySlices::DOCUMENT
@@ -427,7 +427,7 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
     assert!(inactive.effects.is_empty());
 
     for result in [Ok((token, scope)), Err("late failure".into())] {
-        let done = session.complete_step(Completion::Export {
+        let done = session.complete(Completion::Export {
             operation_id: export,
             result,
         });
@@ -454,7 +454,7 @@ fn gesture_sample_and_frame_report_interaction_and_scene() {
             _ => None,
         })
         .expect("opening schedules persistence");
-    session.complete_step(Completion::Persist {
+    session.complete(Completion::Persist {
         save_attempt_id,
         result: SaveResult::Committed,
     });
@@ -561,95 +561,4 @@ fn gesture_sample_and_frame_report_interaction_and_scene() {
         boardstudio_application::DirtySlices::INTERACTION
     );
     assert_eq!(ended.effects, [Effect::ReleasePointer { pointer_id: 1 }]);
-}
-
-#[test]
-fn submit_shim_preserves_gesture_owner_settlements() {
-    use boardstudio_application::{
-        Completion, Effect, Event, OperationId, SaveResult, Session, TerminalOutcome,
-    };
-
-    let mut session = Session::new();
-    let effects = session.submit(Event::Open {
-        operation_id: OperationId(1),
-        document: fixture(),
-    });
-    let save_attempt_id = effects
-        .into_iter()
-        .find_map(|effect| match effect {
-            Effect::Persist {
-                save_attempt_id, ..
-            } => Some(save_attempt_id),
-            _ => None,
-        })
-        .expect("opening schedules persistence");
-    session.complete(Completion::Persist {
-        save_attempt_id,
-        result: SaveResult::Committed,
-    });
-
-    let positions = |x| {
-        vec![Position {
-            id: "moving".into(),
-            at: Vec2 { x, y: 0.0 },
-        }]
-    };
-    let drag = OperationId(3);
-    assert_eq!(
-        session.submit(Event::GestureBegin {
-            operation_id: drag,
-            pointer_id: 1,
-            target_ids: vec!["moving".into()],
-            transaction_id: "drag".into(),
-            start: positions(0.0),
-            pitch: Vec2 { x: 19.0, y: 19.0 },
-            snap_fraction: 0.0,
-            geometry_snap: false,
-            gap: None,
-            pixels_per_world: None,
-            alt: false,
-        }),
-        [Effect::CapturePointer { pointer_id: 1 }]
-    );
-
-    let effects = session.submit(Event::GestureEnd {
-        pointer_id: 1,
-        final_positions: positions(5.0),
-        pixels_per_world: None,
-        alt: false,
-    });
-    assert!(effects.contains(&Effect::ReleasePointer { pointer_id: 1 }));
-    let landing = effects
-        .iter()
-        .find_map(|effect| match effect {
-            Effect::Settled {
-                operation_id,
-                outcome: TerminalOutcome::Completed,
-                landing: Some(landing),
-            } if *operation_id == drag => Some(*landing),
-            _ => None,
-        })
-        .expect("shimmed drag end settles Completed with a landing");
-    assert_eq!(landing.revision, 1);
-
-    let cancel_drag = OperationId(5);
-    session.submit(Event::GestureBegin {
-        operation_id: cancel_drag,
-        pointer_id: 1,
-        target_ids: vec!["moving".into()],
-        transaction_id: "drag-2".into(),
-        start: positions(0.0),
-        pitch: Vec2 { x: 19.0, y: 19.0 },
-        snap_fraction: 0.0,
-        geometry_snap: false,
-        gap: None,
-        pixels_per_world: None,
-        alt: false,
-    });
-    let effects = session.submit(Event::GestureCancel { pointer_id: 1 });
-    assert!(effects.contains(&Effect::Settled {
-        operation_id: cancel_drag,
-        outcome: TerminalOutcome::Cancelled,
-        landing: None,
-    }));
 }

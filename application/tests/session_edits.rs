@@ -1,8 +1,8 @@
 use boardstudio_application::{
     CommandOutcome, CommitOutcome, Completion, DirtySlices, Durability, EditResolver, Effect,
-    Event, ExportCommitOutcome, ExportCommitRequest, GenerationStatus, MatrixCellSelection,
-    OperationId, Resolution, SaveAttemptId, SaveResult, SelectionMode, Session, SessionStep,
-    SnapshotToken, TerminalOutcome,
+    ExportCommitOutcome, ExportCommitRequest, GenerationStatus, MatrixCellSelection, OperationId,
+    Resolution, SaveAttemptId, SaveResult, SelectionMode, Session, SessionStep, SnapshotToken,
+    TerminalOutcome,
 };
 use boardstudio_core::model::{Position, ProjectDoc, Vec2};
 use boardstudio_model::electrical::{ElectricalMode, ElectricalPlan};
@@ -42,14 +42,13 @@ fn open(session: &mut Session, id: u64, document: ProjectDoc) -> SessionStep {
     );
     let saves = persist_ids(&opening.effects);
     assert_eq!(saves.len(), 1, "opening schedules one persistence write");
-    let opened = session.complete_step(Completion::Persist {
+    let opened = session.complete(Completion::Persist {
         save_attempt_id: saves[0],
         result: SaveResult::Committed,
     });
     assert!(opened.effects.contains(&Effect::Settled {
         operation_id: OperationId(id),
         outcome: TerminalOutcome::Completed,
-        landing: None,
     }));
     opened
 }
@@ -71,7 +70,7 @@ fn drain_saves(session: &mut Session, effects: Vec<Effect>, save: SaveResult) ->
             save_attempt_id, ..
         } = effect
         {
-            let step = session.complete_step(Completion::Persist {
+            let step = session.complete(Completion::Persist {
                 save_attempt_id,
                 result: save.clone(),
             });
@@ -264,7 +263,7 @@ fn commits_publish_while_saving_and_only_save_the_latest_waiting_revision() {
         assert_eq!(document(&session).name, name);
     }
 
-    let latest = session.complete_step(committed(first_save));
+    let latest = session.complete(committed(first_save));
     assert_eq!(
         latest.effects.len(),
         1,
@@ -273,7 +272,7 @@ fn commits_publish_while_saving_and_only_save_the_latest_waiting_revision() {
     let (latest_save, written) = scheduled_save(&latest.effects);
     assert_eq!(written.name, "Latest");
     assert_eq!(written.revision, 3);
-    let done = session.complete_step(committed(latest_save));
+    let done = session.complete(committed(latest_save));
     assert!(done.effects.is_empty());
     assert_eq!(done.dirty, DirtySlices::DURABILITY);
     assert_eq!(
@@ -363,16 +362,14 @@ fn open_commit_supersedes_pending_retry_save_operation() {
     let retry = session.retry_save_op(OperationId(10));
     scheduled_save(&retry.effects);
 
-    let done = session.complete_step(committed(open_save));
+    let done = session.complete(committed(open_save));
     assert!(done.effects.contains(&Effect::Settled {
         operation_id: OperationId(10),
         outcome: TerminalOutcome::Superseded,
-        landing: None,
     }));
     assert!(done.effects.contains(&Effect::Settled {
         operation_id: OperationId(11),
         outcome: TerminalOutcome::Completed,
-        landing: None,
     }));
     assert_eq!(done.dirty, OPEN_DIRTY);
 }
@@ -496,7 +493,7 @@ fn sync_commands_report_exact_dirty_slices() {
     let commit = rename(&mut session, "Durable");
     let saves = persist_ids(&commit.effects);
     assert_eq!(saves.len(), 1);
-    let saved = session.complete_step(committed(saves[0]));
+    let saved = session.complete(committed(saves[0]));
     assert_eq!(saved.dirty, DirtySlices::DURABILITY);
     assert!(
         !saved
@@ -504,126 +501,4 @@ fn sync_commands_report_exact_dirty_slices() {
             .intersects(DirtySlices::DOCUMENT | DirtySlices::SCENE),
         "persisting an already-published edit never redirties document or scene"
     );
-}
-
-#[test]
-fn submit_shim_preserves_legacy_settlements() {
-    let mut session = Session::new();
-    let effects = session.submit(Event::Open {
-        operation_id: OperationId(1),
-        document: ProjectDoc::empty("project", "Original"),
-    });
-    let (save, _) = scheduled_save(&effects);
-    let done = session.complete(committed(save));
-    assert!(done.contains(&Effect::Settled {
-        operation_id: OperationId(1),
-        outcome: TerminalOutcome::Completed,
-        landing: None,
-    }));
-    assert_eq!(session.scope_epoch(), 1);
-
-    let effects = session.submit(Event::ResolveEdit {
-        operation_id: OperationId(2),
-        label: "rename".into(),
-        resolver: EditResolver::rename_project("rename", "Shimmed".into()),
-    });
-    let (outcome, landing) = effects
-        .iter()
-        .find_map(|effect| match effect {
-            Effect::Settled {
-                operation_id: OperationId(2),
-                outcome,
-                landing,
-            } => Some((outcome, landing)),
-            _ => None,
-        })
-        .expect("sync commands settle through the shim");
-    assert_eq!(*outcome, TerminalOutcome::Completed);
-    assert_eq!(landing.expect("commits land").revision, 1);
-    assert!(
-        matches!(effects.last(), Some(Effect::Persist { .. })),
-        "shimmed commits settle before scheduling the save, got {effects:?}"
-    );
-    let (save, _) = scheduled_save(&effects);
-    assert!(session.complete(committed(save)).is_empty());
-
-    let effects = session.submit(Event::ResolveEdit {
-        operation_id: OperationId(3),
-        label: "stale".into(),
-        resolver: EditResolver::new("stale", |_| Resolution::Retire("stale revision".into())),
-    });
-    assert!(effects.contains(&Effect::Settled {
-        operation_id: OperationId(3),
-        outcome: TerminalOutcome::Rejected("stale revision".into()),
-        landing: None,
-    }));
-
-    let effects = session.submit(Event::ClearPreview {
-        operation_id: OperationId(4),
-        token: SnapshotToken(999),
-        revision: 1,
-        board_id: "main".into(),
-        transaction_id: "nope".into(),
-    });
-    assert!(effects.contains(&Effect::Settled {
-        operation_id: OperationId(4),
-        outcome: TerminalOutcome::Superseded,
-        landing: None,
-    }));
-
-    for (id, event) in [
-        (
-            5,
-            Event::SelectParts {
-                operation_id: OperationId(5),
-                part_ids: Vec::new(),
-                range_part_ids: Vec::new(),
-                mode: SelectionMode::Replace,
-            },
-        ),
-        (
-            6,
-            Event::SetCamera {
-                operation_id: OperationId(6),
-                center: Vec2::default(),
-                zoom: 1.0,
-            },
-        ),
-        (
-            7,
-            Event::CancelGeneration {
-                operation_id: OperationId(7),
-            },
-        ),
-    ] {
-        let effects = session.submit(event);
-        assert!(
-            effects.contains(&Effect::Settled {
-                operation_id: OperationId(id),
-                outcome: TerminalOutcome::Completed,
-                landing: None,
-            }),
-            "shimmed op {id} settles Completed"
-        );
-    }
-
-    let closed = session.submit(Event::Close {
-        operation_id: OperationId(8),
-    });
-    assert!(closed.contains(&Effect::Settled {
-        operation_id: OperationId(8),
-        outcome: TerminalOutcome::Completed,
-        landing: None,
-    }));
-    let effects = session.submit(Event::SelectParts {
-        operation_id: OperationId(9),
-        part_ids: Vec::new(),
-        range_part_ids: Vec::new(),
-        mode: SelectionMode::Replace,
-    });
-    assert!(effects.contains(&Effect::Settled {
-        operation_id: OperationId(9),
-        outcome: TerminalOutcome::Closed,
-        landing: None,
-    }));
 }

@@ -2,7 +2,7 @@
 use crate::gate_driver::{GateDriver, OneShotBehavior};
 pub use boardstudio_application::DirtySlices;
 use boardstudio_application::{
-    AcceptedSnapshot, CommandOutcome, CommitOutcome, Completion, EditResolver, Effect, Event,
+    AcceptedSnapshot, CommandOutcome, CommitOutcome, Completion, EditResolver, Effect,
     GestureBegin, GestureEndOutcome, MatrixCellSelection, OperationId, ReadModel, Resolution,
     SaveResult, Scope, SelectionMode, Session, SessionStep, SnapshotToken,
 };
@@ -32,25 +32,6 @@ pub struct Runtime {
     gates: GateDriver,
     save_entered: Cell<bool>,
     parked_save: RefCell<Option<(boardstudio_application::SaveAttemptId, ProjectDoc)>>,
-    /// Events submitted through this Runtime, retained for read-only test assertions.
-    pub events: EventLog,
-}
-
-/// A read-only view of submitted events. Mutation stays inside the Runtime driver.
-pub struct EventLog(RefCell<Vec<Event>>);
-
-impl EventLog {
-    fn new() -> Self {
-        Self(RefCell::new(Vec::new()))
-    }
-
-    pub fn borrow(&self) -> std::cell::Ref<'_, Vec<Event>> {
-        self.0.borrow()
-    }
-
-    fn push(&self, event: Event) {
-        self.0.borrow_mut().push(event);
-    }
 }
 
 impl Runtime {
@@ -64,7 +45,6 @@ impl Runtime {
             gates: GateDriver::default(),
             save_entered: Cell::new(false),
             parked_save: RefCell::new(None),
-            events: EventLog::new(),
         })
     }
 
@@ -119,11 +99,11 @@ impl Runtime {
         self.session.borrow().scope_epoch()
     }
 
-    pub fn subscribe_dirty(&self, notify: DirtyNotifier) {
+    pub fn subscribe(&self, notify: DirtyNotifier) {
         *self.dirty_notifier.borrow_mut() = Some(notify);
     }
 
-    pub fn unsubscribe_dirty(&self) {
+    pub fn unsubscribe(&self) {
         self.dirty_notifier.borrow_mut().take();
     }
 
@@ -135,15 +115,6 @@ impl Runtime {
         if let Some(notify) = notify {
             notify(dirty);
         }
-    }
-
-    /// Temporary Wave 2–3 adapter for UI callers still using Session events.
-    pub fn submit(&self, event: Event) {
-        self.events.push(event.clone());
-        self.apply_async(|session| SessionStep {
-            dirty: effects::SESSION_SLICES,
-            effects: session.submit(event),
-        });
     }
 
     fn apply_sync<T>(
@@ -207,7 +178,7 @@ impl Runtime {
     }
 
     fn complete(&self, event: Completion) -> Vec<Effect> {
-        let step = self.session.borrow_mut().complete_step(event);
+        let step = self.session.borrow_mut().complete(event);
         self.notify_dirty(step.dirty);
         step.effects
     }
@@ -279,7 +250,7 @@ mod tests {
     fn dirty_subscriber_can_reenter_the_session_and_no_op_commands_are_quiet() {
         let runtime = Runtime::new();
         let observed = Rc::new(RefCell::new(Vec::new()));
-        runtime.subscribe_dirty(Rc::new({
+        runtime.subscribe(Rc::new({
             let runtime = Rc::downgrade(&runtime);
             let observed = observed.clone();
             move |dirty| {
@@ -293,9 +264,8 @@ mod tests {
         runtime.set_camera(Vec2::default(), 2.0).unwrap();
         assert_eq!(*observed.borrow(), [DirtySlices::CAMERA]);
         assert_eq!(runtime.operation(), OperationId(1));
-        assert!(runtime.events.borrow().is_empty());
 
-        runtime.unsubscribe_dirty();
+        runtime.unsubscribe();
         runtime.set_camera(Vec2::default(), 3.0).unwrap();
         assert_eq!(*observed.borrow(), [DirtySlices::CAMERA]);
     }

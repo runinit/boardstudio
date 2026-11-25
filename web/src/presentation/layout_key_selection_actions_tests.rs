@@ -304,7 +304,7 @@ fn editor_host() -> Element {
         let runtime = probe.runtime.clone();
         let weak = Rc::downgrade(&runtime);
         move || {
-            runtime.subscribe_dirty(Rc::new(move |_dirty| {
+            runtime.subscribe(Rc::new(move |_dirty| {
                 if let Some(runtime) = weak.upgrade() {
                     let model = runtime.model();
                     if selected.peek().as_ref().is_some_and(|context| {
@@ -401,7 +401,7 @@ async fn editor_cross_matrix_disable_reenable_survives_context_reconciliation() 
             .iter()
             .all(|matrix| matrix.cells[0].enabled)
     );
-    runtime.unsubscribe_dirty();
+    runtime.unsubscribe();
 }
 
 #[wasm_bindgen_test]

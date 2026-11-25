@@ -1,6 +1,4 @@
 //! Opt-in observation of asynchronous Session settlements.
-#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
-use boardstudio_application::DOCUMENT_SESSION_CHANGED;
 use boardstudio_application::{OperationId, TerminalOutcome};
 use std::{
     cell::RefCell,
@@ -41,72 +39,6 @@ impl OperationOutcomes {
     }
 }
 
-/// Temporary Wave 2–3 compatibility for board setup's pending UI state.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Settlement {
-    Landed { revision: u64 },
-    Failed { message: String },
-    Retired,
-}
-
-#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
-#[derive(Clone)]
-pub struct EditOutcome {
-    runtime: Weak<crate::runtime::Runtime>,
-    scope_epoch: u64,
-    result: Settlement,
-    retired: Rc<std::cell::Cell<bool>>,
-}
-
-#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
-impl EditOutcome {
-    pub fn settlement(&self, owner_is_live: bool) -> Settlement {
-        if !owner_is_live {
-            self.retired.set(true);
-        }
-        if self.retired.get()
-            || self
-                .runtime
-                .upgrade()
-                .is_none_or(|runtime| runtime.scope_epoch() != self.scope_epoch)
-        {
-            Settlement::Retired
-        } else {
-            self.result.clone()
-        }
-    }
-}
-
-#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
-impl crate::runtime::Runtime {
-    pub fn resolve_edit(
-        self: &Rc<Self>,
-        label: &str,
-        feature: Option<String>,
-        resolver: boardstudio_application::EditResolver,
-    ) -> EditOutcome {
-        let scope_epoch = self.scope_epoch();
-        let result = match self.commit(label, resolver) {
-            Ok(snapshot) => Settlement::Landed {
-                revision: snapshot.document.revision,
-            },
-            Err(reason) if reason == DOCUMENT_SESSION_CHANGED => Settlement::Retired,
-            Err(reason) => {
-                let subject = feature.as_deref().unwrap_or("edit");
-                Settlement::Failed {
-                    message: format!("The {subject} change was refused: {reason}"),
-                }
-            }
-        };
-        EditOutcome {
-            runtime: Rc::downgrade(self),
-            scope_epoch,
-            result,
-            retired: Rc::new(std::cell::Cell::new(false)),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,7 +59,6 @@ mod tests {
                 Effect::Settled {
                     operation_id,
                     outcome,
-                    ..
                 },
             ] = step.effects.as_slice()
             else {
@@ -166,29 +97,5 @@ mod tests {
             *current.borrow(),
             Some(TerminalOutcome::PersistenceFailed("disk".into()))
         );
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn synchronous_edit_result_retires_with_its_view_or_scope() {
-        use boardstudio_application::EditResolver;
-
-        let runtime = crate::runtime::Runtime::new();
-        runtime.open_project(ProjectDoc::empty("before", "Before"));
-        let edit = runtime.resolve_edit(
-            "rename",
-            None,
-            EditResolver::rename_project("rename", "Renamed".into()),
-        );
-        assert_eq!(edit.settlement(true), Settlement::Landed { revision: 1 });
-        let retired_view = runtime.resolve_edit(
-            "rename again",
-            None,
-            EditResolver::rename_project("rename again", "Renamed again".into()),
-        );
-        assert_eq!(retired_view.settlement(false), Settlement::Retired);
-        assert_eq!(retired_view.settlement(true), Settlement::Retired);
-        runtime.open_project(ProjectDoc::empty("after", "After"));
-        assert_eq!(edit.settlement(true), Settlement::Retired);
     }
 }

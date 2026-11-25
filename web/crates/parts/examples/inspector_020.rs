@@ -55,7 +55,7 @@ fn InspectorHost() -> Element {
     use_hook({
         let runtime = runtime.clone();
         move || {
-            runtime.subscribe_dirty(Rc::new(move |_dirty| {
+            runtime.subscribe(Rc::new(move |_dirty| {
                 let mut version = version;
                 version += 1;
             }))

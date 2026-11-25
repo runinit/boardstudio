@@ -98,14 +98,6 @@ pub(crate) fn persist_report(
     }
 }
 
-// Keep the legacy workbench off its general refresh path for successful save-only
-// changes, including the transient notification recorded by persist_report.
-pub(crate) fn legacy_durability_only(dirty: DirtySlices, report: &RuntimeReport) -> bool {
-    dirty == DirtySlices::DURABILITY
-        || (dirty == (DirtySlices::DURABILITY | DirtySlices::STATUS)
-            && report.notification_error == Some(false))
-}
-
 #[cfg(test)]
 #[path = "runtime/persist_notification_tests.rs"]
 mod persist_notification_tests;

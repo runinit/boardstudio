@@ -200,7 +200,7 @@ pub fn opened_session() -> (Session, AcceptedSnapshot, Scope) {
         {
             effects.extend(
                 session
-                    .complete_step(Completion::Persist {
+                    .complete(Completion::Persist {
                         save_attempt_id,
                         result: SaveResult::Committed,
                     })

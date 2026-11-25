@@ -1,5 +1,5 @@
 //! Native checks for the dirty slices and reports delivered on persist completion.
-use super::{RuntimeReport, legacy_durability_only, persist_report, publish, take_notifications};
+use super::{RuntimeReport, persist_report, publish, take_notifications};
 use boardstudio_application::{
     Completion, DirtySlices, EditResolver, Effect, OperationId, SaveAttemptId, SaveResult, Session,
 };
@@ -14,7 +14,7 @@ fn persist_completion_reports_dirty_slices_for_open_success_failure_and_stale_re
     let open = session.open_document(OperationId(1), ProjectDoc::empty("project", "Original"));
 
     let complete = |session: &mut Session, save_attempt_id, result| {
-        let step = session.complete_step(Completion::Persist {
+        let step = session.complete(Completion::Persist {
             save_attempt_id,
             result,
         });
@@ -24,16 +24,15 @@ fn persist_completion_reports_dirty_slices_for_open_success_failure_and_stale_re
             publish(&status, &notifications, report, || {});
             dirty |= DirtySlices::STATUS;
         }
-        (dirty, legacy_durability_only(dirty, &status.borrow()))
+        dirty
     };
 
-    let (dirty, durability_only) = complete(
+    let dirty = complete(
         &mut session,
         save_attempt(&open.effects),
         SaveResult::Committed,
     );
     assert!(dirty.contains(DirtySlices::DOCUMENT | DirtySlices::SCOPE | DirtySlices::STATUS));
-    assert!(!durability_only);
     assert_eq!(take_notifications(&notifications).len(), 1);
 
     for (name, error) in [("Edited", None), ("Unsaved", Some("disk full"))] {
@@ -46,15 +45,12 @@ fn persist_completion_reports_dirty_slices_for_open_success_failure_and_stale_re
         });
         assert_eq!(
             complete(&mut session, save, result),
-            (
-                DirtySlices::DURABILITY | DirtySlices::STATUS,
-                error.is_none()
-            )
+            DirtySlices::DURABILITY | DirtySlices::STATUS,
         );
         assert_eq!(status.borrow().message, error.unwrap_or("Saved locally."));
         assert_eq!(
             complete(&mut session, save, SaveResult::Committed),
-            (DirtySlices::NONE, false),
+            DirtySlices::NONE,
             "a stale reply produces no report or dirty slice"
         );
     }

@@ -21,7 +21,7 @@ fn old_inspector_host() -> dioxus::prelude::Element {
     let version = use_signal(|| 0_u64);
     use_context_provider(|| version);
     use_hook(move || {
-        runtime.subscribe_dirty(Rc::new(move |_dirty| {
+        runtime.subscribe(Rc::new(move |_dirty| {
             let mut version = version;
             version += 1;
         }))
@@ -75,5 +75,5 @@ async fn mounted_apply_position_commits_both_axes_as_one_undo_entry() {
     undo(&runtime).await;
     assert_eq!(part_position(&runtime, "b"), Some(Vec2 { x: 40.0, y: 0.0 }));
     assert_eq!(part_position(&runtime, "a"), Some(Vec2 { x: 0.0, y: 0.0 }));
-    runtime.unsubscribe_dirty();
+    runtime.unsubscribe();
 }

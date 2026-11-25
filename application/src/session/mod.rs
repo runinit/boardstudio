@@ -273,140 +273,6 @@ impl Session {
     }
 }
 
-/// Async owners retired by a sync command, captured before it runs so the
-/// Wave 1–3 `submit` shim can re-emit their legacy `Cancelled` settlements.
-struct LegacyProbe {
-    job_op: Option<OperationId>,
-    export_ops: Vec<OperationId>,
-    gesture_op: Option<OperationId>,
-}
-
-fn landing_of(snapshot: &AcceptedSnapshot) -> Landing {
-    Landing {
-        revision: snapshot.document.revision,
-        token: snapshot.token,
-    }
-}
-
-impl Session {
-    fn legacy_probe(&self) -> LegacyProbe {
-        LegacyProbe {
-            job_op: self.active_job.as_ref().map(|(_, op, _)| *op),
-            export_ops: self.exports.iter().map(|(op, _, _)| *op).collect(),
-            gesture_op: self.gesture.as_ref().and_then(|gesture| gesture.op()),
-        }
-    }
-
-    fn push_legacy_cancellations(&mut self, before: &LegacyProbe, legacy: &mut Vec<Effect>) {
-        if let Some(op) = before.job_op
-            && !self
-                .active_job
-                .as_ref()
-                .is_some_and(|(_, active, _)| *active == op)
-        {
-            self.settle(op, TerminalOutcome::Cancelled, legacy);
-        }
-        for op in &before.export_ops {
-            if !self.exports.iter().any(|(active, _, _)| active == op) {
-                self.settle(*op, TerminalOutcome::Cancelled, legacy);
-            }
-        }
-    }
-
-    /// Translate a sync `CommandOutcome` back to legacy effects: cascading
-    /// `Cancelled` settlements for retired async owners, then the primary
-    /// settlement. Temporary Wave 1–3 shim; deleted with `Event` in Wave 4.
-    fn legacy_sync<T>(
-        &mut self,
-        operation_id: OperationId,
-        before: LegacyProbe,
-        outcome: CommandOutcome<T>,
-        map: impl FnOnce(Result<T, String>) -> (TerminalOutcome, Option<Landing>),
-    ) -> Vec<Effect> {
-        let CommandOutcome {
-            result,
-            effects: non_settled,
-            ..
-        } = outcome;
-        let (terminal, landing) = map(result);
-        self.legacy_effects(
-            &before,
-            non_settled,
-            true,
-            Some((operation_id, terminal, landing)),
-        )
-    }
-
-    /// Assemble legacy shim effects in legacy order: host effects, cascading
-    /// `Cancelled` settlements, the primary settlement, and any trailing
-    /// `Persist` last (legacy settles before scheduling the background save).
-    fn legacy_effects(
-        &mut self,
-        before: &LegacyProbe,
-        non_settled: Vec<Effect>,
-        settle_retired_gesture: bool,
-        primary: Option<(OperationId, TerminalOutcome, Option<Landing>)>,
-    ) -> Vec<Effect> {
-        let mut legacy = non_settled;
-        let saves = split_trailing_saves(&mut legacy);
-        self.push_legacy_cancellations(before, &mut legacy);
-        if settle_retired_gesture
-            && let Some(op) = before.gesture_op
-            && !self
-                .gesture
-                .as_ref()
-                .is_some_and(|gesture| gesture.op() == Some(op))
-        {
-            self.settle(op, TerminalOutcome::Cancelled, &mut legacy);
-        }
-        if let Some((operation_id, outcome, landing)) = primary {
-            legacy.push(Effect::Settled {
-                operation_id,
-                outcome,
-                landing,
-            });
-        }
-        for save in saves.into_iter().rev() {
-            legacy.push(save);
-        }
-        legacy
-    }
-}
-
-fn split_trailing_saves(legacy: &mut Vec<Effect>) -> Vec<Effect> {
-    let mut saves = Vec::new();
-    while matches!(legacy.last(), Some(Effect::Persist { .. })) {
-        match legacy.pop() {
-            Some(save) => saves.push(save),
-            None => break,
-        }
-    }
-    saves
-}
-
-pub fn event_operation(event: &Event) -> Option<OperationId> {
-    match event {
-        Event::Open { operation_id, .. }
-        | Event::GestureBegin { operation_id, .. }
-        | Event::PreviewEdit { operation_id, .. }
-        | Event::ClearPreview { operation_id, .. }
-        | Event::ReviewElectricalRemap { operation_id, .. }
-        | Event::Undo { operation_id }
-        | Event::Redo { operation_id }
-        | Event::RetrySave { operation_id }
-        | Event::ResolveEdit { operation_id, .. }
-        | Event::SelectParts { operation_id, .. }
-        | Event::SelectMatrixCell { operation_id, .. }
-        | Event::Navigate { operation_id, .. }
-        | Event::SetCamera { operation_id, .. }
-        | Event::StartGeneration { operation_id, .. }
-        | Event::CancelGeneration { operation_id }
-        | Event::StartExport { operation_id, .. }
-        | Event::ExportCommit { operation_id, .. }
-        | Event::Close { operation_id } => Some(*operation_id),
-        _ => None,
-    }
-}
 impl Session {
     /// Resolve `resolve` against the live accepted snapshot and commit the
     /// resulting edit synchronously. Returns the outcome inline; `effects`
@@ -657,7 +523,7 @@ impl Session {
             if board_ok && instance_ok {
                 self.model.active_board_id = board_id;
                 self.model.active_instance_id = instance_id;
-                self.invalidate_gesture_silent(effects);
+                self.invalidate_gesture(effects);
                 self.cancel_job_silent(effects);
                 self.retain_export_silent(None, effects);
                 Ok(())
@@ -765,7 +631,7 @@ impl Session {
                 if gesture {
                     self.clear_gesture(effects);
                 } else {
-                    self.invalidate_gesture_silent(effects);
+                    self.invalidate_gesture(effects);
                 }
                 self.start_save(None, effects);
                 MutateResult::Committed(snapshot)
@@ -780,280 +646,9 @@ impl Session {
         }
     }
 
-    /// Temporary Wave 1–3 compatibility shim: forwards every `Event` to the
-    /// typed command API and translates sync outcomes back to `Effect::Settled`
-    /// so downstream crates keep compiling and passing untouched.
-    /// Deleted with `Event` in Wave 4.
-    pub fn submit(&mut self, event: Event) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        if self.model.lifecycle == Lifecycle::Closed {
-            if let Some(operation_id) = event_operation(&event) {
-                self.settle(operation_id, TerminalOutcome::Closed, &mut effects);
-            }
-            return effects;
-        }
-        match event {
-            Event::Open {
-                operation_id,
-                document,
-            } => self.open_document(operation_id, document).effects,
-            Event::PreviewEdit {
-                operation_id,
-                transaction_id,
-                target_ids,
-                operation,
-            } => {
-                let before = self.legacy_probe();
-                let outcome = self.preview_edit(transaction_id, target_ids, operation);
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(()) => (TerminalOutcome::Completed, None),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::ResolveEdit {
-                operation_id,
-                label,
-                resolver,
-            } => {
-                let before = self.legacy_probe();
-                let outcome = self.commit_edit(&label, move |accepted| resolver.resolve(accepted));
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(CommitOutcome::Committed(snapshot) | CommitOutcome::Unchanged(snapshot)) => {
-                        (TerminalOutcome::Completed, Some(landing_of(&snapshot)))
-                    }
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::ClearPreview {
-                operation_id,
-                token,
-                revision,
-                board_id,
-                transaction_id,
-            } => {
-                let before = self.legacy_probe();
-                let outcome = self.clear_preview(token, revision, &board_id, &transaction_id);
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(true) => (TerminalOutcome::Completed, None),
-                    Ok(false) => (TerminalOutcome::Superseded, None),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::ReviewElectricalRemap {
-                operation_id,
-                base_revision,
-                board_id,
-                expected_fingerprint,
-            } => {
-                let before = self.legacy_probe();
-                let outcome =
-                    self.review_electrical_remap(base_revision, board_id, expected_fingerprint);
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(snapshot) => (TerminalOutcome::Completed, Some(landing_of(&snapshot))),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::Undo { operation_id } => {
-                let before = self.legacy_probe();
-                let outcome = self.undo();
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(snapshot) => (TerminalOutcome::Completed, Some(landing_of(&snapshot))),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::Redo { operation_id } => {
-                let before = self.legacy_probe();
-                let outcome = self.redo();
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(snapshot) => (TerminalOutcome::Completed, Some(landing_of(&snapshot))),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::RetrySave { operation_id } => self.retry_save_op(operation_id).effects,
-            Event::SelectParts {
-                operation_id,
-                part_ids,
-                range_part_ids,
-                mode,
-            } => {
-                let before = self.legacy_probe();
-                let outcome = self.select_parts(part_ids, range_part_ids, mode);
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(()) => (TerminalOutcome::Completed, None),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::SelectMatrixCell {
-                operation_id,
-                scope,
-                matrix_id,
-                target_part_id,
-                part_ids,
-                mode,
-            } => {
-                let before = self.legacy_probe();
-                let outcome = self.select_matrix_cell(MatrixCellSelection {
-                    scope,
-                    matrix_id,
-                    target_part_id,
-                    part_ids,
-                    mode,
-                });
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(true) => (TerminalOutcome::Completed, None),
-                    Ok(false) => (TerminalOutcome::Superseded, None),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::Navigate {
-                operation_id,
-                board_id,
-                instance_id,
-            } => {
-                let before = self.legacy_probe();
-                let outcome = self.navigate(board_id, instance_id);
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(()) => (TerminalOutcome::Completed, None),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::SetCamera {
-                operation_id,
-                center,
-                zoom,
-            } => {
-                let before = self.legacy_probe();
-                let outcome = self.set_camera(center, zoom);
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(()) => (TerminalOutcome::Completed, None),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::GestureBegin {
-                operation_id,
-                pointer_id,
-                target_ids,
-                transaction_id,
-                start,
-                pitch,
-                snap_fraction,
-                geometry_snap,
-                gap,
-                pixels_per_world,
-                alt,
-            } => {
-                let outcome = self.begin_gesture(GestureBegin {
-                    pointer_id,
-                    target_ids,
-                    transaction_id,
-                    start,
-                    pitch,
-                    snap_fraction,
-                    geometry_snap,
-                    gap,
-                    pixels_per_world,
-                    alt,
-                });
-                if outcome.result == Ok(true)
-                    && let Some(gesture) = self.gesture.as_mut()
-                {
-                    // Preserve the legacy owner id so later settlements name
-                    // this begin. Temporary Wave 1–3 shim state.
-                    gesture.set_legacy_op(operation_id);
-                }
-                outcome.effects
-            }
-            Event::GestureSample {
-                pointer_id,
-                positions,
-                pixels_per_world,
-                alt,
-            } => {
-                self.gesture_sample(pointer_id, positions, pixels_per_world, alt)
-                    .effects
-            }
-            Event::GestureFrame { generation } => self.gesture_frame(generation).effects,
-            Event::GestureEnd {
-                pointer_id,
-                final_positions,
-                pixels_per_world,
-                alt,
-            } => {
-                let before = self.legacy_probe();
-                let outcome = self.gesture_end(pointer_id, final_positions, pixels_per_world, alt);
-                let CommandOutcome {
-                    result,
-                    effects: non_settled,
-                    ..
-                } = outcome;
-                let primary = match result {
-                    Ok(GestureEndOutcome::Committed(snapshot)) => before
-                        .gesture_op
-                        .map(|op| (op, TerminalOutcome::Completed, Some(landing_of(&snapshot)))),
-                    Ok(GestureEndOutcome::Unchanged) => before
-                        .gesture_op
-                        .map(|op| (op, TerminalOutcome::Cancelled, None)),
-                    Ok(GestureEndOutcome::Inactive) => None,
-                    Err(reason) => before
-                        .gesture_op
-                        .map(|op| (op, TerminalOutcome::Rejected(reason), None)),
-                };
-                self.legacy_effects(&before, non_settled, false, primary)
-            }
-            Event::GestureCancel { pointer_id } => {
-                let before_op = self
-                    .gesture
-                    .as_ref()
-                    .filter(|gesture| gesture.pointer_id == pointer_id)
-                    .and_then(|gesture| gesture.op());
-                let mut legacy = self.gesture_cancel(pointer_id).effects;
-                if let Some(op) = before_op
-                    && self.gesture.is_none()
-                {
-                    self.settle(op, TerminalOutcome::Cancelled, &mut legacy);
-                }
-                legacy
-            }
-            Event::StartGeneration {
-                operation_id,
-                scope,
-            } => self.start_generation(operation_id, scope).effects,
-            Event::CancelGeneration { operation_id } => {
-                let before = self.legacy_probe();
-                let outcome = self.cancel_generation();
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(()) => (TerminalOutcome::Completed, None),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::StartExport {
-                operation_id,
-                scope,
-            } => self.start_export(operation_id, scope).effects,
-            Event::ExportCommit {
-                operation_id,
-                export_operation_id,
-                token,
-                scope,
-                commit,
-            } => {
-                let before = self.legacy_probe();
-                let outcome = self.export_commit(export_operation_id, token, scope, commit);
-                self.legacy_sync(operation_id, before, outcome, |result| match result {
-                    Ok(ExportCommitOutcome::Committed(snapshot)) => {
-                        (TerminalOutcome::Completed, Some(landing_of(&snapshot)))
-                    }
-                    Ok(ExportCommitOutcome::Superseded) => (TerminalOutcome::Superseded, None),
-                    Err(reason) => (TerminalOutcome::Rejected(reason), None),
-                })
-            }
-            Event::Close { operation_id } => self.close_session(operation_id).effects,
-        }
-    }
-
     /// Apply an async host-I/O completion. Keeps `Effect::Settled` inside
     /// `effects` for async lifecycle observation.
-    pub fn complete_step(&mut self, completion: Completion) -> SessionStep {
+    pub fn complete(&mut self, completion: Completion) -> SessionStep {
         let before = self.dirty_probe();
         let completes_open = matches!(
             &completion,
@@ -1134,11 +729,6 @@ impl Session {
         self.finish_step(&before, effects, explicit)
     }
 
-    /// Temporary Wave 1–3 compatibility shim delegating to [`Session::complete_step`].
-    /// Deleted with `Event` in Wave 4.
-    pub fn complete(&mut self, completion: Completion) -> Vec<Effect> {
-        self.complete_step(completion).effects
-    }
     fn reject(&mut self, operation: OperationId, reason: &str, effects: &mut Vec<Effect>) {
         self.settle(operation, TerminalOutcome::Rejected(reason.into()), effects);
     }
@@ -1152,7 +742,6 @@ impl Session {
         effects.push(Effect::Settled {
             operation_id,
             outcome,
-            landing: None,
         });
     }
 

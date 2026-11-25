@@ -49,7 +49,7 @@ fn host() -> Element {
     let version = use_signal(|| 0u64);
     let runtime = use_context::<Rc<Runtime>>();
     use_hook(move || {
-        runtime.subscribe_dirty(Rc::new(move |_dirty| {
+        runtime.subscribe(Rc::new(move |_dirty| {
             let mut version = version;
             version += 1;
         }))

@@ -17,15 +17,6 @@ pub struct SaveAttemptId(pub u64);
 pub struct SessionEpoch(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SnapshotToken(pub u64);
-
-/// Where a completed operation landed: the accepted document revision and snapshot token
-/// the operation produced or confirmed. Document-changing completions carry one; every
-/// other settlement carries none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Landing {
-    pub revision: u64,
-    pub token: SnapshotToken,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct JobId(pub u64);
 
@@ -171,9 +162,6 @@ pub enum SelectionMode {
     Range,
 }
 
-/// The reason Session reports when an intent's document session changed before it ran.
-pub const DOCUMENT_SESSION_CHANGED: &str = "document session changed before command began";
-
 /// What a resolver answers when Session hands it the accepted snapshot at execution time.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Resolution {
@@ -268,133 +256,6 @@ impl PartialEq for EditResolver {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Event {
-    Open {
-        operation_id: OperationId,
-        document: ProjectDoc,
-    },
-    /// Display a transient edit preview. Commits are submitted as [`Event::ResolveEdit`].
-    PreviewEdit {
-        operation_id: OperationId,
-        transaction_id: String,
-        target_ids: Vec<String>,
-        operation: EditOperation,
-    },
-    /// Submit a pending edit as intent rather than as a ready-made command. See
-    /// [`EditResolver`] for when the resolver runs and what it may read.
-    ResolveEdit {
-        operation_id: OperationId,
-        label: String,
-        resolver: EditResolver,
-    },
-    /// Retire a transient Core preview only while its captured accepted source is current.
-    ClearPreview {
-        operation_id: OperationId,
-        token: SnapshotToken,
-        revision: u64,
-        board_id: String,
-        transaction_id: String,
-    },
-    /// Explicitly review a protected PCB handoff before starting a remap revision.
-    ReviewElectricalRemap {
-        operation_id: OperationId,
-        base_revision: u64,
-        board_id: String,
-        expected_fingerprint: String,
-    },
-    Undo {
-        operation_id: OperationId,
-    },
-    Redo {
-        operation_id: OperationId,
-    },
-    RetrySave {
-        operation_id: OperationId,
-    },
-    SelectParts {
-        operation_id: OperationId,
-        part_ids: Vec<String>,
-        range_part_ids: Vec<String>,
-        mode: SelectionMode,
-    },
-    /// Select a projected matrix scope from an actual primary-cell hit. Keeping the hit
-    /// separate from the projected IDs preserves the clicked cell as the Shift-range anchor.
-    SelectMatrixCell {
-        operation_id: OperationId,
-        scope: Scope,
-        matrix_id: String,
-        target_part_id: String,
-        part_ids: Vec<String>,
-        mode: SelectionMode,
-    },
-    Navigate {
-        operation_id: OperationId,
-        board_id: String,
-        instance_id: Option<String>,
-    },
-    SetCamera {
-        operation_id: OperationId,
-        center: Vec2,
-        zoom: f64,
-    },
-    GestureBegin {
-        operation_id: OperationId,
-        pointer_id: i64,
-        target_ids: Vec<String>,
-        transaction_id: String,
-        start: Vec<Position>,
-        pitch: Vec2,
-        snap_fraction: f64,
-        geometry_snap: bool,
-        gap: Option<f64>,
-        pixels_per_world: Option<f64>,
-        alt: bool,
-    },
-    GestureSample {
-        pointer_id: i64,
-        positions: Vec<Position>,
-        pixels_per_world: Option<f64>,
-        alt: bool,
-    },
-    GestureFrame {
-        generation: u64,
-    },
-    GestureEnd {
-        pointer_id: i64,
-        final_positions: Vec<Position>,
-        pixels_per_world: Option<f64>,
-        alt: bool,
-    },
-    GestureCancel {
-        pointer_id: i64,
-    },
-    StartGeneration {
-        operation_id: OperationId,
-        scope: Scope,
-    },
-    CancelGeneration {
-        operation_id: OperationId,
-    },
-    StartExport {
-        operation_id: OperationId,
-        scope: Scope,
-    },
-    /// A document mutation owned by an active export. The child operation is
-    /// persisted through the normal Core/Session path; only the matching export
-    /// owner may advance its captured snapshot token.
-    ExportCommit {
-        operation_id: OperationId,
-        export_operation_id: OperationId,
-        token: SnapshotToken,
-        scope: Scope,
-        commit: ExportCommitRequest,
-    },
-    Close {
-        operation_id: OperationId,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub enum ExportCommitRequest {
     ApplyElectrical {
         plan: boardstudio_model::electrical::ElectricalPlan,
@@ -442,7 +303,6 @@ pub enum Effect {
     Settled {
         operation_id: OperationId,
         outcome: TerminalOutcome,
-        landing: Option<Landing>,
     },
     CapturePointer {
         pointer_id: i64,

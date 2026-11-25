@@ -23,8 +23,8 @@ pub use crate::runtime_report::RuntimeNotification;
 use crate::runtime_report::{RuntimeReport, publish};
 pub use boardstudio_application::DirtySlices;
 use boardstudio_application::{
-    AcceptedSnapshot, Completion, CoreEngine, Durability, Effect, Event, JobId, Lifecycle,
-    OperationId, ReadModel, SaveResult, Scope, Session, SnapshotToken, TerminalOutcome,
+    AcceptedSnapshot, Completion, CoreEngine, Durability, Effect, JobId, Lifecycle, OperationId,
+    ReadModel, SaveResult, Scope, Session, SnapshotToken, TerminalOutcome,
 };
 use boardstudio_core_mechanical::electrical::{
     ElectricalMode, ElectricalPlan, ElectricalPlanRequest,
@@ -143,7 +143,6 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, SvgElement, Url};
 
-type Notifier = Rc<dyn Fn()>;
 pub type DirtyNotifier = Rc<dyn Fn(DirtySlices)>;
 type Frame = (i32, Closure<dyn FnMut(f64)>);
 fn terminal_report(outcome: TerminalOutcome, export: Option<&ExportKind>) -> Option<RuntimeReport> {
@@ -317,8 +316,6 @@ pub struct Runtime {
     frames: RefCell<BTreeMap<u64, Frame>>,
     surface: RefCell<Option<SvgElement>>,
     dirty_notifier: RefCell<Option<DirtyNotifier>>,
-    notify: RefCell<Option<Notifier>>,
-    notify_durability: RefCell<Option<Notifier>>,
     status: RefCell<RuntimeReport>,
     notifications: RefCell<Vec<RuntimeNotification>>,
     embed_used_models: Cell<bool>,
@@ -596,8 +593,6 @@ impl Runtime {
             frames: RefCell::new(BTreeMap::new()),
             surface: RefCell::new(None),
             dirty_notifier: RefCell::default(),
-            notify: RefCell::default(),
-            notify_durability: RefCell::default(),
             status: RefCell::new(RuntimeReport::status(
                 "Open a saved keyboard or an editable demo copy.",
             )),
@@ -797,29 +792,12 @@ impl Runtime {
         }
     }
 
-    pub fn subscribe_dirty(&self, notify: DirtyNotifier) {
+    pub fn subscribe(&self, notify: DirtyNotifier) {
         *self.dirty_notifier.borrow_mut() = Some(notify);
     }
 
-    pub fn unsubscribe_dirty(&self) {
-        self.dirty_notifier.borrow_mut().take();
-    }
-
-    // Wave 2–3 compatibility for UI callers using the separate legacy callbacks.
-    pub fn subscribe(&self, notify: Notifier) {
-        *self.notify.borrow_mut() = Some(notify);
-    }
-    /// Observe save-only changes independently of workbench snapshots.
-    pub fn subscribe_durability(&self, notify: Notifier) {
-        *self.notify_durability.borrow_mut() = Some(notify);
-    }
-
-    pub fn unsubscribe_durability(&self) {
-        self.notify_durability.borrow_mut().take();
-    }
-
     pub fn unsubscribe(&self) {
-        self.notify.borrow_mut().take();
+        self.dirty_notifier.borrow_mut().take();
     }
     pub fn surface(&self, surface: SvgElement) {
         *self.surface.borrow_mut() = Some(surface);
@@ -843,20 +821,8 @@ impl Runtime {
             return;
         }
         let dirty_notifier = self.dirty_notifier.borrow().clone();
-        let durability_only =
-            crate::runtime_report::legacy_durability_only(dirty, &self.status.borrow());
-        let legacy_notifier = if durability_only {
-            self.notify_durability.borrow().clone()
-        } else {
-            None
-        }
-        .or_else(|| self.notify.borrow().clone());
-
         if let Some(notify) = dirty_notifier {
             notify(dirty);
-        }
-        if let Some(notify) = legacy_notifier {
-            notify();
         }
     }
     pub fn cancel_case_gesture_preview(

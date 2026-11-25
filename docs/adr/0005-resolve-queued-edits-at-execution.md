@@ -86,3 +86,7 @@ the accepted value is the confirmation. Failures keep their inline message.
 ## Update (2026-11-21)
 
 `Session` still resolves queued edits against the accepted document at execution under [ADR-0013](0013-save-before-publication-and-explicit-recovery.md), while the shared `PendingEdits` / `EditTicket` registry ceremony was removed in `a5e78a28e` in favor of direct `Runtime` operation outcomes and local UI `DraftEdits`.
+
+## Update (2026-11-25)
+
+P7-1 replaced the remaining synchronous `Event::ResolveEdit` / `Effect::Settled` actor round-trip with direct synchronous `Session::commit_edit(label, resolve) -> CommandOutcome<CommitOutcome>` (and `Runtime::commit` / `Runtime::commit_with`). All ADR-0005 guarantees remain unchanged: commits resolve against the live `&AcceptedSnapshot` with `Session` stamping `base_revision`, `preview_edit` hardcodes `EditPhase::Preview`, gestures/exports/electrical remap review retain strict captured-revision checks, and retired edits remain silent.

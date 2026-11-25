@@ -61,7 +61,7 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
             reconciling.clone(),
         );
         move || {
-            rt.subscribe_dirty(Rc::new(move |dirty: DirtySlices| {
+            rt.subscribe(Rc::new(move |dirty: DirtySlices| {
                 if !act.get() {
                     return;
                 }
@@ -180,7 +180,7 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
         let rt = runtime.clone();
         move || {
             active.set(false);
-            rt.unsubscribe_dirty();
+            rt.unsubscribe();
             rt.close();
         }
     });

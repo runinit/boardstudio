@@ -1,6 +1,4 @@
 //! Session commands and browser effect execution.
-#[cfg(not(target_arch = "wasm32"))]
-use super::DirtySlices;
 #[cfg(target_arch = "wasm32")]
 use super::*;
 #[cfg(target_arch = "wasm32")]
@@ -13,6 +11,7 @@ use boardstudio_application::{
 #[cfg(target_arch = "wasm32")]
 use boardstudio_model::model::{EditOperation, Position, Vec2};
 
+#[cfg(all(target_arch = "wasm32", any(test, feature = "test-support")))]
 pub(super) const SESSION_SLICES: DirtySlices = DirtySlices::DOCUMENT
     .union(DirtySlices::SCENE)
     .union(DirtySlices::SELECTION)
@@ -167,21 +166,6 @@ pub(super) use typed_commands;
 
 #[cfg(target_arch = "wasm32")]
 impl Runtime {
-    /// Temporary Wave 2–3 adapter for UI callers still using Session events.
-    pub fn submit(self: &Rc<Self>, event: Event) {
-        match &event {
-            Event::Open { .. } if !self.allow_project_open(false) => return,
-            Event::StartGeneration { .. } if !self.allow_generation() => return,
-            _ => {}
-        }
-        self.apply_async(|session| SessionStep {
-            // The legacy Session adapter returns only effects. Invalidate its
-            // document-owned slices until UI callers move to typed commands.
-            dirty: SESSION_SLICES,
-            effects: session.submit(event),
-        });
-    }
-
     typed_commands!(self, self: &Rc<Self>);
 
     pub fn start_generation(self: &Rc<Self>, scope: Scope) {
@@ -235,7 +219,7 @@ impl Runtime {
     pub(super) fn complete(self: &Rc<Self>, event: Completion) -> Vec<Effect> {
         let before = self.session_identity();
         let persist = matches!(&event, Completion::Persist { .. });
-        let mut step = self.session.borrow_mut().complete_step(event);
+        let mut step = self.session.borrow_mut().complete(event);
         if persist
             && let Some(report) = self
                 .with_model(|model| persist_report(step.dirty, &model.durability, &step.effects))

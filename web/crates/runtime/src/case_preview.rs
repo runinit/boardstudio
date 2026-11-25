@@ -405,7 +405,6 @@ mod native_preview_pick_tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod capture_error_tests {
     use super::*;
-    use boardstudio_application::Event;
 
     #[test]
     fn missing_board_source_only_reports_to_the_captured_owner() {
@@ -425,10 +424,7 @@ mod capture_error_tests {
             elevation: 0.0,
             model_assets: Default::default(),
         });
-        runtime.submit(Event::Open {
-            operation_id: runtime.operation(),
-            document,
-        });
+        runtime.open_project(document);
         let snapshot = runtime.model().accepted.unwrap();
         let scope = runtime.scope().unwrap();
         let error = capture_native_preview(&snapshot, &scope, 1, "capture".into())

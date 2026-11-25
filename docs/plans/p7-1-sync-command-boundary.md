@@ -1,7 +1,7 @@
 # P7-1 Plan: Eliminate Sync-as-Async Actor/RPC Ceremony
 
 **Baseline:** `dev` @ `45dcf08bb`
-**Status:** Proposed (sequencing pending confirmation)
+**Status:** Implemented (Waves 1–4)
 **Downstream Consumer:** P7-2 (`AppStore` fine-grained Dioxus signals)
 
 ---

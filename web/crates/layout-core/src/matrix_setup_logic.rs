@@ -140,10 +140,12 @@ mod tests {
                 revision: document.revision
             }
         );
-        session.complete(Completion::Persist {
-            save_attempt_id,
-            result: SaveResult::Committed,
-        })
+        session
+            .complete(Completion::Persist {
+                save_attempt_id,
+                result: SaveResult::Committed,
+            })
+            .effects
     }
 
     fn persist_open_committed(session: &mut Session, effects: Vec<Effect>) -> Vec<Effect> {
@@ -156,10 +158,12 @@ mod tests {
                 _ => None,
             })
             .expect("open schedules persistence");
-        session.complete(Completion::Persist {
-            save_attempt_id,
-            result: SaveResult::Committed,
-        })
+        session
+            .complete(Completion::Persist {
+                save_attempt_id,
+                result: SaveResult::Committed,
+            })
+            .effects
     }
 
     fn open_session_saved(session: &mut Session, document: ProjectDoc, id: u64) {

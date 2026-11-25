@@ -1,6 +1,5 @@
 use crate::physical_pcb::{install_source_pcb, verify_source_digest};
 use boardstudio_application::CoreEngine;
-use boardstudio_application::Event;
 use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::CaseAssemblyIR;
 #[path = "source_pcb_test_fixture.rs"]
@@ -60,10 +59,7 @@ fn mechanical_export_refuses_unverified_or_incomplete_pcb_sources_without_nomina
     for (bytes, corrupt_cache, expected) in fixture::rejected_sources() {
         let runtime = crate::runtime::Runtime::new();
         let document = fixture::document(&sha256_hex(&bytes));
-        runtime.submit(Event::Open {
-            operation_id: runtime.operation(),
-            document,
-        });
+        runtime.open_project(document);
         let bytes = if corrupt_cache {
             b"corrupt".to_vec()
         } else {

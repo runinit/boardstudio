@@ -11,7 +11,6 @@ pub(super) struct Gesture {
     start: Vec<Position>,
     latest: Vec<Position>,
     sent_positions: Option<Vec<Position>>,
-    operation_id: Option<OperationId>,
     pitch: Vec2,
     snap_fraction: f64,
     geometry_snap: bool,
@@ -23,35 +22,17 @@ pub(super) struct Gesture {
     changed: bool,
 }
 
-impl Gesture {
-    /// Legacy `Event::GestureBegin` owner, preserved by the Wave 1–3 `submit`
-    /// shim so later settlements name the begin. Always `None` for gestures
-    /// started through the direct typed API.
-    pub(super) fn op(&self) -> Option<OperationId> {
-        self.operation_id
-    }
-
-    pub(super) fn set_legacy_op(&mut self, operation_id: OperationId) {
-        self.operation_id = Some(operation_id);
-    }
-}
-
 impl Session {
     /// Begin a drag gesture. Returns `true` when no gesture was active and the
     /// session is ready; `effects` never contains `Effect::Settled`.
     pub fn begin_gesture(&mut self, req: GestureBegin) -> CommandOutcome<bool> {
         let before = self.dirty_probe();
         let mut effects = Vec::new();
-        let began = self.begin_gesture_inner(None, req, &mut effects);
+        let began = self.begin_gesture_inner(req, &mut effects);
         self.finish_command(&before, Ok(began), effects)
     }
 
-    fn begin_gesture_inner(
-        &mut self,
-        operation_id: Option<OperationId>,
-        req: GestureBegin,
-        effects: &mut Vec<Effect>,
-    ) -> bool {
+    fn begin_gesture_inner(&mut self, req: GestureBegin, effects: &mut Vec<Effect>) -> bool {
         if self.gesture.is_none() && self.model.lifecycle == Lifecycle::Ready {
             let generation = self.next_gesture;
             self.next_gesture += 1;
@@ -73,7 +54,6 @@ impl Session {
                 alt,
             } = req;
             self.gesture = Some(Gesture {
-                operation_id,
                 pointer_id,
                 generation,
                 transaction_id,
@@ -218,7 +198,7 @@ impl Session {
         ) {
             None => Ok(GestureEndOutcome::Inactive),
             Some(false) => {
-                self.invalidate_gesture_silent(effects);
+                self.invalidate_gesture(effects);
                 Ok(GestureEndOutcome::Unchanged)
             }
             Some(true) => match self.apply_gesture(true, effects) {
@@ -250,7 +230,7 @@ impl Session {
             .as_ref()
             .is_some_and(|gesture| gesture.pointer_id == pointer_id)
         {
-            self.invalidate_gesture_silent(effects);
+            self.invalidate_gesture(effects);
         }
     }
 
@@ -286,20 +266,13 @@ impl Session {
         Some(self.apply_edit_inner(command, true, effects))
     }
     pub(super) fn invalidate_gesture(&mut self, effects: &mut Vec<Effect>) {
-        if let Some(operation_id) = self.invalidate_gesture_silent(effects) {
-            self.settle(operation_id, TerminalOutcome::Cancelled, effects);
-        }
+        self.clear_gesture(effects);
     }
 
-    pub(super) fn invalidate_gesture_silent(
-        &mut self,
-        effects: &mut Vec<Effect>,
-    ) -> Option<OperationId> {
-        self.clear_gesture(effects)
-    }
-
-    pub(super) fn clear_gesture(&mut self, effects: &mut Vec<Effect>) -> Option<OperationId> {
-        let gesture = self.gesture.take()?;
+    pub(super) fn clear_gesture(&mut self, effects: &mut Vec<Effect>) {
+        let Some(gesture) = self.gesture.take() else {
+            return;
+        };
         if gesture.frame_pending {
             effects.push(Effect::CancelFrame {
                 generation: gesture.generation,
@@ -314,7 +287,6 @@ impl Session {
             self.display_preview_transaction_id = None;
         }
         self.model.snap_guide = None;
-        gesture.operation_id
     }
 }
 

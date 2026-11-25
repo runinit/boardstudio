@@ -15,7 +15,7 @@ presentation calls typed methods and reads accepted state.
 | `core/crates/engine/` | In-process `CoreEngine` (`dispatch.rs`: `open`, `apply_edit`, `commit_edit`, electrical handoff review) |
 | `core/crates/mirrored-half/` | Pure derived projector (`project_document`) plus `MirroredPair` mechanical validation and transitions |
 | `core/crates/model/` | Canonical format-8 `ProjectDoc`, document-format admission, operations and wire types |
-| `application/` | `Session`: owns the `CoreEngine`, applies `Event`s to accepted snapshots, emits host-owned `Effect`s |
+| `application/` | `Session`: owns the `CoreEngine`, executes synchronous typed commands returning `CommandOutcome<T>` + `DirtySlices`, and emits host-owned async `Effect`s |
 | `web/src/` (`boardstudio-web` bin) | Page shell (`presentation.rs`, downward `presentation/editor/` canvas/camera/selection layer, `presentation/` workspaces), worker entry points (`lib.rs`: `cad-worker`, `service-worker`) |
 | `web/crates/runtime/` | `Runtime`: drives a real `Session`, runs browser effects (`runtime.rs`, `runtime/effects.rs`), model delivery, presentation-independent operations; no Dioxus |
 | `web/crates/host/` | Browser storage, CAD worker clients, renderer host; IndexedDB and persistence contracts |
@@ -50,27 +50,31 @@ Transitions are typed too: `admit_edit` refuses linked-target edits with
 removed states.
 
 `Session` (`application/src/session/mod.rs`) holds the `CoreEngine` by value
-and applies one `Event` at a time: `Open`, `PreviewEdit`, `ResolveEdit`
-(carrying an `EditResolver` that runs once against the accepted snapshot),
-`Undo`/`Redo`, gesture events, generation/export events and `Close`. Each
-`submit`/`complete` call returns the host-owned `Effect`s (`Persist`,
-`Settled`, pointer/frame capture, `RunGeneration`, `RunExport`, …) for the
-host to run. Durability (`NoDocument`/`Saved`/`Saving`/`Failed`) and lifecycle
-(`Empty`/`Ready`/`Closing`/`Closed`) live in the read model next to the
-accepted snapshot, scope and selection.
+and exposes direct typed commands: synchronous mutations (`commit_edit`,
+`undo`/`redo`, `review_electrical_remap`, `export_commit`, `preview_edit`,
+`clear_preview`, `select_parts`, `select_matrix_cell`, `navigate`,
+`set_camera`, gestures and `cancel_generation`) return `CommandOutcome<T>`
+carrying the typed result, exact `DirtySlices` bitmask and any trailing
+host-owned effects without allocating an `OperationId` or emitting
+`Effect::Settled`. Genuinely asynchronous host-I/O lifecycles (`open_document`,
+`retry_save_op`, `start_generation`, `start_export`, `close_session`, and
+`complete`) return `SessionStep { dirty, effects }` (`Persist`, `RunGeneration`,
+`RunExport`, `Settled`, …). Durability (`NoDocument`/`Saved`/`Saving`/`Failed`)
+and lifecycle (`Empty`/`Ready`/`Closing`/`Closed`) live in the read model next
+to the accepted snapshot, scope and selection.
 
 ## Runtime composition
 
 `Runtime` (`web/crates/runtime/src/runtime.rs`) wraps a real `Session` with
-typed entry points the presentation calls directly: `submit(event)`,
-`commit(label, resolver)`, `operation()`, `scope()` and `model()`. Effect
-execution lives in `runtime/effects.rs`; persist completions share two pure
-decision helpers with native tests
-(`runtime_report::persist_report` and `persist_dispatch`, covered by
-`runtime/persist_notification_tests.rs`). Status and notifications split two
-ways: `subscribe` observes general refreshes while `subscribe_durability`
-observes save-only movement, so the shell can show `"Saved locally."` without
-re-rendering the workbench.
+direct typed entry points (`commit`, `commit_with`, `undo`, `redo`,
+`select_parts`, `navigate`, `set_camera`, `preview_edit`, `clear_preview`,
+`open_project`, `scope`, `scope_epoch`, `model`) and calls stateless
+`boardstudio_core::artifact::*` functions directly (JSON wire envelopes stay
+behind `wire-json` for native tests and Python importer tooling). Effect
+execution lives in `runtime/effects.rs`, skipping microtask spawning when a
+synchronous command emits no effects. A single `subscribe(Rc<dyn Fn(DirtySlices)>)`
+callback delivers exact dirty-slice bitmasks so the shell can update durability
+badges on `DirtySlices::DURABILITY` without re-rendering the workbench.
 
 `RuntimeReport` (`runtime_report.rs`) is the only notification vocabulary:
 `status`/`alert` reports, `transient` one-shot delivery, `publish` into the
