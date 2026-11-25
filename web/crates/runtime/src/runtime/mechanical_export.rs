@@ -439,25 +439,21 @@ impl Runtime {
         if !self.export_current(export_operation_id, capture.token, &capture.scope) {
             return Err("KiCad export no longer owns the accepted wiring source.".into());
         }
-        let operation_id = self.operation();
-        let outcome = self.submit_event(
-            Event::ExportCommit {
-                operation_id,
+        let outcome = self.apply_sync(|session| {
+            session.export_commit(
                 export_operation_id,
-                token: capture.token,
-                scope: capture.scope.clone(),
+                capture.token,
+                capture.scope.clone(),
                 commit,
-            },
-            Some(operation_id),
-        );
-        if outcome != Some(TerminalOutcome::Completed) {
-            return Err(format!(
-                "Could not accept export wiring change: {outcome:?}"
-            ));
-        }
-        let accepted = self
-            .accepted_snapshot()
-            .ok_or("No accepted wiring snapshot.")?;
+            )
+        });
+        let accepted = match outcome {
+            Ok(boardstudio_application::ExportCommitOutcome::Committed(snapshot)) => snapshot,
+            Ok(boardstudio_application::ExportCommitOutcome::Superseded) => {
+                return Err("KiCad export no longer owns the accepted wiring source.".into());
+            }
+            Err(reason) => return Err(format!("Could not accept export wiring change: {reason}")),
+        };
         let mut updated = capture.clone();
         updated.token = accepted.token;
         if !self.session.borrow().export_is_current(

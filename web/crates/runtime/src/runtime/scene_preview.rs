@@ -78,7 +78,7 @@ impl Runtime {
             Some((owner.clone(), job_id.clone()));
         let mut draft_snapshot = accepted;
         draft_snapshot.document = std::sync::Arc::new(draft_document);
-        self.changed();
+        self.notify_dirty(DirtySlices::PREVIEWS);
         let runtime = Rc::downgrade(self);
         let worker_job_id = job_id.clone();
         let task_owner = owner.clone();
@@ -105,7 +105,7 @@ impl Runtime {
                         .case_gesture_preview
                         .borrow_mut()
                         .publish(&task_owner, Rc::new(scene));
-                    runtime.changed();
+                    runtime.notify_dirty(DirtySlices::PREVIEWS);
                 }
                 Err(error) if runtime.case_gesture_preview_is_current(&task_owner) => {
                     runtime
@@ -113,7 +113,7 @@ impl Runtime {
                         .case_gesture_preview
                         .borrow_mut()
                         .fail(&task_owner, error);
-                    runtime.changed();
+                    runtime.notify_dirty(DirtySlices::PREVIEWS);
                 }
                 _ => {}
             }
@@ -248,7 +248,7 @@ impl Runtime {
             &preview.owner,
             unique_model_paths(&preview.preview.models),
             || self.native_preview_snapshot_is_current(&preview),
-            || self.changed(),
+            || self.notify_dirty(DirtySlices::PREVIEWS),
             |paths| async move {
                 crate::bundled_models::generated_model_asset_ids_for_paths(&paths).await
             },
@@ -280,7 +280,7 @@ impl Runtime {
         };
         drop(state);
         if published {
-            self.changed();
+            self.notify_dirty(DirtySlices::PREVIEWS);
         }
         Ok(())
     }
@@ -489,7 +489,7 @@ impl Runtime {
         let generation = slot.next_generation(names.1)?;
         let fail = |hint, error: String| {
             slot.fail_before_begin(fallback(generation, hint), error.clone());
-            self.changed();
+            self.notify_dirty(DirtySlices::PREVIEWS);
             Err(error)
         };
         let op = match self.next_safe_operation("Preview operation identity") {
@@ -561,7 +561,7 @@ impl Runtime {
             .await
         {
             Ok(()) => {
-                self.changed();
+                self.notify_dirty(DirtySlices::PREVIEWS);
                 Ok(())
             }
             Err((current, error)) => {
@@ -642,7 +642,7 @@ impl Runtime {
     pub(super) fn set_native_preview_pending(&self, lease: Rc<CasePreviewOwnerLease>) {
         self.previews.cancel_native_jobs(&self.workers, |_| true);
         self.previews.native_case_preview.begin(lease);
-        self.changed();
+        self.notify_dirty(DirtySlices::PREVIEWS);
     }
 
     pub(super) fn preview_owner_is_current(&self, owner: &CasePreviewOwnerIdentity) -> bool {

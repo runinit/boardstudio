@@ -1,15 +1,22 @@
 //! Native test Runtime: Session and Core are real; browser effects use in-memory ports.
 use crate::gate_driver::{GateDriver, OneShotBehavior};
+pub use boardstudio_application::DirtySlices;
 use boardstudio_application::{
-    Completion, Effect, Event, Landing, OperationId, ReadModel, SaveResult, Scope, Session,
-    TerminalOutcome,
+    AcceptedSnapshot, CommandOutcome, CommitOutcome, Completion, EditResolver, Effect, Event,
+    GestureBegin, GestureEndOutcome, MatrixCellSelection, OperationId, ReadModel, Resolution,
+    SaveResult, Scope, SelectionMode, Session, SessionStep, SnapshotToken,
 };
-use boardstudio_model::model::ProjectDoc;
+use boardstudio_model::model::{EditOperation, Position, ProjectDoc, Vec2};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     rc::Rc,
 };
+
+#[path = "runtime/effects.rs"]
+mod effects;
+
+pub type DirtyNotifier = Rc<dyn Fn(DirtySlices)>;
 
 /// A synchronous adapter for the browser Runtime's session-driven edit behavior.
 ///
@@ -20,6 +27,7 @@ pub struct Runtime {
     session: RefCell<Session>,
     pub(crate) operation_outcomes: crate::operation_outcomes::OperationOutcomes,
     next_operation: Cell<u64>,
+    dirty_notifier: RefCell<Option<DirtyNotifier>>,
     saves: RefCell<BTreeMap<String, ProjectDoc>>,
     gates: GateDriver,
     save_entered: Cell<bool>,
@@ -51,6 +59,7 @@ impl Runtime {
             session: RefCell::new(Session::new()),
             operation_outcomes: Default::default(),
             next_operation: Cell::new(1),
+            dirty_notifier: RefCell::default(),
             saves: RefCell::new(BTreeMap::new()),
             gates: GateDriver::default(),
             save_entered: Cell::new(false),
@@ -89,43 +98,75 @@ impl Runtime {
         self.operation_outcomes.observe(operation)
     }
 
-    pub fn commit(
-        &self,
-        label: &str,
-        resolver: boardstudio_application::EditResolver,
-    ) -> Result<boardstudio_application::AcceptedSnapshot, String> {
+    effects::typed_commands!(self, &self);
+
+    pub fn start_generation(&self, scope: Scope) {
         let operation_id = self.operation();
-        let outcome = self.submit_observed(
-            Event::ResolveEdit {
-                operation_id,
-                label: label.into(),
-                resolver,
-            },
-            Some(operation_id),
-        );
-        crate::operation_outcomes::commit_result(outcome.map(|(outcome, _)| outcome), || {
-            self.with_model(|model| model.accepted.clone())
-        })
+        self.apply_async(|session| session.start_generation(operation_id, scope));
     }
 
-    pub fn submit(&self, event: Event) {
-        self.submit_observed(event, None);
-    }
-
-    pub(crate) fn submit_observed(
+    pub fn open_project(
         &self,
-        event: Event,
-        observe: Option<OperationId>,
-    ) -> Option<(TerminalOutcome, Option<Landing>)> {
-        self.events.push(event.clone());
-        let previous_scope = self.scope();
-        let effects = self.session.borrow_mut().submit(event);
-        if self.scope() != previous_scope {
-            self.operation_outcomes.retire_edit_scope();
+        document: ProjectDoc,
+    ) -> Option<crate::operation_outcomes::OutcomeSlot> {
+        let operation_id = self.operation();
+        let slot = self.observe_operation(operation_id);
+        self.apply_async(|session| session.open_document(operation_id, document));
+        Some(slot)
+    }
+
+    pub fn scope_epoch(&self) -> u64 {
+        self.session.borrow().scope_epoch()
+    }
+
+    pub fn subscribe_dirty(&self, notify: DirtyNotifier) {
+        *self.dirty_notifier.borrow_mut() = Some(notify);
+    }
+
+    pub fn unsubscribe_dirty(&self) {
+        self.dirty_notifier.borrow_mut().take();
+    }
+
+    fn notify_dirty(&self, dirty: DirtySlices) {
+        if dirty.is_empty() {
+            return;
         }
-        let result = crate::operation_outcomes::observed_outcome(&effects, observe);
-        self.drive(effects.into());
+        let notify = self.dirty_notifier.borrow().clone();
+        if let Some(notify) = notify {
+            notify(dirty);
+        }
+    }
+
+    /// Temporary Wave 2–3 adapter for UI callers still using Session events.
+    pub fn submit(&self, event: Event) {
+        self.events.push(event.clone());
+        self.apply_async(|session| SessionStep {
+            dirty: effects::SESSION_SLICES,
+            effects: session.submit(event),
+        });
+    }
+
+    fn apply_sync<T>(
+        &self,
+        command: impl FnOnce(&mut Session) -> CommandOutcome<T>,
+    ) -> Result<T, String> {
+        let CommandOutcome {
+            result,
+            dirty,
+            effects,
+        } = command(&mut self.session.borrow_mut());
+        self.apply_step(SessionStep { dirty, effects });
         result
+    }
+
+    fn apply_async(&self, command: impl FnOnce(&mut Session) -> SessionStep) {
+        let step = command(&mut self.session.borrow_mut());
+        self.apply_step(step);
+    }
+
+    fn apply_step(&self, step: SessionStep) {
+        self.notify_dirty(step.dirty);
+        self.drive(step.effects.into());
     }
 
     pub fn hold_next_save(&self) {
@@ -166,12 +207,9 @@ impl Runtime {
     }
 
     fn complete(&self, event: Completion) -> Vec<Effect> {
-        let previous_scope = self.scope();
-        let effects = self.session.borrow_mut().complete(event);
-        if self.scope() != previous_scope {
-            self.operation_outcomes.retire_edit_scope();
-        }
-        effects
+        let step = self.session.borrow_mut().complete_step(event);
+        self.notify_dirty(step.dirty);
+        step.effects
     }
 
     fn drive(&self, mut effects: VecDeque<Effect>) {
@@ -230,5 +268,35 @@ impl Runtime {
             result: SaveResult::Committed,
         })
         .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dirty_subscriber_can_reenter_the_session_and_no_op_commands_are_quiet() {
+        let runtime = Runtime::new();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        runtime.subscribe_dirty(Rc::new({
+            let runtime = Rc::downgrade(&runtime);
+            let observed = observed.clone();
+            move |dirty| {
+                observed.borrow_mut().push(dirty);
+                let runtime = runtime.upgrade().unwrap();
+                let camera = runtime.with_model(|model| model.camera);
+                runtime.set_camera(camera.center, camera.zoom).unwrap();
+            }
+        }));
+
+        runtime.set_camera(Vec2::default(), 2.0).unwrap();
+        assert_eq!(*observed.borrow(), [DirtySlices::CAMERA]);
+        assert_eq!(runtime.operation(), OperationId(1));
+        assert!(runtime.events.borrow().is_empty());
+
+        runtime.unsubscribe_dirty();
+        runtime.set_camera(Vec2::default(), 3.0).unwrap();
+        assert_eq!(*observed.borrow(), [DirtySlices::CAMERA]);
     }
 }

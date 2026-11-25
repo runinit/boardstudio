@@ -10,7 +10,6 @@ pub(super) struct StorageState {
     pub(super) before_unload: RefCell<Option<BeforeUnloadClosure>>,
     pub(super) open_sequence: Cell<u64>,
     pub(super) project_deletion_pending: Cell<bool>,
-    pub(super) project_deletion_open: Cell<Option<OperationId>>,
     pub(super) assets: RefCell<BTreeMap<String, Vec<u8>>>,
 }
 
@@ -24,7 +23,6 @@ impl StorageState {
             before_unload: RefCell::default(),
             open_sequence: Cell::new(0),
             project_deletion_pending: Cell::new(false),
-            project_deletion_open: Cell::new(None),
             assets: RefCell::new(BTreeMap::new()),
         }
     }
@@ -43,20 +41,6 @@ impl StorageState {
             .ok_or("open identity exhausted")?;
         self.open_sequence.set(seq);
         Ok(seq)
-    }
-
-    pub(super) fn allow_open_event(&self, event: &Event) -> bool {
-        let Event::Open { operation_id, .. } = event else {
-            return true;
-        };
-        if !self.project_deletion_pending.get() {
-            return true;
-        }
-        let allowed = self.project_deletion_open.get() == Some(*operation_id);
-        if allowed {
-            self.project_deletion_open.set(None);
-        }
-        allowed
     }
 
     pub(super) fn detach_before_unload(&mut self) {
@@ -203,25 +187,28 @@ impl PreviewState {
         snapshot_changed: bool,
         workers: &CadWorkerPool,
         session: &RefCell<Session>,
-    ) {
-        if self.native_case_preview.is_stale(|owner| {
+    ) -> bool {
+        let mut previews_changed = self.native_case_preview.is_stale(|owner| {
             session
                 .borrow()
                 .snapshot_is_current(owner.snapshot_token, &owner.scope)
                 && self.native_case_preview.generation() == owner.projection_generation
-        }) {
+        });
+        if previews_changed {
             self.cancel_native_case_preview(workers);
         }
         if scope_changed || snapshot_changed {
-            if let Some(owner) = self.case_gesture_preview.borrow().active_owner() {
-                let _ = self.cancel_gesture(&owner, workers);
+            let owner = self.case_gesture_preview.borrow().active_owner();
+            if let Some(owner) = owner {
+                previews_changed |= self.cancel_gesture(&owner, workers);
             }
             workers.cancel_keycaps_preview();
         }
         if scope_changed {
-            self.cad_scene.borrow_mut().take();
+            previews_changed |= self.cad_scene.borrow_mut().take().is_some();
             CadWorkerPool::close_slot(&workers.cad_worker);
         }
+        previews_changed
     }
 }
 

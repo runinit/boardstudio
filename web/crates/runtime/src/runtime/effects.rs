@@ -1,139 +1,290 @@
-//! Session event submission and effect execution.
+//! Session commands and browser effect execution.
+#[cfg(not(target_arch = "wasm32"))]
+use super::DirtySlices;
+#[cfg(target_arch = "wasm32")]
 use super::*;
-use crate::operation_outcomes::{commit_result, observed_outcome};
-use crate::runtime_report::{PersistDispatch, persist_dispatch, persist_report};
-use boardstudio_application::{EditResolver, Landing, SnapshotToken};
+#[cfg(target_arch = "wasm32")]
+use crate::runtime_report::persist_report;
+#[cfg(target_arch = "wasm32")]
+use boardstudio_application::{
+    CommandOutcome, CommitOutcome, EditResolver, GestureBegin, GestureEndOutcome,
+    MatrixCellSelection, Resolution, SelectionMode, SessionStep,
+};
+#[cfg(target_arch = "wasm32")]
+use boardstudio_model::model::{EditOperation, Position, Vec2};
 
-impl Runtime {
-    pub fn submit(self: &Rc<Self>, event: Event) {
-        self.submit_event(event, None);
-    }
+pub(super) const SESSION_SLICES: DirtySlices = DirtySlices::DOCUMENT
+    .union(DirtySlices::SCENE)
+    .union(DirtySlices::SELECTION)
+    .union(DirtySlices::CAMERA)
+    .union(DirtySlices::SCOPE)
+    .union(DirtySlices::DURABILITY)
+    .union(DirtySlices::INTERACTION);
 
-    /// Resolve against the current accepted snapshot and return the in-memory result.
-    pub fn commit(
-        self: &Rc<Self>,
-        label: &str,
-        resolver: EditResolver,
-    ) -> Result<AcceptedSnapshot, String> {
-        let operation_id = self.operation();
-        let result = self.submit_event(
-            Event::ResolveEdit {
-                operation_id,
-                label: label.into(),
-                resolver,
-            },
-            Some(operation_id),
-        );
-        commit_result(result, || self.accepted_snapshot())
-    }
-
-    pub(super) fn submit_event(
-        self: &Rc<Self>,
-        event: Event,
-        observe: Option<OperationId>,
-    ) -> Option<TerminalOutcome> {
-        self.submit_observed(event, observe)
-            .map(|(outcome, _)| outcome)
-    }
-
-    pub(crate) fn submit_observed(
-        self: &Rc<Self>,
-        event: Event,
-        observe: Option<OperationId>,
-    ) -> Option<(TerminalOutcome, Option<Landing>)> {
-        if !self.storage.allow_open_event(&event) {
-            self.report(
-                "Wait for the saved keyboard deletion to finish before opening another project.",
-            );
-            return None;
+// Both targets use the same typed Session facade. The browser receiver owns
+// the Rc needed by its asynchronous effect executor.
+macro_rules! typed_commands {
+    ($this:ident, $($receiver:tt)+) => {
+        /// Resolve against the current accepted snapshot and return the in-memory result.
+        pub fn commit(
+            $($receiver)+,
+            label: &str,
+            resolver: EditResolver,
+        ) -> Result<AcceptedSnapshot, String> {
+            $this.commit_with(label, |accepted| resolver.resolve(accepted))
         }
-        if matches!(&event, Event::StartGeneration { .. })
-            && self.mechanical_mount_initialization_pending()
-        {
+
+        pub fn commit_with(
+            $($receiver)+,
+            label: &str,
+            resolve: impl FnOnce(&AcceptedSnapshot) -> Resolution,
+        ) -> Result<AcceptedSnapshot, String> {
+            $this.apply_sync(|session| session.commit_edit(label, resolve))
+                .map(CommitOutcome::snapshot)
+        }
+
+        pub fn undo($($receiver)+) -> Result<AcceptedSnapshot, String> {
+            $this.apply_sync(Session::undo)
+        }
+
+        pub fn redo($($receiver)+) -> Result<AcceptedSnapshot, String> {
+            $this.apply_sync(Session::redo)
+        }
+
+        pub fn review_electrical_remap(
+            $($receiver)+,
+            base_revision: u64,
+            board_id: String,
+            expected_fingerprint: String,
+        ) -> Result<AcceptedSnapshot, String> {
+            $this.apply_sync(|session| {
+                session.review_electrical_remap(base_revision, board_id, expected_fingerprint)
+            })
+        }
+
+        pub fn preview_edit(
+            $($receiver)+,
+            transaction_id: String,
+            target_ids: Vec<String>,
+            operation: EditOperation,
+        ) -> Result<(), String> {
+            $this.apply_sync(|session| session.preview_edit(transaction_id, target_ids, operation))
+        }
+
+        pub fn clear_preview(
+            $($receiver)+,
+            token: SnapshotToken,
+            revision: u64,
+            board_id: &str,
+            transaction_id: &str,
+        ) -> bool {
+            $this.apply_sync(|session| session.clear_preview(token, revision, board_id, transaction_id))
+                .unwrap_or(false)
+        }
+
+        pub fn select_parts(
+            $($receiver)+,
+            part_ids: Vec<String>,
+            range_part_ids: Vec<String>,
+            mode: SelectionMode,
+        ) -> Result<(), String> {
+            $this.apply_sync(|session| session.select_parts(part_ids, range_part_ids, mode))
+        }
+
+        pub fn select_matrix_cell(
+            $($receiver)+,
+            selection: MatrixCellSelection,
+        ) -> Result<bool, String> {
+            $this.apply_sync(|session| session.select_matrix_cell(selection))
+        }
+
+        pub fn navigate(
+            $($receiver)+,
+            board_id: String,
+            instance_id: Option<String>,
+        ) -> Result<(), String> {
+            $this.apply_sync(|session| session.navigate(board_id, instance_id))
+        }
+
+        pub fn set_camera($($receiver)+, center: Vec2, zoom: f64) -> Result<(), String> {
+            $this.apply_sync(|session| session.set_camera(center, zoom))
+        }
+
+        pub fn cancel_generation($($receiver)+) {
+            let _ = $this.apply_sync(Session::cancel_generation);
+        }
+
+        pub fn begin_gesture($($receiver)+, req: GestureBegin) -> bool {
+            $this.apply_sync(|session| session.begin_gesture(req)).unwrap_or(false)
+        }
+
+        pub fn gesture_sample(
+            $($receiver)+,
+            pointer_id: i64,
+            positions: Vec<Position>,
+            pixels_per_world: Option<f64>,
+            alt: bool,
+        ) {
+            let _ = $this.apply_sync(|session| {
+                session.gesture_sample(pointer_id, positions, pixels_per_world, alt)
+            });
+        }
+
+        pub fn gesture_frame($($receiver)+, generation: u64) {
+            let _ = $this.apply_sync(|session| session.gesture_frame(generation));
+        }
+
+        pub fn gesture_end(
+            $($receiver)+,
+            pointer_id: i64,
+            final_positions: Vec<Position>,
+            pixels_per_world: Option<f64>,
+            alt: bool,
+        ) -> Result<GestureEndOutcome, String> {
+            $this.apply_sync(|session| {
+                session.gesture_end(pointer_id, final_positions, pixels_per_world, alt)
+            })
+        }
+
+        pub fn gesture_cancel($($receiver)+, pointer_id: i64) {
+            let _ = $this.apply_sync(|session| session.gesture_cancel(pointer_id));
+        }
+
+        pub fn retry_save($($receiver)+) {
+            let operation_id = $this.operation();
+            $this.apply_async(|session| session.retry_save_op(operation_id));
+        }
+
+        pub fn close($($receiver)+) {
+            let operation_id = $this.operation();
+            $this.apply_async(|session| session.close_session(operation_id));
+        }
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use typed_commands;
+
+#[cfg(target_arch = "wasm32")]
+impl Runtime {
+    /// Temporary Wave 2–3 adapter for UI callers still using Session events.
+    pub fn submit(self: &Rc<Self>, event: Event) {
+        match &event {
+            Event::Open { .. } if !self.allow_project_open(false) => return,
+            Event::StartGeneration { .. } if !self.allow_generation() => return,
+            _ => {}
+        }
+        self.apply_async(|session| SessionStep {
+            // The legacy Session adapter returns only effects. Invalidate its
+            // document-owned slices until UI callers move to typed commands.
+            dirty: SESSION_SLICES,
+            effects: session.submit(event),
+        });
+    }
+
+    typed_commands!(self, self: &Rc<Self>);
+
+    pub fn start_generation(self: &Rc<Self>, scope: Scope) {
+        if !self.allow_generation() {
+            return;
+        }
+        let operation_id = self.operation();
+        self.apply_async(|session| session.start_generation(operation_id, scope));
+    }
+
+    fn allow_generation(&self) -> bool {
+        if self.mechanical_mount_initialization_pending() {
             self.report(
                 "Finish preparing mounting locations before generating the mechanical assembly.",
             );
-            return None;
+            return false;
         }
-        let previous_scope = self.scope();
-        let previous_snapshot = self.accepted_identity();
-        let effects = self.session.borrow_mut().submit(event);
-        self.refresh_after_session(previous_scope, previous_snapshot);
-        let result = observed_outcome(&effects, observe);
-        #[cfg(any(test, feature = "test-support"))]
-        if self.test.in_process_adapters.borrow().is_some() {
-            self.test.held_effects.borrow_mut().extend(effects);
-            return result;
-        }
-        self.drive_effects(effects);
+        true
+    }
+
+    pub(super) fn apply_sync<T>(
+        self: &Rc<Self>,
+        command: impl FnOnce(&mut Session) -> CommandOutcome<T>,
+    ) -> Result<T, String> {
+        let before = self.session_identity();
+        let CommandOutcome {
+            result,
+            dirty,
+            effects,
+        } = command(&mut self.session.borrow_mut());
+        self.apply_step(SessionStep { dirty, effects }, before);
         result
     }
 
-    pub(super) fn complete(self: &Rc<Self>, event: Completion) -> Vec<Effect> {
-        let previous_scope = self.scope();
-        let previous_snapshot = self.accepted_identity();
-        let persist = matches!(&event, Completion::Persist { .. });
-        let prior = persist
-            .then(|| self.with_model(|model| (model.lifecycle.clone(), model.durability.clone())));
-        let effects = self.session.borrow_mut().complete(event);
-        if let Some((lifecycle, durability)) = prior {
-            let (same_lifecycle, next_durability) =
-                self.with_model(|model| (model.lifecycle == lifecycle, model.durability.clone()));
-            let snapshot_changed = self.accepted_identity() != previous_snapshot;
-            let report = persist_report(&durability, &next_durability, snapshot_changed, &effects);
-            let has_report = report.is_some();
-            if let Some(report) = report {
-                self.record_report(report);
-            }
-            match persist_dispatch(
-                same_lifecycle,
-                snapshot_changed,
-                self.scope() == previous_scope,
-                next_durability != durability,
-                has_report,
-            ) {
-                PersistDispatch::DurabilityOnly => {
-                    let notify = self.notify_durability.borrow().clone();
-                    if let Some(notify) = notify {
-                        notify();
-                        return effects;
-                    }
-                }
-                PersistDispatch::Quiet => return effects,
-                PersistDispatch::Refresh => {}
-            }
+    pub(super) fn apply_async(self: &Rc<Self>, command: impl FnOnce(&mut Session) -> SessionStep) {
+        let before = self.session_identity();
+        let step = command(&mut self.session.borrow_mut());
+        self.apply_step(step, before);
+    }
+
+    fn apply_step(self: &Rc<Self>, step: SessionStep, before: (u64, Option<SnapshotToken>)) {
+        self.refresh_after_session(before, step.dirty);
+        #[cfg(any(test, feature = "test-support"))]
+        if self.test.in_process_adapters.borrow().is_some() {
+            self.test.held_effects.borrow_mut().extend(step.effects);
+            return;
         }
-        self.refresh_after_session(previous_scope, previous_snapshot);
-        effects
+        self.drive_effects(step.effects);
+    }
+
+    pub(super) fn complete(self: &Rc<Self>, event: Completion) -> Vec<Effect> {
+        let before = self.session_identity();
+        let persist = matches!(&event, Completion::Persist { .. });
+        let mut step = self.session.borrow_mut().complete_step(event);
+        if persist
+            && let Some(report) = self
+                .with_model(|model| persist_report(step.dirty, &model.durability, &step.effects))
+        {
+            self.record_report(report);
+            step.dirty |= DirtySlices::STATUS;
+        }
+        self.refresh_after_session(before, step.dirty);
+        step.effects
     }
 
     fn refresh_after_session(
         &self,
-        previous_scope: Option<Scope>,
-        previous_snapshot: Option<SnapshotToken>,
+        (previous_scope_epoch, previous_snapshot): (u64, Option<SnapshotToken>),
+        mut dirty: DirtySlices,
     ) {
-        let scope_changed = self.scope() != previous_scope;
-        let snapshot_changed = self.accepted_identity() != previous_snapshot;
-        if scope_changed {
-            self.operation_outcomes.retire_edit_scope();
+        if dirty.intersects(DirtySlices::SCOPE | DirtySlices::DOCUMENT) {
+            let (scope_epoch, snapshot) = self.session_identity();
+            let scope_changed = scope_epoch != previous_scope_epoch;
+            let snapshot_changed = snapshot != previous_snapshot;
+            if scope_changed || snapshot_changed {
+                self.cancel_collision_checks();
+            }
+            if self.previews.on_session_refresh(
+                scope_changed,
+                snapshot_changed,
+                &self.workers,
+                &self.session,
+            ) {
+                dirty |= DirtySlices::PREVIEWS;
+            }
         }
-        if scope_changed || snapshot_changed {
-            self.cancel_collision_checks();
-        }
-        self.previews.on_session_refresh(
-            scope_changed,
-            snapshot_changed,
-            &self.workers,
-            &self.session,
-        );
-        self.changed();
+        self.notify_dirty(dirty);
     }
 
-    fn accepted_identity(&self) -> Option<SnapshotToken> {
-        self.with_model(|model| model.accepted.as_ref().map(|snapshot| snapshot.token))
+    fn session_identity(&self) -> (u64, Option<SnapshotToken>) {
+        let session = self.session.borrow();
+        let token = session
+            .read_model()
+            .accepted
+            .as_ref()
+            .map(|snapshot| snapshot.token);
+        (session.scope_epoch(), token)
     }
 
     pub(super) fn drive_effects(self: &Rc<Self>, effects: Vec<Effect>) {
+        if effects.is_empty() {
+            return;
+        }
         let this = self.clone();
         let mut effects = VecDeque::from(effects);
         #[cfg(any(test, feature = "test-support"))]
@@ -209,7 +360,7 @@ impl Runtime {
                         || self.workers.latest_firmware_export.get() == Some(operation_id));
                 if current {
                     if outcome == TerminalOutcome::Superseded && observed {
-                        self.changed();
+                        self.notify_dirty(DirtySlices::STATUS);
                     }
                     if let Some(report) = terminal_report(outcome, kind) {
                         self.apply_report(report);
@@ -234,7 +385,7 @@ impl Runtime {
                     let weak = Rc::downgrade(self);
                     let callback = Closure::<dyn FnMut(f64)>::new(move |_| {
                         if let Some(this) = weak.upgrade() {
-                            this.submit(Event::GestureFrame { generation });
+                            this.gesture_frame(generation);
                             // Drop the executing callback after the browser returns from it.
                             spawn_local(async move {
                                 this.frames.borrow_mut().remove(&generation);

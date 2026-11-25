@@ -1,5 +1,9 @@
 //! Project lifecycle: creating, opening, importing, deleting and recovering saved projects.
 use super::*;
+use crate::operation_outcomes::OutcomeSlot;
+
+const PROJECT_OPEN_BLOCKED: &str =
+    "Wait for the saved keyboard deletion to finish before opening another project.";
 
 fn new_keyboard() -> Result<ProjectDoc, String> {
     let project_id = browser_uuid()?;
@@ -40,7 +44,7 @@ impl Runtime {
         let document = new_keyboard()?;
         self.confirm_project_replacement(&document)?;
         let id = document.id.clone();
-        let outcome = self.open_document(document, false);
+        let outcome = self.open_project(document).ok_or(PROJECT_OPEN_BLOCKED)?;
         Ok((id, outcome))
     }
 
@@ -49,25 +53,34 @@ impl Runtime {
         document.id = browser_uuid()?;
         document.revision = 0;
         self.confirm_project_replacement(&document)?;
-        self.open_document(document, false);
+        self.open_project(document).ok_or(PROJECT_OPEN_BLOCKED)?;
         Ok(())
+    }
+
+    pub fn open_project(self: &Rc<Self>, document: ProjectDoc) -> Option<OutcomeSlot> {
+        self.open_document(document, false)
+    }
+
+    pub(super) fn allow_project_open(&self, for_deletion: bool) -> bool {
+        if !for_deletion && self.storage.project_deletion_pending.get() {
+            self.report(PROJECT_OPEN_BLOCKED);
+            return false;
+        }
+        true
     }
 
     fn open_document(
         self: &Rc<Self>,
         document: ProjectDoc,
         for_deletion: bool,
-    ) -> crate::operation_outcomes::OutcomeSlot {
+    ) -> Option<OutcomeSlot> {
+        if !self.allow_project_open(for_deletion) {
+            return None;
+        }
         let operation_id = self.operation();
         let outcome = self.observe_operation(operation_id);
-        if for_deletion {
-            self.storage.project_deletion_open.set(Some(operation_id));
-        }
-        self.submit(Event::Open {
-            operation_id,
-            document,
-        });
-        outcome
+        self.apply_async(|session| session.open_document(operation_id, document));
+        Some(outcome)
     }
 
     pub async fn delete_saved_project(self: &Rc<Self>, project_id: String) -> Result<(), String> {
@@ -111,7 +124,9 @@ impl Runtime {
                 return Err("The active keyboard changed during deletion.".into());
             }
             let replacement_id = replacement.id.clone();
-            let outcome = self.open_document(replacement, true);
+            let outcome = self
+                .open_document(replacement, true)
+                .ok_or(PROJECT_OPEN_BLOCKED)?;
             self.wait_for_project_open(outcome, &replacement_id, sequence)
                 .await?;
         }
@@ -212,7 +227,7 @@ impl Runtime {
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         self.confirm_project_replacement(&document)?;
         self.storage.assets.borrow_mut().extend(copied);
-        self.open_document(document, false);
+        self.open_project(document).ok_or(PROJECT_OPEN_BLOCKED)?;
         Ok(())
     }
     pub fn open_saved(self: &Rc<Self>, id: String) {
@@ -231,7 +246,8 @@ impl Runtime {
             let result = (|| {
                 let saved = loaded?;
                 this.confirm_project_replacement(&saved.document)?;
-                this.open_document(this.remember_saved(saved), false);
+                this.open_project(this.remember_saved(saved))
+                    .ok_or(PROJECT_OPEN_BLOCKED)?;
                 Ok::<(), String>(())
             })();
             if let Err(error) = result {
@@ -284,7 +300,7 @@ impl Runtime {
             return Err("A newer project open superseded recovery of the original project.".into());
         }
         let document = self.remember_saved(document);
-        let outcome = self.open_document(document, false);
+        let outcome = self.open_project(document).ok_or(PROJECT_OPEN_BLOCKED)?;
         self.wait_for_project_open(outcome, &id, sequence).await
     }
 

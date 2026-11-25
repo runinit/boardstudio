@@ -4,7 +4,7 @@ pub use crate::runtime::test_hooks::{
     submit_fixed_command, take_held_effects,
 };
 use crate::runtime::{Runtime, test_hooks};
-use boardstudio_application::{Event, Session};
+use boardstudio_application::{Session, TerminalOutcome};
 use boardstudio_model::model::ProjectDoc;
 use std::rc::Rc;
 
@@ -33,11 +33,11 @@ pub fn install_memory_persistence(runtime: &Runtime) {
 pub async fn open_document(runtime: &Rc<Runtime>, document: ProjectDoc) {
     install(runtime, Session::new());
     install_memory_persistence(runtime);
-    runtime.submit(Event::Open {
-        operation_id: runtime.operation(),
-        document,
-    });
+    let outcome = runtime
+        .open_project(document)
+        .expect("the test project can open");
     run_pending(runtime).await;
+    assert_eq!(*outcome.borrow(), Some(TerminalOutcome::Completed));
 }
 
 pub(super) fn installed(runtime: &Runtime) -> Rc<InProcessAdapters> {

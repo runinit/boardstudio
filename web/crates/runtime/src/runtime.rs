@@ -21,6 +21,7 @@ use crate::parts_preview::{PartsPreviewCapture, PartsPreviewSnapshot};
 use crate::physical_pcb::{install_source_pcb, verify_source_digest};
 pub use crate::runtime_report::RuntimeNotification;
 use crate::runtime_report::{RuntimeReport, publish};
+pub use boardstudio_application::DirtySlices;
 use boardstudio_application::{
     AcceptedSnapshot, Completion, CoreEngine, Durability, Effect, Event, JobId, Lifecycle,
     OperationId, ReadModel, SaveResult, Scope, Session, SnapshotToken, TerminalOutcome,
@@ -143,6 +144,7 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, SvgElement, Url};
 
 type Notifier = Rc<dyn Fn()>;
+pub type DirtyNotifier = Rc<dyn Fn(DirtySlices)>;
 type Frame = (i32, Closure<dyn FnMut(f64)>);
 fn terminal_report(outcome: TerminalOutcome, export: Option<&ExportKind>) -> Option<RuntimeReport> {
     let (message, alert, transient) = match outcome {
@@ -314,6 +316,7 @@ pub struct Runtime {
     next_operation: Cell<u64>,
     frames: RefCell<BTreeMap<u64, Frame>>,
     surface: RefCell<Option<SvgElement>>,
+    dirty_notifier: RefCell<Option<DirtyNotifier>>,
     notify: RefCell<Option<Notifier>>,
     notify_durability: RefCell<Option<Notifier>>,
     status: RefCell<RuntimeReport>,
@@ -351,6 +354,7 @@ struct TestRuntimeState {
 impl Runtime {
     pub fn set_cad_scene_test(&self, scene: Option<Rc<CadScene>>) {
         *self.previews.cad_scene.borrow_mut() = scene;
+        self.notify_dirty(DirtySlices::PREVIEWS);
     }
 
     pub fn set_keycaps_preview_executor_test(&self, executor: Rc<KeycapsPreviewTestExecutor>) {
@@ -364,7 +368,6 @@ struct ProjectDeletionLease {
 
 impl Drop for ProjectDeletionLease {
     fn drop(&mut self) {
-        self.runtime.storage.project_deletion_open.set(None);
         self.runtime.storage.project_deletion_pending.set(false);
     }
 }
@@ -592,6 +595,7 @@ impl Runtime {
             next_operation: Cell::new(1),
             frames: RefCell::new(BTreeMap::new()),
             surface: RefCell::new(None),
+            dirty_notifier: RefCell::default(),
             notify: RefCell::default(),
             notify_durability: RefCell::default(),
             status: RefCell::new(RuntimeReport::status(
@@ -621,7 +625,7 @@ impl Runtime {
                             if let Some(error) = cleanup_error {
                                 runtime.report(format!("Unused model cleanup was deferred; saved keyboards were kept: {error}"));
                             }
-                            runtime.changed();
+                            runtime.notify_dirty(DirtySlices::STATUS);
                         }
                         Err(error) => {
                             runtime.storage_initialization_failed(&error.to_string());
@@ -684,6 +688,10 @@ impl Runtime {
     pub fn scope(&self) -> Option<boardstudio_application::Scope> {
         self.session.borrow().scope()
     }
+    pub fn scope_epoch(&self) -> u64 {
+        self.session.borrow().scope_epoch()
+    }
+
     pub fn model(&self) -> ReadModel {
         self.with_model(Clone::clone)
     }
@@ -785,9 +793,19 @@ impl Runtime {
     }
     pub fn set_embed_used_models(&self, value: bool) {
         if self.embed_used_models.replace(value) != value {
-            self.changed();
+            self.notify_dirty(DirtySlices::STATUS);
         }
     }
+
+    pub fn subscribe_dirty(&self, notify: DirtyNotifier) {
+        *self.dirty_notifier.borrow_mut() = Some(notify);
+    }
+
+    pub fn unsubscribe_dirty(&self) {
+        self.dirty_notifier.borrow_mut().take();
+    }
+
+    // Wave 2–3 compatibility for UI callers using the separate legacy callbacks.
     pub fn subscribe(&self, notify: Notifier) {
         *self.notify.borrow_mut() = Some(notify);
     }
@@ -814,14 +832,30 @@ impl Runtime {
     }
     fn apply_report(&self, report: RuntimeReport) {
         self.record_report(report);
-        self.changed();
+        self.notify_dirty(DirtySlices::STATUS);
     }
 
     fn record_report(&self, report: RuntimeReport) {
         publish(&self.status, &self.notifications, report, || {});
     }
-    fn changed(&self) {
-        if let Some(notify) = self.notify.borrow().as_ref().cloned() {
+    fn notify_dirty(&self, dirty: DirtySlices) {
+        if dirty.is_empty() {
+            return;
+        }
+        let dirty_notifier = self.dirty_notifier.borrow().clone();
+        let durability_only =
+            crate::runtime_report::legacy_durability_only(dirty, &self.status.borrow());
+        let legacy_notifier = if durability_only {
+            self.notify_durability.borrow().clone()
+        } else {
+            None
+        }
+        .or_else(|| self.notify.borrow().clone());
+
+        if let Some(notify) = dirty_notifier {
+            notify(dirty);
+        }
+        if let Some(notify) = legacy_notifier {
             notify();
         }
     }
@@ -830,7 +864,7 @@ impl Runtime {
         owner: &crate::case_gesture_preview::CaseGesturePreviewOwner,
     ) {
         if self.previews.cancel_gesture(owner, &self.workers) {
-            self.changed();
+            self.notify_dirty(DirtySlices::PREVIEWS);
         }
     }
 

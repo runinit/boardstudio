@@ -1,6 +1,6 @@
 use super::{CadScene, current_cad_scene, physical_case_fingerprint};
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, Event, Scope};
+use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core::model::{Board, EditOperation, PreparedCaseAssemblyIR, ProjectDoc};
 use boardstudio_web_host::cad_jobs::CadResult;
 use std::rc::Rc;
@@ -10,10 +10,9 @@ fn runtime_with_scene(exact: bool) -> (Rc<Runtime>, Scope, Rc<CadScene>) {
     let mut document = ProjectDoc::empty("cad-rebind", "CAD rebind");
     document.boards.push(board("first-board"));
     document.boards.push(board("other-board"));
-    runtime.submit(Event::Open {
-        operation_id: runtime.operation(),
-        document,
-    });
+    runtime
+        .open_project(document)
+        .expect("the Case project can open");
     let accepted = runtime
         .model()
         .accepted

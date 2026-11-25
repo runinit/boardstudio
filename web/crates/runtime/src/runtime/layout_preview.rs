@@ -49,7 +49,7 @@ impl Runtime {
             .retire_generation(source_generation)
         {
             self.previews.layout_model_rows.borrow_mut().take();
-            self.changed();
+            self.notify_dirty(DirtySlices::PREVIEWS);
         }
     }
 
@@ -138,7 +138,7 @@ impl Runtime {
             && self.layout_source_owner_is_current(&preview.owner)
         {
             *self.previews.layout_model_rows.borrow_mut() = Some((preview.owner.clone(), rows));
-            self.changed();
+            self.notify_dirty(DirtySlices::PREVIEWS);
         }
         Ok(())
     }
@@ -173,7 +173,7 @@ impl Runtime {
         )?;
         self.previews.layout_preview.begin(capture.lease.clone());
         self.previews.layout_model_rows.borrow_mut().take();
-        self.changed();
+        self.notify_dirty(DirtySlices::PREVIEWS);
 
         let (owner, lease) = (capture.owner.clone(), capture.lease.clone());
         let is_current = self.weak_guard(move |runtime| {
@@ -199,11 +199,11 @@ impl Runtime {
             )
             .await
         {
-            self.changed();
+            self.notify_dirty(DirtySlices::PREVIEWS);
             return Err(error);
         }
         let published = self.layout_preview();
-        self.changed();
+        self.notify_dirty(DirtySlices::PREVIEWS);
         if let Some(published) = published {
             let runtime = self.clone();
             spawn_local(async move {

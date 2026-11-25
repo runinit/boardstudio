@@ -1,4 +1,4 @@
-use boardstudio_application::{Durability, Effect, TerminalOutcome};
+use boardstudio_application::{DirtySlices, Durability, Effect, TerminalOutcome};
 use std::cell::RefCell;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -76,16 +76,16 @@ pub(crate) fn take_notifications(
 // durability, else any settled persistence failure. `Runtime::complete` and
 // the native persist test share this so both stay in lockstep.
 pub(crate) fn persist_report(
-    previous: &Durability,
-    next: &Durability,
-    snapshot_changed: bool,
+    dirty: DirtySlices,
+    durability: &Durability,
     effects: &[Effect],
 ) -> Option<RuntimeReport> {
-    match next {
-        Durability::Saved { .. } if snapshot_changed || next != previous => {
+    let durability_changed = dirty.contains(DirtySlices::DURABILITY);
+    match durability {
+        Durability::Saved { .. } if durability_changed => {
             Some(RuntimeReport::status("Saved locally.").transient())
         }
-        Durability::Failed { reason, .. } if next != previous => {
+        Durability::Failed { reason, .. } if durability_changed => {
             Some(RuntimeReport::status(reason))
         }
         _ => effects.iter().find_map(|effect| match effect {
@@ -98,32 +98,12 @@ pub(crate) fn persist_report(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PersistDispatch {
-    DurabilityOnly,
-    Quiet,
-    Refresh,
-}
-
-/// Shared subscriber dispatch decision after a persist completion.
-pub(crate) fn persist_dispatch(
-    same_lifecycle: bool,
-    snapshot_changed: bool,
-    same_scope: bool,
-    durability_changed: bool,
-    has_report: bool,
-) -> PersistDispatch {
-    if same_lifecycle && !snapshot_changed && same_scope {
-        if durability_changed {
-            PersistDispatch::DurabilityOnly
-        } else if !has_report {
-            PersistDispatch::Quiet
-        } else {
-            PersistDispatch::Refresh
-        }
-    } else {
-        PersistDispatch::Refresh
-    }
+// Keep the legacy workbench off its general refresh path for successful save-only
+// changes, including the transient notification recorded by persist_report.
+pub(crate) fn legacy_durability_only(dirty: DirtySlices, report: &RuntimeReport) -> bool {
+    dirty == DirtySlices::DURABILITY
+        || (dirty == (DirtySlices::DURABILITY | DirtySlices::STATUS)
+            && report.notification_error == Some(false))
 }
 
 #[cfg(test)]

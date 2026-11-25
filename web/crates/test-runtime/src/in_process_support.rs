@@ -7,7 +7,7 @@
 
 use crate::runtime::{DocumentPersistence, test_hooks::InstalledAdapters};
 use boardstudio_application::{
-    AcceptedSnapshot, Completion, Effect, Event, OperationId, SaveResult, Scope, Session,
+    AcceptedSnapshot, Completion, Effect, OperationId, SaveResult, Scope, Session,
 };
 use boardstudio_model::model::{Board, ProjectDoc};
 use boardstudio_web_host::host::{BrowserStore, SaveError, StorageToken};
@@ -190,19 +190,22 @@ pub fn board_document() -> ProjectDoc {
 
 pub fn opened_session() -> (Session, AcceptedSnapshot, Scope) {
     let mut session = Session::new();
-    let mut effects = session.submit(Event::Open {
-        operation_id: OperationId(1),
-        document: board_document(),
-    });
+    let mut effects = session
+        .open_document(OperationId(1), board_document())
+        .effects;
     while let Some(effect) = effects.pop() {
         if let Effect::Persist {
             save_attempt_id, ..
         } = effect
         {
-            effects.extend(session.complete(Completion::Persist {
-                save_attempt_id,
-                result: SaveResult::Committed,
-            }));
+            effects.extend(
+                session
+                    .complete_step(Completion::Persist {
+                        save_attempt_id,
+                        result: SaveResult::Committed,
+                    })
+                    .effects,
+            );
         }
     }
     let accepted = session.read_model().accepted.clone().unwrap();

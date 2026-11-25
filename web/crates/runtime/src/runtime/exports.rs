@@ -45,7 +45,7 @@ impl Runtime {
             ExportKind::BoardOutline { .. } | ExportKind::ProjectCopy { .. }
         ) {
             self.status.borrow_mut().clear_alert();
-            self.changed();
+            self.notify_dirty(DirtySlices::STATUS);
         }
         let operation_id = self.operation();
         if kind == ExportKind::Firmware {
@@ -59,10 +59,7 @@ impl Runtime {
                 scope: scope.clone(),
             },
         );
-        self.submit(Event::StartExport {
-            operation_id,
-            scope,
-        });
+        self.apply_async(|session| session.start_export(operation_id, scope));
     }
 
     pub fn export_step(self: &Rc<Self>) {
@@ -371,7 +368,7 @@ impl Runtime {
                 exact: operation == CadOperation::Exact,
                 contours: contours.clone(),
             }));
-            self.changed();
+            self.notify_dirty(DirtySlices::PREVIEWS);
         }
         Ok(())
     }

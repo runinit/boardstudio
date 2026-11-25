@@ -1,5 +1,5 @@
 use super::*;
-use boardstudio_application::{EditResolver, Resolution};
+use boardstudio_application::Resolution;
 
 pub trait InstalledAdapters: std::any::Any {
     fn deliver(&self, bytes: &[u8], filename: &str, media_type: Option<&str>);
@@ -35,7 +35,7 @@ pub fn install(
     *runtime.session.borrow_mut() = session;
     *runtime.storage.persistence.borrow_mut() = persistence;
     *runtime.test.in_process_adapters.borrow_mut() = Some(adapters);
-    runtime.changed();
+    runtime.notify_dirty(effects::SESSION_SLICES | DirtySlices::PREVIEWS | DirtySlices::STATUS);
 }
 
 /// Commit `document` as one `ReplaceDocument` edit through the real Session and Core,
@@ -79,30 +79,22 @@ pub fn submit_fixed_command(runtime: &Rc<Runtime>, command: boardstudio_model::m
         operation,
         ..
     } = command;
-    runtime.submit(Event::ResolveEdit {
-        operation_id: runtime.operation(),
-        label: "test fixed command".into(),
-        resolver: EditResolver::new("test fixed command", move |_| {
+    runtime
+        .commit_with("test fixed command", move |_| {
             if transaction_id.is_empty() {
-                Resolution::submit(target_ids.clone(), operation.clone())
+                Resolution::submit(target_ids, operation)
             } else {
-                Resolution::submit_with_transaction_id(
-                    target_ids.clone(),
-                    transaction_id.clone(),
-                    operation.clone(),
-                )
+                Resolution::submit_with_transaction_id(target_ids, transaction_id, operation)
             }
-        }),
-    });
+        })
+        .expect("the test command is accepted");
 }
 
 /// Make `board_id` the active board through the real Session.
 pub async fn navigate(runtime: &Rc<Runtime>, board_id: &str) {
-    runtime.submit(Event::Navigate {
-        operation_id: runtime.operation(),
-        board_id: board_id.to_owned(),
-        instance_id: None,
-    });
+    runtime
+        .navigate(board_id.to_owned(), None)
+        .expect("the test board is available");
     run_pending(runtime).await;
 }
 
