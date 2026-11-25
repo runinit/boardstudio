@@ -4,7 +4,7 @@ use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope,
 use boardstudio_model::model::{
     EditOperation, Pad, PadShape, PartDefinition, PartKind, ProjectDoc, Vec2,
 };
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 
 pub(crate) const DEFINITION_GONE: &str = "This part definition no longer exists.";
 pub(crate) const GENERATOR_LOCKED: &str =
@@ -25,6 +25,7 @@ mod ui {
     use boardstudio_web_ui_shared::inspector_fields::{
         InspectorSection, NumericField, SelectField, TextCommitField, ToggleField,
     };
+    use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, use_scoped_commit};
     use boardstudio_web_ui_shared::ui::{
         alert::{Alert, AlertVariant},
         button::Button,
@@ -40,14 +41,17 @@ mod ui {
         definition: PartDefinition,
     ) -> Element {
         let runtime = use_context::<Rc<Runtime>>();
+        let commit = use_scoped_commit(runtime.clone());
         let capture =
             PartsOwnerGuard::capture(&snapshot, scope.clone(), &definition.id).require_scope();
-        let mut failure = use_signal(|| None::<String>);
+        // ADR-0005: field edits queue freely and resolve against whatever document is
+        // accepted when they run — liveness is session + document + scope/selection,
+        // never the snapshot token or revision.
+        let owner = capture.document_owner();
+        let expected_selection = capture.selection.clone();
+        let submit_commit = commit.clone();
         let submit = EventHandler::new(move |edit: DefinitionEdit| {
-            let Some(current) = runtime.model().accepted else {
-                return;
-            };
-            if !capture.is_current(&current, runtime.scope(), selection(), None, None, None) {
+            if selection() != expected_selection {
                 return;
             }
             let seed = if matches!(edit, DefinitionEdit::AddPad) {
@@ -57,7 +61,13 @@ mod ui {
             };
             let resolver =
                 definition_field_resolver(capture.selection_id().unwrap_or_default(), edit, seed);
-            failure.set(runtime.commit("parts-definition-field", resolver).err());
+            submit_commit.commit_for(
+                &owner,
+                LiveOwner::document(runtime.scope().as_ref()),
+                "parts-definition-field",
+                None,
+                || resolver,
+            );
         });
         let (width, height, _) = courtyard_bounds(&definition.courtyard);
         let locked = definition.kicad_source.is_some();
@@ -89,7 +99,7 @@ mod ui {
                 for (index, pad) in definition.pads.into_iter().enumerate() {
                     PadFields { key: "{index}:{pad.id}", index, pad, locked, submit }
                 }
-                if let Some(error) = failure() {
+                if let Some(error) = commit.error() {
                     Alert { variant: AlertVariant::Destructive, "{error}" }
                 }
             }
@@ -156,9 +166,9 @@ pub(crate) use ui::CustomDefinitionFields;
 
 /// The one Parts owner/liveness guard: the captured workspace scope, selection,
 /// document session and (where the panel captured them) selection/scope
-/// generations. Deliberately not a snapshot token or revision — field edits queue
-/// freely and resolve against whatever document is accepted when they run
-/// (ADR-0005); the resolver re-checks the target at execution.
+/// generations, backed by [`ScopedOwner`]. Deliberately not a snapshot token or
+/// revision — field edits queue freely and resolve against whatever document is
+/// accepted when they run (ADR-0005); the resolver re-checks the target at execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PartsOwnerGuard {
     pub scope: Option<Scope>,
@@ -187,6 +197,8 @@ impl PartsOwnerGuard {
     }
 
     /// Capture for owners that track the document/session/scope only (assembly drafts).
+    /// No snapshot token or revision is stored: only document-scoped checks
+    /// (`matches_document`, `commit_for_document_owner`) are meaningful for these.
     pub fn document(
         scope: Option<Scope>,
         session_epoch: SessionEpoch,
@@ -225,9 +237,31 @@ impl PartsOwnerGuard {
         self.selection.as_ref().map(|(_, id)| id.clone())
     }
 
+    /// The document-scoped [`ScopedOwner`] this guard was captured from
+    /// (session + document + scope lineage, plus captured scope generation,
+    /// with no snapshot token or revision per ADR-0005).
+    pub fn document_owner(&self) -> ScopedOwner {
+        let base = match &self.scope {
+            Some(scope) => ScopedOwner::lineage(scope.clone()),
+            None => ScopedOwner::for_document(self.session_epoch, self.document_id.clone()),
+        };
+        base.with_optional_scope_generation(self.scope_generation)
+    }
+
+    /// ADR-0005 document liveness: same session epoch and document id, ignoring
+    /// snapshot token and revision so queued edits survive revision advances.
+    pub fn matches_document(&self, snapshot: &AcceptedSnapshot) -> bool {
+        snapshot.session_epoch == self.session_epoch && snapshot.document.id == self.document_id
+    }
+
     /// Owner lifetime at dispatch. `workspace: None` skips the Parts-workspace check
     /// for callers that gate the workspace themselves; a captured generation must be
-    /// supplied and equal, an uncaptured one is not checked.
+    /// supplied and equal, an uncaptured one is not checked. Scope identity stays a
+    /// plain equality (assembly drafts may hold no scope); document liveness
+    /// delegates to [`ScopedOwner::matches_document`] (ADR-0005: session +
+    /// document, never snapshot token or revision); the selection identity and
+    /// selection generation stay explicit because [`ScopedOwner`] does not model
+    /// the Parts selection domain.
     pub fn is_current(
         &self,
         current: &AcceptedSnapshot,
@@ -247,8 +281,7 @@ impl PartsOwnerGuard {
             && self
                 .scope_generation
                 .is_none_or(|g| Some(g) == scope_generation)
-            && current.session_epoch == self.session_epoch
-            && current.document.id == self.document_id
+            && self.matches_document(current)
     }
 }
 
@@ -586,34 +619,11 @@ fn valid_number(value: f64, positive: bool, message: &str) -> Result<f64, String
         Ok(value)
     }
 }
+/// Courtyard `(width, height, center)` shared with the 2D preview: delegates to
+/// [`footprint_graphics::courtyard_size_and_center`] with the Parts authored-size
+/// fallback.
 pub(crate) fn courtyard_bounds(points: &[Vec2]) -> (f64, f64, Vec2) {
-    if points.is_empty() {
-        return (10.0, 6.0, Vec2 { x: 0.0, y: 0.0 });
-    }
-    let min_x = points
-        .iter()
-        .map(|point| point.x)
-        .fold(f64::INFINITY, f64::min);
-    let min_y = points
-        .iter()
-        .map(|point| point.y)
-        .fold(f64::INFINITY, f64::min);
-    let max_x = points
-        .iter()
-        .map(|point| point.x)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let max_y = points
-        .iter()
-        .map(|point| point.y)
-        .fold(f64::NEG_INFINITY, f64::max);
-    (
-        (max_x - min_x),
-        (max_y - min_y),
-        Vec2 {
-            x: (min_x + max_x) / 2.0,
-            y: (min_y + max_y) / 2.0,
-        },
-    )
+    crate::footprint_graphics::courtyard_size_and_center(points, (10.0, 6.0))
 }
 fn next_pad_number(pads: &[Pad]) -> String {
     let mut candidate = pads.len() + 1;

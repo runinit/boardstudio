@@ -62,114 +62,113 @@ pub struct PartSectionProps {
 pub fn PartSection(props: PartSectionProps) -> Element {
     let editor = use_context::<EditorContext>();
     let mut new_net_name = use_signal(String::new);
-    let mut net_failure = use_signal(|| None::<(String, String)>);
-    let mut input_failure = use_signal(|| None::<(String, String)>);
+    let net_failure = boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(editor.runtime());
+    let input_failure =
+        boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(editor.runtime());
     let mut create_pending = use_signal(|| false);
-    let on_net_edit = EventHandler::new(move |request: PartNetEditRequest| {
-        let runtime = editor.runtime();
-        let part_current = {
-            let runtime = runtime.clone();
-            move |request: &PartNetEditRequest| {
-                let current_generation = (editor.scope_generation)();
-                super::mode::pcb_source(&runtime, current_generation).is_some_and(|(_, live)| {
-                    super::part_input_projection::part_edit_matches_live(
-                        &request.ui_scope,
-                        &request.board_id,
-                        &request.part_id,
-                        request.token,
-                        request.revision,
-                        request.scope_generation,
-                        &live,
-                        &runtime.model().selected_part_ids,
-                        current_generation,
+    let on_net_edit = EventHandler::new({
+        let net_failure = net_failure.clone();
+        move |request: PartNetEditRequest| {
+            let runtime = editor.runtime();
+            let part_current = {
+                let runtime = runtime.clone();
+                move |request: &PartNetEditRequest| {
+                    let current_generation = (editor.scope_generation)();
+                    super::mode::pcb_source(&runtime, current_generation).is_some_and(
+                        |(_, live)| {
+                            super::part_input_projection::part_edit_matches_live(
+                                &request.ui_scope,
+                                &request.board_id,
+                                &request.part_id,
+                                request.token,
+                                request.revision,
+                                request.scope_generation,
+                                &live,
+                                &runtime.model().selected_part_ids,
+                                current_generation,
+                            )
+                        },
                     )
-                })
-            }
-        };
-        if !super::guard_current(editor, &runtime) || !part_current(&request) {
-            return;
-        }
-        let create = matches!(&request.action, PartNetEditAction::CreateNet { .. });
-        let key = request.part_id.clone();
-        let seed = runtime.operation().0;
-        let Some(generator_source) = request.generator_source.clone() else {
-            net_failure.set(
-                runtime
-                    .commit(
-                        "pcb-part-net",
-                        super::part_net_resolver(request, false, seed),
-                    )
-                    .err()
-                    .map(|message| (key, message)),
-            );
-            return;
-        };
-        if create {
-            if create_pending() {
-                return;
-            }
-            create_pending.set(true);
-        }
-        // Classifying a generator source is genuinely async I/O; re-check
-        // snapshot/scope/selection currency afterwards so an intervening
-        // undo or selection change never rebases the net assignment.
-        spawn(async move {
-            let classified =
-                boardstudio_web_catalogue::bundled::is_generator_source(generator_source).await;
-            if create {
-                create_pending.set(false);
-            }
+                }
+            };
             if !super::guard_current(editor, &runtime) || !part_current(&request) {
                 return;
             }
-            net_failure.set(
-                classified
-                    .and_then(|is_generator_source| {
-                        runtime.commit(
-                            "pcb-part-net",
-                            super::part_net_resolver(request, is_generator_source, seed),
-                        )
-                    })
-                    .err()
-                    .map(|message| (key, message)),
-            );
-        });
-    });
-    let on_input_edit = EventHandler::new(move |request: PartInputEditRequest| {
-        let runtime = editor.runtime();
-        if !super::guard_current(editor, &runtime) {
-            return;
+            let create = matches!(&request.action, PartNetEditAction::CreateNet { .. });
+            let key = request.part_id.clone();
+            let seed = runtime.operation().0;
+            let Some(generator_source) = request.generator_source.clone() else {
+                let _ = net_failure.commit("pcb-part-net", Some(&key), || {
+                    super::part_net_resolver(request, false, seed)
+                });
+                return;
+            };
+            if create {
+                if create_pending() {
+                    return;
+                }
+                create_pending.set(true);
+            }
+            // Classifying a generator source is genuinely async I/O; re-check
+            // snapshot/scope/selection currency afterwards so an intervening
+            // undo or selection change never rebases the net assignment.
+            let net_failure = net_failure.clone();
+            spawn(async move {
+                let classified =
+                    boardstudio_web_catalogue::bundled::is_generator_source(generator_source).await;
+                if create {
+                    create_pending.set(false);
+                }
+                if !super::guard_current(editor, &runtime) || !part_current(&request) {
+                    return;
+                }
+                match classified {
+                    Ok(is_generator_source) => {
+                        let _ = net_failure.commit("pcb-part-net", Some(&key), || {
+                            super::part_net_resolver(request, is_generator_source, seed)
+                        });
+                    }
+                    Err(message) => net_failure.set_error(Some(&key), message),
+                }
+            });
         }
-        let identity = &request.identity;
-        let current_generation = (editor.scope_generation)();
-        let Some((_, live)) = super::mode::pcb_source(&runtime, current_generation) else {
-            return;
-        };
-        if !super::part_input_projection::part_edit_matches_live(
-            &identity.ui_scope,
-            &identity.board_id,
-            &identity.part_id,
-            identity.token,
-            identity.revision,
-            identity.scope_generation,
-            &live,
-            &runtime.model().selected_part_ids,
-            current_generation,
-        ) {
-            return;
-        }
-        let key = identity.part_id.clone();
-        input_failure.set(
-            runtime
-                .commit("pcb-part-settings", input_resolver(request))
-                .err()
-                .map(|message| (key, message)),
-        );
     });
-    let for_part = |failure: Option<(String, String)>| {
-        failure
-            .filter(|(id, _)| Some(id.as_str()) == props.source.active_part_id.as_deref())
-            .map(|(_, message)| message)
+    let on_input_edit = EventHandler::new({
+        let input_failure = input_failure.clone();
+        move |request: PartInputEditRequest| {
+            let runtime = editor.runtime();
+            if !super::guard_current(editor, &runtime) {
+                return;
+            }
+            let identity = &request.identity;
+            let current_generation = (editor.scope_generation)();
+            let Some((_, live)) = super::mode::pcb_source(&runtime, current_generation) else {
+                return;
+            };
+            if !super::part_input_projection::part_edit_matches_live(
+                &identity.ui_scope,
+                &identity.board_id,
+                &identity.part_id,
+                identity.token,
+                identity.revision,
+                identity.scope_generation,
+                &live,
+                &runtime.model().selected_part_ids,
+                current_generation,
+            ) {
+                return;
+            }
+            let key = identity.part_id.clone();
+            let _ =
+                input_failure.commit("pcb-part-settings", Some(&key), || input_resolver(request));
+        }
+    });
+    let for_part = |failure: &boardstudio_web_ui_shared::scoped_commit::ScopedCommit| {
+        props
+            .source
+            .active_part_id
+            .as_deref()
+            .and_then(|id| failure.error_for(id))
     };
     let source = &props.source;
     let document = &source.document;
@@ -302,7 +301,7 @@ pub fn PartSection(props: PartSectionProps) -> Element {
         section { class: "{super::WIRING_SECTION_CLS}",
             p { class: "!mt-0 !mb-3 !text-[11px]", "{board.name} / PCB" }
             h2 { "{part.reference} · {definition.name}" }
-            PartInputSection { source: props.source.clone(), editable, failure: for_part(input_failure()), on_edit: on_input_edit }
+            PartInputSection { source: props.source.clone(), editable, failure: for_part(&input_failure), on_edit: on_input_edit }
             div { class: "{WIRING_CARD_CLS}", InspectorSection { default_open: false, title: "Board details",
                 ul {
                     li { span { "Board thickness" } strong { "{board.thickness:.2} mm" } }
@@ -356,7 +355,7 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                     if nets.is_empty() { li { "No nets are assigned to this board." } }
                 }
             } }
-            if let Some(failure) = for_part(net_failure()) {
+            if let Some(failure) = for_part(&net_failure) {
                 Alert { variant: AlertVariant::Destructive, "{failure}" }
             }
         }

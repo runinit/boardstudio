@@ -428,16 +428,17 @@ name = "boardstudio-web-layout"
 version = "0.1.0"
 dependencies = [
  "boardstudio-application",
+ "boardstudio-core-kernel",
  "boardstudio-core-mechanical",
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-layout-core",
- "boardstudio-web-layout-objects",
  "boardstudio-web-parts",
  "boardstudio-web-runtime",
  "boardstudio-web-test-runtime",
  "boardstudio-web-ui-model",
  "boardstudio-web-ui-shared",
+ "boardstudio_core",
  "dioxus",
  "dioxus-web",
  "gloo-timers",
@@ -456,34 +457,12 @@ dependencies = [
  "boardstudio-core-kernel",
  "boardstudio-core-mirrored-half",
  "boardstudio-model",
+ "boardstudio-web-catalogue",
  "boardstudio-web-runtime",
  "boardstudio-web-test-runtime",
  "boardstudio-web-ui-model",
  "boardstudio_core",
  "serde_json",
-]
-
-[[package]]
-name = "boardstudio-web-layout-objects"
-version = "0.1.0"
-dependencies = [
- "boardstudio-application",
- "boardstudio-core-kernel",
- "boardstudio-model",
- "boardstudio-web-catalogue",
- "boardstudio-web-layout-core",
- "boardstudio-web-parts",
- "boardstudio-web-runtime",
- "boardstudio-web-ui-model",
- "boardstudio-web-ui-shared",
- "boardstudio_core",
- "dioxus",
- "dioxus-web",
- "gloo-timers",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

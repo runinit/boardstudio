@@ -1,7 +1,7 @@
 //! The contextual action toolbar and the Transform command menu.
 use super::layout_rail::LayoutTransformTool;
-use super::layout_selection_kind::LayoutSelectionKind;
 use super::layout_toolbar::{LayoutCommandMenu, close_layout_command_menu};
+use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 use boardstudio_web_ui_shared::ui::{
     callout::Callout,
     dropdown_menu::{DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger},

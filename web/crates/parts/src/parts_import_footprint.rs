@@ -81,9 +81,7 @@ fn import_resolver(capture: ImportCapture, imported: CompiledFootprint) -> EditR
     crate::parts_custom_definition::replace_document_resolver(
         "parts-import-footprint",
         move |accepted, replacement| {
-            if accepted.document.id != capture.guard.document_id
-                || accepted.session_epoch != capture.guard.session_epoch
-            {
+            if !capture.guard.matches_document(accepted) {
                 return Err("The Parts project changed during import.".into());
             }
             if imported.definition.id != capture.definition_id {

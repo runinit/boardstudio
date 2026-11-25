@@ -23,7 +23,7 @@ class CheckTests(unittest.TestCase):
         packages = {"boardstudio-web"} | {
             f"boardstudio-web-{crate}" for crate in (
                 "host", "worker-host", "runtime", "ui-shared", "workspaces",
-                "case", "parts", "pcb", "layout", "layout-objects",
+                "case", "parts", "pcb", "layout",
             )
         }
         self.assertEqual(set(self.option_values(check.LINT[-1], "--package")), packages)

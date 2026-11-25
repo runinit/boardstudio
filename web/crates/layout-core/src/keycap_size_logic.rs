@@ -8,7 +8,7 @@ use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{EditOperation, ProjectDoc, Vec2};
 use std::collections::BTreeSet;
 
-pub(super) fn placements(
+pub fn placements(
     document: &ProjectDoc,
     scenes: &[boardstudio_model::model::MatrixScene],
     board_id: &str,
@@ -63,7 +63,7 @@ pub(super) fn placements(
     result
 }
 
-pub(super) fn order_placements_by_document_parts(
+pub fn order_placements_by_document_parts(
     parts: &[boardstudio_model::model::Part],
     placements: &mut [KeycapPlacement],
 ) {
@@ -80,7 +80,7 @@ pub(super) fn order_placements_by_document_parts(
     });
 }
 
-pub(super) fn selected_keycap_ids(
+pub fn selected_keycap_ids(
     selected_part_ids: &[String],
     placements: &[KeycapPlacement],
 ) -> BTreeSet<String> {
@@ -95,11 +95,11 @@ pub(super) fn selected_keycap_ids(
         .collect()
 }
 
-pub(super) fn quarter(value: f64) -> f64 {
+pub fn quarter(value: f64) -> f64 {
     (value * 4.0).round() / 4.0
 }
 
-pub(super) fn overlap_references(
+pub fn overlap_references(
     parts: &[boardstudio_model::model::Part],
     placements: &[KeycapPlacement],
     selected_ids: &BTreeSet<String>,
@@ -126,7 +126,7 @@ pub(super) fn overlap_references(
 }
 
 /// Resolve a key-size change against the accepted document at execution time.
-pub(super) fn resize_resolver(
+pub fn resize_resolver(
     board_id: String,
     selected_ids: Vec<String>,
     units: Vec2,
@@ -166,7 +166,7 @@ pub(super) fn resize_resolver(
 }
 
 /// Coordinate-based member IDs can be reused after a row or column is removed.
-pub(super) fn resize_resolver_for(
+pub fn resize_resolver_for(
     captured: &ProjectDoc,
     board_id: String,
     selected_ids: Vec<String>,

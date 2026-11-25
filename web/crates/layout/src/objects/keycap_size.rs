@@ -1,12 +1,12 @@
 //! Layout Inspector controls and synchronous commit path for accepted keycap size.
-use super::keycap_resize::ResizeAxis;
-use super::keycap_size_logic::{
-    overlap_references, placements, quarter, resize_resolver_for, selected_keycap_ids,
-};
 use super::{ScopedTreeContext, TreeContext};
 use crate::runtime::Runtime;
 use boardstudio_application::{Durability, Lifecycle};
 use boardstudio_model::model::Vec2;
+use boardstudio_web_layout_core::keycap_resize::ResizeAxis;
+use boardstudio_web_layout_core::keycap_size_logic::{
+    overlap_references, placements, quarter, resize_resolver_for, selected_keycap_ids,
+};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, ToggleField};
 use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};

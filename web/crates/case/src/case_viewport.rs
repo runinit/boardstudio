@@ -16,6 +16,7 @@ use crate::shared_viewer::{
 use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_web_host::cad_jobs::captured_case_document;
+use boardstudio_web_ui_model::ScopedOwner;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     button::{Button, ButtonVariant},
@@ -127,10 +128,14 @@ fn use_case_keycaps(
         .model()
         .accepted
         .filter(|accepted| {
-            runtime.scope().as_ref() == Some(scope)
-                && accepted.token == token
-                && accepted.document.revision == revision
-                && accepted.document.keycaps.is_some()
+            // Snapshot-exact keycap source: the scope still names the live
+            // accepted snapshot via ScopedOwner (token and revision included).
+            ScopedOwner::new(scope.clone(), token, revision).is_current(
+                runtime.scope().as_ref(),
+                Some(accepted),
+                None,
+                None,
+            ) && accepted.document.keycaps.is_some()
         })
         .map(|_| CaseKeycapsSource {
             scope: scope.clone(),
@@ -304,9 +309,12 @@ pub(crate) fn CaseViewport(
     let handles = scene.as_ref().map_or_else(Vec::new, |scene| {
         let settings = mechanical_settings.as_ref().filter(|settings| {
             settings.editable
-                && settings.identity.scope == scene.scope
-                && settings.identity.snapshot_token == scene.token
-                && settings.identity.revision == scene.snapshot.document.revision
+                && settings.identity.scoped_owner().is_current(
+                    Some(&scene.scope),
+                    Some(&scene.snapshot),
+                    None,
+                    None,
+                )
         });
         crate::case_handles::project_handles(
             scene,
@@ -356,15 +364,22 @@ pub(crate) fn CaseViewport(
         Rc::new(move |identity: &ViewerIdentity| match scene.as_ref() {
             Some(scene) => {
                 let model = runtime.model();
+                // Snapshot-exact viewer ownership via ScopedOwner: the identity
+                // still names both the viewed scene snapshot and the live
+                // accepted snapshot (token and revision included).
+                let owner: ScopedOwner = ScopedOwner::new(
+                    identity.scope.clone(),
+                    identity.snapshot_token,
+                    identity.revision,
+                );
                 instance_selection.is_current(&model)
-                    && runtime.scope().as_ref() == Some(&identity.scope)
-                    && identity.scope == scene.scope
-                    && identity.snapshot_token == scene.token
-                    && identity.revision == scene.snapshot.document.revision
-                    && model.accepted.as_ref().is_some_and(|accepted| {
-                        accepted.token == identity.snapshot_token
-                            && accepted.document.revision == identity.revision
-                    })
+                    && owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None, None)
+                    && owner.is_current(
+                        runtime.scope().as_ref(),
+                        model.accepted.as_ref(),
+                        None,
+                        None,
+                    )
                     && runtime
                         .cad_scene()
                         .as_ref()
@@ -621,16 +636,16 @@ fn case_edit_extra(
         let unlinked = support.unlinked;
         let disabled = !settings.editable || unlinked;
         let on_click = move |_| {
-            let current = runtime.scope().as_ref() == Some(&settings.identity.scope)
-                && runtime.model().accepted.as_ref().is_some_and(|accepted| {
-                    accepted.token == settings.identity.snapshot_token
-                        && accepted.document.revision == settings.identity.revision
-                })
-                && scene.as_ref().is_some_and(|scene| {
-                    runtime
-                        .cad_scene()
-                        .is_some_and(|current| Rc::ptr_eq(&current, scene))
-                });
+            let current = settings.identity.scoped_owner().is_current(
+                runtime.scope().as_ref(),
+                runtime.model().accepted.as_ref(),
+                None,
+                None,
+            ) && scene.as_ref().is_some_and(|scene| {
+                runtime
+                    .cad_scene()
+                    .is_some_and(|current| Rc::ptr_eq(&current, scene))
+            });
             if current {
                 submit_settings_patch(&settings, patch.clone());
             }

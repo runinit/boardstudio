@@ -1,17 +1,227 @@
-//! Shared findings navigation and layout-bounds vocabulary.
+//! Shared findings navigation, destination fit lifecycle, and layout-bounds vocabulary.
 //!
 //! The accepted-snapshot keycap-fit request lifecycle, contextual findings
-//! presentation (grouping, deduplication, navigation targets) and the layout
-//! camera/bounds math live here so Layout, Keycaps and the page shell share
-//! them without workspace-to-workspace crate edges. This module is pure
-//! document/scene math plus small state carriers: zero Dioxus, zero new
-//! dependencies.
+//! presentation (grouping, deduplication, navigation targets), destination
+//! navigation ownership/camera fit, and layout camera/bounds math live here so
+//! Layout, Keycaps, and the page shell share them without workspace-to-workspace
+//! crate edges.
+use crate::Workspace;
+use crate::owner::ScopedOwner;
+use crate::tree::TreeContext;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{
     Contour, Finding, KeycapResolution, Matrix, Part, PartKind, Pose2, ProjectDoc, SceneDelta,
     Scope as FindingScope, Severity, Side, Vec2,
 };
+use dioxus::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Layout(TreeContext),
+    CaseLayer(String),
+    CaseBody(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NavigationOwner {
+    pub workspace: Workspace,
+    pub scope: Scope,
+    pub generation: u64,
+    pub token: SnapshotToken,
+    pub revision: u64,
+    pub destination: Destination,
+}
+
+impl NavigationOwner {
+    pub fn scoped_owner(&self) -> ScopedOwner {
+        ScopedOwner::new(self.scope.clone(), self.token, self.revision)
+            .with_scope_generation(self.generation)
+            .with_workspace(self.workspace)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveNavigationOwner {
+    pub workspace: Workspace,
+    pub scope: Option<Scope>,
+    pub generation: u64,
+    pub token: Option<SnapshotToken>,
+    pub revision: Option<u64>,
+    pub destinations: Vec<Destination>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingLayoutFit {
+    pub request: FindingNavigationRequest,
+    pub owner: NavigationOwner,
+    pub source_basis: Option<CameraBasis>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DestinationFitGeometry {
+    pub base: (f64, f64, f64, f64),
+    pub target: (f64, f64, f64, f64),
+    pub surface: (f64, f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraFit {
+    pub center: Vec2,
+    pub zoom: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FitAction {
+    SetCamera(CameraFit),
+    FocusInspector,
+}
+
+pub fn use_pending_layout_fit<T: Clone + PartialEq + 'static>(
+    mut pending: Signal<Option<PendingLayoutFit>>,
+    observed_owner: T,
+    alive: Rc<Cell<bool>>,
+    current_owner: impl Fn() -> LiveNavigationOwner + 'static,
+    resolve_geometry: impl Fn(&PendingLayoutFit) -> Option<DestinationFitGeometry> + 'static,
+    perform: impl Fn(FitAction, NavigationOwner) + 'static,
+) {
+    use_effect(use_reactive(
+        (&pending(), &observed_owner),
+        move |(pending_fit, _)| {
+            if !alive.get() {
+                return;
+            }
+            let Some(pf) = pending_fit.clone() else {
+                return;
+            };
+            if !navigation_owner_is_current(&pf.owner, &current_owner()) {
+                pending.set(None);
+                return;
+            }
+            if let Some(g) = resolve_geometry(&pf) {
+                finish_destination_fit(
+                    &pf.owner,
+                    &current_owner(),
+                    g.base,
+                    g.target,
+                    g.surface,
+                    |a| perform(a, pf.owner.clone()),
+                );
+            }
+            pending.set(None);
+        },
+    ));
+}
+
+pub fn owner_for_request(
+    request: &FindingNavigationRequest,
+    destination: Destination,
+    generation: u64,
+) -> NavigationOwner {
+    let workspace = match &destination {
+        Destination::Layout(_) => Workspace::Layout,
+        Destination::CaseLayer(_) | Destination::CaseBody(_) => Workspace::Case,
+    };
+    NavigationOwner {
+        workspace,
+        scope: request.source.scope.clone(),
+        generation,
+        token: request.source.token,
+        revision: request.source.revision,
+        destination,
+    }
+}
+
+pub fn navigation_owner_is_current(expected: &NavigationOwner, live: &LiveNavigationOwner) -> bool {
+    expected.scoped_owner().matches_live_parts(
+        live.scope.as_ref(),
+        live.token,
+        live.revision,
+        Some(live.generation),
+        Some(live.workspace),
+    ) && live.destinations.contains(&expected.destination)
+}
+
+pub fn active_case_destination(
+    selected_layer_id: &str,
+    selected_body_id: Option<&str>,
+) -> Option<Destination> {
+    if !selected_layer_id.is_empty() {
+        Some(Destination::CaseLayer(selected_layer_id.to_owned()))
+    } else {
+        selected_body_id.map(|id| Destination::CaseBody(id.to_owned()))
+    }
+}
+
+pub fn use_navigation_lifetime() -> Rc<Cell<bool>> {
+    let alive = use_hook(|| Rc::new(Cell::new(true)));
+    use_drop({
+        let a = alive.clone();
+        move || a.set(false)
+    });
+    alive
+}
+
+pub fn queue_owner_focus(
+    alive: Rc<Cell<bool>>,
+    expected: NavigationOwner,
+    current_owner: impl Fn() -> LiveNavigationOwner + 'static,
+    focus: impl Fn() + 'static,
+    schedule: impl FnOnce(Box<dyn FnOnce()>),
+) {
+    schedule(Box::new(move || {
+        if alive.get() && navigation_owner_is_current(&expected, &current_owner()) {
+            focus();
+        }
+    }));
+}
+
+pub fn destination_camera_fit(
+    expected: &NavigationOwner,
+    live: &LiveNavigationOwner,
+    base: (f64, f64, f64, f64),
+    target: (f64, f64, f64, f64),
+    surface: (f64, f64),
+) -> Option<CameraFit> {
+    if !navigation_owner_is_current(expected, live) {
+        return None;
+    }
+    let (sw, sh) = (surface.0.max(1.0), surface.1.max(1.0));
+    let (bw, bh) = ((base.1 - base.0).max(50.0), (base.3 - base.2).max(50.0));
+    let (tw, th) = (
+        (target.1 - target.0).max(1.0),
+        (target.3 - target.2).max(1.0),
+    );
+    let (top, bottom) = (72.0, 24.0);
+    let zoom = (bw / tw * (sw - 32.0).max(1.0) / sw)
+        .min(bh / th * (sh - top - bottom).max(1.0) / sh)
+        .clamp(0.15, 8.0);
+    Some(CameraFit {
+        center: Vec2 {
+            x: (target.0 + target.1 - base.0 - base.1) * 0.5,
+            y: (target.2 + target.3 - base.2 - base.3) * 0.5
+                + (top - bottom) * bh / zoom / sh * 0.5,
+        },
+        zoom,
+    })
+}
+
+pub fn finish_destination_fit(
+    expected: &NavigationOwner,
+    live: &LiveNavigationOwner,
+    base: (f64, f64, f64, f64),
+    target: (f64, f64, f64, f64),
+    surface: (f64, f64),
+    mut perform: impl FnMut(FitAction),
+) -> bool {
+    let Some(fit) = destination_camera_fit(expected, live, base, target, surface) else {
+        return false;
+    };
+    perform(FitAction::SetCamera(fit));
+    perform(FitAction::FocusInspector);
+    true
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeycapsFitSource {
@@ -733,7 +943,58 @@ pub fn target_has_live_layout_destination(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use boardstudio_application::SessionEpoch;
     use boardstudio_model::model::Board;
+
+    #[test]
+    fn destination_fit_rejects_stale_owner_and_clamps_zoom() {
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            document_id: "d".into(),
+            board_id: "b".into(),
+            instance_id: None,
+        };
+        let dest = Destination::Layout(TreeContext::Outline {
+            board_id: "b".into(),
+        });
+        let expected = NavigationOwner {
+            workspace: Workspace::Layout,
+            scope: scope.clone(),
+            generation: 1,
+            token: SnapshotToken(2),
+            revision: 3,
+            destination: dest.clone(),
+        };
+        let live = LiveNavigationOwner {
+            workspace: Workspace::Layout,
+            scope: Some(scope),
+            generation: 1,
+            token: Some(SnapshotToken(2)),
+            revision: Some(3),
+            destinations: vec![dest],
+        };
+        let fit = destination_camera_fit(
+            &expected,
+            &live,
+            (-50.0, 50.0, -50.0, 50.0),
+            (-10.0, 10.0, -10.0, 10.0),
+            (800.0, 600.0),
+        )
+        .expect("fit");
+        assert!((0.15..=8.0).contains(&fit.zoom));
+        let mut stale = live;
+        stale.generation = 2;
+        assert!(
+            destination_camera_fit(
+                &expected,
+                &stale,
+                (-50.0, 50.0, -50.0, 50.0),
+                (-10.0, 10.0, -10.0, 10.0),
+                (800.0, 600.0)
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn presented_findings_deduplicates_and_sorts_by_severity() {

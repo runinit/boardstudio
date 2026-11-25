@@ -6,6 +6,8 @@ use super::shared_viewer::{BodySelection, CaseBodyEditDispatch, CaseSelection};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Lifecycle, Resolution, Scope};
 use boardstudio_model::model::{EditOperation, ProjectDoc};
+use boardstudio_web_ui_model::ScopedOwner;
+use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
@@ -19,21 +21,21 @@ pub fn CaseBodyInspector(on_show_configured_board: EventHandler<String>) -> Elem
     let selection = use_context::<CaseSelection>();
     let mut portal = selection.body_edit_portal;
     let selected_body = selection.body;
-    let error = use_signal(|| None::<String>);
+    let commit: ScopedCommit = use_scoped_commit(runtime.clone());
 
     let dispatch = use_hook({
         let runtime = runtime.clone();
+        let commit = commit.clone();
         move || {
             Rc::new(move |edit: CaseBodyEdit, scope: Scope, _, _| {
-                let (mut selected_body, mut error) = (selected_body, error);
-                let result = commit_edit(&runtime, instance_selection, &scope, edit);
+                let (mut selected_body, commit) = (selected_body, commit.clone());
+                let result = commit_edit(&runtime, &commit, instance_selection, &scope, edit);
                 if let Ok(Some(body_id)) = &result {
                     selected_body.set(Some(BodySelection {
                         scope,
                         body_id: body_id.clone(),
                     }));
                 }
-                error.set(result.err());
             }) as CaseBodyEditDispatch
         }
     });
@@ -133,7 +135,7 @@ pub fn CaseBodyInspector(on_show_configured_board: EventHandler<String>) -> Elem
             scope: scope.clone(),
             generated_stack,
             editable,
-            error: error(),
+            error: commit.error(),
             on_edit: {
                 let dispatch = dispatch.clone();
                 let (token, revision) = (snapshot.token, snapshot.document.revision);
@@ -145,34 +147,55 @@ pub fn CaseBodyInspector(on_show_configured_board: EventHandler<String>) -> Elem
 }
 
 /// Admit `edit` for `scope` and commit it; returns the id of a newly added body.
+/// Admit `edit` for `scope` and commit it through the shared scoped-commit
+/// helper; returns the id of a newly added body.
 fn commit_edit(
     runtime: &Rc<Runtime>,
+    commit: &ScopedCommit,
     instance_selection: super::InstanceSelection,
     scope: &Scope,
     edit: CaseBodyEdit,
 ) -> Result<Option<String>, String> {
     let model = runtime.model();
     if !instance_selection.is_current(&model)
-        || runtime.scope().as_ref() != Some(scope)
         || model.lifecycle != Lifecycle::Ready
         || model.display_preview.is_some()
         || model.gesture.is_some()
     {
         return Err("The case cannot be edited right now.".into());
     }
+    let Some(live) = model.accepted.as_ref() else {
+        return Err("The case cannot be edited right now.".into());
+    };
+    // Snapshot-exact body ownership: the edit lands only while the scope that
+    // produced the inspector still names the live accepted snapshot.
+    let scoped: ScopedOwner = ScopedOwner::new(scope.clone(), live.token, live.document.revision);
+    if !scoped.is_current(runtime.scope().as_ref(), Some(live), None, None) {
+        return Err("The case cannot be edited right now.".into());
+    }
     let seed = runtime.operation().0;
-    let resolver = body_resolver(scope.clone(), edit.clone(), seed);
     let created = match (&edit, &model.accepted) {
-        (CaseBodyEdit::AddBody, Some(snapshot)) => match resolver.resolve(snapshot) {
-            Resolution::Submit(command) => match command.operation {
-                EditOperation::SetCase { body } => Some(body.id),
+        (CaseBodyEdit::AddBody, Some(snapshot)) => {
+            match body_resolver(scope.clone(), edit.clone(), seed).resolve(snapshot) {
+                Resolution::Submit(command) => match command.operation {
+                    EditOperation::SetCase { body } => Some(body.id),
+                    _ => None,
+                },
                 _ => None,
-            },
-            _ => None,
-        },
+            }
+        }
         _ => None,
     };
-    runtime.commit("case-body", resolver).map(|_| created)
+    commit
+        .commit_or_report(
+            &scoped,
+            LiveOwner::snapshot(runtime.scope().as_ref()),
+            "The case cannot be edited right now.",
+            "case-body",
+            None,
+            || body_resolver(scope.clone(), edit.clone(), seed),
+        )
+        .map(|_| created)
 }
 
 fn body_resolver(scope: Scope, edit: CaseBodyEdit, seed: u64) -> EditResolver {

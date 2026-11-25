@@ -33,10 +33,11 @@ use boardstudio_model::model::{
     Mount, MountKind, PartDefinition, PlateMethod, Severity,
 };
 use boardstudio_web_host::cad_jobs::captured_case_document;
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, ToggleField,
 };
+use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     badge::{Badge, BadgeVariant},
@@ -55,6 +56,15 @@ pub struct MechanicalSettingsIdentity {
     pub scope: Scope,
     pub snapshot_token: SnapshotToken,
     pub revision: u64,
+}
+
+impl MechanicalSettingsIdentity {
+    /// The [`ScopedOwner`] this identity was captured from: the request scope
+    /// with its snapshot token and revision. Snapshot-exact patches and reviewed
+    /// document-scoped link patches both dispatch via [`ScopedCommit::commit_or_report`].
+    pub fn scoped_owner(&self) -> ScopedOwner {
+        ScopedOwner::new(self.scope.clone(), self.snapshot_token, self.revision)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -396,10 +406,34 @@ pub fn use_mechanical_settings(
 
     let on_request = EventHandler::new({
         let runtime = runtime.clone();
+        let commit: ScopedCommit = use_scoped_commit(runtime.clone());
         move |request: MechanicalSettingsRequest| {
-            let result = commit_patch(&runtime, &request, hole.peek().clone());
+            let field = Some(request.field_id.as_str());
+            let result = (|| {
+                let model = runtime.model();
+                let accepted = model.accepted.as_ref().ok_or("No accepted keyboard.")?;
+                let resolver = plan_patch(&request, hole.peek().clone(), accepted)?;
+                let scoped = request.identity.scoped_owner();
+                let scope = request.identity.scope.clone();
+                let (live, stale) = if is_reviewed_link(&request.edit) {
+                    // Reviewed link/mirror actions stay admitted across unrelated
+                    // edits: document-scoped commit, fingerprint already checked.
+                    (
+                        LiveOwner::document(Some(&scope)),
+                        "The Case scope changed since this pair action was submitted; review it again.",
+                    )
+                } else {
+                    (
+                        LiveOwner::snapshot(Some(&scope)),
+                        "The keyboard changed; review the settings and try again.",
+                    )
+                };
+                commit.commit_or_report(&scoped, live, stale, "mechanical-settings", field, || {
+                    resolver
+                })
+            })();
             let (state, message) = match result {
-                Ok(()) => (MechanicalSettingsFeedbackState::Landed, None),
+                Ok(_) => (MechanicalSettingsFeedbackState::Landed, None),
                 Err(message) => (MechanicalSettingsFeedbackState::Failed, Some(message)),
             };
             let mut entries = feedback.peek().to_vec();
@@ -560,14 +594,30 @@ fn extract_port(runtime: &Rc<Runtime>) -> MechanicalProfileExtractionPort {
     }))
 }
 
-/// Plan the edit against the accepted snapshot and commit it synchronously.
-fn commit_patch(
-    runtime: &Rc<Runtime>,
+/// Whether `edit` is a reviewed link/mirror pair action: admitted by its
+/// reviewed fingerprint across unrelated edits instead of the snapshot.
+fn is_reviewed_link(edit: &MechanicalSettingsEdit) -> bool {
+    let change = match edit {
+        MechanicalSettingsEdit::Change(change) => change,
+        MechanicalSettingsEdit::Reviewed { change, .. } => change,
+    };
+    matches!(
+        change,
+        MechanicalSettingsPatch::RejoinFeatureMember { .. }
+            | MechanicalSettingsPatch::LinkMirrorPair { .. }
+    )
+}
+
+/// Validate the request against the accepted snapshot and plan its resolver.
+/// Reviewed link/mirror pair actions admit their reviewed fingerprint across
+/// unrelated edits; every other patch requires the exact snapshot the panel was
+/// projected from, checked via [`ScopedOwner::matches_snapshot`].
+fn plan_patch(
     request: &MechanicalSettingsRequest,
     hole: Option<Rc<PartDefinition>>,
-) -> Result<(), String> {
+    accepted: &AcceptedSnapshot,
+) -> Result<EditResolver, String> {
     let identity = &request.identity;
-    let accepted = runtime.model().accepted.ok_or("No accepted keyboard.")?;
     let (change, review) = match &request.edit {
         MechanicalSettingsEdit::Change(change) => (change, None),
         MechanicalSettingsEdit::Reviewed {
@@ -575,19 +625,13 @@ fn commit_patch(
             fingerprint,
         } => (change, Some(fingerprint)),
     };
-    if matches!(
-        change,
-        MechanicalSettingsPatch::RejoinFeatureMember { .. }
-            | MechanicalSettingsPatch::LinkMirrorPair { .. }
-    ) {
+    if is_reviewed_link(&request.edit) {
         let current =
             reviewed_fingerprint(&accepted.document, &accepted.scene.board_contours, change)?;
         if review != Some(&current) {
             return Err("The reviewed inputs changed since this pair action was submitted; review it again.".into());
         }
-    } else if accepted.token != identity.snapshot_token
-        || accepted.document.revision != identity.revision
-    {
+    } else if !identity.scoped_owner().matches_snapshot(accepted) {
         return Err("The keyboard changed; review the settings and try again.".into());
     }
     let (target, owner) = match &identity.scope.instance_id {
@@ -625,7 +669,7 @@ fn commit_patch(
             },
         )
     });
-    runtime.commit("mechanical-settings", resolver).map(|_| ())
+    Ok(resolver)
 }
 
 /// Sends one patch with a fresh request id; `Copy` so every field closure can own it.

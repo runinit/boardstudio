@@ -1,17 +1,14 @@
 //! Private owner for Keycaps finding navigation effects.
 use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};
-use boardstudio_model::model::{ProjectDoc, Vec2};
+use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_ui_model::finding_navigation;
-use boardstudio_web_ui_model::{Workspace, tree::TreeContext};
-use dioxus::prelude::*;
-use std::{cell::Cell, rc::Rc};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Destination {
-    Layout(TreeContext),
-    CaseLayer(String),
-    CaseBody(String),
-}
+pub use boardstudio_web_ui_model::finding_navigation::{
+    CameraFit, Destination, DestinationFitGeometry, FitAction, LiveNavigationOwner,
+    NavigationOwner, PendingLayoutFit, active_case_destination, destination_camera_fit,
+    finish_destination_fit, navigation_owner_is_current, owner_for_request, queue_owner_focus,
+    use_navigation_lifetime, use_pending_layout_fit,
+};
+use boardstudio_web_ui_model::{ScopedOwner, Workspace, tree::TreeContext};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RouteEffects {
@@ -68,138 +65,6 @@ pub struct NavigationAdmission<'a> {
     pub live_mechanical_layers: Option<&'a [String]>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NavigationOwner {
-    pub workspace: Workspace,
-    pub scope: Scope,
-    pub generation: u64,
-    pub token: SnapshotToken,
-    pub revision: u64,
-    pub destination: Destination,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LiveNavigationOwner {
-    pub workspace: Workspace,
-    pub scope: Option<Scope>,
-    pub generation: u64,
-    pub token: Option<SnapshotToken>,
-    pub revision: Option<u64>,
-    pub destinations: Vec<Destination>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PendingLayoutFit {
-    pub request: finding_navigation::FindingNavigationRequest,
-    pub owner: NavigationOwner,
-    pub source_basis: Option<finding_navigation::CameraBasis>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DestinationFitGeometry {
-    pub base: (f64, f64, f64, f64),
-    pub target: (f64, f64, f64, f64),
-    pub surface: (f64, f64),
-}
-
-pub fn use_pending_layout_fit<T: Clone + PartialEq + 'static>(
-    mut pending: Signal<Option<PendingLayoutFit>>,
-    observed_owner: T,
-    alive: Rc<Cell<bool>>,
-    current_owner: impl Fn() -> LiveNavigationOwner + 'static,
-    resolve_geometry: impl Fn(&PendingLayoutFit) -> Option<DestinationFitGeometry> + 'static,
-    perform: impl Fn(FitAction, NavigationOwner) + 'static,
-) {
-    use_effect(use_reactive(
-        (&pending(), &observed_owner),
-        move |(pending_fit, _)| {
-            if !alive.get() {
-                return;
-            }
-            let Some(pf) = pending_fit.clone() else {
-                return;
-            };
-            if !navigation_owner_is_current(&pf.owner, &current_owner()) {
-                pending.set(None);
-                return;
-            }
-            if let Some(g) = resolve_geometry(&pf) {
-                finish_destination_fit(
-                    &pf.owner,
-                    &current_owner(),
-                    g.base,
-                    g.target,
-                    g.surface,
-                    |a| perform(a, pf.owner.clone()),
-                );
-            }
-            pending.set(None);
-        },
-    ));
-}
-
-pub fn owner_for_request(
-    request: &finding_navigation::FindingNavigationRequest,
-    destination: Destination,
-    generation: u64,
-) -> NavigationOwner {
-    let workspace = match &destination {
-        Destination::Layout(_) => Workspace::Layout,
-        Destination::CaseLayer(_) | Destination::CaseBody(_) => Workspace::Case,
-    };
-    NavigationOwner {
-        workspace,
-        scope: request.source.scope.clone(),
-        generation,
-        token: request.source.token,
-        revision: request.source.revision,
-        destination,
-    }
-}
-
-pub fn navigation_owner_is_current(expected: &NavigationOwner, live: &LiveNavigationOwner) -> bool {
-    live.workspace == expected.workspace
-        && live.scope.as_ref() == Some(&expected.scope)
-        && live.generation == expected.generation
-        && live.token == Some(expected.token)
-        && live.revision == Some(expected.revision)
-        && live.destinations.contains(&expected.destination)
-}
-
-pub fn active_case_destination(
-    selected_layer_id: &str,
-    selected_body_id: Option<&str>,
-) -> Option<Destination> {
-    if !selected_layer_id.is_empty() {
-        Some(Destination::CaseLayer(selected_layer_id.to_owned()))
-    } else {
-        selected_body_id.map(|id| Destination::CaseBody(id.to_owned()))
-    }
-}
-
-pub fn use_navigation_lifetime() -> Rc<Cell<bool>> {
-    let alive = use_hook(|| Rc::new(Cell::new(true)));
-    use_drop({
-        let a = alive.clone();
-        move || a.set(false)
-    });
-    alive
-}
-
-pub fn queue_owner_focus(
-    alive: Rc<Cell<bool>>,
-    expected: NavigationOwner,
-    current_owner: impl Fn() -> LiveNavigationOwner + 'static,
-    focus: impl Fn() + 'static,
-    schedule: impl FnOnce(Box<dyn FnOnce()>),
-) {
-    schedule(Box::new(move || {
-        if alive.get() && navigation_owner_is_current(&expected, &current_owner()) {
-            focus();
-        }
-    }));
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum RouteAction {
     SetWorkspace(Workspace),
@@ -227,9 +92,10 @@ pub fn request_owner_is_current(
     live_generation: u64,
     request_scope: &Scope,
 ) -> bool {
-    workspace == Workspace::Keycaps
-        && live_scope == Some(owner.scope)
-        && live_generation == owner.generation
+    ScopedOwner::lineage(owner.scope.clone())
+        .with_scope_generation(owner.generation)
+        .with_workspace(Workspace::Keycaps)
+        .matches_lineage(live_scope, Some(live_generation), Some(workspace))
         && request_scope == owner.scope
 }
 
@@ -290,10 +156,18 @@ pub fn admit_accepted_request(
         a.live_scope,
         a.live_generation,
         &request.source.scope,
-    ) || request.source.scope != a.accepted.scope
-        || request.source.scope.session_epoch != a.accepted.session_epoch
-        || request.source.token != a.accepted.token
-        || request.source.revision != a.accepted.revision
+    ) || !ScopedOwner::new(
+        request.source.scope.clone(),
+        request.source.token,
+        request.source.revision,
+    )
+    .matches_live_parts(
+        Some(&a.accepted.scope),
+        Some(a.accepted.token),
+        Some(a.accepted.revision),
+        None,
+        None,
+    ) || request.source.scope.session_epoch != a.accepted.session_epoch
         || request.source.scope.document_id != a.document.id
         || request.source.scope.board_id != a.accepted.active_board_id
     {
@@ -416,118 +290,5 @@ pub fn dispatch_route_with_camera_basis(
     perform(RouteAction::Report(effects.finding_message));
     if effects.focus_inspector_now {
         perform(RouteAction::FocusInspector);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CameraFit {
-    pub center: Vec2,
-    pub zoom: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FitAction {
-    SetCamera(CameraFit),
-    FocusInspector,
-}
-
-pub fn destination_camera_fit(
-    expected: &NavigationOwner,
-    live: &LiveNavigationOwner,
-    base: (f64, f64, f64, f64),
-    target: (f64, f64, f64, f64),
-    surface: (f64, f64),
-) -> Option<CameraFit> {
-    if !navigation_owner_is_current(expected, live) {
-        return None;
-    }
-    let (sw, sh) = (surface.0.max(1.0), surface.1.max(1.0));
-    let (bw, bh) = ((base.1 - base.0).max(50.0), (base.3 - base.2).max(50.0));
-    let (tw, th) = (
-        (target.1 - target.0).max(1.0),
-        (target.3 - target.2).max(1.0),
-    );
-    let (top, bottom) = (72.0, 24.0);
-    let zoom = (bw / tw * (sw - 32.0).max(1.0) / sw)
-        .min(bh / th * (sh - top - bottom).max(1.0) / sh)
-        .clamp(0.15, 8.0);
-    Some(CameraFit {
-        center: Vec2 {
-            x: (target.0 + target.1 - base.0 - base.1) * 0.5,
-            y: (target.2 + target.3 - base.2 - base.3) * 0.5
-                + (top - bottom) * bh / zoom / sh * 0.5,
-        },
-        zoom,
-    })
-}
-
-pub fn finish_destination_fit(
-    expected: &NavigationOwner,
-    live: &LiveNavigationOwner,
-    base: (f64, f64, f64, f64),
-    target: (f64, f64, f64, f64),
-    surface: (f64, f64),
-    mut perform: impl FnMut(FitAction),
-) -> bool {
-    let Some(fit) = destination_camera_fit(expected, live, base, target, surface) else {
-        return false;
-    };
-    perform(FitAction::SetCamera(fit));
-    perform(FitAction::FocusInspector);
-    true
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn destination_fit_rejects_stale_owner_and_clamps_zoom() {
-        let scope = Scope {
-            session_epoch: SessionEpoch(1),
-            document_id: "d".into(),
-            board_id: "b".into(),
-            instance_id: None,
-        };
-        let dest = Destination::Layout(TreeContext::Outline {
-            board_id: "b".into(),
-        });
-        let expected = NavigationOwner {
-            workspace: Workspace::Layout,
-            scope: scope.clone(),
-            generation: 1,
-            token: SnapshotToken(2),
-            revision: 3,
-            destination: dest.clone(),
-        };
-        let live = LiveNavigationOwner {
-            workspace: Workspace::Layout,
-            scope: Some(scope),
-            generation: 1,
-            token: Some(SnapshotToken(2)),
-            revision: Some(3),
-            destinations: vec![dest],
-        };
-        let fit = destination_camera_fit(
-            &expected,
-            &live,
-            (-50.0, 50.0, -50.0, 50.0),
-            (-10.0, 10.0, -10.0, 10.0),
-            (800.0, 600.0),
-        )
-        .expect("fit");
-        assert!((0.15..=8.0).contains(&fit.zoom));
-        let mut stale = live;
-        stale.generation = 2;
-        assert!(
-            destination_camera_fit(
-                &expected,
-                &stale,
-                (-50.0, 50.0, -50.0, 50.0),
-                (-10.0, 10.0, -10.0, 10.0),
-                (800.0, 600.0)
-            )
-            .is_none()
-        );
     }
 }

@@ -455,7 +455,7 @@ pub(super) fn use_layout_finding_resume(input: LayoutFindingResumeInput) {
                         surface: destination_surface,
                     }
                 };
-                Some(keycaps_navigation::DestinationFitGeometry {
+                Some(finding_navigation::DestinationFitGeometry {
                     base: basis.bounds,
                     target: target_bounds,
                     surface: basis.surface,
@@ -468,14 +468,14 @@ pub(super) fn use_layout_finding_resume(input: LayoutFindingResumeInput) {
             let body_selection = case_selection.body;
             let alive = keycaps_navigation_alive.clone();
             move |action, expected| match action {
-                keycaps_navigation::FitAction::SetCamera(camera_fit) => {
+                finding_navigation::FitAction::SetCamera(camera_fit) => {
                     runtime.submit(Event::SetCamera {
                         operation_id: runtime.operation(),
                         center: camera_fit.center,
                         zoom: camera_fit.zoom,
                     });
                 }
-                keycaps_navigation::FitAction::FocusInspector => {
+                finding_navigation::FitAction::FocusInspector => {
                     let focus_runtime = runtime.clone();
                     let focus_adapter = adapter.clone();
                     focus_first_inspector_control_on_next_frame(

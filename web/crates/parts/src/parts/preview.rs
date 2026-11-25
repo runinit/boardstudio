@@ -4,7 +4,7 @@ use crate::footprint_graphics::Shape;
 use crate::presentation::footprint_graphics::{self, GraphicElement};
 use crate::preview_logic::*;
 use boardstudio_application::{Scope, SnapshotToken};
-use boardstudio_model::model::{Pad, PadShape, PartDefinition, Side, Vec2};
+use boardstudio_model::model::{Pad, PartDefinition, Side, Vec2};
 use boardstudio_web_ui_shared::canvas_layers::{LayerPanel, LayerToggleButton};
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use boardstudio_web_ui_shared::ui::{
@@ -340,7 +340,9 @@ pub fn PartsPreviewPanel(
                                             if let Some(outline) = &member.outline
                                                 && !hidden.contains(&format!("outline:{}", outline.label)) {
                                                 if outline.label == "Keycap" {
-                                                    if let Some((x, y, width, height)) = outline_bounds(&outline.points) {
+                                                    if let Some((x, y, width, height)) =
+                                                        footprint_graphics::points_rect(&outline.points)
+                                                    {
                                                         g { class: "pointer-events-none [&_rect]:fill-geometry-body [&_rect]:[fill-opacity:0.75] [&_rect]:stroke-geometry-outline [&_rect]:stroke-[0.22]", "data-layer": "Keycap",
                                                             rect { x: "{x}", y: "{y}", width: "{width}", height: "{height}", rx: "0.9" }
                                                         }
@@ -550,7 +552,7 @@ async fn load_single_preview(
     let outline = if let Some(size) = keycap.filter(|_| include_keycap) {
         Some(PreviewOutline {
             label: "Keycap",
-            points: rectangle_points(size),
+            points: footprint_graphics::rectangle_points(size),
         })
     } else if keycap.is_none() && !definition.courtyard.is_empty() {
         Some(PreviewOutline {
@@ -605,37 +607,25 @@ fn source_backed_preview(
     })
 }
 
+/// 2D pad SVG shared with the footprint graphics renderer: delegates to
+/// [`footprint_graphics::render_pad_svg`] with the Parts 2D style (copper fill
+/// `fill-geometry-part stroke-none`, [`footprint_graphics::pad_drill_class`]
+/// drill holes with `is-mechanical` for non-plated holes, `require_positive_drill`
+/// and pad number labels) so the preview and the custom-definition editor agree.
 fn render_pad(pad: &Pad, copper_layer: &str, hide_drill: bool, hide_number: bool) -> Element {
-    let rx = match &pad.shape {
-        PadShape::Circle | PadShape::Oval => pad.size.x.min(pad.size.y) / 2.0,
-        PadShape::Roundrect => pad.size.x.min(pad.size.y) / 4.0,
-        PadShape::Rect => 0.0,
-    };
-    let rotation = pad.rotation.unwrap_or(0.0);
-    rsx! {
-        g { transform: "translate({pad.at.x} {pad.at.y}) rotate({rotation})",
-            rect { class: "fill-geometry-part stroke-none", "data-layer": "{copper_layer}", x: "{-pad.size.x / 2.0}", y: "{-pad.size.y / 2.0}", width: "{pad.size.x}", height: "{pad.size.y}", rx: "{rx}" }
-            if let Some(drill) = pad.drill.filter(|drill| *drill > 0.0)
-                && !hide_drill {
-                circle { class: "{drill_class(pad)}", "data-layer": "Drills", r: "{drill / 2.0}" }
-            }
-            if !hide_number {
-                text { class: "font-mono text-[1.8px] fill-geometry-label pointer-events-none", "data-layer": "Pad numbers", transform: "scale(1,-1)", text_anchor: "middle", x: "0", y: "{-pad.size.y / 2.0 - 0.7}", "{pad.number}" }
-            }
-        }
-    }
-}
-
-fn outline_bounds(points: &[Vec2]) -> Option<(f64, f64, f64, f64)> {
-    let first = points.first()?;
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (first.x, first.y, first.x, first.y);
-    for point in &points[1..] {
-        min_x = min_x.min(point.x);
-        min_y = min_y.min(point.y);
-        max_x = max_x.max(point.x);
-        max_y = max_y.max(point.y);
-    }
-    Some((min_x, min_y, max_x - min_x, max_y - min_y))
+    footprint_graphics::render_pad_svg(
+        pad,
+        footprint_graphics::PadRenderStyle {
+            show_copper: true,
+            show_drill: !hide_drill,
+            show_number: !hide_number,
+            copper_layer: Some(copper_layer),
+            drill_layer: Some("Drills"),
+            rect_class: Some("fill-geometry-part stroke-none"),
+            drill_class: footprint_graphics::pad_drill_class(pad),
+            require_positive_drill: true,
+        },
+    )
 }
 
 #[component]

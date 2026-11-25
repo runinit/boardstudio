@@ -321,15 +321,21 @@ pub fn DropdownMenuContent(props: DropdownMenuContentProps) -> Element {
     }
 }
 
+/// Non-generic menu item shell so generic `DropdownMenuItem<T>` instantiates
+/// only a thin value-capture closure with zero generic RSX/attribute codegen.
 #[component]
-pub fn DropdownMenuItem<T: Clone + PartialEq + 'static>(
-    props: DropdownMenuItemProps<T>,
+pub fn DropdownMenuItemView(
+    index: ReadSignal<usize>,
+    #[props(default)] disabled: ReadSignal<bool>,
+    on_activate: EventHandler<()>,
+    #[props(extends = GlobalAttributes)] attributes: Vec<Attribute>,
+    children: Element,
 ) -> Element {
     let ctx: MenuContext = use_context();
-    let disabled = move || (ctx.disabled)() || (props.disabled)();
+    let is_disabled = move || (ctx.disabled)() || disabled();
     let activate = move || {
-        if (ctx.open)() && !disabled() {
-            props.on_select.call((props.value)());
+        if (ctx.open)() && !is_disabled() {
+            on_activate.call(());
             ctx.set_open.call(false);
         }
     };
@@ -338,9 +344,9 @@ pub fn DropdownMenuItem<T: Clone + PartialEq + 'static>(
         "data-slot": "dropdown-menu-item",
         role: "menuitem",
         tabindex: "-1",
-        "data-menu-index": (props.index)(),
-        "data-disabled": disabled(),
-        aria_disabled: disabled(),
+        "data-menu-index": index(),
+        "data-disabled": is_disabled(),
+        aria_disabled: is_disabled(),
         onclick: move |event: MouseEvent| {
             event.stop_propagation();
             activate();
@@ -353,10 +359,25 @@ pub fn DropdownMenuItem<T: Clone + PartialEq + 'static>(
             }
         },
     });
-    let merged = merge_attributes(vec![base, props.attributes.clone()]);
+    let merged = merge_attributes(vec![base, attributes]);
     rsx! {
-        div { ..merged, {props.children} }
+        div { ..merged, {children} }
     }
+}
+
+#[component]
+pub fn DropdownMenuItem<T: Clone + PartialEq + 'static>(
+    props: DropdownMenuItemProps<T>,
+) -> Element {
+    let value = props.value;
+    let on_select = props.on_select;
+    DropdownMenuItemView(DropdownMenuItemViewProps {
+        index: props.index,
+        disabled: props.disabled,
+        on_activate: EventHandler::new(move |()| on_select.call(value())),
+        attributes: props.attributes,
+        children: props.children,
+    })
 }
 
 #[component]

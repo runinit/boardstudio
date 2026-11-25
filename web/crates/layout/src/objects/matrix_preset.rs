@@ -1,15 +1,15 @@
 //! Matrix assembly presets: the preset and orientation choices, applying one to a matrix, and
 //! duplicating the whole design as a variant that carries a different preset.
-use super::matrix_preset_logic::preset_variant;
-pub use super::matrix_preset_logic::{
-    MatrixPreset, SwitchOrientation, is_reversible, matrix_preset, matrix_with_preset,
-    missing_definitions, switch_choices,
-};
 use crate::runtime::Runtime;
 use boardstudio_application::{
     AcceptedSnapshot, EditResolver, Event, Lifecycle, Resolution, Scope, TerminalOutcome,
 };
 use boardstudio_model::model::{EditOperation, Matrix, PartDefinition, ProjectDoc};
+use boardstudio_web_layout_core::matrix_preset_logic::preset_variant;
+pub use boardstudio_web_layout_core::matrix_preset_logic::{
+    MatrixPreset, SwitchOrientation, is_reversible, matrix_preset, matrix_with_preset,
+    missing_definitions, switch_choices,
+};
 use std::rc::Rc;
 
 struct Prepared {

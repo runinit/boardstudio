@@ -2,7 +2,10 @@
 //! Source pads remain module-owned; presentation never creates host circuitry.
 use super::LayerVisibility;
 use boardstudio_application::AcceptedSnapshot;
-use boardstudio_model::model::{PadShape, Severity, Vec2};
+use boardstudio_model::model::{Pad, Severity, Vec2};
+use boardstudio_web_ui_shared::footprint_graphics::{
+    PadRenderStyle, pad_transform, render_pad_contents,
+};
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use dioxus::prelude::*;
 use std::collections::BTreeSet;
@@ -176,21 +179,23 @@ pub fn ModuleSourceFootprints(props: ModuleSourceFootprintsProps) -> Element {
                                     {
                                         let copper_visible = !host_hidden.contains("Pads")
                                             && (!host_hidden.contains(copper) || (pad.drill.is_some() && !host_hidden.contains(opposite)));
-                                        let radius = match pad.shape {
-                                            PadShape::Circle | PadShape::Oval => pad.size.x.min(pad.size.y) / 2.0,
-                                            PadShape::Roundrect => pad.size.x.min(pad.size.y) / 4.0,
-                                            PadShape::Rect => 0.0,
+                                        let rendered_pad = Pad {
+                                            id: pad.id.clone(), number: pad.number.clone(), at: pad.at,
+                                            size: pad.size, shape: pad.shape.clone(), drill: pad.drill,
+                                            rotation: pad.rotation, plated: None, side: None, net_id: None,
                                         };
-                                        let rotation = pad.rotation.unwrap_or(0.0);
+                                        let transform = pad_transform(&rendered_pad);
                                         rsx! {
                                             g { key: "{pad.id}", class: "[&_rect]:fill-geometry-part [&_rect]:[fill-opacity:0.6] [&_rect]:stroke-card [&_rect]:stroke-[0.08] [&_rect]:[vector-effect:non-scaling-stroke]", "data-pad-number": "{pad.number}",
-                                                transform: "translate({pad.at.x} {pad.at.y}) rotate({rotation})",
-                                                if copper_visible {
-                                                    rect { x: "{-pad.size.x / 2.0}", y: "{-pad.size.y / 2.0}", width: "{pad.size.x}", height: "{pad.size.y}", rx: "{radius}" }
-                                                }
-                                                if let Some(drill) = pad.drill.filter(|_| !host_hidden.contains("Holes")) {
-                                                    circle { class: "fill-canvas stroke-geometry-outline stroke-[0.1] [vector-effect:non-scaling-stroke]", r: "{drill / 2.0}" }
-                                                }
+                                                transform: "{transform}",
+                                                {render_pad_contents(&rendered_pad, PadRenderStyle {
+                                                    show_copper: copper_visible,
+                                                    show_drill: !host_hidden.contains("Holes"),
+                                                    show_number: false,
+                                                    copper_layer: None, drill_layer: None, rect_class: None,
+                                                    drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1] [vector-effect:non-scaling-stroke]",
+                                                    require_positive_drill: false,
+                                                })}
                                             }
                                         }
                                     }

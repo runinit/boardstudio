@@ -2,11 +2,11 @@ use boardstudio_model::model::{EditOperation, ProjectDoc, Vec2};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::tree::TreeContext;
 
-pub(super) fn workspace_route_matches(current: Workspace, owner: Workspace) -> bool {
+pub fn workspace_route_matches(current: Workspace, owner: Workspace) -> bool {
     matches!(owner, Workspace::Layout | Workspace::Pcb) && current == owner
 }
 
-pub(super) fn make_edit(
+pub fn make_edit(
     document: &ProjectDoc,
     context: &TreeContext,
     moving_ids: &[String],

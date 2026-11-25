@@ -20,10 +20,20 @@ mod inspector_fixture;
 mod inspector_projection_tests;
 pub mod inspector_types;
 pub mod interaction;
+pub mod keycap_resize;
+pub mod keycap_size_logic;
+pub mod layout_align_geometry;
+pub mod layout_align_logic;
+pub mod layout_rail_tool;
+pub mod layout_selection_kind;
+pub mod layout_toolbar_logic;
+pub mod matrix_preset_logic;
 pub mod matrix_relations;
+pub mod matrix_setup_logic;
 pub mod matrix_transform_lifecycle;
 pub mod matrix_transform_operation;
 pub mod mirror_existing_half;
+pub mod mirror_links;
 pub mod mirrored_pair_geometry;
 pub mod mirrored_pair_lifecycle;
 pub mod outline;
@@ -34,6 +44,7 @@ pub mod rail_drag;
 pub mod rail_gesture;
 pub mod screen_scale;
 pub mod setup_guide_state;
+pub mod tree_projection_logic;
 
 use boardstudio_model::model::{Matrix, MatrixScene, MatrixSceneCell, ProjectDoc};
 

@@ -7,7 +7,7 @@ use boardstudio_model::model::{
     AssemblyDefinition, AssemblyMember, Asset, EditOperation, Part, PartDefinition, PartModel,
     Pose2, ProjectDoc, Side, Vec2,
 };
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, TOUCH_CLS, TextCommitField,
 };
@@ -63,7 +63,11 @@ fn unique_seed(seed: &str, taken: impl Fn(&str) -> bool) -> String {
 fn assembly_save_resolver(draft: AssemblyDraft, definitions: Vec<PartDefinition>) -> EditResolver {
     EditResolver::new("parts-assembly-editor", move |accepted| {
         let document = &accepted.document;
-        if document.id != draft.document_id || accepted.session_epoch != draft.session_epoch {
+        // ADR-0005: the save rebases onto the accepted document — session +
+        // document via ScopedOwner, never token or revision.
+        if !ScopedOwner::for_document(draft.session_epoch, &draft.document_id)
+            .matches_document(accepted)
+        {
             return Resolution::Retire("The assembly's project changed.".into());
         }
         let mut assembly = draft.value.clone();
@@ -128,7 +132,10 @@ fn assembly_place_resolver(
 ) -> EditResolver {
     EditResolver::new("parts-assembly-place", move |accepted| {
         let document = &accepted.document;
-        if document.id != scope.document_id || accepted.session_epoch != scope.session_epoch {
+        // ADR-0005: session + document via ScopedOwner, never token or revision.
+        if !ScopedOwner::for_document(scope.session_epoch, &scope.document_id)
+            .matches_document(accepted)
+        {
             return Resolution::Retire("The assembly's project changed.".into());
         }
         let placement_id = unique_seed(&seed, |candidate| {

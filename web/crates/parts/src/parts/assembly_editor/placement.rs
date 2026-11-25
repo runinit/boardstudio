@@ -1,5 +1,5 @@
 use super::*;
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 
 /// Shared post-await liveness gate for both assembly placement paths.
 fn abort_if_view_changed(
@@ -22,6 +22,9 @@ fn abort_if_view_changed(
 }
 
 /// The accepted snapshot matching the pre-await submission identity.
+/// ADR-0005: session + document + scope lineage via [`ScopedOwner`], never the
+/// snapshot token or revision, so a prepared assembly still places after an
+/// unrelated revision advance.
 fn accepted_if_current(
     runtime: &Rc<crate::runtime::Runtime>,
     workspace: Signal<Workspace>,
@@ -29,12 +32,13 @@ fn accepted_if_current(
     document_id: &str,
     session_epoch: boardstudio_application::SessionEpoch,
 ) -> Option<AcceptedSnapshot> {
+    let live = runtime.model().accepted?;
     if workspace() != Workspace::Parts || runtime.scope().as_ref() != Some(scope) {
         return None;
     }
-    let accepted = runtime.model().accepted?;
-    (accepted.document.id == document_id && accepted.session_epoch == session_epoch)
-        .then_some(accepted)
+    ScopedOwner::for_document(session_epoch, document_id)
+        .matches_document(&live)
+        .then_some(live)
 }
 
 /// The live accepted snapshot for a placement prepared against `source`,
@@ -50,10 +54,10 @@ fn accepted_for(
         feedback.set(Some("The accepted project is unavailable.".into()));
         return None;
     };
-    if runtime.scope().as_ref() != Some(scope)
-        || accepted.document.id != source.document.id
-        || accepted.session_epoch != source.session_epoch
-    {
+    // ADR-0005: session + document via the source snapshot's ScopedOwner, never
+    // the token or revision.
+    let owner = ScopedOwner::from_document(source);
+    if runtime.scope().as_ref() != Some(scope) || !owner.matches_document(&accepted) {
         feedback.set(Some(format!(
             "The project changed while this assembly draft was open. Reopen it before {verb}."
         )));

@@ -54,7 +54,7 @@ impl LayoutTransformTool {
     }
 
     /// The Inspector field whose amber preview shows this token's movers, if the tool moves any.
-    pub(super) fn preview_field(self, context: &TreeContext) -> Option<MatrixTransformField> {
+    pub fn preview_field(self, context: &TreeContext) -> Option<MatrixTransformField> {
         use MatrixTransformField as F;
         match (self, context) {
             (Self::Stagger, TreeContext::Column { .. }) => Some(F::ColumnStagger),

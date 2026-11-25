@@ -6,7 +6,7 @@ use boardstudio_model::model::{
     EditOperation, ModuleAttachment as AttachmentKind, ModuleConnection, ModuleDefinition,
     MountedModule, PartDefinition, Side, Vec2, VikRole,
 };
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS, ToggleField};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -315,24 +315,24 @@ fn attachment_owner_current(
     expected_generation: u64,
     workspace: Signal<Workspace>,
 ) -> Option<AcceptedSnapshot> {
-    let guard = crate::parts_custom_definition::PartsOwnerGuard::document(
-        Some(scope.clone()),
-        scope.session_epoch,
-        scope.document_id.clone(),
-    )
-    .with_selection(Some(expected_selection.clone()))
-    .generations(Some(expected_generation), None);
-    let accepted = runtime.model().accepted?;
-    guard
-        .is_current(
-            &accepted,
-            runtime.scope(),
-            selected(),
-            Some(selection_generation()),
+    let live = runtime.model().accepted?;
+    if selected() != Some(expected_selection.clone())
+        || selection_generation() != expected_generation
+    {
+        return None;
+    }
+    // ADR-0005: session + document + scope lineage via ScopedOwner, never the
+    // snapshot token or revision, so a queued attach resolves against whatever
+    // document is accepted when it runs.
+    let scoped = ScopedOwner::lineage(scope.clone()).with_workspace(Workspace::Parts);
+    scoped
+        .is_document_current(
+            runtime.scope().as_ref(),
+            Some(&live),
             None,
             Some(workspace()),
         )
-        .then_some(accepted)
+        .then_some(live)
 }
 
 fn attachment_resolver(
@@ -344,8 +344,10 @@ fn attachment_resolver(
     EditResolver::new(
         "attach-mounted-module",
         move |accepted: &AcceptedSnapshot| {
-            if accepted.document.id != scope.document_id
-                || accepted.session_epoch != scope.session_epoch
+            // ADR-0005: the queued attach resolves against the accepted document —
+            // session + document via ScopedOwner, never token or revision.
+            let owner = ScopedOwner::lineage(scope.clone());
+            if !owner.matches_document(accepted)
                 || !accepted
                     .document
                     .boards

@@ -1,7 +1,9 @@
 //! Read-only host scene projection for the currently accepted PCB board.
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
-use boardstudio_model::model::{PadShape, Side, Vec2};
-use boardstudio_web_ui_shared::footprint_graphics::FootprintGraphics;
+use boardstudio_model::model::Side;
+use boardstudio_web_ui_shared::footprint_graphics::{
+    FootprintGraphics, PadRenderStyle, pad_transform, points_rect, render_pad_contents,
+};
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use dioxus::prelude::*;
 use dioxus_web::WebEventExt;
@@ -118,7 +120,8 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
                     let label = format!("{reference}, {definition_name}, X {:.2} Y {:.2}", pose.at.x, pose.at.y);
                     let courtyard_points = definition.map(|definition| definition.courtyard.as_slice()).unwrap_or_default();
                     let courtyard = polygon_points(courtyard_points);
-                    let hit_bounds = courtyard_bounds(courtyard_points);
+                    // Preserve the missing-definition hit affordance without drawing a courtyard.
+                    let hit_bounds = points_rect(courtyard_points).unwrap_or((-4.0, -4.0, 8.0, 8.0));
                     let generator_parameters = part.generator_parameters.clone();
                     rsx! {
                         g {
@@ -199,31 +202,20 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
                                 }
                                 for pad in &definition.pads {
                                     {
-                                        let radius = match &pad.shape {
-                                            PadShape::Circle | PadShape::Oval => pad.size.x.min(pad.size.y) / 2.0,
-                                            PadShape::Roundrect => pad.size.x.min(pad.size.y) / 4.0,
-                                            PadShape::Rect => 0.0,
-                                        };
-                                        let drill = pad.drill;
-                                        let pad_rotation = pad.rotation.unwrap_or(0.0);
+                                        let transform = pad_transform(pad);
                                         rsx! {
                                             g {
                                                 key: "pad-{part_id}-{pad.id}",
-                                                transform: "translate({pad.at.x} {pad.at.y}) rotate({pad_rotation})",
-                                                if super::pcb_layers::pad_is_visible(pad, &part.side, &hidden_layers) {
-                                                    rect {
-                                                        class: "fill-geometry-part stroke-none",
-                                                        "data-layer": "Pads",
-                                                        x: "{-pad.size.x / 2.0}",
-                                                        y: "{-pad.size.y / 2.0}",
-                                                        width: "{pad.size.x}",
-                                                        height: "{pad.size.y}",
-                                                        rx: "{radius}",
-                                                    }
-                                                }
-                                                if let Some(drill) = drill.filter(|_| !hidden_layers.contains("Holes")) {
-                                                    circle { class: "fill-canvas stroke-geometry-outline stroke-[0.1]", "data-layer": "Holes", r: "{drill / 2.0}" }
-                                                }
+                                                transform: "{transform}",
+                                                {render_pad_contents(pad, PadRenderStyle {
+                                                    show_copper: super::pcb_layers::pad_is_visible(pad, &part.side, &hidden_layers),
+                                                    show_drill: !hidden_layers.contains("Holes"),
+                                                    show_number: false,
+                                                    copper_layer: Some("Pads"), drill_layer: Some("Holes"),
+                                                    rect_class: Some("fill-geometry-part stroke-none"),
+                                                    drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1]",
+                                                    require_positive_drill: false,
+                                                })}
                                             }
                                         }
                                     }
@@ -259,20 +251,4 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
             }
         }
     }
-}
-
-fn courtyard_bounds(points: &[Vec2]) -> (f64, f64, f64, f64) {
-    let Some(first) = points.first() else {
-        // Match React’s missing-definition hit affordance without drawing a
-        // fabricated courtyard into the accepted scene.
-        return (-4.0, -4.0, 8.0, 8.0);
-    };
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (first.x, first.y, first.x, first.y);
-    for point in points.iter().skip(1) {
-        min_x = min_x.min(point.x);
-        min_y = min_y.min(point.y);
-        max_x = max_x.max(point.x);
-        max_y = max_y.max(point.y);
-    }
-    (min_x, min_y, max_x - min_x, max_y - min_y)
 }

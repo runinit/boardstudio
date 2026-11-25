@@ -21,7 +21,7 @@ pub(crate) use boardstudio_web_runtime::firmware_position_projection;
 pub(crate) use boardstudio_web_runtime::runtime;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_ui_model::selection::{
-    self, SelectionAdapter, active_board_scope_matches, current_layout_owner,
+    self, SelectionAdapter, active_board_scope_matches,
 };
 #[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_ui_model::state::*;

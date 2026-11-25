@@ -11,13 +11,12 @@ pub(in crate::presentation) fn on_component_inspector_action_handler(
     inspect_open: Signal<bool>,
     layout_state: layout_workspace::LayoutWorkspaceState,
 ) -> EventHandler<inspector::LayoutComponentInspectorAction> {
-    let (x, y, margin, error) = layout_state.component_inspector_drafts();
-    let (x_failure, y_failure, margin_failure) = layout_state.component_inspector_field_failures();
+    let inspector = layout_state.component_inspector();
     let views = layout_component_edits::ComponentEditViews {
-        x: (x, x_failure),
-        y: (y, y_failure),
-        margin: (margin, margin_failure),
-        error,
+        x: (inspector.x, inspector.x_failure),
+        y: (inspector.y, inspector.y_failure),
+        margin: (inspector.margin, inspector.margin_failure),
+        error: inspector.error,
     };
     EventHandler::new({
         let runtime = runtime.clone();
@@ -94,17 +93,15 @@ pub(in crate::presentation) fn layout_inspector_input(
     let selected_tree_context = &canvas.selection.selected_tree_context;
     let board_inspector_projection = &canvas.inspector.board_inspector_projection;
     let matrix_transform_inspector = &services.matrix_transform_inspector;
-    let (
-        component_inspector_x,
-        component_inspector_y,
-        component_inspector_margin,
-        component_inspector_error,
-    ) = layout_state.component_inspector_drafts();
-    let (
-        component_inspector_x_failure,
-        component_inspector_y_failure,
-        component_inspector_margin_failure,
-    ) = layout_state.component_inspector_field_failures();
+    let objects::ComponentInspectorDrafts {
+        x: component_inspector_x,
+        y: component_inspector_y,
+        margin: component_inspector_margin,
+        error: component_inspector_error,
+        x_failure: component_inspector_x_failure,
+        y_failure: component_inspector_y_failure,
+        margin_failure: component_inspector_margin_failure,
+    } = layout_state.component_inspector();
     let companion_placement_error = layout_state.companion_placement_error();
     layout_workspace::InspectorInput {
         context_title: canvas

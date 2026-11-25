@@ -801,21 +801,19 @@ fn PartContents(
             if let Some(definition) = definition {
                 FootprintGraphics { definition: definition.clone(), parameters: part.generator_parameters.clone() }
                 for pad in &definition.pads {
-                    {
-                        let rx = match &pad.shape {
-                            boardstudio_core::model::PadShape::Circle | boardstudio_core::model::PadShape::Oval => pad.size.x.min(pad.size.y) / 2.0,
-                            boardstudio_core::model::PadShape::Roundrect => pad.size.x.min(pad.size.y) / 4.0,
-                            boardstudio_core::model::PadShape::Rect => 0.0,
-                        };
-                        rsx! {
-                            g { transform: "translate({pad.at.x} {pad.at.y}) rotate({pad.rotation.unwrap_or(0.0)})",
-                                if pad.plated != Some(false) {
-                                    rect { class: "fill-geometry-part stroke-none", x: "{-pad.size.x / 2.0}", y: "{-pad.size.y / 2.0}", width: "{pad.size.x}", height: "{pad.size.y}", rx: "{rx}" }
-                                }
-                                if let Some(drill) = pad.drill { circle { class: "fill-canvas stroke-geometry-outline stroke-[0.1]", r: "{drill / 2.0}" } }
-                            }
-                        }
-                    }
+                    {boardstudio_web_ui_shared::footprint_graphics::render_pad_svg(
+                        pad,
+                        boardstudio_web_ui_shared::footprint_graphics::PadRenderStyle {
+                            show_copper: pad.plated != Some(false),
+                            show_drill: true,
+                            show_number: false,
+                            copper_layer: None,
+                            drill_layer: None,
+                            rect_class: Some("fill-geometry-part stroke-none"),
+                            drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1]",
+                            require_positive_drill: false,
+                        },
+                    )}
                 }
             }
         }

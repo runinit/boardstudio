@@ -4,6 +4,7 @@ use super::super::model_transform::{
 };
 use super::*;
 use boardstudio_model::model::AssemblyModelMode;
+use boardstudio_web_ui_model::ScopedOwner;
 
 /// One direct member mutation, applied by the member fields' edit callback
 /// and published back into the draft.
@@ -605,19 +606,22 @@ fn model_options(document_assets: &[Asset], draft_assets: &[Asset]) -> Vec<Model
     options
 }
 
+/// ADR-0005 assembly-draft liveness: the Parts workspace, the draft scope, and
+/// session + document via [`ScopedOwner::matches_document`] — never the snapshot
+/// token or revision — so queued assembly edits resolve against whatever
+/// document is accepted when they run.
 fn assembly_owner_current(
     runtime: &crate::runtime::Runtime,
     draft: &AssemblyDraft,
     workspace: Workspace,
 ) -> bool {
-    let guard = crate::parts_custom_definition::PartsOwnerGuard::document(
-        draft.scope.clone(),
-        draft.session_epoch,
-        draft.document_id.clone(),
-    );
-    runtime.model().accepted.as_ref().is_some_and(|accepted| {
-        guard.is_current(accepted, runtime.scope(), None, None, None, Some(workspace))
-    })
+    let model = runtime.model();
+    let Some(live) = model.accepted.as_ref() else {
+        return false;
+    };
+    workspace == Workspace::Parts
+        && runtime.scope() == draft.scope
+        && ScopedOwner::for_document(draft.session_epoch, &draft.document_id).matches_document(live)
 }
 
 fn member_id(assembly: &AssemblyDefinition) -> Option<String> {
