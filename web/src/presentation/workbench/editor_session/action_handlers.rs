@@ -19,24 +19,22 @@ pub(super) struct OnMountedModuleSelectInput {
 pub(super) fn on_mounted_module_select_handler(
     input: OnMountedModuleSelectInput,
 ) -> EventHandler<String> {
-    let latest = use_latest(input);
+    let OnMountedModuleSelectInput {
+        runtime,
+        adapter,
+        scope,
+        token,
+        revision,
+        inspect_open,
+        workspace,
+        instance_selection,
+        parts_state,
+        objects_open,
+        objects_panel_settings,
+    } = input;
+    let mut adapter = adapter;
+    let mut inspect_open = inspect_open;
     use_callback(move |module_id: String| {
-        let Some(OnMountedModuleSelectInput {
-            runtime,
-            mut adapter,
-            scope,
-            token,
-            revision,
-            mut inspect_open,
-            workspace,
-            instance_selection,
-            parts_state,
-            objects_open,
-            objects_panel_settings,
-        }) = latest.read().clone()
-        else {
-            return;
-        };
         if !matches!(workspace(), Workspace::Pcb | Workspace::Layout)
             || runtime.scope().as_ref() != Some(&scope)
         {

@@ -5,7 +5,6 @@ use boardstudio_web_ui_shared::ui::{
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
 };
 use dioxus::prelude::*;
-use std::rc::Rc;
 
 #[component]
 pub(super) fn EmptyBoardCanvas(
@@ -20,15 +19,8 @@ pub(super) fn EmptyBoardCanvas(
                 Durability::Saved { revision: saved } | Durability::Saving { revision: saved }
                     if saved == revision
             )
-            && store.gesture.read().is_none()
-            && store.display_preview.read().is_none()
-    } else if let Some(runtime) = try_use_context::<Rc<crate::runtime::Runtime>>() {
-        runtime.with_model(|model| {
-            model.lifecycle == Lifecycle::Ready
-                && matches!(model.durability, Durability::Saved { revision: saved } | Durability::Saving { revision: saved } if saved == revision)
-                && model.gesture.is_none()
-                && model.display_preview.is_none()
-        })
+            && !(store.has_gesture)()
+            && !(store.is_previewing)()
     } else {
         false
     };

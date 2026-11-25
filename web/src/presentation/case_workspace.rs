@@ -26,7 +26,7 @@ use boardstudio_web_ui_shared::ui::{
     toggle_group::{ToggleGroup, ToggleItem},
 };
 use dioxus::prelude::*;
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub(super) struct CaseWorkspaceState {
@@ -910,13 +910,28 @@ pub(super) struct CaseRouteInput {
 
 #[component]
 pub(super) fn CaseWorkspace(route: super::workspace_composition::CaseRoute) -> Element {
-    use super::workspace_composition::{WorkspaceSurfaces, session_view, use_publish_surfaces};
-    use boardstudio_web_ui_model::{Workspace, use_app_store};
+    use super::workspace_composition::{SessionViewHandle, session_view};
+    use boardstudio_web_ui_model::use_app_store;
 
     let store = use_app_store();
-    let Some(view) = session_view(store) else {
-        return rsx! {};
-    };
+    match session_view(store) {
+        Some(view) => rsx! {
+            CaseWorkspaceBody { route, view: SessionViewHandle::new(view) }
+        },
+        None => rsx! {},
+    }
+}
+
+#[component]
+fn CaseWorkspaceBody(
+    route: super::workspace_composition::CaseRoute,
+    view: super::workspace_composition::SessionViewHandle,
+) -> Element {
+    use super::workspace_composition::{WorkspaceSurfaces, use_publish_surfaces};
+    use boardstudio_web_ui_model::{Workspace, use_app_store};
+
+    let view = view.0;
+    let store = use_app_store();
     let case = &route.0;
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<super::WorkbenchActions>();
@@ -1026,20 +1041,13 @@ pub(super) fn CaseWorkspace(route: super::workspace_composition::CaseRoute) -> E
 }
 
 pub(in crate::presentation) fn on_show_configured_board_handler(
-    navigate: impl FnMut((Scope, String, Option<String>)) + 'static,
+    mut navigate: impl FnMut((Scope, String, Option<String>)) + 'static,
     scope: Scope,
 ) -> EventHandler<String> {
-    // Stable identity with live values: the caller rebuilds `navigate`/`scope`
-    // every render, so the latest pair is staged per render and read at call time.
-    let latest = use_hook(|| {
-        Rc::new(RefCell::new(
-            None::<(Box<dyn FnMut((Scope, String, Option<String>))>, Scope)>,
-        ))
-    });
-    *latest.borrow_mut() = Some((Box::new(navigate), scope));
+    // `use_callback` swaps its inner closure every render, so the captured
+    // `navigate`/`scope` are always current — no staging borrow is held
+    // across the navigation call.
     use_callback(move |board_id: String| {
-        if let Some((navigate, scope)) = latest.borrow_mut().as_mut() {
-            navigate((scope.clone(), board_id, None));
-        }
+        navigate((scope.clone(), board_id, None));
     })
 }

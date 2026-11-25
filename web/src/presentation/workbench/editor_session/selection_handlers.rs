@@ -14,28 +14,29 @@ pub(super) struct SelectTreeInput {
     pub inspect_open: Signal<bool>,
     pub layout_state: layout_workspace::LayoutWorkspaceState,
     pub outline_ui: outline::OutlineUiState,
+    pub layout_target: Signal<Option<String>>,
 }
 
 pub(super) fn use_select_tree_handler(
     input: SelectTreeInput,
 ) -> EventHandler<objects::TreeSelectRequest> {
-    let latest = use_latest(input);
+    let SelectTreeInput {
+        runtime,
+        adapter,
+        owner,
+        tree_cell_anchor,
+        workspace,
+        inspector_settings,
+        objects_open,
+        inspect_open,
+        layout_state,
+        outline_ui,
+        layout_target,
+    } = input;
+    let mut workspace = workspace;
+    let mut objects_open = objects_open;
+    let mut inspect_open = inspect_open;
     use_callback(move |request: objects::TreeSelectRequest| {
-        let Some(SelectTreeInput {
-            runtime,
-            adapter,
-            owner,
-            tree_cell_anchor,
-            mut workspace,
-            inspector_settings,
-            mut objects_open,
-            mut inspect_open,
-            layout_state,
-            outline_ui,
-        }) = latest.read().clone()
-        else {
-            return;
-        };
         if request.outline_action.as_ref().is_some_and(|action| {
             !outline::outline_action_is_current(action, &runtime, request.scope.scope_epoch)
         }) || runtime.scope().as_ref() != Some(&request.scope)
@@ -68,6 +69,7 @@ pub(super) fn use_select_tree_handler(
         };
         let activation = request.outline_action.clone();
         let scope = request.scope.clone();
+        let context = request.context.clone();
         layout_state.set_selection_kind_from_context(&request.context);
         update_tree_cell_anchor(
             &tree_cell_anchor,
@@ -79,6 +81,10 @@ pub(super) fn use_select_tree_handler(
         if runtime.scope().as_ref() != Some(&scope) {
             return;
         }
+        // Keep `layout_target` in sync for relation-escape and
+        // findings-initiated tree selections too, mirroring layout's own
+        // tree-click publishing.
+        publish_layout_target(&runtime, layout_target, &scope, &context);
         if let Some(action) = activation {
             workspace.set(Workspace::Layout);
             outline::commit_outline_action(
@@ -101,6 +107,38 @@ pub(super) fn use_select_tree_handler(
             inspect_open.set(true);
         }
     })
+}
+
+/// Publish the selected matrix's placement layout after a tree selection the
+/// session just made. Guarded like the selection handler (current session
+/// scope plus current context) so a stale request never publishes; runs in
+/// the event callback, never during render.
+fn publish_layout_target(
+    runtime: &Rc<Runtime>,
+    mut layout_target: Signal<Option<String>>,
+    scope: &Scope,
+    context: &objects::TreeContext,
+) {
+    if runtime.scope().as_ref() != Some(scope) {
+        return;
+    }
+    let model = runtime.model();
+    if !selection::context_is_current(&model, scope, context) {
+        return;
+    }
+    let next = objects::matrix_id_for_context(context).and_then(|matrix_id| {
+        model.accepted.as_ref().and_then(|snapshot| {
+            mirror_links::layout_for_matrix(
+                &snapshot.document.layouts,
+                &model.active_board_id,
+                matrix_id,
+            )
+            .map(|layout| layout.id.clone())
+        })
+    });
+    if *layout_target.peek() != next {
+        layout_target.set(next);
+    }
 }
 
 pub(super) struct SelHandlers {
@@ -144,6 +182,7 @@ pub(super) fn build_selection_handlers(
         inspect_open,
         layout_state,
         outline_ui,
+        layout_target: state.layout_target,
     });
     let on_layout_snap_intent = on_snap_intent_handler(
         runtime.clone(),

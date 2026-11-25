@@ -1,26 +1,16 @@
 use super::*;
 use boardstudio_web_ui_model::{Workspace, finding_navigation};
 
-/// Keep a render-updated value accessible from a stable `use_callback` without
-/// allocating a new `EventHandler` each render.
-pub(crate) fn use_latest<T: 'static>(value: T) -> CopyValue<Option<T>> {
-    let mut slot = use_hook(|| CopyValue::new(None));
-    slot.set(Some(value));
-    slot
-}
-
 pub(crate) fn design_consumer_view_mode_handler(
     runtime: Rc<Runtime>,
     workspace: Signal<Workspace>,
-    _adapter: SelectionAdapter,
     owner: LayoutOwnerIdentity,
     layout_state: layout_workspace::LayoutWorkspaceState,
 ) -> EventHandler<bool> {
-    let latest = use_latest((runtime, workspace, owner, layout_state));
+    // `use_callback` swaps its inner closure every render, so the captured
+    // values are always current. `set_assembly_3d(true)` clears armed picks
+    // itself, so an external 3D toggle cannot strand a Layout pick.
     use_callback(move |assembly_3d| {
-        let Some((runtime, workspace, owner, layout_state)) = latest.read().clone() else {
-            return;
-        };
         if owner.workspace != Workspace::Layout
             && current_layout_owner(&runtime, workspace) == owner
             && owner.workspace == workspace()

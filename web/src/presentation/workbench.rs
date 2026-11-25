@@ -101,7 +101,7 @@ pub(crate) fn use_workbench_runtime(
                         sc.set(None);
                         anc.set(None);
                         ad.record_scope_transition(selection::ScopeTransition {
-                            previous_scope: prev_scope,
+                            previous_scope: prev_scope.clone(),
                             previous_token: prev_token,
                             next_scope: next_scope.clone(),
                             next_token,
@@ -109,6 +109,27 @@ pub(crate) fn use_workbench_runtime(
                         if let Some(cleanup) = ad.cleanup.borrow().as_ref().map(|(_, c)| c.clone())
                         {
                             cleanup();
+                        }
+                        // Seed the explicit instance preference when the first
+                        // scope (or a new project) arrives with a physical
+                        // instance. The notify callback runs outside render,
+                        // so this write is never mid-render.
+                        if let Some(scope) = next_scope.as_ref()
+                            && let Some(explicit_id) = scope.instance_id.clone()
+                            && prev_scope
+                                .as_ref()
+                                .is_none_or(|prev| prev.document_id != scope.document_id)
+                        {
+                            let mut preference = store.instance_selection.0;
+                            if preference.try_peek().is_ok_and(|current| current.is_none())
+                                && let Ok(mut current) = preference.try_write()
+                            {
+                                *current = Some(instance_selection::Preference {
+                                    session_epoch: scope.session_epoch,
+                                    document_id: scope.document_id.clone(),
+                                    explicit_id,
+                                });
+                            }
                         }
                     }
                     let (clear_ctx, submit_sel_ids) = rt.with_model(|model| {
@@ -346,7 +367,6 @@ pub(crate) struct HeaderBundle {
 pub(crate) fn use_workbench_header(
     store: boardstudio_web_ui_model::AppStore,
     workspace: Signal<Workspace>,
-    _return_workspace: Signal<Workspace>,
     project_browser: Signal<bool>,
 ) -> HeaderBundle {
     let runtime = store.runtime();

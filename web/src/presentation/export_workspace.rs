@@ -17,10 +17,7 @@ use boardstudio_web_ui_shared::ui::{
     item::{Item, ItemContent, ItemDescription},
 };
 use dioxus::prelude::*;
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, closure::Closure};
 
 #[derive(Clone, Copy)]
@@ -35,22 +32,18 @@ struct ExportCallbacks {
     mechanical: Callback<()>,
 }
 
-type ExportGuard = Rc<RefCell<Option<(Option<Scope>, Option<SnapshotMeta>)>>>;
-
 fn use_guarded_export_callback(
     store: AppStore,
-    guard: ExportGuard,
+    scope: Option<Scope>,
+    meta: Option<SnapshotMeta>,
     action: fn(&Rc<Runtime>),
 ) -> Callback<()> {
     use_callback(move |()| {
-        let Some((sc, meta)) = guard.borrow().clone() else {
-            return;
-        };
         let Some(meta) = meta else {
             return;
         };
         let rt = store.runtime();
-        if rt.scope() == sc
+        if rt.scope() == scope
             && rt.with_model(|m| {
                 m.accepted
                     .as_ref()
@@ -79,16 +72,13 @@ pub(super) fn ExportWorkspace(
         .as_ref()
         .map(|s| s.board_id.as_str())
         .unwrap_or_default();
-    let rendered_guard =
-        use_hook(|| Rc::new(RefCell::new(None::<(Option<Scope>, Option<SnapshotMeta>)>)));
-    *rendered_guard.borrow_mut() = Some((scope.clone(), snap_meta));
-
     let callbacks = ExportCallbacks {
         kicad: use_callback(move |()| store.runtime().export_kicad_board(false)),
         draft_kicad: use_callback(move |()| store.runtime().export_kicad_board(true)),
         keycaps_stl: use_guarded_export_callback(
             store,
-            rendered_guard.clone(),
+            scope.clone(),
+            snap_meta,
             Runtime::export_keycaps_stl,
         ),
         footprints: use_callback(move |()| store.runtime().export_footprints()),
@@ -102,8 +92,13 @@ pub(super) fn ExportWorkspace(
                 .runtime()
                 .export_board_outline(OutlineExportFormat::Dxf)
         }),
-        step: use_guarded_export_callback(store, rendered_guard.clone(), Runtime::export_step),
-        mechanical: use_guarded_export_callback(store, rendered_guard, Runtime::export_mechanical),
+        step: use_guarded_export_callback(store, scope.clone(), snap_meta, Runtime::export_step),
+        mechanical: use_guarded_export_callback(
+            store,
+            scope.clone(),
+            snap_meta,
+            Runtime::export_mechanical,
+        ),
     };
 
     let board_name = snap
@@ -228,10 +223,9 @@ struct ExportRow {
 #[component]
 fn ExportRowView(row: ExportRow, zmk_firmware: Option<ZmkFirmwareExportPanelInput>) -> Element {
     let fw_owned = row.label == "ZMK firmware" && zmk_firmware.is_some();
-    let on_export_slot = use_hook(|| Rc::new(Cell::new(row.on_export)));
-    on_export_slot.set(row.on_export);
+    let on_export = row.on_export;
     let on_select = use_callback(move |()| {
-        if let Some(cb) = on_export_slot.get() {
+        if let Some(cb) = on_export {
             cb.call(());
         }
     });

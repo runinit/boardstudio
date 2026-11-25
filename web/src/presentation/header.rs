@@ -30,20 +30,6 @@ fn HeaderSaveStatus(on_retry_save: EventHandler<()>) -> Element {
                     if reason == boardstudio_web_host::host::CONFLICT
             );
             (save_state, save_retryable)
-        } else if let Some(runtime) = try_use_context::<Rc<crate::runtime::Runtime>>() {
-            runtime.with_model(|model| {
-                let save_state = if model.accepted.is_none() {
-                    "ready"
-                } else {
-                    super::durability_state(&model.durability)
-                };
-                let save_retryable = !matches!(
-                    &model.durability,
-                    boardstudio_application::Durability::Failed { reason, .. }
-                        if reason == boardstudio_web_host::host::CONFLICT
-                );
-                (save_state, save_retryable)
-            })
         } else {
             ("ready", true)
         };

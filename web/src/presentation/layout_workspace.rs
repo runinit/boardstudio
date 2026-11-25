@@ -2,8 +2,8 @@
 use super::editor::selection_handlers;
 use super::objects;
 use super::workspace_composition::{
-    SessionMounts, SessionView, WorkspaceInteraction, WorkspaceSurfaces, session_view,
-    toggle_footprints, use_publish_surfaces, use_session_mounts,
+    SessionMounts, SessionView, SessionViewHandle, WorkspaceInteraction, WorkspaceSurfaces,
+    session_view, toggle_footprints, use_publish_surfaces, use_session_mounts,
     use_toolbar_selection_availability,
 };
 use super::{
@@ -11,7 +11,7 @@ use super::{
     companion_placement_projection, component_dispatch, context_summary, inspector, layout_canvas,
     layout_finding_return_is_current, layout_input, layout_key_selection_actions,
     layout_matrix_relations, matrix_context_relations, outline, pin_inspector_on_desktop,
-    relation_target_request, selection, use_latest,
+    relation_target_request, selection,
 };
 use boardstudio_web_layout::canvas_interaction::{CanvasEvent, CanvasMode};
 use boardstudio_web_ui_model::{
@@ -261,9 +261,18 @@ fn layout_toolbar(
 #[component]
 fn LayoutInspector(data: LayoutInspectorData) -> Element {
     let store = use_app_store();
-    let Some(view) = session_view(store) else {
-        return rsx! {};
-    };
+    match session_view(store) {
+        Some(view) => rsx! {
+            LayoutInspectorBody { data, view: SessionViewHandle::new(view) }
+        },
+        None => rsx! {},
+    }
+}
+
+#[component]
+fn LayoutInspectorBody(data: LayoutInspectorData, view: SessionViewHandle) -> Element {
+    let view = view.0;
+    let store = use_app_store();
     let mounts = use_session_mounts();
     let actions = use_context::<WorkbenchActions>();
     let ctx = &data.0;
@@ -297,13 +306,13 @@ fn LayoutInspector(data: LayoutInspectorData) -> Element {
         inspector_tab.set(LayoutInspectorTab::Properties);
         on_select_context.call(request);
     });
-    let latest_relation_scope = use_latest(relation_scope);
     let on_navigate_relation = {
         let runtime = runtime.clone();
+        let relation_scope = relation_scope.clone();
         let mut relation_escape_target = matrix_relationship_escape_target;
         let mut relation_tab = layout_state.inspector_tab();
         use_callback(move |context: objects::TreeContext| {
-            let Some(scope) = latest_relation_scope.read().clone().flatten() else {
+            let Some(scope) = relation_scope.clone() else {
                 return;
             };
             let request = objects::TreeSelectRequest {
@@ -327,8 +336,9 @@ fn LayoutInspector(data: LayoutInspectorData) -> Element {
     // Relation-owner and anchor-part selections share the same guarded replace request.
     let on_open_relation_context = {
         let runtime = runtime.clone();
+        let relation_scope = relation_scope.clone();
         use_callback(move |context: objects::TreeContext| {
-            let Some(scope) = latest_relation_scope.read().clone().flatten() else {
+            let Some(scope) = relation_scope.clone() else {
                 return;
             };
             let request = objects::TreeSelectRequest {
@@ -346,13 +356,10 @@ fn LayoutInspector(data: LayoutInspectorData) -> Element {
         })
     };
     let matrix_transform_inspector = &mounts.matrix_transform_inspector;
-    let latest_transform_mount = use_latest(matrix_transform_inspector.clone());
     let on_pick_splay_origin = {
         let mut pending = layout_state.pending_splay_origin_pick();
+        let mount = matrix_transform_inspector.clone();
         use_callback(move |()| {
-            let Some(mount) = latest_transform_mount.read().clone() else {
-                return;
-            };
             let Some(projection) = mount.projection() else {
                 return;
             };
@@ -372,10 +379,8 @@ fn LayoutInspector(data: LayoutInspectorData) -> Element {
     };
     let on_pick_anchor = {
         let mut pending = layout_state.pending_anchor_pick();
+        let mount = matrix_transform_inspector.clone();
         use_callback(move |()| {
-            let Some(mount) = latest_transform_mount.read().clone() else {
-                return;
-            };
             let Some(projection) = mount.projection() else {
                 return;
             };
@@ -399,11 +404,10 @@ fn LayoutInspector(data: LayoutInspectorData) -> Element {
     let anchor_pick_pending = layout_state.pending_anchor_pick()().is_some();
     let on_cancel_anchor_pick = {
         let mut pending = layout_state.pending_anchor_pick();
+        let mount = matrix_transform_inspector.clone();
         use_callback(move |()| {
             interaction.end(CanvasMode::PickingMatrixAnchor);
-            if let Some(mount) = latest_transform_mount.read().clone() {
-                mount.clear_aggregate_pick();
-            }
+            mount.clear_aggregate_pick();
             pending.set(None);
         })
     };
@@ -607,10 +611,9 @@ fn MatrixRelationshipEscape(
             mode: target.mode,
             outline_action: None,
         });
-    let latest = use_hook(|| Rc::new(std::cell::RefCell::new(request.clone())));
-    *latest.borrow_mut() = request.clone();
+    let escape_request = request.clone();
     let escape = use_callback(move |()| {
-        if let Some(request) = latest.borrow().clone() {
+        if let Some(request) = escape_request.clone() {
             on_escape.call(request);
         }
     });
@@ -970,13 +973,11 @@ fn use_layout_view(view: &SessionView, mounts: &SessionMounts) -> LayoutView {
         let mut inspect_open = inspect_open;
         use_callback(move |()| inspect_open.set(true))
     };
-    let latest_view_mode = use_latest((layout_owner.clone(), mounts.matrix_setup.clone()));
     let on_view_mode = {
         let runtime = runtime.clone();
+        let owner = layout_owner.clone();
+        let matrix_setup = mounts.matrix_setup.clone();
         use_callback(move |assembly_3d| {
-            let Some((owner, matrix_setup)) = latest_view_mode.read().clone() else {
-                return;
-            };
             if !layout_owner_is_current(&runtime, workspace, &owner) {
                 return;
             }
@@ -1026,16 +1027,13 @@ fn use_layout_view(view: &SessionView, mounts: &SessionMounts) -> LayoutView {
         )
     }) && (show_position_inspector
         || mounts.matrix_transform_inspector.is_active());
-    let latest_owner = use_latest(layout_owner.clone());
     let on_show_properties = {
         let runtime = runtime.clone();
+        let owner = layout_owner.clone();
         let inspector_panel_settings = interaction.inspector_settings;
         let mut objects_open = objects_open;
         let mut inspect_open = inspect_open;
         use_callback(move |_| {
-            let Some(owner) = latest_owner.read().clone() else {
-                return;
-            };
             if !layout_owner_is_current(&runtime, workspace, &owner) {
                 return;
             }
@@ -1045,15 +1043,12 @@ fn use_layout_view(view: &SessionView, mounts: &SessionMounts) -> LayoutView {
         })
     };
     let matrix_ids: BTreeSet<_> = matrices.iter().map(|matrix| matrix.id.clone()).collect();
-    let latest_transform_inputs = use_latest((layout_owner, matrix_ids));
     let on_transform_tool = {
         let runtime = runtime.clone();
         let adapter = adapter.clone();
         let mut active_tool = layout_transform_tool;
+        let owner = layout_owner;
         use_callback(move |tool| {
-            let Some((owner, matrix_ids)) = latest_transform_inputs.read().clone() else {
-                return;
-            };
             if !layout_owner_is_current(&runtime, workspace, &owner) {
                 return;
             }
@@ -1169,12 +1164,27 @@ fn use_layout_view(view: &SessionView, mounts: &SessionMounts) -> LayoutView {
 #[component]
 pub(super) fn LayoutWorkspace() -> Element {
     let store = use_app_store();
-    let Some(view) = session_view(store) else {
-        return rsx! {};
-    };
+    match session_view(store) {
+        Some(view) => rsx! {
+            LayoutWorkspaceBody { view: SessionViewHandle::new(view) }
+        },
+        None => rsx! {},
+    }
+}
+
+#[component]
+fn LayoutWorkspaceBody(view: SessionViewHandle) -> Element {
+    let view = view.0;
+    let store = use_app_store();
     let mounts = use_session_mounts();
     let interaction = use_context::<WorkspaceInteraction>();
     let layout_state = use_context::<LayoutWorkspaceState>();
+    // Leaving Layout unmounts this body: abandon Layout-canvas interactions
+    // (armed picks, the active transform tool) so they cannot leak into the
+    // next workspace. Runs on unmount, never during render.
+    use_drop(move || {
+        layout_state.on_leave_layout();
+    });
 
     let ctx = use_layout_view(&view, &mounts);
 

@@ -68,15 +68,30 @@ pub(super) struct PartsRouteInput {
 
 #[component]
 pub(super) fn PartsWorkspace(route: super::workspace_composition::PartsRoute) -> Element {
-    use super::workspace_composition::{
-        WorkspaceSurfaces, session_view, use_publish_surfaces, use_session_mounts,
-    };
+    use super::workspace_composition::{SessionViewHandle, session_view};
     use boardstudio_web_ui_model::use_app_store;
 
     let store = use_app_store();
-    let Some(view) = session_view(store) else {
-        return rsx! {};
+    match session_view(store) {
+        Some(view) => rsx! {
+            PartsWorkspaceBody { route, view: SessionViewHandle::new(view) }
+        },
+        None => rsx! {},
+    }
+}
+
+#[component]
+fn PartsWorkspaceBody(
+    route: super::workspace_composition::PartsRoute,
+    view: super::workspace_composition::SessionViewHandle,
+) -> Element {
+    use super::workspace_composition::{
+        WorkspaceSurfaces, use_publish_surfaces, use_session_mounts,
     };
+    use boardstudio_web_ui_model::use_app_store;
+
+    let view = view.0;
+    let store = use_app_store();
     let mounts = use_session_mounts();
     let parts = &route.0;
     let adapter = use_context::<SelectionAdapter>();

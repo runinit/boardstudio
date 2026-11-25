@@ -136,8 +136,7 @@ pub(super) fn pcb_source(
             active_board_scope_matches(model, scope) && instance_selection.is_current(model)
         })
         .and_then(|scope| {
-            let mut board_scope = scope.clone();
-            board_scope.instance_id = None;
+            let board_scope = scope.with_board_only();
             pcb_wiring::PcbWiringSource::new(
                 snapshot,
                 &board_scope,
@@ -150,9 +149,18 @@ pub(super) fn pcb_source(
 #[component]
 pub(super) fn PcbWorkspace() -> Element {
     let store = use_app_store();
-    let Some(view) = workspace_composition::session_view(store) else {
-        return rsx! {};
-    };
+    match workspace_composition::session_view(store) {
+        Some(view) => rsx! {
+            PcbWorkspaceBody { view: workspace_composition::SessionViewHandle::new(view) }
+        },
+        None => rsx! {},
+    }
+}
+
+#[component]
+fn PcbWorkspaceBody(view: workspace_composition::SessionViewHandle) -> Element {
+    let view = view.0;
+    let store = use_app_store();
     let mounts = workspace_composition::use_session_mounts();
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<WorkbenchActions>();

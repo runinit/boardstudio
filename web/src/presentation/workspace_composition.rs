@@ -45,6 +45,24 @@ pub(super) struct SessionView {
     pub visible_positions: Option<(f64, f64, f64, f64)>,
 }
 
+/// `Rc`-shared `SessionView` prop for the workspace shell bodies. Pointer
+/// equality (like `CaseRoute`/`PartsRoute`) keeps every parent re-render
+/// flowing into the body, matching the pre-split single component.
+#[derive(Clone)]
+pub(super) struct SessionViewHandle(pub(super) Rc<SessionView>);
+
+impl SessionViewHandle {
+    pub(super) fn new(view: SessionView) -> Self {
+        Self(Rc::new(view))
+    }
+}
+
+impl PartialEq for SessionViewHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 pub(super) fn session_view(store: AppStore) -> Option<SessionView> {
     let scope = store.scope.read().clone()?;
     let snapshot = store.accepted_snapshot()?;
@@ -403,11 +421,7 @@ pub(super) fn design_key_select_handler(
         objects_open,
         inspector_open: inspect_open,
     } = store.panels;
-    let latest = use_latest((scope, is_current, key_exists));
     use_callback(move |key_id: String| {
-        let Some((scope, is_current, key_exists)) = latest.read().clone() else {
-            return;
-        };
         let (mut objects_open, mut inspect_open) = (objects_open, inspect_open);
         if workspace() != expected_workspace || runtime.scope().as_ref() != Some(&scope) {
             return;
@@ -465,7 +479,6 @@ pub(super) fn design_toolbar(
     view: &SessionView,
     layout_state: layout_workspace::LayoutWorkspaceState,
     store: AppStore,
-    adapter: &SelectionAdapter,
     detail: &str,
     contextual_tools: Element,
 ) -> Element {
@@ -474,7 +487,6 @@ pub(super) fn design_toolbar(
     let on_view_mode = design_consumer_view_mode_handler(
         store.runtime(),
         store.workspace,
-        adapter.clone(),
         view.owner.clone(),
         layout_state,
     );
@@ -556,18 +568,12 @@ pub(super) fn use_design_canvas(
             actions,
         )
     };
-    let latest_wheel = use_latest(super::editor::canvas_adapter::wheel_handler(
+    let wheel = use_callback(super::editor::canvas_adapter::wheel_handler(
         store.runtime(),
         mounts.svg.clone(),
         view.scope.clone(),
         bounds.canvas_bounds(),
     ));
-    let wheel = use_callback(move |event: WheelEvent| {
-        let handler = latest_wheel.read().clone();
-        if let Some(mut handler) = handler {
-            handler(event);
-        }
-    });
     let handlers = CanvasEventHandlers {
         wheel,
         ..mounts.handlers.clone()

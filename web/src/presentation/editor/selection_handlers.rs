@@ -18,25 +18,21 @@ pub(in crate::presentation) fn on_selection_kind_handler(
     input: SelectionKindInput,
     expected_workspace: Workspace,
 ) -> EventHandler<objects::LayoutSelectionKind> {
-    let latest = use_latest((input, expected_workspace));
+    let SelectionKindInput {
+        runtime,
+        adapter,
+        owner,
+        tree_cell_anchor,
+        objects_open,
+        inspect_open,
+        selection_kind,
+        workspace,
+        inspector_panel_settings,
+    } = input;
+    let mut objects_open = objects_open;
+    let mut inspect_open = inspect_open;
+    let mut selection_kind = selection_kind;
     use_callback(move |kind: objects::LayoutSelectionKind| {
-        let Some((
-            SelectionKindInput {
-                runtime,
-                adapter,
-                owner,
-                tree_cell_anchor,
-                mut objects_open,
-                mut inspect_open,
-                mut selection_kind,
-                workspace,
-                inspector_panel_settings,
-            },
-            expected_workspace,
-        )) = latest.read().clone()
-        else {
-            return;
-        };
         if !selection::workspace_owner_is_current(&runtime, workspace, &owner, expected_workspace) {
             return;
         }
@@ -95,13 +91,8 @@ pub(in crate::presentation) fn on_snap_intent_handler(
     workspace: Signal<Workspace>,
     expected_workspace: Workspace,
 ) -> EventHandler<objects::LayoutSnapIntent> {
-    let latest = use_latest((runtime, owner, snap_settings, workspace, expected_workspace));
+    let mut snap_settings = snap_settings;
     use_callback(move |intent: objects::LayoutSnapIntent| {
-        let Some((runtime, owner, mut snap_settings, workspace, expected_workspace)) =
-            latest.read().clone()
-        else {
-            return;
-        };
         if !selection::workspace_owner_is_current(&runtime, workspace, &owner, expected_workspace) {
             return;
         }

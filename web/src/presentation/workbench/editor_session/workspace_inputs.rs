@@ -39,20 +39,12 @@ pub(super) fn use_workspace_wiring(
         board_setup: objects::use_board_setup(runtime.clone(), workspace, actions.navigate),
     };
     let on_browse_parts = actions.browse_parts;
-    let empty_board_ctx = use_latest((
-        runtime.clone(),
-        active_workspace,
-        render_scope.clone(),
-        snapshot.token,
-        snapshot.document.revision,
-        matrix_setup.on_open,
-    ));
+    let runtime = runtime.clone();
+    let owner_scope = render_scope.clone();
+    let owner_token = snapshot.token;
+    let owner_revision = snapshot.document.revision;
+    let on_open = matrix_setup.on_open;
     let on_empty_board_matrix = use_callback(move |_| {
-        let Some((runtime, active_workspace, owner_scope, owner_token, owner_revision, on_open)) =
-            empty_board_ctx.read().clone()
-        else {
-            return;
-        };
         let mut workspace = workspace;
         let model = runtime.model();
         if workspace() != active_workspace

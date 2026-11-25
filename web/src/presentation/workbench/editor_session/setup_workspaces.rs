@@ -113,30 +113,10 @@ pub(super) fn on_show_mechanical_finding_handler(
         .accepted
         .as_ref()
         .map(|snapshot| snapshot.document.revision);
-    let latest = use_latest((
-        runtime,
-        captured_scope,
-        captured_token,
-        captured_revision,
-        workspace,
-        inspect_open,
-        case_selection,
-        instance_selection,
-    ));
+    let mut workspace = workspace;
+    let mut inspect_open = inspect_open;
+    let mut case_selection = case_selection;
     use_callback(move |finding_id: String| {
-        let Some((
-            runtime,
-            captured_scope,
-            captured_token,
-            captured_revision,
-            mut workspace,
-            mut inspect_open,
-            mut case_selection,
-            instance_selection,
-        )) = latest.read().clone()
-        else {
-            return;
-        };
         let Some(scope) = captured_scope.as_ref() else {
             return;
         };

@@ -301,23 +301,20 @@ pub(super) struct OnStageChangeArgs {
 }
 
 pub(super) fn on_stage_change_handler(input: OnStageChangeArgs) -> EventHandler<SetupGuideStage> {
-    let latest = use_latest(input);
+    let OnStageChangeArgs {
+        setup_state_for_stage,
+        guide_project_id,
+        guide_workspace_for_stage,
+        requested_workspace_panel,
+        objects_open,
+        inspect_open,
+        objects_panel_settings,
+        inspector_panel_settings,
+        guide_adapter,
+        guide_runtime,
+    } = input;
+    let mut guide_adapter = guide_adapter;
     use_callback(move |stage: SetupGuideStage| {
-        let Some(OnStageChangeArgs {
-            setup_state_for_stage,
-            guide_project_id,
-            guide_workspace_for_stage,
-            requested_workspace_panel,
-            objects_open,
-            inspect_open,
-            objects_panel_settings,
-            inspector_panel_settings,
-            mut guide_adapter,
-            guide_runtime,
-        }) = latest.read().clone()
-        else {
-            return;
-        };
         if !setup_state_for_stage.update_guide_stage(&guide_project_id, stage) {
             return;
         }
@@ -352,21 +349,19 @@ pub(super) fn use_on_open_workspace(
     input: OnOpenWorkspaceArgs,
 ) -> (Signal<bool>, EventHandler<Workspace>) {
     let mut full_case_settings = use_signal(|| false);
-    let latest = use_latest(input);
+    let OnOpenWorkspaceArgs {
+        guide_workspace_for_action,
+        guide_adapter_for_action,
+        guide_runtime_for_action,
+        settings_project_id,
+        objects_open,
+        inspect_open,
+        objects_panel_settings,
+        inspector_panel_settings,
+    } = input;
+    let mut guide_workspace_for_action = guide_workspace_for_action;
+    let mut guide_adapter_for_action = guide_adapter_for_action;
     let on_open_workspace = use_callback(move |target: Workspace| {
-        let Some(OnOpenWorkspaceArgs {
-            mut guide_workspace_for_action,
-            mut guide_adapter_for_action,
-            guide_runtime_for_action,
-            settings_project_id,
-            objects_open,
-            inspect_open,
-            objects_panel_settings,
-            inspector_panel_settings,
-        }) = latest.read().clone()
-        else {
-            return;
-        };
         if target == Workspace::Case {
             full_case_settings.set(true);
             guide_workspace_for_action.set(Workspace::Case);
@@ -406,12 +401,7 @@ pub(super) fn on_dismiss_guide_handler(
     setup_state_for_dismiss: setup_workspace::SetupWorkspaceState,
     guide_project_id_for_dismiss: String,
 ) -> EventHandler<()> {
-    let latest = use_latest((setup_state_for_dismiss, guide_project_id_for_dismiss));
     use_callback(move |_| {
-        let Some((setup_state_for_dismiss, guide_project_id_for_dismiss)) = latest.read().clone()
-        else {
-            return;
-        };
         setup_state_for_dismiss.dismiss_guide(&guide_project_id_for_dismiss);
     })
 }
@@ -421,20 +411,8 @@ pub(super) fn on_finish_guide_handler(
     guide_project_id_for_finish: String,
     guide_workspace_for_finish: Signal<Workspace>,
 ) -> EventHandler<()> {
-    let latest = use_latest((
-        setup_state_for_finish,
-        guide_project_id_for_finish,
-        guide_workspace_for_finish,
-    ));
+    let mut guide_workspace_for_finish = guide_workspace_for_finish;
     use_callback(move |_| {
-        let Some((
-            setup_state_for_finish,
-            guide_project_id_for_finish,
-            mut guide_workspace_for_finish,
-        )) = latest.read().clone()
-        else {
-            return;
-        };
         guide_workspace_for_finish.set(Workspace::Layout);
         setup_state_for_finish.dismiss_guide(&guide_project_id_for_finish);
     })

@@ -9,7 +9,7 @@ use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_core::model::Contour;
 use boardstudio_web_ui_model::{AppStore, use_app_store};
 use dioxus::prelude::*;
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, rc::Rc};
 
 pub(super) fn use_projection(
     runtime: Rc<Runtime>,
@@ -147,9 +147,18 @@ pub(super) struct ActiveLayer(pub Signal<String>);
 #[component]
 pub(super) fn KeymapWorkspace() -> Element {
     let store = use_app_store();
-    let Some(session) = workspace_composition::session_view(store) else {
-        return rsx! {};
-    };
+    match workspace_composition::session_view(store) {
+        Some(session) => rsx! {
+            KeymapWorkspaceBody { session: workspace_composition::SessionViewHandle::new(session) }
+        },
+        None => rsx! {},
+    }
+}
+
+#[component]
+fn KeymapWorkspaceBody(session: workspace_composition::SessionViewHandle) -> Element {
+    let session = session.0;
+    let store = use_app_store();
     let mounts = workspace_composition::use_session_mounts();
     let adapter = use_context::<SelectionAdapter>();
     let layout_state = use_context::<layout_workspace::LayoutWorkspaceState>();
@@ -256,7 +265,6 @@ pub(super) fn KeymapWorkspace() -> Element {
         &session,
         layout_state,
         store,
-        &adapter,
         "Layers & key behaviors",
         rsx! {
             workspace_navigation::InspectorActions {
@@ -315,10 +323,7 @@ fn use_keymap_layer_handler(
     scope: Scope,
     mut active_layer: Signal<String>,
 ) -> EventHandler<String> {
-    let rendered = use_hook(|| Rc::new(RefCell::new(scope.clone())));
-    *rendered.borrow_mut() = scope;
     use_callback(move |layer_id: String| {
-        let scope = rendered.borrow().clone();
         let runtime = store.runtime();
         if *store.workspace.peek() != Workspace::Keymap
             || store.scope.peek().as_ref() != Some(&scope)
@@ -353,10 +358,7 @@ fn use_keymap_export_handler(
     token: SnapshotToken,
     revision: u64,
 ) -> EventHandler<()> {
-    let rendered = use_hook(|| Rc::new(RefCell::new((scope.clone(), token, revision))));
-    *rendered.borrow_mut() = (scope, token, revision);
     use_callback(move |()| {
-        let (scope, token, revision) = rendered.borrow().clone();
         let runtime = store.runtime();
         if *store.workspace.peek() != Workspace::Keymap
             || store.scope.peek().as_ref() != Some(&scope)

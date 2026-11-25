@@ -20,7 +20,7 @@ use boardstudio_web_ui_model::finding_navigation::{
 };
 use boardstudio_web_ui_shared::inspector_fields::InspectorSection;
 use dioxus::prelude::*;
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, rc::Rc};
 
 pub(super) fn use_projection(
     runtime: Rc<Runtime>,
@@ -188,9 +188,18 @@ pub(super) fn use_clearance_assessment(
 #[component]
 pub(super) fn KeycapsWorkspace() -> Element {
     let store = use_app_store();
-    let Some(session) = workspace_composition::session_view(store) else {
-        return rsx! {};
-    };
+    match workspace_composition::session_view(store) {
+        Some(session) => rsx! {
+            KeycapsWorkspaceBody { session: workspace_composition::SessionViewHandle::new(session) }
+        },
+        None => rsx! {},
+    }
+}
+
+#[component]
+fn KeycapsWorkspaceBody(session: workspace_composition::SessionViewHandle) -> Element {
+    let session = session.0;
+    let store = use_app_store();
     let mounts = workspace_composition::use_session_mounts();
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<WorkbenchActions>();
@@ -204,18 +213,16 @@ pub(super) fn KeycapsWorkspace() -> Element {
     let fit = use_clearance_assessment(model, current_scope.as_ref());
     let navigation = use_context::<FindingNavigator>();
     let focused_finding = navigation.current_focused_finding();
-    let rendered_nav = use_hook(|| Rc::new(RefCell::new(session.scope.clone())));
-    *rendered_nav.borrow_mut() = session.scope.clone();
-    let on_finding = use_callback({
+    let on_finding = {
         let navigation = navigation.clone();
-        move |request: FindingNavigationRequest| {
-            let scope = rendered_nav.borrow().clone();
+        let scope = session.scope.clone();
+        use_callback(move |request: FindingNavigationRequest| {
             if store.scope.peek().as_ref() != Some(&scope) {
                 return;
             }
-            navigation.navigate_keycaps_finding(scope, request);
-        }
-    });
+            navigation.navigate_keycaps_finding(scope.clone(), request);
+        })
+    };
     let document = &session.document;
     let keycaps_edit_source = current_scope
         .as_ref()
@@ -281,7 +288,6 @@ pub(super) fn KeycapsWorkspace() -> Element {
         &session,
         layout_state,
         store,
-        &adapter,
         "Profiles, legends & fit",
         rsx! {
             workspace_navigation::InspectorActions {

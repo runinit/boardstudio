@@ -74,19 +74,10 @@ pub(in crate::presentation) fn use_session_canvas_mount(
     let svg = svg_surface.svg.clone();
     let observer = svg_surface.geometry_observer.clone();
     let size = svg_surface.zoom_surface_size;
-    let latest_mount = use_latest((
-        runtime,
-        svg,
-        observer,
-        size,
-        part_placement.projection.is_some(),
-    ));
+    let placing_part = part_placement.projection.is_some();
     let mount = use_callback(move |event: MountedEvent| {
-        let Some((runtime, svg, observer, size, placing_part)) = latest_mount.read().clone() else {
-            return;
-        };
         let mut inner =
-            CanvasNavigationState::mount_handler(size, runtime, svg.clone(), placing_part);
+            CanvasNavigationState::mount_handler(size, runtime.clone(), svg.clone(), placing_part);
         inner(event);
         if let Some(surface) = svg.borrow().as_ref() {
             attach_geometry_observer(&observer, surface, size);

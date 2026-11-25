@@ -116,8 +116,8 @@ pub(super) fn use_physical_setup_reconcile(
             let _ = (store.lifecycle)();
             let _ = (store.snapshot_meta)();
             let _ = (store.scope)();
-            let _ = store.gesture.read().is_some();
-            let _ = store.display_preview.read().is_some();
+            let _ = (store.has_gesture)();
+            let _ = (store.is_previewing)();
             let busy = physical_setup_busy.read().is_some();
             let preference = instance_preference.read().clone();
             let model = runtime.model();

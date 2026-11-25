@@ -56,6 +56,7 @@ pub(crate) use boardstudio_web_layout::layout_findings_state::{
 // and so on.
 pub(crate) use boardstudio_web_layout::layout_key_selection_actions;
 pub(crate) use boardstudio_web_layout::layout_matrix_relations;
+pub(crate) use boardstudio_web_layout::mirror_links;
 pub(crate) use boardstudio_web_ui_model::selection::{
     active_board_scope_matches, current_layout_owner, layout_owner_is_current,
 };
@@ -141,7 +142,7 @@ pub(crate) use tree_cell_anchor::{
 };
 pub(crate) use view_helpers::{
     design_consumer_view_mode_handler, focus_first_inspector_control_on_next_frame,
-    is_compact_viewport, matrix_snap_parameters, pin_inspector_on_desktop, use_latest,
+    is_compact_viewport, matrix_snap_parameters, pin_inspector_on_desktop,
 };
 use workbench::Editor;
 use zmk_firmware_export::use_export_panel_input;
@@ -200,7 +201,7 @@ fn WorkbenchApp() -> Element {
         on_undo,
         on_redo,
         on_export,
-    } = workbench::use_workbench_header(store, workspace, return_workspace, project_browser);
+    } = workbench::use_workbench_header(store, workspace, project_browser);
     let layout_input = layout_input::use_layout_input();
     let current_view = (workspace(), project_browser());
     let previous_view = use_hook(|| Rc::new(Cell::new(current_view)));

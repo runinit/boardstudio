@@ -26,30 +26,22 @@ pub(in crate::presentation) fn Editor() -> Element {
 #[component]
 fn EditorBody() -> Element {
     let store = use_app_store();
-    use_hook(move || {
-        if store.instance_selection.0.peek().is_none()
-            && let Some(pref) = store.scope.peek().as_ref().and_then(|s| {
-                s.instance_id
-                    .clone()
-                    .map(|explicit_id| instance_selection::Preference {
-                        session_epoch: s.session_epoch,
-                        document_id: s.document_id.clone(),
-                        explicit_id,
-                    })
-            })
-        {
-            let mut sig = store.instance_selection.0;
-            sig.set(Some(pref));
-        }
-    });
-    rsx! { EditorSession {} }
+    let render_scope = store.scope.read().clone();
+    let snapshot = store.accepted_snapshot();
+    match (render_scope, snapshot) {
+        (Some(render_scope), Some(snapshot)) => rsx! {
+            EditorSession { render_scope: render_scope, snapshot: snapshot }
+        },
+        _ => rsx! {},
+    }
 }
 
 #[component]
-pub(in crate::presentation) fn EditorSession() -> Element {
+pub(in crate::presentation) fn EditorSession(
+    render_scope: Scope,
+    snapshot: AcceptedSnapshot,
+) -> Element {
     let store: AppStore = use_app_store();
-    let render_scope = store.scope.read().clone();
-    let snapshot = store.accepted_snapshot();
     // Subscribe EditorSession to session slices still rendered through session mounts
     // until P7-3 removes the RoutedWorkspace/WorkspaceOutlet bridge.
     let _ = store.selection.read();
@@ -58,9 +50,6 @@ pub(in crate::presentation) fn EditorSession() -> Element {
     let _ = store.snap_guide.read();
     let _ = store.gesture.read();
     let _ = store.lifecycle.read();
-    let (Some(render_scope), Some(snapshot)) = (render_scope, snapshot) else {
-        return rsx! {};
-    };
     let snapshot = &snapshot;
     let (state, mut matrix_setup) = session_state::use_editor_hooks(snapshot, &render_scope);
     let (physical_setup, mechanical_settings) = session_state::use_case_and_project_setup(&state);

@@ -273,19 +273,15 @@ pub(in crate::presentation) struct FitKeymapCameraInput {
 pub(in crate::presentation) fn fit_keymap_camera_handler(
     input: FitKeymapCameraInput,
 ) -> EventHandler<()> {
-    let latest = use_latest(input);
+    let FitKeymapCameraInput {
+        layout_owner: owner,
+        runtime: camera_runtime,
+        workspace,
+        svg,
+        canvas_bounds,
+        target,
+    } = input;
     use_callback(move |_| {
-        let Some(FitKeymapCameraInput {
-            layout_owner: owner,
-            runtime: camera_runtime,
-            workspace,
-            svg,
-            canvas_bounds,
-            target,
-        }) = latest.read().clone()
-        else {
-            return;
-        };
         if current_layout_owner(&camera_runtime, workspace) != owner {
             return;
         }
@@ -493,19 +489,14 @@ pub(in crate::presentation) fn camera_actions(input: CameraActionsInput<'_>) -> 
         zoom_bounds: bounds.bounds,
         zoom_view: (bounds.view_x, bounds.view_y, bounds.width, bounds.height),
     });
-    let latest_zoom = use_latest(zoom_keymap);
-    let on_zoom_keymap_out = use_callback(move |_| {
-        let zoom = latest_zoom.read().clone();
-        if let Some(mut zoom) = zoom {
-            zoom(-1.0);
-        }
-    });
-    let on_zoom_keymap_in = use_callback(move |_| {
-        let zoom = latest_zoom.read().clone();
-        if let Some(mut zoom) = zoom {
-            zoom(1.0);
-        }
-    });
+    let on_zoom_keymap_out = {
+        let mut zoom = zoom_keymap.clone();
+        use_callback(move |_| zoom(-1.0))
+    };
+    let on_zoom_keymap_in = {
+        let mut zoom = zoom_keymap;
+        use_callback(move |_| zoom(1.0))
+    };
     CameraActions {
         fit_board: on_fit_keymap_board,
         fit_selection: on_fit_keymap_selection,
