@@ -109,12 +109,7 @@ fn KeymapWorkspaceBody(
         move || instance_selection.is_current(&runtime.model())
     });
     let model = Rc::new(runtime.model());
-    let document = store
-        .resolved_document
-        .read()
-        .as_ref()
-        .map(|doc| doc.0.clone())
-        .unwrap_or_else(|| snapshot.document.clone());
+    let document = store.resolved_document_or(&snapshot);
     let scene = model
         .display_preview
         .clone()

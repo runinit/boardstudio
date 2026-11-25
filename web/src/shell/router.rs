@@ -170,22 +170,11 @@ fn WorkspaceRouter() -> Element {
     );
 
     match active_workspace {
-        Workspace::Layout => rsx! {
-            LayoutWorkspace {
-                guide,
-                parts_query: Some(parts_state.query()),
-                on_browse_parts: Some(actions.browse_parts),
-            }
-        },
+        Workspace::Layout => rsx! { LayoutWorkspace { guide } },
         Workspace::Pcb => rsx! {
             PcbWorkspace {
                 toolbar: Some(rsx! { PcbCommandToolbar {} }),
-                objects: Some(rsx! {
-                    PcbAddObjectControl {
-                        parts_query: Some(parts_state.query()),
-                        on_browse_parts: Some(actions.browse_parts),
-                    }
-                }),
+                objects: Some(rsx! { PcbAddObjectControl {} }),
                 guide,
             }
         },
@@ -195,12 +184,7 @@ fn WorkspaceRouter() -> Element {
         Workspace::Keycaps => rsx! { KeycapsWorkspace { guide } },
         Workspace::Export => rsx! {
             ExportWorkspace {
-                objects: Some(rsx! {
-                    ExportObjects {
-                        parts_query: Some(parts_state.query()),
-                        on_browse_parts: Some(actions.browse_parts),
-                    }
-                }),
+                objects: Some(rsx! { ExportObjects {} }),
                 guide,
             }
         },

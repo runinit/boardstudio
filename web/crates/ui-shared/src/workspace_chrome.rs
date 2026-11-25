@@ -92,12 +92,7 @@ pub fn WorkspaceChrome(
             }
             let scope = store.scope.read().clone()?;
             let snapshot = store.accepted_snapshot()?;
-            let document = store
-                .resolved_document
-                .read()
-                .as_ref()
-                .map(|doc| doc.0.clone())
-                .unwrap_or_else(|| snapshot.document.clone());
+            let document = store.resolved_document_or(&snapshot);
             let preview = store.display_preview.read().clone();
             let findings = layout_findings_for_display(
                 &snapshot.scene.findings,

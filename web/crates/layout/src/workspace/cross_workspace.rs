@@ -110,12 +110,7 @@ pub fn PcbCommandToolbar() -> Element {
     };
     let selected_tree_context = current_tree_context(&adapter, &model, &scope);
     let accepted_source = SceneSource {
-        document: store
-            .resolved_document
-            .read()
-            .as_ref()
-            .map(|doc| doc.0.clone())
-            .unwrap_or_else(|| snapshot.document.clone()),
+        document: store.resolved_document_or(&snapshot),
         scene: snapshot.scene.clone(),
         board_id: scope.board_id.clone(),
     };

@@ -396,10 +396,10 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         focus_workbench_if_body();
     }));
 
-    let mut bridge_busy = use_signal(|| false);
-    let mut bridge_error = use_signal(|| None::<String>);
-    let mut controller_enabled = use_signal(|| false);
-    let mut controller_back = use_signal(|| None::<EventHandler<()>>);
+    let bridge_busy = use_signal(|| false);
+    let bridge_error = use_signal(|| None::<String>);
+    let controller_enabled = use_signal(|| false);
+    let controller_back = use_signal(|| None::<EventHandler<()>>);
     let busy_val = part_placement.busy || matrix_placement.busy;
     let error_val = matrix_placement
         .error
@@ -408,6 +408,11 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
     let controller_enabled_val = part_placement.controller_placement_enabled;
     let controller_back_val = part_placement.controller_back;
 
+    fn sync_sig<T: PartialEq + 'static>(mut sig: Signal<T>, next: T) {
+        if *sig.peek() != next {
+            sig.set(next);
+        }
+    }
     use_effect(use_reactive(
         (
             &busy_val,
@@ -416,18 +421,10 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
             &controller_back_val,
         ),
         move |(busy, error, ctrl_en, ctrl_back)| {
-            if *bridge_busy.peek() != busy {
-                bridge_busy.set(busy);
-            }
-            if *bridge_error.peek() != error {
-                bridge_error.set(error);
-            }
-            if *controller_enabled.peek() != ctrl_en {
-                controller_enabled.set(ctrl_en);
-            }
-            if *controller_back.peek() != ctrl_back {
-                controller_back.set(ctrl_back);
-            }
+            sync_sig(bridge_busy, busy);
+            sync_sig(bridge_error, error);
+            sync_sig(controller_enabled, ctrl_en);
+            sync_sig(controller_back, ctrl_back);
         },
     ));
 

@@ -90,12 +90,7 @@ fn PcbWorkspaceBody(
         try_use_context::<ActiveSelectionKind>().map_or(fallback_selection_kind, |slot| slot.0);
 
     let model = Rc::new(runtime.model());
-    let document = store
-        .resolved_document
-        .read()
-        .as_ref()
-        .map(|doc| doc.0.clone())
-        .unwrap_or_else(|| snapshot.document.clone());
+    let document = store.resolved_document_or(&snapshot);
     let scene = model
         .display_preview
         .clone()

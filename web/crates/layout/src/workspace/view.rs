@@ -40,7 +40,6 @@ use crate::workspace::selection_handlers::{
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::{ProjectDoc, Vec2};
 use boardstudio_web_parts::parts::PartsQuery;
-use boardstudio_web_parts::workspace::PartsWorkspaceState;
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     finding_navigation::layout_finding_return_is_current,
@@ -151,7 +150,6 @@ fn LayoutWorkspaceBody(
 
     let bundle = use_context::<LayoutRuntimeHandle>().current();
     let adapter = use_context::<SelectionAdapter>();
-    let actions = try_use_context::<WorkbenchActions>();
     let panels = use_context::<WorkspacePanelSettings>();
     let canvas_navigation = use_context::<CanvasNavigationState>();
     let layout_state = bundle.layout_state;
@@ -162,12 +160,7 @@ fn LayoutWorkspaceBody(
     });
 
     let model = Rc::new(runtime.model());
-    let resolved_document = store
-        .resolved_document
-        .read()
-        .as_ref()
-        .map(|doc| doc.0.clone());
-    let document = resolved_document.unwrap_or_else(|| snapshot.document.clone());
+    let document = store.resolved_document_or(&snapshot);
     let scene = model
         .display_preview
         .clone()
@@ -317,17 +310,10 @@ fn LayoutWorkspaceBody(
     let on_snap_intent = ctx.on_snap_intent;
     let inspector_data = LayoutInspectorData(Rc::new(ctx));
 
-    let browse = on_browse_parts.or_else(|| actions.map(|a| a.browse_parts));
-    let parts_state = try_use_context::<PartsWorkspaceState>();
-    let fallback_query = use_signal(String::new);
-    let resolved_query = parts_query
-        .or_else(|| parts_state.map(PartsWorkspaceState::query))
-        .unwrap_or(fallback_query);
-
     let objects = rsx! {
         ExportObjects {
-            on_browse_parts: browse,
-            parts_query: Some(resolved_query),
+            on_browse_parts,
+            parts_query,
         }
     };
     let inspector = rsx! { LayoutInspector { data: inspector_data } };

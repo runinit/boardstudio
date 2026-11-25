@@ -496,9 +496,17 @@ mod reactive {
             })
         }
 
+        pub fn resolved_document_or(self, snapshot: &AcceptedSnapshot) -> Arc<ProjectDoc> {
+            self.resolved_document
+                .read()
+                .as_ref()
+                .map(|doc| doc.0.clone())
+                .unwrap_or_else(|| snapshot.document.clone())
+        }
+
         /// Switch the active workspace. Transition side effects (`return_workspace`,
         /// panel defaults, PCB `cancel_scoped`, `CanvasEvent::WorkspaceChanged`) belong
-        /// solely to the `WorkbenchApp` shell effect in `web/src/presentation.rs`, so
+        /// solely to the `WorkbenchApp` shell effect in `web/src/shell.rs`, so
         /// this only flips the `workspace` signal when it actually changes.
         ///
         /// `_explicit_panel_reveal` is retained so existing callers compile unchanged;
