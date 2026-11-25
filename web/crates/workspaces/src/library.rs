@@ -273,7 +273,7 @@ fn KeyboardCard(
 
 #[component]
 fn DemoActionCard(mut open: Signal<bool>) -> Element {
-    let runtime = use_context::<Rc<Runtime>>();
+    let runtime = boardstudio_web_ui_model::use_app_store().runtime();
     let browser = try_use_context::<ProjectBrowserState>();
     let content_id = format!(
         "library-demo-options-{}",
@@ -347,9 +347,9 @@ pub fn Library(
     #[props(default)] menu_page: Option<Signal<super::ProjectMenuPage>>,
 ) -> Element {
     let _ = (project_menu, menu_page);
-    let runtime = use_context::<Rc<Runtime>>();
+    let store = boardstudio_web_ui_model::use_app_store();
+    let runtime = store.runtime();
     let browser = try_use_context::<ProjectBrowserState>();
-    let _ = use_context::<Signal<u64>>()();
     let mut guide_request = use_context::<Signal<Option<SetupGuideRequest>>>();
     let pending_new = use_context::<Signal<Option<PendingNewKeyboard>>>();
     let new_error = use_context::<Signal<String>>();
@@ -378,15 +378,15 @@ pub fn Library(
         move || m.set(false)
     });
 
-    let current_snapshot = runtime.model().accepted;
-    let current = current_snapshot.as_ref().map(|s| s.document.clone());
+    let current = store.document.read().as_ref().map(|d| d.0.clone());
     let current_id = current.as_ref().map(|d| d.id.clone());
-    let name_owner = current_snapshot
-        .as_ref()
-        .map(boardstudio_web_ui_model::ScopedOwner::from_document);
+    let meta = *store.snapshot_meta.read();
+    let name_owner = meta.zip(current.as_ref()).map(|(m, doc)| {
+        boardstudio_web_ui_model::ScopedOwner::for_document(m.session_epoch, doc.id.clone())
+    });
     let tool_request = try_use_context::<ProjectToolRequest>();
     use_effect({
-        let (current, rt) = (current.clone(), runtime.clone());
+        let rt = runtime.clone();
         move || {
             let Some(mut req) = tool_request else {
                 return;
@@ -397,15 +397,14 @@ pub fn Library(
             req.0.set(None);
             match tool {
                 ProjectTool::Rename(id) => {
-                    if let Some(cur) = &current
+                    let cur = store.document.peek().as_ref().map(|d| d.0.clone());
+                    if let Some(cur) = cur
                         && cur.id == id
-                        && rt
-                            .model()
-                            .accepted
-                            .as_ref()
-                            .is_some_and(|s| s.document.id == id)
+                        && rt.with_model(|m| {
+                            m.accepted.as_ref().is_some_and(|s| s.document.id == id)
+                        })
                     {
-                        selected_project.set(Some(cur.clone()));
+                        selected_project.set(Some(cur));
                         rename_open.set(true);
                     }
                 }
@@ -431,7 +430,7 @@ pub fn Library(
         );
         spawn_local(async move {
             let res = rt.store.list_projects().await;
-            let latest = rt.model().accepted.as_ref().map(|s| s.document.id.clone());
+            let latest = rt.with_model(|m| m.accepted.as_ref().map(|s| s.document.id.clone()));
             if !m.get() || gens.get() != g || latest != req_id {
                 return;
             }
@@ -471,7 +470,7 @@ pub fn Library(
     let saved_count = cards.len();
     let query = search_query();
     cards.retain(|(d, _)| matches_project_search(d, &query));
-    let storage_readiness = runtime.storage_readiness();
+    let storage_readiness = store.status.read().storage_readiness.clone();
     let import_disabled = !matches!(storage_readiness, Ok(true));
     let (new_rt, import_rt, del_rt, del_unr_rt, rename_rt) = (
         runtime.clone(),
