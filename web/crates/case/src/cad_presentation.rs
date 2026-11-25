@@ -2,7 +2,7 @@
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{CaseViewport, CaseViewportSource};
 use crate::viewport_camera::current_exact_case;
-use boardstudio_application::{Event, GenerationStatus};
+use boardstudio_application::GenerationStatus;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     button::{Button, ButtonVariant},
@@ -144,10 +144,7 @@ pub fn CasePanel(
                     has_reusable_result,
                     generation_busy,
                 ) {
-                    runtime.submit(Event::StartGeneration {
-                        operation_id: runtime.operation(),
-                        scope: owner.scope,
-                    });
+                    runtime.start_generation(owner.scope);
                 }
             }
         },
@@ -195,18 +192,13 @@ pub fn CasePanel(
         if instance_selection.is_current(&generate.model())
             && let Some(scope) = generate.scope()
         {
-            generate.submit(Event::StartGeneration {
-                operation_id: generate.operation(),
-                scope,
-            });
+            generate.start_generation(scope);
         }
     });
     let on_cancel = use_callback(move |()| {
         live_preview.set(false);
         automatic_generation.write().set_enabled(false);
-        cancel.submit(Event::CancelGeneration {
-            operation_id: cancel.operation(),
-        });
+        cancel.cancel_generation();
     });
     use boardstudio_web_ui_shared::ui::command::{Command, use_commands};
     use_commands(vec![
@@ -283,9 +275,7 @@ pub fn CasePanel(
                             live_preview_control.set(enabled);
                             automatic_generation_control.write().set_enabled(enabled);
                             if !enabled && generation_busy {
-                                toggle_runtime.submit(Event::CancelGeneration {
-                                    operation_id: toggle_runtime.operation(),
-                                });
+                                toggle_runtime.cancel_generation();
                             }
                         },
                     }

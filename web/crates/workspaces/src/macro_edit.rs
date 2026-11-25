@@ -86,7 +86,6 @@ pub(crate) fn macro_resolver(scope: Scope, action: MacroEditAction, seed: u64) -
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use boardstudio_application::Event;
     use boardstudio_model::model::{KeyBinding, ProjectDoc};
     use boardstudio_web_runtime::runtime::Runtime;
 
@@ -101,10 +100,7 @@ mod tests {
             .unwrap(),
         );
         let rt = Runtime::new();
-        rt.submit(Event::Open {
-            operation_id: rt.operation(),
-            document: doc,
-        });
+        let _ = rt.open_project(doc);
         let mut scope = rt.scope().unwrap();
         scope.board_id = "board".into();
         let add = MacroEditAction::Add {

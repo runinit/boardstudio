@@ -4,8 +4,7 @@
 //! plain board/part edit synchronously through `Runtime::commit`, and each
 //! resolver revalidates against the accepted document it receives.
 use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, Event, Lifecycle, Resolution, Scope, SnapshotToken,
-    TerminalOutcome,
+    AcceptedSnapshot, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
 };
 use boardstudio_core_mechanical::electrical::{ElectricalMode, ElectricalPlan};
 
@@ -434,19 +433,13 @@ fn board_wiring(
                                         let runtime = editor.runtime();
                                         let Some(snapshot) = current_snapshot(editor, &runtime, &source)
                                             .filter(|_| guard_current(editor, &runtime)) else { return };
-                                        let operation_id = runtime.operation();
-                                        let outcome = runtime.observe_operation(operation_id);
-                                        runtime.submit(Event::ReviewElectricalRemap {
-                                            operation_id,
-                                            base_revision: snapshot.document.revision,
-                                            board_id: board_id.clone(),
-                                            expected_fingerprint: fingerprint.clone(),
-                                        });
-                                        let result = match outcome.borrow_mut().take() {
-                                            Some(TerminalOutcome::Completed) => Ok(()),
-                                            Some(TerminalOutcome::Rejected(message) | TerminalOutcome::ExecutorFailed(message) | TerminalOutcome::PersistenceFailed(message)) => Err(message),
-                                            _ => Err("The new PCB revision could not be started.".into()),
-                                        };
+                                        let result = runtime
+                                            .review_electrical_remap(
+                                                snapshot.document.revision,
+                                                board_id.clone(),
+                                                fingerprint.clone(),
+                                            )
+                                            .map(|_| ());
                                         remap_feedback.set(Some((board_id.clone(), result)));
                                     }
                                 },
