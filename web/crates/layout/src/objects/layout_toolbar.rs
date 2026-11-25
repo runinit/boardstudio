@@ -221,14 +221,20 @@ pub fn LayoutCommandPill(
         snap_settings,
         t,
     );
-    use_effect(use_reactive((&menu_owner_key,), move |_| {
-        open_menu.set(None)
-    }));
-    use_effect(use_reactive((&selection_kind,), move |(k,)| {
-        if open_menu() == Some(LayoutCommandMenu::Select) {
-            focus_layout_popup(&format!("m1-layout-scope-panel-{}", k.label()));
-        }
-    }));
+    let generation = crate::use_owner_generation(&menu_owner_key);
+    let mut last_owner = use_hook(|| CopyValue::new(None));
+    use_effect(use_reactive(
+        (&generation, &selection_kind),
+        move |(generation, kind)| {
+            let menu = open_menu();
+            if *last_owner.read() != Some(generation) {
+                last_owner.set(Some(generation));
+                open_menu.set(None);
+            } else if menu == Some(LayoutCommandMenu::Select) {
+                focus_layout_popup(&format!("m1-layout-scope-panel-{}", kind.label()));
+            }
+        },
+    ));
     let has_actions = t.properties_available || t.column_available || t.row_available;
     let idx = LayoutSelectionKind::ALL
         .iter()

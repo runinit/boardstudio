@@ -62,13 +62,26 @@ fn AssemblyCreateButton() -> Element {
     } }
 }
 
+/// Distinguish a return to a previous owner from the original editing session.
+fn use_owner_generation<K: PartialEq + Clone + 'static>(key: &K) -> u64 {
+    let mut previous = use_hook(|| CopyValue::new((key.clone(), 0_u64)));
+    let mut state = previous.write();
+    if &state.0 != key {
+        *state = (key.clone(), state.1.wrapping_add(1));
+    }
+    state.1
+}
+
 #[component]
 fn PartsCatalogueCategory(label: String, reveal: bool, children: Element) -> Element {
-    let mut open = use_signal(|| reveal);
-    use_effect(use_reactive((&reveal,), move |(reveal,)| open.set(reveal)));
+    let generation = use_owner_generation(&reveal);
+    let mut choice = use_signal(|| None);
+    let open = choice()
+        .filter(|(owner, _)| *owner == generation)
+        .map_or(reveal, |(_, v)| v);
     rsx! {
         Collapsible { class: "py-1", aria_label: label.clone(), keep_mounted: true,
-            open: Some(open()), on_open_change: move |next| open.set(next),
+            open: Some(open), on_open_change: move |next| choice.set(Some((generation, next))),
             CollapsibleTrigger { class: TOUCH_CLS, "{label}" }
             CollapsibleContent { class: "data-[open=false]:hidden", ItemGroup { {children} } }
         }

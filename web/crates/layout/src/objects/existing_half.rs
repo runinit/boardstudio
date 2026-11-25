@@ -91,28 +91,17 @@ fn mirror_existing_half_resolver(
     )
 }
 
-pub fn use_existing_half(
-    runtime: Rc<Runtime>,
-    workspace: Signal<Workspace>,
-) -> ExistingHalfMount {
+pub fn use_existing_half(runtime: Rc<Runtime>, workspace: Signal<Workspace>) -> ExistingHalfMount {
     super::matrix_preparation::use_creation_source();
-    let open = use_signal(|| None::<ExistingHalfOwner>);
+    let open = use_signal(|| None::<(u64, ExistingHalfOwner)>);
     let error = use_signal(|| None::<String>);
 
-    use_effect(use_reactive((&runtime.scope(), &workspace()), {
-        let mut open = open;
-        let mut error = error;
-        move |(scope, current_workspace)| {
-            // Commits land synchronously, so the open entry only needs
-            // reactive cleanup when its scope leaves the Layout workspace.
-            if open.read().as_ref().is_some_and(|owner| {
-                current_workspace != Workspace::Layout || scope.as_ref() != Some(&owner.scope)
-            }) {
-                open.set(None);
-                error.set(None);
-            }
-        }
-    }));
+    let generation = crate::use_owner_generation(&(runtime.scope(), workspace()));
+    let active_open = move || {
+        open()
+            .filter(|(g, _)| *g == generation)
+            .map(|(_, owner)| owner)
+    };
 
     let current_source = existing_half_source(&runtime, workspace());
     let options = current_source
@@ -139,13 +128,16 @@ pub fn use_existing_half(
             }
             error.set(None);
             let default_axis_x = default_axis_x(&snapshot, &scope.board_id);
-            open.set(Some(ExistingHalfOwner {
-                scope,
-                snapshot_token: snapshot.token,
-                revision: snapshot.document.revision,
-                options,
-                default_axis_x,
-            }));
+            open.set(Some((
+                generation,
+                ExistingHalfOwner {
+                    scope,
+                    snapshot_token: snapshot.token,
+                    revision: snapshot.document.revision,
+                    options,
+                    default_axis_x,
+                },
+            )));
         }
     });
 
@@ -153,7 +145,7 @@ pub fn use_existing_half(
         let mut open = open;
         let mut error = error;
         move |owner: ExistingHalfOwner| {
-            if open.read().as_ref() == Some(&owner) {
+            if active_open().as_ref() == Some(&owner) {
                 open.set(None);
                 error.set(None);
                 super::focus_add_object();
@@ -166,7 +158,7 @@ pub fn use_existing_half(
         let mut open = open;
         let mut error = error;
         move |request: ExistingHalfCreateRequest| {
-            if open.read().as_ref() != Some(&request.owner) {
+            if active_open().as_ref() != Some(&request.owner) {
                 return;
             }
             let current_workspace = workspace();
@@ -262,7 +254,7 @@ pub fn use_existing_half(
                     }
                 }
                 Err(message) => {
-                    if open.read().as_ref() == Some(&owner) {
+                    if active_open().as_ref() == Some(&owner) {
                         error.set(Some(message));
                     }
                 }
@@ -270,7 +262,7 @@ pub fn use_existing_half(
         }
     });
 
-    let projection = open().map(|owner| {
+    let projection = active_open().map(|owner| {
         let editable = owner_is_current(&runtime, &owner, workspace());
         ExistingHalfProjection {
             owner: owner.clone(),

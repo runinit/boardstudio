@@ -78,15 +78,8 @@ pub(super) fn use_constraint_controls(
         )
     });
     let initial_constraint = projection.active_constraint.clone();
-    let has_initial_constraint = initial_constraint.is_some();
     let board_parts = projection.board_parts.clone();
     let part_id = owner.part_id.clone();
-    use_effect(use_reactive((identity,), {
-        move |_| {
-            constraint_open.set(has_initial_constraint);
-            error.set(None);
-        }
-    }));
     let reset_constraint = move |constraint: Option<Constraint>| {
         constraint_open.set(constraint.is_some());
         constraint_kind.set(match constraint.as_ref() {

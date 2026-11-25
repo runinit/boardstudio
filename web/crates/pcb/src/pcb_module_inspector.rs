@@ -105,21 +105,13 @@ fn PcbMountedModuleInspector(
     else {
         return rsx! { p { role: "status", "The mounted module source definition is missing." } };
     };
-    let mut draft = use_signal(|| instance.clone());
-    let mut draft_dirty = use_signal(|| false);
+    let accepted = use_memo(use_reactive((instance,), |(value,)| value));
+    let mut changes = use_signal(|| None::<MountedModule>);
+    let draft = move || changes().unwrap_or_else(|| accepted.read().clone());
     let mut feedback = use_signal(String::new);
     let mut support_draft = use_signal(SupportDraft::default);
     let mut joins = use_signal(BTreeMap::<String, String>::new);
     let mut preparing = use_signal(|| false);
-    let accepted_instance = instance.clone();
-    use_effect(use_reactive(
-        (&accepted_instance,),
-        move |(accepted_instance,)| {
-            if !*draft_dirty.peek() && *draft.peek() != accepted_instance {
-                draft.set(accepted_instance);
-            }
-        },
-    ));
     let module_name = definition.name.clone();
     let automatic_connector_id = format!("{}/vik-host-connector", instance.id);
     let current_live = {
@@ -145,7 +137,6 @@ fn PcbMountedModuleInspector(
     let save = {
         let current = current_live.clone();
         let submit = submit.clone();
-        let module_id = input.module_id.clone();
         move |_| {
             if preparing() {
                 return;
@@ -179,7 +170,6 @@ fn PcbMountedModuleInspector(
                 return;
             }
             let submit = submit.clone();
-            let module_id = module_id.clone();
             let mut finish = move |connector| match submit(
                 "mounted-module-placement",
                 EditOperation::SetMountedModule {
@@ -188,16 +178,9 @@ fn PcbMountedModuleInspector(
                     host_connector_definition: connector,
                 },
             ) {
-                Ok(snapshot) => {
-                    if *draft.peek() == value
-                        && let Some(accepted) = snapshot
-                            .document
-                            .modules
-                            .iter()
-                            .find(|module| module.id == module_id)
-                    {
-                        draft.set(accepted.clone());
-                        draft_dirty.set(false);
+                Ok(_) => {
+                    if draft() == value {
+                        changes.set(None);
                     }
                     feedback.set(String::new());
                 }
@@ -377,7 +360,7 @@ fn PcbMountedModuleInspector(
                 value: "{draft().host_board_id}",
                 disabled: !editable,
                 on_commit: move |next: String| {
-                        edit_module_draft(draft, draft_dirty, |value| {
+                        edit_module_draft(changes, accepted, |value| {
                             value.host_board_id = next.clone();
                             if value.host_instance_id.as_ref().is_some_and(|id| !instances.iter().any(|instance| instance.id == *id && instance.board_id == next)) {
                                 value.host_instance_id = None;
@@ -392,7 +375,7 @@ fn PcbMountedModuleInspector(
                 value: "{draft().host_instance_id.clone().unwrap_or_default()}",
                 disabled: !editable,
                 on_commit: move |id: String| {
-                        edit_module_draft(draft, draft_dirty, |value| value.host_instance_id = (!id.is_empty()).then_some(id));
+                        edit_module_draft(changes, accepted, |value| value.host_instance_id = (!id.is_empty()).then_some(id));
                     },
                 options: std::iter::once((String::new(), "Board-wide".into())).chain(options.iter().map(|(id, name)| (id.clone(), name.clone()))).collect(),
             }
@@ -401,7 +384,7 @@ fn PcbMountedModuleInspector(
                 aria_label: "Module host face",
                 value: draft().host_face,
                 disabled: !editable,
-                on_commit: move |next| edit_module_draft(draft, draft_dirty, |value| value.host_face = next),
+                on_commit: move |next| edit_module_draft(changes, accepted, |value| value.host_face = next),
                 options: vec![(Side::Front, "Front".into()), (Side::Back, "Back".into())],
             }
             SelectField::<Side> {
@@ -409,7 +392,7 @@ fn PcbMountedModuleInspector(
                 aria_label: "Module facing face",
                 value: draft().facing_face,
                 disabled: !editable,
-                on_commit: move |next| edit_module_draft(draft, draft_dirty, |value| value.facing_face = next),
+                on_commit: move |next| edit_module_draft(changes, accepted, |value| value.facing_face = next),
                 options: vec![(Side::Front, "Front".into()), (Side::Back, "Back".into())],
             }
             for (label, value, minimum, field) in [
@@ -420,7 +403,7 @@ fn PcbMountedModuleInspector(
             ] {
                 NumericField { key: "{label}", label, value, min: minimum,
                     disabled_reason: (!editable).then(|| "Module is read-only".to_owned()),
-                    on_commit: move |number| edit_module_draft(draft, draft_dirty, |value| match field {
+                    on_commit: move |number| edit_module_draft(changes, accepted, |value| match field {
                         0 => value.at.x = number,
                         1 => value.at.y = number,
                         2 => value.rotation = number,
@@ -430,14 +413,14 @@ fn PcbMountedModuleInspector(
             }
             SelectField::<ModuleAttachment> {
                 label: "Attachment", aria_label: "Module attachment", value: draft().attachment, disabled: !editable,
-                on_commit: move |next| edit_module_draft(draft, draft_dirty, |value| value.attachment = next),
+                on_commit: move |next| edit_module_draft(changes, accepted, |value| value.attachment = next),
                 options: vec![(ModuleAttachment::Board, "Board".into()), (ModuleAttachment::Case, "Case".into())],
             }
             NumericField {
                 label: "Extra service clearance (mm)", aria_label: "Module service clearance",
                 value: draft().service_clearance, min: Some(0.0), step: Some(0.1),
                 disabled_reason: (!editable).then(|| "Module is read-only".to_owned()),
-                on_commit: move |number| edit_module_draft(draft, draft_dirty, |value| value.service_clearance = number),
+                on_commit: move |number| edit_module_draft(changes, accepted, |value| value.service_clearance = number),
             }
             section { class: "grid gap-2 min-w-0 p-2.5 border border-border rounded-md bg-card [&_h3]:m-0 [&_h3]:text-xs [&_h3]:text-foreground", "aria-label": "{support_section}",
                 h3 { "{support_section}" }
@@ -446,7 +429,7 @@ fn PcbMountedModuleInspector(
                     div { key: "{support.mount_id}", class: "flex items-center justify-between gap-2 py-1.5 border-b border-border text-foreground text-xs [&_button]:flex-none",
                         span { "{support.mount_id} · OD {support.outer_diameter} / ID {support.hole_diameter} · Z {support.z} · height {support.height} mm" }
                         Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, disabled: !editable, aria_label: "Remove support {support.mount_id}", onclick: move |_| {
-                            edit_module_draft(draft, draft_dirty, |value| { value.mount_supports.remove(index); });
+                            edit_module_draft(changes, accepted, |value| { value.mount_supports.remove(index); });
                         }, "Remove" }
                     }
                 }
@@ -513,7 +496,7 @@ fn PcbMountedModuleInspector(
                         feedback.set("This source mounting hole already has a support. Remove it before adding another.".into());
                         return;
                     }
-                    edit_module_draft(draft, draft_dirty, |value| value.mount_supports.push(ModuleSupport {
+                    edit_module_draft(changes, accepted, |value| value.mount_supports.push(ModuleSupport {
                         mount_id: mount.source_id.clone(),
                         outer_diameter,
                         hole_diameter,
@@ -527,7 +510,7 @@ fn PcbMountedModuleInspector(
             }
             ToggleField { label: "Detached", checked: draft().detached,
                 disabled_reason: (!editable).then(|| "Module is read-only".to_owned()),
-                on_commit: move |checked| edit_module_draft(draft, draft_dirty, |value| value.detached = checked)
+                on_commit: move |checked| edit_module_draft(changes, accepted, |value| value.detached = checked)
             }
             InspectorSection { title: "VIK connection",
                 ToggleField { label: "Assign host connection",
@@ -535,7 +518,7 @@ fn PcbMountedModuleInspector(
                     disabled_reason: (!editable).then(|| "Module is read-only".to_owned()),
                     on_commit: move |checked| {
                         if checked {
-                            edit_module_draft(draft, draft_dirty, |value| value.connection = Some(ModuleConnection {
+                            edit_module_draft(changes, accepted, |value| value.connection = Some(ModuleConnection {
                                 host_connector_part_id: if available_connectors.is_empty() && create_automatic_connector_on_toggle { automatic_connector_id_for_toggle.clone() } else { String::new() },
                                 module_port_id: default_module_port_id.clone(),
                                 bus_id: format!("vik/{}", value.id),
@@ -547,7 +530,7 @@ fn PcbMountedModuleInspector(
                                 upstream_port_id: None,
                             }));
                         } else {
-                            edit_module_draft(draft, draft_dirty, |value| value.connection = None);
+                            edit_module_draft(changes, accepted, |value| value.connection = None);
                         }
                     }
                 }
@@ -557,7 +540,7 @@ fn PcbMountedModuleInspector(
                         aria_label: "Module host connector",
                         value: "{connection.host_connector_part_id}",
                         disabled: !editable,
-                        on_commit: move |next: String| edit_module_draft(draft, draft_dirty, |value| if let Some(connection) = &mut value.connection { connection.host_connector_part_id = next; }),
+                        on_commit: move |next: String| edit_module_draft(changes, accepted, |value| if let Some(connection) = &mut value.connection { connection.host_connector_part_id = next; }),
                         options: std::iter::once((String::new(), "Select VIK host connector".into()))
                             .chain((connectors.is_empty() && automatic_connector_can_be_created).then(|| (automatic_connector_id.clone(), "Add source-backed horizontal VIK connector beside module".into())))
                             .chain(connectors.iter().map(|(id, reference)| (id.clone(), reference.clone()))).collect(),
@@ -574,12 +557,12 @@ fn PcbMountedModuleInspector(
                         aria_label: "Module input port",
                         value: "{connection.module_port_id}",
                         disabled: !editable,
-                        on_commit: move |next: String| edit_module_draft(draft, draft_dirty, |value| if let Some(connection) = &mut value.connection { connection.module_port_id = next; }),
+                        on_commit: move |next: String| edit_module_draft(changes, accepted, |value| if let Some(connection) = &mut value.connection { connection.module_port_id = next; }),
                         options: definition.interfaces.iter().filter(|port| port.role == VikRole::Module).map(|port| (port.id.clone(), port.id.clone())).collect(),
                     }
                     TextCommitField { label: "Bus name", aria_label: "Module bus name", value: "{connection.bus_id}",
                         disabled_reason: (!editable).then(|| "Module is read-only".to_owned()),
-                        on_commit: move |name| edit_module_draft(draft, draft_dirty, |value| if let Some(connection) = &mut value.connection { connection.bus_id = name; })
+                        on_commit: move |name| edit_module_draft(changes, accepted, |value| if let Some(connection) = &mut value.connection { connection.bus_id = name; })
                     }
                     p { "12 contacts · 0.5 mm pitch · Type A cable · 3.3 V logic. Enter actual MCU terminals; shared buses are checked by their wiring." }
                     div {
@@ -588,10 +571,10 @@ fn PcbMountedModuleInspector(
                                 value: connection.assignments.get(&signal).cloned().unwrap_or_default(),
                                 editable, has_value: connection.assignments.contains_key(&signal),
                                 clear_label: format!("Clear {label} terminal"),
-                                on_commit: move |terminal| edit_module_draft(draft, draft_dirty, |value| {
+                                on_commit: move |terminal| edit_module_draft(changes, accepted, |value| {
                                     if let Some(connection) = &mut value.connection { connection.assignments.insert(signal, terminal); }
                                 }),
-                                on_clear: move |_| edit_module_draft(draft, draft_dirty, |value| {
+                                on_clear: move |_| edit_module_draft(changes, accepted, |value| {
                                     if let Some(connection) = &mut value.connection { connection.assignments.remove(&signal); }
                                 }),
                             }
@@ -602,12 +585,12 @@ fn PcbMountedModuleInspector(
                             ClearableVikNumber { key: "{label}", label: format!("{label} · V"), aria_label: format!("VIK {label} voltage"),
                                 value: connection.rail_voltages.get(&signal).copied(), editable, step: 0.1,
                                 clear_label: format!("Clear {label} voltage"),
-                                on_commit: move |number| edit_module_draft(draft, draft_dirty, |module| {
+                                on_commit: move |number| edit_module_draft(changes, accepted, |module| {
                                     if let Some(connection) = &mut module.connection {
                                         connection.rail_voltages.insert(signal, number);
                                     }
                                 }),
-                                on_clear: move |_| edit_module_draft(draft, draft_dirty, |module| {
+                                on_clear: move |_| edit_module_draft(changes, accepted, |module| {
                                     if let Some(connection) = &mut module.connection {
                                         connection.rail_voltages.remove(&signal);
                                     }
@@ -618,12 +601,12 @@ fn PcbMountedModuleInspector(
                     ClearableVikNumber { label: "Supply budget · mA".to_owned(), aria_label: "VIK supply current budget".to_owned(),
                         value: connection.supply_current_ma, editable, min: Some(0.0), step: 1.0,
                         clear_label: "Clear supply budget".to_owned(),
-                        on_commit: move |number| edit_module_draft(draft, draft_dirty, |module| {
+                        on_commit: move |number| edit_module_draft(changes, accepted, |module| {
                             if let Some(connection) = &mut module.connection {
                                 connection.supply_current_ma = Some(number);
                             }
                         }),
-                        on_clear: move |_| edit_module_draft(draft, draft_dirty, |module| {
+                        on_clear: move |_| edit_module_draft(changes, accepted, |module| {
                             if let Some(connection) = &mut module.connection {
                                 connection.supply_current_ma = None;
                             }
@@ -753,14 +736,15 @@ fn ClearableVikNumber(
 /// Mark actual user changes independently of their value. Accepted projection and
 /// helper settlement writes do not go through this path.
 fn edit_module_draft(
-    mut draft: Signal<MountedModule>,
-    mut dirty: Signal<bool>,
+    mut changes: Signal<Option<MountedModule>>,
+    accepted: Memo<MountedModule>,
     edit: impl FnOnce(&mut MountedModule),
 ) {
-    let before = draft.peek().clone();
-    draft.with_mut(edit);
-    if *draft.peek() != before {
-        dirty.set(true);
+    let before = changes().unwrap_or_else(|| accepted.read().clone());
+    let mut next = before.clone();
+    edit(&mut next);
+    if next != before {
+        changes.set(Some(next));
     }
 }
 

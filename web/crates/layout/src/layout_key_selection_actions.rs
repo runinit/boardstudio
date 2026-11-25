@@ -177,14 +177,6 @@ pub fn SelectedKeysActions() -> Element {
         }
     });
     let current_write = selection_write();
-    use_effect({
-        let selected_context = adapter.selected_context;
-        let commit = commit.clone();
-        move || {
-            let _selection = selected_context.read();
-            commit.clear_error();
-        }
-    });
     let current_owner = owner(&runtime, &adapter, workspace);
     let model = runtime.model();
     if retained
@@ -265,7 +257,11 @@ pub fn SelectedKeysActions() -> Element {
                 };
                 Resolution::submit(captured.cells.keys().cloned().collect(), operation)
             });
-            let Ok(accepted) = commit.commit("selected-keys-action", None, || resolver) else {
+            let Ok(accepted) = commit.commit(
+                "selected-keys-action",
+                Some(&current_write.to_string()),
+                || resolver,
+            ) else {
                 return;
             };
             let ids = match action {
@@ -321,7 +317,7 @@ pub fn SelectedKeysActions() -> Element {
                     "Delete keys"
                 }
             }
-            if let Some(message) = commit.error() {
+            if let Some(message) = commit.error_for(&current_write.to_string()) {
                 Alert { variant: AlertVariant::Destructive, AlertDescription { "{message}" } }
             }
         }

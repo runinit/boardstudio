@@ -17,18 +17,11 @@ use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scop
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
-    callout::{Callout, CalloutVariant},
     spinner::Spinner,
 };
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen_futures::spawn_local;
-
-#[derive(Clone)]
-struct ModelEditorMessage {
-    owner: CapturedPartsOwner,
-    text: String,
-}
 
 #[derive(Clone, Copy)]
 enum ModelEditIntent {
@@ -197,10 +190,8 @@ pub fn ComponentModelEditor(
     );
     let owner = captured.owner.clone();
     let binding = initial_model(&definition);
-    let synced_binding = use_signal(|| binding.clone());
-    let synced_owner = use_signal(|| captured.clone());
-    let mut error = use_signal(|| None::<ModelEditorMessage>);
-    let mut notice = use_signal(|| None::<ModelEditorMessage>);
+    let generation = super::use_owner_generation(&(captured.clone(), binding.clone()));
+    let mut error = use_signal(|| None::<(u64, String)>);
     let mut uploading = use_signal(|| false);
     // ADR-0005 model commits resolve against whatever document is accepted when
     // they run: session + document + scope lineage, never token or revision.
@@ -216,22 +207,6 @@ pub fn ComponentModelEditor(
             request_generation.set(request_generation.get().wrapping_add(1));
         }
     });
-    use_effect(use_reactive((&binding, &captured), {
-        let mut synced_binding = synced_binding;
-        let mut synced_owner = synced_owner;
-        let mut error = error;
-        let mut notice = notice;
-        let commit = commit.clone();
-        move |(next_binding, next_owner)| {
-            if synced_binding() != next_binding || synced_owner() != next_owner {
-                synced_binding.set(next_binding);
-                synced_owner.set(next_owner);
-                error.set(None);
-                notice.set(None);
-                commit.clear_error();
-            }
-        }
-    }));
     let current_owner = {
         let runtime = runtime.clone();
         let captured = captured.clone();
@@ -247,17 +222,12 @@ pub fn ComponentModelEditor(
         }
     };
     let current_owner_snapshot = current_owner();
-    let visible_error = error()
-        .filter(|message| message.owner == captured && current_owner_snapshot.is_some())
-        .map(|message| message.text)
-        .or_else(|| {
-            current_owner_snapshot
-                .as_ref()
-                .and_then(|_| commit.error_for(&definition.id))
-        });
-    let visible_notice = notice()
-        .filter(|message| message.owner == captured && current_owner_snapshot.is_some())
-        .map(|message| message.text);
+    let visible_error = current_owner_snapshot.as_ref().and_then(|_| {
+        error()
+            .filter(|(g, _)| *g == generation)
+            .map(|(_, text)| text)
+            .or_else(|| commit.error_for(&generation.to_string()))
+    });
     let base_definition = definition.clone();
     let selected_for_upload = selected;
     let runtime_for_upload = runtime.clone();
@@ -279,10 +249,9 @@ pub fn ComponentModelEditor(
             return;
         }
         error.set(None);
-        notice.set(None);
         uploading.set(true);
-        let generation = upload_generation.get().wrapping_add(1);
-        upload_generation.set(generation);
+        let request_id = upload_generation.get().wrapping_add(1);
+        upload_generation.set(request_id);
         let request_generation = upload_generation.clone();
         let alive = alive.clone();
         let runtime = runtime_for_upload.clone();
@@ -294,7 +263,6 @@ pub fn ComponentModelEditor(
         let project_owned_at_start = project_owned;
         let mut uploading = uploading;
         let mut error = error;
-        let mut notice = notice;
         let commit = upload_commit.clone();
         let scoped = upload_scoped.clone();
         spawn_local(async move {
@@ -314,14 +282,10 @@ pub fn ComponentModelEditor(
             };
             let mut fail = {
                 let is_current = is_current.clone();
-                let fail_captured = async_captured.clone();
                 move |text: String| {
                     uploading.set(false);
                     if is_current() {
-                        error.set(Some(ModelEditorMessage {
-                            owner: fail_captured.clone(),
-                            text,
-                        }));
+                        error.set(Some((generation, text)));
                     }
                 }
             };
@@ -333,7 +297,7 @@ pub fn ComponentModelEditor(
                 "The selected component changed while importing the model.",
             )
             .await;
-            if !alive.get() || request_generation.get() != generation {
+            if !alive.get() || request_generation.get() != request_id {
                 return;
             }
             let (asset, _) = match uploaded {
@@ -343,7 +307,6 @@ pub fn ComponentModelEditor(
                     return;
                 }
             };
-            let model_definition_id = original.id.clone();
             let resolver = model_resolver(
                 original,
                 project_owned_at_start,
@@ -379,12 +342,11 @@ pub fn ComponentModelEditor(
             );
             uploading.set(false);
             error.set(None);
-            notice.set(None);
             commit.commit_for(
                 &scoped,
                 LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
                 "parts-component-model",
-                Some(&model_definition_id),
+                Some(&generation.to_string()),
                 || resolver,
             );
         });
@@ -398,7 +360,6 @@ pub fn ComponentModelEditor(
             uploading.set(false);
         }
     };
-    let binding = initial_model(&definition);
     // One owner-admitted submit path for transform commits and removal: builds
     // the resolver, then commits inline onto the parent owner-gated error.
     let submit_model_edit = use_callback({
@@ -410,7 +371,6 @@ pub fn ComponentModelEditor(
         let selected = selected;
         let asset_id = binding.as_ref().map(|model| model.asset_id.clone());
         let mut error = error;
-        let mut notice = notice;
         move |intent: ModelEditIntent| {
             let Some(asset_id) = asset_id.as_deref() else {
                 return;
@@ -440,19 +400,15 @@ pub fn ComponentModelEditor(
             match result {
                 Ok(resolver) => {
                     error.set(None);
-                    notice.set(None);
                     commit.commit_for(
                         &scoped,
                         LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
                         "parts-component-model",
-                        Some(&original.id),
+                        Some(&generation.to_string()),
                         || resolver,
                     );
                 }
-                Err(message) => error.set(Some(ModelEditorMessage {
-                    owner: submit_captured.clone(),
-                    text: message,
-                })),
+                Err(message) => error.set(Some((generation, message))),
             }
         }
     });
@@ -509,7 +465,6 @@ pub fn ComponentModelEditor(
                     }
                 }
 
-                if let Some(message) = visible_notice { div { role: "status", Callout { variant: CalloutVariant::Info, "{message}" } } }
                 if let Some(message) = visible_error { Alert { variant: AlertVariant::Destructive, "{message}" } }
         }
     }

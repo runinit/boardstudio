@@ -31,6 +31,27 @@ fn parse_axis(raw: &str, label: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("Enter a valid number for {label}."))
 }
 
+fn selected_part(
+    model: &boardstudio_application::ReadModel,
+) -> Option<&boardstudio_model::model::Part> {
+    let id = model.selected_part_ids.first()?;
+    model
+        .accepted
+        .as_ref()?
+        .document
+        .parts
+        .iter()
+        .find(|part| &part.id == id)
+}
+
+fn position_key(part: &boardstudio_model::model::Part) -> (String, u64, u64) {
+    (
+        part.id.clone(),
+        part.pose.at.x.to_bits(),
+        part.pose.at.y.to_bits(),
+    )
+}
+
 #[component]
 pub fn Inspector() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
@@ -40,69 +61,43 @@ pub fn Inspector() -> Element {
     }
     let commit = use_scoped_commit(runtime.clone());
     let model = runtime.model();
-    let selected = model.accepted.as_ref().and_then(|s| {
-        s.document
-            .parts
-            .iter()
-            .find(|p| model.selected_part_ids.first() == Some(&p.id))
-            .cloned()
-    });
-    let current_key = selected
-        .as_ref()
-        .map(|p| (p.id.clone(), p.pose.at.x.to_bits(), p.pose.at.y.to_bits()));
-    let mut synced_key = use_signal(|| current_key.clone());
-    let mut x_text = use_signal(|| {
-        selected
-            .as_ref()
-            .map_or_else(String::new, |p| p.pose.at.x.to_string())
-    });
-    let mut y_text = use_signal(|| {
-        selected
-            .as_ref()
-            .map_or_else(String::new, |p| p.pose.at.y.to_string())
-    });
-    let effect_commit = commit.clone();
-    use_effect(use_reactive((&current_key,), move |(current_key,)| {
-        if *synced_key.peek() != current_key {
-            let (x, y) = current_key.as_ref().map_or_else(
-                || (String::new(), String::new()),
-                |(_, x_bits, y_bits)| {
-                    (
-                        f64::from_bits(*x_bits).to_string(),
-                        f64::from_bits(*y_bits).to_string(),
-                    )
-                },
-            );
-            synced_key.set(current_key);
-            x_text.set(x);
-            y_text.set(y);
-            effect_commit.clear_error();
-        }
-    }));
+    let selected = selected_part(&model);
+    let current_key = selected.map(position_key);
+    let generation = crate::use_owner_generation(&current_key);
+    let mut x_edit = use_signal(|| None::<(u64, String)>);
+    let mut y_edit = use_signal(|| None::<(u64, String)>);
+    let field = move |edit: Signal<Option<(u64, String)>>, bits: u64| {
+        edit()
+            .filter(|(g, _)| *g == generation)
+            .map_or_else(|| f64::from_bits(bits).to_string(), |(_, value)| value)
+    };
+    let (_, x_bits, y_bits) = current_key.clone().unwrap_or_default();
+    let x_text = move || field(x_edit, x_bits);
+    let y_text = move || field(y_edit, y_bits);
     let apply_position = {
         let rt = runtime.clone();
-        let current_key = current_key.clone();
         let commit = commit.clone();
         move || {
-            if *synced_key.peek() != current_key {
+            let m = rt.model();
+            if selected_part(&m).map(position_key) != current_key {
                 return;
             }
+            let field_id = generation.to_string();
             let x = match parse_axis(&x_text(), "X (mm)") {
                 Ok(v) => v,
                 Err(msg) => {
-                    commit.set_error(None, msg);
+                    commit.set_error(Some(&field_id), msg);
                     return;
                 }
             };
             let y = match parse_axis(&y_text(), "Y (mm)") {
                 Ok(v) => v,
                 Err(msg) => {
-                    commit.set_error(None, msg);
+                    commit.set_error(Some(&field_id), msg);
                     return;
                 }
             };
-            let m = rt.model();
-            let _ = commit.commit("layout-old-position", None, || {
+            let _ = commit.commit("layout-old-position", Some(&field_id), || {
                 commit_position_resolver(
                     m.selected_part_ids,
                     m.active_board_id,
@@ -128,11 +123,11 @@ pub fn Inspector() -> Element {
             if let Some(part) = selected {
                 p { class: "mx-4 text-muted-foreground", "{part.reference}" }
                 div { class: "flex flex-col gap-2 px-4", onkeydown: on_axis_key,
-                    TextField { id: "m1-position-x".to_owned(), label: "X (mm)".to_owned(), r#type: InputType::Number, value: x_text(), oninput: move |e: FormEvent| x_text.set(e.value()) }
-                    TextField { id: "m1-position-y".to_owned(), label: "Y (mm)".to_owned(), r#type: InputType::Number, value: y_text(), oninput: move |e: FormEvent| y_text.set(e.value()) }
+                    TextField { id: "m1-position-x".to_owned(), label: "X (mm)".to_owned(), r#type: InputType::Number, value: x_text(), oninput: move |e: FormEvent| x_edit.set(Some((generation, e.value()))) }
+                    TextField { id: "m1-position-y".to_owned(), label: "Y (mm)".to_owned(), r#type: InputType::Number, value: y_text(), oninput: move |e: FormEvent| y_edit.set(Some((generation, e.value()))) }
                     Button { variant: ButtonVariant::Secondary, button_type: "button", class: "mt-1", onclick: move |_| submit_click(), "Apply position" }
                 }
-                if let Some(msg) = commit.error() { FieldError { "{msg}" } }
+                if let Some(msg) = commit.error_for(&generation.to_string()) { FieldError { "{msg}" } }
             } else {
                 Callout { variant: CalloutVariant::Info, "Select a component to edit its position." }
             }

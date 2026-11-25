@@ -212,27 +212,31 @@ pub fn use_outline_state(
             )
         },
     );
-    use_effect(use_reactive((&meta, &draft_owner, &draft_ws), {
-        let (mut drawing_op, mut canvas) = (drawing_operation, canvas_ui);
-        move |_| {
-            drawing_op.set(None);
-            canvas.write().drawing_points.clear();
-        }
-    }));
+    let drawing = crate::use_owner_generation(&(meta, draft_owner.clone(), draft_ws));
+    let selection =
+        crate::use_owner_generation(&(draft_owner, draft_ws, draft_active, draft_scope));
+    let mut previous = use_hook(|| CopyValue::new(None));
     use_effect(use_reactive(
-        (&draft_owner, &draft_ws, &draft_active, &draft_scope),
-        {
-            let (mut ver, mut canvas) = (version_ui, canvas_ui);
-            move |_| {
-                {
-                    let mut c = canvas.write();
-                    c.selected_feature_id = None;
-                    c.selected_connection_id = None;
-                }
+        (&drawing, &selection),
+        move |(drawing, selection)| {
+            let last = *previous.read();
+            if last.is_none_or(|(old, _)| old != drawing) {
+                let mut drawing_op = drawing_operation;
+                drawing_op.set(None);
+                let mut canvas = canvas_ui;
+                canvas.write().drawing_points.clear();
+            }
+            if last.is_none_or(|(_, old)| old != selection) {
+                let mut canvas = canvas_ui;
+                let mut c = canvas.write();
+                c.selected_feature_id = None;
+                c.selected_connection_id = None;
+                let mut ver = version_ui;
                 let mut v = ver.write();
                 v.version_name_draft = draft_name.clone();
                 v.version_name_failure = None;
             }
+            previous.set(Some((drawing, selection)));
         },
     ));
     OutlineUiState {

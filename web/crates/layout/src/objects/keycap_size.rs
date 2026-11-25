@@ -58,7 +58,7 @@ pub fn use_key_size(
         let _ = store.scene.read();
         let _ = store.selection.read();
     }
-    let mut error = use_signal(|| None::<String>);
+    let mut error = use_signal(|| None::<(u64, String)>);
     let selected = selected_context.read().clone();
     let current_workspace = workspace();
     let (projection, editable) = project(&runtime, selected.as_ref(), current_workspace)
@@ -68,11 +68,10 @@ pub fn use_key_size(
         selected.map(|s| (s.scope, s.context)),
         projection.as_ref().map(|p| p.selected_ids.clone()),
     );
-    use_effect(use_reactive((&error_scope,), move |_| {
-        if error.peek().is_some() {
-            error.set(None);
-        }
-    }));
+    let error_owner = crate::use_owner_generation(&error_scope);
+    let visible_error = error()
+        .filter(|(owner, _)| *owner == error_owner)
+        .map(|(_, msg)| msg);
 
     let on_resize = use_callback({
         let runtime = runtime.clone();
@@ -89,10 +88,11 @@ pub fn use_key_size(
                 return;
             }
             if !editable {
-                error.set(Some(
+                error.set(Some((
+                    error_owner,
                     "The accepted layout is not ready to edit. Wait for it to save, then retry."
                         .into(),
-                ));
+                )));
                 return;
             }
             let model = runtime.model();
@@ -109,14 +109,14 @@ pub fn use_key_size(
                     axis,
                 ),
             );
-            error.set(result.err());
+            error.set(result.err().map(|msg| (error_owner, msg)));
         }
     });
 
     KeySizeMount {
         projection,
         editable,
-        error: error.read().clone(),
+        error: visible_error,
         on_resize,
     }
 }
