@@ -220,12 +220,11 @@ pub(super) fn begin_place_assembly_on_board(
                     editing.set(None);
                     on_board_placed.call(());
                     workspace.set(Workspace::Layout);
-                    runtime.submit(Event::SelectParts {
-                        operation_id: runtime.operation(),
+                    let _ = runtime.select_parts(
                         part_ids,
-                        range_part_ids: Vec::new(),
-                        mode: boardstudio_application::SelectionMode::Replace,
-                    });
+                        Vec::new(),
+                        boardstudio_application::SelectionMode::Replace,
+                    );
                 }
             }
             Err(message) => feedback.set(Some(message)),

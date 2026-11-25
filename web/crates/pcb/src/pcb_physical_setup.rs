@@ -2,9 +2,7 @@
 mod reassignment_owner;
 
 use crate::{physical_setup::SetupIntent, runtime::Runtime};
-use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, Event, OperationId, Resolution, Scope,
-};
+use boardstudio_application::{AcceptedSnapshot, EditResolver, OperationId, Resolution, Scope};
 use boardstudio_model::model::{EditOperation, HardwareTopology, HardwareTransport, ProjectDoc};
 use boardstudio_web_catalogue::physical_setup::PreparedSetup;
 use boardstudio_web_ui_model::ScopedOwner;
@@ -511,11 +509,7 @@ fn navigate_after_setup(
         accepted.document.id.clone(),
         instance_id.clone(),
     );
-    runtime.submit(Event::Navigate {
-        operation_id: runtime.operation(),
-        board_id,
-        instance_id: Some(instance_id),
-    });
+    let _ = runtime.navigate(board_id, Some(instance_id));
 }
 
 fn fresh_id(document: &ProjectDoc, prefix: &str, operation: u64) -> String {

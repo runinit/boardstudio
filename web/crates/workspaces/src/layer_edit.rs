@@ -88,10 +88,8 @@ pub(crate) fn layer_resolver(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use boardstudio_application::Event;
     use boardstudio_model::model::ProjectDoc;
     use boardstudio_web_runtime::runtime::Runtime;
-    use std::rc::Rc;
 
     #[test]
     fn add_rename_remove_layer_round_trip() {
@@ -104,10 +102,7 @@ mod tests {
             .unwrap(),
         );
         let rt = Runtime::new();
-        rt.submit(Event::Open {
-            operation_id: rt.operation(),
-            document: doc,
-        });
+        let _ = rt.open_project(doc);
         let mut scope = rt.scope().unwrap();
         scope.board_id = "board".into();
         assert!(

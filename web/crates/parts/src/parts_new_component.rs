@@ -283,32 +283,15 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     mod native {
         use super::*;
-        use boardstudio_application::{Event, OperationId, TerminalOutcome};
         use boardstudio_model::model::{PartKind, ProjectDoc};
-        use boardstudio_web_runtime::{operation_outcomes::OutcomeSlot, runtime::Runtime};
+        use boardstudio_web_runtime::runtime::Runtime;
         use std::rc::Rc;
 
         fn open_document(document: ProjectDoc) -> Rc<Runtime> {
             let runtime = Runtime::new();
-            runtime.submit(Event::Open {
-                operation_id: runtime.operation(),
-                document,
-            });
+            let _ = runtime.open_project(document);
             assert!(runtime.model().accepted.is_some());
             runtime
-        }
-
-        /// Submit the event built for a fresh operation. The slot holds its settlement once
-        /// settled; a gated Runtime leaves it empty until the gate is released.
-        fn submit(runtime: &Runtime, event: impl FnOnce(OperationId) -> Event) -> OutcomeSlot {
-            let operation = runtime.operation();
-            let slot = runtime.observe_operation(operation);
-            runtime.submit(event(operation));
-            slot
-        }
-
-        fn settled(slot: &OutcomeSlot) -> Option<TerminalOutcome> {
-            slot.borrow().clone()
         }
 
         fn definitions(runtime: &Runtime) -> Vec<PartDefinition> {
@@ -321,12 +304,8 @@ mod tests {
                 .clone()
         }
 
-        fn create(runtime: &Runtime, base: &str) -> OutcomeSlot {
-            submit(runtime, |operation_id| Event::ResolveEdit {
-                operation_id,
-                label: "parts-new-component".into(),
-                resolver: new_component_resolver(base.into()),
-            })
+        fn create(runtime: &Runtime, base: &str) -> Result<AcceptedSnapshot, String> {
+            runtime.commit("parts-new-component", new_component_resolver(base.into()))
         }
 
         fn existing_definition() -> PartDefinition {
@@ -349,11 +328,7 @@ mod tests {
                 .map(|definition| definition.id.clone())
                 .collect::<Vec<_>>();
 
-            assert_eq!(
-                settled(&create(&runtime, "ui-fresh")),
-                Some(TerminalOutcome::Completed),
-                "the create lands"
-            );
+            create(&runtime, "ui-fresh").expect("the create lands");
             let accepted = runtime.model().accepted.expect("accepted document");
             let created =
                 created_definition("ui-fresh", &known, &accepted.document.definitions).unwrap();
@@ -371,13 +346,13 @@ mod tests {
             assert_eq!(accepted.document.parts, original_parts);
             assert_eq!(accepted.document.boards, original_boards);
 
-            submit(&runtime, |operation_id| Event::Undo { operation_id });
+            runtime.undo().expect("the undo lands");
             assert!(
                 !definitions(&runtime)
                     .iter()
                     .any(|definition| identity_derives_from("ui-fresh", &definition.id))
             );
-            submit(&runtime, |operation_id| Event::Redo { operation_id });
+            runtime.redo().expect("the redo lands");
             assert!(
                 definitions(&runtime)
                     .iter()
@@ -391,14 +366,8 @@ mod tests {
                 "parts-create-test",
                 "Parts create fixture",
             ));
-            assert_eq!(
-                settled(&create(&runtime, "ui-first")),
-                Some(TerminalOutcome::Completed)
-            );
-            assert_eq!(
-                settled(&create(&runtime, "ui-first")),
-                Some(TerminalOutcome::Completed)
-            );
+            create(&runtime, "ui-first").expect("the first create lands");
+            create(&runtime, "ui-first").expect("the second create lands");
             let definitions = definitions(&runtime);
             let ids: Vec<&String> = definitions
                 .iter()

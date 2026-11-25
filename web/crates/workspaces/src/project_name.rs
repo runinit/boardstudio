@@ -48,16 +48,12 @@ pub(crate) fn project_name_resolver(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use boardstudio_application::Event;
     use boardstudio_model::model::{EditOperation, ProjectDoc};
     use std::rc::Rc;
 
     fn open(id: &str, name: &str) -> Rc<Runtime> {
         let runtime = Runtime::new();
-        runtime.submit(Event::Open {
-            operation_id: runtime.operation(),
-            document: ProjectDoc::empty(id, name),
-        });
+        let _ = runtime.open_project(ProjectDoc::empty(id, name));
         runtime
     }
 
@@ -98,11 +94,9 @@ mod tests {
                 if command.target_ids == [accepted.document.id.clone()]
                     && command.operation == (EditOperation::RenameProject { name: "Renamed".into() })
         ));
-        runtime.submit(Event::ResolveEdit {
-            operation_id: runtime.operation(),
-            label: "project-name".into(),
-            resolver,
-        });
+        runtime
+            .commit("project-name", resolver)
+            .expect("rename lands");
         let accepted = runtime.model().accepted.unwrap();
         assert_eq!(accepted.document.name, "Renamed");
         assert_eq!(accepted.document.revision, 1);

@@ -1,7 +1,7 @@
 //! Parts-owned saved assembly list and the first authoring slice of F4.6.
 use crate::parts_custom_definition::replacement_commit;
 use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Event, Lifecycle, Resolution, Scope,
+    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
 };
 use boardstudio_model::model::{
     AssemblyDefinition, AssemblyMember, Asset, EditOperation, Part, PartDefinition, PartModel,
