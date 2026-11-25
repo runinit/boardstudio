@@ -176,9 +176,12 @@ pub fn wheel_handler_with_coalescer(
         };
         w.prevent_default();
         let (vx, vy, vw, vh) = bounds.0;
-        let rect = svg.borrow().as_ref().map(|e| e.get_bounding_client_rect());
+        let rect = svg.borrow().as_ref().and_then(|surface| {
+            let element = crate::dom::Element::from(surface.clone());
+            crate::dom::client_rect(&element)
+        });
         let loc =
-            rect.and_then(|r| pointer_location(&r, w.client_x(), w.client_y(), vx, vy, vw, vh));
+            rect.and_then(|r| pointer_location(r, w.client_x(), w.client_y(), vx, vy, vw, vh));
         let (Some(l), Some(win)) = (loc, web_sys::window()) else {
             return;
         };
@@ -383,10 +386,13 @@ fn zoom_2d_handler(
         let Some(surface) = surface_ref.as_ref() else {
             return;
         };
-        let rect = surface.get_bounding_client_rect();
+        let element = crate::dom::Element::from(surface.clone());
+        let Some(rect) = crate::dom::client_rect(&element) else {
+            return;
+        };
         let (vx, vy, vw, vh) = view;
         let Some(loc) = pointer_location(
-            &rect,
+            rect,
             (cx * 0.5).round() as i32,
             (cy * 0.5).round() as i32,
             vx,

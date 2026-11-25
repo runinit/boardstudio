@@ -552,6 +552,7 @@ version = "0.1.0"
 dependencies = [
  "boardstudio-application",
  "boardstudio-model",
+ "boardstudio-web-host",
  "boardstudio-web-runtime",
  "dioxus",
  "serde_json",

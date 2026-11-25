@@ -31,6 +31,7 @@ pub(crate) mod native_model_mapping;
 mod native_model_mapping_tests;
 pub mod operation_outcomes;
 pub mod parts_preview;
+pub mod platform;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod physical_pcb;
 pub mod portable_archive;

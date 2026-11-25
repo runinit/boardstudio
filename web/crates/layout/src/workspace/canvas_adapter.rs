@@ -282,12 +282,20 @@ pub(crate) fn build_canvas_pointer(
 impl CanvasSurface {
     fn world_pt(&self, p: &web_sys::PointerEvent) -> Option<Vec2> {
         let (x, y, w, h) = self.bounds.0;
-        coordinates(&self.svg, p, x, y, w, h)
+        let borrowed = self.svg.borrow();
+        let element = borrowed
+            .as_ref()
+            .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
+        coordinates(element.as_ref(), p.client_x(), p.client_y(), x, y, w, h)
     }
 
     fn world_scaled(&self, p: &web_sys::PointerEvent) -> Option<(Vec2, f64)> {
         let (x, y, w, h) = self.bounds.0;
-        coordinates_with_scale(&self.svg, p, x, y, w, h)
+        let borrowed = self.svg.borrow();
+        let element = borrowed
+            .as_ref()
+            .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
+        coordinates_with_scale(element.as_ref(), p.client_x(), p.client_y(), x, y, w, h)
     }
 
     fn scope_ok(&self) -> bool {

@@ -202,8 +202,12 @@ pub(super) fn part_pointer_down(
         {
             return;
         }
+        let borrowed = svg.borrow();
+        let element = borrowed
+            .as_ref()
+            .map(|surface| boardstudio_web_host::dom::Element::from(surface.clone()));
         let Some(origin) = coordinates_at(
-            &svg,
+            element.as_ref(),
             request.client_x,
             request.client_y,
             view_x,

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Browser host services for the BoardStudio page.
 
+pub mod dom;
+
 #[cfg(all(target_arch = "wasm32", feature = "page"))]
 pub mod host;
 

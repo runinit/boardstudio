@@ -4,55 +4,45 @@
 //!
 //! Browser-only modules are `wasm32`-only; the rest also compile natively so their
 //! unit tests run under `cargo test`.
-/// RAII DOM listener: attaches in `listen`, detaches on drop (replaces
-/// `Closure::wrap` + manual `use_drop`; mirrors `host::renderer_host::Listener`).
-#[cfg(target_arch = "wasm32")]
-pub struct DomEventListener {
-    target: web_sys::EventTarget,
-    name: &'static str,
-    callback: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
-    capture: bool,
-}
+pub use boardstudio_web_host::dom::DomEventListener;
 
-#[cfg(target_arch = "wasm32")]
-impl DomEventListener {
-    /// Attach `handler`; `None` when the browser rejects the listener.
-    pub fn listen(
-        target: &web_sys::EventTarget,
-        name: &'static str,
-        capture: bool,
-        handler: impl FnMut(web_sys::Event) + 'static,
-    ) -> Option<Self> {
-        let callback = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(handler);
-        let function = wasm_bindgen::JsCast::unchecked_ref(callback.as_ref());
-        let attached = if capture {
-            target.add_event_listener_with_callback_and_bool(name, function, true)
-        } else {
-            target.add_event_listener_with_callback(name, function)
-        };
-        attached.ok().map(|()| Self {
-            target: target.clone(),
-            name,
-            callback,
-            capture,
-        })
-    }
-}
+/// DOM facade re-export plus Dioxus raw-event helpers. The `raw_*` helpers
+/// shadow the `web_sys`-based host functions so UI crates pass Dioxus events
+/// without `cfg` (wasm downcasts via `try_as_web_event`, native no-ops).
+pub mod dom {
+    pub use boardstudio_web_host::dom::*;
 
-#[cfg(target_arch = "wasm32")]
-impl Drop for DomEventListener {
-    fn drop(&mut self) {
-        let function = wasm_bindgen::JsCast::unchecked_ref(self.callback.as_ref());
-        if self.capture {
-            let _ = self
-                .target
-                .remove_event_listener_with_callback_and_bool(self.name, function, true);
-        } else {
-            let _ = self
-                .target
-                .remove_event_listener_with_callback(self.name, function);
+    #[cfg(target_arch = "wasm32")]
+    pub fn raw_stop_propagation<T>(event: &dioxus::prelude::Event<T>)
+    where
+        T: dioxus_web::WebEventExt + 'static,
+        T::WebEvent: wasm_bindgen::JsCast,
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(raw) = event.data().try_as_web_event() {
+            let base: &web_sys::Event = raw.unchecked_ref();
+            boardstudio_web_host::dom::raw_stop_propagation(base);
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn raw_stop_propagation<T>(_: &dioxus::prelude::Event<T>) {}
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn raw_prevent_default<T>(event: &dioxus::prelude::Event<T>)
+    where
+        T: dioxus_web::WebEventExt + 'static,
+        T::WebEvent: wasm_bindgen::JsCast,
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(raw) = event.data().try_as_web_event() {
+            let base: &web_sys::Event = raw.unchecked_ref();
+            boardstudio_web_host::dom::raw_prevent_default(base);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn raw_prevent_default<T>(_: &dioxus::prelude::Event<T>) {}
 }
 
 /// Distinguish a return to a previous owner from the original editing session.
@@ -90,7 +80,6 @@ pub mod footprint_graphics;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod generator_preview_defaults;
 pub mod inspector_fields;
-#[cfg(target_arch = "wasm32")]
 pub mod keyboard;
 /// Canonical browser `JsValue` error text, re-exported from `host` so presenters
 /// share one copy without depending on `host` directly.

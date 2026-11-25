@@ -423,7 +423,19 @@ fn selection_anchor(
                                     }
                                     pointer.prevent_default();
                                     pointer.stop_propagation();
-                                    if let Some(origin) = coordinates(&svg, &pointer, view_x, view_y, width, height) {
+                                    let borrowed = svg.borrow();
+                                    let element = borrowed.as_ref().map(|surface| {
+                                        boardstudio_web_ui_shared::dom::Element::from(surface.clone())
+                                    });
+                                    if let Some(origin) = coordinates(
+                                        element.as_ref(),
+                                        pointer.client_x(),
+                                        pointer.client_y(),
+                                        view_x,
+                                        view_y,
+                                        width,
+                                        height,
+                                    ) {
                                         capture_selected_part_drag(arbiter, &pointer, &scope, origin, &runtime, &svg);
                                     }
                                 },

@@ -33,7 +33,6 @@ pub mod wiring;
 
 #[cfg(target_arch = "wasm32")]
 pub mod selection;
-#[cfg(target_arch = "wasm32")]
 pub mod svg_coordinates;
 
 mod workspace;

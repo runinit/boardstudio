@@ -182,7 +182,19 @@ struct RailView {
 impl RailView {
     fn world_pt(&self, ptr: &web_sys::PointerEvent) -> Option<(Vec2, f64)> {
         let (x, y, w, h) = self.view;
-        crate::presentation::coordinates_with_scale(&self.surface, ptr, x, y, w, h)
+        let borrowed = self.surface.borrow();
+        let element = borrowed
+            .as_ref()
+            .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
+        crate::presentation::coordinates_with_scale(
+            element.as_ref(),
+            ptr.client_x(),
+            ptr.client_y(),
+            x,
+            y,
+            w,
+            h,
+        )
     }
     fn set_popup(&self, pt: Vec2) {
         let mut ch = self.chrome;

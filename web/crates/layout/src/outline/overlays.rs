@@ -115,8 +115,18 @@ struct PointOverlayCtx {
 }
 
 fn move_outline_point(ctx: &PointOverlayCtx, pointer: &web_sys::PointerEvent) {
+    let borrowed = ctx.svg.borrow();
+    let element = borrowed
+        .as_ref()
+        .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
     let Some(at) = crate::coordinates(
-        &ctx.svg, pointer, ctx.view.0, ctx.view.1, ctx.view.2, ctx.view.3,
+        element.as_ref(),
+        pointer.client_x(),
+        pointer.client_y(),
+        ctx.view.0,
+        ctx.view.1,
+        ctx.view.2,
+        ctx.view.3,
     ) else {
         return;
     };
@@ -166,9 +176,19 @@ fn finish_outline_point(
     pointer: &web_sys::PointerEvent,
     mut active: ActiveOutlineDrag,
 ) {
+    let borrowed = ctx.svg.borrow();
+    let element = borrowed
+        .as_ref()
+        .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
     if (active.moved || active.start_client != client_point(pointer))
         && let Some(at) = crate::coordinates(
-            &ctx.svg, pointer, ctx.view.0, ctx.view.1, ctx.view.2, ctx.view.3,
+            element.as_ref(),
+            pointer.client_x(),
+            pointer.client_y(),
+            ctx.view.0,
+            ctx.view.1,
+            ctx.view.2,
+            ctx.view.3,
         )
     {
         let options = snap_options(&ctx.svg, ctx.view.2, &ctx.snap, pointer.alt_key());
@@ -539,7 +559,19 @@ pub fn OutlineDraftCanvasOverlay(
                 onpointerdown: move |event: PointerEvent| {
                     let Some(pointer) = event.data().try_as_web_event() else { return; };
                     if !enabled || pointer.button() != 0 || arbiter.current().is_some() { return; }
-                    let Some(at) = crate::coordinates(&svg, &pointer, view_x, view_y, width, height) else { return; };
+                    let borrowed = svg.borrow();
+                    let element = borrowed.as_ref().map(|surface| {
+                        boardstudio_web_ui_shared::dom::Element::from(surface.clone())
+                    });
+                    let Some(at) = crate::coordinates(
+                        element.as_ref(),
+                        pointer.client_x(),
+                        pointer.client_y(),
+                        view_x,
+                        view_y,
+                        width,
+                        height,
+                    ) else { return; };
                     let path_points = canvas_ui.read().drawing_points.clone();
                     let context = crate::presentation::outline_snapping::Context { anchor: path_points.last().copied(), previous: path_points.iter().rev().nth(1).copied(), exclude: None, neighbor: None };
                     let px = svg.borrow().as_ref().map(|surface| surface.get_bounding_client_rect().width()).unwrap_or(1.0).max(1.0);
