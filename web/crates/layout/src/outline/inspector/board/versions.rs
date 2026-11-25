@@ -7,22 +7,23 @@ pub(super) fn version_controls(
     active_choice: Option<&OutlineVersionChoice>,
     active_ownership: OutlineVersionOwnership,
 ) -> Element {
-    let projection = &view.projection;
+    let session = &view.outline.session;
+    let versions = &view.outline.versions;
     let active_selection = view.active_selection;
-    let mut version_ui = projection.ui.version_ui;
+    let mut version_ui = session.ui.version_ui;
     let name_draft = version_ui.read().version_name_draft.clone();
-    let active_version = projection.active_version_id.clone();
-    let accepted_name = projection.version_name.clone();
+    let active_version = versions.active_version_id.clone();
+    let accepted_name = versions.version_name.clone();
     let name_failure = version_ui.read().version_name_failure.clone();
-    let enabled = projection.enabled;
+    let enabled = session.enabled;
     let active_problem = active_choice.filter(|item| item.problem_message.is_some());
     // Alternatives that cannot resolve are listed without pretending the active outline
     // is blocked: Core decides the affected exports and the current output stays valid.
-    let blocked_alternatives = projection
+    let blocked_alternatives = versions
         .versions
         .iter()
         .filter(|item| item.problem_message.is_some())
-        .filter(|item| Some(&item.id) != projection.active_version_id.as_ref())
+        .filter(|item| Some(&item.id) != versions.active_version_id.as_ref())
         .cloned()
         .collect::<Vec<_>>();
     rsx! {
@@ -31,7 +32,7 @@ pub(super) fn version_controls(
             value: active_selection().unwrap_or_default(),
             options: std::iter::once(("".to_owned(), "Generated".to_owned()))
                 .chain(
-                    projection
+                    versions
                         .versions
                         .iter()
                         .map(|item| (item.id.clone(), item.label())),
@@ -40,9 +41,9 @@ pub(super) fn version_controls(
             aria_label: "Active outline",
             disabled: !enabled,
             on_commit: {
-                let projection = projection.clone();
+                let session = session.clone();
                 move |value: String| {
-                    projection.dispatch(OutlineActionKind::Activate {
+                    session.dispatch(OutlineActionKind::Activate {
                         version_id: (!value.is_empty()).then_some(value),
                     });
                 }
@@ -64,12 +65,12 @@ pub(super) fn version_controls(
                         onblur: {
                             let version_id = version_id.clone();
                             let accepted_name = accepted_name.clone();
-                            let projection = projection.clone();
+                            let session = session.clone();
                             move |_| {
                                 let name = version_ui.read().version_name_draft.trim().to_owned();
                                 version_ui.write().version_name_draft = name.clone();
                                 if !name.is_empty() && name.len() <= 120 && name != accepted_name {
-                                    projection.update(OutlineEdit::RenameVersion { version_id: version_id.clone(), name });
+                                    session.update(OutlineEdit::RenameVersion { version_id: version_id.clone(), name });
                                 }
                             }
                         },
@@ -129,12 +130,12 @@ pub(super) fn version_controls(
                     }
             }
         }
-        if !projection.has_generated && projection.active_version_id.is_none() {
+        if !versions.has_generated && versions.active_version_id.is_none() {
             Button { variant: ButtonVariant::Secondary,
     disabled: !enabled,
     onclick: {
-            let projection = projection.clone();
-            move |_| projection.update(OutlineEdit::CreateAutomatic)
+            let session = session.clone();
+            move |_| session.update(OutlineEdit::CreateAutomatic)
         },
 
                 "Generate automatic outline"

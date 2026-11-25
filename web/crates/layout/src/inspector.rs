@@ -18,9 +18,10 @@ pub use companion_placement::{
     CompanionPlacementProjection,
 };
 pub use layout_component_inspector::{
-    ComponentPositionAxis, LayoutComponentInspector, LayoutComponentInspectorAction,
-    LayoutComponentInspectorLifetime, LayoutComponentInspectorOwner,
-    LayoutComponentInspectorOwnerKey, LayoutComponentInspectorProjection,
+    ComponentHeader, ComponentInspectorView, ComponentLayoutBinding, ComponentPosition,
+    ComponentPositionAxis, ComponentRelations, LayoutComponentInspector,
+    LayoutComponentInspectorAction, LayoutComponentInspectorLifetime,
+    LayoutComponentInspectorOwner, LayoutComponentInspectorOwnerKey,
 };
 
 fn parse_axis(raw: &str, label: &str) -> Result<f64, String> {

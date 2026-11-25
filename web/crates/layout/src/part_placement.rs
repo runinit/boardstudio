@@ -324,12 +324,12 @@ mod browser {
     use crate::parts::{PartsQuery, PartsSelection};
     use crate::runtime::Runtime;
     use crate::selection::SelectionAdapter;
-    use crate::setup_guide::{SetupGuidePreferences, SetupGuideStage};
     use boardstudio_application::{
         AcceptedSnapshot, Durability, Lifecycle, ReadModel, Scope, SelectionMode,
     };
     use boardstudio_model::model::{PartDefinition, PartKind, ProjectDoc, Vec2};
     use boardstudio_web_ui_model::Workspace;
+    use boardstudio_web_ui_model::setup_guide::{SetupGuidePreferences, SetupGuideStage};
     use boardstudio_web_ui_model::tree::{ScopedTreeContext, TreeContext};
     use dioxus::prelude::*;
     use std::{

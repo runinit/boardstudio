@@ -16,7 +16,7 @@ fn fixture() -> Element {
     let mut has_selection = use_signal(|| true);
     let mut canvas_clicks = use_signal(|| 0);
     let mut snap_calls = use_signal(|| 0);
-    let transform = LayoutTransformMenuMount {
+    let transform = LayoutTransformActions {
         properties_available: has_selection(),
         column_available: has_selection(),
         row_available: has_selection(),
@@ -48,7 +48,7 @@ fn fixture() -> Element {
             LayoutCommandPill {
                 command_label: "Layout commands", menu_owner_key: "fixture", open_menu,
                 selection_kind: kind(), snap_settings: settings(), transform,
-                align: LayoutAlignMount {
+                align: LayoutAlignState {
                     references: (0..reference_count()).map(|i| AlignReference { id: i.to_string(), label: format!("Reference {i}") }).collect(),
                     selected_reference: Some(reference()), enabled: false,
                     disabled_reason: Some("Select a part to align.".into()),

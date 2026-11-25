@@ -10,18 +10,18 @@ mod settings;
 mod versions;
 
 /// Build an `on_commit` closure that maps the committed value to one outline
-/// settings edit directly through the projection.
+/// settings edit directly through the outline session.
 pub(super) fn commit_setting<T>(
-    projection: OutlineInspectorProjection,
+    session: OutlineSession,
     edit: impl Fn(T) -> OutlineEdit,
 ) -> impl Fn(T) {
-    move |value| projection.update(edit(value))
+    move |value| session.update(edit(value))
 }
 
 /// Build an `on_commit` closure that rewrites one saved feature: the committed
 /// value mutates a copy of `before`, then the before/after pair is submitted.
 pub(super) fn commit_feature_edit(
-    projection: OutlineInspectorProjection,
+    session: OutlineSession,
     before: OutlineFeature,
     version_id: Option<String>,
     mutate: impl Fn(&mut OutlineFeature, f64),
@@ -29,7 +29,7 @@ pub(super) fn commit_feature_edit(
     move |value| {
         let mut after = before.clone();
         mutate(&mut after, value);
-        projection.dispatch(OutlineActionKind::SetFeature {
+        session.dispatch(OutlineActionKind::SetFeature {
             version_id: version_id.clone(),
             before: before.clone(),
             after,
@@ -38,7 +38,7 @@ pub(super) fn commit_feature_edit(
 }
 
 pub(super) struct BoardInspectorView {
-    pub(super) projection: OutlineInspectorProjection,
+    pub(super) outline: OutlineInspectorData,
     pub(super) draft_serial: Signal<u64>,
     pub(super) active_selection: Memo<Option<String>>,
     pub(super) corner_selection: Memo<Option<String>>,
@@ -46,33 +46,36 @@ pub(super) struct BoardInspectorView {
 }
 
 pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
-    let projection = &view.projection;
-    let contour_view = contour_preview(&projection.contours);
-    let mut perimeter_open = projection.ui.editing_points;
-    let mut canvas_ui = projection.ui.canvas_ui;
-    let enabled = projection.enabled;
-    let active_choice = projection
+    let outline = &view.outline;
+    let session = &outline.session;
+    let versions = &outline.versions;
+    let geometry = &outline.geometry;
+    let contour_view = contour_preview(&geometry.contours);
+    let mut perimeter_open = session.ui.editing_points;
+    let mut canvas_ui = session.ui.canvas_ui;
+    let enabled = session.enabled;
+    let active_choice = versions
         .versions
         .iter()
-        .find(|item| Some(&item.id) == projection.active_version_id.as_ref());
+        .find(|item| Some(&item.id) == versions.active_version_id.as_ref());
     let active_ownership =
         active_choice.map_or(OutlineVersionOwnership::Generated, |item| item.ownership);
-    let copy_projection = projection.clone();
-    let freeze_projection = projection.clone();
-    let refine_projection = projection.clone();
-    let delete_projection = projection.clone();
-    let can_freeze = projection.has_linked_active_version();
-    let can_refine = projection.has_generated && projection.active_version_id.is_none();
-    let delete_version_id = projection.active_version_id.clone();
+    let copy_session = session.clone();
+    let freeze_session = session.clone();
+    let refine_session = session.clone();
+    let delete_session = session.clone();
+    let can_freeze = versions.has_linked_active_version();
+    let can_refine = versions.has_generated && versions.active_version_id.is_none();
+    let delete_version_id = versions.active_version_id.clone();
     rsx! {
         section { class: "border-b border-border px-4 py-3.5 [&>p]:my-2 [&>p]:text-muted-foreground", "aria-label": "Board outline",
         onkeydown: crate::objects::stop_space_pan,
             div { class: "flex items-center justify-between gap-2",
                 h2 { class: "m-0 text-[16px]! font-semibold!", "Board outline" }
-                span { class: "text-muted-foreground text-xs", "{projection.board_name}" }
+                span { class: "text-muted-foreground text-xs", "{session.board_name}" }
             }
             p { "{ownership_summary(active_ownership)}" }
-            p { "{projection.contours.len()} accepted contours" }
+            p { "{geometry.contours.len()} accepted contours" }
             if let Some((view_box, paths)) = contour_view {
                 svg {
                     class: "my-3 block h-[150px] w-full border border-border bg-canvas",
@@ -94,7 +97,7 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                 {versions::version_controls(&view, active_choice, active_ownership)}
                 {settings::outline_settings(&view, active_ownership)}
             }
-            if projection.perimeter.as_ref().is_some_and(|perimeter| perimeter.points.len() >= 3) {
+            if geometry.perimeter.as_ref().is_some_and(|perimeter| perimeter.points.len() >= 3) {
                 Button { variant: ButtonVariant::Secondary,
     button_type: "button",
     disabled: !enabled,
@@ -111,7 +114,7 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                 class: "mt-4 grid gap-2 border-t border-border pt-3 [&_h3]:m-0 [&_h3]:text-xs [&>p]:m-0 [&>p]:text-xs [&>p]:text-muted-foreground",
                 "aria-label": "Manual geometry",
                 h3 { "Manual geometry" }
-                {features::manual_features(projection)}
+                {features::manual_features(session, versions, geometry)}
                 {connections::connection_controls(&view)}
                 {drawing::drawing_controls(&view)}
             }
@@ -119,18 +122,18 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                 Button {
                     variant: ButtonVariant::Secondary,
                     button_type: "button",
-                    disabled: !projection.enabled,
-                    onclick: move |_| copy_projection.dispatch(OutlineActionKind::Copy),
+                    disabled: !session.enabled,
+                    onclick: move |_| copy_session.dispatch(OutlineActionKind::Copy),
                     "Copy outline"
                 }
                 if can_freeze {
                     Button {
                         variant: ButtonVariant::Secondary,
                         button_type: "button",
-                        disabled: !projection.enabled,
+                        disabled: !session.enabled,
                         onclick: {
-                            let version_id = projection.active_version_id.clone().unwrap_or_default();
-                            move |_| freeze_projection.dispatch(OutlineActionKind::Freeze { version_id: version_id.clone() })
+                            let version_id = versions.active_version_id.clone().unwrap_or_default();
+                            move |_| freeze_session.dispatch(OutlineActionKind::Freeze { version_id: version_id.clone() })
                         },
 
                         "Freeze into an edited copy"
@@ -141,8 +144,8 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                     Button {
                         variant: ButtonVariant::Secondary,
                         button_type: "button",
-                        disabled: !projection.enabled,
-                        onclick: move |_| refine_projection.dispatch(OutlineActionKind::Refine),
+                        disabled: !session.enabled,
+                        onclick: move |_| refine_session.dispatch(OutlineActionKind::Refine),
 
                         "Refine outline"
 
@@ -152,13 +155,13 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                     Button {
                         variant: ButtonVariant::Secondary,
                         button_type: "button",
-                        disabled: !projection.enabled,
-                        onclick: move |_| delete_projection.dispatch(OutlineActionKind::Delete { version_id: version_id.clone() }),
+                        disabled: !session.enabled,
+                        onclick: move |_| delete_session.dispatch(OutlineActionKind::Delete { version_id: version_id.clone() }),
                         "Delete outline"
                     }
                 }
             }
-            if let Some(message) = projection
+            if let Some(message) = session
                 .feedback
                 .as_ref()
                 .and_then(|feedback| feedback.message.as_ref())

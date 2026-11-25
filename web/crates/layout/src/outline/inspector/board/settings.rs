@@ -5,18 +5,20 @@ pub(super) fn outline_settings(
     view: &BoardInspectorView,
     active_ownership: OutlineVersionOwnership,
 ) -> Element {
-    let projection = &view.projection;
+    let session = &view.outline.session;
+    let versions = &view.outline.versions;
+    let settings = &view.outline.settings;
     let corner_selection = view.corner_selection;
-    let enabled = projection.enabled;
+    let enabled = session.enabled;
     // Margin, bridge width and cleanup belong to an envelope, which Generated and a linked
     // refinement have and an edited (fixed) copy does not.
     let envelope_editable = active_ownership != OutlineVersionOwnership::Edited;
-    let size_label: &'static str = match projection.settings.corners {
+    let size_label: &'static str = match settings.settings.corners {
         CornerStyle::Fillet => "Fillet radius",
         _ => "Chamfer size",
     };
     rsx! {
-        if projection.has_generated || projection.active_version_id.is_some() {
+        if versions.has_generated || versions.active_version_id.is_some() {
             {
                 let id = format!("layout-choice-{}-Outline-corners", dioxus::core::current_scope_id().0);
                 rsx! {
@@ -25,7 +27,7 @@ pub(super) fn outline_settings(
                         value: corner_selection().unwrap_or_default(), disabled: !enabled,
                         options: vec![("sharp".into(), "Sharp".into()), ("fillet".into(), "Fillet".into()), ("chamfer".into(), "Chamfer".into())],
                         on_commit: commit_setting(
-                            projection.clone(),
+                            session.clone(),
                             |choice: String| match choice.as_str() {
                                 "fillet" => OutlineEdit::SetCorners(CornerStyle::Fillet),
                                 "chamfer" => OutlineEdit::SetCorners(CornerStyle::Chamfer),
@@ -35,43 +37,43 @@ pub(super) fn outline_settings(
                     }
                 }
             }
-            if projection.settings.corners != CornerStyle::Sharp {
+            if settings.settings.corners != CornerStyle::Sharp {
                 OutlineDimension {
                     label: size_label,
-                    value: projection.settings.size,
+                    value: settings.settings.size,
                     minimum: 0.0,
                     editable: enabled,
                     on_commit: commit_setting(
-                        projection.clone(),
+                        session.clone(),
                         OutlineEdit::SetSize,
                     ),
                 }
             }
             if envelope_editable {
-                if let Some(margin) = projection.envelope_margin {
+                if let Some(margin) = settings.envelope_margin {
                     OutlineDimension {
                         label: "Outline margin",
                         value: margin,
                         minimum: 0.0,
                         editable: enabled,
                         on_commit: commit_setting(
-                            projection.clone(),
+                            session.clone(),
                             OutlineEdit::SetMargin,
                         ),
                     }
                 }
                 OutlineDimension {
                     label: "Bridge width",
-                    value: projection.settings.bridge_width,
+                    value: settings.settings.bridge_width,
                     minimum: 0.001,
                     editable: enabled,
                     on_commit: commit_setting(
-                        projection.clone(),
+                        session.clone(),
                         OutlineEdit::SetBridgeWidth,
                     ),
                 }
             }
-            if projection.active_version_id.is_none() && !projection.gaps.is_empty() {
+            if versions.active_version_id.is_none() && !settings.gaps.is_empty() {
                 fieldset {
                     class: "m-0 grid min-w-0 gap-[9px] border border-border p-2.5 text-foreground [&_legend]:px-1 [&_legend]:font-semibold [&>p]:m-0 [&>p]:text-xs [&>p]:text-muted-foreground",
                     disabled: !enabled,
@@ -79,7 +81,7 @@ pub(super) fn outline_settings(
                     p {
                         "Keep gap preserves an intentional recess and follows its source components."
                     }
-                    for (index, gap) in projection.gaps.iter().enumerate() {
+                    for (index, gap) in settings.gaps.iter().enumerate() {
                         div { class: "flex items-center justify-between gap-2",
                             Button { variant: ButtonVariant::Secondary,
     class: "flex-1 text-left",
@@ -87,9 +89,9 @@ pub(super) fn outline_settings(
     aria_label: "Show gap {index + 1}",
     disabled: !enabled,
     onclick: {
-                            let projection = projection.clone();
+                            let session = session.clone();
                             let gap_id = gap.id.clone();
-                            move |_| projection.dispatch(OutlineActionKind::FocusGap {
+                            move |_| session.dispatch(OutlineActionKind::FocusGap {
                                 gap_id: gap_id.clone(),
                             })
                         },
@@ -118,7 +120,7 @@ pub(super) fn outline_settings(
                                             on_checked_change: {
                                                 let gap_id = gap.id.clone();
                                                 commit_setting(
-                                                    projection.clone(),
+                                                    session.clone(),
                                                     move |checked: CheckboxState| {
                                                         OutlineEdit::SetProtectedGap {
                                                             gap_id: gap_id.clone(),
@@ -152,14 +154,14 @@ pub(super) fn outline_settings(
                                     id: check_id.clone(),
                                     aria_label: "Automatic gap cleanup",
                                     checked: Some(
-                                        if projection.repair.enabled {
+                                        if settings.repair.enabled {
                                             CheckboxState::Checked
                                         } else {
                                             CheckboxState::Unchecked
                                         },
                                     ),
                                     on_checked_change: commit_setting(
-                                        projection.clone(),
+                                        session.clone(),
                                         |checked: CheckboxState| {
                                             OutlineEdit::SetRepairEnabled(bool::from(checked))
                                         },
@@ -172,48 +174,48 @@ pub(super) fn outline_settings(
                     }
                     OutlineDimension {
                         label: "Maximum gap span",
-                        value: projection.repair.maximum_gap_span,
+                        value: settings.repair.maximum_gap_span,
                         minimum: 0.0,
                         editable: enabled,
                         on_commit: commit_setting(
-                            projection.clone(),
+                            session.clone(),
                             OutlineEdit::SetMaximumGapSpan,
                         ),
                     }
                 }
                 OutlineDimension {
                     label: "Minimum connection width",
-                    value: projection.repair.minimum_connection_width,
+                    value: settings.repair.minimum_connection_width,
                     minimum: 0.0,
                     editable: enabled,
                     on_commit: commit_setting(
-                        projection.clone(),
+                        session.clone(),
                         OutlineEdit::SetMinimumConnectionWidth,
                     ),
                 }
                 OutlineDimension {
                     label: "PCB edge clearance",
-                    value: projection.repair.edge_clearance,
+                    value: settings.repair.edge_clearance,
                     minimum: 0.0,
                     editable: enabled,
                     on_commit: commit_setting(
-                        projection.clone(),
+                        session.clone(),
                         OutlineEdit::SetEdgeClearance,
                     ),
                 }
                 p {
                     "Support and clearance findings block affected fabrication exports. Editing and project saving stay available."
                 }
-                if projection.active_version_id.is_none() {
-                    for (index, gap) in projection.repair.keep_gaps.iter().enumerate() {
+                if versions.active_version_id.is_none() {
+                    for (index, gap) in settings.repair.keep_gaps.iter().enumerate() {
                         Button { variant: ButtonVariant::Secondary,
     class: "min-h-8 justify-self-start",
     aria_label: "Remove protected gap {index + 1}",
     disabled: !enabled,
     onclick: {
                         let gap_id = gap.id.clone();
-                        let projection = projection.clone();
-                        move |_| projection.update(OutlineEdit::RemoveProtectedGap { gap_id: gap_id.clone() })
+                        let session = session.clone();
+                        move |_| session.update(OutlineEdit::RemoveProtectedGap { gap_id: gap_id.clone() })
                     },
 
                             "Remove protected gap {index + 1}"

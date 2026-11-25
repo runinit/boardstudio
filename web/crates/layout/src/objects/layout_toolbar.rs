@@ -132,7 +132,7 @@ fn use_layout_palette_commands(
     on_kind: EventHandler<LayoutSelectionKind>,
     on_snap: EventHandler<LayoutSnapIntent>,
     snap: ReadSignal<LayoutSnapSettings>,
-    t: &super::layout_rail_menu::LayoutTransformMenuMount,
+    t: &super::layout_rail_menu::LayoutTransformActions,
 ) {
     use LayoutCommandMenu as M;
     use LayoutSelectionKind as K;
@@ -202,8 +202,8 @@ pub fn LayoutCommandPill(
     open_menu: Signal<Option<LayoutCommandMenu>>,
     selection_kind: LayoutSelectionKind,
     snap_settings: ReadSignal<LayoutSnapSettings>,
-    transform: super::layout_rail_menu::LayoutTransformMenuMount,
-    align: super::layout_align::LayoutAlignMount,
+    transform: super::layout_rail_menu::LayoutTransformActions,
+    align: super::layout_align::LayoutAlignState,
     show_relationships: bool,
     on_selection_kind: EventHandler<LayoutSelectionKind>,
     on_snap_intent: EventHandler<LayoutSnapIntent>,
@@ -283,7 +283,7 @@ pub fn LayoutCommandPill(
                                     attributes: vec![onmounted(move |_| if open_menu() == Some(LayoutCommandMenu::Select) && kind == selection_kind { focus_layout_popup(&format!("m1-layout-scope-panel-{}", kind.label())); })],
                                     {popup_header(format!("{} actions", kind.label()), format!("Close {} actions", kind.label()), open_menu, LayoutCommandMenu::Select)}
                                     if has_actions {
-                                        super::layout_rail_menu::LayoutContextActionToolbar { mount: transform.clone(), open_menu, selection_kind: kind }
+                                        super::layout_rail_menu::LayoutContextActionToolbar { actions: transform.clone(), open_menu, selection_kind: kind }
                                     } else {
                                         Callout { "Select a {kind.label().to_lowercase()} on the canvas to edit it." }
                                         Button { variant: ButtonVariant::Secondary, onclick: { let t = transform.clone(); move |_| { t.on_show_properties.call(()); close_layout_command_menu(open_menu, LayoutCommandMenu::Select); } }, "Open Inspector" }
@@ -297,14 +297,14 @@ pub fn LayoutCommandPill(
             div { class: "layout-context-strip",
                 div { class: "layout-action-slot",
                     if has_selection_context {
-                        super::layout_rail_menu::LayoutContextActionToolbar { mount: transform.clone(), open_menu, selection_kind }
+                        super::layout_rail_menu::LayoutContextActionToolbar { actions: transform.clone(), open_menu, selection_kind }
                     }
                 }
                 div { class: "layout-menu-actions", role: "group", aria_label: "Selection actions",
                     super::layout_align::LayoutAlignToolbar {
-                        mount: align, open_menu, show_relationships, has_selection_context, on_show_relationships,
+                        align, open_menu, show_relationships, has_selection_context, on_show_relationships,
                     }
-                    super::layout_rail_menu::LayoutTransformToolbar { open_menu, mount: transform, selection_kind }
+                    super::layout_rail_menu::LayoutTransformToolbar { open_menu, actions: transform, selection_kind }
                     if !snap_in_dock {
                         LayoutCommandPopup {
                             open_menu, menu: LayoutCommandMenu::Snap, label: "Snap settings",

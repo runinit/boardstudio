@@ -49,7 +49,7 @@ pub struct DepartureControl {
 /// What the transform inspector and the canvas controls need: the runtime, the selection they
 /// edit, the splay scope the user chose and the canvas multi-pick draft.
 #[derive(Clone, PartialEq)]
-pub struct MatrixTransformInspectorMount {
+pub struct MatrixTransformController {
     pub runtime: LayoutTransformRuntime,
     pub selected: Option<ScopedTreeContext>,
     pub splay_affect: Signal<MatrixSplayAffect>,
@@ -64,7 +64,7 @@ pub fn use_workspace_matrix_transform(
     runtime: std::rc::Rc<crate::runtime::Runtime>,
     selected: Signal<Option<ScopedTreeContext>>,
     splay_affect: Signal<MatrixSplayAffect>,
-) -> MatrixTransformInspectorMount {
+) -> MatrixTransformController {
     let catalogue = use_signal(Vec::<PartDefinition>::new);
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.document.read();
@@ -83,7 +83,7 @@ pub fn use_workspace_matrix_transform(
             }
         });
     }));
-    MatrixTransformInspectorMount {
+    MatrixTransformController {
         runtime: LayoutTransformRuntime(runtime),
         selected: selected.read().clone(),
         splay_affect,
@@ -92,7 +92,7 @@ pub fn use_workspace_matrix_transform(
     }
 }
 
-impl MatrixTransformInspectorMount {
+impl MatrixTransformController {
     pub(super) fn parts(&self) -> Option<(String, TreeContext, MatrixTransformFields)> {
         let selected = self.selected.as_ref()?;
         let scope = self.runtime.0.scope().filter(|s| s == &selected.scope)?;
@@ -541,19 +541,19 @@ pub(super) fn transform_fields(
 }
 
 pub(super) fn number(
-    mount: &MatrixTransformInspectorMount,
+    controller: &MatrixTransformController,
     field: Field,
     label: &'static str,
     unit: &'static str,
     value: f64,
     error: Signal<Option<String>>,
 ) -> Element {
-    rsx! { TransformNumber { key: "{field:?}", mount: mount.clone(), field, label, unit, value, error } }
+    rsx! { TransformNumber { key: "{field:?}", controller: controller.clone(), field, label, unit, value, error } }
 }
 
 #[component]
 fn TransformNumber(
-    mount: MatrixTransformInspectorMount,
+    controller: MatrixTransformController,
     field: Field,
     label: &'static str,
     unit: &'static str,
@@ -564,10 +564,11 @@ fn TransformNumber(
     let source = try_use_context::<Option<FieldPreviewSource>>().flatten();
     let shown = use_signal(Vec::<String>::new);
     let show = {
-        let mount = mount.clone();
+        let controller = controller.clone();
         move || {
             let mut shown = shown;
-            let (Some(p), Some(s), Some((_, ctx, _))) = (preview, &source, mount.parts()) else {
+            let (Some(p), Some(s), Some((_, ctx, _))) = (preview, &source, controller.parts())
+            else {
                 return;
             };
             if let Some(f) = field_preview(
@@ -575,7 +576,7 @@ fn TransformNumber(
                 &s.scene.matrix_scenes,
                 &ctx,
                 field,
-                (mount.splay_affect)(),
+                (controller.splay_affect)(),
             ) {
                 shown.set(f.parts.clone());
                 p.show(FieldPreviewState {
@@ -596,37 +597,37 @@ fn TransformNumber(
         div { "data-transform-number": "true",
             onpointerenter: { let show = show.clone(); move |_| show() }, onpointerleave: move |_| release(),
             onfocusin: move |_| show(), onfocusout: move |_| release(),
-            NumericField { label, unit, value: displayed, precision: 4, on_commit: move |next| error.set(mount.edit(field, Value::Number(next)).err()) }
+            NumericField { label, unit, value: displayed, precision: 4, on_commit: move |next| error.set(controller.edit(field, Value::Number(next)).err()) }
         }
     }
 }
 
 fn action(
-    mount: &MatrixTransformInspectorMount,
+    controller: &MatrixTransformController,
     field: Field,
     label: &str,
     value: Value,
     mut error: Signal<Option<String>>,
 ) -> Element {
-    let mount = mount.clone();
-    rsx! { Button { button_type: "button", variant: ButtonVariant::Secondary, onclick: move |_| error.set(mount.edit(field, value.clone()).err()), "{label}" } }
+    let controller = controller.clone();
+    rsx! { Button { button_type: "button", variant: ButtonVariant::Secondary, onclick: move |_| error.set(controller.edit(field, value.clone()).err()), "{label}" } }
 }
 
 fn toggle(
-    mount: &MatrixTransformInspectorMount,
+    controller: &MatrixTransformController,
     field: Field,
     label: &str,
     checked: bool,
     mut error: Signal<Option<String>>,
 ) -> Element {
-    let mount = mount.clone();
-    rsx! { ToggleField { key: "{field:?}", label: label.to_owned(), checked, on_commit: move |next| error.set(mount.edit(field, Value::Bool(next)).err()) } }
+    let controller = controller.clone();
+    rsx! { ToggleField { key: "{field:?}", label: label.to_owned(), checked, on_commit: move |next| error.set(controller.edit(field, Value::Bool(next)).err()) } }
 }
 
 #[component]
-pub fn SelectionDeleteControl(mount: MatrixTransformInspectorMount) -> Element {
+pub fn SelectionDeleteControl(controller: MatrixTransformController) -> Element {
     let error = use_signal(|| None::<String>);
-    let Some((_, _, fields)) = mount.parts() else {
+    let Some((_, _, fields)) = controller.parts() else {
         return rsx! {};
     };
     let label = match fields {
@@ -635,12 +636,12 @@ pub fn SelectionDeleteControl(mount: MatrixTransformInspectorMount) -> Element {
         MatrixTransformFields::Column { .. } => "Delete column",
         MatrixTransformFields::Key { .. } => "Delete selected keys",
     };
-    rsx! { div { onpointerdown: move |e| e.stop_propagation(), onkeydown: move |e| e.stop_propagation(), {action(&mount, Field::DeleteSelection, label, Value::Bool(true), error)} } }
+    rsx! { div { onpointerdown: move |e| e.stop_propagation(), onkeydown: move |e| e.stop_propagation(), {action(&controller, Field::DeleteSelection, label, Value::Bool(true), error)} } }
 }
 
 #[component]
 pub fn MatrixTransformInspector(
-    mount: MatrixTransformInspectorMount,
+    controller: MatrixTransformController,
     on_pick_splay_origin: EventHandler<()>,
     on_pick_anchor: EventHandler<()>,
     anchor_pick_pending: bool,
@@ -653,12 +654,12 @@ pub fn MatrixTransformInspector(
         let _ = store.scene.read();
     }
     let mut error = use_signal(|| None::<String>);
-    let Some(projection) = mount.projection() else {
+    let Some(projection) = controller.projection() else {
         return rsx! {};
     };
-    let mm = |field, label, value| number(&mount, field, label, "mm", value, error);
-    let deg = |field, label, value| number(&mount, field, label, "°", value, error);
-    let act = |field, label: &str, value| action(&mount, field, label, value, error);
+    let mm = |field, label, value| number(&controller, field, label, "mm", value, error);
+    let deg = |field, label, value| number(&controller, field, label, "°", value, error);
+    let act = |field, label: &str, value| action(&controller, field, label, value, error);
     use MatrixTransformFields as F;
     let content = match &projection.fields {
         F::Matrix {
@@ -673,7 +674,7 @@ pub fn MatrixTransformInspector(
             if !mirror_y_locked || *mirror == Some(Mirror::Y) {
                 options.push((Some(Mirror::Y), "Y".to_owned()));
             }
-            let edit = mount.clone();
+            let edit = controller.clone();
             rsx! {
                 InspectorSection { title: "Position & orientation",
                     {mm(Field::OriginX, "Origin X", origin.x)} {mm(Field::OriginY, "Origin Y", origin.y)}
@@ -681,7 +682,7 @@ pub fn MatrixTransformInspector(
                     SelectField::<Option<Mirror>> { label: "Mirror", value: *mirror, options, on_commit: move |n| error.set(edit.edit(Field::MatrixMirror, Value::Mirror(n)).err()) }
                 }
                 {anchor_controls(
-                    &mount,
+                    &controller,
                     &projection.owner,
                     anchor.as_ref(),
                     error,
@@ -723,7 +724,7 @@ pub fn MatrixTransformInspector(
             convert,
             ..
         } => {
-            let (mut affect, edit) = (mount.splay_affect, mount.clone());
+            let (mut affect, edit) = (controller.splay_affect, controller.clone());
             rsx! {
                 InspectorSection { title: "Column transform",
                     {mm(Field::ColumnSpread, "Spread", spread.unwrap_or(*pitch))} {mm(Field::ColumnStagger, "Stagger", *stagger)}
@@ -761,11 +762,11 @@ pub fn MatrixTransformInspector(
             component_choices,
             ..
         } => {
-            let edit = mount.clone();
+            let edit = controller.clone();
             rsx! {
                 InspectorSection { title: "Key transform",
-                    {toggle(&mount, Field::KeyEnabled, "Enabled", *enabled, error)}
-                    if let Some(ex) = half_exception { {toggle(&mount, Field::KeyOmit, "Omit mirrored key", ex.omitted, error)} }
+                    {toggle(&controller, Field::KeyEnabled, "Enabled", *enabled, error)}
+                    if let Some(ex) = half_exception { {toggle(&controller, Field::KeyOmit, "Omit mirrored key", ex.omitted, error)} }
                     {mm(Field::KeyShiftX, "Shift X", shift.x)} {mm(Field::KeyShiftY, "Shift Y", shift.y)}
                     {deg(Field::KeyBend, "Bend", *bend)} {mm(Field::KeyOffsetX, "Local X", offset.x)}
                     {mm(Field::KeyOffsetY, "Local Y", offset.y)} {deg(Field::KeyRotation, "Key rotation", *rotation)}
@@ -779,9 +780,9 @@ pub fn MatrixTransformInspector(
                             SelectField::<String> {
                                 label: format!("Replace {id}"), value: def.to_owned(),
                                 options: attachment_component_choices(component_choices, def),
-                                on_commit: { let (m, mut next) = (mount.clone(), assemblies.to_vec()); move |v| { next[index].1 = v; error.set(m.edit(Field::KeyAttached, Value::Attached(next.clone())).err()); } },
+                                on_commit: { let (c, mut next) = (controller.clone(), assemblies.to_vec()); move |v| { next[index].1 = v; error.set(c.edit(Field::KeyAttached, Value::Attached(next.clone())).err()); } },
                             }
-                            Button { variant: ButtonVariant::Secondary, onclick: { let (m, mut rem) = (mount.clone(), assemblies.to_vec()); rem.remove(index); move |_| error.set(m.edit(Field::KeyAttached, Value::Attached(rem.clone())).err()) }, "Remove {id}" }
+                            Button { variant: ButtonVariant::Secondary, onclick: { let (c, mut rem) = (controller.clone(), assemblies.to_vec()); rem.remove(index); move |_| error.set(c.edit(Field::KeyAttached, Value::Attached(rem.clone())).err()) }, "Remove {id}" }
                         }
                     }
                 }
@@ -792,7 +793,7 @@ pub fn MatrixTransformInspector(
     rsx! {
         section { class: "grid min-w-0 gap-3 px-4 py-3", aria_label: "Matrix transform properties", onkeydown: super::stop_space_pan,
             {content}
-            SelectionDeleteControl { mount: mount.clone() }
+            SelectionDeleteControl { controller: controller.clone() }
             if let Some(message) = error() { p { role: "alert", class: "text-destructive", "{message}" } }
         }
     }
@@ -806,7 +807,7 @@ struct AnchorPick {
 }
 
 fn anchor_controls(
-    mount: &MatrixTransformInspectorMount,
+    controller: &MatrixTransformController,
     owner: &MatrixTransformInspectorOwner,
     anchor: Option<&MatrixAnchor>,
     mut error: Signal<Option<String>>,
@@ -819,7 +820,7 @@ fn anchor_controls(
         on_navigate,
     } = pick;
     let aggregate = anchor.and_then(|a| a.aggregate.as_ref());
-    let mut picked = (mount.aggregate_pick_draft)()
+    let mut picked = (controller.aggregate_pick_draft)()
         .filter(|(o, _)| o == owner)
         .map_or_else(Vec::new, |(_, p)| p);
     picked.retain(|p| aggregate.is_none_or(|a| !a.parts.contains(p)));
@@ -840,7 +841,7 @@ fn anchor_controls(
                     SelectField::<AggregateMethod> {
                         label: "Method", value: aggregate.method,
                         options: vec![(AggregateMethod::Average, "Average".to_owned()), (AggregateMethod::Intersect, "Intersection".to_owned())],
-                        on_commit: { let m = mount.clone(); move |n| error.set(m.edit(Field::MatrixAnchorMethod, Value::AnchorMethod(n)).err()) },
+                        on_commit: { let c = controller.clone(); move |n| error.set(c.edit(Field::MatrixAnchorMethod, Value::AnchorMethod(n)).err()) },
                     }
                     for (index, part) in aggregate.parts.iter().enumerate() {
                         div { key: "{part.matrix_id}-{part.row}-{part.column}",
@@ -849,28 +850,28 @@ fn anchor_controls(
                                 "{part.matrix_id} · row {part.row + 1} · column {part.column + 1}"
                             }
                             Button { variant: ButtonVariant::Secondary, disabled: aggregate.parts.len() <= 1,
-                                onclick: { let (m, mut rem) = (mount.clone(), aggregate.parts.clone()); rem.remove(index); move |_| error.set(m.edit(Field::MatrixAnchorParts, Value::AnchorParts(rem.clone())).err()) },
+                                onclick: { let (c, mut rem) = (controller.clone(), aggregate.parts.clone()); rem.remove(index); move |_| error.set(c.edit(Field::MatrixAnchorParts, Value::AnchorParts(rem.clone())).err()) },
                                 "Remove"
                             }
                         }
                     }
                     if pending && !picked.is_empty() {
                         Button { variant: ButtonVariant::Secondary,
-                            onclick: { let (m, mut next) = (mount.clone(), aggregate.parts.clone()); next.extend(picked.clone()); move |_| { error.set(m.edit(Field::MatrixAnchorParts, Value::AnchorParts(next.clone())).err()); m.clear_aggregate_pick(); on_cancel.call(()); } },
+                            onclick: { let (c, mut next) = (controller.clone(), aggregate.parts.clone()); next.extend(picked.clone()); move |_| { error.set(c.edit(Field::MatrixAnchorParts, Value::AnchorParts(next.clone())).err()); c.clear_aggregate_pick(); on_cancel.call(()); } },
                             "Add {picked.len()} picked parts"
                         }
                     }
                 } else {
                     p { "data-anchor-target": "true", "Anchored to {anchor.matrix_id} · row {anchor.row} · column {anchor.column}" }
                 }
-                {toggle(mount, Field::MatrixFollowX, "Follow X", anchor.follow.x, error)}
-                {toggle(mount, Field::MatrixFollowY, "Follow Y", anchor.follow.y, error)}
-                {toggle(mount, Field::MatrixFollowRotation, "Follow rotation", anchor.follow.rotation, error)}
-                if let Some(partner) = partner { {action(mount, Field::MatrixDetachConfirm, "Confirm detach", Value::Text(partner), error)} }
-                else { {action(mount, Field::MatrixDetach, "Detach", Value::Bool(true), error)} }
+                {toggle(controller, Field::MatrixFollowX, "Follow X", anchor.follow.x, error)}
+                {toggle(controller, Field::MatrixFollowY, "Follow Y", anchor.follow.y, error)}
+                {toggle(controller, Field::MatrixFollowRotation, "Follow rotation", anchor.follow.rotation, error)}
+                if let Some(partner) = partner { {action(controller, Field::MatrixDetachConfirm, "Confirm detach", Value::Text(partner), error)} }
+                else { {action(controller, Field::MatrixDetach, "Detach", Value::Bool(true), error)} }
             }
             if pending {
-                Button { variant: ButtonVariant::Secondary, onclick: { let m = mount.clone(); move |_| { m.clear_aggregate_pick(); on_cancel.call(()); } }, "Cancel anchor pick" }
+                Button { variant: ButtonVariant::Secondary, onclick: { let c = controller.clone(); move |_| { c.clear_aggregate_pick(); on_cancel.call(()); } }, "Cancel anchor pick" }
             } else {
                 Button { variant: ButtonVariant::Secondary, onclick: move |_| on_pick.call(()), if aggregate.is_some() { "Pick parts" } else { "Pick anchor" } }
             }

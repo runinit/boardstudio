@@ -142,6 +142,7 @@ fn board_part_choices_mark_only_live_matrix_keys_as_matrix_keys() {
     let projection = layout_component_inspector_projection(&model, Some(&selected), 1)
         .expect("selected component projects");
     let choices: Vec<_> = projection
+        .relations
         .board_parts
         .iter()
         .filter(|part| [key, companion, disabled, deleted].contains(&part.id.as_str()))
@@ -459,24 +460,27 @@ fn companion_placement_projection_normalizes_layout_selections() {
 #[test]
 fn standalone_component_projection_preserves_accepted_owner_and_metadata() {
     let (model, selected) = fixture();
-    let projection = layout_component_inspector_projection(&model, Some(&selected), 7)
+    let view = layout_component_inspector_projection(&model, Some(&selected), 7)
         .expect("selected standalone component should have an Inspector");
-    assert_eq!(projection.reference, "U1");
-    assert_eq!(projection.definition_name, "Fixture controller");
-    assert_eq!(projection.definition_kind, "controller");
+    assert_eq!(view.header.reference, "U1");
+    assert_eq!(view.header.definition_name, "Fixture controller");
+    assert_eq!(view.header.definition_kind, "controller");
     assert_eq!(
-        projection.envelope_notice.as_deref(),
+        view.header.envelope_notice.as_deref(),
         Some("Imported courtyard is approximate.")
     );
-    assert!(projection.locked);
-    assert_eq!(projection.layout_id.as_deref(), Some("source-layout"));
-    assert_eq!(projection.owner.scope, selected.scope);
-    assert_eq!(projection.owner.snapshot_token, SnapshotToken(13));
-    assert_eq!(projection.owner.revision, 9);
-    assert_eq!(projection.owner.context_generation, 7);
-    assert_eq!(projection.outline.margin, Some(2.5));
-    assert!(projection.outline.allow_body_overhang);
-    assert!(projection.relationship_summary.contains("Right half"));
+    assert!(view.header.locked);
+    assert_eq!(
+        view.layout_binding.layout_id.as_deref(),
+        Some("source-layout")
+    );
+    assert_eq!(view.owner.scope, selected.scope);
+    assert_eq!(view.owner.snapshot_token, SnapshotToken(13));
+    assert_eq!(view.owner.revision, 9);
+    assert_eq!(view.owner.context_generation, 7);
+    assert_eq!(view.placement.outline.margin, Some(2.5));
+    assert!(view.placement.outline.allow_body_overhang);
+    assert!(view.relations.relationship_summary.contains("Right half"));
 }
 
 #[test]
@@ -485,10 +489,10 @@ fn component_projection_supports_group_position_selection_and_rejects_invalid_co
     model.selected_part_ids.push("source-part".into());
     let group = layout_component_inspector_projection(&model, Some(&selected), 7)
         .expect("a live mixed component selection has a group-position projection");
-    assert_eq!(group.selection_count, 2);
+    assert_eq!(group.header.selection_count, 2);
     assert_eq!(group.owner.selected_part_ids, model.selected_part_ids);
     assert_eq!(
-        group.position.x, 4.0,
+        group.placement.position.x, 4.0,
         "the first selected part anchors the group"
     );
 
@@ -534,16 +538,26 @@ fn relations_summary_uses_layout_membership_before_constraint_source() {
     }
     let assigned = layout_component_inspector_projection(&model, Some(&selected), 7)
         .expect("assigned component should project");
-    assert_eq!(assigned.active_constraint, Some(framed.clone()));
-    assert!(assigned.relationship_summary.contains("Right half"));
+    assert_eq!(assigned.relations.active_constraint, Some(framed.clone()));
+    assert!(
+        assigned
+            .relations
+            .relationship_summary
+            .contains("Right half")
+    );
 
     Arc::make_mut(&mut model.accepted.as_mut().expect("fixture snapshot").document).layouts[0]
         .part_ids
         .clear();
     let unassigned = layout_component_inspector_projection(&model, Some(&selected), 7)
         .expect("unassigned component should project");
-    assert!(unassigned.relationship_summary.contains("U2 drives U1"));
-    assert_eq!(unassigned.active_constraint, Some(framed));
+    assert!(
+        unassigned
+            .relations
+            .relationship_summary
+            .contains("U2 drives U1")
+    );
+    assert_eq!(unassigned.relations.active_constraint, Some(framed));
 }
 
 #[test]
@@ -726,6 +740,7 @@ fn inspector_projection_finds_a_driver_authored_against_the_selected_parts_linke
     let projection = layout_component_inspector_projection(&model, Some(&selected), 7)
         .expect("the selected authoritative part projects");
     let half = projection
+        .relations
         .mirrored_half
         .as_ref()
         .expect("linked half projects");
@@ -737,7 +752,7 @@ fn inspector_projection_finds_a_driver_authored_against_the_selected_parts_linke
         "the source-side Inspector projects the linked mirror state"
     );
     assert_eq!(
-        projection.active_constraint,
+        projection.relations.active_constraint,
         Some(expected_constraint.clone()),
         "inspector projection follows authority through the linked-mirror target"
     );
@@ -773,6 +788,7 @@ fn inspector_projection_finds_a_driver_authored_against_the_selected_parts_linke
         layout_component_inspector_projection(&mirror_model, Some(&mirror_selected), 8)
             .expect("the linked counterpart projects");
     let mirror_half = mirror_projection
+        .relations
         .mirrored_half
         .as_ref()
         .expect("the linked counterpart projects its half state");
@@ -784,7 +800,7 @@ fn inspector_projection_finds_a_driver_authored_against_the_selected_parts_linke
         "selecting either half presents the same normalized mirror-item state"
     );
     assert_eq!(
-        mirror_projection.active_constraint,
+        mirror_projection.relations.active_constraint,
         Some(expected_constraint.clone()),
         "selecting the mirror half resolves the same durable relation"
     );

@@ -2,12 +2,12 @@ use super::*;
 use boardstudio_web_ui_shared::inspector_fields::SelectField;
 
 fn set_connection_feature(
-    projection: &OutlineInspectorProjection,
+    session: &OutlineSession,
     version_id: Option<String>,
     before: OutlineFeature,
     after: OutlineFeature,
 ) {
-    projection.dispatch(OutlineActionKind::SetFeature {
+    session.dispatch(OutlineActionKind::SetFeature {
         version_id,
         before,
         after,
@@ -15,21 +15,22 @@ fn set_connection_feature(
 }
 
 pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
-    let projection = &view.projection;
+    let session = &view.outline.session;
+    let geometry = &view.outline.geometry;
     let point_attachment = view.point_attachment;
-    let active_version = projection.active_version_id.clone();
-    let enabled = projection.enabled;
-    let mut canvas_ui = projection.ui.canvas_ui;
+    let active_version = view.outline.versions.active_version_id.clone();
+    let enabled = session.enabled;
+    let mut canvas_ui = session.ui.canvas_ui;
     let selected_conn = canvas_ui.read().selected_connection_id.clone();
     let selected_pt = canvas_ui.read().selected_point;
     rsx! {
-        if !projection.connections.is_empty() {
+        if !geometry.connections.is_empty() {
             div {
                 class: "grid gap-1.5 [&_h4]:mt-1.5 [&_h4]:mb-0 [&_h4]:text-xs",
                 role: "group",
                 aria_label: "Outline connections",
                 h4 { "Connections" }
-                for (index, connection) in projection.connections.iter().enumerate() {
+                for (index, connection) in geometry.connections.iter().enumerate() {
                     div {
                         class: "flex items-center gap-1.5 [&>button:first-child]:flex-1 [&>button:first-child]:text-left",
                         key: "outline-connection-{connection.id}",
@@ -50,13 +51,13 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                 "Connection {index + 1} · {connection.points.len()} points · {connection.width:.2} mm"
                             }
                         }
-                        if let Some(before) = projection.connection_feature.as_ref() {
+                        if let Some(before) = geometry.connection_feature.as_ref() {
                             Button { variant: ButtonVariant::Secondary,
     button_type: "button",
     disabled: !enabled,
     aria_label: "Remove connection {index + 1}",
     onclick: {
-                            let projection = projection.clone();
+                            let session = session.clone();
                             let before = before.clone();
                             let version_id = active_version.clone();
                             let connection_id = connection.id.clone();
@@ -65,7 +66,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                 if let OutlineFeature::PartEnvelope { connections, .. } = &mut after {
                                     connections.retain(|item| item.id != connection_id);
                                 }
-                                set_connection_feature(&projection, version_id.clone(), before.clone(), after);
+                                set_connection_feature(&session, version_id.clone(), before.clone(), after);
                                 canvas_ui.write().selected_connection_id = None;
                             }
                         },
@@ -80,7 +81,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
         }
         if let (Some(connection_id), Some(before)) = (
             selected_conn.as_ref(),
-            projection.connection_feature.as_ref(),
+            geometry.connection_feature.as_ref(),
         )
         {
             if let OutlineFeature::PartEnvelope { connections, .. } = before {
@@ -94,7 +95,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                         minimum: 0.001,
                         editable: enabled,
                         on_commit: {
-                            let projection = projection.clone();
+                            let session = session.clone();
                             let before = before.clone();
                             let version_id = active_version.clone();
                             let connection_id = connection_id.clone();
@@ -107,7 +108,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                 {
                                     connection.width = value;
                                 }
-                                set_connection_feature(&projection, version_id.clone(), before.clone(), after);
+                                set_connection_feature(&session, version_id.clone(), before.clone(), after);
                             }
                         },
                     }
@@ -115,18 +116,18 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                         {
                             let index = selected_pt.min(connection.points.len() - 1);
                             let point = &connection.points[index];
-                            let world = connection_point_world(point, &projection.outline_parts);
+                            let world = connection_point_world(point, &geometry.outline_parts);
                             rsx! {
                                 h4 { "Connection point {index + 1} of {connection.points.len()}" }
                                 {
-                                    let projection = projection.clone();
+                                    let session = session.clone();
                                     let before = before.clone();
                                     let version_id = active_version.clone();
                                     let connection_id = connection.id.clone();
-                                    let parts = projection.outline_parts.clone();
+                                    let parts = geometry.outline_parts.clone();
                                     vec2_fields(format!("Point {}", index + 1), world, enabled, move |world| {
                                         let next = move_connection_point(&before, &connection_id, index, world, &parts);
-                                        set_connection_feature(&projection, version_id.clone(), before.clone(), next);
+                                        set_connection_feature(&session, version_id.clone(), before.clone(), next);
                                     })
                                 }
                                 SelectField {
@@ -138,7 +139,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                             "Fixed on board".to_owned(),
                                         )];
                                         if let Some(id) = point.part_id.as_ref().filter(|id| {
-                                            !projection
+                                            !geometry
                                                 .outline_parts
                                                 .iter()
                                                 .any(|part| &part.id == *id)
@@ -149,7 +150,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                             ));
                                         }
                                         attachment.extend(
-                                            projection.outline_parts.iter().map(|part| {
+                                            geometry.outline_parts.iter().map(|part| {
                                                 (part.id.clone(), part.reference.clone())
                                             }),
                                         );
@@ -158,11 +159,11 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                     aria_label: format!("Point {} attachment", index + 1),
                                     disabled: !enabled,
                                         on_commit: {
-                                            let projection = projection.clone();
+                                            let session = session.clone();
                                             let before = before.clone();
                                             let version_id = active_version.clone();
                                             let connection_id = connection.id.clone();
-                                            let parts = projection.outline_parts.clone();
+                                            let parts = geometry.outline_parts.clone();
                                             move |value: String| {
                                                 let next = attach_connection_point(
                                                     &before,
@@ -171,7 +172,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                                     (!value.is_empty()).then_some(value.as_str()),
                                                     &parts,
                                                 );
-                                                set_connection_feature(&projection, version_id.clone(), before.clone(), next);
+                                                set_connection_feature(&session, version_id.clone(), before.clone(), next);
                                             }
                                         },
                                 }
@@ -181,11 +182,11 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
     disabled: !enabled || index + 1 == connection.points.len(),
     aria_label: "Insert after connection point {index + 1}",
     onclick: {
-                                    let projection = projection.clone();
+                                    let session = session.clone();
                                     let before = before.clone();
                                     let version_id = active_version.clone();
                                     let connection_id = connection.id.clone();
-                                    let parts = projection.outline_parts.clone();
+                                    let parts = geometry.outline_parts.clone();
                                     move |_| {
                                         let mut after = before.clone();
                                         if let OutlineFeature::PartEnvelope { connections, .. } = &mut after
@@ -199,7 +200,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                                 part_id: None,
                                             });
                                             canvas_ui.write().selected_point = index + 1;
-                                            set_connection_feature(&projection, version_id.clone(), before.clone(), after);
+                                            set_connection_feature(&session, version_id.clone(), before.clone(), after);
                                         }
                                     }
                                 },
@@ -212,7 +213,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
     disabled: !enabled || connection.points.len() <= 2,
     aria_label: "Remove connection point {index + 1}",
     onclick: {
-                                    let projection = projection.clone();
+                                    let session = session.clone();
                                     let before = before.clone();
                                     let version_id = active_version.clone();
                                     let connection_id = connection.id.clone();
@@ -224,7 +225,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                         {
                                             connection.points.remove(index);
                                             canvas_ui.write().selected_point = index.saturating_sub(1);
-                                            set_connection_feature(&projection, version_id.clone(), before.clone(), after);
+                                            set_connection_feature(&session, version_id.clone(), before.clone(), after);
                                         }
                                     }
                                 },
@@ -239,7 +240,7 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                     aria_label: "Connection points",
                                     for (index, control) in connection.points.iter().enumerate() {
                                         {
-                                            let point = connection_point_world(control, &projection.outline_parts);
+                                            let point = connection_point_world(control, &geometry.outline_parts);
                                             rsx! {
                                                 ToggleGroup {
                                                     aria_label: "Select connection point {index + 1}",

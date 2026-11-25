@@ -5,10 +5,14 @@ pub use boardstudio_web_ui_model::finding_navigation::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
+    use crate::objects;
+    use boardstudio_application::{
+        AcceptedSnapshot, ReadModel, Scope, SessionEpoch, SnapshotToken,
+    };
     use boardstudio_model::model::{
         Board, Part, PartDefinition, PartKind, Pose2, ProjectDoc, Readiness, SceneDelta, Side, Vec2,
     };
+    use boardstudio_web_ui_model::{Workspace, state::LayoutOwnerIdentity};
     use std::sync::Arc;
 
     fn fixture() -> (ReadModel, Scope, objects::ScopedTreeContext) {

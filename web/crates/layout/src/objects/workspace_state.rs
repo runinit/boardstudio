@@ -7,7 +7,7 @@ use boardstudio_web_layout_core::{
 use boardstudio_web_ui_model::{
     Workspace,
     split_focus::SplitHalf,
-    state::LayoutSnapSettings,
+    state::{ActiveSelectionKind, Assembly3dMode, LayoutSnapSettings},
     tree::{ScopedTreeContext, TreeContext},
 };
 use dioxus::prelude::*;
@@ -135,8 +135,14 @@ pub fn use_layout_workspace_state(
     _workspace: Signal<Workspace>,
     command_menu: Signal<Option<LayoutCommandMenu>>,
 ) -> LayoutWorkspaceState {
+    let fallback_selection_kind = use_signal(LayoutSelectionKind::default);
+    let fallback_assembly_3d = use_signal(|| false);
+    let selection_kind =
+        try_use_context::<ActiveSelectionKind>().map_or(fallback_selection_kind, |shared| shared.0);
+    let assembly_3d =
+        try_use_context::<Assembly3dMode>().map_or(fallback_assembly_3d, |shared| shared.0);
     LayoutWorkspaceState {
-        selection_kind: use_signal(LayoutSelectionKind::default),
+        selection_kind,
         snap_settings: use_signal(LayoutSnapSettings::default),
         inspector_tab: use_signal(LayoutInspectorTab::default),
         tab_context: use_hook(|| CopyValue::new(None)),
@@ -148,7 +154,7 @@ pub fn use_layout_workspace_state(
             splay_affect: use_signal(|| MatrixSplayAffect::Following),
         },
         split_focus: use_signal(SplitHalf::default),
-        assembly_3d: use_signal(|| false),
+        assembly_3d,
         anchor_picks: AnchorPickState {
             splay_origin: use_signal(|| None),
             anchor: use_signal(|| None),

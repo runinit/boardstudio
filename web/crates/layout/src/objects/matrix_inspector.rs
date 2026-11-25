@@ -16,7 +16,7 @@ use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq)]
-pub struct MatrixInspectorMount {
+pub struct MatrixInspectorHandle {
     pub runtime: LayoutTransformRuntime,
     pub selected: Option<ScopedTreeContext>,
     /// The selection signal, cleared once the selected matrix is deleted.
@@ -26,8 +26,8 @@ pub struct MatrixInspectorMount {
 pub fn use_matrix_inspector(
     runtime: std::rc::Rc<crate::runtime::Runtime>,
     selected: Signal<Option<ScopedTreeContext>>,
-) -> MatrixInspectorMount {
-    MatrixInspectorMount {
+) -> MatrixInspectorHandle {
+    MatrixInspectorHandle {
         runtime: LayoutTransformRuntime(runtime),
         selected: selected.read().clone(),
         selection: selected,
@@ -44,7 +44,7 @@ enum Field {
     EdgeGapY,
 }
 
-impl MatrixInspectorMount {
+impl MatrixInspectorHandle {
     fn matrix_id(&self) -> Option<String> {
         let selected = self.selected.as_ref()?;
         let TreeContext::Matrix { matrix_id } = &selected.context else {
@@ -170,7 +170,7 @@ impl MatrixInspectorMount {
 }
 
 #[component]
-pub fn MatrixInspector(mount: MatrixInspectorMount) -> Element {
+pub fn MatrixInspector(matrix: MatrixInspectorHandle) -> Element {
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
         let _ = store.document.read();
@@ -178,13 +178,13 @@ pub fn MatrixInspector(mount: MatrixInspectorMount) -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
     let mut templates = use_signal(Vec::<PartDefinition>::new);
-    let (preset, orientation) = mount
+    let (preset, orientation) = matrix
         .runtime
         .0
         .model()
         .accepted
         .as_ref()
-        .zip(mount.matrix_id())
+        .zip(matrix.matrix_id())
         .and_then(|(snapshot, id)| {
             snapshot
                 .document
@@ -203,20 +203,20 @@ pub fn MatrixInspector(mount: MatrixInspectorMount) -> Element {
             }
         });
     });
-    let (Some(matrix_id), Some(snapshot)) = (mount.matrix_id(), mount.runtime.0.model().accepted)
+    let (Some(matrix_id), Some(snapshot)) = (matrix.matrix_id(), matrix.runtime.0.model().accepted)
     else {
         return rsx! {};
     };
-    let Some(matrix) = snapshot
+    let Some(active_matrix) = snapshot
         .document
         .matrices
         .iter()
-        .find(|matrix| matrix.id == matrix_id)
+        .find(|item| item.id == matrix_id)
         .cloned()
     else {
         return rsx! {};
     };
-    let scope = mount.runtime.0.scope();
+    let scope = matrix.runtime.0.scope();
     let layout = snapshot
         .document
         .layouts
@@ -240,37 +240,43 @@ pub fn MatrixInspector(mount: MatrixInspectorMount) -> Element {
         };
         Some((carrier.clone(), partner.name.clone()))
     });
-    let choices = switch_choices(&snapshot.document, &templates(), &matrix.definition_id);
+    let choices = switch_choices(
+        &snapshot.document,
+        &templates(),
+        &active_matrix.definition_id,
+    );
     let catalogue = templates();
-    let gap = matrix.edge_gap.unwrap_or(Vec2 { x: 1.0, y: 1.0 });
+    let gap = active_matrix.edge_gap.unwrap_or(Vec2 { x: 1.0, y: 1.0 });
     let (name_label, name) = match &layout {
         Some(layout) => ("Layout name", layout.name.clone()),
         None => (
             "Matrix name",
-            matrix
+            active_matrix
                 .name
                 .clone()
-                .unwrap_or_else(|| format!("Matrix {}", matrix.id)),
+                .unwrap_or_else(|| format!("Matrix {}", active_matrix.id)),
         ),
     };
     let number =
         |field: Field, label: &'static str, unit: &'static str, value: f64, integer: bool| {
-            let mount = mount.clone();
+            let handle = matrix.clone();
             rsx! {
                 NumericField {
                     key: "{field:?}", label, unit, value, precision: if integer { 0 } else { 3 },
-                    on_commit: move |next: f64| error.set(mount.edit(field, next).err()),
+                    on_commit: move |next: f64| error.set(handle.edit(field, next).err()),
                 }
             }
         };
-    let rename = mount.clone();
-    let pick_switch = mount.clone();
-    let diode = mount.clone();
-    let unlink = mount.clone();
-    let delete = mount.clone();
+    let rename = matrix.clone();
+    let pick_switch = matrix.clone();
+    let diode = matrix.clone();
+    let unlink = matrix.clone();
+    let delete = matrix.clone();
     let layout_id = layout.as_ref().map(|layout| layout.id.clone());
     let board_id = scope.map(|scope| scope.board_id).unwrap_or_default();
     let unlink_board = board_id.clone();
+    let runtime_handle = matrix.runtime.0.clone();
+    let matrix = active_matrix;
     rsx! {
         section { class: "grid gap-3 min-w-0 px-4 pt-3 pb-4 text-foreground", aria_label: "Matrix inspector",
             onkeydown: move |event: KeyboardEvent| { if event.key().to_string() == " " { event.stop_propagation(); } },
@@ -332,7 +338,7 @@ pub fn MatrixInspector(mount: MatrixInspectorMount) -> Element {
                     options: vec![("south".to_owned(), "South-facing LED".to_owned()), ("north".to_owned(), "North-facing LED".to_owned())],
                     on_commit: move |value: String| orientation_draft.set(if value == "north" { SwitchOrientation::North } else { SwitchOrientation::South }) }
                 Button { variant: ButtonVariant::Secondary, disabled: busy(), onclick: {
-                    let (runtime, matrix_id, board_id) = (mount.runtime.0.clone(), matrix_id.clone(), board_id.clone());
+                    let (runtime, matrix_id, board_id) = (runtime_handle.clone(), matrix_id.clone(), board_id.clone());
                     move |_| {
                         let (runtime, matrix_id, board_id) = (runtime.clone(), matrix_id.clone(), board_id.clone());
                         busy.set(true);
@@ -344,7 +350,7 @@ pub fn MatrixInspector(mount: MatrixInspectorMount) -> Element {
                     }
                 }, "Update assembly preset" }
                 Button { variant: ButtonVariant::Secondary, disabled: busy(), onclick: {
-                    let (runtime, matrix_id, scope) = (mount.runtime.0.clone(), matrix_id.clone(), mount.runtime.0.scope());
+                    let (runtime, matrix_id, scope) = (runtime_handle.clone(), matrix_id.clone(), runtime_handle.scope());
                     move |_| {
                         let (runtime, matrix_id, Some(scope)) = (runtime.clone(), matrix_id.clone(), scope.clone()) else { return };
                         busy.set(true);

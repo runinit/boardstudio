@@ -1,14 +1,14 @@
 use super::*;
 
 pub(super) fn mirror_controls(
-    projection: &LayoutComponentInspectorProjection,
-    owner: LayoutComponentInspectorOwner,
+    owner: &LayoutComponentInspectorOwner,
+    relations: &ComponentRelations,
     on_action: EventHandler<LayoutComponentInspectorAction>,
     mut mirror_section_open: Signal<bool>,
 ) -> Element {
-    let part_id = projection.owner.part_id.clone();
+    let part_id = owner.part_id.clone();
     let mirrored_half_action = |state| {
-        let mirrored_half = projection.mirrored_half.clone();
+        let mirrored_half = relations.mirrored_half.clone();
         let owner = owner.clone();
         let action = on_action;
         move |_| {
@@ -24,7 +24,7 @@ pub(super) fn mirror_controls(
     };
 
     rsx! {
-        if let Some(mirrored) = projection.part_mirror {
+        if let Some(mirrored) = relations.part_mirror {
             InspectorSection {
                 title: "Mirrored half",
                 badge: if mirrored { "Both halves" } else { "Local" },
@@ -38,6 +38,7 @@ pub(super) fn mirror_controls(
                     checked: if mirrored { CheckboxState::Checked } else { CheckboxState::Unchecked },
                     on_checked_change: {
                         let action = on_action;
+                        let owner = owner.clone();
                         move |next| {
                             action
                                 .call(LayoutComponentInspectorAction::SetPartMirrored {
@@ -50,7 +51,7 @@ pub(super) fn mirror_controls(
                 }
                 p { "A mirrored part edits both halves together and stops at the split axis." }
             }
-        } else if let Some(mirrored_half) = projection.mirrored_half.as_ref() {
+        } else if let Some(mirrored_half) = relations.mirrored_half.as_ref() {
             InspectorSection {
                 title: "Mirrored half",
                 badge: match mirrored_half.state {

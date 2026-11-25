@@ -7,7 +7,8 @@ use super::planner::{
     PerimeterAnchor, attach_connection_point, connection_point_world, move_connection_point,
 };
 use super::{
-    OutlineActionKind, OutlineDrawTool, OutlineInspectorProjection, OutlineVersionOwnership,
+    OutlineActionKind, OutlineDrawTool, OutlineInspectorData, OutlineSession,
+    OutlineVersionOwnership,
 };
 use crate::outline_settings::OutlineEdit;
 use boardstudio_model::model::{
@@ -29,14 +30,19 @@ mod vec2_fields;
 use board::{BoardInspectorView, board_outline_inspector};
 
 #[component]
-pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Element {
-    let mut perimeter_open = projection.ui.editing_points;
-    let mut canvas_ui = projection.ui.canvas_ui;
-    let enabled = projection.enabled;
+pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
+    let session = &outline.session;
+    let mut perimeter_open = session.ui.editing_points;
+    let mut canvas_ui = session.ui.canvas_ui;
+    let enabled = session.enabled;
     let draft_serial = use_signal(|| 0u64);
-    let active_value = projection.active_version_id.clone().unwrap_or_default();
-    let perimeter = projection.perimeter.clone();
-    let corner_value = match projection.settings.corners {
+    let active_value = outline
+        .versions
+        .active_version_id
+        .clone()
+        .unwrap_or_default();
+    let perimeter = outline.geometry.perimeter.clone();
+    let corner_value = match outline.settings.settings.corners {
         CornerStyle::Sharp => "sharp",
         CornerStyle::Fillet => "fillet",
         CornerStyle::Chamfer => "chamfer",
@@ -46,7 +52,7 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
         Some(value.to_owned())
     }));
     let point_attachment = use_memo(use_reactive(
-        (&projection.connections,),
+        (&outline.geometry.connections,),
         move |(connections,)| {
             let canvas = canvas_ui.read();
             Some(
@@ -87,9 +93,9 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
                                 class: "min-h-0 border-b border-border px-4 py-3.5 [&>p]:my-2 [&>p]:text-muted-foreground",
                                 "aria-label": "Perimeter",
                                 onkeydown: {
-                                    let mut selected_context = projection.selected_context;
-                                    let scope = projection.scope.clone();
-                                    let board_id = projection.board_id.clone();
+                                    let mut selected_context = session.selected_context;
+                                    let scope = session.scope.clone();
+                                    let board_id = session.board_id.clone();
                                     move |event: KeyboardEvent| {
                                         crate::objects::stop_space_pan(event.clone());
                                         if event.data().key().to_string() != "Escape" {
@@ -164,7 +170,7 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
                                     }
                                 }
                                 p {
-                                    if projection.active_version_id.is_some() {
+                                    if outline.versions.active_version_id.is_some() {
                                         "This outline stays fixed when components move. Changes save as you edit."
                                     } else {
                                         "The first point change creates and activates a fixed copy. Generated stays available."
@@ -173,12 +179,12 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
                                 h3 { class: "mt-4 mb-2 text-[13px] font-semibold", "Point {point_index + 1} of {point_count}" }
                                 div { class: "grid gap-2.5",
                                     OutlineCoordinate {
-                                        key: format!("{:?}:{:?}:{point_index}:x", projection.scope, perimeter.target),
+                                        key: format!("{:?}:{:?}:{point_index}:x", session.scope, perimeter.target),
                                         label: format!("Point {} X mm", point_index + 1),
                                         value: point.x,
                                         editable: enabled,
                                         on_commit: {
-                                            let projection = projection.clone();
+                                            let session = session.clone();
                                             let target = perimeter.target.clone();
                                             let mut points = perimeter.points.clone();
                                             let world_points = perimeter.canvas_points.clone();
@@ -191,17 +197,17 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
                                                     let next = Vec2 { x: value, y: world.y };
                                                     *point = anchor.map_or(next, |anchor| anchor.local(next));
                                                 }
-                                                commit_perimeter_points(&projection, &target, &points, point_index);
+                                                commit_perimeter_points(&session, &target, &points, point_index);
                                             }
                                         },
                                     }
                                     OutlineCoordinate {
-                                        key: format!("{:?}:{:?}:{point_index}:y", projection.scope, perimeter.target),
+                                        key: format!("{:?}:{:?}:{point_index}:y", session.scope, perimeter.target),
                                         label: format!("Point {} Y mm", point_index + 1),
                                         value: point.y,
                                         editable: enabled,
                                         on_commit: {
-                                            let projection = projection.clone();
+                                            let session = session.clone();
                                             let target = perimeter.target.clone();
                                             let mut points = perimeter.points.clone();
                                             let world_points = perimeter.canvas_points.clone();
@@ -214,7 +220,7 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
                                                     let next = Vec2 { x: world.x, y: value };
                                                     *point = anchor.map_or(next, |anchor| anchor.local(next));
                                                 }
-                                                commit_perimeter_points(&projection, &target, &points, point_index);
+                                                commit_perimeter_points(&session, &target, &points, point_index);
                                             }
                                         },
                                     }
@@ -225,7 +231,7 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
     disabled: !enabled,
     aria_label: "Insert after {point_index + 1}",
     onclick: {
-                                        let projection = projection.clone();
+                                        let session = session.clone();
                                         let target = perimeter.target.clone();
                                         let mut points = perimeter.points.clone();
                                         move |_| {
@@ -235,7 +241,7 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
                                             let b = points[next];
                                             points.insert(point_index + 1, Vec2 { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 });
                                             canvas_ui.write().selected_point = point_index + 1;
-                                            commit_perimeter_points(&projection, &target, &points, point_index);
+                                            commit_perimeter_points(&session, &target, &points, point_index);
                                         }
                                     },
 
@@ -247,14 +253,14 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
     disabled: !enabled || point_count <= 3,
     aria_label: "Remove point {point_index + 1}",
     onclick: {
-                                        let projection = projection.clone();
+                                        let session = session.clone();
                                         let target = perimeter.target.clone();
                                         let mut points = perimeter.points.clone();
                                         move |_| {
                                             if point_count <= 3 { return; }
                                             points.remove(point_index);
                                             canvas_ui.write().selected_point = point_index.saturating_sub(1);
-                                            commit_perimeter_points(&projection, &target, &points, point_index);
+                                            commit_perimeter_points(&session, &target, &points, point_index);
                                         }
                                     },
 
@@ -297,7 +303,7 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
                                         }
                                     }
                                 }
-                                if let Some(message) = projection
+                                if let Some(message) = session
                                     .feedback
                                     .as_ref()
                                     .and_then(|feedback| feedback.message.as_ref())
@@ -307,22 +313,22 @@ pub fn OutlineVersionInspector(projection: OutlineInspectorProjection) -> Elemen
                             }
                         }
                     } else {
-                        {board_outline_inspector(BoardInspectorView { projection: projection.clone(), draft_serial, active_selection, corner_selection, point_attachment })}
+                        {board_outline_inspector(BoardInspectorView { outline: outline.clone(), draft_serial, active_selection, corner_selection, point_attachment })}
                     }
                 }
 }
 
 fn commit_perimeter_points(
-    projection: &OutlineInspectorProjection,
+    session: &OutlineSession,
     target: &super::OutlinePointTarget,
     points: &[Vec2],
     point_index: usize,
 ) {
-    projection.dispatch(OutlineActionKind::EditPerimeter {
+    session.dispatch(OutlineActionKind::EditPerimeter {
         target: target.clone(),
         points: points.to_vec(),
         phase: EditPhase::Commit,
-        transaction_id: format!("outline-point-{}-{point_index}", projection.revision),
+        transaction_id: format!("outline-point-{}-{point_index}", session.revision),
     });
 }
 

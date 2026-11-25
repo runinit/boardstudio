@@ -1,14 +1,15 @@
 use super::*;
 
 pub(super) fn outline_controls(
-    projection: &LayoutComponentInspectorProjection,
-    owner: LayoutComponentInspectorOwner,
+    owner: &LayoutComponentInspectorOwner,
+    placement: &ComponentPosition,
+    locked: bool,
     on_action: EventHandler<LayoutComponentInspectorAction>,
     mut outline_section_open: Signal<bool>,
     mut error: Signal<Option<String>>,
     draft: MarginDraft<'_>,
 ) -> Element {
-    let outline = projection.outline.clone();
+    let outline = placement.outline.clone();
     let mut margin = draft.signal;
     let set_outline: Rc<dyn Fn(PartOutline)> = {
         let action = on_action;
@@ -27,16 +28,16 @@ pub(super) fn outline_controls(
     rsx! {
         InspectorSection {
             title: "Board outline",
-            badge: if projection.outline.excluded { "Excluded" } else { "Included" },
+            badge: if placement.outline.excluded { "Excluded" } else { "Included" },
             open: outline_section_open(),
             on_open_change: move |next| outline_section_open.set(next),
-            fieldset { class: "grid min-w-0 gap-[9px] border-0 px-0 pt-0 pb-3", disabled: projection.locked,
+            fieldset { class: "grid min-w-0 gap-[9px] border-0 px-0 pt-0 pb-3", disabled: locked,
                 CheckboxField {
                     inline: true,
                     label: "Include in outline",
                     id: "layout-outline-include",
                     aria_label: "Include in outline",
-                    checked: if !projection.outline.excluded { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                    checked: if !placement.outline.excluded { CheckboxState::Checked } else { CheckboxState::Unchecked },
                     on_checked_change: {
                         let baseline = outline.clone();
                         let submit = set_outline.clone();
@@ -46,15 +47,15 @@ pub(super) fn outline_controls(
                             submit(outline);
                         }
                     },
-                    disabled: projection.locked,
+                    disabled: locked,
                 }
-                if !projection.outline.excluded {
+                if !placement.outline.excluded {
                     CheckboxField {
                         inline: true,
                         label: "Use board margin",
                         id: "layout-outline-board-margin",
                         aria_label: "Use board margin",
-                        checked: if projection.outline.margin.is_none() { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                        checked: if placement.outline.margin.is_none() { CheckboxState::Checked } else { CheckboxState::Unchecked },
                         on_checked_change: {
                             let baseline = outline.clone();
                             let submit = set_outline.clone();
@@ -65,12 +66,12 @@ pub(super) fn outline_controls(
                                 submit(outline);
                             }
                         },
-                        disabled: projection.locked,
+                        disabled: locked,
                     }
                     if outline.margin.is_some() {
                         NumericField {
                             id: "layout-outline-margin",
-                            draft_owner: format!("{}-{}", projection.owner.context_generation, projection.owner.scope.scope_epoch),
+                            draft_owner: format!("{}-{}", owner.context_generation, owner.scope.scope_epoch),
                             label: "Part edge margin",
                             min: Some(0.0),
                             value: draft.display.parse::<f64>().unwrap_or_default(),
@@ -99,7 +100,7 @@ pub(super) fn outline_controls(
                     label: "Allow component body overhang",
                     id: "layout-outline-overhang",
                     aria_label: "Allow component body overhang",
-                    checked: if projection.outline.allow_body_overhang { CheckboxState::Checked } else { CheckboxState::Unchecked },
+                    checked: if placement.outline.allow_body_overhang { CheckboxState::Checked } else { CheckboxState::Unchecked },
                     on_checked_change: {
                         let baseline = outline.clone();
                         let submit = set_outline.clone();
@@ -109,7 +110,7 @@ pub(super) fn outline_controls(
                             submit(outline);
                         }
                     },
-                    disabled: projection.locked,
+                    disabled: locked,
                 }
                 small {
                     "Pad and drill support remains required when a part is excluded or body overhang is allowed."

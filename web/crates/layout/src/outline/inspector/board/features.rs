@@ -1,18 +1,23 @@
 use super::*;
+use crate::outline::{OutlineGeometryData, OutlineVersionsView};
 
-pub(super) fn manual_features(projection: &OutlineInspectorProjection) -> Element {
-    let active_version = projection.active_version_id.clone();
-    let enabled = projection.enabled;
-    let mut perimeter_open = projection.ui.editing_points;
-    let mut canvas_ui = projection.ui.canvas_ui;
+pub(super) fn manual_features(
+    session: &OutlineSession,
+    versions: &OutlineVersionsView,
+    geometry: &OutlineGeometryData,
+) -> Element {
+    let active_version = versions.active_version_id.clone();
+    let enabled = session.enabled;
+    let mut perimeter_open = session.ui.editing_points;
+    let mut canvas_ui = session.ui.canvas_ui;
     rsx! {
-        if !projection.geometry_features.is_empty() {
+        if !geometry.geometry_features.is_empty() {
             div {
                 class: "grid gap-1.5 [&_h4]:mt-1.5 [&_h4]:mb-0 [&_h4]:text-xs",
                 role: "group",
                 aria_label: "Saved outline geometry",
                 h4 { "Saved geometry" }
-                for (index, feature) in projection.geometry_features.iter().enumerate() {
+                for (index, feature) in geometry.geometry_features.iter().enumerate() {
                     {
                         let feature_id = feature.id().to_owned();
                         let selected = canvas_ui.read().selected_feature_id.as_deref() == Some(feature_id.as_str());
@@ -72,10 +77,10 @@ pub(super) fn manual_features(projection: &OutlineInspectorProjection) -> Elemen
     disabled: !enabled,
     aria_label: "Remove {feature_name} {index + 1}",
     onclick: {
-                                    let projection = projection.clone();
+                                    let session = session.clone();
                                     let version_id = version_id.clone();
                                     let feature_id = feature_id.clone();
-                                    move |_| projection.dispatch(OutlineActionKind::RemoveFeature {
+                                    move |_| session.dispatch(OutlineActionKind::RemoveFeature {
                                         version_id: version_id.clone(),
                                         feature_id: feature_id.clone(),
                                     })
@@ -91,7 +96,7 @@ pub(super) fn manual_features(projection: &OutlineInspectorProjection) -> Elemen
                 }
             }
         }
-        if let Some(feature) = projection
+        if let Some(feature) = geometry
             .geometry_features
             .iter()
             .find(|feature| Some(feature.id()) == canvas_ui.read().selected_feature_id.as_deref())
@@ -104,14 +109,14 @@ pub(super) fn manual_features(projection: &OutlineInspectorProjection) -> Elemen
                     {
                         let anchor = anchor_part_id
                             .as_deref()
-                            .and_then(|id| projection.outline_parts.iter().find(|part| part.id == id))
+                            .and_then(|id| geometry.outline_parts.iter().find(|part| part.id == id))
                             .map(|part| PerimeterAnchor {
                                 at: part.pose.at,
                                 rotation: part.pose.rotation,
                                 back: part.side == Side::Back,
                             });
                         let world_center = anchor.map_or(*center, |anchor| anchor.world(*center));
-                        let projection = projection.clone();
+                        let session = session.clone();
                         let before = feature.clone();
                         let version_id = active_version.clone();
                         vec2_fields("Rectangle center".to_owned(), world_center, enabled, move |world| {
@@ -119,7 +124,7 @@ pub(super) fn manual_features(projection: &OutlineInspectorProjection) -> Elemen
                             if let OutlineFeature::Rect { center, .. } = &mut after {
                                 *center = anchor.map_or(world, |anchor| anchor.local(world));
                             }
-                            projection.dispatch(OutlineActionKind::SetFeature {
+                            session.dispatch(OutlineActionKind::SetFeature {
                                 version_id: version_id.clone(),
                                 before: before.clone(),
                                 after,
@@ -132,7 +137,7 @@ pub(super) fn manual_features(projection: &OutlineInspectorProjection) -> Elemen
                         minimum: 0.001,
                         editable: enabled,
                         on_commit: commit_feature_edit(
-                            projection.clone(),
+                            session.clone(),
                             feature.clone(),
                             active_version.clone(),
                             |after, value| {
@@ -148,7 +153,7 @@ pub(super) fn manual_features(projection: &OutlineInspectorProjection) -> Elemen
                         minimum: 0.001,
                         editable: enabled,
                         on_commit: commit_feature_edit(
-                            projection.clone(),
+                            session.clone(),
                             feature.clone(),
                             active_version.clone(),
                             |after, value| {
@@ -165,7 +170,7 @@ pub(super) fn manual_features(projection: &OutlineInspectorProjection) -> Elemen
                             minimum: 0.0,
                             editable: enabled,
                             on_commit: commit_feature_edit(
-                                projection.clone(),
+                                session.clone(),
                                 feature.clone(),
                                 active_version.clone(),
                                 |after, value| {

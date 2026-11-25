@@ -45,7 +45,7 @@ pub struct ExistingHalfCreateRequest {
 }
 
 #[derive(Clone, PartialEq)]
-pub struct ExistingHalfMount {
+pub struct ExistingHalfController {
     pub projection: Option<ExistingHalfProjection>,
     pub visible: bool,
     pub can_open: bool,
@@ -91,7 +91,10 @@ fn mirror_existing_half_resolver(
     )
 }
 
-pub fn use_existing_half(runtime: Rc<Runtime>, workspace: Signal<Workspace>) -> ExistingHalfMount {
+pub fn use_existing_half(
+    runtime: Rc<Runtime>,
+    workspace: Signal<Workspace>,
+) -> ExistingHalfController {
     super::matrix_preparation::use_creation_source();
     let open = use_signal(|| None::<(u64, ExistingHalfOwner)>);
     let error = use_signal(|| None::<String>);
@@ -277,7 +280,7 @@ pub fn use_existing_half(runtime: Rc<Runtime>, workspace: Signal<Workspace>) -> 
         }
     });
 
-    ExistingHalfMount {
+    ExistingHalfController {
         projection,
         visible: workspace() == Workspace::Layout,
         can_open,
