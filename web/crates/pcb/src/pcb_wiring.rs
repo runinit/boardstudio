@@ -13,7 +13,7 @@ pub(crate) const WIRING_SECTION_CLS: &str = "flex flex-1 flex-col min-w-0 min-h-
 /// Shared bordered card wrapper for the wiring detail groups.
 pub(crate) const WIRING_CARD_CLS: &str = "mt-2.5 pt-0.5 border-t border-border [&_ul]:grid [&_ul]:gap-[7px] [&_ul]:my-2 [&_ul]:p-0 [&_ul]:list-none [&_li]:flex [&_li]:justify-between [&_li]:gap-2 [&_li]:text-xs";
 use boardstudio_model::model::{EditOperation, PartDefinition, PartKind, ProjectDoc};
-use boardstudio_web_ui_model::{AppStore, Workspace, selection::SelectionAdapter, use_app_store};
+use boardstudio_web_ui_model::{AppStore, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{InspectorSection, SelectField, TOUCH_CLS};
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
@@ -62,7 +62,6 @@ pub struct PartNetEditRequest {
     pub generator_source: Option<String>,
     pub token: SnapshotToken,
     pub revision: u64,
-    pub scope_generation: u64,
     pub action: PartNetEditAction,
 }
 
@@ -86,7 +85,6 @@ pub struct FirmwarePositionFeedback {
 
 pub fn firmware_position_projection(
     source: &PcbWiringSource,
-    generation: u64,
     resolution: &PcbWiringResolution,
 ) -> FirmwarePositionProjection {
     let lifecycle = match resolution {
@@ -101,7 +99,6 @@ pub fn firmware_position_projection(
         &source.document,
         &source.identity,
         &source.ui_scope,
-        generation,
         lifecycle,
     )
 }
@@ -113,16 +110,9 @@ fn guard_current(store: AppStore, runtime: &Runtime) -> bool {
 }
 
 /// The accepted snapshot when it still matches the rendered wiring source.
-fn current_snapshot(
-    generation: Signal<u64>,
-    runtime: &Runtime,
-    source: &PcbWiringSource,
-) -> Option<AcceptedSnapshot> {
-    let (snapshot, live) = mode::pcb_source(runtime, generation())?;
-    (live.identity == source.identity
-        && live.ui_scope == source.ui_scope
-        && live.scope_generation == source.scope_generation)
-        .then_some(snapshot)
+fn current_snapshot(runtime: &Runtime, source: &PcbWiringSource) -> Option<AcceptedSnapshot> {
+    let (snapshot, live) = mode::pcb_source(runtime)?;
+    (live.identity == source.identity && live.ui_scope == source.ui_scope).then_some(snapshot)
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -138,7 +128,6 @@ pub struct PcbWiringInspectorProps {
 #[component]
 pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
     let store = use_app_store();
-    let scope_generation = use_context::<SelectionAdapter>().generation;
     let wiring = use_context::<SharedPcbWiring>();
     let board_failure =
         boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(store.runtime());
@@ -150,8 +139,7 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
         if !guard_current(store, &runtime) {
             return;
         }
-        let generation = scope_generation();
-        let Some((snapshot, live)) = mode::pcb_source(&runtime, generation) else {
+        let Some((snapshot, live)) = mode::pcb_source(&runtime) else {
             return;
         };
         let resolution = (wiring.resolution_signal)();
@@ -162,14 +150,12 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
             &snapshot.document,
             &live.identity,
             &live.ui_scope,
-            live.scope_generation,
             PlanLifecycle::Current(identity, plan),
         );
         if !admits_edit(
             &request.identity,
             &request.key_id,
             FirmwarePositionAdmission {
-                current_generation: generation,
                 runtime_scope: Some(&live.ui_scope),
                 accepted: &snapshot,
                 current_plan: Some(identity),
@@ -180,7 +166,6 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
         }
         let target = FirmwarePositionFeedbackTarget {
             ui_scope: request.identity.ui_scope.clone(),
-            scope_generation: request.identity.scope_generation,
             key_id: request.key_id.clone(),
         };
         let result = runtime.commit("firmware-position", firmware_resolver(request));
@@ -235,7 +220,7 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
             _ => rsx! {
                 part_input_settings::PartSection {
                     source: props.source.clone(),
-                    editable: mode::pcb_source(&store.runtime(), scope_generation()).is_some(),
+                    editable: mode::pcb_source(&store.runtime()).is_some(),
                 }
             },
         },
@@ -249,18 +234,9 @@ fn firmware_panel(
     firmware_feedback: Signal<Option<FirmwarePositionFeedback>>,
     on_firmware_edit: EventHandler<FirmwarePositionEditRequest>,
 ) -> Element {
-    let projection = firmware_position_projection(
-        &props.source,
-        props.source.scope_generation,
-        &props.resolution,
-    );
-    let feedback = firmware_feedback().filter(|feedback| {
-        feedback.target.is_visible(
-            &props.source.ui_scope,
-            props.source.scope_generation,
-            &projection,
-        )
-    });
+    let projection = firmware_position_projection(&props.source, &props.resolution);
+    let feedback = firmware_feedback()
+        .filter(|feedback| feedback.target.is_visible(&props.source.ui_scope, &projection));
     let editable = guard_current(store, &store.runtime())
         && projection.identity.is_some()
         && !projection.keys.is_empty();
@@ -288,7 +264,6 @@ fn BoardWiring(
 ) -> Element {
     let props = &inspector;
     let store = use_app_store();
-    let scope_generation = use_context::<SelectionAdapter>().generation;
     let source = props.source.clone();
     let document = &props.source.document;
     let board_id = props.source.identity.scope.board_id.clone();
@@ -301,10 +276,7 @@ fn BoardWiring(
             board_failure.commit_if(
                 label,
                 None,
-                || {
-                    guard_current(store, &runtime)
-                        && current_snapshot(scope_generation, &runtime, &source).is_some()
-                },
+                || guard_current(store, &runtime) && current_snapshot(&runtime, &source).is_some(),
                 || resolver,
             );
         }
@@ -433,9 +405,8 @@ fn BoardWiring(
                                     let board_id = board_id.clone();
                                     move |_| {
                                         let runtime = store.runtime();
-                                        let Some(snapshot) =
-                                            current_snapshot(scope_generation, &runtime, &source)
-                                                .filter(|_| guard_current(store, &runtime))
+                                        let Some(snapshot) = current_snapshot(&runtime, &source)
+                                            .filter(|_| guard_current(store, &runtime))
                                         else {
                                             return;
                                         };
@@ -626,7 +597,6 @@ fn firmware_resolver(request: FirmwarePositionEditRequest) -> EditResolver {
             &accepted.document,
             &identity,
             scope,
-            request.identity.scope_generation,
             PlanLifecycle::Current(&identity, &plan),
         );
         if !projection.keys.iter().any(|key| key.id == request.key_id) {

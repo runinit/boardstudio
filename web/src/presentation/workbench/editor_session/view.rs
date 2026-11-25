@@ -65,7 +65,6 @@ pub(super) struct InspectorPanelInput<'a> {
     pub findings: &'a Vec<LayoutFinding>,
     pub render_scope: Scope,
     pub snapshot: &'a AcceptedSnapshot,
-    pub render_generation: u64,
 }
 
 pub(super) fn inspector_panel(input: InspectorPanelInput<'_>) -> Option<Element> {
@@ -79,7 +78,6 @@ pub(super) fn inspector_panel(input: InspectorPanelInput<'_>) -> Option<Element>
         findings,
         render_scope,
         snapshot,
-        render_generation,
     } = input;
     let navigator = use_context::<super::super::FindingNavigator>();
     let close_nav = navigator.clone();
@@ -95,10 +93,10 @@ pub(super) fn inspector_panel(input: InspectorPanelInput<'_>) -> Option<Element>
                         findings: findings.clone(),
                         source: layout_findings::Source {
                             workspace: active_workspace,
+                            generation: render_scope.scope_epoch,
                             scope: render_scope.clone(),
                             token: snapshot.token,
                             revision: snapshot.document.revision,
-                            generation: render_generation,
                         },
                         on_close: move |()| close_nav.close_layout_findings(),
                         on_navigate: move |request| navigate_nav.request_layout_finding(request),

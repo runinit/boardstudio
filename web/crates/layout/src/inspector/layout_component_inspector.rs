@@ -33,7 +33,6 @@ use std::{
 type InspectorOwnerIdentity = (
     boardstudio_application::Scope,
     u64,
-    u64,
     String,
     Vec<String>,
 );
@@ -226,7 +225,6 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
     let identity = (
         owner.scope.clone(),
         owner.context_generation,
-        owner.scope_generation,
         owner.part_id.clone(),
         owner.selected_part_ids.clone(),
     );

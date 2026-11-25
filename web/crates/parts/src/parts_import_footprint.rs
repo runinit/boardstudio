@@ -28,11 +28,10 @@ impl ImportOwner {
         scope: Option<Scope>,
         selection: Option<(Option<Scope>, String)>,
         view_generation: u64,
-        scope_generation: u64,
         workspace: Workspace,
     ) -> Self {
         Self {
-            owner: parts_document_owner(current, scope.as_ref(), Some(scope_generation)),
+            owner: parts_document_owner(current, scope.as_ref()),
             selection,
             view_generation,
             workspace,
@@ -45,12 +44,11 @@ impl ImportCapture {
         snapshot: &AcceptedSnapshot,
         scope: Scope,
         view_generation: u64,
-        scope_generation: u64,
         selection: Option<(Option<Scope>, String)>,
         definition_id: String,
     ) -> Self {
         Self {
-            owner: parts_document_owner(snapshot, Some(&scope), Some(scope_generation)),
+            owner: parts_document_owner(snapshot, Some(&scope)),
             selection,
             scope,
             view_generation,
@@ -112,8 +110,7 @@ mod tests {
         };
         let guard_for = |id: &str| {
             (
-                boardstudio_web_ui_model::ScopedOwner::lineage(scope.clone())
-                    .with_optional_scope_generation(Some(5)),
+                boardstudio_web_ui_model::ScopedOwner::lineage(scope.clone()),
                 Some((Some(scope.clone()), id.into())),
             )
         };
@@ -163,7 +160,6 @@ mod ui {
     pub fn ImportKiCadFootprintAction(
         scope: Option<Scope>,
         view_generation: Signal<u64>,
-        scope_generation: Signal<u64>,
         workspace: Signal<Workspace>,
         mut selected: Signal<Option<(Option<Scope>, String)>>,
         mut query: Signal<String>,
@@ -180,7 +176,6 @@ mod ui {
                     runtime.scope(),
                     selected(),
                     view_generation(),
-                    scope_generation(),
                     workspace(),
                 ))
             }
@@ -214,7 +209,6 @@ mod ui {
                     &snapshot,
                     scope,
                     view_generation(),
-                    scope_generation(),
                     selected(),
                     format!("imported-{}", new_definition_identity()),
                 );

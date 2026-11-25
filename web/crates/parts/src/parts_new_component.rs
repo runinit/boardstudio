@@ -25,14 +25,13 @@ mod ui {
     pub fn NewCustomComponentAction(
         scope: Option<Scope>,
         view_generation: Signal<u64>,
-        scope_generation: Signal<u64>,
         workspace: Signal<Workspace>,
         mut query: Signal<String>,
         mut selected: Signal<Option<(Option<Scope>, String)>>,
         on_select: EventHandler<()>,
     ) -> Element {
         let runtime = use_context::<Rc<Runtime>>();
-        let mut error = use_signal(|| None::<(Scope, u64, u64, String)>);
+        let mut error = use_signal(|| None::<(Scope, u64, String)>);
         let create = {
             let runtime = runtime.clone();
             move |_| {
@@ -68,12 +67,7 @@ mod ui {
                             on_select.call(());
                         }
                     }
-                    Err(message) => error.set(Some((
-                        current_scope,
-                        view_generation(),
-                        scope_generation(),
-                        message,
-                    ))),
+                    Err(message) => error.set(Some((current_scope, view_generation(), message))),
                 }
             }
         };
@@ -85,7 +79,7 @@ mod ui {
                 onclick: create,
                 "New custom component"
             }
-            if let Some((_, _, _, message)) = error().filter(|(owner, view, generation, _)| runtime.scope().as_ref() == Some(owner) && workspace() == Workspace::Parts && view_generation() == *view && scope_generation() == *generation) {
+            if let Some((_, _, message)) = error().filter(|(owner, view, _)| runtime.scope().as_ref() == Some(owner) && workspace() == Workspace::Parts && view_generation() == *view) {
                 Alert { variant: AlertVariant::Destructive, "{message}" }
             }
         }

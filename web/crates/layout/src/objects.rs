@@ -273,8 +273,6 @@ pub fn Objects(
     let workspace = use_context::<super::WorkspaceState>().0;
     let case_workspace = workspace() == Workspace::Case;
     let pcb_workspace = workspace() == Workspace::Pcb;
-    let scope_generation = use_context::<super::SelectionAdapter>().generation;
-    let generation = scope_generation();
     let store = boardstudio_web_ui_model::try_use_app_store();
     if let Some(store) = store {
         let _ = store.scope.read();
@@ -282,7 +280,7 @@ pub fn Objects(
         let _ = store.scene.read();
         let _ = store.snapshot_meta.read();
     }
-    let existing_half = use_existing_half(runtime.clone(), workspace, scope_generation);
+    let existing_half = use_existing_half(runtime.clone(), workspace);
     let existing_half_active = existing_half.projection.is_some();
     let local_pair_created = use_signal(|| None::<MirroredPairCreated>);
     let mut pair_created = pair_created.unwrap_or(local_pair_created);
@@ -583,7 +581,7 @@ pub fn Objects(
                                             .and_then(|(scope, context)| super::outline_lifecycle::OutlineAction::for_tree(
                                                 snapshot,
                                                 scope,
-                                                generation,
+                                                scope.scope_epoch,
                                                 context,
                                             ));
                                         let click_outline_action = outline_action.clone();

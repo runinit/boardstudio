@@ -46,7 +46,6 @@ pub fn use_key_size(
     runtime: Rc<Runtime>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
 ) -> KeySizeMount {
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
@@ -59,7 +58,6 @@ pub fn use_key_size(
         let _ = store.scene.read();
         let _ = store.selection.read();
     }
-    let current_generation = scope_generation();
     let mut error = use_signal(|| None::<String>);
     let selected = selected_context.read().clone();
     let current_workspace = workspace();
@@ -67,7 +65,6 @@ pub fn use_key_size(
         .map_or((None, false), |(p, e)| (Some(p), e));
     let error_scope = (
         current_workspace,
-        current_generation,
         selected.map(|s| (s.scope, s.context)),
         projection.as_ref().map(|p| p.selected_ids.clone()),
     );

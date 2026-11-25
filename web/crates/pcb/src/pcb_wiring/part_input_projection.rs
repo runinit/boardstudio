@@ -95,16 +95,13 @@ pub(crate) fn part_edit_matches_live(
     part_id: &str,
     live: &super::PcbWiringSource,
     selected_part_ids: &[String],
-    current_generation: u64,
 ) -> bool {
     owner.matches_live_parts(
         Some(&live.ui_scope),
         Some(live.identity.token),
         Some(live.identity.revision),
-        Some(current_generation),
         None,
-    ) && live.scope_generation == current_generation
-        && live.identity.scope.board_id == owner.scope.board_id
+    ) && live.identity.scope.board_id == owner.scope.board_id
         && live.active_part_id.as_deref() == Some(part_id)
         && selected_part_ids == [part_id]
 }
@@ -320,45 +317,42 @@ mod tests {
     #[test]
     fn rendered_part_action_is_rejected_after_board_selection_or_snapshot_changes() {
         use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};
-        let scope = |board_id: &str| Scope {
+        let scope = |board_id: &str, scope_epoch: u64| Scope {
             session_epoch: SessionEpoch(3),
-            scope_epoch: 0,
+            scope_epoch,
             document_id: "project".into(),
             board_id: board_id.into(),
             instance_id: None,
         };
         let document = std::sync::Arc::new(project_fixture());
-        let source = |board_id: &str, part_id: &str, token: u64, rev: u64, gen_id: u64| {
+        let source = |board_id: &str, part_id: &str, token: u64, rev: u64, scope_epoch: u64| {
             super::super::PcbWiringSource {
                 identity: super::super::WiringPlanIdentity {
-                    scope: scope(board_id),
+                    scope: scope(board_id, scope_epoch),
                     token: SnapshotToken(token),
                     revision: rev,
                 },
-                ui_scope: scope(board_id),
-                scope_generation: gen_id,
+                ui_scope: scope(board_id, scope_epoch),
                 document: document.clone(),
                 active_part_id: Some(part_id.into()),
             }
         };
         let base_owner =
-            boardstudio_web_ui_model::ScopedOwner::new(scope("left"), SnapshotToken(7), 12)
-                .with_scope_generation(4);
+            boardstudio_web_ui_model::ScopedOwner::new(scope("left", 4), SnapshotToken(7), 12);
         let selected = [String::from("left-J2")];
-        let matches = |live: &super::super::PcbWiringSource, sel: &[String], cur_gen: u64| {
-            part_edit_matches_live(&base_owner, "left-J2", live, sel, cur_gen)
+        let matches = |live: &super::super::PcbWiringSource, sel: &[String]| {
+            part_edit_matches_live(&base_owner, "left-J2", live, sel)
         };
-        assert!(matches(&source("left", "left-J2", 7, 12, 4), &selected, 4));
-        for (alt, sel, cur_gen) in [
-            (source("right", "left-J2", 7, 12, 4), selected.as_slice(), 4),
-            (source("left", "left-SW1", 7, 12, 4), selected.as_slice(), 4),
-            (source("left", "left-J2", 8, 12, 4), selected.as_slice(), 4),
-            (source("left", "left-J2", 7, 13, 4), selected.as_slice(), 4),
-            (source("left", "left-J2", 7, 12, 5), selected.as_slice(), 4),
-            (source("left", "left-J2", 7, 12, 4), selected.as_slice(), 5),
-            (source("left", "left-J2", 7, 12, 4), &[], 4),
+        assert!(matches(&source("left", "left-J2", 7, 12, 4), &selected));
+        for (alt, sel) in [
+            (source("right", "left-J2", 7, 12, 4), selected.as_slice()),
+            (source("left", "left-SW1", 7, 12, 4), selected.as_slice()),
+            (source("left", "left-J2", 8, 12, 4), selected.as_slice()),
+            (source("left", "left-J2", 7, 13, 4), selected.as_slice()),
+            (source("left", "left-J2", 7, 12, 5), selected.as_slice()),
+            (source("left", "left-J2", 7, 12, 4), &[]),
         ] {
-            assert!(!matches(&alt, sel, cur_gen));
+            assert!(!matches(&alt, sel));
         }
     }
 }

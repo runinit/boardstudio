@@ -68,15 +68,14 @@ fn add_board_resolver(board_id: String, outline_id: String) -> EditResolver {
 pub fn use_board_setup(
     runtime: Rc<Runtime>,
     workspace: Signal<Workspace>,
-    generation: Signal<u64>,
     on_navigate: EventHandler<(Scope, String, Option<String>)>,
 ) -> BoardSetupMount {
     super::matrix_preparation::use_creation_source();
-    let owner = board_source(&runtime, workspace(), generation());
+    let owner = board_source(&runtime, workspace());
     let on_add = use_callback({
         let runtime = runtime.clone();
         move |owner: BoardCreateOwner| {
-            if board_source(&runtime, workspace(), generation()).as_ref() != Some(&owner) {
+            if board_source(&runtime, workspace()).as_ref() != Some(&owner) {
                 return;
             }
             let model = runtime.model();
@@ -122,11 +121,7 @@ pub fn use_board_setup(
     BoardSetupMount { owner, on_add }
 }
 
-fn board_source(
-    runtime: &Runtime,
-    workspace: Workspace,
-    generation: u64,
-) -> Option<BoardCreateOwner> {
+fn board_source(runtime: &Runtime, workspace: Workspace) -> Option<BoardCreateOwner> {
     if !matches!(
         workspace,
         Workspace::Layout | Workspace::Pcb | Workspace::Keymap | Workspace::Keycaps
@@ -155,6 +150,7 @@ fn board_source(
     {
         return None;
     }
+    let generation = scope.scope_epoch;
     Some(BoardCreateOwner {
         scope,
         token: snapshot.token,

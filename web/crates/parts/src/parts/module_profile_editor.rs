@@ -122,7 +122,6 @@ fn module_profile_owner_is_current(
             &live,
             selected(),
             selection_generation,
-            None,
             Some(workspace()),
         )
         .then_some(live)
@@ -268,7 +267,6 @@ pub fn ModuleProfileEditor(
         scope.clone(),
         Some((scope.clone(), format!("module:{}", definition.id))),
         Some(selection_generation()),
-        None,
     );
     let owner = captured.owner.clone();
     let mut draft = use_signal(|| baseline.clone());

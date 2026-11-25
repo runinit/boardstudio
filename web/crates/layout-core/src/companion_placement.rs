@@ -47,7 +47,6 @@ pub fn companion_placement_projection(
     model: &ReadModel,
     selected: Option<&objects::ScopedTreeContext>,
     context_generation: u64,
-    scope_generation: u64,
 ) -> Option<inspector::CompanionPlacementProjection> {
     let selected = selected?;
     if !objects::selection_context_is_current(model, &selected.scope, &selected.context) {
@@ -236,7 +235,6 @@ pub fn companion_placement_projection(
             snapshot_token,
             revision: document.revision,
             context_generation,
-            scope_generation,
         },
         pair_id: pair.id.clone(),
         targets: targets.clone(),

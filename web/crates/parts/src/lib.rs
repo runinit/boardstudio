@@ -14,8 +14,6 @@ pub(crate) use boardstudio_web_catalogue::matrix_setup_operation;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_runtime::runtime;
 pub(crate) use boardstudio_web_runtime::{bundled_models, parts_preview};
-#[cfg(target_arch = "wasm32")]
-pub(crate) use boardstudio_web_ui_model::selection::SelectionAdapter;
 pub(crate) use boardstudio_web_ui_model::state::*;
 pub(crate) use boardstudio_web_ui_shared::footprint_graphics;
 #[cfg(target_arch = "wasm32")]

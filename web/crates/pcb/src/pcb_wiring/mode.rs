@@ -205,10 +205,7 @@ pub fn ready_snapshot(runtime: &Runtime) -> Option<AcceptedSnapshot> {
     model.accepted
 }
 
-pub(super) fn pcb_source(
-    runtime: &Runtime,
-    generation: u64,
-) -> Option<(AcceptedSnapshot, PcbWiringSource)> {
+pub(super) fn pcb_source(runtime: &Runtime) -> Option<(AcceptedSnapshot, PcbWiringSource)> {
     let snapshot = ready_snapshot(runtime)?;
     let model = runtime.model();
     let scope = runtime.scope()?;
@@ -224,7 +221,6 @@ pub(super) fn pcb_source(
         &board_scope,
         &scope,
         model.selected_part_ids.first().map(String::as_str),
-        generation,
     )?;
     Some((snapshot, source))
 }

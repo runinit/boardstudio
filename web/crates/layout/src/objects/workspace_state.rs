@@ -34,8 +34,6 @@ pub struct MatrixTransformInspectorOwner {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirroredPairOwner {
-    // Read by mirrored_pair.rs to guard selection and overlay reconciliation across scope changes.
-    pub scope_generation: u64,
     pub scope: Scope,
     pub board_id: String,
     pub snapshot_token: SnapshotToken,

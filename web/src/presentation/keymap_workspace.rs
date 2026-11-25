@@ -153,7 +153,6 @@ pub(super) fn KeymapWorkspace() -> Element {
     let ActiveLayer(layer_id) = use_context::<ActiveLayer>();
     let runtime = store.runtime();
     let workspace = store.workspace;
-    let generation = adapter.generation;
     let instance_selection = store.instance_selection;
     let current_instance = Rc::new({
         let runtime = runtime.clone();
@@ -176,7 +175,6 @@ pub(super) fn KeymapWorkspace() -> Element {
         layer_source.clone(),
         layer_id,
         workspace,
-        generation,
         current_instance.clone(),
     );
     let projection = use_projection(
@@ -206,17 +204,14 @@ pub(super) fn KeymapWorkspace() -> Element {
         },
         layer_id,
         workspace,
-        generation,
         current_instance.clone(),
     );
     let macro_actions = keymap::use_macro_operations(
         runtime.clone(),
         layer_source,
         workspace,
-        generation,
         current_instance,
     );
-    let render_generation = frame.owner.generation;
     let scope = &frame.scope;
     let snapshot = &frame.snapshot;
     let on_select_key = design_key_select_handler(
@@ -237,27 +232,18 @@ pub(super) fn KeymapWorkspace() -> Element {
                 .is_some_and(|view| view.keys.iter().any(|key| key.id.as_ref() == key_id))
         },
     );
-    let on_layer = use_keymap_layer_handler(
-        store,
-        adapter.clone(),
-        scope.clone(),
-        render_generation,
-        layer_id,
-    );
+    let on_layer = use_keymap_layer_handler(store, scope.clone(), layer_id);
     let on_export = use_keymap_export_handler(
         store,
-        adapter.clone(),
         scope.clone(),
         snapshot.token,
         snapshot.document.revision,
-        render_generation,
     );
     let selected_part_ids = store.selection.read().part_ids.clone();
     let selected_ids: BTreeSet<String> = selected_part_ids.iter().cloned().collect();
     let selected_key_id = selected_part_ids.first().cloned();
     let (view_box, handlers, status) = frame.use_design_canvas(
         store,
-        &adapter,
         &model,
         view.as_deref()
             .and_then(|view| keymap_bounds(view, &contours)),
@@ -272,7 +258,7 @@ pub(super) fn KeymapWorkspace() -> Element {
         rsx! {
             workspace_navigation::InspectorActions {
                 label: "Keymap tools", workspace, inspect_open: store.panels.inspector_open,
-                inspector_settings: interaction.inspector_settings, generation: adapter.generation,
+                inspector_settings: interaction.inspector_settings,
                 actions: vec![("Assign", "[aria-label='Keymap editors'] [aria-label='Keys']", true), ("Macros", "[aria-label='Keymap editors'] [aria-label='Macros']", true), ("Encoders", "[aria-label='Keymap editors'] [aria-label='Encoders']", true)],
                 disabled: false,
             }
@@ -322,20 +308,17 @@ pub(super) fn KeymapWorkspace() -> Element {
 
 fn use_keymap_layer_handler(
     store: AppStore,
-    adapter: SelectionAdapter,
     scope: Scope,
-    generation: u64,
     mut active_layer: Signal<String>,
 ) -> EventHandler<String> {
-    let rendered = use_hook(|| Rc::new(RefCell::new((scope.clone(), generation))));
-    *rendered.borrow_mut() = (scope, generation);
+    let rendered = use_hook(|| Rc::new(RefCell::new(scope.clone())));
+    *rendered.borrow_mut() = scope;
     use_callback(move |layer_id: String| {
-        let (scope, generation) = rendered.borrow().clone();
+        let scope = rendered.borrow().clone();
         let runtime = store.runtime();
         if *store.workspace.peek() != Workspace::Keymap
             || store.scope.peek().as_ref() != Some(&scope)
             || runtime.scope().as_ref() != Some(&scope)
-            || *adapter.generation.peek() != generation
         {
             return;
         }
@@ -362,28 +345,18 @@ fn use_keymap_layer_handler(
 
 fn use_keymap_export_handler(
     store: AppStore,
-    adapter: SelectionAdapter,
     scope: Scope,
     token: SnapshotToken,
     revision: u64,
-    generation: u64,
 ) -> EventHandler<()> {
-    let rendered = use_hook(|| {
-        Rc::new(RefCell::new((
-            scope.clone(),
-            token,
-            revision,
-            generation,
-        )))
-    });
-    *rendered.borrow_mut() = (scope, token, revision, generation);
+    let rendered = use_hook(|| Rc::new(RefCell::new((scope.clone(), token, revision))));
+    *rendered.borrow_mut() = (scope, token, revision);
     use_callback(move |()| {
-        let (scope, token, revision, generation) = rendered.borrow().clone();
+        let (scope, token, revision) = rendered.borrow().clone();
         let runtime = store.runtime();
         if *store.workspace.peek() != Workspace::Keymap
             || store.scope.peek().as_ref() != Some(&scope)
             || runtime.scope().as_ref() != Some(&scope)
-            || *adapter.generation.peek() != generation
         {
             return;
         }

@@ -6,7 +6,7 @@ use super::part_input_projection::{binding_schema, project, validate_parameter_v
 use super::{PartNetEditAction, PartNetEditRequest, PcbWiringSource, WIRING_CARD_CLS};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{EditOperation, PressScanMode};
-use boardstudio_web_ui_model::{ScopedOwner, selection::SelectionAdapter, use_app_store};
+use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, TOUCH_CLS, TextField,
 };
@@ -53,7 +53,6 @@ pub struct PartSectionProps {
 #[component]
 pub fn PartSection(props: PartSectionProps) -> Element {
     let store = use_app_store();
-    let scope_generation = use_context::<SelectionAdapter>().generation;
     let mut new_net_name = use_signal(String::new);
     let net_failure = boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(store.runtime());
     let input_failure =
@@ -66,23 +65,18 @@ pub fn PartSection(props: PartSectionProps) -> Element {
             let part_current = {
                 let runtime = runtime.clone();
                 move |request: &PartNetEditRequest| {
-                    let current_generation = scope_generation();
-                    super::mode::pcb_source(&runtime, current_generation).is_some_and(
-                        |(_, live)| {
-                            super::part_input_projection::part_edit_matches_live(
-                                &ScopedOwner::new(
-                                    request.ui_scope.clone(),
-                                    request.token,
-                                    request.revision,
-                                )
-                                .with_scope_generation(request.scope_generation),
-                                &request.part_id,
-                                &live,
-                                &runtime.model().selected_part_ids,
-                                current_generation,
-                            )
-                        },
-                    )
+                    super::mode::pcb_source(&runtime).is_some_and(|(_, live)| {
+                        super::part_input_projection::part_edit_matches_live(
+                            &ScopedOwner::new(
+                                request.ui_scope.clone(),
+                                request.token,
+                                request.revision,
+                            ),
+                            &request.part_id,
+                            &live,
+                            &runtime.model().selected_part_ids,
+                        )
+                    })
                 }
             };
             if !super::guard_current(store, &runtime) || !part_current(&request) {
@@ -135,8 +129,7 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                 return;
             }
             let identity = &request.identity;
-            let current_generation = scope_generation();
-            let Some((_, live)) = super::mode::pcb_source(&runtime, current_generation) else {
+            let Some((_, live)) = super::mode::pcb_source(&runtime) else {
                 return;
             };
             if !super::part_input_projection::part_edit_matches_live(
@@ -144,7 +137,6 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                 &request.part_id,
                 &live,
                 &runtime.model().selected_part_ids,
-                current_generation,
             ) {
                 return;
             }
@@ -264,7 +256,6 @@ pub fn PartSection(props: PartSectionProps) -> Element {
         let generator_source = generator_source.clone();
         let token = source.identity.token;
         let revision = source.identity.revision;
-        let scope_generation = source.scope_generation;
         move |action| PartNetEditRequest {
             ui_scope: ui_scope.clone(),
             board_id: board_id.clone(),
@@ -273,7 +264,6 @@ pub fn PartSection(props: PartSectionProps) -> Element {
             generator_source: generator_source.clone(),
             token,
             revision,
-            scope_generation,
             action,
         }
     };
@@ -389,8 +379,7 @@ fn PartInputSection(
         source.ui_scope.clone(),
         source.identity.token,
         source.identity.revision,
-    )
-    .with_scope_generation(source.scope_generation);
+    );
     let target_board_id = board_id;
     let target_part_id = projection.part.id.clone();
     let target_definition_id = projection.definition.id.clone();

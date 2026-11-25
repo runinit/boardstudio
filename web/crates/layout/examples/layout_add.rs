@@ -46,8 +46,7 @@ fn fixture() -> Element {
     });
     let selected = use_signal(|| None);
     let anchor = use_signal(|| None);
-    let generation = use_signal(|| 1_u64);
-    use_context_provider(|| SelectionAdapter::new(selected, anchor, generation));
+    use_context_provider(|| SelectionAdapter::new(selected, anchor));
     let layout_target = use_signal(|| None);
     let parts_query = use_signal(String::new);
     let parts_generation = use_signal(|| 0_u64);

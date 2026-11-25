@@ -28,7 +28,6 @@ pub enum Destination {
 pub struct NavigationOwner {
     pub workspace: Workspace,
     pub scope: Scope,
-    pub generation: u64,
     pub token: SnapshotToken,
     pub revision: u64,
     pub destination: Destination,
@@ -37,7 +36,6 @@ pub struct NavigationOwner {
 impl NavigationOwner {
     pub fn scoped_owner(&self) -> ScopedOwner {
         ScopedOwner::new(self.scope.clone(), self.token, self.revision)
-            .with_scope_generation(self.generation)
             .with_workspace(self.workspace)
     }
 }
@@ -46,7 +44,6 @@ impl NavigationOwner {
 pub struct LiveNavigationOwner {
     pub workspace: Workspace,
     pub scope: Option<Scope>,
-    pub generation: u64,
     pub token: Option<SnapshotToken>,
     pub revision: Option<u64>,
     pub destinations: Vec<Destination>,
@@ -117,7 +114,6 @@ pub fn use_pending_layout_fit<T: Clone + PartialEq + 'static>(
 pub fn owner_for_request(
     request: &FindingNavigationRequest,
     destination: Destination,
-    generation: u64,
 ) -> NavigationOwner {
     let workspace = match &destination {
         Destination::Layout(_) => Workspace::Layout,
@@ -126,7 +122,6 @@ pub fn owner_for_request(
     NavigationOwner {
         workspace,
         scope: request.source.scope.clone(),
-        generation,
         token: request.source.token,
         revision: request.source.revision,
         destination,
@@ -138,7 +133,6 @@ pub fn navigation_owner_is_current(expected: &NavigationOwner, live: &LiveNaviga
         live.scope.as_ref(),
         live.token,
         live.revision,
-        Some(live.generation),
         Some(live.workspace),
     ) && live.destinations.contains(&expected.destination)
 }
@@ -961,7 +955,6 @@ mod tests {
         let expected = NavigationOwner {
             workspace: Workspace::Layout,
             scope: scope.clone(),
-            generation: 1,
             token: SnapshotToken(2),
             revision: 3,
             destination: dest.clone(),
@@ -969,7 +962,6 @@ mod tests {
         let live = LiveNavigationOwner {
             workspace: Workspace::Layout,
             scope: Some(scope),
-            generation: 1,
             token: Some(SnapshotToken(2)),
             revision: Some(3),
             destinations: vec![dest],
@@ -984,7 +976,7 @@ mod tests {
         .expect("fit");
         assert!((0.15..=8.0).contains(&fit.zoom));
         let mut stale = live;
-        stale.generation = 2;
+        stale.scope.as_mut().unwrap().scope_epoch = 2;
         assert!(
             destination_camera_fit(
                 &expected,

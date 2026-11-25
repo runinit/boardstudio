@@ -25,7 +25,6 @@ pub enum OwnerCheck {
 #[derive(Clone, Copy, Debug)]
 pub struct LiveOwner<'a> {
     pub scope: Option<&'a Scope>,
-    pub generation: Option<u64>,
     pub workspace: Option<Workspace>,
     pub check: OwnerCheck,
 }
@@ -34,7 +33,6 @@ impl<'a> LiveOwner<'a> {
     pub fn snapshot(scope: Option<&'a Scope>) -> Self {
         Self {
             scope,
-            generation: None,
             workspace: None,
             check: OwnerCheck::Snapshot,
         }
@@ -43,15 +41,9 @@ impl<'a> LiveOwner<'a> {
     pub fn document(scope: Option<&'a Scope>) -> Self {
         Self {
             scope,
-            generation: None,
             workspace: None,
             check: OwnerCheck::Document,
         }
-    }
-
-    pub fn with_generation(mut self, generation: u64) -> Self {
-        self.generation = Some(generation);
-        self
     }
 
     pub fn with_workspace(mut self, workspace: Workspace) -> Self {
@@ -119,18 +111,12 @@ impl ScopedCommit {
     fn matches_owner(&self, owner: &ScopedOwner, live: LiveOwner<'_>) -> bool {
         let accepted = self.runtime.model().accepted;
         match live.check {
-            OwnerCheck::Snapshot => owner.is_current(
-                live.scope,
-                accepted.as_ref(),
-                live.generation,
-                live.workspace,
-            ),
-            OwnerCheck::Document => owner.is_document_current(
-                live.scope,
-                accepted.as_ref(),
-                live.generation,
-                live.workspace,
-            ),
+            OwnerCheck::Snapshot => {
+                owner.is_current(live.scope, accepted.as_ref(), live.workspace)
+            }
+            OwnerCheck::Document => {
+                owner.is_document_current(live.scope, accepted.as_ref(), live.workspace)
+            }
         }
     }
 
@@ -235,12 +221,9 @@ mod tests {
             boardstudio_application::SnapshotToken(accepted.token.0 + 99),
             accepted.document.revision,
         )
-        .with_scope_generation(2)
         .with_workspace(Workspace::Parts);
 
-        let live = LiveOwner::snapshot(Some(&scope))
-            .with_generation(2)
-            .with_workspace(Workspace::Parts);
+        let live = LiveOwner::snapshot(Some(&scope)).with_workspace(Workspace::Parts);
 
         assert!(
             commit
@@ -280,16 +263,12 @@ mod tests {
         let (_dom, commit) = mount_commit(runtime.clone());
         let accepted = runtime.model().accepted.expect("open document");
         let scope = runtime.scope().expect("open scope");
-        let owner = ScopedOwner::capture(&accepted, scope.clone())
-            .with_scope_generation(1)
-            .with_workspace(Workspace::Case);
+        let owner = ScopedOwner::capture(&accepted, scope.clone()).with_workspace(Workspace::Case);
 
         let retired = commit
             .commit_for(
                 &owner,
-                LiveOwner::snapshot(Some(&scope))
-                    .with_generation(1)
-                    .with_workspace(Workspace::Case),
+                LiveOwner::snapshot(Some(&scope)).with_workspace(Workspace::Case),
                 "fail",
                 Some("width"),
                 || {

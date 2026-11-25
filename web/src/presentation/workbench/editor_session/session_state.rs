@@ -15,7 +15,6 @@ pub(in crate::presentation) struct SessionState<'a> {
     pub canvas_navigation: CanvasNavigationState,
     pub active_workspace: Workspace,
     pub requested_workspace_panel: Signal<Option<Workspace>>,
-    pub render_generation: u64,
     pub tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
     pub matrix_inspector: objects::MatrixInspectorMount,
     pub matrix_transform_inspector: objects::MatrixTransformInspectorMount,
@@ -96,7 +95,6 @@ pub(in crate::presentation) fn use_session_state<'a>(
     let active_workspace = workspace();
     let requested_workspace_panel =
         panels::use_workspace_panel_defaults(active_workspace, objects_open, inspect_open);
-    let render_generation = (adapter.generation)();
     let layout_workspace::LayoutViewState {
         tree_cell_anchor,
         matrix_inspector,
@@ -119,7 +117,6 @@ pub(in crate::presentation) fn use_session_state<'a>(
         &adapter,
         parts_state,
         &tree_cell_anchor,
-        render_generation,
         active_workspace,
     );
     let views = super::setup_workspaces::derive_views(
@@ -144,7 +141,6 @@ pub(in crate::presentation) fn use_session_state<'a>(
             canvas_navigation,
             active_workspace,
             requested_workspace_panel,
-            render_generation,
             tree_cell_anchor,
             matrix_inspector,
             matrix_transform_inspector,
@@ -185,7 +181,6 @@ pub(in crate::presentation) fn use_case_and_project_setup(
             runtime: runtime.clone(),
             current_scope: current_scope.clone(),
             model,
-            adapter_generation: adapter.generation,
             workspace,
             inspect_open,
             case_selection,
@@ -243,7 +238,6 @@ pub(in crate::presentation) fn use_matrix_pair_wiring(
             selected_context: adapter.selected_context,
             anchor_scope: adapter.anchor_scope,
             workspace,
-            scope_generation: adapter.generation,
             assembly_orientation: parts::PartsAssemblyOrientation(parts_assembly_orientation),
         },
     );
@@ -280,7 +274,6 @@ pub(in crate::presentation) fn use_matrix_pair_wiring(
         move |created: objects::MirroredPairCreated| {
             let current_scope = runtime.scope();
             if workspace() != Workspace::Layout
-                || (adapter.generation)() != created.owner.scope_generation
                 || current_scope.as_ref() != Some(&created.owner.scope)
                 || created.scope != created.owner.scope
             {
@@ -349,12 +342,8 @@ pub(in crate::presentation) fn use_matrix_pair_wiring(
             inspect_open.set(true);
         }
     });
-    let mut mirrored_pair = objects::use_mirrored_pair(
-        runtime.clone(),
-        workspace,
-        adapter.generation,
-        on_mirrored_pair_created,
-    );
+    let mut mirrored_pair =
+        objects::use_mirrored_pair(runtime.clone(), workspace, on_mirrored_pair_created);
     if mirrored_pair.owns_canvas {
         matrix_setup.can_open = false;
     }
@@ -388,23 +377,16 @@ pub(in crate::presentation) fn use_editor_contexts(
     adapter: &SelectionAdapter,
     parts_state: parts_workspace::PartsWorkspaceState,
     tree_cell_anchor: &Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
-    render_generation: u64,
     active_workspace: Workspace,
 ) -> EditorContexts {
     let runtime = store.runtime();
     let workspace = store.workspace;
-    let outline_ui = outline::use_outline_state(
-        &runtime,
-        adapter.selected_context,
-        workspace,
-        adapter.generation,
-    );
+    let outline_ui = outline::use_outline_state(&runtime, adapter.selected_context, workspace);
     let outline_inspector = outline::project_outline_inspector(
         &runtime,
         outline_ui,
         adapter.selected_context,
         workspace,
-        adapter.generation,
     );
     let parts_query: PartsQuery = parts_state.query();
     let parts_selection: PartsSelection = parts_state.selected();
@@ -426,7 +408,6 @@ pub(in crate::presentation) fn use_editor_contexts(
             .accepted
             .as_ref()
             .map(|snapshot| snapshot.document.revision),
-        generation: render_generation,
         workspace: active_workspace,
     };
     use_effect(use_reactive((&layout_owner,), {

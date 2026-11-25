@@ -48,7 +48,6 @@ pub struct KeycapsSettingsActions {
     runtime: Rc<Runtime>,
     owner: ScopedOwner,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
     commit: ScopedCommit,
 }
 
@@ -57,7 +56,6 @@ impl PartialEq for KeycapsSettingsActions {
         Rc::ptr_eq(&self.runtime, &other.runtime)
             && self.owner == other.owner
             && self.workspace == other.workspace
-            && self.scope_generation == other.scope_generation
             && self.commit == other.commit
     }
 }
@@ -74,13 +72,11 @@ impl KeycapsSettingsActions {
             Resolution::submit(vec![target_id.clone()], op.clone())
         });
         // ADR-0005: keycap edits rebase onto the accepted document in the same
-        // session/epoch and document id while still enforcing scope, generation,
+        // session/epoch and document id while still enforcing scope (`scope_epoch`)
         // and Keycaps workspace lineage.
         self.commit.commit_for(
             &self.owner,
-            LiveOwner::document(self.runtime.scope().as_ref())
-                .with_generation((self.scope_generation)())
-                .with_workspace((self.workspace)()),
+            LiveOwner::document(self.runtime.scope().as_ref()).with_workspace((self.workspace)()),
             "keycaps",
             None,
             || resolver,
@@ -92,7 +88,6 @@ pub fn use_keycaps_settings_actions(
     runtime: Rc<Runtime>,
     source: Option<KeycapsEditSource>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
 ) -> Option<KeycapsSettingsActions> {
     let commit = use_scoped_commit(runtime.clone());
     let current_scope = runtime.scope();
@@ -101,11 +96,8 @@ pub fn use_keycaps_settings_actions(
     })?;
     Some(KeycapsSettingsActions {
         runtime,
-        owner: ScopedOwner::lineage(source.scope)
-            .with_scope_generation(scope_generation())
-            .with_workspace(Workspace::Keycaps),
+        owner: ScopedOwner::lineage(source.scope).with_workspace(Workspace::Keycaps),
         workspace,
-        scope_generation,
         commit,
     })
 }
@@ -461,26 +453,23 @@ mod tests {
             document: std::sync::Arc::new(doc),
             scene: std::sync::Arc::new(scene),
         };
-        let owner = ScopedOwner::lineage(scope.clone())
-            .with_scope_generation(7)
-            .with_workspace(Workspace::Keycaps);
+        let owner = ScopedOwner::lineage(scope.clone()).with_workspace(Workspace::Keycaps);
 
         assert!(owner.is_document_current(
             Some(&scope),
             Some(&next_snapshot),
-            Some(7),
+            Some(Workspace::Keycaps),
+        ));
+        let mut stale_scope = scope.clone();
+        stale_scope.scope_epoch = 8;
+        assert!(!owner.is_document_current(
+            Some(&stale_scope),
+            Some(&next_snapshot),
             Some(Workspace::Keycaps),
         ));
         assert!(!owner.is_document_current(
             Some(&scope),
             Some(&next_snapshot),
-            Some(8),
-            Some(Workspace::Keycaps),
-        ));
-        assert!(!owner.is_document_current(
-            Some(&scope),
-            Some(&next_snapshot),
-            Some(7),
             Some(Workspace::Layout),
         ));
     }

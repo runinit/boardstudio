@@ -94,29 +94,25 @@ fn mirror_existing_half_resolver(
 pub fn use_existing_half(
     runtime: Rc<Runtime>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
 ) -> ExistingHalfMount {
     super::matrix_preparation::use_creation_source();
     let open = use_signal(|| None::<ExistingHalfOwner>);
     let error = use_signal(|| None::<String>);
 
-    use_effect(use_reactive(
-        (&runtime.scope(), &workspace(), &scope_generation()),
-        {
-            let mut open = open;
-            let mut error = error;
-            move |(scope, current_workspace, _)| {
-                // Commits land synchronously, so the open entry only needs
-                // reactive cleanup when its scope leaves the Layout workspace.
-                if open.read().as_ref().is_some_and(|owner| {
-                    current_workspace != Workspace::Layout || scope.as_ref() != Some(&owner.scope)
-                }) {
-                    open.set(None);
-                    error.set(None);
-                }
+    use_effect(use_reactive((&runtime.scope(), &workspace()), {
+        let mut open = open;
+        let mut error = error;
+        move |(scope, current_workspace)| {
+            // Commits land synchronously, so the open entry only needs
+            // reactive cleanup when its scope leaves the Layout workspace.
+            if open.read().as_ref().is_some_and(|owner| {
+                current_workspace != Workspace::Layout || scope.as_ref() != Some(&owner.scope)
+            }) {
+                open.set(None);
+                error.set(None);
             }
-        },
-    ));
+        }
+    }));
 
     let current_source = existing_half_source(&runtime, workspace());
     let options = current_source

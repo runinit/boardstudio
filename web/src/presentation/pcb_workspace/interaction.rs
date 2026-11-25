@@ -11,7 +11,6 @@ pub(super) fn part_hit(
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
     let scope = frame.scope.clone();
-    let generation = frame.owner.generation;
     let token = frame.snapshot.token;
     let owner = frame.owner.clone();
     let tree_cell_anchor = interaction.tree_cell_anchor.clone();
@@ -20,9 +19,8 @@ pub(super) fn part_hit(
         if workspace() != Workspace::Pcb
             || request.scope != scope
             || request.token != token
-            || request.generation != generation
+            || request.generation != scope.scope_epoch
             || runtime.scope().as_ref() != Some(&scope)
-            || (adapter.generation)() != generation
         {
             return;
         }
@@ -85,9 +83,7 @@ pub(super) fn part_hit(
         } else {
             Vec::new()
         };
-        selection::submit_canvas_selection(
-            &runtime, &adapter, &scope, generation, context, mode, range_ids,
-        );
+        selection::submit_canvas_selection(&runtime, &adapter, &scope, context, mode, range_ids);
     })
 }
 
@@ -101,7 +97,7 @@ pub(super) fn part_pointer_down(
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
     let scope = frame.scope.clone();
-    let generation = frame.owner.generation;
+    let generation = scope.scope_epoch;
     let svg = frame.svg.clone();
     let owner = frame.owner.clone();
     let accepted_token = frame.snapshot.token;
@@ -119,13 +115,7 @@ pub(super) fn part_pointer_down(
         if request.scope != scope
             || request.token != accepted_token
             || request.generation != generation
-            || !selection::workspace_owner_is_current(
-                &runtime,
-                workspace,
-                &adapter,
-                &owner,
-                Workspace::Pcb,
-            )
+            || !selection::workspace_owner_is_current(&runtime, workspace, &owner, Workspace::Pcb)
             || !instance_selection.is_current(&runtime.model())
             || canvas_interaction.current().is_some()
             || runtime.model().gesture.is_some()
@@ -216,7 +206,6 @@ pub(super) fn part_pointer_down(
                 &runtime,
                 &adapter,
                 &scope,
-                generation,
                 context.clone(),
                 mode,
                 range_ids,
@@ -232,7 +221,7 @@ pub(super) fn part_pointer_down(
         if mode != SelectionMode::Replace {
             return;
         }
-        if runtime.scope().as_ref() != Some(&scope) || (adapter.generation)() != generation {
+        if runtime.scope().as_ref() != Some(&scope) {
             return;
         }
         let current = runtime.model();
@@ -294,7 +283,6 @@ pub(super) fn empty_hit(
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
     let scope = frame.scope.clone();
-    let generation = frame.owner.generation;
     let token = frame.snapshot.token;
     let canvas_interaction = use_context::<LayoutInteraction>();
     use_callback(move |event: PointerEvent| {
@@ -306,7 +294,6 @@ pub(super) fn empty_hit(
             || canvas_interaction.space_down()
             || workspace() != Workspace::Pcb
             || runtime.scope().as_ref() != Some(&scope)
-            || (adapter.generation)() != generation
         {
             return;
         }

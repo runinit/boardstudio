@@ -124,9 +124,10 @@ pub fn source_matches_layout_owner(
         && owner.scope.as_ref().is_some_and(|scope| {
             scope.session_epoch == source.scope.session_epoch
                 && scope.document_id == source.scope.document_id
-                && (allow_board_hop || scope.board_id == source.scope.board_id)
+                && (allow_board_hop
+                    || (scope.board_id == source.scope.board_id
+                        && scope.scope_epoch == source.scope.scope_epoch))
         })
-        && (allow_board_hop || owner.generation == source.generation)
 }
 
 pub fn layout_finding_is_live(

@@ -139,7 +139,7 @@ fn board_part_choices_mark_only_live_matrix_keys_as_matrix_keys() {
             ],
         });
 
-    let projection = layout_component_inspector_projection(&model, Some(&selected), 1, 1)
+    let projection = layout_component_inspector_projection(&model, Some(&selected), 1)
         .expect("selected component projects");
     let choices: Vec<_> = projection
         .board_parts
@@ -375,7 +375,7 @@ fn companion_placement_projection_normalizes_layout_selections() {
             scope: selected.scope.clone(),
             context,
         };
-        let projection = companion_placement_projection(&model, Some(&scoped), 7, 3)
+        let projection = companion_placement_projection(&model, Some(&scoped), 7)
             .expect("eligible Layout selection projects companion placement");
         assert_eq!(projection.pair_id, "pair/A");
         assert_eq!(projection.targets, expected);
@@ -401,7 +401,7 @@ fn companion_placement_projection_normalizes_layout_selections() {
             assembly_id: Some("led".into()),
         },
     };
-    let projection = companion_placement_projection(&model, Some(&scoped), 7, 3)
+    let projection = companion_placement_projection(&model, Some(&scoped), 7)
         .expect("selected companion component projects");
     assert_eq!(
         projection.targets.len(),
@@ -438,7 +438,7 @@ fn companion_placement_projection_normalizes_layout_selections() {
             assembly_id: Some("led2".into()),
         },
     };
-    let single = companion_placement_projection(&model, Some(&tweaked_only), 7, 3)
+    let single = companion_placement_projection(&model, Some(&tweaked_only), 7)
         .expect("single tweaked companion projects");
     assert!(!single.mixed_mode);
     assert_eq!(
@@ -459,7 +459,7 @@ fn companion_placement_projection_normalizes_layout_selections() {
 #[test]
 fn standalone_component_projection_preserves_accepted_owner_and_metadata() {
     let (model, selected) = fixture();
-    let projection = layout_component_inspector_projection(&model, Some(&selected), 7, 3)
+    let projection = layout_component_inspector_projection(&model, Some(&selected), 7)
         .expect("selected standalone component should have an Inspector");
     assert_eq!(projection.reference, "U1");
     assert_eq!(projection.definition_name, "Fixture controller");
@@ -474,7 +474,6 @@ fn standalone_component_projection_preserves_accepted_owner_and_metadata() {
     assert_eq!(projection.owner.snapshot_token, SnapshotToken(13));
     assert_eq!(projection.owner.revision, 9);
     assert_eq!(projection.owner.context_generation, 7);
-    assert_eq!(projection.owner.scope_generation, 3);
     assert_eq!(projection.outline.margin, Some(2.5));
     assert!(projection.outline.allow_body_overhang);
     assert!(projection.relationship_summary.contains("Right half"));
@@ -484,7 +483,7 @@ fn standalone_component_projection_preserves_accepted_owner_and_metadata() {
 fn component_projection_supports_group_position_selection_and_rejects_invalid_context() {
     let (mut model, selected) = fixture();
     model.selected_part_ids.push("source-part".into());
-    let group = layout_component_inspector_projection(&model, Some(&selected), 7, 3)
+    let group = layout_component_inspector_projection(&model, Some(&selected), 7)
         .expect("a live mixed component selection has a group-position projection");
     assert_eq!(group.selection_count, 2);
     assert_eq!(group.owner.selected_part_ids, model.selected_part_ids);
@@ -496,7 +495,7 @@ fn component_projection_supports_group_position_selection_and_rejects_invalid_co
     let mut reordered = model.clone();
     reordered.selected_part_ids.reverse();
     assert!(
-        layout_component_inspector_projection(&reordered, Some(&selected), 7, 3).is_none(),
+        layout_component_inspector_projection(&reordered, Some(&selected), 7).is_none(),
         "a component context cannot act for a group whose first selected part changed"
     );
 
@@ -508,7 +507,7 @@ fn component_projection_supports_group_position_selection_and_rejects_invalid_co
         column: None,
         assembly_id: None,
     };
-    assert!(layout_component_inspector_projection(&model, Some(&selected), 7, 3).is_none());
+    assert!(layout_component_inspector_projection(&model, Some(&selected), 7).is_none());
 }
 
 #[test]
@@ -533,7 +532,7 @@ fn relations_summary_uses_layout_membership_before_constraint_source() {
             .constraints
             .push(framed.clone());
     }
-    let assigned = layout_component_inspector_projection(&model, Some(&selected), 7, 3)
+    let assigned = layout_component_inspector_projection(&model, Some(&selected), 7)
         .expect("assigned component should project");
     assert_eq!(assigned.active_constraint, Some(framed.clone()));
     assert!(assigned.relationship_summary.contains("Right half"));
@@ -541,7 +540,7 @@ fn relations_summary_uses_layout_membership_before_constraint_source() {
     Arc::make_mut(&mut model.accepted.as_mut().expect("fixture snapshot").document).layouts[0]
         .part_ids
         .clear();
-    let unassigned = layout_component_inspector_projection(&model, Some(&selected), 7, 3)
+    let unassigned = layout_component_inspector_projection(&model, Some(&selected), 7)
         .expect("unassigned component should project");
     assert!(unassigned.relationship_summary.contains("U2 drives U1"));
     assert_eq!(unassigned.active_constraint, Some(framed));
@@ -724,7 +723,7 @@ fn inspector_projection_finds_a_driver_authored_against_the_selected_parts_linke
     });
     let expected_constraint = document.constraints[0].clone();
 
-    let projection = layout_component_inspector_projection(&model, Some(&selected), 7, 3)
+    let projection = layout_component_inspector_projection(&model, Some(&selected), 7)
         .expect("the selected authoritative part projects");
     let half = projection
         .mirrored_half
@@ -771,7 +770,7 @@ fn inspector_projection_finds_a_driver_authored_against_the_selected_parts_linke
     mirror_selected.context = objects::context_for_part(&mirror_model, MIRROR)
         .expect("the linked counterpart has a current mirror-board context");
     let mirror_projection =
-        layout_component_inspector_projection(&mirror_model, Some(&mirror_selected), 8, 3)
+        layout_component_inspector_projection(&mirror_model, Some(&mirror_selected), 8)
             .expect("the linked counterpart projects");
     let mirror_half = mirror_projection
         .mirrored_half
@@ -834,7 +833,7 @@ fn inspector_projection_finds_a_driver_authored_against_the_selected_parts_linke
     );
     stale_document.mirrored_pairs.clear();
     assert!(
-        layout_component_inspector_projection(&stale_model, Some(&selected), 9, 3).is_none(),
+        layout_component_inspector_projection(&stale_model, Some(&selected), 9).is_none(),
         "an invalid stored binding fails closed at the inspector projection"
     );
 }

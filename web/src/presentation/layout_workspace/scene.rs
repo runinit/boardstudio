@@ -19,7 +19,6 @@ struct CanvasContexts {
     store: boardstudio_web_ui_model::AppStore,
     layout_state: layout_workspace::LayoutWorkspaceState,
     findings: finding_navigation::FindingNavigator,
-    adapter: SelectionAdapter,
 }
 
 pub(in crate::presentation) fn use_layout_canvas(
@@ -33,7 +32,6 @@ pub(in crate::presentation) fn use_layout_canvas(
         store: boardstudio_web_ui_model::use_app_store(),
         layout_state: use_context::<layout_workspace::LayoutWorkspaceState>(),
         findings: use_context::<finding_navigation::FindingNavigator>(),
-        adapter: use_context::<SelectionAdapter>(),
     };
     let layout_assembly_3d = contexts.layout_state.assembly_3d();
     let focused_keycaps_finding = contexts.findings.focused_finding();
@@ -233,7 +231,6 @@ fn selection_anchor(
     canvas_transform_menu: Option<objects::LayoutTransformMenuMount>,
 ) -> Element {
     let editor = &contexts.store;
-    let adapter = &contexts.adapter;
     let matrix_transform_inspector = frame.layout_services().matrix_transform_inspector.clone();
     let selected_tree_context = &selection.selected_tree_context;
     let runtime = editor.runtime();
@@ -255,7 +252,7 @@ fn selection_anchor(
             }
             if !matches!(selected_tree_context.as_ref().map(|selected| &selected.context), Some(objects::TreeContext::Column { .. } | objects::TreeContext::Row { .. })) {
             { let runtime = runtime.clone(); let svg = svg.clone();
-                  let owner = layout_owner.clone(); let adapter = adapter.clone();
+                  let owner = layout_owner.clone();
                   let arbiter = consume_context::<LayoutInteraction>(); let scope = render_scope.clone();
                   rsx! {
                     g {
@@ -272,7 +269,7 @@ fn selection_anchor(
                         onpointerdown: move |event: PointerEvent| {
                             let Some(pointer) = event.data().try_as_web_event() else { return; };
                             if pointer.button() != 0 || arbiter.current().is_some()
-                                || !layout_owner_is_current(&runtime, workspace, &adapter, &owner)
+                                || !layout_owner_is_current(&runtime, workspace, &owner)
                                 || runtime.model().gesture.is_some() { return; }
                             pointer.prevent_default(); pointer.stop_propagation();
                             let Some(origin) = coordinates(&svg, &pointer, view_x, view_y, width, height) else { return; };
@@ -287,7 +284,7 @@ fn selection_anchor(
                                 pointer.ctrl_key(),
                                 GestureSeed::PartDrag {
                                     scope: scope.clone(),
-                                    generation: owner.generation,
+                                    generation: scope.scope_epoch,
                                     origin_mm: origin,
                                     positions,
                                 },
@@ -740,7 +737,7 @@ pub(in crate::presentation) fn use_canvas_selection_state(
         .unzip();
     let transform_tool_owner = (
         layout_owner.scope.clone(),
-        layout_owner.generation,
+        layout_owner.scope.as_ref().map_or(0, |s| s.scope_epoch),
         layout_transform_target
             .as_ref()
             .map(|(matrix, _, _)| matrix.id.clone()),

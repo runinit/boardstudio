@@ -15,34 +15,37 @@ pub type Cleanup = Rc<dyn Fn()>;
 pub struct SelectionAdapter {
     pub selected_context: Signal<Option<ScopedTreeContext>>,
     pub anchor_scope: Signal<Option<Scope>>,
-    pub generation: Signal<u64>,
     pub cleanup: Rc<RefCell<Option<(u64, Cleanup)>>>,
     pub next_cleanup_id: Rc<Cell<u64>>,
-    scope_transition: Rc<RefCell<Option<ScopeTransition>>>,
+    scope_transition: CopyValue<Option<ScopeTransition>>,
 }
 
 impl SelectionAdapter {
     pub fn new(
         selected_context: Signal<Option<ScopedTreeContext>>,
         anchor_scope: Signal<Option<Scope>>,
-        generation: Signal<u64>,
     ) -> Self {
         Self {
             selected_context,
             anchor_scope,
-            generation,
             cleanup: Rc::new(RefCell::new(None)),
             next_cleanup_id: Rc::new(Cell::new(1)),
-            scope_transition: Rc::new(RefCell::new(None)),
+            scope_transition: CopyValue::new(None),
         }
     }
 
     pub fn scope_transition(&self) -> Option<ScopeTransition> {
-        self.scope_transition.borrow().clone()
+        self.scope_transition
+            .try_read()
+            .ok()
+            .and_then(|transition| transition.clone())
     }
 
     pub fn record_scope_transition(&self, transition: ScopeTransition) {
-        *self.scope_transition.borrow_mut() = Some(transition);
+        let mut slot = self.scope_transition;
+        if let Ok(mut guard) = slot.try_write() {
+            *guard = Some(transition);
+        }
     }
 }
 
@@ -162,7 +165,6 @@ pub fn submit_context(runtime: &Rc<Runtime>, adapter: &SelectionAdapter, request
                 runtime,
                 adapter,
                 &request.scope,
-                (adapter.generation)(),
                 MatrixCellSelection {
                     matrix_id,
                     target_part_id,
@@ -200,12 +202,11 @@ pub fn submit_canvas_selection(
     runtime: &Rc<Runtime>,
     adapter: &SelectionAdapter,
     scope: &Scope,
-    generation: u64,
     context: TreeContext,
     mode: SelectionMode,
     range_ids: Vec<String>,
 ) -> Option<Vec<String>> {
-    if runtime.scope().as_ref() != Some(scope) || (adapter.generation)() != generation {
+    if runtime.scope().as_ref() != Some(scope) {
         return None;
     }
     let model = runtime.model();
@@ -261,7 +262,6 @@ pub fn submit_matrix_cell_selection(
     runtime: &Rc<Runtime>,
     adapter: &SelectionAdapter,
     scope: &Scope,
-    generation: u64,
     request: MatrixCellSelection<'_>,
 ) -> Option<Vec<String>> {
     let MatrixCellSelection {
@@ -271,7 +271,7 @@ pub fn submit_matrix_cell_selection(
         context,
         mode,
     } = request;
-    if runtime.scope().as_ref() != Some(scope) || (adapter.generation)() != generation {
+    if runtime.scope().as_ref() != Some(scope) {
         return None;
     }
     let TreeContext::Key {
@@ -473,7 +473,6 @@ pub use crate::tree::active_board_scope_matches;
 pub fn current_layout_owner(
     runtime: &Runtime,
     workspace: Signal<Workspace>,
-    adapter: &SelectionAdapter,
 ) -> crate::state::LayoutOwnerIdentity {
     let model = runtime.model();
     crate::state::LayoutOwnerIdentity {
@@ -483,7 +482,6 @@ pub fn current_layout_owner(
             .accepted
             .as_ref()
             .map(|snapshot| snapshot.document.revision),
-        generation: (adapter.generation)(),
         workspace: workspace(),
     }
 }
@@ -491,20 +489,18 @@ pub fn current_layout_owner(
 pub fn layout_owner_is_current(
     runtime: &Runtime,
     workspace: Signal<Workspace>,
-    adapter: &SelectionAdapter,
     owner: &crate::state::LayoutOwnerIdentity,
 ) -> bool {
-    workspace_owner_is_current(runtime, workspace, adapter, owner, Workspace::Layout)
+    workspace_owner_is_current(runtime, workspace, owner, Workspace::Layout)
 }
 
 pub fn workspace_owner_is_current(
     runtime: &Runtime,
     workspace: Signal<Workspace>,
-    adapter: &SelectionAdapter,
     owner: &crate::state::LayoutOwnerIdentity,
     expected_workspace: Workspace,
 ) -> bool {
-    current_layout_owner(runtime, workspace, adapter) == *owner
+    current_layout_owner(runtime, workspace) == *owner
         && owner.workspace == expected_workspace
         && owner
             .scope

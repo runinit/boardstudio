@@ -78,8 +78,6 @@ pub struct OutlineInspectorProjection {
     pub ui: OutlineUiState,
     pub selected_context: Signal<Option<crate::objects::ScopedTreeContext>>,
     pub workspace: Signal<Workspace>,
-    pub scope_generation: Signal<u64>,
-    pub captured_generation: u64,
     pub board_id: String,
     pub board_name: String,
     pub version_name: String,
@@ -137,8 +135,6 @@ impl OutlineInspectorProjection {
             self.ui,
             self.selected_context,
             self.workspace,
-            self.scope_generation,
-            self.captured_generation,
             OutlineAction {
                 envelope: self.action_envelope(),
                 kind,
@@ -187,13 +183,11 @@ pub fn use_outline_state(
     runtime: &Rc<Runtime>,
     selected_context: Signal<Option<crate::objects::ScopedTreeContext>>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
 ) -> OutlineUiState {
     let store = boardstudio_web_ui_model::use_app_store();
     let meta = (store.snapshot_meta)();
     let _ = store.document.read();
     let _ = store.scope.read();
-    let captured_gen = scope_generation();
     let (editing_points, drawing_operation) =
         (use_signal(|| false), use_signal(|| None::<OutlineDrawTool>));
     let (version_ui, canvas_ui) = (
@@ -218,24 +212,15 @@ pub fn use_outline_state(
             )
         },
     );
+    use_effect(use_reactive((&meta, &draft_owner, &draft_ws), {
+        let (mut drawing_op, mut canvas) = (drawing_operation, canvas_ui);
+        move |_| {
+            drawing_op.set(None);
+            canvas.write().drawing_points.clear();
+        }
+    }));
     use_effect(use_reactive(
-        (&meta, &draft_owner, &draft_ws, &captured_gen),
-        {
-            let (mut drawing_op, mut canvas) = (drawing_operation, canvas_ui);
-            move |_| {
-                drawing_op.set(None);
-                canvas.write().drawing_points.clear();
-            }
-        },
-    ));
-    use_effect(use_reactive(
-        (
-            &draft_owner,
-            &draft_ws,
-            &draft_active,
-            &draft_scope,
-            &captured_gen,
-        ),
+        (&draft_owner, &draft_ws, &draft_active, &draft_scope),
         {
             let (mut ver, mut canvas) = (version_ui, canvas_ui);
             move |_| {
@@ -264,13 +249,12 @@ pub fn project_outline_inspector(
     ui: OutlineUiState,
     selected_context: Signal<Option<crate::objects::ScopedTreeContext>>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
 ) -> Option<OutlineInspectorProjection> {
     if workspace() != Workspace::Layout {
         return None;
     }
-    let (captured_generation, model, scope) =
-        (scope_generation(), runtime.model(), runtime.scope()?);
+    let (model, scope) = (runtime.model(), runtime.scope()?);
+    let captured_generation = scope.scope_epoch;
     let snapshot = model.accepted.as_ref()?;
     let selected = selected_context.read().clone()?;
     if selected.scope != scope
@@ -375,8 +359,6 @@ pub fn project_outline_inspector(
         ui,
         selected_context,
         workspace,
-        scope_generation,
-        captured_generation,
         board_id: board_id.clone(),
         board_name: board.name.clone(),
         version_name: active
@@ -493,13 +475,10 @@ pub fn commit_outline_action(
     ui: OutlineUiState,
     mut selected_context: Signal<Option<crate::objects::ScopedTreeContext>>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
-    captured_generation: u64,
     action: OutlineAction,
 ) {
     if workspace() != Workspace::Layout
-        || scope_generation() != captured_generation
-        || !outline_action_is_current(&action, runtime, captured_generation)
+        || !outline_action_is_current(&action, runtime, runtime.scope_epoch())
     {
         return;
     }

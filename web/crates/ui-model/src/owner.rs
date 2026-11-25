@@ -21,16 +21,15 @@ pub fn owner_is_current(
 
 /// Canonical owner identity for workspace panels, previews, and synchronous edits.
 ///
-/// Captures the scope, snapshot token, and revision that produced a view, plus
-/// optional `scope_generation` and `workspace` checks. Use [`Self::is_current`] for
-/// snapshot-exact checks and [`Self::is_document_current`] for ADR-0005
+/// Captures the scope (which includes `scope_epoch`), snapshot token, and revision
+/// that produced a view, plus an optional `workspace` check. Use [`Self::is_current`]
+/// for snapshot-exact checks and [`Self::is_document_current`] for ADR-0005
 /// document-scoped edits that rebase onto the latest accepted revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedOwner {
     pub scope: Scope,
     pub token: SnapshotToken,
     pub revision: u64,
-    pub scope_generation: Option<u64>,
     pub workspace: Option<Workspace>,
 }
 
@@ -40,7 +39,6 @@ impl ScopedOwner {
             scope,
             token,
             revision,
-            scope_generation: None,
             workspace: None,
         }
     }
@@ -79,16 +77,6 @@ impl ScopedOwner {
         )
     }
 
-    pub fn with_scope_generation(mut self, generation: u64) -> Self {
-        self.scope_generation = Some(generation);
-        self
-    }
-
-    pub fn with_optional_scope_generation(mut self, generation: Option<u64>) -> Self {
-        self.scope_generation = generation;
-        self
-    }
-
     pub fn with_workspace(mut self, workspace: Workspace) -> Self {
         self.workspace = Some(workspace);
         self
@@ -108,13 +96,9 @@ impl ScopedOwner {
     pub fn matches_lineage(
         &self,
         live_scope: Option<&Scope>,
-        live_generation: Option<u64>,
         live_workspace: Option<Workspace>,
     ) -> bool {
         live_scope == Some(&self.scope)
-            && self
-                .scope_generation
-                .is_none_or(|generation| live_generation == Some(generation))
             && self
                 .workspace
                 .is_none_or(|workspace| live_workspace == Some(workspace))
@@ -124,10 +108,9 @@ impl ScopedOwner {
         &self,
         live_scope: Option<&Scope>,
         snapshot: Option<&AcceptedSnapshot>,
-        live_generation: Option<u64>,
         live_workspace: Option<Workspace>,
     ) -> bool {
-        self.matches_lineage(live_scope, live_generation, live_workspace)
+        self.matches_lineage(live_scope, live_workspace)
             && snapshot.is_some_and(|snapshot| self.matches_snapshot(snapshot))
     }
 
@@ -135,10 +118,9 @@ impl ScopedOwner {
         &self,
         live_scope: Option<&Scope>,
         snapshot: Option<&AcceptedSnapshot>,
-        live_generation: Option<u64>,
         live_workspace: Option<Workspace>,
     ) -> bool {
-        self.matches_lineage(live_scope, live_generation, live_workspace)
+        self.matches_lineage(live_scope, live_workspace)
             && snapshot.is_some_and(|snapshot| self.matches_document(snapshot))
     }
 
@@ -147,10 +129,9 @@ impl ScopedOwner {
         live_scope: Option<&Scope>,
         live_token: Option<SnapshotToken>,
         live_revision: Option<u64>,
-        live_generation: Option<u64>,
         live_workspace: Option<Workspace>,
     ) -> bool {
-        self.matches_lineage(live_scope, live_generation, live_workspace)
+        self.matches_lineage(live_scope, live_workspace)
             && live_token == Some(self.token)
             && live_revision == Some(self.revision)
     }
@@ -159,15 +140,10 @@ impl ScopedOwner {
         &self,
         model: &ReadModel,
         live_scope: Option<&Scope>,
-        live_generation: Option<u64>,
         live_workspace: Option<Workspace>,
     ) -> bool {
-        self.is_current(
-            live_scope,
-            model.accepted.as_ref(),
-            live_generation,
-            live_workspace,
-        ) && crate::tree::active_board_scope_matches(model, &self.scope)
+        self.is_current(live_scope, model.accepted.as_ref(), live_workspace)
+            && crate::tree::active_board_scope_matches(model, &self.scope)
     }
 }
 
@@ -217,33 +193,30 @@ mod tests {
     }
 
     #[test]
-    fn scoped_owner_enforces_snapshot_generation_and_workspace_currency() {
+    fn scoped_owner_enforces_snapshot_scope_epoch_and_workspace_currency() {
         let snap = snapshot(1, "doc-1", 10, 3);
         let sc = scope(1, "doc-1", "board-a");
-        let owner = ScopedOwner::capture(&snap, sc.clone())
-            .with_scope_generation(7)
-            .with_workspace(Workspace::Parts);
+        let owner = ScopedOwner::capture(&snap, sc.clone()).with_workspace(Workspace::Parts);
 
-        assert!(owner.is_current(Some(&sc), Some(&snap), Some(7), Some(Workspace::Parts)));
-        assert!(!owner.is_current(Some(&sc), None, Some(7), Some(Workspace::Parts)));
+        assert!(owner.is_current(Some(&sc), Some(&snap), Some(Workspace::Parts)));
+        assert!(!owner.is_current(Some(&sc), None, Some(Workspace::Parts)));
         assert!(!owner.is_current(
             Some(&scope(1, "doc-1", "board-b")),
             Some(&snap),
-            Some(7),
             Some(Workspace::Parts),
         ));
-        assert!(!owner.is_current(Some(&sc), Some(&snap), Some(8), Some(Workspace::Parts)));
-        assert!(!owner.is_current(Some(&sc), Some(&snap), Some(7), Some(Workspace::Layout)));
+        let mut stale_epoch = sc.clone();
+        stale_epoch.scope_epoch = 8;
+        assert!(!owner.is_current(Some(&stale_epoch), Some(&snap), Some(Workspace::Parts)));
+        assert!(!owner.is_current(Some(&sc), Some(&snap), Some(Workspace::Layout)));
         assert!(!owner.is_current(
             Some(&sc),
             Some(&snapshot(1, "doc-1", 11, 3)),
-            Some(7),
             Some(Workspace::Parts),
         ));
         assert!(!owner.is_current(
             Some(&sc),
             Some(&snapshot(1, "doc-1", 10, 4)),
-            Some(7),
             Some(Workspace::Parts),
         ));
     }
@@ -263,7 +236,7 @@ mod tests {
 
         assert!(owner.matches_document(&next));
         assert!(!owner.matches_snapshot(&next));
-        assert!(owner.is_document_current(Some(&doc_scope), Some(&next), None, None));
+        assert!(owner.is_document_current(Some(&doc_scope), Some(&next), None));
         assert!(!owner.matches_document(&snapshot(3, "doc-1", 12, 5)));
         assert!(!owner.matches_document(&snapshot(2, "doc-2", 12, 5)));
     }
@@ -272,21 +245,17 @@ mod tests {
     fn scoped_owner_matches_live_parts_and_read_model_board_scope() {
         let snap = snapshot(1, "doc-1", 10, 3);
         let sc = scope(1, "doc-1", "board-a");
-        let owner = ScopedOwner::capture(&snap, sc.clone())
-            .with_scope_generation(4)
-            .with_workspace(Workspace::Pcb);
+        let owner = ScopedOwner::capture(&snap, sc.clone()).with_workspace(Workspace::Pcb);
 
         assert!(owner.matches_live_parts(
             Some(&sc),
             Some(SnapshotToken(10)),
             Some(3),
-            Some(4),
             Some(Workspace::Pcb),
         ));
         assert!(!owner.matches_live_parts(
             Some(&sc),
             Some(SnapshotToken(10)),
-            Some(4),
             Some(4),
             Some(Workspace::Pcb),
         ));
@@ -296,13 +265,13 @@ mod tests {
             active_board_id: "board-a".into(),
             ..ReadModel::default()
         };
-        assert!(owner.matches_model(&model, Some(&sc), Some(4), Some(Workspace::Pcb)));
+        assert!(owner.matches_model(&model, Some(&sc), Some(Workspace::Pcb)));
 
         let wrong_board = ReadModel {
             active_board_id: "board-b".into(),
             ..model
         };
-        assert!(!owner.matches_model(&wrong_board, Some(&sc), Some(4), Some(Workspace::Pcb)));
+        assert!(!owner.matches_model(&wrong_board, Some(&sc), Some(Workspace::Pcb)));
     }
 
     #[test]
@@ -311,17 +280,10 @@ mod tests {
         let next = snapshot(4, "doc-1", 15, 7);
         let sc = scope(4, "doc-1", "board-a");
 
-        let lineage = ScopedOwner::lineage(sc.clone())
-            .with_scope_generation(3)
-            .with_workspace(Workspace::Keycaps);
-        assert!(lineage.matches_lineage(Some(&sc), Some(3), Some(Workspace::Keycaps)));
-        assert!(lineage.is_document_current(
-            Some(&sc),
-            Some(&next),
-            Some(3),
-            Some(Workspace::Keycaps)
-        ));
-        assert!(!lineage.is_current(Some(&sc), Some(&next), Some(3), Some(Workspace::Keycaps)));
+        let lineage = ScopedOwner::lineage(sc.clone()).with_workspace(Workspace::Keycaps);
+        assert!(lineage.matches_lineage(Some(&sc), Some(Workspace::Keycaps)));
+        assert!(lineage.is_document_current(Some(&sc), Some(&next), Some(Workspace::Keycaps)));
+        assert!(!lineage.is_current(Some(&sc), Some(&next), Some(Workspace::Keycaps)));
 
         let doc = ScopedOwner::for_document(SessionEpoch(4), "doc-1");
         assert!(doc.matches_document(&snap));

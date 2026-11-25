@@ -51,9 +51,7 @@ pub(crate) fn use_workbench_runtime(
     let active = use_hook(|| Rc::new(Cell::new(true)));
     let selected_context = use_signal(|| None);
     let anchor_scope = use_signal(|| None);
-    let scope_generation = use_signal(|| 0u64);
-    let adapter =
-        use_hook(move || SelectionAdapter::new(selected_context, anchor_scope, scope_generation));
+    let adapter = use_hook(move || SelectionAdapter::new(selected_context, anchor_scope));
     let retention = use_hook(|| {
         Rc::new(RefCell::new(
             crate::matrix_transform_lifecycle::SelectionRetention::default(),
@@ -96,22 +94,17 @@ pub(crate) fn use_workbench_runtime(
                     let Some(_reset) = ReentrancyReset::enter(rec.clone()) else {
                         return;
                     };
-                    let (mut sc, mut anc, mut generation) =
-                        (ad.selected_context, ad.anchor_scope, ad.generation);
+                    let (mut sc, mut anc) = (ad.selected_context, ad.anchor_scope);
                     let next_scope = rt.scope();
                     let next_token = rt.with_model(|m| m.accepted.as_ref().map(|s| s.token));
                     if prev_scope != next_scope {
                         sc.set(None);
                         anc.set(None);
-                        let prev_gen = *generation.peek();
-                        generation += 1;
                         ad.record_scope_transition(selection::ScopeTransition {
                             previous_scope: prev_scope,
                             previous_token: prev_token,
                             next_scope: next_scope.clone(),
                             next_token,
-                            previous_generation: prev_gen,
-                            next_generation: *generation.peek(),
                         });
                         if let Some(cleanup) = ad.cleanup.borrow().as_ref().map(|(_, c)| c.clone())
                         {

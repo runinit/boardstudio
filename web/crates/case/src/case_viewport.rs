@@ -140,7 +140,6 @@ fn use_case_keycaps(
                 runtime.scope().as_ref(),
                 Some(accepted),
                 None,
-                None,
             ) && accepted.document.keycaps.is_some()
         })
         .map(|_| CaseKeycapsSource {
@@ -315,12 +314,9 @@ pub(crate) fn CaseViewport(
     let handles = scene.as_ref().map_or_else(Vec::new, |scene| {
         let settings = mechanical_settings.as_ref().filter(|settings| {
             settings.editable
-                && settings.identity.is_current(
-                    Some(&scene.scope),
-                    Some(&scene.snapshot),
-                    None,
-                    None,
-                )
+                && settings
+                    .identity
+                    .is_current(Some(&scene.scope), Some(&scene.snapshot), None)
         });
         crate::case_handles::project_handles(
             scene,
@@ -379,13 +375,8 @@ pub(crate) fn CaseViewport(
                     identity.revision,
                 );
                 instance_selection.is_current(&model)
-                    && owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None, None)
-                    && owner.is_current(
-                        runtime.scope().as_ref(),
-                        model.accepted.as_ref(),
-                        None,
-                        None,
-                    )
+                    && owner.is_current(Some(&scene.scope), Some(&scene.snapshot), None)
+                    && owner.is_current(runtime.scope().as_ref(), model.accepted.as_ref(), None)
                     && runtime
                         .cad_scene()
                         .as_ref()
@@ -645,7 +636,6 @@ fn case_edit_extra(
             let current = settings.identity.is_current(
                 runtime.scope().as_ref(),
                 runtime.model().accepted.as_ref(),
-                None,
                 None,
             ) && scene.as_ref().is_some_and(|scene| {
                 runtime

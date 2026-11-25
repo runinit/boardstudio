@@ -50,7 +50,6 @@ impl PartialEq for BoardReferenceAdapterHandle {
     fn eq(&self, other: &Self) -> bool {
         self.0.selected_context == other.0.selected_context
             && self.0.anchor_scope == other.0.anchor_scope
-            && self.0.generation == other.0.generation
     }
 }
 

@@ -143,7 +143,6 @@ struct AssemblyRecipeRequest {
     snapshot_token: SnapshotToken,
     selection: Option<(Option<Scope>, String)>,
     selection_generation: u64,
-    scope_generation: u64,
     preset: Option<assembly_editor::MatrixPresetId>,
     orientation: assembly_editor::SwitchOrientation,
     reversible: bool,
@@ -154,12 +153,11 @@ struct AssemblyRecipeRequest {
 impl AssemblyRecipeRequest {
     fn identity(&self) -> String {
         format!(
-            "{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{}|{:?}|{}",
+            "{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}|{:?}|{}",
             self.scope,
             self.snapshot_token,
             self.selection,
             self.selection_generation,
-            self.scope_generation,
             self.preset,
             self.orientation,
             self.reversible,
@@ -645,7 +643,6 @@ pub fn PartsPreviewWorkspace(
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
     let store = use_context::<GeneratorDraftStore>().0;
     let selection_generation = use_context::<PartsSelectionGeneration>().0;
-    let scope_generation = use_context::<super::SelectionAdapter>().generation;
     let workspace = use_context::<super::WorkspaceState>().0;
     let active_assembly = use_context::<PartsAssemblySelection>().0();
     let assembly_orientation = use_context::<PartsAssemblyOrientation>().0();
@@ -668,7 +665,6 @@ pub fn PartsPreviewWorkspace(
             &draft.owner,
             &runtime,
             selected,
-            scope_generation(),
             selection_generation(),
             workspace(),
         )
@@ -683,7 +679,6 @@ pub fn PartsPreviewWorkspace(
         snapshot_token: snapshot.token,
         selection: selected(),
         selection_generation: selection_generation(),
-        scope_generation: scope_generation(),
         preset: active_assembly,
         orientation: assembly_orientation,
         reversible: reversible_layout(&snapshot.document),

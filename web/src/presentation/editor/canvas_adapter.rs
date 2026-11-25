@@ -37,7 +37,6 @@ pub(in crate::presentation) struct CanvasSurface {
     pub adapter: SelectionAdapter,
     pub interaction: LayoutInteraction,
     pub scope: Scope,
-    pub generation: u64,
     pub owner: LayoutOwnerIdentity,
     pub workspace: Signal<Workspace>,
     pub bounds: CanvasBounds,
@@ -87,14 +86,7 @@ pub(in crate::presentation) fn use_canvas_surface(
             inter.cancel_scoped(&sc);
         }
     }));
-    let wh = wheel_handler(
-        s.runtime.clone(),
-        s.svg.clone(),
-        s.scope.clone(),
-        s.adapter.clone(),
-        s.generation,
-        s.bounds,
-    );
+    let wh = wheel_handler(s.runtime.clone(), s.svg.clone(), s.scope.clone(), s.bounds);
     let inp = use_context::<layout_input::LayoutInput>();
     let cancel_pointer = use_cancel_callback(inp, ver, false);
     let lost_capture = use_cancel_callback(inp, ver, true);
@@ -147,7 +139,6 @@ pub(in crate::presentation) fn build_canvas_pointer(f: &WorkspaceFrame) -> Layou
         adapter: use_context(),
         interaction: use_context(),
         scope: f.scope.clone(),
-        generation: f.owner.generation,
         owner: f.owner.clone(),
         workspace: store.workspace,
         bounds: f.camera.canvas_bounds(),
@@ -174,7 +165,6 @@ impl CanvasSurface {
     }
     fn scope_ok(&self) -> bool {
         self.runtime.scope().as_ref() == Some(&self.scope)
-            && (self.adapter.generation)() == self.generation
     }
     fn preempt(&self, ptr: &web_sys::PointerEvent, up: bool) -> bool {
         self.interaction.sync_control(ptr.ctrl_key());
@@ -184,7 +174,7 @@ impl CanvasSurface {
     }
     fn pan(&self, p: &web_sys::PointerEvent) -> bool {
         let start_camera = self.runtime.with_model(|m| m.camera.center);
-        let (scope, generation) = (self.scope.clone(), self.generation);
+        let (scope, generation) = (self.scope.clone(), self.scope.scope_epoch);
         let seed = GestureSeed::Pan {
             scope,
             generation,
@@ -254,11 +244,11 @@ impl CanvasSurface {
         ) && selection::workspace_owner_is_current(
             &self.runtime,
             self.workspace,
-            &self.adapter,
             &self.owner,
             self.owner.workspace,
         ) && self.scope_ok();
-        let ok = |id: i32, s: &Scope, g: u64| id == ptr && s == &self.scope && g == self.generation;
+        let ok =
+            |id: i32, s: &Scope, g: u64| id == ptr && s == &self.scope && g == self.scope.scope_epoch;
         if let Some(p) = self
             .interaction
             .pan()
@@ -292,8 +282,8 @@ impl CanvasSurface {
         hit: &CanvasHit,
         hit_context: &TreeContext,
     ) -> Option<SelectionMode> {
-        let (rt, ad, sc, gn) = (&self.runtime, &self.adapter, &self.scope, self.generation);
-        if !owner_ok(rt, self.workspace, ad, &self.owner) || !self.scope_ok() {
+        let (rt, ad, sc) = (&self.runtime, &self.adapter, &self.scope);
+        if !owner_ok(rt, self.workspace, &self.owner) || !self.scope_ok() {
             return None;
         }
         if let Some(a) = &cur.accepted
@@ -342,7 +332,6 @@ impl CanvasSurface {
                 rt,
                 ad,
                 sc,
-                gn,
                 MatrixCellSelection {
                     matrix_id,
                     target_part_id,
@@ -382,7 +371,7 @@ impl CanvasSurface {
         } else {
             Vec::new()
         };
-        submit_sel(rt, ad, sc, gn, context, eff, rng);
+        submit_sel(rt, ad, sc, context, eff, rng);
         Some(mode)
     }
     fn on_down(&self, hit: CanvasHit) {
@@ -452,7 +441,7 @@ impl CanvasSurface {
                 if !positions.is_empty() {
                     let seed = GestureSeed::PartDrag {
                         scope: self.scope.clone(),
-                        generation: self.generation,
+                        generation: self.scope.scope_epoch,
                         origin_mm,
                         positions,
                     };
@@ -495,11 +484,9 @@ impl CanvasAdapter {
             opts,
         )
     }
-    fn place_ok(&self, scope: &Scope, gen_id: u64) -> bool {
+    fn place_ok(&self, scope: &Scope) -> bool {
         let s = &self.surface;
-        (s.workspace)() == Workspace::Layout
-            && s.runtime.scope().as_ref() == Some(scope)
-            && (s.adapter.generation)() == gen_id
+        (s.workspace)() == Workspace::Layout && s.runtime.scope().as_ref() == Some(scope)
     }
     fn place_pointer(&self, mode: Mode, ptr: &web_sys::PointerEvent, commit: bool) {
         let s = &self.surface;
@@ -507,7 +494,7 @@ impl CanvasAdapter {
             Mode::PlacingMatrix => {
                 if let Some(a) = &self.matrix_placement.placement {
                     let (owner, m) = (a.owner.clone(), &self.matrix_placement);
-                    if !self.place_ok(&owner.scope, owner.scope_generation) {
+                    if !self.place_ok(&owner.scope) {
                         m.on_cancel.call(owner);
                     } else if let Some(center) = s.world_pt(ptr) {
                         (if commit { m.on_commit } else { m.on_move })
@@ -518,7 +505,7 @@ impl CanvasAdapter {
             Mode::PlacingMirroredPair => {
                 if let Some(a) = &self.mirrored_pair.placement {
                     let (owner, m) = (a.owner.clone(), &self.mirrored_pair);
-                    if !self.place_ok(&owner.scope, owner.scope_generation) {
+                    if !self.place_ok(&owner.scope) {
                         m.on_cancel.call(owner);
                     } else if let Some(center) = s.world_pt(ptr) {
                         (if commit { m.on_commit } else { m.on_move })
@@ -598,7 +585,7 @@ impl CanvasAdapter {
         ) else {
             return false;
         };
-        if rt.scope().as_ref() == Some(&cur.scope) && (s.adapter.generation)() == cur.generation {
+        if rt.scope().as_ref() == Some(&cur.scope) {
             inter.set_part_drag_gesture_generation(Some(g));
             return true;
         }
@@ -705,7 +692,7 @@ impl CanvasAdapter {
                     self.place_pointer(m, &ptr, true);
                 }
             }
-            None if owner_ok(&s.runtime, s.workspace, &s.adapter, &s.owner) && idle => {
+            None if owner_ok(&s.runtime, s.workspace, &s.owner) && idle => {
                 let _ = s.pan(&ptr);
             }
             None => return,
@@ -770,15 +757,13 @@ pub(in crate::presentation) fn wheel_handler(
     runtime: Rc<Runtime>,
     svg: SvgRef,
     scope: Scope,
-    adapter: SelectionAdapter,
-    render_generation: u64,
     bounds: CanvasBounds,
 ) -> impl FnMut(WheelEvent) + Clone + 'static {
     let pending = Rc::new(std::cell::RefCell::new(
         layout_camera::WheelZoomCoalescer::new(),
     ));
     move |event: WheelEvent| {
-        if runtime.scope().as_ref() != Some(&scope) || (adapter.generation)() != render_generation {
+        if runtime.scope().as_ref() != Some(&scope) {
             return;
         }
         let Some(w) = event.data().try_as_web_event() else {
@@ -800,19 +785,13 @@ pub(in crate::presentation) fn wheel_handler(
         if !pending.borrow_mut().push(w.delta_y(), anc) {
             return;
         }
-        let (pend, rt, sc, gf) = (
-            pending.clone(),
-            runtime.clone(),
-            scope.clone(),
-            adapter.generation,
-        );
+        let (pend, rt, sc) = (pending.clone(), runtime.clone(), scope.clone());
         let cb = Closure::once_into_js(move || {
             let mut p = pend.borrow_mut();
             let start = rt.model().camera.zoom;
             let zoom = p.coalesced_zoom(start, bounds.1).filter(|&z| z != start);
             if let (Some(zoom), Some(b)) = (zoom, p.take_batch())
                 && rt.scope().as_ref() == Some(&sc)
-                && gf() == render_generation
             {
                 let anc = PointerLocation {
                     world: b.anchor.world,

@@ -29,20 +29,20 @@ pub(super) fn InspectorActions(
     workspace: Signal<Workspace>,
     mut inspect_open: Signal<bool>,
     inspector_settings: Signal<super::PanelSettings>,
-    generation: Signal<u64>,
     actions: Vec<(&'static str, &'static str, bool)>,
     disabled: bool,
 ) -> Element {
+    let store = boardstudio_web_ui_model::use_app_store();
     rsx! {
         Toolbar { aria_label: label, class: "max-w-full flex-wrap justify-center",
             for (index, (name, selector, activate)) in actions.into_iter().enumerate() {
                 ToolbarButton { index, disabled, aria_label: name, on_click: move |_| {
-                    let (ws, g) = (workspace(), generation());
+                    let (ws, sc) = (workspace(), store.scope.peek().clone());
                     super::pin_inspector_on_desktop(inspector_settings);
                     inspect_open.set(true);
                     spawn(async move {
                         gloo_timers::future::TimeoutFuture::new(0).await;
-                        if workspace() != ws || generation() != g { return; }
+                        if workspace() != ws || *store.scope.peek() != sc { return; }
                         let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(selector).ok().flatten()) else { return; };
                         let mut anc = el.parent_element();
                         let mut triggers = Vec::new();
@@ -55,11 +55,11 @@ pub(super) fn InspectorActions(
                             anc = p.parent_element();
                         }
                         for t in triggers.into_iter().rev() {
-                            if workspace() != ws || generation() != g || !el.is_connected() { return; }
+                            if workspace() != ws || *store.scope.peek() != sc || !el.is_connected() { return; }
                             t.click();
                             gloo_timers::future::TimeoutFuture::new(0).await;
                         }
-                        if workspace() == ws && generation() == g && el.is_connected()
+                        if workspace() == ws && *store.scope.peek() == sc && el.is_connected()
                             && let Ok(el) = el.dyn_into::<web_sys::HtmlElement>()
                         {
                             if activate { el.click(); }

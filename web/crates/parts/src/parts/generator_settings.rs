@@ -71,18 +71,10 @@ pub fn owner_is_current(
     owner: &GeneratorEditOwner,
     runtime: &Runtime,
     selected: Signal<Option<(Option<Scope>, String)>>,
-    scope_generation: u64,
     selection_generation: u64,
     workspace: Workspace,
 ) -> bool {
-    if !owner_context_is_current(
-        owner,
-        runtime,
-        selected,
-        scope_generation,
-        selection_generation,
-        workspace,
-    ) {
+    if !owner_context_is_current(owner, runtime, selected, selection_generation, workspace) {
         return false;
     }
     let Some(snapshot) = runtime.model().accepted else {
@@ -105,7 +97,6 @@ fn owner_context_is_current(
     owner: &GeneratorEditOwner,
     runtime: &Runtime,
     selected: Signal<Option<(Option<Scope>, String)>>,
-    scope_generation: u64,
     selection_generation: u64,
     workspace: Workspace,
 ) -> bool {
@@ -123,7 +114,6 @@ fn owner_context_is_current(
             owner.captured_scope.as_ref(),
             runtime.scope().as_ref(),
             snapshot,
-            Some(scope_generation),
             Some(workspace),
         )
     })
@@ -134,7 +124,6 @@ fn make_owner(
     scope: Option<Scope>,
     selection: Option<(Option<Scope>, String)>,
     definition: &PartDefinition,
-    scope_generation: u64,
     selection_generation: u64,
 ) -> Option<GeneratorEditOwner> {
     let generator = definition.generator.as_ref()?;
@@ -145,7 +134,7 @@ fn make_owner(
         return None;
     }
     Some(GeneratorEditOwner {
-        owner: parts_document_owner(snapshot, scope.as_ref(), Some(scope_generation)),
+        owner: parts_document_owner(snapshot, scope.as_ref()),
         captured_scope: scope,
         captured_selection: selection,
         selection_generation: Some(selection_generation),
@@ -285,7 +274,6 @@ pub fn GeneratorSettingsEditor(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_context::<GeneratorDraftStore>().0;
-    let scope_generation = use_context::<super::super::SelectionAdapter>().generation;
     let selection_generation = use_context::<super::PartsSelectionGeneration>().0;
     let workspace = use_context::<super::super::WorkspaceState>().0;
     if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
@@ -321,7 +309,6 @@ pub fn GeneratorSettingsEditor(
         scope.clone(),
         selected(),
         &definition,
-        scope_generation(),
         selection_generation(),
     );
     use_effect(use_reactive((&owner,), {
@@ -393,7 +380,6 @@ pub fn GeneratorSettingsEditor(
             })
             .unwrap_or_else(|| definition.clone());
         let schema = callback_schema.clone();
-        let scope_generation = scope_generation;
         let selection_generation = selection_generation;
         let selected = selected;
         let workspace = workspace;
@@ -411,7 +397,6 @@ pub fn GeneratorSettingsEditor(
                     &request_owner,
                     &runtime,
                     selected,
-                    scope_generation(),
                     selection_generation(),
                     workspace(),
                 )
@@ -459,14 +444,7 @@ pub fn GeneratorSettingsEditor(
         if model_uploading() || !parameter.ends_with("3dmodel_filename") {
             return;
         }
-        if !owner_is_current(
-            &owner,
-            &runtime,
-            selected,
-            scope_generation(),
-            selection_generation(),
-            workspace(),
-        ) {
+        if !owner_is_current(&owner, &runtime, selected, selection_generation(), workspace()) {
             return;
         }
         commit.clear_error();
@@ -478,14 +456,7 @@ pub fn GeneratorSettingsEditor(
         let commit = commit.clone();
         spawn(async move {
             let current = || {
-                owner_is_current(
-                    &owner,
-                    &runtime,
-                    selected,
-                    scope_generation(),
-                    selection_generation(),
-                    workspace(),
-                )
+                owner_is_current(&owner, &runtime, selected, selection_generation(), workspace())
             };
             let result = async {
                 let imported = read_model_file(file).await?;
@@ -522,7 +493,6 @@ pub fn GeneratorSettingsEditor(
                         &owner,
                         &runtime,
                         selected,
-                        scope_generation(),
                         selection_generation(),
                         workspace(),
                     ) {
@@ -551,9 +521,7 @@ pub fn GeneratorSettingsEditor(
             let definition_id = owner.definition_id.clone();
             let outcome = commit.commit_for(
                 &commit_owner,
-                LiveOwner::document(runtime.scope().as_ref())
-                    .with_generation(scope_generation())
-                    .with_workspace(workspace()),
+                LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
                 "parts-generator-settings",
                 Some(&definition_id),
                 || {
@@ -599,7 +567,6 @@ pub fn GeneratorSettingsEditor(
                 &current_owner,
                 &runtime,
                 selected,
-                scope_generation(),
                 selection_generation(),
                 workspace(),
             ) {
@@ -610,9 +577,7 @@ pub fn GeneratorSettingsEditor(
             let definition_id = current_owner.definition_id.clone();
             commit.commit_for(
                 &apply_commit_owner,
-                LiveOwner::document(runtime.scope().as_ref())
-                    .with_generation(scope_generation())
-                    .with_workspace(workspace()),
+                LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
                 "parts-generator-settings",
                 Some(&definition_id),
                 || generator_apply_resolver(current_owner.clone(), candidate, changed_parameters()),
@@ -656,7 +621,6 @@ pub fn GeneratorSettingsEditor(
                                             &owner,
                                             &runtime,
                                             selected,
-                                            scope_generation(),
                                             selection_generation(),
                                             workspace(),
                                         )),
@@ -682,7 +646,6 @@ pub fn GeneratorSettingsEditor(
                     &owner,
                     &runtime,
                     selected,
-                    scope_generation(),
                     selection_generation(),
                     workspace(),
                 )) {

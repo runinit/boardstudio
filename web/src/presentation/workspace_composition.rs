@@ -345,16 +345,12 @@ pub(super) fn design_key_select_handler(
     let runtime = store.runtime();
     let workspace = store.workspace;
     let scope = frame.scope.clone();
-    let generation = frame.owner.generation;
     let CompactPanelState {
         mut objects_open,
         inspector_open: mut inspect_open,
     } = store.panels;
     EventHandler::new(move |key_id: String| {
-        if workspace() != expected_workspace
-            || runtime.scope().as_ref() != Some(&scope)
-            || (adapter.generation)() != generation
-        {
+        if workspace() != expected_workspace || runtime.scope().as_ref() != Some(&scope) {
             return;
         }
         let model = runtime.model();
@@ -380,17 +376,13 @@ pub(super) fn design_key_select_handler(
             &runtime,
             &adapter,
             &scope,
-            generation,
             context.clone(),
             boardstudio_application::SelectionMode::Replace,
             Vec::new(),
         ) else {
             return;
         };
-        if selected_ids.is_empty()
-            || runtime.scope().as_ref() != Some(&scope)
-            || (adapter.generation)() != generation
-        {
+        if selected_ids.is_empty() || runtime.scope().as_ref() != Some(&scope) {
             return;
         }
         let current = runtime.model();
@@ -436,7 +428,6 @@ impl WorkspaceFrame {
     pub(super) fn use_design_canvas(
         &self,
         store: AppStore,
-        adapter: &SelectionAdapter,
         model: &ReadModel,
         workspace_bounds: Option<(f64, f64, f64, f64)>,
         selection_bounds: Option<(f64, f64, f64, f64)>,
@@ -473,7 +464,6 @@ impl WorkspaceFrame {
         });
         let actions = camera::camera_actions(camera::CameraActionsInput {
             store,
-            adapter,
             layout_owner: &self.owner,
             render_scope: &self.scope,
             snapshot: &self.snapshot,
@@ -502,8 +492,6 @@ impl WorkspaceFrame {
                 store.runtime(),
                 self.svg.clone(),
                 self.scope.clone(),
-                adapter.clone(),
-                self.owner.generation,
                 bounds.canvas_bounds(),
             )),
             ..self.handlers.clone()

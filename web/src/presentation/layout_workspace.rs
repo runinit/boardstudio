@@ -787,7 +787,6 @@ mod relation_escape_regression_tests {
                 snapshot_token: boardstudio_application::SnapshotToken(13),
                 revision: 9,
                 context_generation: 2,
-                scope_generation: 3,
                 part_id,
                 selected_part_ids: vec!["left-keys-SW1".to_owned()],
             },
@@ -872,23 +871,13 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
     let workspace = store.workspace;
     let services = frame.layout_services();
 
-    let board_inspector = board_inspector::use_board_inspector(
-        runtime.clone(),
-        adapter.selected_context,
-        workspace,
-        adapter.generation,
-    );
-    let key_size = objects::use_key_size(
-        runtime.clone(),
-        adapter.selected_context,
-        workspace,
-        adapter.generation,
-    );
+    let board_inspector =
+        board_inspector::use_board_inspector(runtime.clone(), adapter.selected_context, workspace);
+    let key_size = objects::use_key_size(runtime.clone(), adapter.selected_context, workspace);
     let layout_align = objects::use_canvas_align(
         runtime.clone(),
         adapter.selected_context,
         workspace,
-        adapter.generation,
         Workspace::Layout,
     );
     let lifetime = use_hook(|| Rc::new(inspector::LayoutComponentInspectorLifetime::default()));
@@ -902,7 +891,6 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
         selected_tree_context.as_ref(),
     );
     let component_inspector_generation = lifetime.update(component_inspector_key);
-    let component_inspector_scope_generation = (adapter.generation)();
     let component_inspector_identity = (
         frame.owner.token,
         frame.owner.scope.clone(),
@@ -911,7 +899,6 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
         model.selected_part_ids.clone(),
         selected_tree_context.clone(),
         component_inspector_generation,
-        component_inspector_scope_generation,
         Workspace::Layout,
     );
     let component_inspector = use_memo(use_reactive((&component_inspector_identity,), {
@@ -925,7 +912,6 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
                 selected_part_ids,
                 selected,
                 context_generation,
-                scope_generation,
                 workspace,
             ) = identity;
             if workspace != Workspace::Layout {
@@ -943,7 +929,6 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
                 &model,
                 selected.as_ref(),
                 context_generation,
-                scope_generation,
             )
         }
     }))
@@ -952,8 +937,7 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
     let companion_placement = companion_placement_projection(
         model,
         selected_tree_context.as_ref(),
-        frame.owner.generation,
-        frame.owner.generation,
+        frame.scope.scope_epoch,
     );
     let board_inspector_projection = board_inspector.projection.clone().filter(|_| {
         component_inspector.is_none()
@@ -1001,7 +985,6 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
     );
     let on_snap_intent = selection_handlers::on_snap_intent_handler(
         runtime.clone(),
-        adapter.clone(),
         layout_owner.clone(),
         layout_snap_settings,
         workspace,
@@ -1010,11 +993,10 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
     let on_toggle_footprints = toggle_footprints(store.layers);
     let on_view_mode = {
         let runtime = runtime.clone();
-        let adapter = adapter.clone();
         let owner = layout_owner.clone();
         let matrix_setup = frame.matrix_setup.clone();
         EventHandler::new(move |assembly_3d| {
-            if !layout_owner_is_current(&runtime, workspace, &adapter, &owner) {
+            if !layout_owner_is_current(&runtime, workspace, &owner) {
                 return;
             }
             if assembly_3d && !layout_assembly_3d() {
@@ -1065,13 +1047,12 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
         || services.matrix_transform_inspector.is_active());
     let on_show_properties = {
         let runtime = runtime.clone();
-        let adapter = adapter.clone();
         let owner = layout_owner.clone();
         let inspector_panel_settings = interaction.inspector_settings;
         let mut objects_open = objects_open;
         let mut inspect_open = inspect_open;
         EventHandler::new(move |_| {
-            if !layout_owner_is_current(&runtime, workspace, &adapter, &owner) {
+            if !layout_owner_is_current(&runtime, workspace, &owner) {
                 return;
             }
             pin_inspector_on_desktop(inspector_panel_settings);
@@ -1086,7 +1067,7 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
         let mut active_tool = layout_transform_tool;
         let matrix_ids: BTreeSet<_> = matrices.iter().map(|matrix| matrix.id.clone()).collect();
         EventHandler::new(move |tool| {
-            if !layout_owner_is_current(&runtime, workspace, &adapter, &owner) {
+            if !layout_owner_is_current(&runtime, workspace, &owner) {
                 return;
             }
             let Some(selected) = adapter.selected_context.read().clone().filter(|selected| {
@@ -1310,7 +1291,6 @@ pub(in crate::presentation) fn use_layout_view_state(
         adapter.selected_context,
         adapter.anchor_scope,
         workspace,
-        adapter.generation,
     );
     let parts_state = super::parts_workspace::use_parts_workspace_state();
     use_context_provider(|| parts_state);

@@ -24,7 +24,6 @@ pub(crate) struct ZmkFirmwareExportPanelInput {
 pub(crate) fn use_export_panel_input(
     runtime: Rc<Runtime>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
     source: Option<PcbWiringSource>,
     resolution: Signal<PcbWiringResolution>,
     instance_selection: InstanceSelection,
@@ -41,7 +40,6 @@ pub(crate) fn use_export_panel_input(
         };
         let model = runtime.model();
         let ok = workspace() == Workspace::Export
-            && scope_generation() == src.scope_generation
             && runtime.scope().as_ref() == Some(&src.ui_scope)
             && active_board_scope_matches(&model, &src.ui_scope)
             && instance_selection.is_current(&model)
@@ -117,23 +115,16 @@ pub(super) fn ExportWithWiring(
     inspector_settings: Signal<super::PanelSettings>,
 ) -> Element {
     let store = boardstudio_web_ui_model::use_app_store();
-    let adapter = use_context::<super::SelectionAdapter>();
     let runtime = store.runtime();
     let model = runtime.model();
-    let source = model.accepted.as_ref().and_then(|snapshot| {
-        super::pcb_workspace::pcb_source(
-            store,
-            &model,
-            runtime.scope(),
-            snapshot,
-            (adapter.generation)(),
-        )
-    });
+    let source = model
+        .accepted
+        .as_ref()
+        .and_then(|snapshot| super::pcb_workspace::pcb_source(store, &model, runtime.scope(), snapshot));
     let wiring = use_context::<super::pcb_wiring::SharedPcbWiring>();
     let zmk_firmware = super::use_export_panel_input(
         runtime,
         workspace,
-        adapter.generation,
         source,
         wiring.resolution_signal,
         store.instance_selection,

@@ -182,7 +182,6 @@ pub(in crate::presentation) fn use_placement_bindings(
             )
         }),
         workspace,
-        generation: adapter.generation,
         adapter: adapter.clone(),
         layout_selection_kind,
         guide_preferences,
@@ -329,7 +328,6 @@ pub(in crate::presentation) fn use_camera_bundle(
     } else {
         camera_actions(CameraActionsInput {
             store,
-            adapter,
             layout_owner,
             render_scope,
             snapshot,

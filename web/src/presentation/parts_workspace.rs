@@ -78,7 +78,6 @@ pub(super) fn PartsWorkspace() -> Element {
         return rsx! {};
     };
     let store = use_app_store();
-    let adapter = use_context::<SelectionAdapter>();
     let state = use_context::<PartsWorkspaceState>();
     let layout = frame.status.layout;
     let placement = &frame.part_placement;
@@ -88,7 +87,6 @@ pub(super) fn PartsWorkspace() -> Element {
         PartsLibraryPanel {
             snapshot: snapshot.clone(),
             scope: scope.clone(),
-            scope_generation: adapter.generation,
             workspace: store.workspace,
             query: state.query(),
             selected: state.selected(),
@@ -142,7 +140,6 @@ pub(in crate::presentation) struct OnOpenModulePlacementInput {
     pub runtime: Rc<Runtime>,
     pub adapter: SelectionAdapter,
     pub scope: Scope,
-    pub generation: u64,
     pub token: boardstudio_application::SnapshotToken,
     pub revision: u64,
     pub workspace: Signal<Workspace>,
@@ -196,7 +193,6 @@ pub(in crate::presentation) fn on_open_module_placement_handler(
         runtime,
         adapter,
         scope,
-        generation,
         token,
         revision,
         workspace,
@@ -206,10 +202,7 @@ pub(in crate::presentation) fn on_open_module_placement_handler(
         parts_selection,
     } = input;
     use_callback(move |module_id: String| {
-        if workspace() != Workspace::Parts
-            || runtime.scope().as_ref() != Some(&scope)
-            || (adapter.generation)() != generation
-        {
+        if workspace() != Workspace::Parts || runtime.scope().as_ref() != Some(&scope) {
             return;
         }
         let model = runtime.model();

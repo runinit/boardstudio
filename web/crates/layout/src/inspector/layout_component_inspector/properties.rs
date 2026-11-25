@@ -50,7 +50,7 @@ pub(super) fn position_fields(
             NumericField {
                 id,
                 label,
-                draft_owner: format!("{}-{}", projection.owner.context_generation, projection.owner.scope_generation),
+                draft_owner: format!("{}-{}", projection.owner.context_generation, projection.owner.scope.scope_epoch),
                 aria_label,
                 value: format!("{value:.2}").parse::<f64>().unwrap_or(value),
                 precision: 2,

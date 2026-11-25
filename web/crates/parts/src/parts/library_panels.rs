@@ -7,7 +7,6 @@ use boardstudio_web_ui_shared::inspector_fields::{TOUCH_CLS, TextField};
 pub fn PartsLibraryPanel(
     snapshot: AcceptedSnapshot,
     scope: Option<Scope>,
-    scope_generation: Signal<u64>,
     workspace: Signal<Workspace>,
     mut query: PartsQuery,
     mut selected: PartsSelection,
@@ -162,7 +161,6 @@ pub fn PartsLibraryPanel(
                 crate::presentation::parts_import_footprint::ImportKiCadFootprintAction {
                     scope: scope.clone(),
                     view_generation,
-                    scope_generation,
                     workspace,
                     selected,
                     query,
@@ -171,7 +169,6 @@ pub fn PartsLibraryPanel(
                 crate::parts_new_component::NewCustomComponentAction {
                     scope: scope.clone(),
                     view_generation,
-                    scope_generation,
                     workspace,
                     query,
                     selected,

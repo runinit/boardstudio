@@ -33,7 +33,6 @@ pub(super) fn use_workspace_wiring(
     let adapter = &state.adapter;
     let workspace = store.workspace;
     let layout_assembly_3d = state.layout_state.assembly_3d();
-    let render_generation = state.render_generation;
     let active_workspace = state.active_workspace;
     let objects_panel_settings = state.objects_panel_settings;
     workspace_routing.select_tree.replace(Box::new(select_tree));
@@ -46,12 +45,10 @@ pub(super) fn use_workspace_wiring(
         board_setup: objects::use_board_setup(
             runtime.clone(),
             workspace,
-            adapter.generation,
             workspace_routing.navigate,
         ),
     };
     let panels = store.panels;
-    let scope_generation = adapter.generation;
     let on_browse_parts = use_callback(move |_| {
         browse_parts_workspace(
             workspace,
@@ -65,13 +62,11 @@ pub(super) fn use_workspace_wiring(
         let owner_scope = render_scope.clone();
         let owner_token = snapshot.token;
         let owner_revision = snapshot.document.revision;
-        let generation = scope_generation;
         let mut workspace = workspace;
         let on_open = matrix_setup.on_open;
         move |_| {
             let model = runtime.model();
             if workspace() != active_workspace
-                || generation() != render_generation
                 || runtime.scope().as_ref() != Some(&owner_scope)
                 || model.lifecycle != Lifecycle::Ready
                 || !matches!(model.durability, Durability::Saved { revision } | Durability::Saving { revision } if revision == owner_revision)

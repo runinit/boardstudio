@@ -20,7 +20,6 @@ struct ContextIdentity {
     scope: Option<Scope>,
     selected: Option<ScopedTreeContext>,
     workspace: Workspace,
-    scope_generation: u64,
 }
 
 #[derive(Default)]
@@ -69,20 +68,13 @@ pub fn use_board_inspector(
     runtime: Rc<Runtime>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
 ) -> BoardInspectorMount {
     let context_generation = use_hook(|| Rc::new(RefCell::new(ContextGeneration::default())));
     let mounted = use_signal(|| false);
     let mut failure = use_signal(|| None::<String>);
     let selected = selected_context.read().clone();
     let current_workspace = workspace();
-    let current_scope_generation = scope_generation();
-    let context = context_identity(
-        &runtime,
-        selected.clone(),
-        current_workspace,
-        current_scope_generation,
-    );
+    let context = context_identity(&runtime, selected.clone(), current_workspace);
     let generation = {
         let mut tracker = context_generation.borrow_mut();
         if tracker.identity.as_ref() != Some(&context) {
@@ -108,12 +100,8 @@ pub fn use_board_inspector(
         let context_generation = context_generation.clone();
         move |action: BoardRenameAction| {
             let owner = &action.owner;
-            let current_context = context_identity(
-                &runtime,
-                selected_context.read().clone(),
-                workspace(),
-                scope_generation(),
-            );
+            let current_context =
+                context_identity(&runtime, selected_context.read().clone(), workspace());
             if !mounted()
                 || workspace() != Workspace::Layout
                 || context_generation.borrow().value != owner.generation
@@ -183,13 +171,11 @@ fn context_identity(
     runtime: &Runtime,
     selected: Option<ScopedTreeContext>,
     workspace: Workspace,
-    scope_generation: u64,
 ) -> ContextIdentity {
     ContextIdentity {
         scope: runtime.scope(),
         selected,
         workspace,
-        scope_generation,
     }
 }
 

@@ -199,19 +199,16 @@ pub(super) fn KeycapsWorkspace() -> Element {
     let fit = use_clearance_assessment(model, current_scope.as_ref());
     let navigation = use_context::<FindingNavigator>();
     let focused_finding = navigation.focused_finding();
-    let rendered_nav = use_hook(|| Rc::new(RefCell::new((frame.scope.clone(), frame.owner.generation))));
-    *rendered_nav.borrow_mut() = (frame.scope.clone(), frame.owner.generation);
+    let rendered_nav = use_hook(|| Rc::new(RefCell::new(frame.scope.clone())));
+    *rendered_nav.borrow_mut() = frame.scope.clone();
     let on_finding = use_callback({
         let navigation = navigation.clone();
-        let generation = adapter.generation;
         move |request: FindingNavigationRequest| {
-            let (scope, expected_generation) = rendered_nav.borrow().clone();
-            if store.scope.peek().as_ref() != Some(&scope)
-                || *generation.peek() != expected_generation
-            {
+            let scope = rendered_nav.borrow().clone();
+            if store.scope.peek().as_ref() != Some(&scope) {
                 return;
             }
-            navigation.navigate_keycaps_finding(scope, expected_generation, request);
+            navigation.navigate_keycaps_finding(scope, request);
         }
     });
     let document = &frame.document;
@@ -234,7 +231,6 @@ pub(super) fn KeycapsWorkspace() -> Element {
         runtime.clone(),
         keycaps_edit_source,
         workspace,
-        adapter.generation,
     );
     let projection = use_projection(
         runtime.clone(),
@@ -267,7 +263,6 @@ pub(super) fn KeycapsWorkspace() -> Element {
     );
     let (view_box, handlers, status) = frame.use_design_canvas(
         store,
-        &adapter,
         model,
         keycaps_view
             .as_deref()
@@ -283,7 +278,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
         rsx! {
             workspace_navigation::InspectorActions {
                 label: "Keycaps tools", workspace, inspect_open: store.panels.inspector_open, inspector_settings: interaction.inspector_settings,
-                generation: adapter.generation, actions: vec![("Profile", "[aria-label^='Keycap overrides for '] [data-slot='select-trigger'][aria-label^='Profile override for ']", false), ("Legend", "[aria-label^='Keycap overrides for '] [aria-label^='Legend for ']", false), ("Color", "[aria-label^='Keycap overrides for '] [aria-label^='Keycap color for ']", false)],
+                actions: vec![("Profile", "[aria-label^='Keycap overrides for '] [data-slot='select-trigger'][aria-label^='Profile override for ']", false), ("Legend", "[aria-label^='Keycap overrides for '] [aria-label^='Legend for ']", false), ("Color", "[aria-label^='Keycap overrides for '] [aria-label^='Keycap color for ']", false)],
                 disabled: selected_part_ids.is_empty(),
             }
         },

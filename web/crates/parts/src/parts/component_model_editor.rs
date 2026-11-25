@@ -8,10 +8,7 @@ use super::{PartsSelection, PartsSelectionGeneration};
 use crate::parts_custom_definition::{
     CapturedPartsOwner, replace_document_resolver, upsert_definition,
 };
-use crate::{
-    presentation::{SelectionAdapter, WorkspaceState},
-    runtime::Runtime,
-};
+use crate::{presentation::WorkspaceState, runtime::Runtime};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
 use boardstudio_model::model::{PartDefinition, PartModel};
 use boardstudio_web_ui_model::Workspace;
@@ -44,7 +41,6 @@ fn current_snapshot(
     captured: &CapturedPartsOwner,
     selected: &PartsSelection,
     selection_generation: u64,
-    scope_generation: u64,
     workspace: &Signal<Workspace>,
 ) -> Option<AcceptedSnapshot> {
     let live = runtime.model().accepted?;
@@ -57,7 +53,6 @@ fn current_snapshot(
             &live,
             selected(),
             selection_generation,
-            Some(scope_generation),
             Some(workspace()),
         ))
     .then_some(live)
@@ -189,7 +184,6 @@ pub fn ComponentModelEditor(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let selection_generation = use_context::<PartsSelectionGeneration>().0;
-    let scope_generation = use_context::<SelectionAdapter>().generation;
     let workspace = use_context::<WorkspaceState>().0;
     if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
         let _ = app.document.read();
@@ -200,7 +194,6 @@ pub fn ComponentModelEditor(
         scope.clone(),
         Some((scope.clone(), definition.id.clone())),
         Some(selection_generation()),
-        Some(scope_generation()),
     );
     let owner = captured.owner.clone();
     let binding = initial_model(&definition);
@@ -249,7 +242,6 @@ pub fn ComponentModelEditor(
                 &captured,
                 &selected,
                 selection_generation(),
-                scope_generation(),
                 &workspace,
             )
         }
@@ -280,7 +272,6 @@ pub fn ComponentModelEditor(
                 &upload_captured,
                 &selected_for_upload,
                 selection_generation(),
-                scope_generation(),
                 &workspace,
             )
             .is_none()
@@ -298,7 +289,6 @@ pub fn ComponentModelEditor(
         let async_captured = upload_captured.clone();
         let selected = selected_for_upload;
         let selection_generation = selection_generation;
-        let scope_generation = scope_generation;
         let workspace = workspace;
         let original = base_definition.clone();
         let project_owned_at_start = project_owned;
@@ -317,7 +307,6 @@ pub fn ComponentModelEditor(
                         &async_captured,
                         &selected,
                         selection_generation(),
-                        scope_generation(),
                         &workspace,
                     )
                     .is_some()
@@ -393,9 +382,7 @@ pub fn ComponentModelEditor(
             notice.set(None);
             commit.commit_for(
                 &scoped,
-                LiveOwner::document(runtime.scope().as_ref())
-                    .with_generation(scope_generation())
-                    .with_workspace(workspace()),
+                LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
                 "parts-component-model",
                 Some(&model_definition_id),
                 || resolver,
@@ -433,7 +420,6 @@ pub fn ComponentModelEditor(
                 &submit_captured,
                 &selected,
                 selection_generation(),
-                scope_generation(),
                 &workspace,
             )
             .is_some();
@@ -457,9 +443,7 @@ pub fn ComponentModelEditor(
                     notice.set(None);
                     commit.commit_for(
                         &scoped,
-                        LiveOwner::document(runtime.scope().as_ref())
-                            .with_generation(scope_generation())
-                            .with_workspace(workspace()),
+                        LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
                         "parts-component-model",
                         Some(&original.id),
                         || resolver,

@@ -73,14 +73,8 @@ pub fn layout_component_inspector_owner_is_current(
     }
     let model = runtime.model();
     let scoped = ScopedOwner::new(owner.scope.clone(), owner.snapshot_token, owner.revision)
-        .with_scope_generation(owner.scope_generation)
         .with_workspace(Workspace::Layout);
-    if !scoped.matches_model(
-        &model,
-        runtime.scope().as_ref(),
-        Some((adapter.generation)()),
-        Some(workspace()),
-    ) {
+    if !scoped.matches_model(&model, runtime.scope().as_ref(), Some(workspace())) {
         return false;
     }
     let selected = adapter.selected_context.read();
@@ -102,19 +96,10 @@ pub fn companion_placement_owner_is_current(
     pair_id: &str,
     submitted_targets: &[CompanionPlacementTarget],
 ) -> bool {
-    if owner.context_generation != (adapter.generation)() {
-        return false;
-    }
     let model = runtime.model();
     let scoped = ScopedOwner::new(owner.scope.clone(), owner.snapshot_token, owner.revision)
-        .with_scope_generation(owner.scope_generation)
         .with_workspace(Workspace::Layout);
-    if !scoped.matches_model(
-        &model,
-        runtime.scope().as_ref(),
-        Some((adapter.generation)()),
-        Some(workspace()),
-    ) {
+    if !scoped.matches_model(&model, runtime.scope().as_ref(), Some(workspace())) {
         return false;
     }
     let Some(selected) = adapter.selected_context.read().clone() else {
@@ -126,12 +111,9 @@ pub fn companion_placement_owner_is_current(
     {
         return false;
     }
-    let Some(proj) = companion_placement_projection(
-        &model,
-        Some(&selected),
-        owner.context_generation,
-        owner.scope_generation,
-    ) else {
+    let Some(proj) =
+        companion_placement_projection(&model, Some(&selected), owner.context_generation)
+    else {
         return false;
     };
     if proj.pair_id != pair_id {

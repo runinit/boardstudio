@@ -46,8 +46,7 @@ fn host() -> Element {
         })
     });
     let anchor_scope = use_signal(|| probe.runtime.scope());
-    let generation = use_signal(|| 1u64);
-    let adapter = SelectionAdapter::new(selected_context, anchor_scope, generation);
+    let adapter = SelectionAdapter::new(selected_context, anchor_scope);
     if probe.adapter.borrow().is_none() {
         *probe.adapter.borrow_mut() = Some(adapter.clone());
     }
@@ -300,8 +299,7 @@ fn editor_host() -> Element {
         })
     });
     let anchor = use_signal(|| None);
-    let generation = use_signal(|| 0u64);
-    let adapter = SelectionAdapter::new(selected, anchor, generation);
+    let adapter = SelectionAdapter::new(selected, anchor);
     if probe.adapter.borrow().is_none() {
         *probe.adapter.borrow_mut() = Some(adapter.clone());
     }

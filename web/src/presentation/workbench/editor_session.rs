@@ -149,7 +149,6 @@ pub(in crate::presentation) fn EditorSession() -> Element {
                 adapter: state.adapter.clone(),
                 interaction,
                 scope: render_scope.clone(),
-                generation: state.render_generation,
                 owner: state.view.layout_owner.clone(),
                 workspace: store.workspace,
                 bounds: cam.scene_bounds.canvas_bounds(),
@@ -368,7 +367,6 @@ pub(in crate::presentation) fn EditorSession() -> Element {
                         findings: &views.findings,
                         render_scope: render_scope.clone(),
                         snapshot,
-                        render_generation: state.render_generation,
                     }),
                 }
                 {view::guide_panel(

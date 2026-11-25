@@ -12,7 +12,6 @@ pub(super) fn use_view_commands(
     let render_scope = state.render_scope.clone();
     let store = boardstudio_web_ui_model::use_app_store();
     let accepted_canvas_source = cam.scene_bounds.accepted_canvas_source.clone();
-    let render_generation = state.render_generation;
     let active_workspace = state.active_workspace;
     let model = &state.view.model;
     let layout_assembly_3d = state.layout_state.assembly_3d();
@@ -27,13 +26,13 @@ pub(super) fn use_view_commands(
             &accepted_canvas_source,
             &snapshot.token,
             &render_scope,
-            &render_generation,
             &active_workspace,
         ),
         {
             let model = model.clone();
             let on_select = workspace_routing.select_tree;
-            move |(_, _, scope, generation, workspace)| {
+            move |(_, _, scope, workspace)| {
+                let generation = scope.scope_epoch;
                 command_palette::editor_commands(&model, workspace, &scope, generation, on_select)
             }
         },

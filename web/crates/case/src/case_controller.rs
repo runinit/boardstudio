@@ -178,7 +178,7 @@ fn commit_edit(
     // Snapshot-exact body ownership: the edit lands only while the scope that
     // produced the inspector still names the live accepted snapshot.
     let scoped: ScopedOwner = ScopedOwner::new(scope.clone(), live.token, live.document.revision);
-    if !scoped.is_current(runtime.scope().as_ref(), Some(live), None, None) {
+    if !scoped.is_current(runtime.scope().as_ref(), Some(live), None) {
         return Err("The case cannot be edited right now.".into());
     }
     let seed = runtime.operation().0;

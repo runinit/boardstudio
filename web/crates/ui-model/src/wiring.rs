@@ -11,7 +11,6 @@ use std::{rc::Rc, sync::Arc};
 pub struct PcbWiringSource {
     pub identity: WiringPlanIdentity,
     pub ui_scope: Scope,
-    pub scope_generation: u64,
     pub document: Arc<ProjectDoc>,
     pub active_part_id: Option<String>,
 }
@@ -22,7 +21,6 @@ impl PcbWiringSource {
         scope: &Scope,
         ui_scope: &Scope,
         active_part_id: Option<&str>,
-        scope_generation: u64,
     ) -> Option<Self> {
         if scope.instance_id.is_some()
             || (Scope {
@@ -47,7 +45,6 @@ impl PcbWiringSource {
                 revision: accepted.document.revision,
             },
             ui_scope: ui_scope.clone(),
-            scope_generation,
             document: accepted.document.clone(),
             active_part_id: active_part_id.map(str::to_owned),
         })
@@ -60,7 +57,6 @@ impl PartialEq for PcbWiringSource {
             && Arc::ptr_eq(&self.document, &other.document)
             && self.active_part_id == other.active_part_id
             && self.ui_scope == other.ui_scope
-            && self.scope_generation == other.scope_generation
     }
 }
 

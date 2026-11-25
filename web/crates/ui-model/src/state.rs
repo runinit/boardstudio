@@ -13,7 +13,6 @@ pub struct LayoutOwnerIdentity {
     pub scope: Option<Scope>,
     pub token: Option<SnapshotToken>,
     pub revision: Option<u64>,
-    pub generation: u64,
     pub workspace: Workspace,
 }
 
@@ -21,7 +20,6 @@ impl LayoutOwnerIdentity {
     pub fn scoped_owner(&self) -> Option<crate::owner::ScopedOwner> {
         Some(
             crate::owner::ScopedOwner::new(self.scope.clone()?, self.token?, self.revision?)
-                .with_scope_generation(self.generation)
                 .with_workspace(self.workspace),
         )
     }
@@ -29,7 +27,6 @@ impl LayoutOwnerIdentity {
     pub fn lineage_owner(&self) -> Option<crate::owner::ScopedOwner> {
         Some(
             crate::owner::ScopedOwner::lineage(self.scope.clone()?)
-                .with_scope_generation(self.generation)
                 .with_workspace(self.workspace),
         )
     }

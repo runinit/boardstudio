@@ -152,7 +152,6 @@ mod tests {
             scope: Some(scope.clone()),
             token: Some(SnapshotToken(13)),
             revision: Some(9),
-            generation: 2,
             workspace: Workspace::Layout,
         };
         let destination = objects::TreeContext::Outline {

@@ -4,13 +4,11 @@ pub(super) fn navigate_scoped_handler(
     runtime: Rc<Runtime>,
     adapter: SelectionAdapter,
     interaction: LayoutInteraction,
-    generation: u64,
 ) -> impl FnMut((Scope, String, Option<String>)) + Clone + 'static {
     let mut selected_context = adapter.selected_context;
     let mut anchor_scope = adapter.anchor_scope;
     move |(captured_scope, board_id, instance_id): (Scope, String, Option<String>)| {
-        if runtime.scope().as_ref() != Some(&captured_scope) || (adapter.generation)() != generation
-        {
+        if runtime.scope().as_ref() != Some(&captured_scope) {
             return;
         }
         let model = runtime.model();
@@ -43,14 +41,11 @@ pub(super) fn navigate_scoped_handler(
 
 pub(super) fn navigate_handler(
     runtime: Rc<Runtime>,
-    adapter: SelectionAdapter,
     mut navigate_scoped: impl FnMut((Scope, String, Option<String>)) + Clone + 'static,
-    generation: u64,
     instance_selection: InstanceSelection,
 ) -> impl FnMut((Scope, String, Option<String>)) + Clone + 'static {
     move |(captured_scope, board_id, requested_instance): (Scope, String, Option<String>)| {
-        if runtime.scope().as_ref() != Some(&captured_scope) || (adapter.generation)() != generation
-        {
+        if runtime.scope().as_ref() != Some(&captured_scope) {
             return;
         }
         let model = runtime.model();
@@ -93,11 +88,9 @@ pub(super) struct PhysicalSetupReconcileInput {
     pub physical_setup_busy: Signal<Option<boardstudio_application::OperationId>>,
     pub observed_interaction_version: u64,
     pub runtime: Rc<Runtime>,
-    pub adapter: SelectionAdapter,
     pub scope: Scope,
     pub token: boardstudio_application::SnapshotToken,
     pub revision: u64,
-    pub generation: u64,
     pub interaction: LayoutInteraction,
 }
 
@@ -110,23 +103,15 @@ pub(super) fn use_physical_setup_reconcile(
         physical_setup_busy,
         observed_interaction_version,
         runtime,
-        adapter,
         scope,
         token,
         revision,
-        generation,
         interaction,
     } = input;
     let store = boardstudio_web_ui_model::use_app_store();
     use_effect(use_reactive(
-        (
-            &observed_interaction_version,
-            &scope,
-            &token,
-            &revision,
-            &generation,
-        ),
-        move |(_, scope, token, revision, generation)| {
+        (&observed_interaction_version, &scope, &token, &revision),
+        move |(_, scope, token, revision)| {
             let _ = (store.durability)();
             let _ = (store.lifecycle)();
             let _ = (store.snapshot_meta)();
@@ -137,7 +122,6 @@ pub(super) fn use_physical_setup_reconcile(
             let preference = instance_preference.read().clone();
             let model = runtime.model();
             if runtime.scope().as_ref() != Some(&scope)
-                || (adapter.generation)() != generation
                 || !instance_selection::can_reconcile(&model)
                 || busy
                 || interaction.part_drag().is_some()
@@ -207,7 +191,6 @@ pub(super) fn use_navigation_bundle(
     let runtime = &store.runtime();
     let adapter = &state.adapter;
     let svg = &cam.svg_surface.svg;
-    let render_generation = state.render_generation;
     let interaction = use_context::<LayoutInteraction>();
     let instance_preference = store.instance_selection.0;
     let case_selection = state.case_selection;
@@ -215,19 +198,8 @@ pub(super) fn use_navigation_bundle(
     let observed_interaction_version = cam.placement.observed_interaction_version;
     let instance_selection = store.instance_selection;
     let model = &state.view.model;
-    let navigate_scoped = navigate_scoped_handler(
-        runtime.clone(),
-        adapter.clone(),
-        interaction,
-        render_generation,
-    );
-    let navigate = navigate_handler(
-        runtime.clone(),
-        adapter.clone(),
-        navigate_scoped.clone(),
-        render_generation,
-        instance_selection,
-    );
+    let navigate_scoped = navigate_scoped_handler(runtime.clone(), adapter.clone(), interaction);
+    let navigate = navigate_handler(runtime.clone(), navigate_scoped.clone(), instance_selection);
     super::super::finding_navigation::use_finding_navigator(
         adapter.clone(),
         layout_owner.clone(),
@@ -242,11 +214,9 @@ pub(super) fn use_navigation_bundle(
             physical_setup_busy: physical_setup_mount.busy,
             observed_interaction_version,
             runtime: runtime.clone(),
-            adapter: adapter.clone(),
             scope: render_scope.clone(),
             token: snapshot.token,
             revision: snapshot.document.revision,
-            generation: render_generation,
             interaction,
         },
         navigate_scoped.clone(),

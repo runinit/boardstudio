@@ -485,12 +485,10 @@ fn objects(input: ObjectsInput<'_>) -> Element {
 
 fn validate_owner(owner: &Admission) -> Option<boardstudio_application::AcceptedSnapshot> {
     let model = owner.runtime.model();
-    if !owner.owner.matches_model(
-        &model,
-        owner.runtime.scope().as_ref(),
-        Some((owner.adapter.generation)()),
-        Some(Workspace::Case),
-    ) || !owner.instance_selection.is_current(&model)
+    if !owner
+        .owner
+        .matches_model(&model, owner.runtime.scope().as_ref(), Some(Workspace::Case))
+        || !owner.instance_selection.is_current(&model)
     {
         return None;
     }
@@ -516,26 +514,17 @@ fn root_exists(doc: &ProjectDoc, board_id: &str, instance_id: Option<&str>) -> b
 fn live_owner(
     store: Option<boardstudio_web_ui_model::AppStore>,
     runtime: &Rc<Runtime>,
-    generation: u64,
 ) -> Option<ScopedOwner> {
     if let Some(store) = store
         && let Some(snapshot) = store.peek_accepted_snapshot()
         && let Some(scope) = (*store.scope.peek()).clone()
     {
-        return Some(
-            ScopedOwner::capture(&snapshot, scope)
-                .with_scope_generation(generation)
-                .with_workspace(Workspace::Case),
-        );
+        return Some(ScopedOwner::capture(&snapshot, scope).with_workspace(Workspace::Case));
     }
     let model = runtime.model();
     let snapshot = model.accepted.as_ref()?;
     let scope = runtime.scope()?;
-    Some(
-        ScopedOwner::capture(snapshot, scope)
-            .with_scope_generation(generation)
-            .with_workspace(Workspace::Case),
-    )
+    Some(ScopedOwner::capture(snapshot, scope).with_workspace(Workspace::Case))
 }
 
 fn live_admission(
@@ -545,7 +534,7 @@ fn live_admission(
     case_state: CaseWorkspaceState,
     instance_selection: InstanceSelection,
 ) -> Option<Admission> {
-    live_owner(store, runtime, (adapter.generation)()).map(|owner| Admission {
+    live_owner(store, runtime).map(|owner| Admission {
         runtime: runtime.clone(),
         adapter: adapter.clone(),
         case_state,

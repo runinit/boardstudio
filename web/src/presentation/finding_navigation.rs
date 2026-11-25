@@ -158,7 +158,7 @@ impl FindingNavigator {
         let model = self.runtime.model();
         let owner = self.rendered_owner();
         owner.workspace != Workspace::Export
-            && current_layout_owner(self.runtime.as_ref(), self.workspace, &self.adapter) == owner
+            && current_layout_owner(self.runtime.as_ref(), self.workspace) == owner
             && owner
                 .scope
                 .as_ref()
@@ -200,7 +200,6 @@ impl FindingNavigator {
         finding_navigation::LiveNavigationOwner {
             workspace: (self.workspace)(),
             scope,
-            generation: (self.adapter.generation)(),
             token,
             revision,
             destinations,
@@ -403,11 +402,9 @@ impl FindingNavigator {
         {
             return;
         }
-        let generation = (self.adapter.generation)();
         let nav_owner = finding_navigation::NavigationOwner {
             workspace: Workspace::Layout,
             scope: scope.clone(),
-            generation,
             token: req.source.token,
             revision: req.source.revision,
             destination: finding_navigation::Destination::Layout(tree_ctx),
@@ -432,7 +429,6 @@ impl FindingNavigator {
                 let live = finding_navigation::LiveNavigationOwner {
                     workspace: Workspace::Layout,
                     scope: Some(scope.clone()),
-                    generation,
                     token: Some(req.source.token),
                     revision: Some(req.source.revision),
                     destinations: vec![nav_owner.destination.clone()],
@@ -474,7 +470,6 @@ impl FindingNavigator {
     pub(crate) fn navigate_keycaps_finding(
         &self,
         scope: Scope,
-        generation: u64,
         request: finding_navigation::FindingNavigationRequest,
     ) {
         let model = self.runtime.model();
@@ -495,16 +490,13 @@ impl FindingNavigator {
             revision: snapshot.document.revision,
             active_board_id: model.active_board_id.clone(),
         };
-        let owner = ScopedOwner::lineage(scope.clone())
-            .with_scope_generation(generation)
-            .with_workspace(Workspace::Keycaps);
+        let owner = ScopedOwner::lineage(scope.clone()).with_workspace(Workspace::Keycaps);
         let Some(admitted) = keycaps_navigation::admit_accepted_request(
             &request,
             keycaps_navigation::NavigationAdmission {
                 current_workspace: (self.workspace)(),
                 owner: &owner,
                 live_scope: self.runtime.scope().as_ref(),
-                live_generation: (self.adapter.generation)(),
                 accepted: &accepted,
                 fit_state: &state,
                 document: &snapshot.document,
@@ -613,7 +605,6 @@ impl FindingNavigator {
         }));
         let adapter = self.adapter.clone();
         let observed_navigation_selection = (adapter.selected_context)();
-        let observed_navigation_generation = (adapter.generation)();
         let geometry_navigator = self.clone();
         let action_navigator = self.clone();
         keycaps_navigation::use_pending_layout_fit(
@@ -621,7 +612,6 @@ impl FindingNavigator {
             (
                 (self.workspace)(),
                 observed_navigation_selection,
-                observed_navigation_generation,
                 (store.scope)(),
                 (store.snapshot_meta)(),
                 (store.previews.cad_scene)(),

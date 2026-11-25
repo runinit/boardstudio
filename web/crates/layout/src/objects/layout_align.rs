@@ -58,7 +58,6 @@ pub fn use_canvas_align(
     runtime: Rc<Runtime>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
     owner_workspace: Workspace,
 ) -> LayoutAlignMount {
     let local_reference = use_signal(|| None::<String>);
@@ -79,7 +78,6 @@ pub fn use_canvas_align(
         let _ = store.scene.read();
         let _ = store.selection.read();
     }
-    let _ = scope_generation();
     let selected = selected_context.read().clone();
     let cur_ref = selected_reference.read().clone();
     let projection = project(

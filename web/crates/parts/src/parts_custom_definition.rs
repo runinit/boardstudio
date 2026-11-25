@@ -45,7 +45,7 @@ mod ui {
         // ADR-0005: field edits queue freely and resolve against whatever document is
         // accepted when they run — liveness is session + document + scope/selection,
         // never the snapshot token or revision.
-        let owner = parts_document_owner(&snapshot, scope.as_ref(), None);
+        let owner = parts_document_owner(&snapshot, scope.as_ref());
         let expected_selection = Some((scope.clone(), definition.id.clone()));
         let submit_commit = commit.clone();
         let submit = EventHandler::new(move |edit: DefinitionEdit| {
@@ -162,8 +162,8 @@ mod ui {
 pub(crate) use ui::CustomDefinitionFields;
 
 /// Build the ADR-0005 document-scoped [`ScopedOwner`] for a Parts panel: the
-/// captured scope lineage (or the bare session/document when the panel holds
-/// no scope), with the captured scope generation and no snapshot token or
+/// captured scope lineage (which includes `scope_epoch`) or the bare
+/// session/document when the panel holds no scope, with no snapshot token or
 /// revision — field edits queue freely and resolve against whatever document
 /// is accepted when they run. Callers compare the Parts selection identity
 /// and selection generation explicitly: [`ScopedOwner`] does not model the
@@ -171,13 +171,11 @@ pub(crate) use ui::CustomDefinitionFields;
 pub(crate) fn parts_document_owner(
     snapshot: &AcceptedSnapshot,
     captured_scope: Option<&Scope>,
-    scope_generation: Option<u64>,
 ) -> ScopedOwner {
-    let base = match captured_scope {
+    match captured_scope {
         Some(scope) => ScopedOwner::lineage(scope.clone()),
         None => ScopedOwner::for_document(snapshot.session_epoch, snapshot.document.id.clone()),
-    };
-    base.with_optional_scope_generation(scope_generation)
+    }
 }
 
 /// Captured Parts panel ownership for ADR-0005 liveness checks: the
@@ -200,10 +198,9 @@ impl CapturedPartsOwner {
         scope: Option<Scope>,
         selection: Option<(Option<Scope>, String)>,
         selection_generation: Option<u64>,
-        scope_generation: Option<u64>,
     ) -> Self {
         Self {
-            owner: parts_document_owner(snapshot, scope.as_ref(), scope_generation),
+            owner: parts_document_owner(snapshot, scope.as_ref()),
             scope,
             selection,
             selection_generation,
@@ -216,36 +213,26 @@ impl CapturedPartsOwner {
         live: &AcceptedSnapshot,
         live_selection: Option<(Option<Scope>, String)>,
         live_selection_generation: u64,
-        live_scope_generation: Option<u64>,
         workspace: Option<Workspace>,
     ) -> bool {
         live_selection == self.selection
             && self
                 .selection_generation
                 .is_none_or(|generation| generation == live_selection_generation)
-            && parts_scope_is_current(
-                &self.owner,
-                self.scope.as_ref(),
-                live_scope,
-                live,
-                live_scope_generation,
-                workspace,
-            )
+            && parts_scope_is_current(&self.owner, self.scope.as_ref(), live_scope, live, workspace)
     }
 }
 
 /// ADR-0005 document liveness for Parts edits: same session epoch and
-/// document, same captured scope lineage when one was captured (a captured
-/// scope generation must equal the live one), and the live Parts workspace.
-/// Snapshot token and revision are never checked, so queued edits survive
-/// revision advances. A captured scope of `None` only admits a live scope of
-/// `None`.
+/// document, same captured scope lineage (including `scope_epoch`) when one
+/// was captured, and the live Parts workspace. Snapshot token and revision are
+/// never checked, so queued edits survive revision advances. A captured scope
+/// of `None` only admits a live scope of `None`.
 pub(crate) fn parts_scope_is_current(
     owner: &ScopedOwner,
     captured_scope: Option<&Scope>,
     live_scope: Option<&Scope>,
     live: &AcceptedSnapshot,
-    live_scope_generation: Option<u64>,
     workspace: Option<Workspace>,
 ) -> bool {
     if !workspace.is_none_or(|workspace| workspace == Workspace::Parts) {
@@ -254,20 +241,9 @@ pub(crate) fn parts_scope_is_current(
     match captured_scope {
         Some(captured) => {
             live_scope == Some(captured)
-                && owner.is_document_current(
-                    live_scope,
-                    Some(live),
-                    live_scope_generation,
-                    workspace,
-                )
+                && owner.is_document_current(live_scope, Some(live), workspace)
         }
-        None => {
-            live_scope.is_none()
-                && owner.matches_document(live)
-                && owner
-                    .scope_generation
-                    .is_none_or(|generation| Some(generation) == live_scope_generation)
-        }
+        None => live_scope.is_none() && owner.matches_document(live),
     }
 }
 

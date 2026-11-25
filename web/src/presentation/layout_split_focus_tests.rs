@@ -80,8 +80,7 @@ fn host() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let selected = use_signal(|| None);
     let anchor = use_signal(|| None);
-    let generation = use_signal(|| 0u64);
-    let adapter = SelectionAdapter::new(selected, anchor, generation);
+    let adapter = SelectionAdapter::new(selected, anchor);
     let store = test_mount_helpers::use_editor_context(workspace, adapter);
     use_hook(move || {
         runtime.subscribe(Rc::new(move |dirty| {

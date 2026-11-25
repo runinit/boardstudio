@@ -115,7 +115,6 @@ pub fn use_matrix_setup(
     selected_context: Signal<Option<ScopedTreeContext>>,
     anchor_scope: Signal<Option<Scope>>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
 ) -> MatrixSetupMount {
     super::matrix_preparation::use_creation_source();
     let alive = use_hook(|| Rc::new(Cell::new(true)));
@@ -129,27 +128,24 @@ pub fn use_matrix_setup(
     let error = use_signal(|| None::<String>);
     let status = use_signal(|| None::<String>);
 
-    use_effect(use_reactive(
-        (&runtime.scope(), &workspace(), &scope_generation()),
-        {
-            let mut open = open;
-            let mut preparing = preparing;
-            let mut error = error;
-            let mut status = status;
-            move |(scope, workspace, _)| {
-                // Commits land synchronously, so the open entry only needs
-                // reactive cleanup when its scope leaves the Layout workspace.
-                if open.read().as_ref().is_some_and(|owner| {
-                    workspace != Workspace::Layout || scope.as_ref() != Some(&owner.scope)
-                }) {
-                    open.set(None);
-                    preparing.set(None);
-                    error.set(None);
-                    status.set(None);
-                }
+    use_effect(use_reactive((&runtime.scope(), &workspace()), {
+        let mut open = open;
+        let mut preparing = preparing;
+        let mut error = error;
+        let mut status = status;
+        move |(scope, workspace)| {
+            // Commits land synchronously, so the open entry only needs
+            // reactive cleanup when its scope leaves the Layout workspace.
+            if open.read().as_ref().is_some_and(|owner| {
+                workspace != Workspace::Layout || scope.as_ref() != Some(&owner.scope)
+            }) {
+                open.set(None);
+                preparing.set(None);
+                error.set(None);
+                status.set(None);
             }
-        },
-    ));
+        }
+    }));
 
     let on_open = use_callback({
         let runtime = runtime.clone();
@@ -487,7 +483,6 @@ mod native_tests {
         let mut workspace = use_signal(|| Workspace::Layout);
         let selected = use_signal(|| None::<ScopedTreeContext>);
         let anchor = use_signal(|| None::<Scope>);
-        let generation = use_signal(|| 1u64);
         if *version.peek() != probe.version.get() {
             version.set(probe.version.get());
         }
@@ -499,7 +494,6 @@ mod native_tests {
             selected,
             anchor,
             workspace,
-            generation,
         );
         *probe.latest.borrow_mut() = Some(mount.clone());
         rsx! { div {

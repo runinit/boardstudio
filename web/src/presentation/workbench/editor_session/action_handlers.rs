@@ -5,7 +5,6 @@ pub(super) struct OnMountedModuleSelectInput {
     pub runtime: Rc<Runtime>,
     pub adapter: SelectionAdapter,
     pub scope: Scope,
-    pub generation: u64,
     pub token: boardstudio_application::SnapshotToken,
     pub revision: u64,
     pub inspect_open: Signal<bool>,
@@ -23,7 +22,6 @@ pub(super) fn on_mounted_module_select_handler(
         runtime,
         mut adapter,
         scope,
-        generation,
         token,
         revision,
         mut inspect_open,
@@ -36,7 +34,6 @@ pub(super) fn on_mounted_module_select_handler(
     EventHandler::new(move |module_id: String| {
         if !matches!(workspace(), Workspace::Pcb | Workspace::Layout)
             || runtime.scope().as_ref() != Some(&scope)
-            || (adapter.generation)() != generation
         {
             return;
         }
@@ -97,12 +94,10 @@ pub(super) fn on_mounted_module_select_handler(
 pub(super) fn nudge_tree_handler(
     runtime: Rc<Runtime>,
     adapter: SelectionAdapter,
-    generation: u64,
     mut inspect_open: Signal<bool>,
 ) -> EventHandler<objects::TreeNudgeRequest> {
     EventHandler::new(move |request: objects::TreeNudgeRequest| {
         if runtime.scope().as_ref() != Some(&request.scope)
-            || (adapter.generation)() != generation
             || !((request.dx == 0 && request.dy.abs() == 1)
                 || (request.dy == 0 && request.dx.abs() == 1))
         {

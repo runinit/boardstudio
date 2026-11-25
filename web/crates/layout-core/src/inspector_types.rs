@@ -11,7 +11,6 @@ pub struct LayoutComponentInspectorOwner {
     pub snapshot_token: SnapshotToken,
     pub revision: u64,
     pub context_generation: u64,
-    pub scope_generation: u64,
     pub part_id: String,
     pub selected_part_ids: Vec<String>,
 }
@@ -98,7 +97,6 @@ pub struct CompanionPlacementOwner {
     pub snapshot_token: boardstudio_application::SnapshotToken,
     pub revision: u64,
     pub context_generation: u64,
-    pub scope_generation: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]

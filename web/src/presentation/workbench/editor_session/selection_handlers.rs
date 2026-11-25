@@ -7,7 +7,6 @@ pub(super) struct SelectTreeInput {
     pub adapter: SelectionAdapter,
     pub owner: LayoutOwnerIdentity,
     pub tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
-    pub generation: u64,
     pub workspace: Signal<Workspace>,
     pub inspector_settings: Signal<PanelSettings>,
     pub objects_open: Signal<bool>,
@@ -24,7 +23,6 @@ pub(super) fn select_tree_handler(
         adapter,
         owner,
         tree_cell_anchor,
-        generation,
         mut workspace,
         inspector_settings,
         mut objects_open,
@@ -36,8 +34,9 @@ pub(super) fn select_tree_handler(
         if request
             .outline_action
             .as_ref()
-            .is_some_and(|action| !outline::outline_action_is_current(action, &runtime, generation))
-            || (adapter.generation)() != generation
+            .is_some_and(|action| {
+                !outline::outline_action_is_current(action, &runtime, request.scope.scope_epoch)
+            })
             || runtime.scope().as_ref() != Some(&request.scope)
             || !selection::context_is_current(&runtime.model(), &request.scope, &request.context)
         {
@@ -76,7 +75,7 @@ pub(super) fn select_tree_handler(
             Some(&request.context),
         );
         selection::submit_context(&runtime, &adapter, request.into());
-        if (adapter.generation)() != generation || runtime.scope().as_ref() != Some(&scope) {
+        if runtime.scope().as_ref() != Some(&scope) {
             return;
         }
         if let Some(action) = activation {
@@ -86,8 +85,6 @@ pub(super) fn select_tree_handler(
                 outline_ui,
                 adapter.selected_context,
                 workspace,
-                adapter.generation,
-                generation,
                 action,
             );
         }
@@ -125,7 +122,6 @@ pub(super) fn build_selection_handlers(
     let runtime = &store.runtime();
     let adapter = &state.adapter;
     let workspace = store.workspace;
-    let render_generation = state.render_generation;
     let inspect_open = store.panels.inspector_open;
     let tree_cell_anchor = &state.tree_cell_anchor;
     let objects_open = store.panels.objects_open;
@@ -144,7 +140,6 @@ pub(super) fn build_selection_handlers(
         adapter: adapter.clone(),
         owner: layout_owner.clone(),
         tree_cell_anchor: tree_cell_anchor.clone(),
-        generation: render_generation,
         workspace,
         inspector_settings: inspector_panel_settings,
         objects_open,
@@ -154,7 +149,6 @@ pub(super) fn build_selection_handlers(
     });
     let on_layout_snap_intent = on_snap_intent_handler(
         runtime.clone(),
-        adapter.clone(),
         layout_owner.clone(),
         layout_snap_settings,
         workspace,
@@ -165,7 +159,6 @@ pub(super) fn build_selection_handlers(
             runtime: runtime.clone(),
             adapter: adapter.clone(),
             scope: render_scope.clone(),
-            generation: render_generation,
             token: snapshot.token,
             revision: snapshot.document.revision,
             inspect_open,
@@ -182,7 +175,6 @@ pub(super) fn build_selection_handlers(
                 runtime: runtime.clone(),
                 adapter: adapter.clone(),
                 scope: render_scope.clone(),
-                generation: render_generation,
                 token: snapshot.token,
                 revision: snapshot.document.revision,
                 workspace,
@@ -204,12 +196,8 @@ pub(super) fn build_selection_handlers(
             instance_selection,
         },
     );
-    let nudge_tree = super::action_handlers::nudge_tree_handler(
-        runtime.clone(),
-        adapter.clone(),
-        render_generation,
-        inspect_open,
-    );
+    let nudge_tree =
+        super::action_handlers::nudge_tree_handler(runtime.clone(), adapter.clone(), inspect_open);
     (
         SelHandlers {
             on_layout_snap_intent,

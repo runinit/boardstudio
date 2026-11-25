@@ -136,7 +136,7 @@ pub fn initial_profile(
 pub(crate) mod ui {
     use super::*;
     use crate::parts::{GeneratorPreviewDraft, PartsPreviewPanel, PartsSelectionGeneration};
-    use crate::{SelectionAdapter, WorkspaceState, runtime::Runtime};
+    use crate::{WorkspaceState, runtime::Runtime};
     use boardstudio_model::model::{
         MechanicalGeometry, MechanicalPurpose, MechanicalPurposeMapping, Vec2,
     };
@@ -216,13 +216,11 @@ pub(crate) mod ui {
         let runtime = use_context::<Rc<Runtime>>();
         let workspace = use_context::<WorkspaceState>().0;
         let selection_generation = use_context::<PartsSelectionGeneration>().0;
-        let scope_generation = use_context::<SelectionAdapter>().generation;
         let captured = CapturedPartsOwner::capture(
             &snapshot,
             scope.clone(),
             Some((scope.clone(), definition.id.clone())),
             Some(selection_generation()),
-            Some(scope_generation()),
         );
         // ADR-0005 document-scoped commit owner: checks session + document +
         // scope/workspace lineage only.
@@ -240,7 +238,6 @@ pub(crate) mod ui {
                             snapshot,
                             selection(),
                             selection_generation(),
-                            Some(scope_generation()),
                             Some(workspace()),
                         )
                 })
@@ -406,7 +403,6 @@ pub(crate) mod ui {
                         let outcome = save_commit.commit_for(
                             &save_scoped,
                             LiveOwner::document(runtime.scope().as_ref())
-                                .with_generation(scope_generation())
                                 .with_workspace(workspace()),
                             "parts-mechanical-profile",
                             None,
@@ -519,7 +515,7 @@ mod tests {
         };
         let scope = Scope {
             session_epoch: boardstudio_application::SessionEpoch(4),
-            scope_epoch: 0,
+            scope_epoch: 2,
             document_id: "project-1".into(),
             board_id: "board-1".into(),
             instance_id: None,
@@ -529,16 +525,17 @@ mod tests {
             Some(scope.clone()),
             Some((Some(scope.clone()), "switch".to_owned())),
             Some(3),
-            Some(2),
         );
         let selected = Some((Some(scope.clone()), "switch".to_owned()));
-        let cur = |sel, sg, cg, ws| {
-            owner.is_current(Some(&scope), &snapshot, sel, sg, Some(cg), Some(ws))
+        let cur = |live_scope: &Scope, sel, sg, ws| {
+            owner.is_current(Some(live_scope), &snapshot, sel, sg, Some(ws))
         };
-        assert!(cur(selected.clone(), 3, 2, Workspace::Parts));
-        assert!(!cur(selected.clone(), 3, 2, Workspace::Layout));
-        assert!(!cur(selected.clone(), 4, 2, Workspace::Parts));
-        assert!(!cur(selected.clone(), 3, 3, Workspace::Parts));
+        assert!(cur(&scope, selected.clone(), 3, Workspace::Parts));
+        assert!(!cur(&scope, selected.clone(), 3, Workspace::Layout));
+        assert!(!cur(&scope, selected.clone(), 4, Workspace::Parts));
+        let mut stale_scope = scope.clone();
+        stale_scope.scope_epoch = 3;
+        assert!(!cur(&stale_scope, selected.clone(), 3, Workspace::Parts));
     }
 
     #[test]

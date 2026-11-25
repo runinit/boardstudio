@@ -337,11 +337,8 @@ impl PairUi {
     }
 }
 
-fn owner_live(rt: &Runtime, owner: &MirroredPairOwner, ws: Workspace, gen_id: u64) -> bool {
-    if ws != Workspace::Layout
-        || gen_id != owner.scope_generation
-        || rt.scope().as_ref() != Some(&owner.scope)
-    {
+fn owner_live(rt: &Runtime, owner: &MirroredPairOwner, ws: Workspace) -> bool {
+    if ws != Workspace::Layout || rt.scope().as_ref() != Some(&owner.scope) {
         return false;
     }
     matrix_source(rt, &rt.model(), rt.scope().as_ref(), ws).is_some_and(|(s, sc, _)| {
@@ -352,7 +349,6 @@ fn owner_live(rt: &Runtime, owner: &MirroredPairOwner, ws: Workspace, gen_id: u6
 pub fn use_mirrored_pair(
     runtime: Rc<Runtime>,
     workspace: Signal<Workspace>,
-    scope_generation: Signal<u64>,
     on_created: EventHandler<MirroredPairCreated>,
 ) -> MirroredPairSession {
     super::matrix_preparation::use_creation_source();
@@ -379,18 +375,14 @@ pub fn use_mirrored_pair(
                     .map(|s| (s.token, s.document.revision)),
             ),
             &workspace(),
-            &scope_generation(),
         ),
         {
             let rt = runtime.clone();
-            move |(_, ws, generation)| {
+            move |(_, ws)| {
                 let Some(o) = ui.peek().open.clone() else {
                     return;
                 };
-                if ws != Workspace::Layout
-                    || o.scope_generation != generation
-                    || !session_scope_matches(&rt, &o.scope)
-                {
+                if ws != Workspace::Layout || !session_scope_matches(&rt, &o.scope) {
                     ui.write().reset();
                     inter.end(CanvasMode::PlacingMirroredPair);
                 } else if rt.model().accepted.as_ref().is_none_or(|s| {
@@ -429,7 +421,6 @@ pub fn use_mirrored_pair(
             s.error = None;
             s.status = None;
             s.open = Some(MirroredPairOwner {
-                scope_generation: scope_generation(),
                 scope,
                 board_id,
                 snapshot_token: snap.token,
@@ -452,9 +443,7 @@ pub fn use_mirrored_pair(
 
     let on_preview = use_callback({
         let (rt, alive) = (runtime.clone(), alive.clone());
-        move |req: MirroredPairRequest| {
-            start_preview(&rt, inter, ui, &alive, workspace, scope_generation, req)
-        }
+        move |req: MirroredPairRequest| start_preview(&rt, inter, ui, &alive, workspace, req)
     });
 
     let on_move = use_callback({
@@ -472,7 +461,7 @@ pub fn use_mirrored_pair(
                 return;
             };
             if !ui.with(|s| s.open.as_ref() == Some(&req.owner))
-                || !owner_live(&rt, &req.owner, workspace(), scope_generation())
+                || !owner_live(&rt, &req.owner, workspace())
             {
                 return;
             }
@@ -494,7 +483,7 @@ pub fn use_mirrored_pair(
             let owner = req.owner;
             if inter.current() != Some(CanvasMode::PlacingMirroredPair)
                 || !ui.with(|s| s.open.as_ref() == Some(&owner))
-                || !owner_live(&rt, &owner, workspace(), scope_generation())
+                || !owner_live(&rt, &owner, workspace())
             {
                 return;
             }
@@ -579,8 +568,7 @@ pub fn use_mirrored_pair(
         )
     };
     if let Some(form) = &mut form {
-        form.editable =
-            form.editable && owner_live(&runtime, &form.owner, workspace(), scope_generation());
+        form.editable = form.editable && owner_live(&runtime, &form.owner, workspace());
     }
     let can_open = inter.current().is_none()
         && !owns_canvas
@@ -616,7 +604,6 @@ fn start_preview(
     mut ui: Signal<PairUi>,
     alive: &Rc<Cell<bool>>,
     ws: Signal<Workspace>,
-    gen_sig: Signal<u64>,
     req: MirroredPairRequest,
 ) {
     let ok = {
@@ -627,7 +614,7 @@ fn start_preview(
             && s.placement.is_none()
             && s.form_state.setup_is_editable()
             && ws() == Workspace::Layout
-            && gen_sig() == req.owner.scope_generation
+            && rt.scope().as_ref() == Some(&req.owner.scope)
     };
     if !ok {
         return;
@@ -692,7 +679,7 @@ fn start_preview(
         let cur = || {
             alive.get()
                 && ui.with(|s| s.open.as_ref() == Some(&owner))
-                && owner_live(&rt, &owner, ws(), gen_sig())
+                && owner_live(&rt, &owner, ws())
         };
         let prep = prepare_matrix_definitions(
             left_mid,

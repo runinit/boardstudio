@@ -60,9 +60,6 @@ pub struct MatrixSetupMount {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixPlacementOwner {
-    // `scope_generation` is read by the canvas placement adapter outside this
-    // crate; retire it together with that consumer instead of here.
-    pub scope_generation: u64,
     pub scope: Scope,
     pub board_id: String,
     pub snapshot_token: SnapshotToken,
@@ -96,7 +93,6 @@ pub struct MatrixPlacementInput {
     pub selected_context: Signal<Option<ScopedTreeContext>>,
     pub anchor_scope: Signal<Option<Scope>>,
     pub workspace: Signal<Workspace>,
-    pub scope_generation: Signal<u64>,
     pub assembly_orientation: crate::presentation::parts::PartsAssemblyOrientation,
 }
 #[derive(Props, Clone, PartialEq)]
@@ -213,7 +209,6 @@ struct PlaceCtx {
 impl PlaceCtx {
     fn live(&self, o: &MatrixPlacementOwner) -> bool {
         (self.input.workspace)() == Workspace::Layout
-            && (self.input.scope_generation)() == o.scope_generation
             && owner_session_current(
                 &self.rt,
                 &o.scope,
@@ -261,13 +256,7 @@ pub fn use_matrix_placement(
             (store.durability)(),
         )
     });
-    use_effect(use_reactive(
-        (
-            &source,
-            &(ctx.input.workspace)(),
-            &(ctx.input.scope_generation)(),
-        ),
-        {
+    use_effect(use_reactive((&source, &(ctx.input.workspace)()), {
             let c = ctx.clone();
             move |_| {
                 let act = {
@@ -360,7 +349,6 @@ fn start_place(c: &PlaceCtx, source: MatrixPlacementSource) {
         return;
     };
     let owner = MatrixPlacementOwner {
-        scope_generation: (c.input.scope_generation)(),
         scope,
         board_id,
         snapshot_token: snap.token,
@@ -443,7 +431,7 @@ fn commit_place(c: &PlaceCtx, m: MatrixPlacementMove) {
         place_matrix_resolver(act.matrix, act.definitions),
     );
     let vis = (c.input.workspace)() == Workspace::Layout
-        && (c.input.scope_generation)() == m.owner.scope_generation
+        && c.rt.scope().as_ref() == Some(&m.owner.scope)
         && c.rt.model().selected_part_ids == prev_parts
         && sel.peek().as_ref() == prev_ctx.as_ref();
     let mut ui = c.ui;

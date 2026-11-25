@@ -4,13 +4,13 @@ use boardstudio_web_ui_model::{Workspace, finding_navigation};
 pub(crate) fn design_consumer_view_mode_handler(
     runtime: Rc<Runtime>,
     workspace: Signal<Workspace>,
-    adapter: SelectionAdapter,
+    _adapter: SelectionAdapter,
     owner: LayoutOwnerIdentity,
     layout_state: layout_workspace::LayoutWorkspaceState,
 ) -> EventHandler<bool> {
     EventHandler::new(move |assembly_3d| {
         if owner.workspace != Workspace::Layout
-            && current_layout_owner(&runtime, workspace, &adapter) == owner
+            && current_layout_owner(&runtime, workspace) == owner
             && owner.workspace == workspace()
             && owner.scope.as_ref().is_some_and(|s| {
                 active_board_scope_matches(&runtime.model(), s)

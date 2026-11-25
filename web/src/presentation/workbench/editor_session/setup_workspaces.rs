@@ -33,12 +33,10 @@ pub(super) fn use_physical_setup(
     });
     pcb_physical_setup::use_controller(
         runtime.clone(),
-        adapter.generation,
         project_setup_active.clone(),
         instance_selection,
         Rc::new({
             let runtime = runtime.clone();
-            let generation = adapter.generation;
             let project_setup_active = project_setup_active;
             let adapter = adapter.clone();
             move |identity: &pcb_physical_setup::PhysicalSetupOwner, strict: bool| {
@@ -54,7 +52,6 @@ pub(super) fn use_physical_setup(
                             && expected.matches_current(
                                 adapter.scope_transition().as_ref(),
                                 Some(accepted.token),
-                                generation(),
                             )
                             && runtime.scope() == expected.next_scope
                     });
@@ -71,7 +68,7 @@ pub(super) fn use_physical_setup(
                 };
                 accepted_transition_current
                     && context_current
-                    && owner.scope_generation == Some(generation())
+                    && runtime.scope_epoch() == owner.scope.scope_epoch
                     && accepted.session_epoch == owner.scope.session_epoch
                     && accepted.document.id == owner.scope.document_id
                     && (!strict
@@ -92,7 +89,6 @@ pub(super) struct OnShowMechanicalFindingArgs<'a> {
     pub runtime: Rc<Runtime>,
     pub current_scope: Option<Scope>,
     pub model: &'a ReadModel,
-    pub adapter_generation: Signal<u64>,
     pub workspace: Signal<Workspace>,
     pub inspect_open: Signal<bool>,
     pub case_selection: shared_viewer::CaseSelection,
@@ -106,7 +102,6 @@ pub(super) fn on_show_mechanical_finding_handler(
         runtime,
         current_scope,
         model,
-        adapter_generation,
         mut workspace,
         mut inspect_open,
         mut case_selection,
@@ -114,8 +109,6 @@ pub(super) fn on_show_mechanical_finding_handler(
     } = input;
     let captured_scope = current_scope.clone();
     let captured_token = model.accepted.as_ref().map(|snapshot| snapshot.token);
-    let captured_generation = adapter_generation();
-    let generation = adapter_generation;
     let captured_revision = model
         .accepted
         .as_ref()
@@ -125,8 +118,7 @@ pub(super) fn on_show_mechanical_finding_handler(
             return;
         };
         let model = runtime.model();
-        if generation() != captured_generation
-            || runtime.scope().as_ref() != Some(scope)
+        if runtime.scope().as_ref() != Some(scope)
             || !instance_selection.is_current(&model)
             || model.accepted.as_ref().is_none_or(|current| {
                 Some(current.token) != captured_token

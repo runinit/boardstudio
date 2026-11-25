@@ -12,7 +12,7 @@ use std::rc::Rc;
 pub fn board_reference_owner_is_current(
     runtime: &Rc<Runtime>,
     workspace: Signal<Workspace>,
-    adapter: &SelectionAdapter,
+    _adapter: &SelectionAdapter,
     owner: &LayoutOwnerIdentity,
 ) -> bool {
     if !matches!(owner.workspace, Workspace::Layout | Workspace::Case) {
@@ -21,19 +21,15 @@ pub fn board_reference_owner_is_current(
     let Some(scoped) = owner.scoped_owner() else {
         return false;
     };
-    scoped.matches_model(
-        &runtime.model(),
-        runtime.scope().as_ref(),
-        Some((adapter.generation)()),
-        Some(workspace()),
-    ) && crate::pcb_wiring::ready_snapshot(runtime)
-        .is_some_and(|snapshot| scoped.matches_snapshot(&snapshot))
+    scoped.matches_model(&runtime.model(), runtime.scope().as_ref(), Some(workspace()))
+        && crate::pcb_wiring::ready_snapshot(runtime)
+            .is_some_and(|snapshot| scoped.matches_snapshot(&snapshot))
 }
 
 pub fn board_reference_owner_lineage_is_current(
     runtime: &Rc<Runtime>,
     workspace: Signal<Workspace>,
-    adapter: &SelectionAdapter,
+    _adapter: &SelectionAdapter,
     owner: &LayoutOwnerIdentity,
 ) -> bool {
     if !matches!(owner.workspace, Workspace::Layout | Workspace::Case) {
@@ -41,11 +37,8 @@ pub fn board_reference_owner_lineage_is_current(
     }
     let model = runtime.model();
     owner.lineage_owner().is_some_and(|scoped| {
-        scoped.matches_lineage(
-            runtime.scope().as_ref(),
-            Some((adapter.generation)()),
-            Some(workspace()),
-        ) && active_board_scope_matches(&model, &scoped.scope)
+        scoped.matches_lineage(runtime.scope().as_ref(), Some(workspace()))
+            && active_board_scope_matches(&model, &scoped.scope)
     })
 }
 

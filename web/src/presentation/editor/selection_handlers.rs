@@ -32,7 +32,6 @@ pub(in crate::presentation) fn on_selection_kind_handler(
         if !selection::workspace_owner_is_current(
             &runtime,
             workspace,
-            &adapter,
             &owner,
             expected_workspace,
         ) {
@@ -81,7 +80,6 @@ pub(in crate::presentation) fn on_selection_kind_handler(
         if selection::workspace_owner_is_current(
             &runtime,
             workspace,
-            &adapter,
             &owner,
             expected_workspace,
         ) {
@@ -94,7 +92,6 @@ pub(in crate::presentation) fn on_selection_kind_handler(
 
 pub(in crate::presentation) fn on_snap_intent_handler(
     runtime: Rc<Runtime>,
-    adapter: SelectionAdapter,
     owner: LayoutOwnerIdentity,
     mut snap_settings: Signal<objects::LayoutSnapSettings>,
     workspace: Signal<Workspace>,
@@ -104,7 +101,6 @@ pub(in crate::presentation) fn on_snap_intent_handler(
         if !selection::workspace_owner_is_current(
             &runtime,
             workspace,
-            &adapter,
             &owner,
             expected_workspace,
         ) {

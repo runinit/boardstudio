@@ -13,7 +13,6 @@ pub fn layout_component_inspector_projection(
     model: &ReadModel,
     selected: Option<&objects::ScopedTreeContext>,
     context_generation: u64,
-    scope_generation: u64,
 ) -> Option<inspector::LayoutComponentInspectorProjection> {
     let selected = selected?;
     let objects::TreeContext::Component {
@@ -148,7 +147,6 @@ pub fn layout_component_inspector_projection(
             snapshot_token: snapshot.token,
             revision: document.revision,
             context_generation,
-            scope_generation,
             part_id: part.id.clone(),
             selected_part_ids: model.selected_part_ids.clone(),
         },

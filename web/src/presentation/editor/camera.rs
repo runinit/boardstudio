@@ -260,7 +260,6 @@ pub(in crate::presentation) struct FitKeymapCameraInput {
     pub layout_owner: LayoutOwnerIdentity,
     pub runtime: Rc<Runtime>,
     pub workspace: Signal<Workspace>,
-    pub adapter: SelectionAdapter,
     pub svg: Rc<RefCell<Option<SvgElement>>>,
     pub canvas_bounds: (f64, f64, f64, f64),
     pub target: FitKeymapTarget,
@@ -276,7 +275,6 @@ pub(in crate::presentation) fn fit_keymap_camera_handler(
         layout_owner,
         runtime,
         workspace,
-        adapter,
         svg,
         canvas_bounds,
         target,
@@ -284,7 +282,7 @@ pub(in crate::presentation) fn fit_keymap_camera_handler(
     let owner = layout_owner.clone();
     let camera_runtime = runtime.clone();
     EventHandler::new(move |_| {
-        if current_layout_owner(&camera_runtime, workspace, &adapter) != owner {
+        if current_layout_owner(&camera_runtime, workspace) != owner {
             return;
         }
         let current = camera_runtime.model();
@@ -334,14 +332,12 @@ pub(in crate::presentation) struct ZoomKeymapInput {
     pub zoom_workspace: Signal<Workspace>,
     pub zoom_scope: Scope,
     pub zoom_owner: LayoutOwnerIdentity,
-    pub zoom_adapter: SelectionAdapter,
     pub zoom_svg: Rc<RefCell<Option<SvgElement>>>,
     pub zoom_token: boardstudio_application::SnapshotToken,
     pub zoom_revision: u64,
     pub zoom_ratio: f64,
     pub zoom_bounds: (f64, f64, f64, f64),
     pub zoom_view: (f64, f64, f64, f64),
-    pub render_generation: u64,
 }
 
 pub(in crate::presentation) fn zoom_keymap_handler(
@@ -352,20 +348,17 @@ pub(in crate::presentation) fn zoom_keymap_handler(
         zoom_workspace,
         zoom_scope,
         zoom_owner,
-        zoom_adapter,
         zoom_svg,
         zoom_token,
         zoom_revision,
         zoom_ratio,
         zoom_bounds,
         zoom_view,
-        render_generation,
     } = input;
     move |direction: f64| {
         let current = zoom_runtime.model();
-        if current_layout_owner(&zoom_runtime, zoom_workspace, &zoom_adapter) != zoom_owner
+        if current_layout_owner(&zoom_runtime, zoom_workspace) != zoom_owner
             || zoom_runtime.scope().as_ref() != Some(&zoom_scope)
-            || (zoom_adapter.generation)() != render_generation
             || current.active_board_id != zoom_scope.board_id
             || current.active_instance_id != zoom_scope.instance_id
         {
@@ -446,7 +439,6 @@ impl CameraActions {
 /// Compact inputs for the shared Fit/zoom camera actions on every 2D canvas.
 pub(in crate::presentation) struct CameraActionsInput<'a> {
     pub store: AppStore,
-    pub adapter: &'a SelectionAdapter,
     pub layout_owner: &'a LayoutOwnerIdentity,
     pub render_scope: &'a Scope,
     pub snapshot: &'a AcceptedSnapshot,
@@ -459,7 +451,6 @@ pub(in crate::presentation) struct CameraActionsInput<'a> {
 pub(in crate::presentation) fn camera_actions(input: CameraActionsInput<'_>) -> CameraActions {
     let CameraActionsInput {
         store,
-        adapter,
         layout_owner,
         render_scope,
         snapshot,
@@ -480,7 +471,6 @@ pub(in crate::presentation) fn camera_actions(input: CameraActionsInput<'_>) -> 
         layout_owner: layout_owner.clone(),
         runtime: runtime.clone(),
         workspace,
-        adapter: adapter.clone(),
         svg: svg.clone(),
         canvas_bounds: footer_camera_bounds,
         target: FitKeymapTarget::Board {
@@ -491,7 +481,6 @@ pub(in crate::presentation) fn camera_actions(input: CameraActionsInput<'_>) -> 
         layout_owner: layout_owner.clone(),
         runtime: runtime.clone(),
         workspace,
-        adapter: adapter.clone(),
         svg: svg.clone(),
         canvas_bounds: footer_camera_bounds,
         target: FitKeymapTarget::Selection {
@@ -504,14 +493,12 @@ pub(in crate::presentation) fn camera_actions(input: CameraActionsInput<'_>) -> 
         zoom_workspace: workspace,
         zoom_scope: render_scope.clone(),
         zoom_owner: layout_owner.clone(),
-        zoom_adapter: adapter.clone(),
         zoom_svg: svg.clone(),
         zoom_token: snapshot.token,
         zoom_revision: snapshot.document.revision,
         zoom_ratio: bounds.keymap_scale_ratio,
         zoom_bounds: bounds.bounds,
         zoom_view: (bounds.view_x, bounds.view_y, bounds.width, bounds.height),
-        render_generation: layout_owner.generation,
     });
     let mut zoom_out = zoom_keymap.clone();
     let on_zoom_keymap_out = EventHandler::new(move |_| zoom_out(-1.0));

@@ -130,7 +130,6 @@ pub(super) fn pcb_source(
     model: &ReadModel,
     current_scope: Option<Scope>,
     snapshot: &AcceptedSnapshot,
-    scope_generation: u64,
 ) -> Option<pcb_wiring::PcbWiringSource> {
     let instance_selection = store.instance_selection;
     current_scope
@@ -146,7 +145,6 @@ pub(super) fn pcb_source(
                 &board_scope,
                 scope,
                 model.selected_part_ids.first().map(String::as_str),
-                scope_generation,
             )
         })
 }
@@ -160,7 +158,6 @@ pub(super) fn PcbWorkspace() -> Element {
     let runtime = store.runtime();
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
-    let scope_generation = adapter.generation;
     let CompactPanelState {
         mut objects_open,
         inspector_open: mut inspect_open,
@@ -168,27 +165,19 @@ pub(super) fn PcbWorkspace() -> Element {
     let model = runtime.model();
     let snapshot = &frame.snapshot;
     let render_scope = &frame.scope;
-    let render_generation = frame.owner.generation;
     let inspector_panel_settings = interaction.inspector_settings;
     let layout_owner = &frame.owner;
     let layout_selection_kind = frame.status.layout.selection_kind();
     let layout_snap_settings = frame.status.layout.snap_settings();
     let layout_assembly_3d = frame.status.layout.assembly_3d();
     let part_placement = &frame.part_placement;
-    let pcb_wiring_source = pcb_source(
-        store,
-        &model,
-        layout_owner.scope.clone(),
-        snapshot,
-        render_generation,
-    );
+    let pcb_wiring_source = pcb_source(store, &model, layout_owner.scope.clone(), snapshot);
     let wiring = use_context::<pcb_wiring::SharedPcbWiring>();
     let resolution = wiring.current_resolution(&runtime, true);
     let pcb_wiring_edit_board = on_pcb_wiring_edit_board_handler(
         runtime.clone(),
         adapter.clone(),
         render_scope.clone(),
-        render_generation,
         snapshot.token,
         workspace,
         instance_selection,
@@ -235,14 +224,12 @@ pub(super) fn PcbWorkspace() -> Element {
         scope: Some(render_scope.clone()),
         token: Some(snapshot.token),
         revision: Some(snapshot.document.revision),
-        generation: render_generation,
         workspace: Workspace::Pcb,
     };
-    let add_is_current = pcb_add_layout_owner_is_current(&runtime, workspace, &adapter, &add_owner);
+    let add_is_current = pcb_add_layout_owner_is_current(&runtime, workspace, &add_owner);
     shared.on_select = pcb_add_outline_select_handler(
         runtime.clone(),
         workspace,
-        adapter.clone(),
         add_owner.clone(),
         layout_assembly_3d,
         shared.on_select,
@@ -254,7 +241,6 @@ pub(super) fn PcbWorkspace() -> Element {
     matrix_setup.on_open = pcb_add_layout_open_handler(
         runtime.clone(),
         workspace,
-        adapter.clone(),
         add_owner,
         layout_assembly_3d,
         matrix_setup.on_open,
@@ -276,7 +262,6 @@ pub(super) fn PcbWorkspace() -> Element {
     );
     let pcb_snap_intent = selection_handlers::on_snap_intent_handler(
         runtime.clone(),
-        adapter.clone(),
         layout_owner.clone(),
         layout_snap_settings,
         workspace,
@@ -286,7 +271,6 @@ pub(super) fn PcbWorkspace() -> Element {
         runtime.clone(),
         adapter.selected_context,
         workspace,
-        scope_generation,
         Workspace::Pcb,
     );
     let toolbar_selection_availability =
@@ -318,16 +302,10 @@ pub(super) fn PcbWorkspace() -> Element {
     }) && show_position_inspector;
     let on_show_properties = {
         let runtime = runtime.clone();
-        let adapter = adapter.clone();
         let owner = layout_owner.clone();
         move |_| {
-            if !selection::workspace_owner_is_current(
-                &runtime,
-                workspace,
-                &adapter,
-                &owner,
-                Workspace::Pcb,
-            ) || !properties_available
+            if !selection::workspace_owner_is_current(&runtime, workspace, &owner, Workspace::Pcb)
+                || !properties_available
             {
                 return;
             }
@@ -383,7 +361,7 @@ pub(super) fn PcbWorkspace() -> Element {
             scope: render_scope.clone(),
             view_box: bounds.view_box.clone(),
             selected_ids: model.selected_part_ids,
-            generation: render_generation,
+            generation: render_scope.scope_epoch,
             handlers: frame.handlers.clone(),
             on_empty_hit,
             on_part_hit,
@@ -400,18 +378,12 @@ pub(super) fn PcbWorkspace() -> Element {
 fn pcb_add_layout_owner_is_current(
     runtime: &Runtime,
     workspace: Signal<Workspace>,
-    adapter: &SelectionAdapter,
     owner: &LayoutOwnerIdentity,
 ) -> bool {
     let Some(scoped) = owner.scoped_owner() else {
         return false;
     };
-    if !scoped.matches_model(
-        &runtime.model(),
-        runtime.scope().as_ref(),
-        Some((adapter.generation)()),
-        Some(workspace()),
-    ) {
+    if !scoped.matches_model(&runtime.model(), runtime.scope().as_ref(), Some(workspace())) {
         return false;
     }
     let m = runtime.model();
@@ -434,13 +406,12 @@ fn pcb_add_layout_owner_is_current(
 fn pcb_add_layout_open_handler(
     runtime: Rc<Runtime>,
     mut workspace: Signal<Workspace>,
-    adapter: SelectionAdapter,
     owner: LayoutOwnerIdentity,
     mut assembly_3d: Signal<bool>,
     on_open: EventHandler<()>,
 ) -> EventHandler<()> {
     use_callback(move |_| {
-        if pcb_add_layout_owner_is_current(&runtime, workspace, &adapter, &owner) {
+        if pcb_add_layout_owner_is_current(&runtime, workspace, &owner) {
             workspace.set(Workspace::Layout);
             assembly_3d.set(false);
             on_open.call(());
@@ -451,7 +422,6 @@ fn pcb_add_layout_open_handler(
 fn pcb_add_outline_select_handler(
     runtime: Rc<Runtime>,
     mut workspace: Signal<Workspace>,
-    adapter: SelectionAdapter,
     owner: LayoutOwnerIdentity,
     mut assembly_3d: Signal<bool>,
     on_select: EventHandler<objects::TreeSelectRequest>,
@@ -465,7 +435,7 @@ fn pcb_add_outline_select_handler(
             .scope
             .as_ref()
             .is_some_and(|s| board_id == &s.board_id && req.scope == *s)
-            && pcb_add_layout_owner_is_current(&runtime, workspace, &adapter, &owner)
+            && pcb_add_layout_owner_is_current(&runtime, workspace, &owner)
         {
             workspace.set(Workspace::Layout);
             assembly_3d.set(false);
@@ -478,16 +448,12 @@ pub(super) fn on_pcb_wiring_edit_board_handler(
     runtime: Rc<Runtime>,
     adapter: SelectionAdapter,
     scope: Scope,
-    generation: u64,
     token: boardstudio_application::SnapshotToken,
     workspace: Signal<Workspace>,
     instance_selection: InstanceSelection,
 ) -> EventHandler<()> {
     use_callback(move |()| {
-        if workspace() != Workspace::Pcb
-            || runtime.scope().as_ref() != Some(&scope)
-            || (adapter.generation)() != generation
-        {
+        if workspace() != Workspace::Pcb || runtime.scope().as_ref() != Some(&scope) {
             return;
         }
         let model = runtime.model();

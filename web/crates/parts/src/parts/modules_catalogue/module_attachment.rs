@@ -326,12 +326,7 @@ fn attachment_owner_current(
     // document is accepted when it runs.
     let scoped = ScopedOwner::lineage(scope.clone()).with_workspace(Workspace::Parts);
     scoped
-        .is_document_current(
-            runtime.scope().as_ref(),
-            Some(&live),
-            None,
-            Some(workspace()),
-        )
+        .is_document_current(runtime.scope().as_ref(), Some(&live), Some(workspace()))
         .then_some(live)
 }
 

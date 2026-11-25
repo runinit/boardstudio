@@ -95,8 +95,7 @@ fn editor_host() -> Element {
     let workspace = use_signal(|| Workspace::Layout);
     let selected = use_signal(|| None);
     let anchor = use_signal(|| None);
-    let generation = use_signal(|| 0u64);
-    let adapter = SelectionAdapter::new(selected, anchor, generation);
+    let adapter = SelectionAdapter::new(selected, anchor);
     *probe.adapter.borrow_mut() = Some(adapter.clone());
     let store = use_editor_context(workspace, adapter);
     use_hook({

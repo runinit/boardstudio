@@ -22,7 +22,6 @@ type Cells = BTreeMap<String, Vec<(u32, u32)>>;
 #[derive(Clone, PartialEq)]
 struct Owner {
     scope: Scope,
-    generation: u64,
     context: objects::ScopedTreeContext,
 }
 
@@ -53,11 +52,7 @@ fn owner(
     if context.scope != scope {
         return None;
     }
-    Some(Owner {
-        scope,
-        generation: (adapter.generation)(),
-        context,
-    })
+    Some(Owner { scope, context })
 }
 
 /// Only actual primary MatrixScene members participate. A companion or independent

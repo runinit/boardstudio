@@ -358,7 +358,6 @@ mod browser {
         pub runtime: Rc<Runtime>,
         pub load_definition: DefinitionLoader,
         pub workspace: Signal<Workspace>,
-        pub generation: Signal<u64>,
         pub adapter: SelectionAdapter,
         pub layout_selection_kind: Signal<objects::LayoutSelectionKind>,
         pub guide_preferences: Signal<Option<SetupGuidePreferences>>,
@@ -475,7 +474,7 @@ mod browser {
         guard.is_some_and(|(a, s, generation, ws, sel)| {
             *ws == expected
                 && (host.workspace)() == *ws
-                && (host.generation)() == *generation
+                && host.runtime.scope_epoch() == *generation
                 && (host.adapter.selected_context)() == *sel
                 && host.runtime.scope().as_ref() == Some(s)
                 && snapshot_saved(&host.runtime, a)
@@ -574,11 +573,12 @@ mod browser {
                     a.document.id == s.document_id && a.session_epoch == s.session_epoch
                 })
         });
+        let epoch = h.runtime.scope_epoch();
         let guard = render_snap.zip(h.runtime.scope()).map(|(a, s)| {
             (
                 a,
                 s,
-                (h.generation)(),
+                epoch,
                 (h.workspace)(),
                 (h.adapter.selected_context)(),
             )
@@ -587,7 +587,7 @@ mod browser {
         let ordinary_ctrl = chooser_live(
             chooser.as_ref(),
             &h.runtime,
-            (h.generation)(),
+            epoch,
             (h.workspace)(),
         );
         let guided_ctrl = h
@@ -607,14 +607,14 @@ mod browser {
         });
         let c_eff = c.clone();
         use_effect(use_reactive(
-            (
-                &source,
-                &(h.generation)(),
-                &(h.workspace)(),
-                &(h.guide_preferences)(),
-            ),
-            move |(_, generation, workspace, guide)| {
-                c_eff.prune_with(&c_eff.host.runtime.model(), generation, workspace, &guide);
+            (&source, &(h.workspace)(), &(h.guide_preferences)()),
+            move |(_, workspace, guide)| {
+                c_eff.prune_with(
+                    &c_eff.host.runtime.model(),
+                    c_eff.host.runtime.scope_epoch(),
+                    workspace,
+                    &guide,
+                );
             },
         ));
 
@@ -659,7 +659,7 @@ mod browser {
                 if chooser_live(
                     c.ui.with(|s| s.chooser.clone()).as_ref(),
                     &c.host.runtime,
-                    (c.host.generation)(),
+                    c.host.runtime.scope_epoch(),
                     (c.host.workspace)(),
                 ) && c.inter.current().is_none()
                 {
@@ -709,7 +709,7 @@ mod browser {
                 &placement.owner,
                 &h.runtime,
                 &h.runtime.model(),
-                (h.generation)(),
+                epoch,
                 (h.workspace)(),
                 Workspace::Layout,
                 &(h.guide_preferences)(),
@@ -717,7 +717,7 @@ mod browser {
         });
         let owns_canvas = busy || projection.is_some();
         use_effect(use_reactive(
-            (&(h.workspace)(), &(h.generation)(), &owns_canvas),
+            (&(h.workspace)(), &epoch, &owns_canvas),
             move |(_, _, owns)| {
                 if !owns {
                     inter.end(CanvasMode::PlacingPart);
@@ -857,7 +857,7 @@ mod browser {
             && c.owner_current(
                 &owner,
                 &m,
-                (c.host.generation)(),
+                c.host.runtime.scope_epoch(),
                 (c.host.workspace)(),
                 expected_ws,
                 &(c.host.guide_preferences)(),
@@ -893,7 +893,7 @@ mod browser {
             || !c.owner_current(
                 &placement.owner,
                 &model,
-                (c.host.generation)(),
+                c.host.runtime.scope_epoch(),
                 (c.host.workspace)(),
                 Workspace::Layout,
                 &(c.host.guide_preferences)(),
@@ -987,7 +987,7 @@ mod browser {
     ) {
         let mut ui = c.ui;
         let (gen_id, source_ws, prefs) = (
-            (c.host.generation)(),
+            c.host.runtime.scope_epoch(),
             (c.host.workspace)(),
             (c.host.guide_preferences)(),
         );
@@ -1147,7 +1147,7 @@ mod browser {
         let route_current = c.host.runtime.scope().as_ref() == Some(&selected.scope)
             && (c.host.adapter.selected_context)().as_ref() == Some(&selected)
             && (c.host.workspace)() == source_ws
-            && (c.host.generation)() == accepted_gen;
+            && c.host.runtime.scope_epoch() == accepted_gen;
         let def = match loaded {
             Ok(d) if d.kind == kind => d,
             invalid => {
@@ -1203,7 +1203,7 @@ mod browser {
         if !c.owner_current(
             &owner,
             &m,
-            (c.host.generation)(),
+            c.host.runtime.scope_epoch(),
             (c.host.workspace)(),
             owner.source_workspace,
             &(c.host.guide_preferences)(),

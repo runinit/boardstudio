@@ -356,14 +356,7 @@ mod selection_retention_tests {
             )
         });
         let key_id = "matrix/matrix-main/r0c0";
-        let accepted = runtime.model().accepted.unwrap();
-        let scope = Scope {
-            session_epoch: accepted.session_epoch,
-            scope_epoch: 0,
-            document_id: accepted.document.id.clone(),
-            board_id: "main".into(),
-            instance_id: None,
-        };
+        let scope = runtime.scope().unwrap();
         let _ = runtime.select_matrix_cell(MatrixCellSelection {
             scope: scope.clone(),
             matrix_id: "matrix-main".into(),

@@ -31,7 +31,6 @@ pub fn use_layer_operations(
     source: Option<LayerSource>,
     mut active_layer: Signal<String>,
     workspace: Signal<Workspace>,
-    _scope_generation: Signal<u64>,
     admission_current: Rc<dyn Fn() -> bool>,
 ) -> LayerActions {
     let mut feedback = use_signal(|| None::<KeymapLayerFeedback>);
@@ -155,7 +154,6 @@ pub fn use_binding_operations(
     sources: BindingProjectionSources,
     active_layer: Signal<String>,
     workspace: Signal<Workspace>,
-    _scope_generation: Signal<u64>,
     admission_current: Rc<dyn Fn() -> bool>,
 ) -> BindingActions {
     let mut error = use_signal(|| None::<String>);
@@ -324,7 +322,6 @@ pub fn use_macro_operations(
     runtime: Rc<Runtime>,
     source: Option<LayerSource>,
     workspace: Signal<Workspace>,
-    _scope_generation: Signal<u64>,
     admission_current: Rc<dyn Fn() -> bool>,
 ) -> MacroActions {
     let mut error = use_signal(|| None::<String>);

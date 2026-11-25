@@ -15,7 +15,6 @@ pub struct FirmwarePlanIdentity {
 pub struct FirmwarePositionIdentity {
     pub plan: FirmwarePlanIdentity,
     pub ui_scope: Scope,
-    pub scope_generation: u64,
 }
 
 /// Stable presentation target for an accepted edit. Plan tokens and revisions are deliberately
@@ -23,7 +22,6 @@ pub struct FirmwarePositionIdentity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FirmwarePositionFeedbackTarget {
     pub ui_scope: Scope,
-    pub scope_generation: u64,
     pub key_id: String,
 }
 
@@ -31,11 +29,9 @@ impl FirmwarePositionFeedbackTarget {
     pub fn is_visible(
         &self,
         current_scope: &Scope,
-        current_generation: u64,
         current_projection: &FirmwarePositionProjection,
     ) -> bool {
         self.ui_scope == *current_scope
-            && self.scope_generation == current_generation
             && current_projection
                 .keys
                 .iter()
@@ -68,7 +64,6 @@ pub struct FirmwarePositionProjection {
 
 /// Snapshot and plan admission after the presentation checks the workspace and instance.
 pub struct FirmwarePositionAdmission<'a> {
-    pub current_generation: u64,
     pub runtime_scope: Option<&'a Scope>,
     pub accepted: &'a AcceptedSnapshot,
     pub current_plan: Option<&'a FirmwarePlanIdentity>,
@@ -84,8 +79,7 @@ pub fn admits_edit(
         instance_id: None,
         ..identity.ui_scope.clone()
     };
-    admission.current_generation == identity.scope_generation
-        && admission.runtime_scope == Some(&identity.ui_scope)
+    admission.runtime_scope == Some(&identity.ui_scope)
         && admission.accepted.session_epoch == identity.ui_scope.session_epoch
         && admission.accepted.document.id == identity.ui_scope.document_id
         && admission.accepted.document.revision == identity.plan.revision
@@ -119,7 +113,6 @@ pub fn project(
     document: &ProjectDoc,
     identity: &FirmwarePlanIdentity,
     ui_scope: &Scope,
-    scope_generation: u64,
     lifecycle: PlanLifecycle<'_>,
 ) -> FirmwarePositionProjection {
     let bindings = board_bindings(document, &identity.scope.board_id);
@@ -146,7 +139,6 @@ pub fn project(
                 Some(FirmwarePositionIdentity {
                     plan: identity.clone(),
                     ui_scope: ui_scope.clone(),
-                    scope_generation,
                 }),
             )
         }
@@ -323,7 +315,6 @@ mod tests {
             &document,
             &identity,
             &ui_scope,
-            5,
             PlanLifecycle::Current(&identity, &plan),
         );
         assert_eq!(projection.state, FirmwarePositionState::Current);
@@ -341,6 +332,5 @@ mod tests {
                 .as_deref(),
             Some("main")
         );
-        assert_eq!(projection.identity.as_ref().unwrap().scope_generation, 5);
     }
 }

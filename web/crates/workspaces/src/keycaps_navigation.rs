@@ -14,7 +14,6 @@ use boardstudio_web_ui_model::{ScopedOwner, Workspace, tree::TreeContext};
 pub struct RouteEffects {
     pub destination: Destination,
     pub scope: Scope,
-    pub generation: u64,
     pub finding_message: String,
     pub close_objects: bool,
     pub open_inspector: bool,
@@ -58,7 +57,6 @@ pub struct NavigationAdmission<'a> {
     pub current_workspace: Workspace,
     pub owner: &'a ScopedOwner,
     pub live_scope: Option<&'a Scope>,
-    pub live_generation: u64,
     pub accepted: &'a AcceptedNavigationSource,
     pub fit_state: &'a finding_navigation::KeycapsFitState,
     pub document: &'a ProjectDoc,
@@ -83,18 +81,15 @@ pub fn request_owner_is_current(
     workspace: Workspace,
     owner: &ScopedOwner,
     live_scope: Option<&Scope>,
-    live_generation: u64,
     request_scope: &Scope,
 ) -> bool {
-    owner.matches_lineage(live_scope, Some(live_generation), Some(workspace))
-        && request_scope == &owner.scope
+    owner.matches_lineage(live_scope, Some(workspace)) && request_scope == &owner.scope
 }
 
 pub fn route_effects(
     request: &finding_navigation::FindingNavigationRequest,
     target: &finding_navigation::FindingNavigationTarget,
     part_context: Option<TreeContext>,
-    generation: u64,
 ) -> Option<RouteEffects> {
     if request.target != *target {
         return None;
@@ -124,7 +119,6 @@ pub fn route_effects(
     Some(RouteEffects {
         destination,
         scope: request.source.scope.clone(),
-        generation,
         finding_message: request.finding.message.clone(),
         close_objects: true,
         open_inspector: true,
@@ -145,7 +139,6 @@ pub fn admit_accepted_request(
         a.current_workspace,
         a.owner,
         a.live_scope,
-        a.live_generation,
         &request.source.scope,
     ) || !ScopedOwner::new(
         request.source.scope.clone(),
@@ -156,7 +149,6 @@ pub fn admit_accepted_request(
         Some(&a.accepted.scope),
         Some(a.accepted.token),
         Some(a.accepted.revision),
-        None,
         None,
     ) || request.source.scope.session_epoch != a.accepted.session_epoch
         || request.source.scope.document_id != a.document.id
@@ -183,13 +175,8 @@ pub fn admit_accepted_request(
     {
         return None;
     }
-    let effects = route_effects(
-        request,
-        &target,
-        part_context_for_target(&target),
-        a.live_generation,
-    )?;
-    let owner = owner_for_request(request, effects.destination.clone(), a.live_generation);
+    let effects = route_effects(request, &target, part_context_for_target(&target))?;
+    let owner = owner_for_request(request, effects.destination.clone());
     Some(AdmittedNavigation {
         target,
         effects,
@@ -238,7 +225,6 @@ pub fn dispatch_route_with_camera_basis(
     source_basis: Option<finding_navigation::CameraBasis>,
     mut perform: impl FnMut(RouteAction),
 ) {
-    let generation = effects.generation;
     match effects.destination {
         Destination::Layout(context) => {
             perform(RouteAction::SetWorkspace(Workspace::Layout));
@@ -249,7 +235,7 @@ pub fn dispatch_route_with_camera_basis(
             if effects.fit_after_layout {
                 perform(RouteAction::QueueLayoutFit(Box::new(PendingLayoutFit {
                     request: request.clone(),
-                    owner: owner_for_request(request, Destination::Layout(context), generation),
+                    owner: owner_for_request(request, Destination::Layout(context)),
                     source_basis,
                 })));
             }

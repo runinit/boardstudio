@@ -188,14 +188,11 @@ fn finish_outline_point(
     preview.set(None);
     guides.set(None);
     if active.moved {
-        let generation = active.envelope.generation;
         commit_outline_action(
             &ctx.runtime,
             ctx.projection.ui,
             ctx.projection.selected_context,
             ctx.projection.workspace,
-            ctx.projection.scope_generation,
-            generation,
             perimeter_action(
                 active.envelope,
                 active.target,

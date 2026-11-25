@@ -105,7 +105,6 @@ struct OperationFeedback {
 }
 pub fn use_controller(
     runtime: Rc<Runtime>,
-    generation: Signal<u64>,
     project_setup_active: Rc<dyn Fn() -> bool>,
     instance_selection: super::InstanceSelection,
     is_current_owner: CurrentOwner,
@@ -116,7 +115,6 @@ pub fn use_controller(
     let _ = app.scope.read();
     let _ = app.snapshot_meta.read();
     let _ = app.durability.read();
-    let current_generation = generation();
     let mut feedback = use_signal(|| None::<OperationFeedback>);
     let mut busy = use_signal(|| None::<OperationId>);
     let activity = OwnerActivity {
@@ -124,7 +122,7 @@ pub fn use_controller(
         is_current: is_current_owner,
     };
     let rendered_owner = |context| {
-        current_source(&runtime, current_generation, context)
+        current_source(&runtime, context)
             .map(|(_, _, _, owner)| owner)
             .filter(|owner| activity.matches(owner, true))
     };
@@ -155,7 +153,7 @@ pub fn use_controller(
             }
             let identity = request.owner;
             let Some((accepted, _board_id, _selected_instance_id, current)) =
-                current_source(&runtime, *generation.peek(), identity.context)
+                current_source(&runtime, identity.context)
             else {
                 return;
             };
@@ -193,7 +191,6 @@ pub fn use_controller(
                         &intent,
                         instance_selection,
                         &activity,
-                        *generation.peek(),
                     ),
                     Err(message) if activity.matches(&identity, false) => {
                         feedback.set(Some(OperationFeedback {
@@ -260,7 +257,6 @@ fn propose_case_instance_edit(
 
 fn current_source(
     runtime: &Runtime,
-    generation: u64,
     context: OwnerContext,
 ) -> Option<(AcceptedSnapshot, String, Option<String>, PhysicalSetupOwner)> {
     let accepted = crate::pcb_wiring::ready_snapshot(runtime)?;
@@ -302,8 +298,7 @@ fn current_source(
             },
             accepted.token,
             accepted.document.revision,
-        )
-        .with_scope_generation(generation),
+        ),
         scope_transition: None,
     };
     Some((accepted, board_id, instance_id, owner))
@@ -475,7 +470,6 @@ fn navigate_after_setup(
     intent: &PhysicalSetupIntent,
     instance_selection: super::InstanceSelection,
     activity: &OwnerActivity,
-    generation: u64,
 ) {
     let destination = match intent {
         PhysicalSetupIntent::CasePcbDesign(board_id) => identity
@@ -497,9 +491,13 @@ fn navigate_after_setup(
     let Some((board_id, instance_id)) = destination else {
         return;
     };
-    let reassigned =
-        expected_case_reassignment_owner(identity, &board_id, accepted.token, generation)
-            .is_some_and(|owner| activity.matches(&owner, false));
+    let reassigned = expected_case_reassignment_owner(
+        identity,
+        &board_id,
+        accepted.token,
+        runtime.scope_epoch(),
+    )
+    .is_some_and(|owner| activity.matches(&owner, false));
     if !activity.matches(identity, false) && !reassigned {
         return;
     }
