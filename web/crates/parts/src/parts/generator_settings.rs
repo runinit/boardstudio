@@ -288,7 +288,10 @@ pub fn GeneratorSettingsEditor(
     let scope_generation = use_context::<super::super::SelectionAdapter>().generation;
     let selection_generation = use_context::<super::PartsSelectionGeneration>().0;
     let workspace = use_context::<super::super::WorkspaceState>().0;
-    let _ = use_context::<Signal<u64>>()();
+    if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
+        let _ = app.document.read();
+        let _ = app.scope.read();
+    }
     let generator_source = definition
         .generator
         .as_ref()
@@ -302,7 +305,6 @@ pub fn GeneratorSettingsEditor(
     let mut changed_parameters = use_signal(BTreeSet::<String>::new);
     let commit: ScopedCommit = use_scoped_commit(runtime.clone());
 
-    let mut uploaded_preview_generation = use_signal(|| 0_u64);
     let sequence = use_hook(|| Rc::new(Cell::new(0_u64)));
     let alive = use_hook(|| Rc::new(Cell::new(true)));
     let mut model_uploading = use_signal(|| false);
@@ -377,7 +379,19 @@ pub fn GeneratorSettingsEditor(
             definition: None,
             status: GeneratorPreviewStatus::Pending,
         }));
-        let base = definition.clone();
+        // Upload completion can request a preview before the new props render.
+        let base = callback_runtime
+            .with_model(|model| {
+                model.accepted.as_ref().and_then(|snapshot| {
+                    snapshot
+                        .document
+                        .definitions
+                        .iter()
+                        .find(|item| item.id == request_owner.definition_id)
+                        .cloned()
+                })
+            })
+            .unwrap_or_else(|| definition.clone());
         let schema = callback_schema.clone();
         let scope_generation = scope_generation;
         let selection_generation = selection_generation;
@@ -429,15 +443,6 @@ pub fn GeneratorSettingsEditor(
     use_effect(use_reactive((&owner, &schema), move |_| {
         request_preview.call(initial_parameters.clone());
     }));
-    use_effect(use_reactive(
-        (&uploaded_preview_generation(),),
-        move |(generation,)| {
-            if generation > 0 {
-                let remaining = edits.peek().clone();
-                request_preview.call(remaining);
-            }
-        },
-    ));
     let active_draft = store().filter(|draft| draft.owner == owner);
     let preview_ready = active_draft.as_ref().is_some_and(|draft| {
         draft.status == GeneratorPreviewStatus::Ready && draft.definition.is_some()
@@ -446,7 +451,6 @@ pub fn GeneratorSettingsEditor(
     let model_import_owner = owner.clone();
     let model_import_commit = commit.clone();
     let model_import_commit_owner = commit_owner.clone();
-    let import_sequence = sequence.clone();
     let import_generator_model = use_callback(move |(parameter, file): (String, web_sys::File)| {
         let runtime = model_import_runtime.clone();
         let owner = model_import_owner.clone();
@@ -468,9 +472,8 @@ pub fn GeneratorSettingsEditor(
         commit.clear_error();
         model_uploading.set(true);
         let error_prefix = parameter_label(&parameter).to_ascii_lowercase();
-        let sequence = import_sequence.clone();
+        let alive = alive.clone();
         let mut edits = edits;
-        let mut store = store;
         let mut changed_parameters = changed_parameters;
         let commit = commit.clone();
         spawn(async move {
@@ -563,12 +566,11 @@ pub fn GeneratorSettingsEditor(
                     )
                 },
             );
-            if outcome.is_some_and(|result| result.is_ok()) {
+            if outcome.is_some_and(|result| result.is_ok()) && alive.get() && current() {
                 edits.write().remove(&parameter);
                 changed_parameters.write().remove(&parameter);
-                sequence.set(sequence.get().wrapping_add(1));
-                store.set(None);
-                uploaded_preview_generation += 1;
+                let remaining = edits.peek().clone();
+                request_preview.call(remaining);
             }
         });
     });

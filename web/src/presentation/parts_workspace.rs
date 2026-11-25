@@ -204,7 +204,7 @@ pub(in crate::presentation) fn on_open_module_placement_handler(
         instance_selection,
         parts_selection,
     } = input;
-    EventHandler::new(move |module_id: String| {
+    use_callback(move |module_id: String| {
         if workspace() != Workspace::Parts
             || runtime.scope().as_ref() != Some(&scope)
             || (adapter.generation)() != generation
@@ -271,7 +271,7 @@ pub(in crate::presentation) fn on_module_attached_handler(
         parts_selection,
         instance_selection,
     } = input;
-    EventHandler::new(move |request: parts::AttachedModuleNavigation| {
+    use_callback(move |request: parts::AttachedModuleNavigation| {
         if workspace() != Workspace::Parts
             || runtime.scope().as_ref() != Some(&request.scope)
             || parts_selection_generation() != request.selection_generation

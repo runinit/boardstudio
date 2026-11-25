@@ -90,6 +90,8 @@ fn PcbMountedModuleInspector(
         selected_context,
         on_place_component,
     };
+    let app = boardstudio_web_ui_model::store::use_app_store();
+    let _ = app.document.read();
     let document = &input.snapshot.document;
     let Some(instance) = document.modules.iter().find(|module| {
         module.id == input.module_id && module.host_board_id == input.scope.board_id
@@ -109,7 +111,6 @@ fn PcbMountedModuleInspector(
     let mut support_draft = use_signal(SupportDraft::default);
     let mut joins = use_signal(BTreeMap::<String, String>::new);
     let mut preparing = use_signal(|| false);
-    let _ = use_context::<Signal<u64>>()();
     let accepted_instance = instance.clone();
     use_effect(use_reactive(
         (&accepted_instance,),

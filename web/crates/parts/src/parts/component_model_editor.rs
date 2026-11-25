@@ -191,8 +191,10 @@ pub fn ComponentModelEditor(
     let selection_generation = use_context::<PartsSelectionGeneration>().0;
     let scope_generation = use_context::<SelectionAdapter>().generation;
     let workspace = use_context::<WorkspaceState>().0;
-    let version = use_context::<Signal<u64>>();
-    let _ = version();
+    if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
+        let _ = app.document.read();
+        let _ = app.scope.read();
+    }
     let captured = CapturedPartsOwner::capture(
         &snapshot,
         scope.clone(),

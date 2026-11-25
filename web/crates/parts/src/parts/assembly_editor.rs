@@ -245,8 +245,9 @@ pub fn SavedAssembliesEditor(
 ) -> Element {
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
     let workspace = use_context::<super::super::WorkspaceState>().0;
-    let runtime_version = use_context::<Signal<u64>>();
-    let _ = runtime_version();
+    if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
+        let _ = app.document.read();
+    }
     let assembly_selection = use_context::<super::PartsAssemblySelection>().0;
     let assembly_orientation = use_context::<super::PartsAssemblyOrientation>().0;
     let has_preset_definitions = !preset_definitions.is_empty();
@@ -291,7 +292,7 @@ pub fn SavedAssembliesEditor(
             Err(error) => feedback.set(Some(error)),
         }
     };
-    let create_action = EventHandler::new(new_assembly);
+    let create_action = use_callback(new_assembly);
     let action_slot = try_consume_context::<super::AssemblyCreateAction>();
     let action_owner = dioxus::dioxus_core::current_scope_id();
     use_effect(use_reactive((&create_action,), move |(action,)| {
@@ -398,7 +399,7 @@ pub fn SavedAssembliesEditor(
         }
     };
 
-    let apply_to_matrix = EventHandler::new({
+    let apply_to_matrix = use_callback({
         let runtime = runtime.clone();
         let scope = scope.clone();
         let snapshot = snapshot.clone();
@@ -421,7 +422,7 @@ pub fn SavedAssembliesEditor(
         }
     });
 
-    let place_on_board = EventHandler::new({
+    let place_on_board = use_callback({
         let runtime = runtime.clone();
         let scope = scope.clone();
         let snapshot = snapshot.clone();

@@ -145,7 +145,7 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
     let mut firmware_feedback = use_signal(|| None::<FirmwarePositionFeedback>);
     let remap_feedback = use_signal(|| None::<(String, Result<(), String>)>);
 
-    let on_firmware_edit = EventHandler::new(move |request: FirmwarePositionEditRequest| {
+    let on_firmware_edit = use_callback(move |request: FirmwarePositionEditRequest| {
         let runtime = editor.runtime();
         if !guard_current(editor, &runtime) {
             return;
@@ -215,14 +215,13 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
         });
     let active_kind = active_part.and_then(|part| definition(document, &part.definition_id));
     let board_section = |props: &PcbWiringInspectorProps| {
-        board_wiring(
-            props,
-            editor,
-            wiring.on_resolve,
-            board_failure.clone(),
+        rsx! { BoardWiring {
+            inspector: props.clone(),
+            on_resolve: wiring.on_resolve,
+            board_failure: board_failure.clone(),
             remap_feedback,
-            firmware_panel(props, editor, firmware_feedback, on_firmware_edit),
-        )
+            firmware_controls: firmware_panel(props, editor, firmware_feedback, on_firmware_edit),
+        } }
     };
     match (active_part, active_kind) {
         // A selected part the board no longer holds renders nothing.
@@ -279,17 +278,57 @@ fn definition<'a>(document: &'a ProjectDoc, definition_id: &str) -> Option<&'a P
         .find(|definition| definition.id == definition_id)
 }
 
-fn board_wiring(
-    props: &PcbWiringInspectorProps,
-    editor: EditorContext,
+#[component]
+fn BoardWiring(
+    inspector: PcbWiringInspectorProps,
     on_resolve: Callback<()>,
     board_failure: boardstudio_web_ui_shared::scoped_commit::ScopedCommit,
     mut remap_feedback: Signal<Option<(String, Result<(), String>)>>,
     firmware_controls: Element,
 ) -> Element {
+    let props = &inspector;
+    let editor = use_context::<EditorContext>();
     let source = props.source.clone();
     let document = &props.source.document;
     let board_id = props.source.identity.scope.board_id.clone();
+    let matching_plan = mode::current_plan_for(&props.resolution, &props.source.identity);
+    let commit = {
+        let source = source.clone();
+        let board_failure = board_failure.clone();
+        move |label: &'static str, resolver: EditResolver| {
+            let runtime = editor.runtime();
+            board_failure.commit_if(
+                label,
+                None,
+                || {
+                    guard_current(editor, &runtime)
+                        && current_snapshot(editor, &runtime, &source).is_some()
+                },
+                || resolver,
+            );
+        }
+    };
+    let on_pin = use_callback({
+        let commit = commit.clone();
+        let board_id = board_id.clone();
+        let document = props.source.document.clone();
+        let plan = matching_plan.clone();
+        move |(assignment_id, pin): (String, Option<String>)| {
+            let Some(plan) = &plan else { return };
+            if pins::pin_edit_is_available(
+                &document,
+                plan,
+                &board_id,
+                &assignment_id,
+                pin.as_deref(),
+            ) {
+                commit(
+                    "pcb-wiring-pins",
+                    pins::pins_resolver(board_id.clone(), assignment_id, pin),
+                );
+            }
+        }
+    });
     let Some(board) = document.boards.iter().find(|board| board.id == board_id) else {
         return rsx! {};
     };
@@ -318,7 +357,6 @@ fn board_wiring(
             })
         })
         .collect();
-    let matching_plan = mode::current_plan_for(&props.resolution, &props.source.identity);
     let plan = matching_plan.as_deref();
     let notice = wiring_resolution_notice(&props.resolution, &props.source.identity);
     let pending = matches!(notice, WiringResolutionNotice::Pending);
@@ -347,43 +385,6 @@ fn board_wiring(
         .unwrap_or_default();
     let handoff = configuration.and_then(|item| item.protected_handoff.clone());
     let apply_enabled = mode::apply_plan(&props.source, &props.resolution, false).is_some();
-    let commit = {
-        let source = source.clone();
-        let board_failure = board_failure.clone();
-        move |label: &'static str, resolver: EditResolver| {
-            let runtime = editor.runtime();
-            board_failure.commit_if(
-                label,
-                None,
-                || {
-                    guard_current(editor, &runtime)
-                        && current_snapshot(editor, &runtime, &source).is_some()
-                },
-                || resolver,
-            );
-        }
-    };
-    let on_pin = EventHandler::new({
-        let commit = commit.clone();
-        let board_id = board_id.clone();
-        let document = props.source.document.clone();
-        let plan = matching_plan.clone();
-        move |(assignment_id, pin): (String, Option<String>)| {
-            let Some(plan) = &plan else { return };
-            if pins::pin_edit_is_available(
-                &document,
-                plan,
-                &board_id,
-                &assignment_id,
-                pin.as_deref(),
-            ) {
-                commit(
-                    "pcb-wiring-pins",
-                    pins::pins_resolver(board_id.clone(), assignment_id, pin),
-                );
-            }
-        }
-    });
     let on_choose_controller = props.on_choose_controller;
     let board_failure_message = board_failure.error();
     let remap = remap_feedback().filter(|(id, _)| *id == board_id);
@@ -707,12 +708,17 @@ impl SharedPcbWiring {
 
 pub fn use_pcb_wiring_shared(
     runtime: Rc<Runtime>,
-    version: Signal<u64>,
+    _version: Signal<u64>,
     enabled: bool,
 ) -> SharedPcbWiring {
-    let _ = version();
+    let app = boardstudio_web_ui_model::store::use_app_store();
     let identity = enabled
-        .then(|| current_input(&runtime))
+        .then(|| {
+            let _ = app.document.read();
+            let _ = app.scope.read();
+            let _ = app.snapshot_meta.read();
+            current_input(&runtime)
+        })
         .flatten()
         .map(|(identity, _, _)| identity);
     let mut resolution = use_signal(|| PcbWiringResolution::Idle);

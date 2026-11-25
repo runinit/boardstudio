@@ -59,7 +59,7 @@ pub fn PartSection(props: PartSectionProps) -> Element {
     let input_failure =
         boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(editor.runtime());
     let mut create_pending = use_signal(|| false);
-    let on_net_edit = EventHandler::new({
+    let on_net_edit = use_callback({
         let net_failure = net_failure.clone();
         move |request: PartNetEditRequest| {
             let runtime = editor.runtime();
@@ -127,7 +127,7 @@ pub fn PartSection(props: PartSectionProps) -> Element {
             });
         }
     });
-    let on_input_edit = EventHandler::new({
+    let on_input_edit = use_callback({
         let input_failure = input_failure.clone();
         move |request: PartInputEditRequest| {
             let runtime = editor.runtime();

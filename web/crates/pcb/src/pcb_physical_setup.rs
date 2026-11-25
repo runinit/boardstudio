@@ -53,7 +53,7 @@ pub struct PhysicalSetupProjection {
     pub busy: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct PhysicalSetupMount {
     pub projection: PhysicalSetupProjection,
     pub busy: Signal<Option<OperationId>>,
@@ -105,14 +105,18 @@ struct OperationFeedback {
 }
 pub fn use_controller(
     runtime: Rc<Runtime>,
-    version: Signal<u64>,
+    _version: Signal<u64>,
     generation: Signal<u64>,
     project_setup_active: Rc<dyn Fn() -> bool>,
     instance_selection: super::InstanceSelection,
     is_current_owner: CurrentOwner,
     prepare: ProposalPreparer,
 ) -> PhysicalSetupMount {
-    let _version = version();
+    let app = boardstudio_web_ui_model::store::use_app_store();
+    let document = (app.document)();
+    let _ = app.scope.read();
+    let _ = app.snapshot_meta.read();
+    let _ = app.durability.read();
     let current_generation = generation();
     let mut feedback = use_signal(|| None::<OperationFeedback>);
     let mut busy = use_signal(|| None::<OperationId>);
@@ -138,7 +142,7 @@ pub fn use_controller(
             .map(|value| value.message)
     };
     let projection = project_setup(
-        &runtime,
+        document.as_deref(),
         case_owner.as_ref(),
         visible_feedback(OwnerContext::CaseInspector),
         visible_feedback(OwnerContext::ProjectGuide),
@@ -307,19 +311,16 @@ fn current_source(
 }
 
 fn project_setup(
-    runtime: &Runtime,
+    document: Option<&ProjectDoc>,
     case_owner: Option<&PhysicalSetupOwner>,
     feedback: Option<String>,
     project_feedback: Option<String>,
     busy: bool,
 ) -> PhysicalSetupProjection {
-    let document = runtime.model().accepted.map(|accepted| accepted.document);
-    let hardware = document
-        .as_ref()
-        .and_then(|document| document.hardware.as_ref());
+    let hardware = document.and_then(|document| document.hardware.as_ref());
     let case_instance = case_owner.and_then(|owner| {
         let id = owner.instance_id()?;
-        let document = document.as_ref()?;
+        let document = document?;
         let hardware = hardware?;
         let instance = hardware
             .instances
@@ -358,13 +359,11 @@ fn project_setup(
             .map(|hardware| hardware.transport)
             .unwrap_or_default(),
         reversible: document
-            .as_ref()
             .and_then(|document| document.parameters.get("reversibleLayout"))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
         case_instance,
         case_boards: document
-            .as_ref()
             .map(|document| {
                 document
                     .boards
@@ -543,6 +542,11 @@ pub mod controller {
     use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
 
     pub fn project_setup_controls(mount: PhysicalSetupMount) -> Element {
+        rsx! { ProjectSetupControls { mount } }
+    }
+
+    #[component]
+    fn ProjectSetupControls(mount: PhysicalSetupMount) -> Element {
         let projection = mount.projection.clone();
         let topology_mount = mount.clone();
         let transport_mount = mount.clone();
@@ -550,17 +554,23 @@ pub mod controller {
         let split = projection.topology == HardwareTopology::Split;
         let topology_pressed = usize::from(split);
         let transport_pressed = usize::from(projection.transport == HardwareTransport::Wired);
+        let on_topology = use_callback(move |index: usize| {
+            topology_mount.submit(PhysicalSetupIntent::ProjectTopology(index == 1));
+        });
+        let on_transport = use_callback(move |index: usize| {
+            transport_mount.submit(PhysicalSetupIntent::ProjectTransport(if index == 0 {
+                HardwareTransport::Wireless
+            } else {
+                HardwareTransport::Wired
+            }));
+        });
         let topology_options = ["One keyboard", "Split keyboard"];
         let transport_options = ["Wireless", "Wired"];
         rsx! {
             section { class: "grid gap-3.5", "aria-label": "Physical assembly",
-                {setup_options_group("Keyboard configuration", topology_options, topology_pressed, projection.busy, EventHandler::new(move |index: usize| {
-                    topology_mount.submit(PhysicalSetupIntent::ProjectTopology(index == 1));
-                }))}
+                {setup_options_group("Keyboard configuration", topology_options, topology_pressed, projection.busy, on_topology)}
                 if split {
-                    {setup_options_group("Half connection", transport_options, transport_pressed, projection.busy, EventHandler::new(move |index: usize| {
-                        transport_mount.submit(PhysicalSetupIntent::ProjectTransport(if index == 0 { HardwareTransport::Wireless } else { HardwareTransport::Wired }));
-                    }))}
+                    {setup_options_group("Half connection", transport_options, transport_pressed, projection.busy, on_transport)}
                     p { class: "m-0 text-muted-foreground text-sm leading-normal", if projection.reversible { "Use the same PCB on both halves, turned over on the right." } else { "Both halves use front-facing assemblies." } }
                 }
                 ToggleField { label: "Reversible layout", checked: projection.reversible,

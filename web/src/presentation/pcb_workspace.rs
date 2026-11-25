@@ -350,8 +350,8 @@ pub(super) fn PcbWorkspace() -> Element {
         active_tool: None,
         matrix_rotate_followed: None,
         on_selection_kind: pcb_selection_kind,
-        on_show_properties: EventHandler::new(on_show_properties),
-        on_transform_tool: EventHandler::new(|_| {}),
+        on_show_properties: use_callback(on_show_properties),
+        on_transform_tool: use_callback(|_| {}),
     };
     let bounds = &frame.camera;
     let on_part_hit = interaction::part_hit(editor, adapter.clone(), &frame, &interaction);
@@ -381,7 +381,7 @@ pub(super) fn PcbWorkspace() -> Element {
             on_snap_intent: pcb_snap_intent,
             show_relationships: false,
             has_selection_context: false,
-            on_show_relationships: EventHandler::new(|()| {}),
+            on_show_relationships: use_callback(|()| {}),
         }),
         canvas: canvas(CanvasInput {
             snapshot: snapshot.clone(),
@@ -444,7 +444,7 @@ fn pcb_add_layout_open_handler(
     mut assembly_3d: Signal<bool>,
     on_open: EventHandler<()>,
 ) -> EventHandler<()> {
-    EventHandler::new(move |_| {
+    use_callback(move |_| {
         if pcb_add_layout_owner_is_current(&runtime, workspace, &adapter, &owner) {
             workspace.set(Workspace::Layout);
             assembly_3d.set(false);
@@ -461,7 +461,7 @@ fn pcb_add_outline_select_handler(
     mut assembly_3d: Signal<bool>,
     on_select: EventHandler<objects::TreeSelectRequest>,
 ) -> EventHandler<objects::TreeSelectRequest> {
-    EventHandler::new(move |req: objects::TreeSelectRequest| {
+    use_callback(move |req: objects::TreeSelectRequest| {
         let objects::TreeContext::Outline { board_id } = &req.context else {
             on_select.call(req);
             return;
@@ -488,7 +488,7 @@ pub(super) fn on_pcb_wiring_edit_board_handler(
     workspace: Signal<Workspace>,
     instance_selection: InstanceSelection,
 ) -> EventHandler<()> {
-    EventHandler::new(move |()| {
+    use_callback(move |()| {
         if workspace() != Workspace::Pcb
             || runtime.scope().as_ref() != Some(&scope)
             || (adapter.generation)() != generation

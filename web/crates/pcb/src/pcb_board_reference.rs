@@ -605,7 +605,8 @@ pub fn Editor(
         },
     ));
 
-    let _ = use_context::<Signal<u64>>()();
+    let app = boardstudio_web_ui_model::store::use_app_store();
+    let _ = app.document.read();
     let on_action = use_callback({
         let runtime = runtime.clone();
         let adapter = adapter.clone();

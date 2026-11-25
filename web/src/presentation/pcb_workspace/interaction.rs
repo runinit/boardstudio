@@ -16,7 +16,7 @@ pub(super) fn part_hit(
     let owner = frame.owner.clone();
     let tree_cell_anchor = interaction.tree_cell_anchor.clone();
     let layout_selection_kind = frame.status.layout.selection_kind();
-    EventHandler::new(move |request: pcb_scene::PcbPartHit| {
+    use_callback(move |request: pcb_scene::PcbPartHit| {
         if workspace() != Workspace::Pcb
             || request.scope != scope
             || request.token != token
@@ -115,7 +115,7 @@ pub(super) fn part_pointer_down(
         frame.camera.height,
     );
     let layout_selection_kind = frame.status.layout.selection_kind();
-    EventHandler::new(move |request: pcb_scene::PcbPartPointerDown| {
+    use_callback(move |request: pcb_scene::PcbPartPointerDown| {
         if request.scope != scope
             || request.token != accepted_token
             || request.generation != generation
@@ -297,7 +297,7 @@ pub(super) fn empty_hit(
     let generation = frame.owner.generation;
     let token = frame.snapshot.token;
     let canvas_interaction = use_context::<LayoutInteraction>();
-    EventHandler::new(move |event: PointerEvent| {
+    use_callback(move |event: PointerEvent| {
         let Some(pointer) = event.data().try_as_web_event() else {
             return;
         };
