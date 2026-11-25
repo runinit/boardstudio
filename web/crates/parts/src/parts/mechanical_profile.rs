@@ -140,11 +140,11 @@ pub(crate) mod ui {
     use boardstudio_model::model::{
         MechanicalGeometry, MechanicalPurpose, MechanicalPurposeMapping, Vec2,
     };
-    use boardstudio_web_ui_model::ScopedOwner;
+    use boardstudio_web_ui_model::Workspace;
     use boardstudio_web_ui_shared::inspector_fields::{
         InspectorSection, NumericField, SelectField,
     };
-    use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
+    use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
     use boardstudio_web_ui_shared::ui::{
         alert::{Alert, AlertVariant},
         button::Button,
@@ -220,10 +220,9 @@ pub(crate) mod ui {
         let capture = PartsOwnerGuard::capture(&snapshot, scope, &definition.id)
             .require_scope()
             .generations(Some(selection_generation()), Some(scope_generation()));
-        // ADR-0005 document-scoped commit owner: token/revision are placeholders —
-        // the commit checks session + document + scope lineage only.
-        let save_scoped: ScopedOwner =
-            capture.scoped_owner(snapshot.token, snapshot.document.revision);
+        // ADR-0005 document-scoped commit owner: checks session + document +
+        // scope/workspace lineage only.
+        let save_scoped = capture.document_owner().with_workspace(Workspace::Parts);
         let commit: ScopedCommit = use_scoped_commit(runtime.clone());
         let save_commit = commit.clone();
         let current = {
@@ -404,11 +403,11 @@ pub(crate) mod ui {
                         let resolver = mechanical_profile_resolver(source, save_id.clone(), definition.clone(), draft());
                         // ADR-0005: the profile save resolves against whatever document is
                         // accepted when it runs, surviving revision advances.
-                        let outcome = save_commit.commit_for_document_owner(
+                        let outcome = save_commit.commit_for(
                             &save_scoped,
-                            runtime.scope().as_ref(),
-                            Some(scope_generation()),
-                            Some(workspace()),
+                            LiveOwner::document(runtime.scope().as_ref())
+                                .with_generation(scope_generation())
+                                .with_workspace(workspace()),
                             "parts-mechanical-profile",
                             None,
                             || resolver,

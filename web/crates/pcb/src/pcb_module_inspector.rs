@@ -121,7 +121,7 @@ fn PcbMountedModuleInspector(
     ));
     let module_name = definition.name.clone();
     let automatic_connector_id = format!("{}/vik-host-connector", instance.id);
-    let current = {
+    let current_live = {
         let runtime = input.runtime.clone();
         let scope = input.scope.clone();
         let id = input.module_id.clone();
@@ -129,25 +129,20 @@ fn PcbMountedModuleInspector(
         let owner = boardstudio_web_ui_model::ScopedOwner::capture(&input.snapshot, scope);
         move || mounted_owner_current(&runtime, selected, &owner, &id)
     };
-    let scoped_commit =
-        boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(input.runtime.clone());
     let submit = {
+        let runtime = input.runtime.clone();
         let scope = input.scope.clone();
         let id = input.module_id.clone();
-        let current = current.clone();
+        let current = current_live.clone();
         move |label: &str, operation: EditOperation| {
-            scoped_commit
-                .commit_if(
-                    label,
-                    None,
-                    || current().is_some(),
-                    || module_resolver(scope.clone(), id.clone(), operation),
-                )
-                .ok_or_else(|| "The selected module or accepted project changed.".to_owned())?
+            if current().is_none() {
+                return Err("The selected module or accepted project changed.".to_owned());
+            }
+            runtime.commit(label, module_resolver(scope.clone(), id.clone(), operation))
         }
     };
     let save = {
-        let current = current.clone();
+        let current = current_live.clone();
         let submit = submit.clone();
         let module_id = input.module_id.clone();
         move |_| {

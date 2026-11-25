@@ -25,6 +25,14 @@ impl LayoutOwnerIdentity {
                 .with_workspace(self.workspace),
         )
     }
+
+    pub fn lineage_owner(&self) -> Option<crate::owner::ScopedOwner> {
+        Some(
+            crate::owner::ScopedOwner::lineage(self.scope.clone()?)
+                .with_scope_generation(self.generation)
+                .with_workspace(self.workspace),
+        )
+    }
 }
 
 /// Transient amber at-rest preview for one Inspector number field (ticket

@@ -40,21 +40,12 @@ pub fn board_reference_owner_lineage_is_current(
         return false;
     }
     let model = runtime.model();
-    owner.scope.as_ref().is_some_and(|scope| {
-        let scoped = boardstudio_web_ui_model::ScopedOwner::new(
-            scope.clone(),
-            owner
-                .token
-                .unwrap_or(boardstudio_application::SnapshotToken(0)),
-            owner.revision.unwrap_or(0),
-        )
-        .with_scope_generation(owner.generation)
-        .with_workspace(owner.workspace);
+    owner.lineage_owner().is_some_and(|scoped| {
         scoped.matches_lineage(
             runtime.scope().as_ref(),
             Some((adapter.generation)()),
             Some(workspace()),
-        ) && active_board_scope_matches(&model, scope)
+        ) && active_board_scope_matches(&model, &scoped.scope)
     })
 }
 

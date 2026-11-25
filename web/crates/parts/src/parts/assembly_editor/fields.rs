@@ -619,16 +619,9 @@ fn assembly_owner_current(
     let Some(live) = model.accepted.as_ref() else {
         return false;
     };
-    if workspace != Workspace::Parts || runtime.scope() != draft.scope {
-        return false;
-    }
-    let owner: ScopedOwner = match &draft.scope {
-        Some(scope) => ScopedOwner::new(scope.clone(), live.token, live.document.revision),
-        None => ScopedOwner::from_document(live),
-    };
-    owner.matches_document(live)
-        && draft.session_epoch == owner.scope.session_epoch
-        && draft.document_id == owner.scope.document_id
+    workspace == Workspace::Parts
+        && runtime.scope() == draft.scope
+        && ScopedOwner::for_document(draft.session_epoch, &draft.document_id).matches_document(live)
 }
 
 fn member_id(assembly: &AssemblyDefinition) -> Option<String> {

@@ -30,13 +30,6 @@ pub(crate) struct PreviewGeometry {
     pub(crate) side: Side,
 }
 
-/// Centered rectangle corner points for keycap/courtyard outlines, shared with
-/// the SVG preview: delegates to [`footprint_graphics::rectangle_points`] so the
-/// library envelope and the keycap outline use one implementation.
-pub(crate) fn rectangle_points(size: Vec2) -> Vec<Vec2> {
-    crate::footprint_graphics::rectangle_points(size)
-}
-
 pub(crate) fn preview_layers(
     definition: &PartDefinition,
     drawings: &[Graphic],
@@ -153,7 +146,9 @@ pub(crate) fn recipe_view_box(members: &[PreviewGeometry]) -> Option<String> {
             }
         }
         for graphic in member.drawings.iter() {
-            include_graphic_bounds(&mut local, graphic);
+            // `footprint_forms::point` already converts native Y into the preview
+            // frame. GraphicElement consumes that value under the one outer flip.
+            local.include_graphic(graphic);
         }
         let Some((min_x, min_y, max_x, max_y)) = local.finish() else {
             continue;
@@ -181,18 +176,9 @@ pub(crate) fn recipe_view_box(members: &[PreviewGeometry]) -> Option<String> {
     ))
 }
 
-/// Axis-aligned 2D bounding accumulator for footprint graphics, pads and
-/// outlines, shared with the SVG preview: an alias of
-/// [`footprint_graphics::Bounds2D`] so pad corners, graphics and the origin
-/// point accumulate identically on both targets.
+/// [`footprint_graphics::Bounds2D`] alias so pad corners, graphics and the
+/// origin point accumulate identically on native and wasm targets.
 type Bounds = crate::footprint_graphics::Bounds2D;
-
-fn include_graphic_bounds(bounds: &mut Bounds, graphic: &Graphic) {
-    // `footprint_forms::point` already converts native Y into the preview
-    // frame. GraphicElement consumes that value under the one outer flip;
-    // use the same point here rather than applying a second conversion.
-    bounds.include_graphic(graphic)
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PreviewInput {
@@ -441,7 +427,7 @@ mod tests {
         }];
         let outline = PreviewOutline {
             label: "Keycap",
-            points: rectangle_points(Vec2 { x: 18.0, y: 18.0 }),
+            points: crate::footprint_graphics::rectangle_points(Vec2 { x: 18.0, y: 18.0 }),
         };
         let layers = preview_layers(&definition, &drawings, Some(&outline), &Side::Front);
         assert_eq!(
@@ -473,7 +459,7 @@ mod tests {
         }];
         let outline = PreviewOutline {
             label: "Keycap",
-            points: rectangle_points(Vec2 { x: 18.0, y: 18.0 }),
+            points: crate::footprint_graphics::rectangle_points(Vec2 { x: 18.0, y: 18.0 }),
         };
         let member = PreviewGeometry {
             definition,

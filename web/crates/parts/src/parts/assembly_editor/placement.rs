@@ -36,17 +36,9 @@ fn accepted_if_current(
     if workspace() != Workspace::Parts || runtime.scope().as_ref() != Some(scope) {
         return None;
     }
-    let owner: ScopedOwner = ScopedOwner::new(
-        Scope {
-            session_epoch,
-            document_id: document_id.to_owned(),
-            board_id: scope.board_id.clone(),
-            instance_id: scope.instance_id.clone(),
-        },
-        live.token,
-        live.document.revision,
-    );
-    owner.matches_document(&live).then_some(live)
+    ScopedOwner::for_document(session_epoch, document_id)
+        .matches_document(&live)
+        .then_some(live)
 }
 
 /// The live accepted snapshot for a placement prepared against `source`,
@@ -64,7 +56,7 @@ fn accepted_for(
     };
     // ADR-0005: session + document via the source snapshot's ScopedOwner, never
     // the token or revision.
-    let owner: ScopedOwner = ScopedOwner::capture(source, scope.clone());
+    let owner = ScopedOwner::from_document(source);
     if runtime.scope().as_ref() != Some(scope) || !owner.matches_document(&accepted) {
         feedback.set(Some(format!(
             "The project changed while this assembly draft was open. Reopen it before {verb}."

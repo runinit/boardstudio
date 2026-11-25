@@ -11,11 +11,11 @@ use boardstudio_model::model::{
     CaseOpening, EditOperation, EncoderDriver, HardwareOutput, ModuleDefinition, ModuleVolume,
     PartModel, RotaryProfile, Vec2,
 };
-use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, TOUCH_CLS, TextCommitField, ToggleField,
 };
-use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
+use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -125,7 +125,7 @@ fn module_profile_owner_is_current(
     // ADR-0005: session + document + scope lineage via ScopedOwner, never the
     // snapshot token or revision, so queued profile saves resolve against
     // whatever document is accepted when they run.
-    let scoped: ScopedOwner = owner.scoped_owner(live.token, live.document.revision);
+    let scoped = owner.document_owner().with_workspace(Workspace::Parts);
     scoped
         .is_document_current(
             runtime.scope().as_ref(),
@@ -447,16 +447,17 @@ pub fn ModuleProfileEditor(
         let selected = selected;
         let commit = commit.clone();
         move |rotary_override: Option<Option<RotaryProfile>>| {
-            let live = match module_profile_owner_is_current(
+            if module_profile_owner_is_current(
                 &runtime,
                 &owner,
                 &selected,
                 selection_generation(),
                 &workspace,
-            ) {
-                Some(live) => live,
-                None => return,
-            };
+            )
+            .is_none()
+            {
+                return;
+            }
             let rotary_override = match rotary_override {
                 Some(_) => match rotary_profile_from_draft(&rotary()) {
                     Ok(profile) => Some(Some(profile)),
@@ -486,12 +487,10 @@ pub fn ModuleProfileEditor(
             );
             // ADR-0005 document-scoped commit: the profile save resolves against
             // whatever document is accepted when it runs, surviving revision advances.
-            let scoped: ScopedOwner = owner.scoped_owner(live.token, live.document.revision);
-            commit.commit_for_document_owner(
+            let scoped = owner.document_owner().with_workspace(Workspace::Parts);
+            commit.commit_for(
                 &scoped,
-                runtime.scope().as_ref(),
-                None,
-                Some(workspace()),
+                LiveOwner::document(runtime.scope().as_ref()).with_workspace(workspace()),
                 "parts-module-profile",
                 None,
                 || resolver,

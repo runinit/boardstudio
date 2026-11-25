@@ -5,7 +5,7 @@
 //! scope-plus-snapshot-token comparison (`owner_is_current`) or [`ScopedOwner`],
 //! which also covers revision, optional scope generation, and optional workspace.
 use crate::Workspace;
-use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SessionEpoch, SnapshotToken};
 
 /// Whether `scope`/`snapshot_token` still name the accepted `owner` source.
 /// Lease liveness, generations and revisions are separate identity domains and
@@ -49,6 +49,21 @@ impl ScopedOwner {
         Self::new(scope, snapshot.token, snapshot.document.revision)
     }
 
+    /// Lineage/document-scoped owner without a snapshot token or revision.
+    pub fn lineage(scope: Scope) -> Self {
+        Self::new(scope, SnapshotToken(0), 0)
+    }
+
+    /// Document-scoped owner keyed only by session epoch and document id.
+    pub fn for_document(session_epoch: SessionEpoch, document_id: impl Into<String>) -> Self {
+        Self::lineage(Scope {
+            session_epoch,
+            document_id: document_id.into(),
+            board_id: String::new(),
+            instance_id: None,
+        })
+    }
+
     pub fn from_document(snapshot: &AcceptedSnapshot) -> Self {
         Self::new(
             Scope {
@@ -74,11 +89,6 @@ impl ScopedOwner {
 
     pub fn with_workspace(mut self, workspace: Workspace) -> Self {
         self.workspace = Some(workspace);
-        self
-    }
-
-    pub fn with_optional_workspace(mut self, workspace: Option<Workspace>) -> Self {
-        self.workspace = workspace;
         self
     }
 
@@ -289,5 +299,29 @@ mod tests {
             ..model
         };
         assert!(!owner.matches_model(&wrong_board, Some(&sc), Some(4), Some(Workspace::Pcb)));
+    }
+
+    #[test]
+    fn lineage_and_for_document_constructors_match_across_revisions() {
+        let snap = snapshot(4, "doc-1", 10, 1);
+        let next = snapshot(4, "doc-1", 15, 7);
+        let sc = scope(4, "doc-1", "board-a");
+
+        let lineage = ScopedOwner::lineage(sc.clone())
+            .with_scope_generation(3)
+            .with_workspace(Workspace::Keycaps);
+        assert!(lineage.matches_lineage(Some(&sc), Some(3), Some(Workspace::Keycaps)));
+        assert!(lineage.is_document_current(
+            Some(&sc),
+            Some(&next),
+            Some(3),
+            Some(Workspace::Keycaps)
+        ));
+        assert!(!lineage.is_current(Some(&sc), Some(&next), Some(3), Some(Workspace::Keycaps)));
+
+        let doc = ScopedOwner::for_document(SessionEpoch(4), "doc-1");
+        assert!(doc.matches_document(&snap));
+        assert!(doc.matches_document(&next));
+        assert!(!doc.matches_document(&snapshot(4, "doc-2", 15, 7)));
     }
 }

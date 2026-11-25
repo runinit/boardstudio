@@ -10,7 +10,7 @@ use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, TextCommitField, TextField,
 };
-use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
+use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -73,11 +73,14 @@ impl KeycapsSettingsActions {
             }
             Resolution::submit(vec![target_id.clone()], op.clone())
         });
-        self.commit.commit_for_owner(
+        // ADR-0005: keycap edits rebase onto the accepted document in the same
+        // session/epoch and document id while still enforcing scope, generation,
+        // and Keycaps workspace lineage.
+        self.commit.commit_for(
             &self.owner,
-            self.runtime.scope().as_ref(),
-            Some((self.scope_generation)()),
-            Some((self.workspace)()),
+            LiveOwner::document(self.runtime.scope().as_ref())
+                .with_generation((self.scope_generation)())
+                .with_workspace((self.workspace)()),
             "keycaps",
             None,
             || resolver,
@@ -98,7 +101,7 @@ pub fn use_keycaps_settings_actions(
     })?;
     Some(KeycapsSettingsActions {
         runtime,
-        owner: ScopedOwner::new(source.scope, source.token, source.revision)
+        owner: ScopedOwner::lineage(source.scope)
             .with_scope_generation(scope_generation())
             .with_workspace(Workspace::Keycaps),
         workspace,
@@ -431,5 +434,53 @@ mod tests {
         let sel = project_selected_key(&doc, &view, Some("k1")).expect("selected");
         assert_eq!(sel.board_color, KeycapBoardSettings::default().color);
         assert!(project_selected_key(&doc, &view, Some("missing")).is_none());
+    }
+
+    #[test]
+    fn keycaps_settings_owner_survives_revision_advances() {
+        let mut doc = ProjectDoc::empty("doc-kc", "P");
+        doc.revision = 4;
+        let scene: boardstudio_model::model::SceneDelta =
+            serde_json::from_value(serde_json::json!({
+                "revision": 4, "transactionId": "kc", "changedIds": [],
+                "transforms": [], "matrixScenes": [], "contours": [],
+                "boardContours": [], "boardReadiness": [], "findings": [],
+                "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
+            }))
+            .expect("scene");
+        let scope = Scope {
+            session_epoch: boardstudio_application::SessionEpoch(2),
+            document_id: "doc-kc".into(),
+            board_id: "b1".into(),
+            instance_id: None,
+        };
+        let next_snapshot = AcceptedSnapshot {
+            session_epoch: boardstudio_application::SessionEpoch(2),
+            token: boardstudio_application::SnapshotToken(99),
+            document: std::sync::Arc::new(doc),
+            scene: std::sync::Arc::new(scene),
+        };
+        let owner = ScopedOwner::lineage(scope.clone())
+            .with_scope_generation(7)
+            .with_workspace(Workspace::Keycaps);
+
+        assert!(owner.is_document_current(
+            Some(&scope),
+            Some(&next_snapshot),
+            Some(7),
+            Some(Workspace::Keycaps),
+        ));
+        assert!(!owner.is_document_current(
+            Some(&scope),
+            Some(&next_snapshot),
+            Some(8),
+            Some(Workspace::Keycaps),
+        ));
+        assert!(!owner.is_document_current(
+            Some(&scope),
+            Some(&next_snapshot),
+            Some(7),
+            Some(Workspace::Layout),
+        ));
     }
 }

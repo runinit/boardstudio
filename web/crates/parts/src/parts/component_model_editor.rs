@@ -14,9 +14,9 @@ use crate::{
 };
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
 use boardstudio_model::model::{PartDefinition, PartModel};
-use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{FilePickerButton, InspectorSection, TOUCH_CLS};
-use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
+use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -60,7 +60,7 @@ fn current_snapshot(
     // ADR-0005: session + document + scope lineage via ScopedOwner, never the
     // snapshot token or revision, so queued model edits resolve against
     // whatever document is accepted when they run.
-    let scoped: ScopedOwner = owner.scoped_owner(live.token, live.document.revision);
+    let scoped = owner.document_owner().with_workspace(Workspace::Parts);
     scoped
         .is_document_current(
             runtime.scope().as_ref(),
@@ -206,13 +206,14 @@ pub fn ComponentModelEditor(
         .generations(Some(selection_generation()), Some(scope_generation()));
     let binding = initial_model(&definition);
     let synced_binding = use_signal(|| binding.clone());
+    let synced_owner = use_signal(|| owner.clone());
     let mut error = use_signal(|| None::<ModelEditorMessage>);
     let mut notice = use_signal(|| None::<ModelEditorMessage>);
     let mut uploading = use_signal(|| false);
     // ADR-0005 model commits resolve against whatever document is accepted when
     // they run: session + document + scope lineage, never token or revision.
     let commit: ScopedCommit = use_scoped_commit(runtime.clone());
-    let scoped: ScopedOwner = owner.scoped_owner(snapshot.token, snapshot.document.revision);
+    let scoped = owner.document_owner().with_workspace(Workspace::Parts);
     let alive = use_hook(|| Rc::new(Cell::new(true)));
     let request_generation = use_hook(|| Rc::new(Cell::new(0_u64)));
     use_drop({
@@ -223,14 +224,16 @@ pub fn ComponentModelEditor(
             request_generation.set(request_generation.get().wrapping_add(1));
         }
     });
-    use_effect(use_reactive((&binding,), {
+    use_effect(use_reactive((&binding, &owner), {
         let mut synced_binding = synced_binding;
+        let mut synced_owner = synced_owner;
         let mut error = error;
         let mut notice = notice;
         let commit = commit.clone();
-        move |(next,)| {
-            if synced_binding() != next {
-                synced_binding.set(next);
+        move |(next_binding, next_owner)| {
+            if synced_binding() != next_binding || synced_owner() != next_owner {
+                synced_binding.set(next_binding);
+                synced_owner.set(next_owner);
                 error.set(None);
                 notice.set(None);
                 commit.clear_error();
@@ -248,7 +251,11 @@ pub fn ComponentModelEditor(
     let visible_error = error()
         .filter(|message| message.owner == owner && current_owner.is_some())
         .map(|message| message.text)
-        .or_else(|| current_owner.as_ref().and_then(|_| commit.error()));
+        .or_else(|| {
+            current_owner
+                .as_ref()
+                .and_then(|_| commit.error_for(&definition.id))
+        });
     let visible_notice = notice()
         .filter(|message| message.owner == owner && current_owner.is_some())
         .map(|message| message.text);
@@ -340,6 +347,7 @@ pub fn ComponentModelEditor(
                     return;
                 }
             };
+            let model_definition_id = original.id.clone();
             let resolver = model_resolver(
                 original,
                 project_owned_at_start,
@@ -376,13 +384,13 @@ pub fn ComponentModelEditor(
             uploading.set(false);
             error.set(None);
             notice.set(None);
-            commit.commit_for_document_owner(
+            commit.commit_for(
                 &scoped,
-                runtime.scope().as_ref(),
-                Some(scope_generation()),
-                Some(workspace()),
+                LiveOwner::document(runtime.scope().as_ref())
+                    .with_generation(scope_generation())
+                    .with_workspace(workspace()),
                 "parts-component-model",
-                None,
+                Some(&model_definition_id),
                 || resolver,
             );
         });
@@ -440,13 +448,13 @@ pub fn ComponentModelEditor(
                 Ok(resolver) => {
                     error.set(None);
                     notice.set(None);
-                    commit.commit_for_document_owner(
+                    commit.commit_for(
                         &scoped,
-                        runtime.scope().as_ref(),
-                        Some(scope_generation()),
-                        Some(workspace()),
+                        LiveOwner::document(runtime.scope().as_ref())
+                            .with_generation(scope_generation())
+                            .with_workspace(workspace()),
                         "parts-component-model",
-                        None,
+                        Some(&original.id),
                         || resolver,
                     );
                 }

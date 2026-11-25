@@ -12,6 +12,54 @@ pub struct FieldFeedback {
     pub message: String,
 }
 
+/// Whether an owner liveness check requires the exact snapshot token and
+/// revision or only session + document + scope lineage (ADR-0005).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerCheck {
+    Snapshot,
+    Document,
+}
+
+/// Live UI context passed to [`ScopedCommit::commit_for`] and
+/// [`ScopedCommit::commit_or_report`].
+#[derive(Clone, Copy, Debug)]
+pub struct LiveOwner<'a> {
+    pub scope: Option<&'a Scope>,
+    pub generation: Option<u64>,
+    pub workspace: Option<Workspace>,
+    pub check: OwnerCheck,
+}
+
+impl<'a> LiveOwner<'a> {
+    pub fn snapshot(scope: Option<&'a Scope>) -> Self {
+        Self {
+            scope,
+            generation: None,
+            workspace: None,
+            check: OwnerCheck::Snapshot,
+        }
+    }
+
+    pub fn document(scope: Option<&'a Scope>) -> Self {
+        Self {
+            scope,
+            generation: None,
+            workspace: None,
+            check: OwnerCheck::Document,
+        }
+    }
+
+    pub fn with_generation(mut self, generation: u64) -> Self {
+        self.generation = Some(generation);
+        self
+    }
+
+    pub fn with_workspace(mut self, workspace: Workspace) -> Self {
+        self.workspace = Some(workspace);
+        self
+    }
+}
+
 /// Hook-owned commit helper wrapping [`Runtime::commit`] with owner liveness
 /// checks and per-field error feedback.
 #[derive(Clone)]
@@ -39,7 +87,7 @@ impl ScopedCommit {
         &self.runtime
     }
 
-    pub fn feedback(&self) -> Option<FieldFeedback> {
+    fn feedback(&self) -> Option<FieldFeedback> {
         (self.feedback)()
     }
 
@@ -54,8 +102,10 @@ impl ScopedCommit {
     }
 
     pub fn clear_error(&self) {
-        let mut feedback = self.feedback;
-        feedback.set(None);
+        if self.feedback.peek().is_some() {
+            let mut feedback = self.feedback;
+            feedback.set(None);
+        }
     }
 
     pub fn set_error(&self, field_id: Option<&str>, message: impl Into<String>) {
@@ -66,13 +116,32 @@ impl ScopedCommit {
         }));
     }
 
-    fn execute_commit(
+    fn matches_owner(&self, owner: &ScopedOwner, live: LiveOwner<'_>) -> bool {
+        let accepted = self.runtime.model().accepted;
+        match live.check {
+            OwnerCheck::Snapshot => owner.is_current(
+                live.scope,
+                accepted.as_ref(),
+                live.generation,
+                live.workspace,
+            ),
+            OwnerCheck::Document => owner.is_document_current(
+                live.scope,
+                accepted.as_ref(),
+                live.generation,
+                live.workspace,
+            ),
+        }
+    }
+
+    /// Commit `build()` unconditionally and update `field_id` error feedback.
+    pub fn commit(
         &self,
         label: &str,
         field_id: Option<&str>,
-        resolver: EditResolver,
+        build: impl FnOnce() -> EditResolver,
     ) -> Result<AcceptedSnapshot, String> {
-        let result = self.runtime.commit(label, resolver);
+        let result = self.runtime.commit(label, build());
         match &result {
             Ok(_) => self.clear_error(),
             Err(message) => self.set_error(field_id, message.clone()),
@@ -91,120 +160,36 @@ impl ScopedCommit {
         if !is_current() {
             return None;
         }
-        Some(self.execute_commit(label, field_id, build()))
+        Some(self.commit(label, field_id, build))
     }
 
-    /// Snapshot-exact silent-rejection commit for [`ScopedOwner::is_current`].
-    #[allow(clippy::too_many_arguments)]
-    pub fn commit_for_owner(
+    /// Silent-rejection commit gated by [`LiveOwner`] (`Snapshot` or `Document`).
+    pub fn commit_for(
         &self,
         owner: &ScopedOwner,
-        live_scope: Option<&Scope>,
-        live_generation: Option<u64>,
-        live_workspace: Option<Workspace>,
+        live: LiveOwner<'_>,
         label: &str,
         field_id: Option<&str>,
         build: impl FnOnce() -> EditResolver,
     ) -> Option<Result<AcceptedSnapshot, String>> {
-        self.commit_if(
-            label,
-            field_id,
-            || {
-                owner.is_current(
-                    live_scope,
-                    self.runtime.model().accepted.as_ref(),
-                    live_generation,
-                    live_workspace,
-                )
-            },
-            build,
-        )
+        self.commit_if(label, field_id, || self.matches_owner(owner, live), build)
     }
 
-    /// ADR-0005 document-scoped silent-rejection commit for [`ScopedOwner::is_document_current`].
-    #[allow(clippy::too_many_arguments)]
-    pub fn commit_for_document_owner(
+    /// Commit gated by [`LiveOwner`] that records and returns `stale_message` when stale.
+    pub fn commit_or_report(
         &self,
         owner: &ScopedOwner,
-        live_scope: Option<&Scope>,
-        live_generation: Option<u64>,
-        live_workspace: Option<Workspace>,
-        label: &str,
-        field_id: Option<&str>,
-        build: impl FnOnce() -> EditResolver,
-    ) -> Option<Result<AcceptedSnapshot, String>> {
-        self.commit_if(
-            label,
-            field_id,
-            || {
-                owner.is_document_current(
-                    live_scope,
-                    self.runtime.model().accepted.as_ref(),
-                    live_generation,
-                    live_workspace,
-                )
-            },
-            build,
-        )
-    }
-
-    fn commit_checked_or_report_stale(
-        &self,
-        is_current: bool,
+        live: LiveOwner<'_>,
         stale_message: &str,
         label: &str,
         field_id: Option<&str>,
         build: impl FnOnce() -> EditResolver,
     ) -> Result<AcceptedSnapshot, String> {
-        if !is_current {
+        if !self.matches_owner(owner, live) {
             self.set_error(field_id, stale_message);
             return Err(stale_message.to_owned());
         }
-        self.execute_commit(label, field_id, build())
-    }
-
-    /// Snapshot-exact commit that records and returns `stale_message` when `owner` is stale.
-    #[allow(clippy::too_many_arguments)]
-    pub fn commit_or_report_stale(
-        &self,
-        owner: &ScopedOwner,
-        live_scope: Option<&Scope>,
-        live_generation: Option<u64>,
-        live_workspace: Option<Workspace>,
-        stale_message: &str,
-        label: &str,
-        field_id: Option<&str>,
-        build: impl FnOnce() -> EditResolver,
-    ) -> Result<AcceptedSnapshot, String> {
-        let current = owner.is_current(
-            live_scope,
-            self.runtime.model().accepted.as_ref(),
-            live_generation,
-            live_workspace,
-        );
-        self.commit_checked_or_report_stale(current, stale_message, label, field_id, build)
-    }
-
-    /// ADR-0005 document-scoped commit that records and returns `stale_message` when stale.
-    #[allow(clippy::too_many_arguments)]
-    pub fn commit_document_or_report_stale(
-        &self,
-        owner: &ScopedOwner,
-        live_scope: Option<&Scope>,
-        live_generation: Option<u64>,
-        live_workspace: Option<Workspace>,
-        stale_message: &str,
-        label: &str,
-        field_id: Option<&str>,
-        build: impl FnOnce() -> EditResolver,
-    ) -> Result<AcceptedSnapshot, String> {
-        let current = owner.is_document_current(
-            live_scope,
-            self.runtime.model().accepted.as_ref(),
-            live_generation,
-            live_workspace,
-        );
-        self.commit_checked_or_report_stale(current, stale_message, label, field_id, build)
+        self.commit(label, field_id, build)
     }
 }
 
@@ -256,17 +241,15 @@ mod tests {
         .with_scope_generation(2)
         .with_workspace(Workspace::Parts);
 
+        let live = LiveOwner::snapshot(Some(&scope))
+            .with_generation(2)
+            .with_workspace(Workspace::Parts);
+
         assert!(
             commit
-                .commit_for_owner(
-                    &wrong_token_owner,
-                    Some(&scope),
-                    Some(2),
-                    Some(Workspace::Parts),
-                    "rename",
-                    Some("name"),
-                    || EditResolver::rename_project("rename", "ShouldNotLand".into()),
-                )
+                .commit_for(&wrong_token_owner, live, "rename", Some("name"), || {
+                    EditResolver::rename_project("rename", "ShouldNotLand".into())
+                },)
                 .is_none()
         );
         assert_eq!(commit.feedback(), None);
@@ -276,11 +259,9 @@ mod tests {
         );
 
         let err = commit
-            .commit_or_report_stale(
+            .commit_or_report(
                 &wrong_token_owner,
-                Some(&scope),
-                Some(2),
-                Some(Workspace::Parts),
+                live,
                 "Project moved on.",
                 "rename",
                 Some("name"),
@@ -307,11 +288,11 @@ mod tests {
             .with_workspace(Workspace::Case);
 
         let retired = commit
-            .commit_for_owner(
+            .commit_for(
                 &owner,
-                Some(&scope),
-                Some(1),
-                Some(Workspace::Case),
+                LiveOwner::snapshot(Some(&scope))
+                    .with_generation(1)
+                    .with_workspace(Workspace::Case),
                 "fail",
                 Some("width"),
                 || {
@@ -329,31 +310,61 @@ mod tests {
         );
         assert_eq!(commit.error_for("height"), None);
 
-        let doc_owner = ScopedOwner::capture(&accepted, scope.clone());
+        let doc_owner = ScopedOwner::lineage(scope.clone());
+        let doc_live = LiveOwner::document(Some(&scope));
         let landed = commit
-            .commit_for_document_owner(
-                &doc_owner,
-                Some(&scope),
-                None,
-                None,
-                "rename",
-                Some("width"),
-                || EditResolver::rename_project("rename", "After".into()),
-            )
+            .commit_for(&doc_owner, doc_live, "rename", Some("width"), || {
+                EditResolver::rename_project("rename", "After".into())
+            })
             .expect("owner is current")
             .expect("rename succeeds");
         assert_eq!(landed.document.name, "After");
         assert_eq!(landed.document.revision, 1);
         assert_eq!(commit.feedback(), None);
 
+        // `clear_error` is a no-op once feedback is already empty.
+        commit.clear_error();
+        assert_eq!(commit.feedback(), None);
+
         // ADR-0005 document owner remains valid after revision 0 -> 1.
         let second = commit
-            .commit_for_document_owner(&doc_owner, Some(&scope), None, None, "rename", None, || {
+            .commit_for(&doc_owner, doc_live, "rename", None, || {
                 EditResolver::rename_project("rename", "After Two".into())
             })
             .expect("document owner stays valid across revisions")
             .expect("second rename succeeds");
         assert_eq!(second.document.name, "After Two");
         assert_eq!(second.document.revision, 2);
+
+        // Document `commit_or_report` succeeds across another revision advance and clears.
+        let third = commit
+            .commit_or_report(
+                &doc_owner,
+                doc_live,
+                "Moved on",
+                "rename",
+                Some("width"),
+                || EditResolver::rename_project("rename", "After Three".into()),
+            )
+            .expect("document commit_or_report succeeds across revisions");
+        assert_eq!(third.document.name, "After Three");
+        assert_eq!(third.document.revision, 3);
+
+        // Direct unconditional `commit` updates and clears feedback cleanly.
+        let direct_err = commit
+            .commit("fail-direct", Some("name"), || {
+                EditResolver::new("fail-direct", |_| {
+                    Resolution::Retire("Direct failure.".into())
+                })
+            })
+            .expect_err("direct commit returns Retire error");
+        assert_eq!(direct_err, "Direct failure.");
+        assert_eq!(commit.error_for("name").as_deref(), Some("Direct failure."));
+        commit
+            .commit("rename-direct", Some("name"), || {
+                EditResolver::rename_project("rename-direct", "After Four".into())
+            })
+            .expect("direct commit succeeds");
+        assert_eq!(commit.feedback(), None);
     }
 }

@@ -14,11 +14,6 @@ use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 
 pub type TransformToolOwner = (Option<Scope>, u64, Option<String>, Workspace, bool);
-type InspectorFieldFailures = (
-    Signal<Option<String>>,
-    Signal<Option<String>>,
-    Signal<Option<String>>,
-);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutCommandMenu {
@@ -79,18 +74,18 @@ pub struct ComponentInspectorDrafts {
 
 /// Active canvas transform tool, its owning context, handle visibility, and splay affect.
 #[derive(Clone, Copy)]
-pub struct TransformToolState {
-    pub tool: Signal<Option<LayoutTransformTool>>,
-    pub owner: Signal<Option<TransformToolOwner>>,
-    pub handles: Signal<bool>,
-    pub splay_affect: Signal<MatrixSplayAffect>,
+struct TransformToolState {
+    tool: Signal<Option<LayoutTransformTool>>,
+    owner: Signal<Option<TransformToolOwner>>,
+    handles: Signal<bool>,
+    splay_affect: Signal<MatrixSplayAffect>,
 }
 
 /// Armed canvas pick requests for splay origin and anchor selection.
 #[derive(Clone, Copy)]
-pub struct AnchorPickState {
-    pub splay_origin: Signal<Option<MatrixTransformInspectorOwner>>,
-    pub anchor: Signal<Option<MatrixTransformInspectorOwner>>,
+struct AnchorPickState {
+    splay_origin: Signal<Option<MatrixTransformInspectorOwner>>,
+    anchor: Signal<Option<MatrixTransformInspectorOwner>>,
 }
 
 /// Layout's selection, command, transform, and view state. Editor retains the
@@ -182,12 +177,6 @@ impl LayoutWorkspaceState {
     pub fn component_inspector(self) -> ComponentInspectorDrafts {
         self.component_inspector
     }
-    pub fn transform_state(self) -> TransformToolState {
-        self.transform_state
-    }
-    pub fn anchor_picks(self) -> AnchorPickState {
-        self.anchor_picks
-    }
     pub fn add_object_menu_open(self) -> Signal<bool> {
         self.add_object_menu_open
     }
@@ -230,32 +219,8 @@ impl LayoutWorkspaceState {
     pub fn pair_created_selection(self) -> Signal<Option<MirroredPairCreated>> {
         self.pair_created_selection
     }
-
-    pub fn component_inspector_drafts(
-        self,
-    ) -> (
-        Signal<String>,
-        Signal<String>,
-        Signal<String>,
-        Signal<Option<String>>,
-    ) {
-        (
-            self.component_inspector.x,
-            self.component_inspector.y,
-            self.component_inspector.margin,
-            self.component_inspector.error,
-        )
-    }
     pub fn companion_placement_error(self) -> Signal<Option<String>> {
         self.companion_placement_error
-    }
-
-    pub fn component_inspector_field_failures(self) -> InspectorFieldFailures {
-        (
-            self.component_inspector.x_failure,
-            self.component_inspector.y_failure,
-            self.component_inspector.margin_failure,
-        )
     }
 
     pub fn set_selection_kind_from_context(mut self, context: &TreeContext) {

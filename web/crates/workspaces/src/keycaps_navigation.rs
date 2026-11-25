@@ -92,7 +92,7 @@ pub fn request_owner_is_current(
     live_generation: u64,
     request_scope: &Scope,
 ) -> bool {
-    ScopedOwner::new(owner.scope.clone(), SnapshotToken(0), 0)
+    ScopedOwner::lineage(owner.scope.clone())
         .with_scope_generation(owner.generation)
         .with_workspace(Workspace::Keycaps)
         .matches_lineage(live_scope, Some(live_generation), Some(workspace))

@@ -5,12 +5,12 @@ use crate::parts_generator_input::{apply_input, effective_value};
 use crate::{presentation::model_asset_import::read_model_file, runtime::Runtime};
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::{Asset, PartDefinition};
-use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{
     FilePickerButton, InspectorSection, TOUCH_CLS, TextareaField, ToggleField,
 };
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, TextCommitField};
-use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
+use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -106,30 +106,16 @@ fn owner_context_is_current(
     selection_generation: u64,
     workspace: Workspace,
 ) -> bool {
-    let model = runtime.model();
-    let Some(live) = model.accepted.as_ref() else {
-        return false;
-    };
-    if selected() != owner.guard.selection {
-        return false;
-    }
-    if owner
-        .guard
-        .selection_generation
-        .is_some_and(|generation| generation != selection_generation)
-    {
-        return false;
-    }
-    // ADR-0005: session + document + scope lineage via ScopedOwner, never the
-    // snapshot token or revision, so queued generator edits resolve against
-    // whatever document is accepted when they run.
-    let scoped: ScopedOwner = owner.guard.scoped_owner(live.token, live.document.revision);
-    scoped.is_document_current(
-        runtime.scope().as_ref(),
-        Some(live),
-        Some(scope_generation),
-        Some(workspace),
-    )
+    runtime.model().accepted.as_ref().is_some_and(|snapshot| {
+        owner.guard.is_current(
+            snapshot,
+            runtime.scope(),
+            selected(),
+            Some(selection_generation),
+            Some(scope_generation),
+            Some(workspace),
+        )
+    })
 }
 
 fn make_owner(
@@ -343,12 +329,12 @@ pub fn GeneratorSettingsEditor(
     let Some(owner) = owner else {
         return rsx! {};
     };
-    // ADR-0005 document-scoped commit owner: the snapshot token/revision are
-    // placeholders — `commit_for_document_owner` checks session + document +
-    // scope lineage only, so queued generator edits survive revision advances.
-    let commit_owner: ScopedOwner = owner
+    // ADR-0005 document-scoped commit owner: checks session + document +
+    // scope/workspace lineage only, so queued generator edits survive revision advances.
+    let commit_owner = owner
         .guard
-        .scoped_owner(snapshot.token, snapshot.document.revision);
+        .document_owner()
+        .with_workspace(Workspace::Parts);
     let schema = match schema_result {
         Some(Ok(schema)) => schema,
         Some(Err(error)) => {
@@ -532,7 +518,10 @@ pub fn GeneratorSettingsEditor(
                         selection_generation(),
                         workspace(),
                     ) {
-                        commit.set_error(None, format!("{error_prefix}: {message}"));
+                        commit.set_error(
+                            Some(&owner.definition_id),
+                            format!("{error_prefix}: {message}"),
+                        );
                     }
                     return;
                 }
@@ -550,15 +539,15 @@ pub fn GeneratorSettingsEditor(
             let asset_seed = runtime.operation().0;
             // ADR-0005 document-scoped commit: the model upload resolves against
             // whatever document is accepted when it runs; a moved-on project
-            // reports instead of landing blindly.
-            let outcome = commit.commit_document_or_report_stale(
+            // rejects silently before landing blindly.
+            let definition_id = owner.definition_id.clone();
+            let outcome = commit.commit_for(
                 &commit_owner,
-                runtime.scope().as_ref(),
-                Some(scope_generation()),
-                Some(workspace()),
-                "The selected generator changed while the model was being saved.",
+                LiveOwner::document(runtime.scope().as_ref())
+                    .with_generation(scope_generation())
+                    .with_workspace(workspace()),
                 "parts-generator-settings",
-                None,
+                Some(&definition_id),
                 || {
                     generator_model_upload_resolver(
                         owner.clone(),
@@ -569,7 +558,7 @@ pub fn GeneratorSettingsEditor(
                     )
                 },
             );
-            if outcome.is_ok() {
+            if outcome.is_some_and(|result| result.is_ok()) {
                 edits.write().remove(&parameter);
                 changed_parameters.write().remove(&parameter);
                 sequence.set(sequence.get().wrapping_add(1));
@@ -611,13 +600,14 @@ pub fn GeneratorSettingsEditor(
             }
             // ADR-0005 document-scoped commit: the Apply rebases onto the
             // accepted document; failures surface through the shared commit feedback.
-            commit.commit_for_document_owner(
+            let definition_id = current_owner.definition_id.clone();
+            commit.commit_for(
                 &apply_commit_owner,
-                runtime.scope().as_ref(),
-                Some(scope_generation()),
-                Some(workspace()),
+                LiveOwner::document(runtime.scope().as_ref())
+                    .with_generation(scope_generation())
+                    .with_workspace(workspace()),
                 "parts-generator-settings",
-                None,
+                Some(&definition_id),
                 || generator_apply_resolver(current_owner.clone(), candidate, changed_parameters()),
             );
             sequence.set(sequence.get().wrapping_add(1));
@@ -653,14 +643,16 @@ pub fn GeneratorSettingsEditor(
                                     on_change: EventHandler::new({ let key = entry.key.clone(); move |value| change_parameter.call((key.clone(), value)) }),
                                     on_import: import_generator_model,
                                     busy: model_uploading(),
-                                    feedback: commit.error().filter(|_| owner_context_is_current(
-                                        &owner,
-                                        &runtime,
-                                        selected,
-                                        scope_generation(),
-                                        selection_generation(),
-                                        workspace(),
-                                    )),
+                                    feedback: commit
+                                        .error_for(&owner.definition_id)
+                                        .filter(|_| owner_context_is_current(
+                                            &owner,
+                                            &runtime,
+                                            selected,
+                                            scope_generation(),
+                                            selection_generation(),
+                                            workspace(),
+                                        )),
                                 }
                             }
                         }
@@ -677,14 +669,16 @@ pub fn GeneratorSettingsEditor(
                 }
             }
             if model_uploading() { div { role: "status", class: "flex items-center gap-2", Spinner {} "Reading and saving generator model…" } }
-            if let Some(message) = commit.error().filter(|_| owner_context_is_current(
-                &owner,
-                &runtime,
-                selected,
-                scope_generation(),
-                selection_generation(),
-                workspace(),
-            )) {
+            if let Some(message) = commit
+                .error_for(&owner.definition_id)
+                .filter(|_| owner_context_is_current(
+                    &owner,
+                    &runtime,
+                    selected,
+                    scope_generation(),
+                    selection_generation(),
+                    workspace(),
+                )) {
                 Alert { variant: AlertVariant::Destructive, "{message}" }
             }
             Button {

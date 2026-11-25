@@ -98,12 +98,9 @@ pub fn PartSection(props: PartSectionProps) -> Element {
             let key = request.part_id.clone();
             let seed = runtime.operation().0;
             let Some(generator_source) = request.generator_source.clone() else {
-                net_failure.commit_if(
-                    "pcb-part-net",
-                    Some(&key),
-                    || true,
-                    || super::part_net_resolver(request, false, seed),
-                );
+                let _ = net_failure.commit("pcb-part-net", Some(&key), || {
+                    super::part_net_resolver(request, false, seed)
+                });
                 return;
             };
             if create {
@@ -127,12 +124,9 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                 }
                 match classified {
                     Ok(is_generator_source) => {
-                        net_failure.commit_if(
-                            "pcb-part-net",
-                            Some(&key),
-                            || true,
-                            || super::part_net_resolver(request, is_generator_source, seed),
-                        );
+                        let _ = net_failure.commit("pcb-part-net", Some(&key), || {
+                            super::part_net_resolver(request, is_generator_source, seed)
+                        });
                     }
                     Err(message) => net_failure.set_error(Some(&key), message),
                 }
@@ -165,12 +159,8 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                 return;
             }
             let key = identity.part_id.clone();
-            input_failure.commit_if(
-                "pcb-part-settings",
-                Some(&key),
-                || true,
-                || input_resolver(request),
-            );
+            let _ =
+                input_failure.commit("pcb-part-settings", Some(&key), || input_resolver(request));
         }
     });
     let for_part = |failure: &boardstudio_web_ui_shared::scoped_commit::ScopedCommit| {

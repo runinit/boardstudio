@@ -52,8 +52,7 @@ mod layout_rail_chrome;
 mod layout_rail_menu;
 mod workspace_state;
 pub use workspace_state::{
-    AnchorPickState, ComponentInspectorDrafts, LayoutInspectorTab, LayoutWorkspaceState,
-    TransformToolState, use_layout_workspace_state,
+    ComponentInspectorDrafts, LayoutInspectorTab, LayoutWorkspaceState, use_layout_workspace_state,
 };
 #[cfg(target_arch = "wasm32")]
 mod layout_toolbar;

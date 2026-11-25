@@ -7,7 +7,7 @@ use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Lifecycle, Resolution, Scope};
 use boardstudio_model::model::{EditOperation, ProjectDoc};
 use boardstudio_web_ui_model::ScopedOwner;
-use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
+use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
@@ -187,11 +187,9 @@ fn commit_edit(
         _ => None,
     };
     commit
-        .commit_or_report_stale(
+        .commit_or_report(
             &scoped,
-            runtime.scope().as_ref(),
-            None,
-            None,
+            LiveOwner::snapshot(runtime.scope().as_ref()),
             "The case cannot be edited right now.",
             "case-body",
             None,

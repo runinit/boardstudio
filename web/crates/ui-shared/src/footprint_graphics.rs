@@ -174,13 +174,15 @@ pub fn points_rect(points: &[Vec2]) -> Option<(f64, f64, f64, f64)> {
 /// Courtyard `(width, height, center)`, falling back to `(fallback.0, fallback.1, (0, 0))`
 /// when `points` yields no finite bounding rectangle.
 pub fn courtyard_size_and_center(points: &[Vec2], fallback: (f64, f64)) -> (f64, f64, Vec2) {
-    match points_rect(points) {
-        Some((min_x, min_y, width, height)) => (
-            width,
-            height,
+    let mut bounds = Bounds2D::default();
+    bounds.include_points(points);
+    match bounds.finish() {
+        Some((min_x, min_y, max_x, max_y)) => (
+            max_x - min_x,
+            max_y - min_y,
             Vec2 {
-                x: min_x + width / 2.0,
-                y: min_y + height / 2.0,
+                x: (min_x + max_x) / 2.0,
+                y: (min_y + max_y) / 2.0,
             },
         ),
         None => (fallback.0, fallback.1, Vec2 { x: 0.0, y: 0.0 }),

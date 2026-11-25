@@ -324,8 +324,7 @@ fn attachment_owner_current(
     // ADR-0005: session + document + scope lineage via ScopedOwner, never the
     // snapshot token or revision, so a queued attach resolves against whatever
     // document is accepted when it runs.
-    let scoped: ScopedOwner = ScopedOwner::new(scope.clone(), live.token, live.document.revision)
-        .with_workspace(Workspace::Parts);
+    let scoped = ScopedOwner::lineage(scope.clone()).with_workspace(Workspace::Parts);
     scoped
         .is_document_current(
             runtime.scope().as_ref(),
@@ -347,8 +346,7 @@ fn attachment_resolver(
         move |accepted: &AcceptedSnapshot| {
             // ADR-0005: the queued attach resolves against the accepted document —
             // session + document via ScopedOwner, never token or revision.
-            let owner: ScopedOwner =
-                ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision);
+            let owner = ScopedOwner::lineage(scope.clone());
             if !owner.matches_document(accepted)
                 || !accepted
                     .document

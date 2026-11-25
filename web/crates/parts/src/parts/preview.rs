@@ -340,7 +340,9 @@ pub fn PartsPreviewPanel(
                                             if let Some(outline) = &member.outline
                                                 && !hidden.contains(&format!("outline:{}", outline.label)) {
                                                 if outline.label == "Keycap" {
-                                                    if let Some((x, y, width, height)) = outline_bounds(&outline.points) {
+                                                    if let Some((x, y, width, height)) =
+                                                        footprint_graphics::points_rect(&outline.points)
+                                                    {
                                                         g { class: "pointer-events-none [&_rect]:fill-geometry-body [&_rect]:[fill-opacity:0.75] [&_rect]:stroke-geometry-outline [&_rect]:stroke-[0.22]", "data-layer": "Keycap",
                                                             rect { x: "{x}", y: "{y}", width: "{width}", height: "{height}", rx: "0.9" }
                                                         }
@@ -550,7 +552,7 @@ async fn load_single_preview(
     let outline = if let Some(size) = keycap.filter(|_| include_keycap) {
         Some(PreviewOutline {
             label: "Keycap",
-            points: rectangle_points(size),
+            points: footprint_graphics::rectangle_points(size),
         })
     } else if keycap.is_none() && !definition.courtyard.is_empty() {
         Some(PreviewOutline {
@@ -624,12 +626,6 @@ fn render_pad(pad: &Pad, copper_layer: &str, hide_drill: bool, hide_number: bool
             require_positive_drill: true,
         },
     )
-}
-
-/// Keycap/courtyard outline `(x, y, width, height)` shared with the footprint
-/// graphics renderer: delegates to [`footprint_graphics::points_rect`].
-fn outline_bounds(points: &[Vec2]) -> Option<(f64, f64, f64, f64)> {
-    footprint_graphics::points_rect(points)
 }
 
 #[component]

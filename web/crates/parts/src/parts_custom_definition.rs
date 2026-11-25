@@ -1,8 +1,6 @@
 //! Scoped edits for the authored geometry fields of a project part definition.
 
-use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, Resolution, Scope, SessionEpoch, SnapshotToken,
-};
+use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SessionEpoch};
 use boardstudio_model::model::{
     EditOperation, Pad, PadShape, PartDefinition, PartKind, ProjectDoc, Vec2,
 };
@@ -27,7 +25,7 @@ mod ui {
     use boardstudio_web_ui_shared::inspector_fields::{
         InspectorSection, NumericField, SelectField, TextCommitField, ToggleField,
     };
-    use boardstudio_web_ui_shared::scoped_commit::use_scoped_commit;
+    use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, use_scoped_commit};
     use boardstudio_web_ui_shared::ui::{
         alert::{Alert, AlertVariant},
         button::Button,
@@ -49,7 +47,7 @@ mod ui {
         // ADR-0005: field edits queue freely and resolve against whatever document is
         // accepted when they run — liveness is session + document + scope/selection,
         // never the snapshot token or revision.
-        let owner = capture.scoped_owner(snapshot.token, snapshot.document.revision);
+        let owner = capture.document_owner();
         let expected_selection = capture.selection.clone();
         let submit_commit = commit.clone();
         let submit = EventHandler::new(move |edit: DefinitionEdit| {
@@ -63,11 +61,9 @@ mod ui {
             };
             let resolver =
                 definition_field_resolver(capture.selection_id().unwrap_or_default(), edit, seed);
-            submit_commit.commit_for_document_owner(
+            submit_commit.commit_for(
                 &owner,
-                runtime.scope().as_ref(),
-                None,
-                None,
+                LiveOwner::document(runtime.scope().as_ref()),
                 "parts-definition-field",
                 None,
                 || resolver,
@@ -241,24 +237,13 @@ impl PartsOwnerGuard {
         self.selection.as_ref().map(|(_, id)| id.clone())
     }
 
-    /// The [`ScopedOwner`] this guard was captured from: the workspace scope with
-    /// the snapshot's token/revision, plus the captured scope generation.
-    /// Document guards without a workspace scope fall back to a document-level
-    /// owner. Callers pass the token/revision explicitly because this guard
-    /// deliberately does not store them (ADR-0005).
-    pub fn scoped_owner(&self, token: SnapshotToken, revision: u64) -> ScopedOwner {
+    /// The document-scoped [`ScopedOwner`] this guard was captured from
+    /// (session + document + scope lineage, plus captured scope generation,
+    /// with no snapshot token or revision per ADR-0005).
+    pub fn document_owner(&self) -> ScopedOwner {
         let base = match &self.scope {
-            Some(scope) => ScopedOwner::new(scope.clone(), token, revision),
-            None => ScopedOwner::new(
-                Scope {
-                    session_epoch: self.session_epoch,
-                    document_id: self.document_id.clone(),
-                    board_id: String::new(),
-                    instance_id: None,
-                },
-                token,
-                revision,
-            ),
+            Some(scope) => ScopedOwner::lineage(scope.clone()),
+            None => ScopedOwner::for_document(self.session_epoch, self.document_id.clone()),
         };
         base.with_optional_scope_generation(self.scope_generation)
     }
@@ -381,28 +366,6 @@ pub(crate) fn upsert_definition(document: &mut ProjectDoc, definition: PartDefin
     } else {
         document.definitions.push(definition);
     }
-}
-
-/// ADR-0005 document liveness shared by draft resolvers: `true` while `accepted`
-/// still carries the stored session epoch and document id. Routes through
-/// [`ScopedOwner::matches_document`] so queued edits survive revision advances;
-/// the board/instance in the synthesized scope are ignored by that check.
-pub(crate) fn draft_matches_document(
-    session_epoch: SessionEpoch,
-    document_id: &str,
-    accepted: &AcceptedSnapshot,
-) -> bool {
-    ScopedOwner::new(
-        Scope {
-            session_epoch,
-            document_id: document_id.to_owned(),
-            board_id: String::new(),
-            instance_id: None,
-        },
-        accepted.token,
-        accepted.document.revision,
-    )
-    .matches_document(accepted)
 }
 
 /// The shared `ReplaceDocument` resolver: clone the accepted document, apply `edit`

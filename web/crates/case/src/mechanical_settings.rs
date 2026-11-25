@@ -37,7 +37,7 @@ use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, ToggleField,
 };
-use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
+use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     badge::{Badge, BadgeVariant},
@@ -60,9 +60,8 @@ pub struct MechanicalSettingsIdentity {
 
 impl MechanicalSettingsIdentity {
     /// The [`ScopedOwner`] this identity was captured from: the request scope
-    /// with its snapshot token and revision. Snapshot-exact patches commit via
-    /// [`ScopedCommit::commit_or_report_stale`]; reviewed link patches via the
-    /// document-scoped [`ScopedCommit::commit_document_or_report_stale`].
+    /// with its snapshot token and revision. Snapshot-exact patches and reviewed
+    /// document-scoped link patches both dispatch via [`ScopedCommit::commit_or_report`].
     pub fn scoped_owner(&self) -> ScopedOwner {
         ScopedOwner::new(self.scope.clone(), self.snapshot_token, self.revision)
     }
@@ -416,31 +415,22 @@ pub fn use_mechanical_settings(
                 let resolver = plan_patch(&request, hole.peek().clone(), accepted)?;
                 let scoped = request.identity.scoped_owner();
                 let scope = request.identity.scope.clone();
-                if is_reviewed_link(&request.edit) {
+                let (live, stale) = if is_reviewed_link(&request.edit) {
                     // Reviewed link/mirror actions stay admitted across unrelated
                     // edits: document-scoped commit, fingerprint already checked.
-                    commit.commit_document_or_report_stale(
-                        &scoped,
-                        Some(&scope),
-                        None,
-                        None,
+                    (
+                        LiveOwner::document(Some(&scope)),
                         "The Case scope changed since this pair action was submitted; review it again.",
-                        "mechanical-settings",
-                        field,
-                        || resolver,
                     )
                 } else {
-                    commit.commit_or_report_stale(
-                        &scoped,
-                        Some(&scope),
-                        None,
-                        None,
+                    (
+                        LiveOwner::snapshot(Some(&scope)),
                         "The keyboard changed; review the settings and try again.",
-                        "mechanical-settings",
-                        field,
-                        || resolver,
                     )
-                }
+                };
+                commit.commit_or_report(&scoped, live, stale, "mechanical-settings", field, || {
+                    resolver
+                })
             })();
             let (state, message) = match result {
                 Ok(_) => (MechanicalSettingsFeedbackState::Landed, None),
