@@ -506,6 +506,7 @@ impl Renderer {
         self.accept_scene(build_scene(input)?)
     }
 
+    #[wasm_bindgen(js_name = setState)]
     pub fn set_state(&mut self, value: JsValue) -> Result<(), JsValue> {
         self.state =
             serde_wasm_bindgen::from_value(value).map_err(|e| JsValue::from_str(&e.to_string()))?;
