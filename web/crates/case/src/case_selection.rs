@@ -151,6 +151,7 @@ mod tests {
     fn scope() -> boardstudio_application::Scope {
         boardstudio_application::Scope {
             session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
             document_id: "project".into(),
             board_id: "board-1".into(),
             instance_id: None,

@@ -343,6 +343,7 @@ mod native_preview_pick_tests {
         let (document, board_preview) = source();
         let scope = Scope {
             session_epoch: SessionEpoch(2),
+            scope_epoch: 0,
             document_id: document.id.clone(),
             board_id: "left".into(),
             instance_id: Some("left-half".into()),

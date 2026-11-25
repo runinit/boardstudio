@@ -950,6 +950,7 @@ mod tests {
     fn destination_fit_rejects_stale_owner_and_clamps_zoom() {
         let scope = Scope {
             session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
             document_id: "d".into(),
             board_id: "b".into(),
             instance_id: None,

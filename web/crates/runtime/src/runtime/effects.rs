@@ -224,8 +224,7 @@ impl Runtime {
             && let Some(report) = self
                 .with_model(|model| persist_report(step.dirty, &model.durability, &step.effects))
         {
-            self.record_report(report);
-            step.dirty |= DirtySlices::STATUS;
+            step.dirty |= self.record_report(report);
         }
         self.refresh_after_session(before, step.dirty);
         step.effects

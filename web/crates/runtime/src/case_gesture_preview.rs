@@ -140,6 +140,7 @@ mod tests {
     fn scope() -> Scope {
         Scope {
             session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
             document_id: "doc".into(),
             board_id: "board".into(),
             instance_id: Some("left".into()),

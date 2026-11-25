@@ -366,6 +366,7 @@ mod tests {
         CaseGenerationOwner {
             scope: Scope {
                 session_epoch: SessionEpoch(2),
+                scope_epoch: 0,
                 document_id: "keyboard".into(),
                 board_id: "left".into(),
                 instance_id: Some("left-half".into()),
@@ -517,6 +518,7 @@ mod tests {
     fn physical_fingerprint_ignores_revision_but_tracks_board_geometry_inputs() {
         let scope = Scope {
             session_epoch: SessionEpoch(2),
+            scope_epoch: 0,
             document_id: "keyboard".into(),
             board_id: "left".into(),
             instance_id: None,

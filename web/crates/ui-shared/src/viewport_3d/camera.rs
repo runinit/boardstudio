@@ -83,6 +83,7 @@ fn exact_result_reuse_and_export_require_the_current_owner() {
 
     let mut scope = Scope {
         session_epoch: SessionEpoch(1),
+        scope_epoch: 0,
         document_id: "keyboard".into(),
         board_id: "left".into(),
         instance_id: Some("primary".into()),

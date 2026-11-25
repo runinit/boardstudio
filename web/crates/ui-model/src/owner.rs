@@ -58,6 +58,7 @@ impl ScopedOwner {
     pub fn for_document(session_epoch: SessionEpoch, document_id: impl Into<String>) -> Self {
         Self::lineage(Scope {
             session_epoch,
+            scope_epoch: 0,
             document_id: document_id.into(),
             board_id: String::new(),
             instance_id: None,
@@ -68,6 +69,7 @@ impl ScopedOwner {
         Self::new(
             Scope {
                 session_epoch: snapshot.session_epoch,
+                scope_epoch: 0,
                 document_id: snapshot.document.id.clone(),
                 board_id: String::new(),
                 instance_id: None,
@@ -207,6 +209,7 @@ mod tests {
     fn scope(epoch: u64, doc_id: &str, board_id: &str) -> Scope {
         Scope {
             session_epoch: SessionEpoch(epoch),
+            scope_epoch: 0,
             document_id: doc_id.into(),
             board_id: board_id.into(),
             instance_id: None,
@@ -252,6 +255,7 @@ mod tests {
         let owner = ScopedOwner::from_document(&snap);
         let doc_scope = Scope {
             session_epoch: SessionEpoch(2),
+            scope_epoch: 0,
             document_id: "doc-1".into(),
             board_id: String::new(),
             instance_id: None,

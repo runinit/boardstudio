@@ -199,6 +199,7 @@ impl PartsPreviewCapture {
         });
         let sample_scope = Scope {
             session_epoch: scope.session_epoch,
+            scope_epoch: 0,
             document_id: sample_document.id.clone(),
             board_id: "sample-board".into(),
             instance_id: None,
@@ -308,6 +309,7 @@ mod tests {
         PartsPreviewOwnerLease::new(PartsPreviewOwnerIdentity {
             scope: Scope {
                 session_epoch: SessionEpoch(1),
+                scope_epoch: 0,
                 document_id: "doc".into(),
                 board_id: "board".into(),
                 instance_id: None,

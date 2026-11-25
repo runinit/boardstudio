@@ -277,6 +277,7 @@ mod tests {
         FirmwarePlanIdentity {
             scope: Scope {
                 session_epoch: SessionEpoch(7),
+                scope_epoch: 0,
                 document_id: document.id.clone(),
                 board_id: "main".into(),
                 instance_id: None,

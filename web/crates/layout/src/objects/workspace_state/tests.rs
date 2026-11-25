@@ -63,6 +63,7 @@ fn handle_resets_layout_interactions_when_selection_or_owner_changes() {
     let owner = MatrixTransformInspectorOwner {
         scope: Scope {
             session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
             document_id: "layout-state".into(),
             board_id: "board".into(),
             instance_id: None,

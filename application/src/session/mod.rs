@@ -88,6 +88,7 @@ impl Session {
         let accepted = self.model.accepted.as_ref()?;
         Some(Scope {
             session_epoch: accepted.session_epoch,
+            scope_epoch: self.scope_epoch,
             document_id: accepted.document.id.clone(),
             board_id: self.model.active_board_id.clone(),
             instance_id: self.model.active_instance_id.clone(),
@@ -112,10 +113,12 @@ impl Session {
     }
 
     fn scope_is_current(&self, scope: &Scope) -> bool {
-        self.model.accepted.as_ref().is_some_and(|snapshot| {
-            snapshot.session_epoch == scope.session_epoch
-                && snapshot.document.id == scope.document_id
-        }) && self.model.active_board_id == scope.board_id
+        self.scope_epoch == scope.scope_epoch
+            && self.model.accepted.as_ref().is_some_and(|snapshot| {
+                snapshot.session_epoch == scope.session_epoch
+                    && snapshot.document.id == scope.document_id
+            })
+            && self.model.active_board_id == scope.board_id
             && self.model.active_instance_id == scope.instance_id
     }
     pub fn snapshot_is_current(&self, token: SnapshotToken, scope: &Scope) -> bool {

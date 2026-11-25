@@ -104,6 +104,7 @@ mod tests {
             owner: ScopedOwner::new(
                 Scope {
                     session_epoch: SessionEpoch(3),
+                    scope_epoch: 0,
                     document_id: "project".into(),
                     board_id: "board-a".into(),
                     instance_id: Some("right-half".into()),

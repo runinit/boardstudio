@@ -792,6 +792,7 @@ fn case_roots(doc: &ProjectDoc) -> Vec<CaseRoot> {
 fn assembly_display_scope(scope: &Scope, board_id: &str, instance_id: Option<String>) -> Scope {
     Scope {
         session_epoch: scope.session_epoch,
+        scope_epoch: scope.scope_epoch,
         document_id: scope.document_id.clone(),
         board_id: board_id.to_owned(),
         instance_id,

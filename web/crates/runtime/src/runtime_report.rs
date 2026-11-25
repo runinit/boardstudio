@@ -55,15 +55,18 @@ pub(crate) fn publish(
     notifications: &RefCell<Vec<RuntimeNotification>>,
     report: RuntimeReport,
     changed: impl FnOnce(),
-) {
+) -> DirtySlices {
+    let mut dirty = DirtySlices::STATUS;
     if let Some(is_error) = report.notification_error {
         notifications.borrow_mut().push(RuntimeNotification {
             message: report.message.clone(),
             is_error,
         });
+        dirty |= DirtySlices::NOTIFICATIONS;
     }
     *status.borrow_mut() = report;
     changed();
+    dirty
 }
 
 pub(crate) fn take_notifications(

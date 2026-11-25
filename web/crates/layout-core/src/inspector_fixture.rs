@@ -98,6 +98,7 @@ pub(super) fn fixture_document(configure: impl FnOnce(&mut ProjectDoc)) -> Proje
 pub(super) fn fixture() -> (ReadModel, boardstudio_web_ui_model::tree::ScopedTreeContext) {
     let scope = Scope {
         session_epoch: SessionEpoch(5),
+        scope_epoch: 0,
         document_id: "inspector-doc".into(),
         board_id: "board".into(),
         instance_id: None,

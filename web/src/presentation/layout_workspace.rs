@@ -763,6 +763,7 @@ mod relation_escape_regression_tests {
     ) {
         let scope = Scope {
             session_epoch: SessionEpoch(5),
+            scope_epoch: 0,
             document_id: "layout-escape".into(),
             board_id: "left".into(),
             instance_id: None,

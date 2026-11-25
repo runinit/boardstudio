@@ -109,6 +109,7 @@ mod tests {
     fn current_finding_requires_matching_layout_owner_and_advances_id() {
         let scope = Scope {
             session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
             document_id: "doc".into(),
             board_id: "b1".into(),
             instance_id: None,

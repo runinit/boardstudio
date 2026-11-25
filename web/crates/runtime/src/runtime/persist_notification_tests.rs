@@ -21,8 +21,7 @@ fn persist_completion_reports_dirty_slices_for_open_success_failure_and_stale_re
         let mut dirty = step.dirty;
         if let Some(report) = persist_report(dirty, &session.read_model().durability, &step.effects)
         {
-            publish(&status, &notifications, report, || {});
-            dirty |= DirtySlices::STATUS;
+            dirty |= publish(&status, &notifications, report, || {});
         }
         dirty
     };
@@ -32,7 +31,12 @@ fn persist_completion_reports_dirty_slices_for_open_success_failure_and_stale_re
         save_attempt(&open.effects),
         SaveResult::Committed,
     );
-    assert!(dirty.contains(DirtySlices::DOCUMENT | DirtySlices::SCOPE | DirtySlices::STATUS));
+    assert!(dirty.contains(
+        DirtySlices::DOCUMENT
+            | DirtySlices::SCOPE
+            | DirtySlices::STATUS
+            | DirtySlices::NOTIFICATIONS
+    ));
     assert_eq!(take_notifications(&notifications).len(), 1);
 
     for (name, error) in [("Edited", None), ("Unsaved", Some("disk full"))] {
@@ -43,10 +47,12 @@ fn persist_completion_reports_dirty_slices_for_open_success_failure_and_stale_re
         let result = error.map_or(SaveResult::Committed, |error| {
             SaveResult::Aborted(error.into())
         });
-        assert_eq!(
-            complete(&mut session, save, result),
-            DirtySlices::DURABILITY | DirtySlices::STATUS,
-        );
+        let expected_dirty = if error.is_none() {
+            DirtySlices::DURABILITY | DirtySlices::STATUS | DirtySlices::NOTIFICATIONS
+        } else {
+            DirtySlices::DURABILITY | DirtySlices::STATUS
+        };
+        assert_eq!(complete(&mut session, save, result), expected_dirty);
         assert_eq!(status.borrow().message, error.unwrap_or("Saved locally."));
         assert_eq!(
             complete(&mut session, save, SaveResult::Committed),

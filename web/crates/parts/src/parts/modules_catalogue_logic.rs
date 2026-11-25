@@ -276,6 +276,7 @@ mod tests {
     fn catalogue_selection_follows_only_the_current_scope() {
         let scope = Scope {
             session_epoch: boardstudio_application::SessionEpoch(1),
+            scope_epoch: 0,
             document_id: "project".into(),
             board_id: "board".into(),
             instance_id: None,

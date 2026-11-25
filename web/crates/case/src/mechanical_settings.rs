@@ -571,8 +571,7 @@ fn extract_port(runtime: &Rc<Runtime>) -> MechanicalProfileExtractionPort {
                 .and_then(|definition| definition.kicad_source.as_ref())
                 .map(|source| source.source.clone())
                 .ok_or("The selected part has no KiCad source geometry.")?;
-            let request_id = format!("case-profile-extract-{}", runtime.operation().0);
-            runtime.extract_mechanical_profile(request_id, source, mappings, 0.005)
+            runtime.extract_mechanical_profile(source, mappings, 0.005)
         })
     }))
 }

@@ -196,6 +196,7 @@ mod tests {
         };
         let scope = Scope {
             session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
             document_id: "p".into(),
             board_id: "b".into(),
             instance_id: None,

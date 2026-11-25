@@ -45,6 +45,7 @@ fn selected_key_application_uses_set_matrix_and_preserves_other_cell_fields() {
     });
     let scope = Scope {
         session_epoch: SessionEpoch(7),
+        scope_epoch: 0,
         document_id: "project".into(),
         board_id: "board-main".into(),
         instance_id: None,
@@ -107,6 +108,7 @@ fn captured_owner_rejects_changed_snapshot_scope_generation_or_guide_stage() {
     let initial = accepted(fixture(), 11);
     let scope = Scope {
         session_epoch: SessionEpoch(7),
+        scope_epoch: 0,
         document_id: "project".into(),
         board_id: "board-main".into(),
         instance_id: None,

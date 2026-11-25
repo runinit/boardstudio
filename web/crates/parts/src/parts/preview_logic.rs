@@ -292,6 +292,7 @@ mod tests {
             selection_generation: 1,
             scope: Some(Scope {
                 session_epoch: SessionEpoch(4),
+                scope_epoch: 0,
                 document_id: "doc-a".into(),
                 board_id: "board-a".into(),
                 instance_id: None,

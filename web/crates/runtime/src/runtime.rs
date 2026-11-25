@@ -721,7 +721,6 @@ impl Runtime {
     /// The Parts owner admits the returned definition into Session after rechecking scope.
     pub fn import_footprint(
         &self,
-        _request_id: String,
         definition_id: String,
         source: String,
     ) -> Result<CompiledFootprint, String> {
@@ -733,7 +732,6 @@ impl Runtime {
     /// selected-definition and scope admission before applying any returned geometry.
     pub fn extract_mechanical_profile(
         &self,
-        _request_id: String,
         source: String,
         mappings: Vec<MechanicalPurposeMapping>,
         max_deviation_mm: f64,
@@ -809,12 +807,12 @@ impl Runtime {
         self.apply_report(RuntimeReport::alert(status));
     }
     fn apply_report(&self, report: RuntimeReport) {
-        self.record_report(report);
-        self.notify_dirty(DirtySlices::STATUS);
+        let dirty = self.record_report(report);
+        self.notify_dirty(dirty);
     }
 
-    fn record_report(&self, report: RuntimeReport) {
-        publish(&self.status, &self.notifications, report, || {});
+    fn record_report(&self, report: RuntimeReport) -> DirtySlices {
+        publish(&self.status, &self.notifications, report, || {})
     }
     fn notify_dirty(&self, dirty: DirtySlices) {
         if dirty.is_empty() {

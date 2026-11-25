@@ -600,6 +600,7 @@ mod tests {
         tree_selected.selected_context = Some(ScopedTreeContext {
             scope: boardstudio_application::Scope {
                 session_epoch: boardstudio_application::SessionEpoch(1),
+                scope_epoch: 0,
                 document_id: "board".into(),
                 board_id: "board".into(),
                 instance_id: None,

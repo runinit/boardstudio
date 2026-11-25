@@ -481,6 +481,7 @@ mod tests {
         };
         let scope = Scope {
             session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
             document_id: "source-doc".into(),
             board_id: "board".into(),
             instance_id: Some("right".into()),
@@ -575,6 +576,7 @@ mod tests {
         };
         let scope = Scope {
             session_epoch: SessionEpoch(2),
+            scope_epoch: 0,
             document_id: "other".into(),
             board_id: "board".into(),
             instance_id: None,

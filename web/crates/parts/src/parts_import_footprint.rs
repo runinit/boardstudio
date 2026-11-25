@@ -105,6 +105,7 @@ mod tests {
     fn import_feedback_is_limited_to_the_captured_owner_but_survives_revision_advance() {
         let scope = Scope {
             session_epoch: SessionEpoch(4),
+            scope_epoch: 0,
             document_id: "project-1".into(),
             board_id: "board-1".into(),
             instance_id: None,
@@ -237,12 +238,8 @@ mod ui {
                         if !still_current() {
                             return Ok(None);
                         }
-                        let request = format!("parts-import-footprint-{}", runtime.operation().0);
-                        let compiled = runtime.import_footprint(
-                            request,
-                            capture.definition_id.clone(),
-                            source,
-                        )?;
+                        let compiled =
+                            runtime.import_footprint(capture.definition_id.clone(), source)?;
                         if !still_current() {
                             return Ok(None);
                         }

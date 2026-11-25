@@ -753,6 +753,7 @@ mod tests {
     fn scope() -> Scope {
         Scope {
             session_epoch: boardstudio_application::SessionEpoch(7),
+            scope_epoch: 0,
             document_id: "p".into(),
             board_id: "b".into(),
             instance_id: None,

@@ -58,6 +58,7 @@ mod tests {
     fn completed_inventory_from_an_old_board_scope_is_not_reused() {
         let scope = |board_id: &str| Scope {
             session_epoch: SessionEpoch(2),
+            scope_epoch: 0,
             document_id: "doc".into(),
             board_id: board_id.into(),
             instance_id: None,
@@ -81,6 +82,7 @@ mod tests {
     fn completed_inventory_from_an_old_generator_definition_is_not_reused() {
         let scope = Scope {
             session_epoch: SessionEpoch(2),
+            scope_epoch: 0,
             document_id: "doc".into(),
             board_id: "left".into(),
             instance_id: None,

@@ -39,9 +39,27 @@ impl From<&Asset> for AssetRef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
     pub session_epoch: SessionEpoch,
+    pub scope_epoch: u64,
     pub document_id: String,
     pub board_id: String,
     pub instance_id: Option<String>,
+}
+
+impl Scope {
+    /// Location equality ignoring visit epoch (`scope_epoch`), for display/synthetic scopes.
+    pub fn same_location(&self, other: &Self) -> bool {
+        self.session_epoch == other.session_epoch
+            && self.document_id == other.document_id
+            && self.board_id == other.board_id
+            && self.instance_id == other.instance_id
+    }
+
+    pub fn with_board_only(&self) -> Self {
+        Self {
+            instance_id: None,
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -357,8 +375,10 @@ impl DirtySlices {
     pub const INTERACTION: Self = Self(1 << 6);
     /// Runtime preview caches (cad_scene, layout/native/gesture/keycaps previews).
     pub const PREVIEWS: Self = Self(1 << 7);
-    /// `RuntimeReport` status, notifications, storage readiness.
+    /// `RuntimeReport` status banner, storage readiness, and export preferences.
     pub const STATUS: Self = Self(1 << 8);
+    /// Transient `RuntimeNotification` toast queue entries.
+    pub const NOTIFICATIONS: Self = Self(1 << 9);
 
     pub const fn bits(self) -> u16 {
         self.0

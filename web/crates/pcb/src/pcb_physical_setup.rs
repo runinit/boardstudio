@@ -292,6 +292,7 @@ fn current_source(
         owner: ScopedOwner::new(
             Scope {
                 session_epoch: accepted.session_epoch,
+                scope_epoch: runtime.scope_epoch(),
                 document_id: accepted.document.id.clone(),
                 board_id: board_id.clone(),
                 instance_id: instance_id.clone(),

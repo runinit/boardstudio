@@ -266,6 +266,7 @@ mod lifecycle_tests {
             Some(KeycapsFitSource {
                 scope: Scope {
                     session_epoch: SessionEpoch(1),
+                    scope_epoch: 0,
                     document_id: "document".into(),
                     board_id: "board".into(),
                     instance_id: None,

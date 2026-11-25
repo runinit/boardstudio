@@ -450,6 +450,7 @@ mod tests {
             .expect("scene");
         let scope = Scope {
             session_epoch: boardstudio_application::SessionEpoch(2),
+            scope_epoch: 0,
             document_id: "doc-kc".into(),
             board_id: "b1".into(),
             instance_id: None,

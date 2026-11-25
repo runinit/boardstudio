@@ -51,6 +51,7 @@ mod tests {
     fn fixture() -> (ReadModel, Scope, objects::ScopedTreeContext) {
         let scope = Scope {
             session_epoch: SessionEpoch(5),
+            scope_epoch: 0,
             document_id: "finding-return-doc".into(),
             board_id: "board".into(),
             instance_id: None,

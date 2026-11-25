@@ -359,6 +359,7 @@ mod selection_retention_tests {
         let accepted = runtime.model().accepted.unwrap();
         let scope = Scope {
             session_epoch: accepted.session_epoch,
+            scope_epoch: 0,
             document_id: accepted.document.id.clone(),
             board_id: "main".into(),
             instance_id: None,
@@ -467,6 +468,7 @@ mod selection_retention_tests {
         let mut retention = SelectionRetention::default();
         let original_scope = Scope {
             session_epoch: boardstudio_application::SessionEpoch(1),
+            scope_epoch: 0,
             document_id: "same-project".into(),
             board_id: "main".into(),
             instance_id: None,

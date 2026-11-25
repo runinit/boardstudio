@@ -60,6 +60,7 @@ fn accepted(imported: bool) -> (AcceptedSnapshot, Scope) {
     }
     let scope = Scope {
         session_epoch: SessionEpoch(2),
+        scope_epoch: 0,
         document_id: "doc".into(),
         board_id: "left".into(),
         instance_id: Some("flipped-left".into()),

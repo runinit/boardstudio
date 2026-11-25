@@ -35,7 +35,12 @@ pub fn install(
     *runtime.session.borrow_mut() = session;
     *runtime.storage.persistence.borrow_mut() = persistence;
     *runtime.test.in_process_adapters.borrow_mut() = Some(adapters);
-    runtime.notify_dirty(effects::SESSION_SLICES | DirtySlices::PREVIEWS | DirtySlices::STATUS);
+    runtime.notify_dirty(
+        effects::SESSION_SLICES
+            | DirtySlices::PREVIEWS
+            | DirtySlices::STATUS
+            | DirtySlices::NOTIFICATIONS,
+    );
 }
 
 /// Commit `document` as one `ReplaceDocument` edit through the real Session and Core,

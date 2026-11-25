@@ -276,7 +276,6 @@ pub(crate) mod ui {
                 let definition_id = definition_id.clone();
                 let name = name.clone();
                 spawn(async move {
-                    let id = runtime.operation();
                     let result = match request {
                         GeometryRequest::Standard(family) => {
                             let (_, gap) = standard_profile_source_and_gap(family);
@@ -308,12 +307,7 @@ pub(crate) mod ui {
                                 Vec::new()
                             };
                             runtime
-                                .extract_mechanical_profile(
-                                    id.0.to_string(),
-                                    source,
-                                    mappings,
-                                    0.005,
-                                )
+                                .extract_mechanical_profile(source, mappings, 0.005)
                                 .map(|extraction| {
                                     if !current() {
                                         return;
@@ -525,6 +519,7 @@ mod tests {
         };
         let scope = Scope {
             session_epoch: boardstudio_application::SessionEpoch(4),
+            scope_epoch: 0,
             document_id: "project-1".into(),
             board_id: "board-1".into(),
             instance_id: None,

@@ -36,6 +36,7 @@ fn owner(token: u64) -> crate::case_preview::CasePreviewOwnerIdentity {
     crate::case_preview::CasePreviewOwnerIdentity {
         scope: Scope {
             session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
             document_id: "project".into(),
             board_id: "board".into(),
             instance_id: None,

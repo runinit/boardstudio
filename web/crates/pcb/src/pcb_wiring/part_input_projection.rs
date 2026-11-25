@@ -322,6 +322,7 @@ mod tests {
         use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};
         let scope = |board_id: &str| Scope {
             session_epoch: SessionEpoch(3),
+            scope_epoch: 0,
             document_id: "project".into(),
             board_id: board_id.into(),
             instance_id: None,
