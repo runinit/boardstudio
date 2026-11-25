@@ -113,9 +113,6 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         parts_selection: state.selected(),
         instance_selection: store.instance_selection,
     });
-    let on_place_controller = use_callback(move |_definition_id: String| {
-        bridge.on_place_controller.call(());
-    });
     let on_board_placed = use_callback(move |()| {
         active_selection_kind.0.set(LayoutSelectionKind::Part);
         bridge.on_board_placed.call(());
@@ -146,7 +143,7 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             query: state.query(),
             selected: state.selected(),
             selected_context: adapter.selected_context,
-            on_place_controller,
+            on_place_controller: bridge.on_place_controller,
             on_place_component: bridge.on_place_component,
             controller_placement_enabled: (bridge.controller_placement_enabled)(),
             placement_busy: (bridge.busy)(),

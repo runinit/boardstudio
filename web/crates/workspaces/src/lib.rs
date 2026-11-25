@@ -36,7 +36,7 @@ pub mod keymap {
     mod view_controls;
 
     pub use view::{KeymapView, project};
-    pub use view_controls::{FitCamera, fit_camera, selected_bounds};
+    pub use view_controls::{fit_camera, selected_bounds};
 }
 
 pub(crate) mod keycap_support;

@@ -66,7 +66,7 @@ pub struct LayoutPlacementBridge {
     pub layout_target: dioxus::prelude::Signal<Option<String>>,
     pub can_open_matrix_setup: dioxus::prelude::Signal<bool>,
     pub on_place_component: dioxus::prelude::EventHandler<ComponentPlacementAction>,
-    pub on_place_controller: dioxus::prelude::EventHandler<()>,
+    pub on_place_controller: dioxus::prelude::EventHandler<String>,
     pub on_choose_controller: dioxus::prelude::EventHandler<()>,
     pub on_place_assembly: dioxus::prelude::EventHandler<MatrixPlacementSource>,
     pub on_open_matrix_setup: dioxus::prelude::EventHandler<()>,
