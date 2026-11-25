@@ -31,7 +31,7 @@ use crate::{
 };
 #[cfg(target_arch = "wasm32")]
 use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Event, Lifecycle, Resolution, Scope,
+    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
 };
 #[cfg(target_arch = "wasm32")]
 use boardstudio_model::model::{
@@ -429,11 +429,7 @@ pub fn focus_outline_gap(
         .map(|s| { let b = s.get_bounding_client_rect(); (b.width().max(1.0), b.height().max(1.0)) })
         .unwrap_or((800.0, 600.0));
     if let Some((center, zoom)) = gap_focus_camera(snapshot, board_id, gap_id, size, bounds) {
-        runtime.submit(Event::SetCamera {
-            operation_id: runtime.operation(),
-            center,
-            zoom,
-        });
+        let _ = runtime.set_camera(center, zoom);
     }
 }
 
@@ -480,12 +476,11 @@ pub fn preview_outline_perimeter(
     let operation = EditOperation::ApplyOutlineEdit {
         edit: Box::new(edit),
     };
-    runtime.submit(Event::PreviewEdit {
-        operation_id: runtime.operation(),
-        transaction_id: transaction_id.to_owned(),
-        target_ids: target_ids(action),
-        operation: operation.clone(),
-    });
+    let _ = runtime.preview_edit(
+        transaction_id.to_owned(),
+        target_ids(action),
+        operation.clone(),
+    );
     Some(operation)
 }
 

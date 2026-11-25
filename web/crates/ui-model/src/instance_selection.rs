@@ -58,7 +58,7 @@ pub fn can_reconcile(model: &ReadModel) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_application::{Completion, Effect, Event, OperationId, SaveResult, Session};
+    use boardstudio_application::{Completion, Effect, OperationId, SaveResult, Session};
     use boardstudio_model::model::{HardwareConfiguration, PhysicalBoardInstance};
 
     fn document() -> ProjectDoc {
@@ -151,10 +151,9 @@ mod tests {
     fn automatic_navigation_waits_for_real_session_open_and_save() {
         let mut session = Session::new();
         assert!(!can_reconcile(session.read_model()));
-        let effects = session.submit(Event::Open {
-            operation_id: OperationId(1),
-            document: ProjectDoc::empty("open", "Open"),
-        });
+        let effects = session
+            .open_document(OperationId(1), ProjectDoc::empty("open", "Open"))
+            .effects;
         assert!(!can_reconcile(session.read_model()));
         for effect in effects {
             if let Effect::Persist {

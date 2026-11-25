@@ -196,7 +196,7 @@ impl ScopedCommit {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use boardstudio_application::{Event, Resolution};
+    use boardstudio_application::Resolution;
     use boardstudio_model::model::ProjectDoc;
     use std::cell::RefCell;
 
@@ -219,10 +219,7 @@ mod tests {
 
     fn open_project(id: &str, name: &str) -> Rc<Runtime> {
         let runtime = Runtime::new();
-        runtime.submit(Event::Open {
-            operation_id: runtime.operation(),
-            document: ProjectDoc::empty(id, name),
-        });
+        let _ = runtime.open_project(ProjectDoc::empty(id, name));
         runtime
     }
 

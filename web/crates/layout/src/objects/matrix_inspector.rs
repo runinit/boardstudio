@@ -369,12 +369,11 @@ pub fn MatrixInspector(mount: MatrixInspectorMount) -> Element {
                 if result.is_ok() {
                     let mut selection = delete.selection;
                     selection.set(None);
-                    delete.runtime.0.submit(boardstudio_application::Event::SelectParts {
-                        operation_id: delete.runtime.0.operation(),
-                        part_ids: Vec::new(),
-                        range_part_ids: Vec::new(),
-                        mode: boardstudio_application::SelectionMode::Replace,
-                    });
+                    let _ = delete.runtime.0.select_parts(
+                        Vec::new(),
+                        Vec::new(),
+                        boardstudio_application::SelectionMode::Replace,
+                    );
                 }
                 error.set(result.err());
             }, "Delete matrix" }

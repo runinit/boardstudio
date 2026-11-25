@@ -2,7 +2,7 @@
 use crate::mirror_existing_half::prepare_existing_half;
 use crate::runtime::Runtime;
 use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Event, Lifecycle, Resolution, Scope, SnapshotToken,
+    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
 };
 use boardstudio_model::model::{EditOperation, PartKind, ProjectDoc, Vec2};
 use boardstudio_web_ui_model::Workspace;
@@ -264,11 +264,7 @@ pub fn use_existing_half(
                         && model.active_board_id == owner.scope.board_id
                         && model.active_instance_id == owner.scope.instance_id
                     {
-                        runtime.submit(Event::SetCamera {
-                            operation_id: runtime.operation(),
-                            center: Vec2::default(),
-                            zoom: 1.0,
-                        });
+                        let _ = runtime.set_camera(Vec2::default(), 1.0);
                     }
                 }
                 Err(message) => {

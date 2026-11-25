@@ -16,7 +16,7 @@ use crate::{
     runtime::Runtime,
 };
 use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Event, Lifecycle, Resolution, Scope, SnapshotToken,
+    AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
 };
 use boardstudio_model::model::{
     EditOperation, Matrix, MatrixCell, MatrixScene, PartDefinition, Vec2,
@@ -456,12 +456,11 @@ fn commit_place(c: &PlaceCtx, m: MatrixPlacementMove) {
                         context,
                     }));
                     anchor.set(None);
-                    c.rt.submit(Event::SelectParts {
-                        operation_id: c.rt.operation(),
+                    let _ = c.rt.select_parts(
                         part_ids,
-                        range_part_ids: vec![],
-                        mode: boardstudio_application::SelectionMode::Replace,
-                    });
+                        vec![],
+                        boardstudio_application::SelectionMode::Replace,
+                    );
                 }
             }
         }

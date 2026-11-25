@@ -676,7 +676,7 @@ pub fn outline_action_matches_saved_owner(
 mod tests {
     use super::*;
     use crate::outline::OutlineActionEnvelope;
-    use boardstudio_application::{Event, SessionEpoch, SnapshotToken};
+    use boardstudio_application::{SessionEpoch, SnapshotToken};
     use boardstudio_web_test_runtime::new_native_runtime;
 
     #[test]
@@ -693,10 +693,7 @@ mod tests {
             traces: vec![],
             vias: vec![],
         });
-        runtime.submit(Event::Open {
-            operation_id: runtime.operation(),
-            document,
-        });
+        let _ = runtime.open_project(document);
         let mut model = runtime.model();
         let scope = runtime.scope().unwrap();
         let snapshot = model.accepted.as_ref().unwrap();

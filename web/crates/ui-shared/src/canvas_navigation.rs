@@ -80,11 +80,7 @@ impl CanvasNavigationState {
                     scale,
                 ) {
                     let camera = runtime.model().camera;
-                    runtime.submit(boardstudio_application::Event::SetCamera {
-                        operation_id: runtime.operation(),
-                        center,
-                        zoom: camera.zoom,
-                    });
+                    let _ = runtime.set_camera(center, camera.zoom);
                 }
             }
             let _ = element.release_pointer_capture(pointer_id);
@@ -102,11 +98,7 @@ impl CanvasNavigationState {
         runtime: &Rc<boardstudio_web_runtime::runtime::Runtime>,
         target: ZoomTarget,
     ) {
-        runtime.submit(boardstudio_application::Event::SetCamera {
-            operation_id: runtime.operation(),
-            center: target.center,
-            zoom: target.zoom,
-        });
+        let _ = runtime.set_camera(target.center, target.zoom);
     }
 
     pub fn zoom_center_at(

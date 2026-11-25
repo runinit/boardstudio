@@ -2,7 +2,7 @@
 //! duplicating the whole design as a variant that carries a different preset.
 use crate::runtime::Runtime;
 use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, Event, Lifecycle, Resolution, Scope, TerminalOutcome,
+    AcceptedSnapshot, EditResolver, Lifecycle, Resolution, Scope, TerminalOutcome,
 };
 use boardstudio_model::model::{EditOperation, Matrix, PartDefinition, ProjectDoc};
 use boardstudio_web_layout_core::matrix_preset_logic::preset_variant;
@@ -151,22 +151,12 @@ pub async fn duplicate_variant(
     .to_owned();
     document.name = format!("{name} (variant)");
     let variant_id = document.id.clone();
-    let open_id = runtime.operation();
-    let opened = runtime.observe_operation(open_id);
-    runtime.submit(Event::Open {
-        operation_id: open_id,
-        document,
-    });
+    let Some(opened) = runtime.open_project(document) else {
+        return Err("Unable to open the variant project right now.".into());
+    };
     let work = async {
         wait_saved(&runtime, opened, &variant_id).await?;
-        let navigate_id = runtime.operation();
-        let navigated = runtime.observe_operation(navigate_id);
-        runtime.submit(Event::Navigate {
-            operation_id: navigate_id,
-            board_id: source.board_id.clone(),
-            instance_id: source.instance_id.clone(),
-        });
-        wait_saved(&runtime, navigated, &variant_id).await?;
+        runtime.navigate(source.board_id.clone(), source.instance_id.clone())?;
         apply_preset(&runtime, matrix_id, &source.board_id, preset, orientation).await
     };
     let Err(error) = work.await else {

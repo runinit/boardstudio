@@ -2,7 +2,7 @@
 
 use crate::objects::GestureSnapInputs;
 use crate::runtime::Runtime;
-use boardstudio_application::{Event, Scope};
+use boardstudio_application::{GestureBegin, Scope};
 use boardstudio_model::model::{Position, Vec2};
 pub use boardstudio_web_layout_core::interaction::{
     ActiveOutlineDrag, ActivePan, ActivePartDrag, ActiveRailDrag, CanvasEvent, CanvasInteraction,
@@ -338,8 +338,7 @@ pub fn begin_body_drag(
     let target_ids: Vec<_> = start.iter().map(|p| p.id.clone()).collect();
     let op = runtime.operation();
     let transaction_id = tx_id.map_or_else(|| format!("drag-{}", op.0), str::to_owned);
-    runtime.submit(Event::GestureBegin {
-        operation_id: op,
+    let _ = runtime.begin_gesture(GestureBegin {
         pointer_id: i64::from(pointer_id),
         target_ids: target_ids.clone(),
         transaction_id,
@@ -371,19 +370,9 @@ pub fn submit_gesture_step(
     end: bool,
 ) {
     let pointer_id = i64::from(pointer_id);
-    runtime.submit(if end {
-        Event::GestureEnd {
-            pointer_id,
-            final_positions: positions,
-            pixels_per_world: Some(scale),
-            alt,
-        }
+    if end {
+        let _ = runtime.gesture_end(pointer_id, positions, Some(scale), alt);
     } else {
-        Event::GestureSample {
-            pointer_id,
-            positions,
-            pixels_per_world: Some(scale),
-            alt,
-        }
-    });
+        runtime.gesture_sample(pointer_id, positions, Some(scale), alt);
+    }
 }

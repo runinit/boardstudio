@@ -244,17 +244,12 @@ pub(super) fn prepared_definitions_error(
 mod tests {
     use super::super::test_fixtures::open_board_document as open_document;
     use super::*;
-    use boardstudio_application::Event;
 
     #[test]
     fn configured_board_instance_can_open_matrix_setup() {
         let runtime = Runtime::new();
         open_document(&runtime, "A", 10, true);
-        runtime.submit(Event::Navigate {
-            operation_id: runtime.operation(),
-            board_id: "board".into(),
-            instance_id: Some("primary".into()),
-        });
+        let _ = runtime.navigate("board".into(), Some("primary".into()));
         let model = runtime.model();
         assert!(
             matrix_source(
