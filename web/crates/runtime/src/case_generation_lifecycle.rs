@@ -85,10 +85,7 @@ pub struct AutomaticCaseGeneration {
 /// separately before a completed result can be rebound. In-flight work never uses
 /// this relaxation.
 pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<[u8; 32]> {
-    if snapshot.document.id != scope.document_id
-        || snapshot.document.revision != snapshot.scene.revision
-        || snapshot.session_epoch != scope.session_epoch
-    {
+    if !crate::model_delivery::accepted_matches_scope(snapshot, scope) {
         return None;
     }
     let document = boardstudio_web_host::cad_jobs::captured_case_document(snapshot, scope).ok()?;
@@ -134,55 +131,44 @@ fn case_fingerprint_for_inputs(
         })
         .collect::<std::collections::BTreeMap<_, _>>();
 
-    let parts = parts
-        .iter()
-        .map(|part| {
-            let mut value = serde_json::to_value(part).ok()?;
-            retain_fields(
-                &mut value,
-                &[
-                    "id",
-                    "definitionId",
-                    "pose",
-                    "side",
-                    "keycap",
-                    "outline",
-                    "generatorParameters",
-                ],
-            );
+    let parts = retain_fingerprint_values(
+        &parts,
+        &[
+            "id",
+            "definitionId",
+            "pose",
+            "side",
+            "keycap",
+            "outline",
+            "generatorParameters",
+        ],
+        |part, value| {
             if let Some(parameters) = value.get_mut("generatorParameters") {
                 filter_geometry_parameters(
                     parameters,
                     terminal_names.get(part.definition_id.as_str()),
                 );
             }
-            Some(value)
-        })
-        .collect::<Option<Vec<_>>>()?;
-
-    let definitions = definitions
-        .iter()
-        .map(|definition| {
-            let mut value = serde_json::to_value(definition).ok()?;
-            retain_fields(
-                &mut value,
-                &[
-                    "id",
-                    "kind",
-                    "pads",
-                    "courtyard",
-                    "mechanicalProfile",
-                    "generator",
-                ],
-            );
+        },
+    )?;
+    let definitions = retain_fingerprint_values(
+        &definitions,
+        &[
+            "id",
+            "kind",
+            "pads",
+            "courtyard",
+            "mechanicalProfile",
+            "generator",
+        ],
+        |definition, value| {
             if let Some(generator) = value.get_mut("generator")
                 && let Some(parameters) = generator.get_mut("parameters")
             {
                 filter_geometry_parameters(parameters, terminal_names.get(definition.id.as_str()));
             }
-            Some(value)
-        })
-        .collect::<Option<Vec<_>>>()?;
+        },
+    )?;
 
     let flipped = scope.instance_id.as_deref().and_then(|instance_id| {
         document
@@ -235,10 +221,22 @@ fn case_fingerprint_for_inputs(
     Some(digest)
 }
 
-fn retain_fields(value: &mut Value, fields: &[&str]) {
-    if let Value::Object(object) = value {
-        object.retain(|key, _| fields.contains(&key.as_str()));
-    }
+fn retain_fingerprint_values<T: serde::Serialize>(
+    items: &[&T],
+    fields: &[&str],
+    filter: impl Fn(&T, &mut Value),
+) -> Option<Vec<Value>> {
+    items
+        .iter()
+        .map(|item| {
+            let mut value = serde_json::to_value(item).ok()?;
+            if let Value::Object(object) = &mut value {
+                object.retain(|key, _| fields.contains(&key.as_str()));
+            }
+            filter(item, &mut value);
+            Some(value)
+        })
+        .collect()
 }
 
 fn filter_geometry_parameters(value: &mut Value, terminals: Option<&BTreeSet<String>>) {

@@ -36,7 +36,7 @@ impl Runtime {
     pub fn create_new_keyboard(
         self: &Rc<Self>,
     ) -> Result<(String, crate::operation_outcomes::OutcomeSlot), String> {
-        self.begin_open()?;
+        self.storage.begin_open()?;
         let document = new_keyboard()?;
         self.confirm_project_replacement(&document)?;
         let id = document.id.clone();
@@ -45,7 +45,7 @@ impl Runtime {
     }
 
     pub fn open_demo_copy(self: &Rc<Self>, mut document: ProjectDoc) -> Result<(), String> {
-        self.begin_open()?;
+        self.storage.begin_open()?;
         document.id = browser_uuid()?;
         document.revision = 0;
         self.confirm_project_replacement(&document)?;
@@ -61,7 +61,7 @@ impl Runtime {
         let operation_id = self.operation();
         let outcome = self.observe_operation(operation_id);
         if for_deletion {
-            self.project_deletion_open.set(Some(operation_id));
+            self.storage.project_deletion_open.set(Some(operation_id));
         }
         self.submit(Event::Open {
             operation_id,
@@ -71,8 +71,8 @@ impl Runtime {
     }
 
     pub async fn delete_saved_project(self: &Rc<Self>, project_id: String) -> Result<(), String> {
-        let sequence = self.begin_open()?;
-        self.project_deletion_pending.set(true);
+        let sequence = self.storage.begin_open()?;
+        self.storage.project_deletion_pending.set(true);
         let _deletion = ProjectDeletionLease {
             runtime: self.clone(),
         };
@@ -81,7 +81,11 @@ impl Runtime {
             .accepted
             .as_ref()
             .is_some_and(|accepted| accepted.document.id == project_id);
-        let expected = self.persistence.borrow().observed_token(&project_id);
+        let expected = self
+            .storage
+            .persistence
+            .borrow()
+            .observed_token(&project_id);
         if deleting_active {
             if !matches!(model.durability, Durability::Saved { .. }) {
                 return Err("Save the active keyboard before deleting it.".into());
@@ -136,7 +140,7 @@ impl Runtime {
                 return self
                     .accepted_snapshot()
                     .filter(|accepted| {
-                        self.open_sequence.get() == expected_sequence
+                        self.storage.open_sequence.get() == expected_sequence
                             && accepted.document.id == expected_id
                     })
                     .ok_or_else(|| "A newer project open superseded the replacement.".into());
@@ -156,21 +160,6 @@ impl Runtime {
             }
         }
     }
-    pub(super) fn begin_open(&self) -> Result<u64, String> {
-        if self.storage_initializing.get() {
-            return Err("Storage is still initializing; try again shortly.".into());
-        }
-        if self.project_deletion_pending.get() {
-            return Err("A saved keyboard deletion is in progress.".into());
-        }
-        let sequence = self
-            .open_sequence
-            .get()
-            .checked_add(1)
-            .ok_or("open identity exhausted")?;
-        self.open_sequence.set(sequence);
-        Ok(sequence)
-    }
     pub fn import_file(self: &Rc<Self>, file: web_sys::File) {
         if file.size() > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES as f64 {
             self.apply_report(
@@ -179,7 +168,7 @@ impl Runtime {
             );
             return;
         }
-        let sequence = match self.begin_open() {
+        let sequence = match self.storage.begin_open() {
             Ok(sequence) => sequence,
             Err(error) => {
                 self.report(error);
@@ -188,7 +177,7 @@ impl Runtime {
         };
         self.spawn_project_open(move |this| async move {
             let buffer = JsFuture::from(file.array_buffer()).await;
-            if this.open_sequence.get() != sequence {
+            if this.storage.open_sequence.get() != sequence {
                 return;
             }
             let result = buffer
@@ -222,12 +211,12 @@ impl Runtime {
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         self.confirm_project_replacement(&document)?;
-        self.assets.borrow_mut().extend(copied);
+        self.storage.assets.borrow_mut().extend(copied);
         self.open_document(document, false);
         Ok(())
     }
     pub fn open_saved(self: &Rc<Self>, id: String) {
-        let sequence = match self.begin_open() {
+        let sequence = match self.storage.begin_open() {
             Ok(sequence) => sequence,
             Err(error) => {
                 self.report(error);
@@ -236,7 +225,7 @@ impl Runtime {
         };
         self.spawn_project_open(move |this| async move {
             let loaded = this.load_saved(id).await;
-            if this.open_sequence.get() != sequence {
+            if this.storage.open_sequence.get() != sequence {
                 return;
             }
             let result = (|| {
@@ -289,9 +278,9 @@ impl Runtime {
         if !still_expected(self) {
             return Err("A newer project open superseded recovery of the original project.".into());
         }
-        let sequence = self.begin_open()?;
+        let sequence = self.storage.begin_open()?;
         let document = self.load_saved(id.clone()).await?;
-        if self.open_sequence.get() != sequence || !still_expected(self) {
+        if self.storage.open_sequence.get() != sequence || !still_expected(self) {
             return Err("A newer project open superseded recovery of the original project.".into());
         }
         let document = self.remember_saved(document);
@@ -308,7 +297,8 @@ impl Runtime {
     }
 
     pub(super) fn remember_saved(&self, saved: SavedProject) -> ProjectDoc {
-        self.persistence
+        self.storage
+            .persistence
             .borrow()
             .observe_token(saved.document.id.clone(), saved.token);
         saved.document

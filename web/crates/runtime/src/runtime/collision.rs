@@ -1,9 +1,29 @@
 //! STEP model reads, collision subject queries and generated-body analysis.
 use super::*;
+use crate::model_delivery::{
+    CadCollisionAssessment, IDENTITY_ROW_TRANSFORM_F64, assess_subject_collision_observation,
+};
+use boardstudio_web_host::cad_jobs::{
+    CadCollisionMeshPair, CadReply, MAX_COLLISION_QUERY_BYTES, generated_geometry_identity,
+    validate_collision_reply, validate_generated_analysis, validate_generated_analysis_request,
+};
+use boardstudio_web_host::cad_qualification::MeshDistance;
 
 impl Runtime {
+    fn require_collision_current(
+        &self,
+        current: &dyn Fn() -> bool,
+        token: SnapshotToken,
+        scope: &Scope,
+        message: &str,
+    ) -> Result<(), String> {
+        (current() && self.snapshot_current(token, scope))
+            .then_some(())
+            .ok_or_else(|| message.into())
+    }
+
     async fn model_worker(&self, scope: &Scope) -> Result<Rc<CadWorker>, String> {
-        let worker = self.case_cad_worker(scope, false)?;
+        let worker = self.workers.case_worker(scope, false)?;
         worker.ready().await.map_err(|error| error.to_string())?;
         Ok(worker)
     }
@@ -18,12 +38,45 @@ impl Runtime {
         cad_request(id.clone(), id, identity, operation)
     }
 
+    async fn run_tracked_cad_job(
+        &self,
+        worker: &CadWorker,
+        request: &CadRequest,
+        packaged_step: bool,
+        cancel_on_stale: bool,
+        stale_error: &str,
+        is_still_current: impl FnOnce() -> bool,
+    ) -> Result<CadReply, String> {
+        self.previews
+            .native_model_jobs
+            .borrow_mut()
+            .insert(request.job_id.clone());
+        let reply = if packaged_step {
+            worker.request_packaged_step(request.clone()).await
+        } else {
+            worker.request(request).await
+        };
+        let active = self
+            .previews
+            .native_model_jobs
+            .borrow_mut()
+            .remove(&request.job_id);
+        let reply = reply.map_err(|error| error.to_string())?;
+        if !active || !is_still_current() {
+            if cancel_on_stale {
+                let _ = worker.cancel(&request.job_id);
+            }
+            return Err(stale_error.into());
+        }
+        Ok(reply)
+    }
+
     pub(super) async fn read_step_model(
         &self,
-        bytes: crate::model_delivery::VerifiedModelBytes,
-        import_options: boardstudio_web_host::cad_jobs::CadStepImportOptions,
+        bytes: VerifiedModelBytes,
+        import_options: CadStepImportOptions,
         context: StepReadContext,
-    ) -> Result<crate::model_delivery::MeshArrays, String> {
+    ) -> Result<MeshArrays, String> {
         let StepReadContext {
             scope,
             token,
@@ -38,7 +91,7 @@ impl Runtime {
         if !is_current() || self.scope().as_ref() != Some(&scope) {
             return Err("STEP model request became stale before dispatch".into());
         }
-        let identity = scoped_snapshot_identity(&scope, token, revision);
+        let identity = super::export_bytes::scoped_snapshot_identity(&scope, token, revision);
         let prefix = if collision {
             "case-model-evidence-step"
         } else if import_options.target_deflection_mm.is_some() {
@@ -52,20 +105,16 @@ impl Runtime {
             input_bytes: bytes.bytes().to_vec(),
             ..self.model_request(prefix, &identity, CadOperation::ReadStep)
         };
-        self.native_model_jobs
-            .borrow_mut()
-            .insert(request.job_id.clone());
-        let reply = if bytes.is_packaged() {
-            worker.request_packaged_step(request.clone()).await
-        } else {
-            worker.request(&request).await
-        };
-        let active = self.native_model_jobs.borrow_mut().remove(&request.job_id);
-        let reply = reply.map_err(|error| error.to_string())?;
-        if !active || !is_current() || self.scope().as_ref() != Some(&scope) {
-            let _ = worker.cancel(&request.job_id);
-            return Err("STEP model request became stale after parsing".into());
-        }
+        let reply = self
+            .run_tracked_cad_job(
+                &worker,
+                &request,
+                bytes.is_packaged(),
+                true,
+                "STEP model request became stale after parsing",
+                || is_current() && self.scope().as_ref() == Some(&scope),
+            )
+            .await?;
         let result = validate_reply(&request, reply, &identity).map_err(|error| {
             let _ = worker.cancel(&request.job_id);
             format!("{error:?}")
@@ -73,7 +122,7 @@ impl Runtime {
         let mesh = result
             .mesh
             .ok_or_else(|| "STEP model reader returned no mesh".to_owned())?;
-        Ok(crate::model_delivery::MeshArrays {
+        Ok(MeshArrays {
             positions: mesh.positions,
             normals: mesh.normals,
             colors: None,
@@ -85,22 +134,20 @@ impl Runtime {
     #[allow(clippy::too_many_arguments)]
     pub async fn query_collision_subjects(
         &self,
-        left: &crate::model_delivery::CadCollisionSubject,
-        right: &crate::model_delivery::CadCollisionSubject,
+        left: &CadCollisionSubject,
+        right: &CadCollisionSubject,
         clearance_threshold_mm: f64,
         requested_accuracy_mm: Option<f64>,
         scope: Scope,
         token: SnapshotToken,
         revision: u64,
         is_current: Rc<dyn Fn() -> bool>,
-    ) -> Result<crate::model_delivery::CadCollisionResult, String> {
-        use crate::model_delivery::{CadCollisionAssessment, CadCollisionResult};
-        use boardstudio_web_host::{cad_jobs::CadCollisionQuery, cad_qualification::MeshDistance};
-        let batch = self.collision_batch.get();
-        let identity = scoped_snapshot_identity(&scope, token, revision);
+    ) -> Result<CadCollisionResult, String> {
+        let batch = self.collision.batch.get();
+        let identity = super::export_bytes::scoped_snapshot_identity(&scope, token, revision);
         let mut subjects = [left.clone(), right.clone()];
         for attempt in 0..2 {
-            if batch != self.collision_batch.get()
+            if batch != self.collision.batch.get()
                 || !is_current()
                 || !self.snapshot_current(token, &scope)
             {
@@ -157,7 +204,7 @@ impl Runtime {
                         {
                             reasons.push(error);
                         }
-                        if batch != self.collision_batch.get() || !is_current() {
+                        if batch != self.collision.batch.get() || !is_current() {
                             return Err("collision preparation became stale".into());
                         }
                         return Ok(result);
@@ -170,22 +217,26 @@ impl Runtime {
 
     pub(super) async fn dispatch_collision_subjects(
         &self,
-        subjects: [&crate::model_delivery::CadCollisionSubject; 2],
-        query: boardstudio_web_host::cad_jobs::CadCollisionQuery,
+        subjects: [&CadCollisionSubject; 2],
+        query: CadCollisionQuery,
         scope: Scope,
         identity: CadSnapshotIdentity,
         is_current: Rc<dyn Fn() -> bool>,
-    ) -> Result<crate::model_delivery::CadCollisionResult, String> {
+    ) -> Result<CadCollisionResult, String> {
         let [left, right] = subjects;
         let token = SnapshotToken(identity.token);
         let clearance_threshold_mm = query.clearance_threshold_mm;
         let requested_accuracy_mm = query.requested_accuracy_mm;
-        let batch = self.collision_batch.get();
-        use crate::model_delivery::assess_subject_collision_observation;
-        use boardstudio_web_host::cad_jobs::{CadCollisionMeshPair, MAX_COLLISION_QUERY_BYTES};
-        if !is_current() || !self.snapshot_current(token, &scope) {
-            return Err("collision request became stale before worker setup".into());
+        let batch = self.collision.batch.get();
+        if batch != self.collision.batch.get() {
+            return Err("collision request became stale before dispatch".into());
         }
+        self.require_collision_current(
+            is_current.as_ref(),
+            token,
+            &scope,
+            "collision request became stale before worker setup",
+        )?;
         let (left_positions, left_tags) = left.mesh().ok_or("left analysis mesh is unavailable")?;
         let (right_positions, right_tags) =
             right.mesh().ok_or("right analysis mesh is unavailable")?;
@@ -199,12 +250,15 @@ impl Runtime {
             return Err("collision pair exceeds the 64 MiB limit before copying".into());
         }
         let worker = self.model_worker(&scope).await?;
-        if self.collision_batch.get() != batch
-            || !is_current()
-            || !self.snapshot_current(token, &scope)
-        {
+        if self.collision.batch.get() != batch {
             return Err("collision request became stale before dispatch".into());
         }
+        self.require_collision_current(
+            is_current.as_ref(),
+            token,
+            &scope,
+            "collision request became stale before dispatch",
+        )?;
         let request = CadRequest {
             collision_query: Some(query),
             collision_meshes: Some(CadCollisionMeshPair {
@@ -219,20 +273,21 @@ impl Runtime {
                 CadOperation::CollisionQuery,
             )
         };
-        self.native_model_jobs
-            .borrow_mut()
-            .insert(request.job_id.clone());
-        let reply = worker.request(&request).await;
-        let active = self.native_model_jobs.borrow_mut().remove(&request.job_id);
-        let reply = reply.map_err(|error| error.to_string())?;
-        if !active
-            || self.collision_batch.get() != batch
-            || !is_current()
-            || !self.snapshot_current(token, &scope)
-        {
-            return Err("collision request became stale after parsing".into());
-        }
-        let (result, validated) = boardstudio_web_host::cad_jobs::validate_collision_reply(
+        let reply = self
+            .run_tracked_cad_job(
+                &worker,
+                &request,
+                false,
+                false,
+                "collision request became stale after parsing",
+                || {
+                    self.collision.batch.get() == batch
+                        && is_current()
+                        && self.snapshot_current(token, &scope)
+                },
+            )
+            .await?;
+        let (result, validated) = validate_collision_reply(
             &request,
             reply,
             &identity,
@@ -254,63 +309,33 @@ impl Runtime {
     }
 
     pub fn cancel_collision_checks(&self) {
-        self.collision_alive.borrow().set(false);
-        *self.collision_alive.borrow_mut() = Rc::new(Cell::new(true));
-        self.collision_batch
-            .set(self.collision_batch.get().saturating_add(1));
-        self.collision_generated_attempts.borrow_mut().clear();
-        let jobs = self
-            .native_model_jobs
-            .borrow()
-            .iter()
-            .filter(|job| {
-                job.starts_with("case-model-collision-")
-                    || job.starts_with("case-model-analysis-")
-                    || job.starts_with("case-model-refine-step-")
-                    || job.starts_with("case-model-evidence-step-")
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        for job in jobs {
-            self.native_model_jobs.borrow_mut().remove(&job);
-            if let Some((_, worker)) = self.cad_worker.borrow().as_ref() {
-                let _ = worker.cancel(&job);
-            }
-        }
-    }
-
-    pub(super) fn collision_current(
-        &self,
-        is_current: Rc<dyn Fn() -> bool>,
-    ) -> Rc<dyn Fn() -> bool> {
-        let alive = self.collision_alive.borrow().clone();
-        Rc::new(move || alive.get() && is_current())
+        self.collision.cancel(&self.previews, &self.workers);
     }
 
     pub(super) async fn verified_collision_step_bytes(
         &self,
         sha: &str,
-    ) -> Result<crate::model_delivery::VerifiedModelBytes, String> {
+    ) -> Result<VerifiedModelBytes, String> {
         let bytes = self
             .load_document_asset(sha)
             .await?
             .ok_or("original vendor STEP bytes are unavailable")?;
-        crate::model_delivery::VerifiedModelBytes::verify(bytes, sha)
+        VerifiedModelBytes::verify(bytes, sha)
     }
 
     async fn load_collision_evidence(
         &self,
-        cache: &crate::model_delivery::ModelDeliveryAdapter,
+        cache: &ModelDeliveryAdapter,
         sha: &str,
-        options: boardstudio_web_host::cad_jobs::CadStepImportOptions,
+        options: CadStepImportOptions,
         context: StepReadContext,
-    ) -> Result<Rc<boardstudio_web_host::cad_jobs::CadVendorStep>, String> {
+    ) -> Result<Rc<CadVendorStep>, String> {
         let batch = format!(
             "{:?}/{}/{}/{}",
             context.scope,
             context.token.0,
             context.revision,
-            self.collision_batch.get()
+            self.collision.batch.get()
         );
         let current = context.is_current.clone();
         let load = async {
@@ -327,17 +352,19 @@ impl Runtime {
 
     pub(super) async fn refresh_collision_subject(
         &self,
-        subject: &crate::model_delivery::CadCollisionSubject,
+        subject: &CadCollisionSubject,
         scope: &Scope,
         token: SnapshotToken,
         revision: u64,
         is_current: Rc<dyn Fn() -> bool>,
-    ) -> Result<crate::model_delivery::CadCollisionSubject, String> {
-        use crate::model_delivery::CadCollisionSubject;
-        let current = self.collision_current(is_current);
-        if !current() || !self.snapshot_current(token, scope) {
-            return Err("evidence preparation became stale".into());
-        }
+    ) -> Result<CadCollisionSubject, String> {
+        let current = self.collision.current_guard(is_current);
+        self.require_collision_current(
+            current.as_ref(),
+            token,
+            scope,
+            "evidence preparation became stale",
+        )?;
         let mut refreshed = subject.clone();
         match &mut refreshed {
             CadCollisionSubject::VendorModel {
@@ -346,7 +373,7 @@ impl Runtime {
             } => {
                 *asset = self
                     .load_collision_evidence(
-                        &self.case_model_delivery,
+                        &self.previews.case_model_delivery,
                         &asset.source_sha256,
                         asset.import_options,
                         StepReadContext {
@@ -378,22 +405,9 @@ impl Runtime {
                     .settings
                     .target_deflection_mm;
                 let key = generated_analysis_cache_key(&scene, &asset.geometry_identity, target);
-                let first = self
-                    .collision_generated_attempts
-                    .borrow_mut()
-                    .insert(key.clone());
-                if first {
-                    self.generated_analysis_cache.borrow_mut().remove(&key);
-                }
-                if !first
-                    && !self.generated_analysis_cache.borrow().contains_key(&key)
-                    && !self.generated_analysis_pending.borrow().contains_key(&key)
-                {
-                    return Err(
-                        "generated evidence preparation already failed in this batch".into(),
-                    );
-                }
+                self.collision.prepare_generated_retry(&key)?;
                 let prepared = self
+                    .collision
                     .generated_analysis_prepared
                     .borrow()
                     .get(&asset.geometry_identity)
@@ -411,20 +425,22 @@ impl Runtime {
             }
             _ => return Err("source evidence cannot be prepared".into()),
         }
-        if !current() || !self.snapshot_current(token, scope) {
-            return Err("evidence preparation became stale after settlement".into());
-        }
+        self.require_collision_current(
+            current.as_ref(),
+            token,
+            scope,
+            "evidence preparation became stale after settlement",
+        )?;
         Ok(refreshed)
     }
 
     pub async fn refine_collision_vendor(
         &self,
         scene: &CadScene,
-        subject: &crate::model_delivery::CadCollisionSubject,
+        subject: &CadCollisionSubject,
         target_deflection_mm: f64,
         is_current: Rc<dyn Fn() -> bool>,
-    ) -> Result<crate::model_delivery::CadCollisionSubject, String> {
-        use crate::model_delivery::CadCollisionSubject;
+    ) -> Result<CadCollisionSubject, String> {
         let CadCollisionSubject::VendorModel {
             id,
             reference,
@@ -437,18 +453,21 @@ impl Runtime {
                 subject.label()
             ));
         };
-        if !is_current() || !self.snapshot_current(scene.token, &scene.scope) {
-            return Err("vendor refinement became stale".into());
-        }
-        let is_current = self.collision_current(is_current);
-        let options = boardstudio_web_host::cad_jobs::CadStepImportOptions {
+        self.require_collision_current(
+            is_current.as_ref(),
+            scene.token,
+            &scene.scope,
+            "vendor refinement became stale",
+        )?;
+        let is_current = self.collision.current_guard(is_current);
+        let options = CadStepImportOptions {
             target_deflection_mm: Some(target_deflection_mm),
             ..asset.import_options
         };
         options.validate()?;
         let evidence = self
             .load_collision_evidence(
-                &self.collision_vendor_refinement,
+                &self.collision.vendor_refinement,
                 &asset.source_sha256,
                 options,
                 StepReadContext {
@@ -473,47 +492,40 @@ impl Runtime {
         scene: &CadScene,
         accuracy: Option<f64>,
         current: Rc<dyn Fn() -> bool>,
-    ) -> (Vec<crate::model_delivery::CadCollisionSubject>, Vec<String>) {
-        use crate::model_delivery::{CadCollisionSubject, IDENTITY_ROW_TRANSFORM_F64};
-        let mut subjects = Vec::new();
-        let mut errors = Vec::new();
+    ) -> (Vec<CadCollisionSubject>, Vec<String>) {
+        let (mut subjects, mut errors) = (Vec::new(), Vec::new());
+        let mut push_body =
+            |id: String, name: String, res: Result<Rc<CadGeneratedAnalysis>, String>| {
+                let analysis = res.map_err(|e| errors.push(format!("{name}: {e}"))).ok();
+                subjects.push(CadCollisionSubject::GeneratedCaseBody {
+                    id,
+                    name,
+                    row_transform_f64: IDENTITY_ROW_TRANSFORM_F64,
+                    analysis,
+                });
+            };
         for body in scene
             .prepared
             .bodies
             .iter()
-            .filter(|body| body.body.id != "pcb-reference")
+            .filter(|b| b.body.id != "pcb-reference")
         {
-            let analysis = match self
+            let res = self
                 .analyze_generated_case_body(scene, &body.body.id, accuracy, current.clone())
-                .await
-            {
-                Ok(analysis) => Some(analysis),
-                Err(error) => {
-                    errors.push(format!("{}: {error}", body.body.name));
-                    None
-                }
-            };
-            subjects.push(CadCollisionSubject::GeneratedCaseBody {
-                id: body.body.id.clone(),
-                name: body.body.name.clone(),
-                row_transform_f64: IDENTITY_ROW_TRANSFORM_F64,
-                analysis,
-            });
+                .await;
+            push_body(body.body.id.clone(), body.body.name.clone(), res);
             if !current() {
                 return (Vec::new(), Vec::new());
             }
         }
-        let pcb_current = {
-            let runtime = self.clone();
-            let current = current.clone();
-            let scene_identity = scene as *const CadScene as usize;
-            Rc::new(move || {
-                current()
-                    && runtime
-                        .cad_scene()
-                        .is_some_and(|scene| Rc::as_ptr(&scene) as usize == scene_identity)
-            })
-        };
+        let scene_identity = scene as *const CadScene as usize;
+        let guard = current.clone();
+        let pcb_current = self.weak_guard(move |runtime| {
+            guard()
+                && runtime
+                    .cad_scene()
+                    .is_some_and(|scene| Rc::as_ptr(&scene) as usize == scene_identity)
+        });
         let pcb = async {
             let physical = self
                 .prepare_physical_step_assembly(
@@ -533,26 +545,15 @@ impl Runtime {
             .await
         }
         .await;
-        let analysis = match pcb {
-            Ok(analysis) if pcb_current() => Some(analysis),
-            Ok(_) => {
-                errors.push("PCB unavailable: physical source preparation became stale".into());
-                None
-            }
-            Err(error) => {
-                errors.push(format!("PCB unavailable: {error}"));
-                None
-            }
+        let pcb_res = match pcb {
+            Ok(analysis) if pcb_current() => Ok(analysis),
+            Ok(_) => Err("unavailable: physical source preparation became stale".into()),
+            Err(error) => Err(format!("unavailable: {error}")),
         };
         if !current() {
             return (Vec::new(), Vec::new());
         }
-        subjects.push(CadCollisionSubject::GeneratedCaseBody {
-            id: "pcb-reference".into(),
-            name: "PCB".into(),
-            row_transform_f64: IDENTITY_ROW_TRANSFORM_F64,
-            analysis,
-        });
+        push_body("pcb-reference".into(), "PCB".into(), pcb_res);
         (subjects, errors)
     }
 
@@ -562,7 +563,7 @@ impl Runtime {
         body_id: &str,
         target_deflection_mm: Option<f64>,
         is_current: Rc<dyn Fn() -> bool>,
-    ) -> Result<Rc<boardstudio_web_host::cad_jobs::CadGeneratedAnalysis>, String> {
+    ) -> Result<Rc<CadGeneratedAnalysis>, String> {
         self.analyze_prepared_generated_body(
             scene,
             &scene.prepared,
@@ -576,25 +577,26 @@ impl Runtime {
     pub(super) async fn analyze_prepared_generated_body(
         &self,
         scene: &CadScene,
-        prepared: &boardstudio_model::model::PreparedCaseAssemblyIR,
+        prepared: &PreparedCaseAssemblyIR,
         body_id: &str,
         target_deflection_mm: Option<f64>,
         is_current: Rc<dyn Fn() -> bool>,
-    ) -> Result<Rc<boardstudio_web_host::cad_jobs::CadGeneratedAnalysis>, String> {
-        use boardstudio_web_host::cad_jobs::{
-            CadGeneratedAnalysisRequest, generated_geometry_identity,
-        };
-        let is_current = self.collision_current(is_current);
+    ) -> Result<Rc<CadGeneratedAnalysis>, String> {
+        let is_current = self.collision.current_guard(is_current);
         let revision = scene.snapshot.document.revision;
-        if !is_current()
-            || !scene.exact
-            || !self.snapshot_current(scene.token, &scene.scope)
+        if !scene.exact
             || !self
                 .cad_scene()
                 .is_some_and(|current| std::ptr::eq(current.as_ref(), scene))
         {
             return Err("generated analysis requires the current exact scene".into());
         }
+        self.require_collision_current(
+            is_current.as_ref(),
+            scene.token,
+            &scene.scope,
+            "generated analysis requires the current exact scene",
+        )?;
         let body = prepared
             .bodies
             .iter()
@@ -605,47 +607,35 @@ impl Runtime {
             geometry_identity: generated_geometry_identity(body)?,
             target_deflection_mm,
         };
-        boardstudio_web_host::cad_jobs::validate_generated_analysis_request(
-            Some(prepared),
-            revision,
-            &metadata,
-        )?;
+        validate_generated_analysis_request(Some(prepared), revision, &metadata)?;
         let cache_key =
             generated_analysis_cache_key(scene, &metadata.geometry_identity, target_deflection_mm);
-        if let Some(cached) = self.generated_analysis_cache.borrow().get(&cache_key) {
-            boardstudio_web_host::cad_jobs::validate_generated_analysis(
-                &metadata, revision, cached,
-            )?;
+        if let Some(cached) = self
+            .collision
+            .generated_analysis_cache
+            .borrow()
+            .get(&cache_key)
+        {
+            validate_generated_analysis(&metadata, revision, cached)?;
             return Ok(cached.clone());
         }
         let worker = self.model_worker(&scene.scope).await?;
-        if !is_current() || !self.snapshot_current(scene.token, &scene.scope) {
-            return Err("generated analysis became stale before dispatch".into());
-        }
-        let receiver = {
-            let mut pending = self.generated_analysis_pending.borrow_mut();
-            if pending
-                .get(&cache_key)
-                .is_some_and(|entry| entry.batch != self.collision_batch.get())
-                && let Some(old) = pending.remove(&cache_key)
-            {
-                for waiter in old.waiters {
-                    let _ = waiter.send(Err("generated analysis batch was retired".into()));
-                }
-            }
-            pending.get_mut(&cache_key).map(|pending| {
-                let (sender, receiver) = futures_channel::oneshot::channel();
-                pending.waiters.push(sender);
-                receiver
-            })
-        };
-        if let Some(receiver) = receiver {
+        self.require_collision_current(
+            is_current.as_ref(),
+            scene.token,
+            &scene.scope,
+            "generated analysis became stale before dispatch",
+        )?;
+        if let Some(receiver) = self.collision.join_or_retire_pending(&cache_key) {
             let result = receiver
                 .await
                 .map_err(|_| "generated analysis task was abandoned")?;
-            if !is_current() || !self.snapshot_current(scene.token, &scene.scope) {
-                return Err("joined generated analysis became stale".into());
-            }
+            self.require_collision_current(
+                is_current.as_ref(),
+                scene.token,
+                &scene.scope,
+                "joined generated analysis became stale",
+            )?;
             return result;
         }
         let identity = super::export_bytes::snapshot_identity(&scene.snapshot, &scene.scope);
@@ -658,93 +648,51 @@ impl Runtime {
                 CadOperation::AnalyzeGeneratedBody,
             )
         };
-        self.native_model_jobs
+        self.collision
+            .generated_analysis_pending
             .borrow_mut()
-            .insert(request.job_id.clone());
-        self.generated_analysis_pending.borrow_mut().insert(
-            cache_key.clone(),
-            PendingGeneratedAnalysis {
-                task: request.job_id.clone(),
-                batch: self.collision_batch.get(),
-                waiters: Vec::new(),
-            },
-        );
+            .insert(
+                cache_key.clone(),
+                PendingGeneratedAnalysis {
+                    task: request.job_id.clone(),
+                    batch: self.collision.batch.get(),
+                    waiters: Vec::new(),
+                },
+            );
         let result: GeneratedAnalysisResult = async {
-            let reply = worker.request(&request).await;
-            let active = self.native_model_jobs.borrow_mut().remove(&request.job_id);
-            let reply = reply.map_err(|error| error.to_string())?;
-            if !active
-                || !is_current()
-                || !self.snapshot_current(scene.token, &scene.scope)
-                || !self
-                    .cad_scene()
-                    .is_some_and(|current| std::ptr::eq(current.as_ref(), scene))
-            {
-                return Err("generated analysis became stale after dispatch".into());
-            }
+            let reply = self
+                .run_tracked_cad_job(
+                    &worker,
+                    &request,
+                    false,
+                    false,
+                    "generated analysis became stale after dispatch",
+                    || {
+                        is_current()
+                            && self.snapshot_current(scene.token, &scene.scope)
+                            && self
+                                .cad_scene()
+                                .is_some_and(|current| std::ptr::eq(current.as_ref(), scene))
+                    },
+                )
+                .await?;
             let result =
                 validate_reply(&request, reply, &identity).map_err(|error| format!("{error:?}"))?;
-            let analysis = Rc::new(
+            Ok(Rc::new(
                 result
                     .generated_analysis
                     .ok_or("generated analysis returned no payload")?,
-            );
-            Ok(analysis)
+            ))
         }
         .await;
-        let pending = self
-            .generated_analysis_pending
-            .borrow_mut()
-            .remove(&cache_key)
-            .ok_or("generated task lost settlement authority")?;
         if result.is_err() {
             let _ = worker.cancel(&request.job_id);
         }
-        if pending.task != request.job_id {
-            self.generated_analysis_pending
-                .borrow_mut()
-                .insert(cache_key, pending);
-            return Err("generated task was superseded before settlement".into());
-        }
-        for waiter in pending.waiters {
-            let _ = waiter.send(result.clone());
-        }
-        let analysis = result?;
-        let mut cache = self.generated_analysis_cache.borrow_mut();
-        let bytes = |asset: &boardstudio_web_host::cad_jobs::CadGeneratedAnalysis| {
-            asset.surface_positions_mm_f64.len() * 8
-                + asset.triangle_face_occurrence_indices.len() * 4
-        };
-        if cache.len() >= 64
-            || cache.values().map(|asset| bytes(asset)).sum::<usize>() + bytes(&analysis)
-                > 64 * 1024 * 1024
-        {
-            cache.clear();
-            self.generated_analysis_prepared.borrow_mut().clear();
-        }
-        self.generated_analysis_prepared.borrow_mut().insert(
-            analysis.geometry_identity.clone(),
-            boardstudio_model::model::PreparedCaseAssemblyIR {
-                revision,
-                bodies: vec![body.clone()],
-            },
-        );
-        cache.insert(cache_key, analysis.clone());
+        let analysis = self
+            .collision
+            .settle_pending(cache_key.clone(), &request.job_id, result)?;
+        self.collision
+            .store_analysis(cache_key, revision, body, analysis.clone());
         Ok(analysis)
-    }
-}
-
-fn scoped_snapshot_identity(
-    scope: &Scope,
-    token: SnapshotToken,
-    revision: u64,
-) -> CadSnapshotIdentity {
-    CadSnapshotIdentity {
-        token: token.0,
-        session_epoch: scope.session_epoch.0,
-        document_id: scope.document_id.clone(),
-        board_id: scope.board_id.clone(),
-        instance_id: scope.instance_id.clone(),
-        revision,
     }
 }

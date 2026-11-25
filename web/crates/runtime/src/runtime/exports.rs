@@ -49,9 +49,9 @@ impl Runtime {
         }
         let operation_id = self.operation();
         if kind == ExportKind::Firmware {
-            self.latest_firmware_export.set(Some(operation_id));
+            self.workers.latest_firmware_export.set(Some(operation_id));
         }
-        self.exports.borrow_mut().insert(
+        self.workers.exports.borrow_mut().insert(
             operation_id,
             ExportState {
                 kind,
@@ -76,10 +76,8 @@ impl Runtime {
             &snapshot.scene,
             &scope.board_id,
         ) {
-            self.apply_report(RuntimeReport::alert(
-                "Resolve authored case findings for the selected board before export.",
-            ));
-            return;
+            return self
+                .alert("Resolve authored case findings for the selected board before export.");
         }
         self.start_export(ExportKind::Step, &snapshot, scope);
     }
@@ -91,18 +89,16 @@ impl Runtime {
             return;
         };
         if let Err(error) = self.ensure_keycaps_source_current(&snapshot, &scope) {
-            self.apply_report(RuntimeReport::alert(error));
-            return;
+            return self.alert(error);
         }
         self.start_export(ExportKind::KeycapsStl, &snapshot, scope);
     }
 
     pub fn export_mechanical(self: &Rc<Self>) {
         if self.mechanical_mount_initialization_pending() {
-            self.apply_report(RuntimeReport::alert(
+            return self.alert(
                 "Finish preparing mounting locations before exporting the mechanical assembly.",
-            ));
-            return;
+            );
         }
         let Some((snapshot, scope)) = self.require_accepted_scope(Some(
             "Select a physical board before exporting the mechanical assembly.",
@@ -110,10 +106,9 @@ impl Runtime {
             return;
         };
         if snapshot.scene.revision != snapshot.document.revision {
-            self.apply_report(RuntimeReport::alert(
+            return self.alert(
                 "The selected board is still resolving; export the current revision again.",
-            ));
-            return;
+            );
         }
         let exact_generation = self.with_model(|model| {
             matches!(
@@ -128,16 +123,14 @@ impl Runtime {
                 && cad.mechanical.as_ref().is_some_and(|assembly| {
                     assembly.revision == snapshot.document.revision
                         && !assembly.generation_blocked
-                        && !assembly.diagnostics.iter().any(|finding| {
-                            finding.severity == boardstudio_model::model::Severity::Error
-                        })
+                        && !assembly
+                            .diagnostics
+                            .iter()
+                            .any(|f| f.severity == Severity::Error)
                 })
         });
         if !exact_generation || !exact_scene_ready {
-            self.apply_report(RuntimeReport::alert(
-                "Update the current mechanical preview before export.",
-            ));
-            return;
+            return self.alert("Update the current mechanical preview before export.");
         }
         let instance_suffix = match scope.instance_id.as_deref() {
             Some(instance_id) => {
@@ -147,10 +140,8 @@ impl Runtime {
                         .iter()
                         .find(|item| item.id == instance_id && item.board_id == scope.board_id)
                 }) else {
-                    self.apply_report(RuntimeReport::alert(
-                        "The selected mechanical instance is no longer in this project.",
-                    ));
-                    return;
+                    return self
+                        .alert("The selected mechanical instance is no longer in this project.");
                 };
                 format!("-{}", mechanical_filename_component(&instance.name))
             }
@@ -183,10 +174,7 @@ impl Runtime {
             return;
         };
         if snapshot.document.definitions.is_empty() {
-            self.apply_report(RuntimeReport::alert(
-                "Add a component definition before exporting footprints.",
-            ));
-            return;
+            return self.alert("Add a component definition before exporting footprints.");
         }
         self.start_export(ExportKind::Footprints, &snapshot, scope);
     }
@@ -201,18 +189,15 @@ impl Runtime {
             .document
             .boards
             .iter()
-            .any(|board| board.id == scope.board_id);
+            .any(|b| b.id == scope.board_id);
         let pcb_ready = snapshot
             .scene
             .board_readiness
             .iter()
-            .find(|readiness| readiness.board_id == scope.board_id)
-            .map_or(snapshot.scene.readiness.pcb, |readiness| readiness.pcb);
+            .find(|r| r.board_id == scope.board_id)
+            .map_or(snapshot.scene.readiness.pcb, |r| r.pcb);
         if !board_exists || !pcb_ready {
-            self.apply_report(RuntimeReport::alert(
-                "Resolve PCB findings before exporting this board.",
-            ));
-            return;
+            return self.alert("Resolve PCB findings before exporting this board.");
         }
         self.start_export(ExportKind::PcbHandoff { draft }, &snapshot, scope);
     }
@@ -230,22 +215,18 @@ impl Runtime {
         );
     }
 
-    pub fn export_board_outline(
-        self: &Rc<Self>,
-        format: boardstudio_model::model::OutlineExportFormat,
-    ) {
+    pub fn export_board_outline(self: &Rc<Self>, format: OutlineExportFormat) {
         let Some((snapshot, scope)) =
             self.require_accepted_scope(Some("Select a board before outline export."))
         else {
             return;
         };
         if let Err(error) = outline_geometry(&snapshot, &scope) {
-            self.apply_report(RuntimeReport::alert(error));
-            return;
+            return self.alert(error);
         }
         self.start_export(
             ExportKind::BoardOutline {
-                dxf: matches!(format, boardstudio_model::model::OutlineExportFormat::Dxf),
+                dxf: matches!(format, OutlineExportFormat::Dxf),
             },
             &snapshot,
             scope,
@@ -262,14 +243,11 @@ impl Runtime {
             .borrow()
             .export_is_current(operation_id, token, scope)
             && self
+                .workers
                 .exports
                 .borrow()
                 .get(&operation_id)
                 .is_some_and(|state| state.token == token && &state.scope == scope)
-    }
-
-    pub(super) fn export_source_is_current(&self, state: &ExportState) -> bool {
-        self.snapshot_current(state.token, &state.scope)
     }
 
     pub(super) fn snapshot_current(&self, token: SnapshotToken, scope: &Scope) -> bool {
@@ -295,19 +273,19 @@ impl Runtime {
         snapshot: AcceptedSnapshot,
     ) -> Vec<Effect> {
         let cancelled = Rc::new(Cell::new(false));
-        self.cad_jobs.borrow_mut().insert(job_id, cancelled.clone());
+        self.workers
+            .cad_jobs
+            .borrow_mut()
+            .insert(job_id, cancelled.clone());
         let result = self
             .generate_current(job_id, &scope, &snapshot, &cancelled)
             .await;
-        self.cad_jobs.borrow_mut().remove(&job_id);
+        self.workers.cad_jobs.borrow_mut().remove(&job_id);
         let current_job = self.with_model(|model| matches!(model.generation,
             boardstudio_application::GenerationStatus::Preparing { job_id: active }
             | boardstudio_application::GenerationStatus::Running { job_id: active } if active == job_id));
-        if result.is_err()
-            && current_job
-            && let Some((_, worker)) = self.cad_worker.borrow_mut().take()
-        {
-            worker.close();
+        if result.is_err() && current_job {
+            state::CadWorkerPool::close_slot(&self.workers.cad_worker);
         }
         match result {
             Ok(()) => self.complete(Completion::GenerationFinished {
@@ -354,7 +332,8 @@ impl Runtime {
         let prepared = prepare_captured_case(snapshot, scope, false)?;
         guard()?;
         let worker = self
-            .case_cad_worker(scope, false)
+            .workers
+            .case_worker(scope, false)
             .map_err(CadJobError::Failed)?;
         worker
             .ready()
@@ -381,7 +360,7 @@ impl Runtime {
             let mut result = validate_reply(&request, reply, &prepared.identity)?;
             // Renderer retention needs meshes only; manufacturing exports have their own worker.
             result.step = Vec::new();
-            *self.cad_scene.borrow_mut() = Some(Rc::new(CadScene {
+            *self.previews.cad_scene.borrow_mut() = Some(Rc::new(CadScene {
                 scope: scope.clone(),
                 token: snapshot.token,
                 snapshot: snapshot.clone(),

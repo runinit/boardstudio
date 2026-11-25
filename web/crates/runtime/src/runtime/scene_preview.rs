@@ -6,14 +6,14 @@ impl Runtime {
         let current_scope = self.scope()?;
         let accepted = self.accepted_snapshot()?;
         crate::case_generation_lifecycle::current_cad_scene(
-            &mut self.cad_scene.borrow_mut(),
+            &mut self.previews.cad_scene.borrow_mut(),
             &current_scope,
             &accepted,
         )
     }
 
     pub fn case_gesture_preview_scene(&self, source: &CadScene) -> Option<Rc<CadScene>> {
-        let owner = self.case_gesture_preview.borrow().active_owner()?;
+        let owner = self.previews.case_gesture_preview.borrow().active_owner()?;
         if !self.case_gesture_preview_is_current(&owner)
             || owner.scope != source.scope
             || owner.snapshot_token != source.token
@@ -21,15 +21,17 @@ impl Runtime {
         {
             return None;
         }
-        self.case_gesture_preview
-            .borrow()
-            .scene(&owner.scope, owner.snapshot_token, owner.revision)
+        self.previews.case_gesture_preview.borrow().scene(
+            &owner.scope,
+            owner.snapshot_token,
+            owner.revision,
+        )
     }
 
     pub fn case_gesture_preview_message(&self) -> Option<String> {
-        let owner = self.case_gesture_preview.borrow().active_owner()?;
+        let owner = self.previews.case_gesture_preview.borrow().active_owner()?;
         self.case_gesture_preview_is_current(&owner)
-            .then(|| self.case_gesture_preview.borrow().message(&owner))
+            .then(|| self.previews.case_gesture_preview.borrow().message(&owner))
             .flatten()
     }
 
@@ -42,7 +44,7 @@ impl Runtime {
         token: SnapshotToken,
         revision: u64,
         draft_document: ProjectDoc,
-    ) -> Option<crate::case_gesture_preview::CaseGesturePreviewOwner> {
+    ) -> Option<CaseGesturePreviewOwner> {
         let accepted = self.accepted_snapshot()?;
         if !self.snapshot_current(token, &scope)
             || accepted.document.revision != revision
@@ -56,16 +58,24 @@ impl Runtime {
         // the last accepted provisional scene for display. Retiring only the
         // worker job here also makes its eventual reply stale without ending
         // the gesture overlay itself.
-        if let Some(previous) = self.case_gesture_preview.borrow().active_owner() {
-            self.cancel_case_gesture_preview_job(&previous);
+        if let Some(previous) = self.previews.case_gesture_preview.borrow().active_owner()
+            && let Some((_, job)) = self
+                .previews
+                .case_gesture_preview_job
+                .borrow_mut()
+                .take_if(|(current, _)| current == &previous)
+        {
+            self.workers.cancel_case_job(&job);
         }
         let owner = self
+            .previews
             .case_gesture_preview
             .borrow_mut()
             .begin(scope.clone(), token, revision)
             .ok()?;
         let job_id = format!("case-gesture-{}-{}-{}", token.0, revision, owner.generation);
-        *self.case_gesture_preview_job.borrow_mut() = Some((owner.clone(), job_id.clone()));
+        *self.previews.case_gesture_preview_job.borrow_mut() =
+            Some((owner.clone(), job_id.clone()));
         let mut draft_snapshot = accepted;
         draft_snapshot.document = std::sync::Arc::new(draft_document);
         self.changed();
@@ -83,19 +93,15 @@ impl Runtime {
                     worker_job_id.clone(),
                 )
                 .await;
-            if runtime
+            let _ = runtime
+                .previews
                 .case_gesture_preview_job
-                .borrow()
-                .as_ref()
-                .is_some_and(|(active, active_job)| {
-                    active == &task_owner && active_job == &worker_job_id
-                })
-            {
-                runtime.case_gesture_preview_job.borrow_mut().take();
-            }
+                .borrow_mut()
+                .take_if(|(current, _)| current == &task_owner);
             match result {
                 Ok(scene) if runtime.case_gesture_preview_is_current(&task_owner) => {
                     runtime
+                        .previews
                         .case_gesture_preview
                         .borrow_mut()
                         .publish(&task_owner, Rc::new(scene));
@@ -103,6 +109,7 @@ impl Runtime {
                 }
                 Err(error) if runtime.case_gesture_preview_is_current(&task_owner) => {
                     runtime
+                        .previews
                         .case_gesture_preview
                         .borrow_mut()
                         .fail(&task_owner, error);
@@ -116,7 +123,7 @@ impl Runtime {
 
     pub(super) async fn prepare_case_gesture_preview(
         self: &Rc<Self>,
-        owner: crate::case_gesture_preview::CaseGesturePreviewOwner,
+        owner: CaseGesturePreviewOwner,
         snapshot: AcceptedSnapshot,
         job_id: String,
     ) -> Result<CadScene, String> {
@@ -135,7 +142,7 @@ impl Runtime {
         if !is_current() {
             return Err("Case gesture preview was superseded".into());
         }
-        let worker = self.case_cad_worker(&owner.scope, true)?;
+        let worker = self.workers.case_worker(&owner.scope, true)?;
         worker.ready().await.map_err(|error| error.to_string())?;
         if !is_current() {
             let _ = worker.cancel(&job_id);
@@ -174,38 +181,41 @@ impl Runtime {
         })
     }
 
-    pub fn native_case_preview(&self) -> Option<Rc<crate::case_preview::NativePreviewSnapshot>> {
-        self.native_case_preview.published().filter(|preview| {
+    pub fn native_case_preview(&self) -> Option<Rc<NativePreviewSnapshot>> {
+        self.previews.native_case_preview.published_if(|preview| {
             preview.lease.matches(&preview.owner)
                 && self.snapshot_current(preview.owner.snapshot_token, &preview.owner.scope)
         })
     }
 
     pub fn native_case_preview_pending(&self) -> bool {
-        self.native_case_preview.pending().is_some_and(|lease| {
-            lease.is_active() && self.preview_owner_is_current(lease.identity())
-        })
+        self.previews
+            .native_case_preview
+            .pending_if(|owner| self.preview_owner_is_current(owner))
     }
 
     pub fn native_case_preview_error(&self) -> Option<String> {
-        self.native_case_preview
+        self.previews
+            .native_case_preview
             .current_error(|owner| self.preview_owner_is_current(owner))
     }
 
     pub fn native_case_preview_key(&self) -> Option<(Scope, SnapshotToken, u64)> {
         let scope = self.scope()?;
         let accepted = self.accepted_snapshot()?;
-        (scope.session_epoch == accepted.session_epoch
-            && scope.document_id == accepted.document.id
-            && accepted.scene.revision == accepted.document.revision)
-            .then_some((scope, accepted.token, accepted.document.revision))
+        crate::model_delivery::accepted_matches_scope(&accepted, &scope).then_some((
+            scope,
+            accepted.token,
+            accepted.document.revision,
+        ))
     }
 
     pub fn native_model_delivery(
         &self,
-        preview: &crate::case_preview::NativePreviewSnapshot,
-    ) -> Option<crate::model_delivery::ModelDeliveryRows> {
-        self.native_model_delivery
+        preview: &NativePreviewSnapshot,
+    ) -> Option<ModelDeliveryRows> {
+        self.previews
+            .native_model_delivery
             .borrow()
             .published
             .as_ref()
@@ -218,19 +228,14 @@ impl Runtime {
     /// React's board-first / Promise.all success behavior.
     pub async fn deliver_native_case_models(
         self: &Rc<Self>,
-        preview: Rc<crate::case_preview::NativePreviewSnapshot>,
+        preview: Rc<NativePreviewSnapshot>,
     ) -> Result<(), String> {
         if !self.native_preview_snapshot_is_current(&preview) {
             return Ok(());
         }
-        let source_is_current = {
-            let weak = Rc::downgrade(self);
-            let preview = preview.clone();
-            Rc::new(move || {
-                weak.upgrade()
-                    .is_some_and(|runtime| runtime.native_preview_snapshot_is_current(&preview))
-            }) as Rc<dyn Fn() -> bool>
-        };
+        let guarded = preview.clone();
+        let source_is_current =
+            self.weak_guard(move |runtime| runtime.native_preview_snapshot_is_current(&guarded));
         let batch = self.preview_model_batch(
             &preview.owner.scope,
             preview.owner.snapshot_token,
@@ -239,7 +244,7 @@ impl Runtime {
             source_is_current,
         );
         let Some(bundled_ids_by_path) = resolve_native_model_paths(
-            &self.native_model_delivery,
+            &self.previews.native_model_delivery,
             &preview.owner,
             unique_model_paths(&preview.preview.models),
             || self.native_preview_snapshot_is_current(&preview),
@@ -261,7 +266,7 @@ impl Runtime {
                 &bundled_ids_by_path,
             )
             .await;
-        let mut state = self.native_model_delivery.borrow_mut();
+        let mut state = self.previews.native_model_delivery.borrow_mut();
         if state.pending.as_ref() == Some(&preview.owner) {
             state.pending = None;
         }
@@ -282,7 +287,7 @@ impl Runtime {
 
     pub(super) fn native_preview_snapshot_is_current(
         &self,
-        expected: &crate::case_preview::NativePreviewSnapshot,
+        expected: &NativePreviewSnapshot,
     ) -> bool {
         self.native_case_preview().is_some_and(|current| {
             current.owner == expected.owner && Rc::ptr_eq(&current.lease, &expected.lease)
@@ -295,62 +300,19 @@ impl Runtime {
         token: SnapshotToken,
         revision: u64,
         is_current: Rc<dyn Fn() -> bool>,
-    ) -> crate::model_delivery::ModelDeliveryPorts {
-        use crate::model_delivery::{
-            MeshArrays, ModelAssetSource, ModelDeliveryPorts, ModelFuture, ResolvedModelAsset,
-            VerifiedModelBytes,
-        };
+    ) -> ModelDeliveryPorts {
         let weak = Rc::downgrade(self);
-        let scope_for_load = scope.clone();
-        let current_for_load = is_current.clone();
+        let scope_load = scope.clone();
+        let current_load = is_current.clone();
         let load_verified_bytes = Rc::new(
             move |asset: ResolvedModelAsset| -> ModelFuture<Option<VerifiedModelBytes>> {
-                let weak = weak.clone();
-                let scope = scope_for_load.clone();
-                let is_current = current_for_load.clone();
-                Box::pin(async move {
-                    let sha256 = asset.sha256.clone();
-                    let runtime = weak
-                        .upgrade()
-                        .ok_or_else(|| "Model runtime was closed".to_owned())?;
-                    if !is_current() {
-                        return Err("Model asset request became stale before loading".into());
-                    }
-                    let packaged = matches!(asset.source, ModelAssetSource::Packaged { .. });
-                    let mut cache_packaged = false;
-                    let bytes = if packaged {
-                        let cached = runtime.assets.borrow().get(&sha256).cloned();
-                        if cached.is_some() {
-                            cached
-                        } else {
-                            if packaged_model_asset(&asset.id).as_ref() != Some(&asset) {
-                                return Err(
-                                    "Packaged model descriptor no longer matches the catalogue"
-                                        .into(),
-                                );
-                            }
-                            cache_packaged = true;
-                            Some(crate::bundled_models::bundled_model_bytes(&asset.id).await?)
-                        }
-                    } else {
-                        runtime.load_document_asset(&sha256).await?
-                    };
-                    if !is_current() || !runtime.snapshot_current(token, &scope) {
-                        return Err("Model asset request became stale after loading".into());
-                    }
-                    let Some(bytes) = bytes else {
-                        return Ok(None);
-                    };
-                    let verified = VerifiedModelBytes::verify(bytes.clone(), &sha256)?;
-                    let verified = match asset.source {
-                        ModelAssetSource::Packaged { .. } => verified.with_packaged_source(),
-                        ModelAssetSource::Document => verified,
-                    };
-                    if cache_packaged {
-                        runtime.assets.borrow_mut().insert(sha256, bytes);
-                    }
-                    Ok(Some(verified))
-                })
+                Box::pin(load_verified_model_asset(
+                    weak.clone(),
+                    asset,
+                    scope_load.clone(),
+                    token,
+                    current_load.clone(),
+                ))
             },
         );
         let decode_stl = Rc::new(|bytes: VerifiedModelBytes| -> ModelFuture<MeshArrays> {
@@ -366,11 +328,9 @@ impl Runtime {
         let weak = Rc::downgrade(self);
         let read_step = Rc::new(
             move |bytes: VerifiedModelBytes,
-                  owner: crate::model_delivery::ModelOwnerIdentity|
+                  owner: ModelOwnerIdentity|
                   -> ModelFuture<MeshArrays> {
-                let weak = weak.clone();
-                let scope = scope.clone();
-                let is_current = is_current.clone();
+                let (weak, scope, is_current) = (weak.clone(), scope.clone(), is_current.clone());
                 Box::pin(async move {
                     if !owner.is_current(token) || !is_current() {
                         return Err("STEP model request became stale before reading".into());
@@ -378,18 +338,15 @@ impl Runtime {
                     let runtime = weak
                         .upgrade()
                         .ok_or_else(|| "Model runtime was closed".to_owned())?;
+                    let ctx = StepReadContext {
+                        scope,
+                        token,
+                        revision,
+                        is_current,
+                        collision: false,
+                    };
                     runtime
-                        .read_step_model(
-                            bytes,
-                            Default::default(),
-                            StepReadContext {
-                                scope,
-                                token,
-                                revision,
-                                is_current,
-                                collision: false,
-                            },
-                        )
+                        .read_step_model(bytes, Default::default(), ctx)
                         .await
                 })
             },
@@ -401,6 +358,153 @@ impl Runtime {
             read_step,
         }
     }
+}
+
+async fn load_verified_model_asset(
+    weak: Weak<Runtime>,
+    asset: ResolvedModelAsset,
+    scope: Scope,
+    token: SnapshotToken,
+    is_current: Rc<dyn Fn() -> bool>,
+) -> Result<Option<VerifiedModelBytes>, String> {
+    let sha256 = asset.sha256.clone();
+    let runtime = weak
+        .upgrade()
+        .ok_or_else(|| "Model runtime was closed".to_owned())?;
+    if !is_current() {
+        return Err("Model asset request became stale before loading".into());
+    }
+    let packaged = matches!(asset.source, ModelAssetSource::Packaged { .. });
+    let mut cache_packaged = false;
+    let bytes = if packaged {
+        let cached = runtime.storage.assets.borrow().get(&sha256).cloned();
+        if cached.is_some() {
+            cached
+        } else {
+            if packaged_model_asset(&asset.id).as_ref() != Some(&asset) {
+                return Err("Packaged model descriptor no longer matches the catalogue".into());
+            }
+            cache_packaged = true;
+            Some(crate::bundled_models::bundled_model_bytes(&asset.id).await?)
+        }
+    } else {
+        runtime.load_document_asset(&sha256).await?
+    };
+    if !is_current() || !runtime.snapshot_current(token, &scope) {
+        return Err("Model asset request became stale after loading".into());
+    }
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let verified = VerifiedModelBytes::verify(bytes.clone(), &sha256)?;
+    let verified = if packaged {
+        verified.with_packaged_source()
+    } else {
+        verified
+    };
+    if cache_packaged {
+        runtime.storage.assets.borrow_mut().insert(sha256, bytes);
+    }
+    Ok(Some(verified))
+}
+
+pub(super) struct BoardPreviewTarget<'a> {
+    pub(super) request: &'a BoardPreviewRequest,
+    pub(super) scope: &'a Scope,
+    pub(super) generation: u64,
+    pub(super) operation: u64,
+    pub(super) revision: u64,
+    pub(super) prefix: &'a str,
+    pub(super) label: &'a str,
+}
+
+impl Runtime {
+    pub(super) async fn execute_and_settle_preview<Id, Snapshot>(
+        &self,
+        slot: &PreviewSlot<Id, Snapshot>,
+        lease: &Rc<PreviewLease<Id>>,
+        target: BoardPreviewTarget<'_>,
+        is_current: Rc<dyn Fn() -> bool>,
+        accept: impl FnOnce(PcbPreview) -> Result<Snapshot, String>,
+    ) -> Result<(), (bool, String)>
+    where
+        Id: Clone + PartialEq,
+        Snapshot: PreviewSnapshot<Id>,
+    {
+        let (label, generation) = (target.label, target.generation);
+        let result = match target.request {
+            BoardPreviewRequest::Authored(prepare) => self.run_preview_pipeline(
+                prepare.as_ref().clone(),
+                target.operation,
+                target.scope.clone(),
+                generation,
+                is_current.clone(),
+            ),
+            BoardPreviewRequest::Imported { asset, .. } => {
+                let request_id = format!("{}-{}-imported", target.prefix, target.operation);
+                self.run_imported_board_preview(
+                    asset,
+                    request_id,
+                    target.revision,
+                    is_current.clone(),
+                )
+                .await
+            }
+        }
+        .and_then(accept);
+        match result {
+            Ok(snapshot) => {
+                let cancelled = format!("{label} preview owner was cancelled before publication");
+                if is_current() {
+                    slot.publish(snapshot, generation, &cancelled)
+                        .map_err(|e| (false, e))
+                } else {
+                    snapshot.source().1.invalidate();
+                    Err((
+                        false,
+                        format!("{label} preview result became stale before publication"),
+                    ))
+                }
+            }
+            Err(error) => {
+                let current = is_current();
+                if current {
+                    slot.fail(lease, error.clone());
+                } else {
+                    lease.invalidate();
+                }
+                Err((current, error))
+            }
+        }
+    }
+
+    pub(super) fn capture_slot<Id: PartialEq, Snapshot: PreviewSnapshot<Id>, C>(
+        &self,
+        slot: &PreviewSlot<Id, Snapshot>,
+        accepted: &AcceptedSnapshot,
+        names: (&str, &str),
+        fallback: impl FnOnce(u64, String) -> Id,
+        capture: impl FnOnce(u64, String) -> Result<C, String>,
+    ) -> Result<(u64, C), String> {
+        let generation = slot.next_generation(names.1)?;
+        let fail = |hint, error: String| {
+            slot.fail_before_begin(fallback(generation, hint), error.clone());
+            self.changed();
+            Err(error)
+        };
+        let op = match self.next_safe_operation("Preview operation identity") {
+            Ok(op) => op,
+            Err(error) => return fail(String::new(), error),
+        };
+        let token = format!(
+            "{}-{}-{}-{op}",
+            names.0, accepted.token.0, accepted.document.revision
+        );
+        match capture(generation, token.clone()) {
+            Ok(captured) => Ok((op, captured)),
+            Err(error) => fail(token, error),
+        }
+    }
 
     pub async fn prepare_native_case_preview(
         self: &Rc<Self>,
@@ -408,76 +512,60 @@ impl Runtime {
         expected_token: SnapshotToken,
         expected_revision: u64,
     ) -> Result<(), String> {
-        let accepted = self
-            .accepted_snapshot()
-            .ok_or_else(|| "No accepted project is available for Case preview".to_owned())?;
-        if !self.snapshot_current(expected_token, &expected_scope)
-            || accepted.document.revision != expected_revision
-        {
-            return Err("The accepted Case preview source changed before preparation".into());
-        }
-        if self.native_case_preview().is_some() {
+        let accepted =
+            self.accepted_for_preview(&expected_scope, expected_token, expected_revision, "Case")?;
+        if self.native_case_preview().is_some() || self.native_case_preview_pending() {
             return Ok(());
         }
-        if self.native_case_preview_pending() {
-            return Ok(());
-        }
-
-        let generation = self
-            .native_case_preview
-            .next_generation("Case preview generation identity exhausted")?;
-        let operation = self.operation().0;
-        if operation == 0 || operation > MAX_SAFE_INTEGER {
-            return Err("Case preview request identity is outside the safe integer range".into());
-        }
-        let request_token = format!(
-            "case-preview-{}-{}-{}",
-            expected_token.0, expected_revision, operation
-        );
-        let capture = match crate::case_preview::capture_native_preview(
+        let (operation, capture) = self.capture_slot(
+            &self.previews.native_case_preview,
             &accepted,
-            &expected_scope,
-            generation,
-            request_token.clone(),
-        ) {
-            Ok(capture) => capture,
-            Err(error) => {
-                let owner = crate::case_preview::CasePreviewOwnerIdentity::capture(
+            ("case-preview", "Case preview generation identity exhausted"),
+            |generation, tok| {
+                CasePreviewOwnerIdentity::capture(&accepted, &expected_scope, generation, tok)
+            },
+            |generation, tok| {
+                crate::case_preview::capture_native_preview(
                     &accepted,
                     &expected_scope,
                     generation,
-                    request_token,
-                );
-                self.native_case_preview
-                    .fail_before_begin(owner, error.clone());
-                self.changed();
-                return Err(error);
-            }
-        };
+                    tok,
+                )
+            },
+        )?;
         self.set_native_preview_pending(capture.lease.clone());
-        let result = self
-            .run_native_case_preview(capture.clone(), operation)
-            .await;
-        match result {
-            Ok(preview) if self.preview_owner_is_current(&preview.owner) => {
-                let generation = preview.owner.projection_generation;
-                self.native_case_preview.publish(
-                    preview,
-                    generation,
-                    "The Case preview owner was cancelled before publication",
-                )?;
+        let (owner, lease) = (capture.owner.clone(), capture.lease.clone());
+        let is_current = self.weak_guard(move |runtime| {
+            runtime.preview_owner_is_current(&owner)
+                && runtime.previews.native_case_preview.owns(&owner)
+                && lease.matches(&owner)
+        });
+        let target = BoardPreviewTarget {
+            request: &capture.request,
+            scope: &capture.owner.scope,
+            generation: capture.owner.projection_generation,
+            operation,
+            revision: capture.document.revision,
+            prefix: "case-preview",
+            label: "Case",
+        };
+        let cap = capture.clone();
+        match self
+            .execute_and_settle_preview(
+                &self.previews.native_case_preview,
+                &capture.lease,
+                target,
+                is_current,
+                move |preview| crate::case_preview::accept_native_preview(cap, preview),
+            )
+            .await
+        {
+            Ok(()) => {
                 self.changed();
                 Ok(())
             }
-            Ok(preview) => {
-                preview.lease.invalidate();
-                Err("The Case preview result became stale before publication".into())
-            }
-            Err(error) => {
-                let is_current = self.preview_owner_is_current(&capture.owner);
-                capture.lease.invalidate();
-                if is_current {
-                    self.native_case_preview.fail(&capture.lease, error.clone());
+            Err((current, error)) => {
+                if current {
                     self.report(format!("Case board preview failed: {error}"));
                 }
                 Err(error)
@@ -491,25 +579,21 @@ impl Runtime {
     /// accepted project changes.
     pub async fn prepare_parts_library_preview(
         self: &Rc<Self>,
-        capture: crate::parts_preview::PartsPreviewCapture,
-    ) -> Result<crate::parts_preview::PartsPreviewSnapshot, String> {
+        capture: PartsPreviewCapture,
+    ) -> Result<PartsPreviewSnapshot, String> {
         if !self.parts_preview_capture_is_current(&capture) {
             capture.lease.invalidate();
             return Err("Parts preview source changed before preparation".into());
         }
-        let operation = self.operation().0;
-        if operation == 0 || operation > MAX_SAFE_INTEGER {
+        let Ok(operation) = self.next_safe_operation("Parts preview operation identity") else {
             capture.lease.invalidate();
             return Err(
                 "Parts preview operation identity is outside the safe integer range".into(),
             );
-        }
+        };
         let current_capture = capture.clone();
-        let weak = Rc::downgrade(self);
-        let is_current: Rc<dyn Fn() -> bool> = Rc::new(move || {
-            weak.upgrade()
-                .is_some_and(|runtime| runtime.parts_preview_capture_is_current(&current_capture))
-        });
+        let is_current = self
+            .weak_guard(move |runtime| runtime.parts_preview_capture_is_current(&current_capture));
         let preview = self.run_preview_pipeline(
             capture.request.clone(),
             operation,
@@ -521,12 +605,6 @@ impl Runtime {
             capture.lease.invalidate();
             return Err("Parts preview became stale after geometry preparation".into());
         }
-
-        let bundled_ids_by_path = bundled_preview_paths(&preview.models).await?;
-        if !is_current() {
-            capture.lease.invalidate();
-            return Err("Parts model resolution became stale".into());
-        }
         let batch = self.preview_model_batch(
             &capture.owner.scope,
             capture.owner.snapshot_token,
@@ -535,14 +613,13 @@ impl Runtime {
             is_current.clone(),
         );
         let model_rows = batch
-            .deliver_board_models(
+            .deliver_board_with_bundled(
                 &preview.models,
                 None,
                 &capture.path_assets,
                 &capture.sample_document,
-                &bundled_ids_by_path,
             )
-            .await;
+            .await?;
         if !is_current() {
             capture.lease.invalidate();
             return Err("Parts model delivery became stale before publication".into());
@@ -552,79 +629,25 @@ impl Runtime {
         capture.accept_preview(preview, Some(model_rows))
     }
 
-    pub(super) fn parts_preview_capture_is_current(
-        &self,
-        capture: &crate::parts_preview::PartsPreviewCapture,
-    ) -> bool {
+    pub(super) fn parts_preview_capture_is_current(&self, capture: &PartsPreviewCapture) -> bool {
         capture.lease.matches(&capture.owner)
             && self.snapshot_current(capture.owner.snapshot_token, &capture.owner.scope)
     }
 
-    pub fn parts_preview_snapshot_is_current(
-        &self,
-        preview: &crate::parts_preview::PartsPreviewSnapshot,
-    ) -> bool {
+    pub fn parts_preview_snapshot_is_current(&self, preview: &PartsPreviewSnapshot) -> bool {
         preview.lease.matches(&preview.owner)
             && self.snapshot_current(preview.owner.snapshot_token, &preview.owner.scope)
     }
 
-    pub(super) fn set_native_preview_pending(
-        &self,
-        lease: Rc<crate::case_preview::CasePreviewOwnerLease>,
-    ) {
-        self.cancel_native_model_jobs();
-        self.native_case_preview.begin(lease);
+    pub(super) fn set_native_preview_pending(&self, lease: Rc<CasePreviewOwnerLease>) {
+        self.previews.cancel_native_jobs(&self.workers, |_| true);
+        self.previews.native_case_preview.begin(lease);
         self.changed();
     }
 
-    pub(super) fn preview_owner_is_current(
-        &self,
-        owner: &crate::case_preview::CasePreviewOwnerIdentity,
-    ) -> bool {
+    pub(super) fn preview_owner_is_current(&self, owner: &CasePreviewOwnerIdentity) -> bool {
         self.snapshot_current(owner.snapshot_token, &owner.scope)
-            && self.native_case_preview.generation() == owner.projection_generation
-    }
-
-    pub(super) fn preview_owner_lease_is_current(
-        &self,
-        owner: &crate::case_preview::CasePreviewOwnerIdentity,
-    ) -> bool {
-        self.native_case_preview.owns(owner)
-    }
-
-    pub(super) async fn run_native_case_preview(
-        self: &Rc<Self>,
-        capture: crate::case_preview::NativePreviewCapture,
-        operation: u64,
-    ) -> Result<crate::case_preview::NativePreviewSnapshot, String> {
-        let owner = capture.owner.clone();
-        let lease = capture.lease.clone();
-        let weak = Rc::downgrade(self);
-        let is_current: Rc<dyn Fn() -> bool> = Rc::new(move || {
-            weak.upgrade().is_some_and(|runtime| {
-                runtime.preview_owner_is_current(&owner)
-                    && runtime.preview_owner_lease_is_current(&owner)
-                    && lease.matches(&owner)
-            })
-        });
-        let preview = match &capture.request {
-            crate::case_preview::CasePreviewRequest::Authored(request) => self
-                .run_preview_pipeline(
-                    request.as_ref().clone(),
-                    operation,
-                    capture.owner.scope.clone(),
-                    capture.owner.projection_generation,
-                    is_current,
-                )?,
-            crate::case_preview::CasePreviewRequest::Imported { asset, .. } => {
-                let request_id = format!("case-preview-{operation}-imported");
-                self.run_imported_board_preview(asset, request_id.clone(), is_current, |source| {
-                    capture.imported_artifact_request(request_id, source)
-                })
-                .await?
-            }
-        };
-        crate::case_preview::accept_native_preview(capture, preview)
+            && self.previews.native_case_preview.generation() == owner.projection_generation
     }
 
     /// One Core request shared by canonical Layout

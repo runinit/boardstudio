@@ -2,33 +2,36 @@
 use super::*;
 
 impl Runtime {
-    pub fn layout_preview(&self) -> Option<Rc<crate::layout_viewer_source::LayoutPreviewSnapshot>> {
-        self.layout_preview
-            .published()
-            .filter(|preview| self.layout_source_owner_is_current(&preview.owner))
+    pub fn layout_preview(&self) -> Option<Rc<LayoutPreviewSnapshot>> {
+        self.previews
+            .layout_preview
+            .published_if(|preview| self.layout_source_owner_is_current(&preview.owner))
     }
 
     pub fn layout_preview_pending(&self) -> bool {
-        self.layout_preview.pending().is_some_and(|lease| {
-            lease.is_active() && self.layout_source_owner_is_current(lease.identity())
-        })
+        self.previews
+            .layout_preview
+            .pending_if(|owner| self.layout_source_owner_is_current(owner))
     }
 
     pub fn layout_preview_error(&self) -> Option<String> {
-        self.layout_preview
+        self.previews
+            .layout_preview
             .current_error(|owner| self.snapshot_current(owner.snapshot_token, &owner.scope))
     }
 
     pub fn layout_source_generation(&self) -> Option<u64> {
-        self.layout_preview
+        self.previews
+            .layout_preview
             .with_owner(|owner| owner.source_generation)
     }
 
     pub fn layout_model_delivery(
         &self,
-        preview: &crate::layout_viewer_source::LayoutPreviewSnapshot,
-    ) -> Option<crate::model_delivery::ModelDeliveryRows> {
-        self.layout_model_rows
+        preview: &LayoutPreviewSnapshot,
+    ) -> Option<ModelDeliveryRows> {
+        self.previews
+            .layout_model_rows
             .borrow()
             .as_ref()
             .filter(|(owner, _)| {
@@ -40,14 +43,19 @@ impl Runtime {
     }
 
     pub fn retire_layout_source(&self, source_generation: u64) {
-        if self.layout_preview.retire_generation(source_generation) {
-            self.layout_model_rows.borrow_mut().take();
+        if self
+            .previews
+            .layout_preview
+            .retire_generation(source_generation)
+        {
+            self.previews.layout_model_rows.borrow_mut().take();
             self.changed();
         }
     }
 
     pub fn reconcile_layout_source_request(&self, expected: Option<(&Scope, SnapshotToken)>) {
         let stale_generation = self
+            .previews
             .layout_preview
             .with_owner(|owner| {
                 (!expected.is_some_and(|(scope, token)| {
@@ -61,21 +69,20 @@ impl Runtime {
         }
     }
 
-    pub(super) fn layout_source_owner_is_current(
-        &self,
-        owner: &crate::layout_viewer_source::LayoutSourceIdentity,
-    ) -> bool {
-        self.snapshot_current(owner.snapshot_token, &owner.scope) && self.layout_preview.owns(owner)
+    pub(super) fn layout_source_owner_is_current(&self, owner: &LayoutSourceIdentity) -> bool {
+        self.snapshot_current(owner.snapshot_token, &owner.scope)
+            && self.previews.layout_preview.owns(owner)
     }
 
     pub(super) async fn deliver_layout_models(
         self: &Rc<Self>,
-        preview: Rc<crate::layout_viewer_source::LayoutPreviewSnapshot>,
+        preview: Rc<LayoutPreviewSnapshot>,
     ) -> Result<(), String> {
         if !self.layout_source_owner_is_current(&preview.owner) {
             return Ok(());
         }
         if self
+            .previews
             .layout_model_rows
             .borrow()
             .as_ref()
@@ -83,16 +90,11 @@ impl Runtime {
         {
             return Ok(());
         }
-        let source_is_current = {
-            let weak = Rc::downgrade(self);
-            let preview = preview.clone();
-            Rc::new(move || {
-                weak.upgrade().is_some_and(|runtime| {
-                    runtime.layout_source_owner_is_current(&preview.owner)
-                        && preview.lease.matches(&preview.owner)
-                })
-            }) as Rc<dyn Fn() -> bool>
-        };
+        let guarded = preview.clone();
+        let source_is_current = self.weak_guard(move |runtime| {
+            runtime.layout_source_owner_is_current(&guarded.owner)
+                && guarded.lease.matches(&guarded.owner)
+        });
         let batch = self.preview_model_batch(
             &preview.owner.scope,
             preview.owner.snapshot_token,
@@ -110,47 +112,23 @@ impl Runtime {
             return Err("Core returned mounted-module models for another revision".into());
         }
         let module_placements = modules.model_placements;
-        let bundled_ids_by_path = bundled_preview_paths(&preview.preview.models).await?;
-        if !source_is_current() {
-            return Ok(());
-        }
         let mut rows = batch
-            .deliver_board_models(
+            .deliver_board_with_bundled(
                 &preview.preview.models,
                 preview.board_reference.as_ref(),
                 &preview.path_assets,
                 &preview.document,
-                &bundled_ids_by_path,
             )
-            .await;
+            .await?;
+        if !source_is_current() {
+            return Ok(());
+        }
         if !module_placements.is_empty() {
-            let selections = module_placements
-                .iter()
-                .map(|placement| {
-                    let selection = crate::model_delivery::select_model_asset_id(
-                        &placement.asset_id,
-                        &preview.document.assets,
-                        packaged_model_asset,
-                    );
-                    (placement.id.clone(), selection)
-                })
-                .collect::<BTreeMap<_, _>>();
             let module_results = batch
-                .adapter
-                .deliver_module_placements(
-                    &module_placements,
-                    &selections,
-                    &batch.ports,
-                    &batch.owner,
-                    source_is_current.clone(),
-                )
+                .deliver_module_placements(&module_placements, &preview.document)
                 .await;
             match (&mut rows, module_results) {
-                (Some(rows), Some(modules)) => {
-                    rows.delivered.extend(modules.delivered);
-                    rows.pending.extend(modules.pending);
-                    rows.failures.extend(modules.failures);
-                }
+                (Some(rows), Some(modules)) => rows.extend(modules),
                 (_, None) => return Ok(()),
                 (None, Some(modules)) => rows = Some(modules),
             }
@@ -159,7 +137,7 @@ impl Runtime {
             && source_is_current()
             && self.layout_source_owner_is_current(&preview.owner)
         {
-            *self.layout_model_rows.borrow_mut() = Some((preview.owner.clone(), rows));
+            *self.previews.layout_model_rows.borrow_mut() = Some((preview.owner.clone(), rows));
             self.changed();
         }
         Ok(())
@@ -171,168 +149,106 @@ impl Runtime {
         expected_token: SnapshotToken,
         expected_revision: u64,
     ) -> Result<(), String> {
-        let accepted = self
-            .accepted_snapshot()
-            .ok_or_else(|| "No accepted project is available for Layout preview".to_owned())?;
-        if !self.snapshot_current(expected_token, &expected_scope)
-            || accepted.document.revision != expected_revision
-        {
-            return Err("The accepted Layout preview source changed before preparation".into());
-        }
+        let accepted = self.accepted_for_preview(
+            &expected_scope,
+            expected_token,
+            expected_revision,
+            "Layout",
+        )?;
         if self.layout_preview().is_some() || self.layout_preview_pending() {
             return Ok(());
         }
-
-        self.layout_preview.retire();
-        let source_generation = self
-            .layout_preview
-            .next_generation("Layout source generation exhausted")?;
-        let operation = self.operation().0;
-        if operation == 0 || operation > MAX_SAFE_INTEGER {
-            let error = "Layout preview operation identity is outside the safe integer range";
-            self.layout_preview.fail_before_begin(
-                crate::layout_viewer_source::LayoutSourceIdentity::from_accepted(
-                    &accepted,
-                    &expected_scope,
-                    source_generation,
-                ),
-                error.into(),
-            );
-            self.changed();
-            return Err(error.into());
-        }
-        let request_token = format!(
-            "layout-preview-{}-{}-{}",
-            expected_token.0, expected_revision, operation
-        );
-        let model_paths = crate::case_preview::preview_model_paths(&accepted.document);
-        let capture = match crate::layout_viewer_source::LayoutSourceCapture::capture(
+        self.previews.layout_preview.retire();
+        let (operation, capture) = self.capture_slot(
+            &self.previews.layout_preview,
             &accepted,
-            &expected_scope,
-            source_generation,
-            request_token,
-            model_paths,
-        ) {
-            Ok(capture) => capture,
-            Err(error) => {
-                self.layout_preview.fail_before_begin(
-                    crate::layout_viewer_source::LayoutSourceIdentity::from_accepted(
-                        &accepted,
-                        &expected_scope,
-                        source_generation,
-                    ),
-                    error.clone(),
-                );
-                self.changed();
-                return Err(error);
-            }
-        };
-        self.layout_preview.begin(capture.lease.clone());
-        self.layout_model_rows.borrow_mut().take();
+            ("layout-preview", "Layout source generation exhausted"),
+            |generation, _| {
+                LayoutSourceIdentity::from_accepted(&accepted, &expected_scope, generation)
+            },
+            |generation, tok| {
+                let paths = crate::case_preview::preview_model_paths(&accepted.document);
+                LayoutSourceCapture::capture(&accepted, &expected_scope, generation, tok, paths)
+            },
+        )?;
+        self.previews.layout_preview.begin(capture.lease.clone());
+        self.previews.layout_model_rows.borrow_mut().take();
         self.changed();
 
-        let owner = capture.owner.clone();
-        let lease = capture.lease.clone();
-        let weak = Rc::downgrade(self);
-        let is_current: Rc<dyn Fn() -> bool> = Rc::new(move || {
-            weak.upgrade().is_some_and(|runtime| {
-                runtime.layout_source_owner_is_current(&owner) && lease.matches(&owner)
-            })
+        let (owner, lease) = (capture.owner.clone(), capture.lease.clone());
+        let is_current = self.weak_guard(move |runtime| {
+            runtime.layout_source_owner_is_current(&owner) && lease.matches(&owner)
         });
-        let result = match &capture.request {
-            crate::layout_viewer_source::LayoutPreviewRequest::Authored(request) => self
-                .run_preview_pipeline(
-                    request.as_ref().clone(),
-                    operation,
-                    capture.owner.scope.clone(),
-                    capture.owner.source_generation,
-                    is_current.clone(),
-                ),
-            crate::layout_viewer_source::LayoutPreviewRequest::Imported { asset, .. } => {
-                self.run_imported_layout_preview(&capture, asset, operation, is_current.clone())
-                    .await
-            }
+        let target = super::scene_preview::BoardPreviewTarget {
+            request: &capture.request,
+            scope: &capture.owner.scope,
+            generation: capture.owner.source_generation,
+            operation,
+            revision: capture.document.revision,
+            prefix: "layout-preview",
+            label: "Layout",
         };
-        match result.and_then(|preview| capture.accept_preview(preview)) {
-            Ok(preview) if is_current() => {
-                self.layout_preview.publish(
-                    preview,
-                    source_generation,
-                    "Layout source owner changed before preview publication",
-                )?;
-                let published = self.layout_preview();
-                self.changed();
-                if let Some(published) = published {
-                    let runtime = self.clone();
-                    spawn_local(async move {
-                        let current_runtime = Rc::downgrade(&runtime);
-                        let reporter = runtime.clone();
-                        crate::model_delivery::settle_layout_model_delivery(
-                            published.clone(),
-                            runtime.deliver_layout_models(published),
-                            move || {
-                                current_runtime
-                                    .upgrade()
-                                    .and_then(|runtime| runtime.layout_preview())
-                            },
-                            move |error| {
-                                reporter.report(format!("Layout model preview failed: {error}"));
-                            },
-                        )
-                        .await;
-                    });
-                }
-                Ok(())
-            }
-            Ok(preview) => {
-                preview.lease.invalidate();
-                Err("Layout preview result became stale before publication".into())
-            }
-            Err(error) => {
-                let still_current = is_current();
-                if still_current {
-                    self.layout_preview.fail(&capture.lease, error.clone());
-                    self.changed();
-                } else {
-                    capture.lease.invalidate();
-                }
-                Err(error)
-            }
+        let cap = capture.clone();
+        if let Err((_, error)) = self
+            .execute_and_settle_preview(
+                &self.previews.layout_preview,
+                &capture.lease,
+                target,
+                is_current,
+                move |preview| cap.accept_preview(preview),
+            )
+            .await
+        {
+            self.changed();
+            return Err(error);
         }
-    }
-
-    pub(super) async fn run_imported_layout_preview(
-        &self,
-        capture: &crate::layout_viewer_source::LayoutSourceCapture,
-        asset: &boardstudio_model::model::Asset,
-        operation: u64,
-        is_current: Rc<dyn Fn() -> bool>,
-    ) -> Result<PcbPreview, String> {
-        let request_id = format!("layout-preview-{operation}-imported");
-        self.run_imported_board_preview(asset, request_id.clone(), is_current, |source| {
-            capture.artifact_request(request_id, Some(source))
-        })
-        .await
+        let published = self.layout_preview();
+        self.changed();
+        if let Some(published) = published {
+            let runtime = self.clone();
+            spawn_local(async move {
+                let weak = Rc::downgrade(&runtime);
+                let reporter = runtime.clone();
+                crate::model_delivery::settle_layout_model_delivery(
+                    published.clone(),
+                    runtime.deliver_layout_models(published),
+                    move || weak.upgrade().and_then(|r| r.layout_preview()),
+                    move |error| reporter.report(format!("Layout model preview failed: {error}")),
+                )
+                .await;
+            });
+        }
+        Ok(())
     }
 
     /// Both preview owners use the same SHA-verified asset and Core artifact path.
-    /// The caller retains its request construction and source-liveness checks.
+    /// The caller retains its source-liveness checks.
     pub(super) async fn run_imported_board_preview(
         &self,
         asset: &boardstudio_model::model::Asset,
         request_id: String,
+        revision: u64,
         is_current: Rc<dyn Fn() -> bool>,
-        make_request: impl FnOnce(String) -> Result<ArtifactRequest, String>,
     ) -> Result<PcbPreview, String> {
+        if request_id.is_empty() {
+            return Err("Imported board preview request ID must not be empty".into());
+        }
         let bytes = self
             .load_preview_document_asset(asset, is_current.clone())
             .await?;
         let source = String::from_utf8(bytes)
             .map_err(|error| format!("Imported board asset is not valid UTF-8: {error}"))?;
-        let request = make_request(source)?;
+        if source.is_empty() {
+            return Err("Imported board preview requires its verified accepted asset bytes".into());
+        }
         if !is_current() {
             return Err("Imported board preview source changed.".into());
         }
+        let request = ArtifactRequest::PreviewBoard {
+            id: request_id.clone(),
+            source,
+            revision,
+        };
         self.board_preview(&request, &request_id)
     }
 
@@ -384,7 +300,8 @@ impl Runtime {
             return Err("Imported board asset request became stale after loading".into());
         }
         verify_source_digest(asset, &bytes)?;
-        self.assets
+        self.storage
+            .assets
             .borrow_mut()
             .insert(asset.sha256.clone(), bytes.clone());
         Ok(bytes)

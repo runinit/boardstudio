@@ -171,17 +171,18 @@ impl Runtime {
         input: KeycapsPreviewInput,
     ) -> Result<KeycapsCadPreview, String> {
         let generation = self
+            .workers
             .keycaps_preview_generation
             .get()
             .checked_add(1)
             .ok_or_else(|| "Keycap CAD preview identity exhausted".to_owned())?;
-        self.keycaps_preview_generation.set(generation);
-        self.close_keycaps_preview_worker();
+        self.workers.keycaps_preview_generation.set(generation);
+        state::CadWorkerPool::close_slot(&self.workers.keycaps_preview_worker);
 
         let accepted = self.keycaps_snapshot(&input.scope, input.token, input.revision)?;
         let identity = super::export_bytes::snapshot_identity(&accepted, &input.scope);
         let current = || {
-            if self.keycaps_preview_generation.get() != generation {
+            if self.workers.keycaps_preview_generation.get() != generation {
                 return Err("Keycap CAD preview was cancelled or superseded.".into());
             }
             self.ensure_keycaps_source_current(&accepted, &input.scope)
@@ -203,7 +204,7 @@ impl Runtime {
             return Ok(preview(bodies));
         }
         let worker = new_cad_worker()?;
-        *self.keycaps_preview_worker.borrow_mut() = Some((generation, worker.clone()));
+        *self.workers.keycaps_preview_worker.borrow_mut() = Some((generation, worker.clone()));
         let result = async {
             current()?;
             worker.ready().await.map_err(|error| error.to_string())?;
@@ -218,7 +219,8 @@ impl Runtime {
             Ok(preview(result.bodies))
         }
         .await;
-        self.keycaps_preview_worker
+        self.workers
+            .keycaps_preview_worker
             .borrow_mut()
             .take_if(|(active, _)| *active == generation);
         worker.close();
@@ -227,14 +229,6 @@ impl Runtime {
 
     /// Retire the active preview worker on source change or viewer unmount.
     pub fn cancel_keycaps_cad_preview(&self) {
-        self.keycaps_preview_generation
-            .set(self.keycaps_preview_generation.get().saturating_add(1));
-        self.close_keycaps_preview_worker();
-    }
-
-    fn close_keycaps_preview_worker(&self) {
-        if let Some((_, worker)) = self.keycaps_preview_worker.borrow_mut().take() {
-            worker.close();
-        }
+        self.workers.cancel_keycaps_preview();
     }
 }

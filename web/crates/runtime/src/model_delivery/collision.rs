@@ -1,6 +1,7 @@
 //! CAD collision subjects, findings and assessment of collision observations.
 use super::*;
 use boardstudio_model::model::Side;
+use boardstudio_web_host::{cad_jobs::*, cad_qualification::*};
 
 pub const TIGHT_COLLISION_ACCURACY_MM: f64 = 0.01;
 pub const IDENTITY_ROW_TRANSFORM_F64: [f64; 16] = [
@@ -13,20 +14,18 @@ pub enum CadCollisionSubject {
         id: String,
         reference: String,
         row_transform_f64: [f64; 16],
-        vendor_step: Option<Rc<boardstudio_web_host::cad_jobs::CadVendorStep>>,
+        vendor_step: Option<Rc<CadVendorStep>>,
     },
     GeneratedCaseBody {
         id: String,
         name: String,
         row_transform_f64: [f64; 16],
-        analysis: Option<Rc<boardstudio_web_host::cad_jobs::CadGeneratedAnalysis>>,
+        analysis: Option<Rc<CadGeneratedAnalysis>>,
     },
 }
 
 impl CadCollisionSubject {
-    pub fn source_qualification(
-        &self,
-    ) -> Option<&boardstudio_web_host::cad_qualification::SourceQualification> {
+    pub fn source_qualification(&self) -> Option<&SourceQualification> {
         match self {
             Self::VendorModel {
                 vendor_step: Some(asset),
@@ -53,8 +52,7 @@ impl CadCollisionSubject {
         }
     }
 
-    pub fn operand(&self) -> Result<boardstudio_web_host::cad_jobs::CadCollisionOperand, String> {
-        use boardstudio_web_host::cad_jobs::{CadCollisionOperand, CadStepImportOptions};
+    pub fn operand(&self) -> Result<CadCollisionOperand, String> {
         match self {
             Self::VendorModel {
                 id,
@@ -120,9 +118,6 @@ pub struct CadCollisionPairFinding {
 
 impl CadCollisionPairFinding {
     pub fn qualification_details(&self) -> Vec<String> {
-        use boardstudio_web_host::cad_qualification::{
-            ContactRegion, Containment, ContainmentExclusion, WorldSourceBound,
-        };
         let mut details = Vec::new();
         if let Some([lower, upper]) = self.result.source_interval_mm {
             details.push(format!("Source surface distance: [{lower}, {upper}] mm. This interval remains diagnostic when the finding is uncertain."));
@@ -220,8 +215,6 @@ impl CadCollisionPairFinding {
     }
 
     pub fn summary(&self, clearance_threshold_mm: f64) -> String {
-        use boardstudio_web_host::cad_jobs::CadCollisionObservation;
-
         let pair_label = format!(
             "{} [{}] ↔ {} [{}]",
             self.left_label, self.left_id, self.right_label, self.right_id
@@ -306,34 +299,16 @@ pub fn physical_pcb_model_row_transform_f64(
         }
         out
     };
-    let translate = |x: f64, y: f64, z: f64| -> [f64; 16] {
-        [
-            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 1.0,
-        ]
-    };
-    let scale = |x: f64, y: f64, z: f64| -> [f64; 16] {
-        [
-            x, 0.0, 0.0, 0.0, 0.0, y, 0.0, 0.0, 0.0, 0.0, z, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ]
-    };
-    let rot_x = |rad: f64| -> [f64; 16] {
-        let (s, c) = rad.sin_cos();
-        [
-            1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ]
-    };
-    let rot_y = |rad: f64| -> [f64; 16] {
-        let (s, c) = rad.sin_cos();
-        [
-            c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ]
-    };
-    let rot_z = |rad: f64| -> [f64; 16] {
-        let (s, c) = rad.sin_cos();
-        [
-            c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ]
-    };
+    #[rustfmt::skip]
+    let translate = |x: f64, y: f64, z: f64| [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 1.0];
+    #[rustfmt::skip]
+    let scale = |x: f64, y: f64, z: f64| [x, 0.0, 0.0, 0.0, 0.0, y, 0.0, 0.0, 0.0, 0.0, z, 0.0, 0.0, 0.0, 0.0, 1.0];
+    #[rustfmt::skip]
+    let rot_x = |rad: f64| { let (s, c) = rad.sin_cos(); [1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0] };
+    #[rustfmt::skip]
+    let rot_y = |rad: f64| { let (s, c) = rad.sin_cos(); [c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0] };
+    #[rustfmt::skip]
+    let rot_z = |rad: f64| { let (s, c) = rad.sin_cos(); [c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] };
 
     let base_z_delta = -if has_mechanical_stack {
         board_thickness
@@ -421,33 +396,41 @@ pub enum CadSubjectFaceProvenance {
         triangle_index: u32,
         face_occurrence_index: u32,
         solid_occurrence_index: u32,
-        source: boardstudio_web_host::cad_jobs::CadGeneratedSourceFace,
+        source: CadGeneratedSourceFace,
     },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CadCollisionResult {
     pub source_interval_mm: Option<[f64; 2]>,
-    pub query_qualification: Option<boardstudio_web_host::cad_qualification::QueryQualification>,
-    pub observation: Option<boardstudio_web_host::cad_jobs::CadCollisionObservation>,
+    pub query_qualification: Option<QueryQualification>,
+    pub observation: Option<CadCollisionObservation>,
     pub left_provenance: Option<CadSubjectFaceProvenance>,
     pub right_provenance: Option<CadSubjectFaceProvenance>,
     pub assessment: CadCollisionAssessment,
 }
 
-pub fn resolve_face_provenance(
-    asset: &boardstudio_web_host::cad_jobs::CadVendorStep,
-    provenance: &boardstudio_web_host::cad_jobs::CadTriangleProvenance,
-) -> Option<CadResolvedFaceProvenance> {
-    let expected = *asset
-        .triangle_face_occurrence_indices
-        .get(provenance.triangle_index as usize)?;
+fn lookup_face_occurrence<'a, O>(
+    indices: &[u32],
+    occurrences: &'a [O],
+    provenance: &CadTriangleProvenance,
+) -> Option<&'a O> {
+    let expected = *indices.get(provenance.triangle_index as usize)?;
     if expected != provenance.face_occurrence_index {
         return None;
     }
-    let occurrence = asset
-        .face_occurrences
-        .get(provenance.face_occurrence_index as usize)?;
+    occurrences.get(provenance.face_occurrence_index as usize)
+}
+
+pub fn resolve_face_provenance(
+    asset: &CadVendorStep,
+    provenance: &CadTriangleProvenance,
+) -> Option<CadResolvedFaceProvenance> {
+    let occurrence = lookup_face_occurrence(
+        &asset.triangle_face_occurrence_indices,
+        &asset.face_occurrences,
+        provenance,
+    )?;
     let source_face = asset
         .source_faces
         .get(occurrence.source_face_index as usize)?;
@@ -466,7 +449,7 @@ pub fn resolve_face_provenance(
 
 pub fn resolve_subject_face_provenance(
     subject: &CadCollisionSubject,
-    provenance: &boardstudio_web_host::cad_jobs::CadTriangleProvenance,
+    provenance: &CadTriangleProvenance,
 ) -> Option<CadSubjectFaceProvenance> {
     match subject {
         CadCollisionSubject::VendorModel { vendor_step, .. } => {
@@ -475,16 +458,11 @@ pub fn resolve_subject_face_provenance(
         }
         CadCollisionSubject::GeneratedCaseBody { id, analysis, .. } => {
             let asset = analysis.as_ref()?;
-            if *asset
-                .triangle_face_occurrence_indices
-                .get(provenance.triangle_index as usize)?
-                != provenance.face_occurrence_index
-            {
-                return None;
-            }
-            let occurrence = asset
-                .face_occurrences
-                .get(provenance.face_occurrence_index as usize)?;
+            let occurrence = lookup_face_occurrence(
+                &asset.triangle_face_occurrence_indices,
+                &asset.face_occurrences,
+                provenance,
+            )?;
             Some(CadSubjectFaceProvenance::Generated {
                 body_id: id.clone(),
                 triangle_index: provenance.triangle_index,
@@ -499,19 +477,50 @@ pub fn resolve_subject_face_provenance(
     }
 }
 
+fn qualification_binding_matches(
+    [left, right]: [&CadCollisionSubject; 2],
+    clearance_threshold_mm: f64,
+    requested_accuracy_mm: Option<f64>,
+    candidate: &Binding,
+    expected: &Binding,
+) -> bool {
+    let side =
+        |s: &CadCollisionSubject, id: &str, a: &AnalysisRef, m: &AnalysisMesh, t: &[f64; 16]| {
+            s.operand().ok().is_some_and(|op| {
+                op.model_id == id
+                    && op.analysis_ref.as_ref() == Some(a)
+                    && op.analysis_mesh.as_ref() == Some(m)
+                    && op.row_transform_f64.map(f64::to_bits) == t.map(f64::to_bits)
+            })
+        };
+    serde_json::to_vec(candidate).ok() == serde_json::to_vec(expected).ok()
+        && expected.clearance_threshold_mm.to_bits() == clearance_threshold_mm.to_bits()
+        && expected.requested_accuracy_mm.map(f64::to_bits)
+            == requested_accuracy_mm.map(f64::to_bits)
+        && side(
+            left,
+            &expected.left_model_id,
+            &expected.left_analysis,
+            &expected.left_mesh,
+            &expected.left_row_transform_f64,
+        )
+        && side(
+            right,
+            &expected.right_model_id,
+            &expected.right_analysis,
+            &expected.right_mesh,
+            &expected.right_row_transform_f64,
+        )
+}
+
 pub fn assess_subject_collision_observation(
     left: &CadCollisionSubject,
     right: &CadCollisionSubject,
     clearance_threshold_mm: f64,
     requested_accuracy_mm: Option<f64>,
-    qualification: Option<(
-        &boardstudio_web_host::cad_qualification::ValidatedQueryQualification,
-        &boardstudio_web_host::cad_qualification::Binding,
-    )>,
-    observation: boardstudio_web_host::cad_jobs::CadCollisionObservation,
+    qualification: Option<(&ValidatedQueryQualification, &Binding)>,
+    observation: CadCollisionObservation,
 ) -> CadCollisionResult {
-    use boardstudio_web_host::cad_jobs::CadCollisionObservation;
-
     let pair = match &observation {
         CadCollisionObservation::SurfaceIntersecting {
             intersection_triangles,
@@ -532,84 +541,61 @@ pub fn assess_subject_collision_observation(
     if let CadCollisionObservation::Uncertain { reason, .. } = &observation {
         reasons.push(format!("raw mesh observation is uncertain: {reason}"));
     }
-    use boardstudio_web_host::cad_qualification::{
-        ContactRegion, Containment, MeshDistance, WorldSourceBound, add_down, add_up,
-    };
-    let mut source_interval_mm = None;
-    let mut report = None;
-    let mut half_width = None;
-    if let Some((validated, expected)) = qualification {
-        let candidate = validated.report();
-        let operands_match =
-            left.operand()
-                .ok()
-                .zip(right.operand().ok())
-                .is_some_and(|(left, right)| {
-                    left.model_id == expected.left_model_id
-                        && right.model_id == expected.right_model_id
-                        && left.analysis_ref.as_ref() == Some(&expected.left_analysis)
-                        && right.analysis_ref.as_ref() == Some(&expected.right_analysis)
-                        && left.analysis_mesh.as_ref() == Some(&expected.left_mesh)
-                        && right.analysis_mesh.as_ref() == Some(&expected.right_mesh)
-                        && left.row_transform_f64.map(f64::to_bits)
-                            == expected.left_row_transform_f64.map(f64::to_bits)
-                        && right.row_transform_f64.map(f64::to_bits)
-                            == expected.right_row_transform_f64.map(f64::to_bits)
-                });
-        if serde_json::to_vec(&candidate.binding).ok() != serde_json::to_vec(expected).ok()
-            || expected.clearance_threshold_mm.to_bits() != clearance_threshold_mm.to_bits()
-            || expected.requested_accuracy_mm.map(f64::to_bits)
-                != requested_accuracy_mm.map(f64::to_bits)
-            || !operands_match
-        {
-            reasons.push("validated qualifier belongs to another assessment request".into());
-        } else {
-            report = Some(candidate.clone());
-            match (&candidate.mesh_distance, &candidate.source_bounds) {
-                (
-                    MeshDistance::Bounded {
-                        lower_mm, upper_mm, ..
-                    },
-                    [
-                        WorldSourceBound::Bounded {
-                            total_bound_mm: left,
-                            ..
+    let (mut source_interval_mm, mut report, mut half_width) = (None, None, None);
+    match qualification {
+        Some((validated, expected)) => {
+            let candidate = validated.report();
+            if !qualification_binding_matches(
+                [left, right],
+                clearance_threshold_mm,
+                requested_accuracy_mm,
+                &candidate.binding,
+                expected,
+            ) {
+                reasons.push("validated qualifier belongs to another assessment request".into());
+            } else {
+                report = Some(candidate.clone());
+                match (&candidate.mesh_distance, &candidate.source_bounds) {
+                    (
+                        MeshDistance::Bounded {
+                            lower_mm, upper_mm, ..
                         },
-                        WorldSourceBound::Bounded {
-                            total_bound_mm: right,
-                            ..
-                        },
-                    ],
-                ) => {
-                    let lower = add_down(add_down(*lower_mm, -*left), -*right).max(0.0);
-                    let upper = add_up(add_up(*upper_mm, *left), *right);
-                    let budget = boardstudio_web_host::cad_qualification::pair_error_budget(
-                        *lower_mm, *upper_mm, *left, *right,
-                    );
-                    if lower.is_finite() && upper.is_finite() && budget.is_finite() {
-                        source_interval_mm = Some([lower, upper]);
-                        half_width = Some(budget);
-                    } else {
-                        reasons.push("outward source interval overflow".into());
+                        [
+                            WorldSourceBound::Bounded {
+                                total_bound_mm: lb, ..
+                            },
+                            WorldSourceBound::Bounded {
+                                total_bound_mm: rb, ..
+                            },
+                        ],
+                    ) => {
+                        let lower = add_down(add_down(*lower_mm, -*lb), -*rb).max(0.0);
+                        let upper = add_up(add_up(*upper_mm, *lb), *rb);
+                        let budget = pair_error_budget(*lower_mm, *upper_mm, *lb, *rb);
+                        if lower.is_finite() && upper.is_finite() && budget.is_finite() {
+                            source_interval_mm = Some([lower, upper]);
+                            half_width = Some(budget);
+                        } else {
+                            reasons.push("outward source interval overflow".into());
+                        }
+                    }
+                    _ => reasons.push("source or numerical query qualification is unknown".into()),
+                }
+                if let MeshDistance::Unknown { reasons: why } = &candidate.mesh_distance {
+                    reasons.extend(why.iter().cloned());
+                }
+                for bound in &candidate.source_bounds {
+                    if let WorldSourceBound::Unknown { reasons: why } = bound {
+                        reasons.extend(why.iter().cloned());
                     }
                 }
-                _ => reasons.push("source or numerical query qualification is unknown".into()),
-            }
-            if let MeshDistance::Unknown { reasons: why } = &candidate.mesh_distance {
-                reasons.extend(why.iter().cloned());
-            }
-            for bound in &candidate.source_bounds {
-                if let WorldSourceBound::Unknown { reasons: why } = bound {
+                if let ContactRegion::Unknown { reasons: why } = &candidate.contact_region {
+                    reasons.push("contact location is unqualified".into());
                     reasons.extend(why.iter().cloned());
                 }
             }
-            if let ContactRegion::Unknown { reasons: why } = &candidate.contact_region {
-                reasons.push("contact location is unqualified".into());
-                reasons.extend(why.iter().cloned());
-            }
         }
-    } else {
-        reasons.push("source/query qualification is unavailable".into());
+        None => reasons.push("source/query qualification is unavailable".into()),
     }
     if let (Some(requested), Some(budget)) = (requested_accuracy_mm, half_width)
         && budget > requested
@@ -618,34 +604,30 @@ pub fn assess_subject_collision_observation(
             "pair error budget {budget} mm exceeds requested accuracy {requested} mm"
         ));
     }
-    let assessment = if reasons.is_empty() {
-        if let Some([lower_mm, upper_mm]) = source_interval_mm {
-            let containment_ruled_out = report
-                .as_ref()
-                .is_some_and(|r| matches!(r.containment, Containment::RuledOut { .. }));
-            let relation = if upper_mm < clearance_threshold_mm {
-                CadCollisionRelation::Violation
-            } else if lower_mm >= clearance_threshold_mm && containment_ruled_out {
-                CadCollisionRelation::Clear
-            } else {
-                CadCollisionRelation::Uncertain
-            };
-            CadCollisionAssessment::SupportedBand {
-                lower_mm,
-                upper_mm,
-                relation,
-            }
+    let unknown = |reasons| CadCollisionAssessment::Unknown {
+        reasons,
+        refinement_requested: requested_accuracy_mm.is_some(),
+    };
+    let assessment = if !reasons.is_empty() {
+        unknown(reasons)
+    } else if let Some([lower_mm, upper_mm]) = source_interval_mm {
+        let ruled_out = report
+            .as_ref()
+            .is_some_and(|r| matches!(r.containment, Containment::RuledOut { .. }));
+        let relation = if upper_mm < clearance_threshold_mm {
+            CadCollisionRelation::Violation
+        } else if lower_mm >= clearance_threshold_mm && ruled_out {
+            CadCollisionRelation::Clear
         } else {
-            CadCollisionAssessment::Unknown {
-                reasons: vec!["source interval is unavailable".into()],
-                refinement_requested: requested_accuracy_mm.is_some(),
-            }
+            CadCollisionRelation::Uncertain
+        };
+        CadCollisionAssessment::SupportedBand {
+            lower_mm,
+            upper_mm,
+            relation,
         }
     } else {
-        CadCollisionAssessment::Unknown {
-            reasons,
-            refinement_requested: requested_accuracy_mm.is_some(),
-        }
+        unknown(vec!["source interval is unavailable".into()])
     };
     CadCollisionResult {
         observation: Some(observation),

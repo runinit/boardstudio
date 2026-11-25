@@ -7,10 +7,14 @@
 use crate::layout_viewer_source::LayoutPreviewSnapshot;
 #[cfg(any(test, target_arch = "wasm32"))]
 use boardstudio_application::SnapshotToken;
+use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::{
     Asset, BoardReference, Contour, ExportTarget, ModuleModelPlacement, PcbModel,
     PrepareExportRequest, ProjectDoc,
+};
+use boardstudio_web_host::cad_jobs::{
+    CadBounds, CadMesh, CadStepImportOptions, CadVendorStep, is_sha256_hex, validate_vendor_step,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -68,6 +72,17 @@ pub trait PreviewSnapshot<Id> {
     fn source(&self) -> (&Id, &Rc<PreviewLease<Id>>);
 }
 
+macro_rules! impl_preview_snapshot {
+    ($snapshot:ty, $id:ty) => {
+        impl crate::model_delivery::PreviewSnapshot<$id> for $snapshot {
+            fn source(&self) -> (&$id, &std::rc::Rc<crate::model_delivery::PreviewLease<$id>>) {
+                (&self.owner, &self.lease)
+            }
+        }
+    };
+}
+pub(crate) use impl_preview_snapshot;
+
 pub struct PreviewSlot<Id: PartialEq, Snapshot: PreviewSnapshot<Id>> {
     state: RefCell<PreviewState<Id, Snapshot>>,
     generation: Cell<u64>,
@@ -116,6 +131,15 @@ impl<Id: PartialEq, Snapshot: PreviewSnapshot<Id>> PreviewSlot<Id, Snapshot> {
 
     pub fn published(&self) -> Option<Rc<Snapshot>> {
         self.state.borrow().published.clone()
+    }
+
+    pub fn published_if(&self, pred: impl FnOnce(&Snapshot) -> bool) -> Option<Rc<Snapshot>> {
+        self.published().filter(|snapshot| pred(snapshot))
+    }
+
+    pub fn pending_if(&self, pred: impl FnOnce(&Id) -> bool) -> bool {
+        self.pending()
+            .is_some_and(|lease| lease.is_active() && pred(lease.identity()))
     }
 
     pub fn begin(&self, lease: Rc<PreviewLease<Id>>) {
@@ -227,6 +251,70 @@ impl<Id: PartialEq, Snapshot: PreviewSnapshot<Id>> PreviewSlot<Id, Snapshot> {
     }
 }
 
+pub(crate) fn accepted_matches_scope(snapshot: &AcceptedSnapshot, scope: &Scope) -> bool {
+    snapshot.session_epoch == scope.session_epoch
+        && snapshot.document.id == scope.document_id
+        && snapshot.scene.revision == snapshot.document.revision
+}
+
+pub(crate) fn capture_board_contours(
+    document: &ProjectDoc,
+    scene: &boardstudio_model::model::SceneDelta,
+    board_id: &str,
+    label: &str,
+    require_contours: bool,
+) -> Result<Vec<Contour>, String> {
+    let mut boards = document.boards.iter().filter(|b| b.id == board_id);
+    if boards.next().is_none() {
+        return Err(format!(
+            "Selected board is unavailable in the {label} document"
+        ));
+    }
+    if boards.next().is_some() {
+        return Err(format!(
+            "Selected board identity is ambiguous in the {label} document"
+        ));
+    }
+    let mut contours = scene
+        .board_contours
+        .iter()
+        .filter(|e| e.board_id == board_id);
+    let picked = match (contours.next(), require_contours) {
+        (Some(entry), _) => entry.contours.clone(),
+        (None, true) => {
+            return Err(format!(
+                "Selected board contours are unavailable in the {label} scene"
+            ));
+        }
+        (None, false) => Vec::new(),
+    };
+    if contours.next().is_some() {
+        return Err(format!(
+            "Selected board contours are ambiguous in the {label} scene"
+        ));
+    }
+    Ok(picked)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn reuse_worker_slot<K: Clone + PartialEq, W>(
+    slot: &RefCell<Option<(K, Rc<W>)>>,
+    scope: &K,
+    usable: impl FnOnce(&W) -> bool,
+    create: impl FnOnce() -> Result<Rc<W>, String>,
+) -> Result<Rc<W>, String> {
+    let current = slot
+        .borrow()
+        .as_ref()
+        .and_then(|(current, worker)| (current == scope && usable(worker)).then(|| worker.clone()));
+    if let Some(worker) = current {
+        return Ok(worker);
+    }
+    let worker = create()?;
+    *slot.borrow_mut() = Some((scope.clone(), worker.clone()));
+    Ok(worker)
+}
+
 impl<Id: PartialEq, Snapshot: PreviewSnapshot<Id>> Drop for PreviewSlot<Id, Snapshot> {
     fn drop(&mut self) {
         self.retire();
@@ -240,6 +328,15 @@ pub enum BoardPreviewRequest {
         reference: BoardReference,
         asset: Asset,
     },
+}
+
+impl BoardPreviewRequest {
+    pub(crate) fn board_reference(&self) -> Option<BoardReference> {
+        match self {
+            Self::Imported { reference, .. } => Some(reference.clone()),
+            Self::Authored(_) => None,
+        }
+    }
 }
 
 pub(crate) fn capture_board_preview_request(
@@ -521,8 +618,8 @@ pub struct MeshArrays {
     pub positions: Vec<f32>,
     pub normals: Vec<f32>,
     pub colors: Option<Vec<f32>>,
-    pub step_bounds: Option<boardstudio_web_host::cad_jobs::CadBounds>,
-    pub vendor_step: Option<Rc<boardstudio_web_host::cad_jobs::CadVendorStep>>,
+    pub step_bounds: Option<CadBounds>,
+    pub vendor_step: Option<Rc<CadVendorStep>>,
 }
 
 #[derive(Clone, Debug)]
@@ -530,8 +627,8 @@ pub struct ValidatedMesh {
     pub positions: Rc<[f32]>,
     pub normals: Rc<[f32]>,
     pub colors: Option<Rc<[f32]>>,
-    pub step_bounds: Option<boardstudio_web_host::cad_jobs::CadBounds>,
-    pub vendor_step: Option<Rc<boardstudio_web_host::cad_jobs::CadVendorStep>>,
+    pub step_bounds: Option<CadBounds>,
+    pub vendor_step: Option<Rc<CadVendorStep>>,
 }
 
 impl TryFrom<MeshArrays> for ValidatedMesh {
@@ -565,10 +662,10 @@ impl TryFrom<MeshArrays> for ValidatedMesh {
                 .step_bounds
                 .as_ref()
                 .ok_or_else(|| "STEP model asset omitted bounds".to_owned())?;
-            boardstudio_web_host::cad_jobs::validate_vendor_step(
+            validate_vendor_step(
                 &vendor_step.source_sha256,
                 vendor_step.import_options,
-                &boardstudio_web_host::cad_jobs::CadMesh {
+                &CadMesh {
                     positions: arrays.positions.clone(),
                     normals: arrays.normals.clone(),
                 },
@@ -588,9 +685,9 @@ impl TryFrom<MeshArrays> for ValidatedMesh {
 
 pub fn derived_step_cache_key(
     sha256: &str,
-    options: boardstudio_web_host::cad_jobs::CadStepImportOptions,
+    options: CadStepImportOptions,
 ) -> Result<String, String> {
-    if !boardstudio_web_host::cad_jobs::is_sha256_hex(sha256) {
+    if !is_sha256_hex(sha256) {
         return Err("STEP cache key requires a canonical 64-hex SHA-256".into());
     }
     let options = options.validate()?;
@@ -623,6 +720,15 @@ pub struct ModelDeliveryRows {
     pub delivered: Vec<DeliveredModel>,
     pub pending: Vec<String>,
     pub failures: Vec<ModelFailure>,
+}
+
+impl ModelDeliveryRows {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.delivered.extend(other.delivered);
+        self.pending.extend(other.pending);
+        self.failures.extend(other.failures);
+    }
 }
 
 /// Settle a Layout model-delivery result only against the exact preview that
@@ -722,7 +828,7 @@ impl ModelDeliveryAdapter {
     pub async fn refresh_step_evidence(
         &self,
         sha: &str,
-        options: boardstudio_web_host::cad_jobs::CadStepImportOptions,
+        options: CadStepImportOptions,
         batch: &str,
         is_current: Rc<dyn Fn() -> bool>,
         load: impl Future<Output = Result<MeshArrays, String>>,

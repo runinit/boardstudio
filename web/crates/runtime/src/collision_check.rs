@@ -97,13 +97,10 @@ impl Runtime {
         }
         self.cancel_collision_checks();
         let expected = input.clone();
-        let weak = Rc::downgrade(self);
-        let input_is_current: Rc<dyn Fn() -> bool> = Rc::new(move || {
-            weak.upgrade()
-                .is_some_and(|runtime| expected.is_current(&runtime))
-        });
-        let current =
-            self.collision_current(Rc::new(move || is_view_current() && input_is_current()));
+        let input_is_current = self.weak_guard(move |runtime| expected.is_current(runtime));
+        let current = self
+            .collision
+            .current_guard(Rc::new(move || is_view_current() && input_is_current()));
         let report = run_checks(
             self,
             &input,

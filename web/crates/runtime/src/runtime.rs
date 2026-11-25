@@ -1,13 +1,23 @@
 //! Browser composition runs identified effects; the headless session remains authoritative.
+use crate::case_gesture_preview::{CaseGesturePreviewOwner, CaseGesturePreviewState};
+use crate::case_preview::{
+    CasePreviewOwnerIdentity, CasePreviewOwnerLease, NativePreviewSnapshot, NativePreviewState,
+};
+use crate::layout_viewer_source::{
+    LayoutPreviewSnapshot, LayoutPreviewState, LayoutSourceCapture, LayoutSourceIdentity,
+};
 use crate::mechanical_package::{
     critical_fit_drawing, mechanical_fabrication_notes, mechanical_filename_component,
     mechanical_stl, push_mechanical_file,
 };
 use crate::model_delivery::{
-    ModelDeliveryAdapter, ModelDeliveryPorts, ModelDeliveryRows, ModelOwnerIdentity,
-    ModelSourceLease,
+    BoardPreviewRequest, CadCollisionResult, CadCollisionSubject, MeshArrays, ModelAssetSource,
+    ModelDeliveryAdapter, ModelDeliveryPorts, ModelDeliveryRows, ModelFuture, ModelOwnerIdentity,
+    ModelSourceLease, PreviewLease, PreviewSlot, PreviewSnapshot, ResolvedModelAsset,
+    VerifiedModelBytes,
 };
 use crate::native_model_mapping::{NativeModelDeliveryState, resolve_native_model_paths};
+use crate::parts_preview::{PartsPreviewCapture, PartsPreviewSnapshot};
 use crate::physical_pcb::{artifact_reply, install_source_pcb, verify_source_digest};
 pub use crate::runtime_report::RuntimeNotification;
 use crate::runtime_report::{RuntimeReport, publish};
@@ -22,8 +32,9 @@ use boardstudio_model::model::{
     ArchiveReply, ArtifactReply, ArtifactRequest, Board, BoardReference, CaseAssemblyIR, CaseIR,
     CompiledFootprint, HardwareTopology, KeycapSpec, Material, MechanicalAssembly,
     MechanicalBuiltinProfile, MechanicalConfiguration, MechanicalExtraction, MechanicalPartProfile,
-    MechanicalPurposeMapping, MechanicalSwitchFamily, Operation, OutlineFeature, OutlineSettings,
-    PcbModel, PcbPreview, PrepareExportRequest, ProjectDoc,
+    MechanicalPurposeMapping, MechanicalSwitchFamily, Operation, OutlineExportFormat,
+    OutlineFeature, OutlineSettings, PcbModel, PcbPreview, PrepareExportRequest,
+    PreparedCaseAssemblyIR, PreparedCaseIR, ProjectDoc, Severity,
 };
 
 use boardstudio_web_host::browser::browser_uuid;
@@ -32,9 +43,10 @@ use boardstudio_web_host::host::{
 };
 use boardstudio_web_host::{
     cad_jobs::{
-        CadJobError, CadOperation, CadRequest, CadResult, CadSnapshotIdentity, MAX_SAFE_INTEGER,
-        captured_case_document, captured_case_scene, captured_pcb_source, prepare_captured_case,
-        validate_reply,
+        CadCollisionQuery, CadGeneratedAnalysis, CadGeneratedAnalysisRequest, CadJobError,
+        CadOperation, CadRequest, CadResult, CadSnapshotIdentity, CadStepImportOptions,
+        CadVendorStep, MAX_SAFE_INTEGER, captured_case_document, captured_case_scene,
+        captured_pcb_source, prepare_captured_case, validate_reply,
     },
     cad_worker::CadWorker,
 };
@@ -124,7 +136,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
     pin::Pin,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -299,55 +311,18 @@ pub struct Runtime {
     session: RefCell<Session>,
     pub(crate) operation_outcomes: crate::operation_outcomes::OperationOutcomes,
     pub store: BrowserStore,
-    persistence: RefCell<Rc<dyn DocumentPersistence>>,
-    storage_session: RefCell<Option<StorageSession>>,
-    storage_initializing: Cell<bool>,
-    storage_error: RefCell<Option<String>>,
-    before_unload: RefCell<Option<BeforeUnloadClosure>>,
     next_operation: Cell<u64>,
-    assets: RefCell<BTreeMap<String, Vec<u8>>>,
-    exports: RefCell<BTreeMap<OperationId, ExportState>>,
     frames: RefCell<BTreeMap<u64, Frame>>,
     surface: RefCell<Option<SvgElement>>,
     notify: RefCell<Option<Notifier>>,
     notify_durability: RefCell<Option<Notifier>>,
     status: RefCell<RuntimeReport>,
     notifications: RefCell<Vec<RuntimeNotification>>,
-    open_sequence: Cell<u64>,
-    project_deletion_pending: Cell<bool>,
-    project_deletion_open: Cell<Option<OperationId>>,
-    cad_scene: RefCell<Option<Rc<CadScene>>>,
-    cad_worker: RefCell<Option<(Scope, Rc<CadWorker>)>>,
-    case_gesture_preview: RefCell<crate::case_gesture_preview::CaseGesturePreviewState>,
-    case_gesture_preview_job:
-        RefCell<Option<(crate::case_gesture_preview::CaseGesturePreviewOwner, String)>>,
-    keycaps_preview_generation: Cell<u64>,
-    keycaps_preview_worker: RefCell<Option<(u64, Rc<CadWorker>)>>,
-    cad_jobs: RefCell<BTreeMap<JobId, Rc<Cell<bool>>>>,
-    latest_firmware_export: Cell<Option<OperationId>>,
-    export_workers: RefCell<BTreeMap<OperationId, Rc<CadWorker>>>,
-    native_case_preview: crate::case_preview::NativePreviewState,
-    case_model_delivery: ModelDeliveryAdapter,
-    // Tight preparation must not consume the separate missing-evidence retry.
-    collision_vendor_refinement: crate::model_delivery::ModelDeliveryAdapter,
-    native_model_delivery: RefCell<NativeModelDeliveryState>,
-    layout_preview: crate::layout_viewer_source::LayoutPreviewState,
-    layout_model_rows: RefCell<
-        Option<(
-            crate::layout_viewer_source::LayoutSourceIdentity,
-            crate::model_delivery::ModelDeliveryRows,
-        )>,
-    >,
-    native_model_jobs: RefCell<BTreeSet<String>>,
-    generated_analysis_cache:
-        RefCell<BTreeMap<String, Rc<boardstudio_web_host::cad_jobs::CadGeneratedAnalysis>>>,
-    generated_analysis_prepared:
-        RefCell<BTreeMap<String, boardstudio_model::model::PreparedCaseAssemblyIR>>,
-    generated_analysis_pending: RefCell<BTreeMap<String, PendingGeneratedAnalysis>>,
-    collision_batch: Cell<u64>,
-    collision_alive: RefCell<Rc<Cell<bool>>>,
-    collision_generated_attempts: RefCell<BTreeSet<String>>,
     embed_used_models: Cell<bool>,
+    storage: state::StorageState,
+    workers: state::CadWorkerPool,
+    previews: state::PreviewState,
+    collision: state::CollisionState,
     #[cfg(any(test, feature = "test-support"))]
     test: TestRuntimeState,
 }
@@ -375,7 +350,7 @@ struct TestRuntimeState {
 )]
 impl Runtime {
     pub fn set_cad_scene_test(&self, scene: Option<Rc<CadScene>>) {
-        *self.cad_scene.borrow_mut() = scene;
+        *self.previews.cad_scene.borrow_mut() = scene;
     }
 
     pub fn set_keycaps_preview_executor_test(&self, executor: Rc<KeycapsPreviewTestExecutor>) {
@@ -389,8 +364,8 @@ struct ProjectDeletionLease {
 
 impl Drop for ProjectDeletionLease {
     fn drop(&mut self) {
-        self.runtime.project_deletion_open.set(None);
-        self.runtime.project_deletion_pending.set(false);
+        self.runtime.storage.project_deletion_open.set(None);
+        self.runtime.storage.project_deletion_pending.set(false);
     }
 }
 
@@ -398,6 +373,7 @@ mod collision;
 mod effects;
 mod export_bytes;
 mod exports;
+mod state;
 fn packaged_model_asset(asset_id: &str) -> Option<crate::model_delivery::ResolvedModelAsset> {
     use crate::model_delivery::{ModelAssetSource, ResolvedModelAsset};
     let model = crate::bundled_models::bundled_model(asset_id)?;
@@ -442,6 +418,22 @@ struct PreviewModelBatch<'a> {
 }
 
 impl PreviewModelBatch<'_> {
+    async fn deliver_board_with_bundled(
+        &self,
+        models: &[PcbModel],
+        reference: Option<&BoardReference>,
+        path_assets: &BTreeMap<String, String>,
+        document: &ProjectDoc,
+    ) -> Result<Option<ModelDeliveryRows>, String> {
+        let bundled = bundled_preview_paths(models).await?;
+        if !(self.is_current)() {
+            return Ok(None);
+        }
+        Ok(self
+            .deliver_board_models(models, reference, path_assets, document, &bundled)
+            .await)
+    }
+
     async fn deliver_board_models(
         &self,
         models: &[PcbModel],
@@ -471,6 +463,33 @@ impl PreviewModelBatch<'_> {
             )
             .await
     }
+
+    async fn deliver_module_placements(
+        &self,
+        placements: &[boardstudio_model::model::ModuleModelPlacement],
+        document: &ProjectDoc,
+    ) -> Option<ModelDeliveryRows> {
+        let selections = placements
+            .iter()
+            .map(|placement| {
+                let selection = crate::model_delivery::select_model_asset_id(
+                    &placement.asset_id,
+                    &document.assets,
+                    packaged_model_asset,
+                );
+                (placement.id.clone(), selection)
+            })
+            .collect::<BTreeMap<_, _>>();
+        self.adapter
+            .deliver_module_placements(
+                placements,
+                &selections,
+                &self.ports,
+                &self.owner,
+                self.is_current.clone(),
+            )
+            .await
+    }
 }
 
 mod layout_preview;
@@ -482,6 +501,40 @@ mod sources;
 use mechanical_export::authored_case_filename;
 
 impl Runtime {
+    fn weak_guard(
+        self: &Rc<Self>,
+        check: impl Fn(&Self) -> bool + 'static,
+    ) -> Rc<dyn Fn() -> bool> {
+        let weak = Rc::downgrade(self);
+        Rc::new(move || weak.upgrade().is_some_and(|runtime| check(&runtime)))
+    }
+
+    fn accepted_for_preview(
+        &self,
+        scope: &Scope,
+        token: SnapshotToken,
+        revision: u64,
+        label: &str,
+    ) -> Result<AcceptedSnapshot, String> {
+        let accepted = self
+            .accepted_snapshot()
+            .ok_or_else(|| format!("No accepted project is available for {label} preview"))?;
+        if !self.snapshot_current(token, scope) || accepted.document.revision != revision {
+            return Err(format!(
+                "The accepted {label} preview source changed before preparation"
+            ));
+        }
+        Ok(accepted)
+    }
+
+    fn next_safe_operation(&self, label: &str) -> Result<u64, String> {
+        let operation = self.operation().0;
+        if operation == 0 || operation > MAX_SAFE_INTEGER {
+            return Err(format!("{label} is outside the safe integer range"));
+        }
+        Ok(operation)
+    }
+
     fn preview_model_batch(
         self: &Rc<Self>,
         scope: &Scope,
@@ -491,34 +544,15 @@ impl Runtime {
         is_current: Rc<dyn Fn() -> bool>,
     ) -> PreviewModelBatch<'_> {
         PreviewModelBatch {
-            adapter: &self.case_model_delivery,
+            adapter: &self.previews.case_model_delivery,
             owner: ModelOwnerIdentity::capture(token, lease),
             ports: self.model_delivery_ports(scope.clone(), token, revision, is_current.clone()),
             is_current,
         }
     }
 
-    fn case_cad_worker(
-        &self,
-        scope: &Scope,
-        close_replaced: bool,
-    ) -> Result<Rc<CadWorker>, String> {
-        crate::case_model_lifecycle::case_model_worker(
-            &self.cad_worker,
-            scope,
-            |worker| !worker.is_closed(),
-            || {
-                // A replaced gesture worker must cancel its in-flight requests immediately.
-                if close_replaced && let Some((_, previous)) = self.cad_worker.borrow_mut().take() {
-                    previous.close();
-                }
-                new_cad_worker()
-            },
-        )
-    }
-
     async fn load_document_asset(&self, sha256: &str) -> Result<Option<Vec<u8>>, String> {
-        let cached = self.assets.borrow().get(sha256).cloned();
+        let cached = self.storage.assets.borrow().get(sha256).cloned();
         if cached.is_some() {
             return Ok(cached);
         }
@@ -550,18 +584,12 @@ impl Runtime {
     ) -> Result<Rc<Self>, String> {
         #[cfg(not(any(test, feature = "test-support")))]
         let prefix = deployment_prefix()?;
+        let storage = state::StorageState::new(&store, restore_active_project);
         let runtime = Rc::new(Self {
             session: RefCell::new(Session::new()),
             operation_outcomes: crate::operation_outcomes::OperationOutcomes::default(),
-            persistence: RefCell::new(Rc::new(store.clone())),
             store,
-            storage_session: RefCell::default(),
-            storage_initializing: Cell::new(restore_active_project),
-            storage_error: RefCell::new(None),
-            before_unload: RefCell::default(),
             next_operation: Cell::new(1),
-            assets: RefCell::new(BTreeMap::new()),
-            exports: RefCell::default(),
             frames: RefCell::new(BTreeMap::new()),
             surface: RefCell::new(None),
             notify: RefCell::default(),
@@ -570,32 +598,11 @@ impl Runtime {
                 "Open a saved keyboard or an editable demo copy.",
             )),
             notifications: RefCell::default(),
-            open_sequence: Cell::new(0),
-            project_deletion_pending: Cell::new(false),
-            project_deletion_open: Cell::new(None),
-            cad_scene: RefCell::new(None),
-            cad_worker: RefCell::new(None),
-            case_gesture_preview: RefCell::new(Default::default()),
-            case_gesture_preview_job: RefCell::new(None),
-            keycaps_preview_generation: Cell::new(0),
-            keycaps_preview_worker: RefCell::new(None),
-            cad_jobs: RefCell::new(BTreeMap::new()),
-            latest_firmware_export: Cell::new(None),
-            export_workers: RefCell::new(BTreeMap::new()),
-            native_case_preview: Default::default(),
-            case_model_delivery: Default::default(),
-            collision_vendor_refinement: Default::default(),
-            native_model_delivery: RefCell::new(Default::default()),
-            layout_preview: Default::default(),
-            layout_model_rows: RefCell::new(None),
-            native_model_jobs: RefCell::new(BTreeSet::new()),
-            generated_analysis_cache: RefCell::new(BTreeMap::new()),
-            generated_analysis_prepared: RefCell::new(BTreeMap::new()),
-            generated_analysis_pending: RefCell::new(BTreeMap::new()),
-            collision_batch: Cell::new(0),
-            collision_alive: RefCell::new(Rc::new(Cell::new(true))),
-            collision_generated_attempts: RefCell::new(BTreeSet::new()),
             embed_used_models: Cell::new(true),
+            storage,
+            workers: Default::default(),
+            previews: Default::default(),
+            collision: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             test: Default::default(),
         });
@@ -608,8 +615,8 @@ impl Runtime {
                 if let Some(runtime) = weak.upgrade() {
                     match result {
                         Ok((lease, cleanup_error)) => {
-                            *runtime.storage_session.borrow_mut() = lease;
-                            runtime.storage_initializing.set(false);
+                            *runtime.storage.storage_session.borrow_mut() = lease;
+                            runtime.storage.storage_initializing.set(false);
                             runtime.restore_active_project();
                             if let Some(error) = cleanup_error {
                                 runtime.report(format!("Unused model cleanup was deferred; saved keyboards were kept: {error}"));
@@ -655,7 +662,7 @@ impl Runtime {
                 .add_event_listener_with_callback("beforeunload", listener.as_ref().unchecked_ref())
                 .is_ok()
             {
-                *runtime.before_unload.borrow_mut() = Some(listener);
+                *runtime.storage.before_unload.borrow_mut() = Some(listener);
             }
         }
         Ok(runtime)
@@ -763,15 +770,15 @@ impl Runtime {
     fn storage_initialization_failed(&self, error: &str) {
         let message =
             format!("Storage could not be initialized safely. Reload this page to retry. {error}");
-        *self.storage_error.borrow_mut() = Some(message.clone());
+        *self.storage.storage_error.borrow_mut() = Some(message.clone());
         self.apply_report(RuntimeReport::alert(message));
     }
 
     /// Whether storage is ready for project imports, or why initialization failed.
     pub fn storage_readiness(&self) -> Result<bool, String> {
-        match self.storage_error.borrow().as_ref() {
+        match self.storage.storage_error.borrow().as_ref() {
             Some(error) => Err(error.clone()),
-            None => Ok(!self.storage_initializing.get()),
+            None => Ok(!self.storage.storage_initializing.get()),
         }
     }
     pub fn status(&self) -> String {
@@ -817,6 +824,9 @@ impl Runtime {
     pub fn report(&self, status: impl Into<String>) {
         self.apply_report(RuntimeReport::status(status));
     }
+    fn alert(&self, status: impl Into<String>) {
+        self.apply_report(RuntimeReport::alert(status));
+    }
     fn apply_report(&self, report: RuntimeReport) {
         self.record_report(report);
         self.changed();
@@ -830,48 +840,11 @@ impl Runtime {
             notify();
         }
     }
-    fn invalidate_stale_native_case_preview(&self) {
-        let stale = self
-            .native_case_preview
-            .is_stale(|owner| self.preview_owner_is_current(owner));
-        if stale {
-            self.cancel_native_case_preview();
-        }
-    }
-
-    fn cancel_case_gesture_preview_job(
-        &self,
-        owner: &crate::case_gesture_preview::CaseGesturePreviewOwner,
-    ) {
-        let job = {
-            let mut active = self.case_gesture_preview_job.borrow_mut();
-            if active.as_ref().is_some_and(|(current, _)| current == owner) {
-                active.take().map(|(_, job)| job)
-            } else {
-                None
-            }
-        };
-        if let Some(job) = job
-            && let Some((_, worker)) = self.cad_worker.borrow().as_ref()
-        {
-            let _ = worker.cancel(&job);
-        }
-    }
-
-    fn cancel_active_case_gesture_preview(&self) {
-        let owner = self.case_gesture_preview.borrow().active_owner();
-        if let Some(owner) = owner {
-            self.cancel_case_gesture_preview_job(&owner);
-            self.case_gesture_preview.borrow_mut().cancel(&owner);
-        }
-    }
-
     pub fn cancel_case_gesture_preview(
         &self,
         owner: &crate::case_gesture_preview::CaseGesturePreviewOwner,
     ) {
-        if self.case_gesture_preview.borrow_mut().cancel(owner) {
-            self.cancel_case_gesture_preview_job(owner);
+        if self.previews.cancel_gesture(owner, &self.workers) {
             self.changed();
         }
     }
@@ -880,24 +853,17 @@ impl Runtime {
         &self,
         owner: &crate::case_gesture_preview::CaseGesturePreviewOwner,
     ) -> bool {
-        self.case_gesture_preview.borrow().is_current(owner)
+        self.previews
+            .case_gesture_preview
+            .borrow()
+            .is_current(owner)
             && self.snapshot_current(owner.snapshot_token, &owner.scope)
     }
 
     pub fn cancel_native_case_preview(&self) {
-        self.native_case_preview
-            .retire_generation(self.native_case_preview.generation());
-        self.cancel_native_model_jobs();
+        self.previews.cancel_native_case_preview(&self.workers);
     }
 
-    fn cancel_native_model_jobs(&self) {
-        let jobs = std::mem::take(&mut *self.native_model_jobs.borrow_mut());
-        if let Some((_, worker)) = self.cad_worker.borrow().as_ref() {
-            for job in jobs {
-                let _ = worker.cancel(&job);
-            }
-        }
-    }
     pub fn observe_operation(
         &self,
         operation: OperationId,
@@ -906,32 +872,11 @@ impl Runtime {
     }
 }
 
-impl Runtime {
-    fn close_browser_workers(&self) {
-        self.cancel_frames();
-        if let Some((_, worker)) = self.keycaps_preview_worker.borrow_mut().take() {
-            worker.close();
-        }
-        if let Some((_, worker)) = self.cad_worker.borrow_mut().take() {
-            worker.close();
-        }
-        for (_, worker) in std::mem::take(&mut *self.export_workers.borrow_mut()) {
-            worker.close();
-        }
-    }
-}
-
 impl Drop for Runtime {
     fn drop(&mut self) {
-        if let Some(listener) = self.before_unload.get_mut().take()
-            && let Some(window) = web_sys::window()
-        {
-            let _ = window.remove_event_listener_with_callback(
-                "beforeunload",
-                listener.as_ref().unchecked_ref(),
-            );
-        }
-        self.close_browser_workers();
+        self.storage.detach_before_unload();
+        self.cancel_frames();
+        self.workers.close_all();
     }
 }
 

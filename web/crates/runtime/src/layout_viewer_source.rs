@@ -5,14 +5,15 @@
 //! captured identity after each asynchronous boundary.
 
 use crate::model_delivery::{
-    PreviewLease, PreviewSlot, PreviewSnapshot, capture_board_preview_request,
+    PreviewLease, PreviewSlot, accepted_matches_scope, capture_board_contours,
+    capture_board_preview_request, impl_preview_snapshot,
 };
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
-use boardstudio_model::model::{
-    ArtifactRequest, BoardReference, Contour, KeycapSpec, PcbPreview, ProjectDoc, ResolvedModule,
-};
 #[cfg(test)]
 use boardstudio_model::model::{Asset, ExportTarget};
+use boardstudio_model::model::{
+    BoardReference, Contour, KeycapSpec, PcbPreview, ProjectDoc, ResolvedModule,
+};
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,16 +65,7 @@ pub struct LayoutKeycapPickSource<'a> {
     pub body_ids: &'a [String],
 }
 
-impl PreviewSnapshot<LayoutSourceIdentity> for LayoutPreviewSnapshot {
-    fn source(
-        &self,
-    ) -> (
-        &LayoutSourceIdentity,
-        &Rc<PreviewLease<LayoutSourceIdentity>>,
-    ) {
-        (&self.owner, &self.lease)
-    }
-}
+impl_preview_snapshot!(LayoutPreviewSnapshot, LayoutSourceIdentity);
 
 pub type LayoutPreviewState = PreviewSlot<LayoutSourceIdentity, LayoutPreviewSnapshot>;
 
@@ -100,9 +92,7 @@ impl LayoutSourceIdentity {
         self.scope == *scope
             && self.source_generation == source_generation
             && snapshot.token == self.snapshot_token
-            && snapshot.session_epoch == scope.session_epoch
-            && snapshot.document.id == scope.document_id
-            && snapshot.scene.revision == snapshot.document.revision
+            && accepted_matches_scope(snapshot, scope)
     }
 }
 
@@ -122,42 +112,16 @@ impl LayoutSourceCapture {
         if source_generation == 0 {
             return Err("Layout source generation must be nonzero".into());
         }
-        if snapshot.session_epoch != scope.session_epoch
-            || snapshot.document.id != scope.document_id
-            || snapshot.scene.revision != snapshot.document.revision
-        {
+        if !accepted_matches_scope(snapshot, scope) {
             return Err("Layout preview scope does not match its accepted source".into());
         }
-        let mut boards = snapshot
-            .document
-            .boards
-            .iter()
-            .filter(|board| board.id == scope.board_id);
-        boards.next().ok_or_else(|| {
-            "Selected board is unavailable in the accepted Layout document".to_owned()
-        })?;
-        if boards.next().is_some() {
-            return Err(
-                "Selected board identity is ambiguous in the accepted Layout document".into(),
-            );
-        }
-        let mut board_contours = snapshot
-            .scene
-            .board_contours
-            .iter()
-            .filter(|entry| entry.board_id == scope.board_id);
-        let contours = board_contours
-            .next()
-            .ok_or_else(|| {
-                "Selected board contours are unavailable in the accepted Layout scene".to_owned()
-            })?
-            .contours
-            .clone();
-        if board_contours.next().is_some() {
-            return Err(
-                "Selected board contours are ambiguous in the accepted Layout scene".into(),
-            );
-        }
+        let contours = capture_board_contours(
+            &snapshot.document,
+            &snapshot.scene,
+            &scope.board_id,
+            "accepted Layout",
+            true,
+        )?;
 
         let request = capture_board_preview_request(
             &snapshot.document,
@@ -191,37 +155,6 @@ impl LayoutSourceCapture {
         })
     }
 
-    /// Convert the captured producer choice to the existing Core artifact request.
-    /// Imported bytes are resolved by Runtime from this exact accepted asset SHA.
-    pub fn artifact_request(
-        &self,
-        id: String,
-        imported_source: Option<String>,
-    ) -> Result<ArtifactRequest, String> {
-        if id.is_empty() {
-            return Err("Layout preview artifact request ID must not be empty".into());
-        }
-        match (&self.request, imported_source) {
-            (LayoutPreviewRequest::Authored(request), None) => Ok(ArtifactRequest::PreviewPcb {
-                id,
-                request: request.as_ref().clone(),
-            }),
-            (LayoutPreviewRequest::Imported { .. }, Some(source)) if !source.is_empty() => {
-                Ok(ArtifactRequest::PreviewBoard {
-                    id,
-                    source,
-                    revision: self.document.revision,
-                })
-            }
-            (LayoutPreviewRequest::Imported { .. }, _) => {
-                Err("Imported Layout preview requires its verified accepted asset bytes".into())
-            }
-            (LayoutPreviewRequest::Authored(_), Some(_)) => {
-                Err("Authored Layout preview cannot consume imported-board bytes".into())
-            }
-        }
-    }
-
     /// Accept only a preview for this accepted revision. Core reply/request IDs are
     /// checked by Runtime before this method is called.
     pub fn accept_preview(&self, preview: PcbPreview) -> Result<LayoutPreviewSnapshot, String> {
@@ -235,10 +168,7 @@ impl LayoutSourceCapture {
             module_scenes: self.module_scenes.clone(),
             contours: self.contours.clone(),
             path_assets: self.path_assets.clone(),
-            board_reference: match &self.request {
-                LayoutPreviewRequest::Imported { reference, .. } => Some(reference.clone()),
-                LayoutPreviewRequest::Authored(_) => None,
-            },
+            board_reference: self.request.board_reference(),
             preview,
         })
     }
@@ -248,6 +178,20 @@ impl LayoutPreviewSnapshot {
     pub fn same_live_source(&self, expected: &Self) -> bool {
         self.owner == expected.owner
             && Rc::ptr_eq(&self.lease, &expected.lease)
+            && self.lease.matches(&self.owner)
+    }
+
+    fn is_current_for_pick(
+        &self,
+        snapshot: &AcceptedSnapshot,
+        scope: &Scope,
+        source_generation: u64,
+    ) -> bool {
+        self.owner
+            .matches_current(snapshot, scope, source_generation)
+            && self.document.id == scope.document_id
+            && Arc::ptr_eq(&self.document, &snapshot.document)
+            && self.preview.revision == self.document.revision
             && self.lease.matches(&self.owner)
     }
 
@@ -274,26 +218,13 @@ impl LayoutPreviewSnapshot {
                 .ok()?;
             module.models.get(model_index).map(|_| module.id.as_str())
         })?;
-        if !self
-            .owner
-            .matches_current(snapshot, scope, source_generation)
-            || self.document.id != scope.document_id
-            || !Arc::ptr_eq(&self.document, &snapshot.document)
-            || self.preview.revision != self.document.revision
-            || !self.lease.matches(&self.owner)
-            || !self
-                .module_scenes
-                .iter()
-                .any(|module| module.id == module_id)
-            || !self
+        (self.is_current_for_pick(snapshot, scope, source_generation)
+            && self
                 .document
                 .modules
                 .iter()
-                .any(|module| module.id == module_id && module.host_board_id == scope.board_id)
-        {
-            return None;
-        }
-        Some(module_id.to_owned())
+                .any(|m| m.id == module_id && m.host_board_id == scope.board_id))
+        .then(|| module_id.to_owned())
     }
 
     /// A renderer reference selects only a unique Part on this captured board and
@@ -306,14 +237,7 @@ impl LayoutPreviewSnapshot {
         model_reference: &str,
         keycaps: Option<&LayoutKeycapPickSource<'_>>,
     ) -> Option<String> {
-        if !self
-            .owner
-            .matches_current(snapshot, scope, source_generation)
-            || self.document.id != scope.document_id
-            || !Arc::ptr_eq(&self.document, &snapshot.document)
-            || self.preview.revision != self.document.revision
-            || !self.lease.matches(&self.owner)
-        {
+        if !self.is_current_for_pick(snapshot, scope, source_generation) {
             return None;
         }
         if let Some(id) = model_reference
