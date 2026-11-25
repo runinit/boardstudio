@@ -89,7 +89,8 @@ fn WorkspaceRouter() -> Element {
     let guide_preferences =
         SetupGuidePreferencesSignal(use_signal(|| None::<SetupGuidePreferences>));
     use_context_provider(|| guide_preferences);
-    use_context_provider(|| SetupWiringError(use_signal(|| None::<String>)));
+    let setup_wiring_error = SetupWiringError(use_signal(|| None::<String>));
+    use_context_provider(|| setup_wiring_error);
     let canvas_navigation = use_canvas_navigation_state();
     use_context_provider(|| canvas_navigation);
 
