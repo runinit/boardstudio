@@ -33,7 +33,7 @@ use boardstudio_model::model::{
     Mount, MountKind, PartDefinition, PlateMethod, Severity,
 };
 use boardstudio_web_host::cad_jobs::captured_case_document;
-use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, ToggleField,
 };
@@ -77,6 +77,10 @@ pub enum MechanicalSettingsFeedbackState {
     Landed,
     Failed,
 }
+
+/// Monotonic counter minting `MechanicalSettingsRequest.request_id`s. A distinct
+/// named type so runtime-version subscription searches stay clean.
+pub type RequestSequence = u64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MechanicalSettingsFeedback {
@@ -138,7 +142,7 @@ pub(crate) fn is_gasket_layer<T>(layer: &str, supports: &[T], id: impl Fn(&T) ->
 #[derive(Props, Clone, PartialEq)]
 pub struct MechanicalSettingsProps {
     pub identity: ScopedOwner,
-    pub request_sequence: Signal<u64>,
+    pub request_sequence: Signal<RequestSequence>,
     pub configuration: Option<Rc<MechanicalConfiguration>>,
     /// The suggested stack shown before the board is configured.
     pub preview: Option<Rc<MechanicalConfiguration>>,
@@ -275,9 +279,20 @@ pub fn use_mechanical_settings(
     case_selection: CaseSelection,
     on_show_finding: EventHandler<String>,
 ) -> MechanicalSettingsState {
-    let version = use_context::<Signal<u64>>();
-    let _ = version();
-    let mut request_sequence = use_signal(|| 0_u64);
+    let store = use_app_store();
+    // Targeted subscriptions replacing the blanket runtime-version read. Values
+    // below stay live runtime reads.
+    let _snapshot_meta = (store.snapshot_meta)();
+    let _document = store.document.read().clone();
+    let _scene = store.scene.read().clone();
+    let _scope = (store.scope)();
+    let _durability = (store.durability)();
+    let _lifecycle = (store.lifecycle)();
+    let _gesture = (store.gesture)();
+    let _display_preview = store.display_preview.read().clone();
+    let _cad_scene = store.previews.cad_scene.read().clone();
+    let _model_delivery_tick = (store.previews.model_delivery_tick)();
+    let mut request_sequence = use_signal(|| 0 as RequestSequence);
     let mut feedback = use_signal(|| Rc::<[MechanicalSettingsFeedback]>::from([]));
     let mut hole = use_signal(|| None::<Rc<PartDefinition>>);
     use_hook(|| {
@@ -391,9 +406,11 @@ pub fn use_mechanical_settings(
             .is_some_and(|assembly| !assembly.suggested_mounts.is_empty())
     });
 
-    let on_request = EventHandler::new({
+    let commit: ScopedCommit = use_scoped_commit(runtime.clone());
+    // Stable across renders: `commit`, `hole` and `feedback` are hook-owned
+    // handles, and the body re-reads live runtime state per request.
+    let on_request = use_callback({
         let runtime = runtime.clone();
-        let commit: ScopedCommit = use_scoped_commit(runtime.clone());
         move |request: MechanicalSettingsRequest| {
             let field = Some(request.field_id.as_str());
             let result = (|| {
@@ -440,11 +457,9 @@ pub fn use_mechanical_settings(
     let init_key = key
         .clone()
         .filter(|key| editable && needs_closures && key.hole_loaded);
-    let durability_version = try_use_context::<boardstudio_web_ui_shared::DurabilityVersion>();
     let runtime_for_closures = runtime.clone();
     let mut last_closure_init = use_signal(|| None::<SourceKey>);
     use_effect(use_reactive((&init_key,), move |(init,)| {
-        let _ = durability_version.map(|d| d.0());
         let Some(key) = init else { return };
         if !runtime_for_closures.with_model(|m| {
             m.durability
@@ -489,6 +504,14 @@ pub fn use_mechanical_settings(
             && model.display_preview.is_none()
             && model.gesture.is_none()
             && !needs_closures
+    });
+
+    // Stable across renders; the scope is read live so layer selection never
+    // targets a stale projection.
+    let on_select_layer = use_callback(move |id: String| {
+        if let Some(scope) = (*store.scope.peek()).clone() {
+            case_selection.select_layer(scope, id);
+        }
     });
 
     let props = current.filter(|_| in_case).zip(source).map(|((accepted, scope), source)| {
@@ -543,7 +566,7 @@ pub fn use_mechanical_settings(
             mismatch,
             feedback: feedback(),
             on_request,
-            on_select_layer: EventHandler::new(move |id: String| case_selection.select_layer(scope.clone(), id)),
+            on_select_layer,
             on_show_finding,
         }
     });
@@ -658,7 +681,7 @@ fn plan_patch(
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Sender {
     identity: ReadSignal<ScopedOwner>,
-    sequence: Signal<u64>,
+    sequence: Signal<RequestSequence>,
     on_request: EventHandler<MechanicalSettingsRequest>,
 }
 
@@ -712,7 +735,7 @@ pub(crate) fn submit_settings_patch(
 
 fn submit_settings_request(
     identity: &ScopedOwner,
-    mut sequence: Signal<u64>,
+    mut sequence: Signal<RequestSequence>,
     on_request: EventHandler<MechanicalSettingsRequest>,
     field_id: String,
     edit: MechanicalSettingsEdit,

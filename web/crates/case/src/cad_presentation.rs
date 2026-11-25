@@ -3,6 +3,7 @@ use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{CaseViewport, CaseViewportSource};
 use crate::viewport_camera::current_exact_case;
 use boardstudio_application::GenerationStatus;
+use boardstudio_web_ui_model::use_app_store;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     button::{Button, ButtonVariant},
@@ -25,33 +26,41 @@ pub fn CasePanel(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let instance_selection = use_context::<crate::InstanceSelection>();
-    let runtime_version = use_context::<Signal<u64>>();
-    let _ = runtime_version();
-    let _ = try_use_context::<boardstudio_web_ui_shared::DurabilityVersion>().map(|d| d.0());
+    let store = use_app_store();
+    // Targeted subscriptions replacing the blanket runtime-version read. Session
+    // slices double as values; preview values below stay live runtime reads
+    // (`cad_scene()` lazily rebinds completed results without a notification).
+    let durability = (store.durability)();
+    let generation_status = (store.generation)();
+    let current_scope = (store.scope)();
+    let snapshot_meta = (store.snapshot_meta)();
+    let _document = store.document.read().clone();
+    let _scene = store.scene.read().clone();
+    let _cad_scene_slice = store.previews.cad_scene.read().clone();
+    let native_preview_slice = store.previews.native_case_preview.read().clone();
+    let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let generation_ready = generation_ready
-        && runtime.with_model(|model| {
-            model.accepted.as_ref().is_some_and(|snapshot| {
-                model.durability
-                    == boardstudio_application::Durability::Saved {
-                        revision: snapshot.document.revision,
-                    }
-            })
+        && snapshot_meta.is_some_and(|meta| {
+            durability
+                == boardstudio_application::Durability::Saved {
+                    revision: meta.revision,
+                }
         });
     crate::case_preview_lifecycle::use_native_case_preview(
         runtime.clone(),
         runtime.native_case_preview_key(),
     );
     let accepted_preview = runtime.native_case_preview();
-    use_effect(use_reactive((&runtime_version(),), {
+    use_effect(use_reactive((&native_preview_slice.snapshot,), {
         let runtime = runtime.clone();
-        move |_| {
-            // Runtime snapshots are not Dioxus signals. Re-read them when its
-            // subscribed version changes so a preview published after mount
-            // starts delivery, and so the completed batch becomes visible.
-            if let Some(preview) = runtime.native_case_preview() {
+        move |(snapshot,)| {
+            // Only a new accepted preview snapshot starts delivery; unrelated
+            // runtime changes must not re-enter the completed batch.
+            if let Some(preview) = snapshot {
                 let runtime = runtime.clone();
                 spawn_local(async move {
-                    if let Err(error) = runtime.deliver_native_case_models(preview).await {
+                    if let Err(error) = runtime.deliver_native_case_models(preview.0.clone()).await
+                    {
                         runtime.report(format!("Case model delivery failed: {error}"));
                     }
                 });
@@ -65,7 +74,6 @@ pub fn CasePanel(
     let case_generation = use_context::<crate::CaseGenerationState>();
     let mut live_preview = case_generation.live_preview;
     let mut automatic_generation = case_generation.automatic;
-    let current_scope = runtime.scope();
     let generation_owner = current_scope.clone().map(|scope| CaseGenerationOwner {
         scope,
         token: snapshot.token,
@@ -77,7 +85,7 @@ pub fn CasePanel(
         .zip(current_scene.as_deref())
         .is_some_and(|(owner, scene)| exact_scene(owner, scene));
     let generation_busy = matches!(
-        model.generation,
+        generation_status,
         GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }
     );
     let mechanical_export_configured = current_scope.as_ref().is_some_and(|scope| {
@@ -101,7 +109,7 @@ pub fn CasePanel(
             |item| item.outline,
         );
     let exact_generation = matches!(
-        model.generation,
+        generation_status,
         GenerationStatus::Ready { exact: true, .. }
     );
     let mechanical_export_ready = mechanical_export_configured
@@ -121,15 +129,15 @@ pub fn CasePanel(
         });
     use_effect(use_reactive(
         (
-            &runtime_version(),
             &generation_ready,
             &generation_owner,
             &live_preview(),
+            &has_reusable_result,
+            &generation_busy,
         ),
         {
             let runtime = runtime.clone();
-            move |(version, generation_ready, owner, live)| {
-                let _ = version;
+            move |(generation_ready, owner, live, has_reusable_result, generation_busy)| {
                 let owner = owner.clone();
                 let Some(owner) = owner else { return };
                 let accepted_is_current = runtime.scope().as_ref() == Some(&owner.scope)
