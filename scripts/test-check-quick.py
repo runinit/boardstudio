@@ -14,10 +14,10 @@ import check_quick as quick  # noqa: E402
 PACKAGES = {
     "core": quick.Package("core", "core"),
     "app": quick.Package("app", "application", {"core"}),
-    "layout": quick.Package("layout", "web/crates/layout", {"core", "app"}),
+    "layout": quick.Package("boardstudio-web-layout", "web/crates/layout", {"core", "app"}),
     "keymap": quick.Package("keymap", "web/crates/keymap", {"core"}),
     "footprints": quick.Package("boardstudio-footprints", "catalogue/footprints"),
-    "web": quick.Package("web", "web", {"layout", "keymap", "boardstudio-web-host"}),
+    "web": quick.Package("web", "web", {"boardstudio-web-layout", "keymap", "boardstudio-web-host"}),
     "host": quick.Package("boardstudio-web-host", "web/crates/host", set()),
     "worker-host": quick.Package("boardstudio-web-worker-host", "web/crates/worker-host", set()),
 }
@@ -44,11 +44,11 @@ class QuickSelectionTests(unittest.TestCase):
 
     def test_a_core_edit_selects_everything_that_depends_on_core(self):
         selection = quick.select(["core/src/lib.rs"], PACKAGES)
-        self.assertEqual(selection.packages, {"core", "app", "layout", "keymap", "web"})
+        self.assertEqual(selection.packages, {"core", "app", "boardstudio-web-layout", "keymap", "web"})
         self.assertNotIn("boardstudio-footprints", selection.packages)
 
     def test_the_longest_matching_directory_owns_a_path(self):
-        self.assertEqual(quick.owner("web/crates/layout/src/a.rs", PACKAGES).name, "layout")
+        self.assertEqual(quick.owner("web/crates/layout/src/a.rs", PACKAGES).name, "boardstudio-web-layout")
         self.assertEqual(quick.owner("web/src/main.rs", PACKAGES).name, "web")
         self.assertIsNone(quick.owner("unknown/file.rs", PACKAGES))
 
@@ -89,8 +89,8 @@ class QuickSelectionTests(unittest.TestCase):
         self.assertTrue(any("check.py browser" in note for note in selection.notes))
 
     def test_page_sources_select_the_page_tests_by_file(self):
-        selection = quick.select(["web/src/presentation/a.rs"], PACKAGES)
-        self.assertEqual(selection.page_files, ["web/src/presentation/a.rs"])
+        selection = quick.select(["web/src/shell/a.rs"], PACKAGES)
+        self.assertEqual(selection.page_files, ["web/src/shell/a.rs"])
 
 
 class QuickPlanTests(unittest.TestCase):
@@ -119,14 +119,16 @@ class QuickPlanTests(unittest.TestCase):
         self.assertIn("keymap", plan["test"][0])
         self.assertIn("web", plan["test"][0])
 
-    def test_quick_layout_generates_stylesheet_without_a_browser_launch(self):
+    def test_quick_layout_generates_stylesheet_and_selects_layout_page_tests(self):
         with mock.patch("tailwind_tools.tailwind_cli", return_value=Path("/tools/tailwindcss")):
             plan = check.quick_plan(quick.select(["web/crates/layout/src/lib.rs"], PACKAGES), PACKAGES)
         names = [name for name, _ in plan]
         self.assertLess(names.index("test-css"), names.index("lint"))
         command = dict(plan)["test-css"][0]
         self.assertEqual(command, ["/tools/tailwindcss", "-i", "tailwind.css", "-o", "assets/tailwind.css"])
-        self.assertNotIn("browser", names)
+        runner = [c for c in dict(plan)["browser"] if "run-wasm-tests.py" in " ".join(c)]
+        self.assertEqual(len(runner), 1)
+        self.assertIn("web/src/page_suite_tests/layout/mod.rs", runner[0])
 
     def test_other_crate_lint_also_generates_test_css(self):
         self.assertIn("test-css", self.plan(["web/crates/keymap/src/lib.rs"]))
@@ -149,14 +151,14 @@ class QuickPlanTests(unittest.TestCase):
             self.assertIn(migrated, runner[0])
 
     def test_a_page_edit_adds_the_page_runner_for_those_files(self):
-        plan = self.plan(["web/src/presentation/a.rs"])
+        plan = self.plan(["web/src/shell/a.rs"])
         runner = [command for command in plan["browser"] if "run-wasm-tests.py" in " ".join(command)]
         self.assertEqual(len(runner), 1)
         self.assertIn("--files", runner[0])
-        self.assertIn("web/src/presentation/a.rs", runner[0])
+        self.assertIn("web/src/shell/a.rs", runner[0])
 
     def test_page_runner_batches_filters_like_the_full_gate(self):
-        plan = self.plan(["web/src/presentation/a.rs"])
+        plan = self.plan(["web/src/shell/a.rs"])
         runner = [command for command in plan["browser"] if "run-wasm-tests.py" in " ".join(command)]
         self.assertEqual(len(runner), 1)
         self.assertIn("--depth", runner[0])
@@ -167,9 +169,9 @@ class QuickPlanTests(unittest.TestCase):
             self.assertFalse(any(arg.startswith("--isolate") for arg in command))
 
     def test_unfilterable_page_inputs_keep_full_consuming_test_coverage(self):
-        for path in ("web/src/presentation/layout_layers_fixtures/paired-rejoin-preview.json",):
-            for files in ([path], ["web/src/presentation/a.rs", path],
-                          [path, "web/src/presentation/a.rs"]):
+        for path in ("web/src/page_suite_tests/layout/fixtures/paired-rejoin-preview.json",):
+            for files in ([path], ["web/src/shell/a.rs", path],
+                          [path, "web/src/shell/a.rs"]):
                 with self.subTest(files=files):
                     selection = quick.select(files, PACKAGES)
                     self.assertNotIn(path, selection.page_files)
@@ -215,7 +217,7 @@ class QuickPlanTests(unittest.TestCase):
         selections = (
             ["Cargo.lock"],
             ["web/crates/keymap/src/lib.rs"],
-            ["web/src/presentation/a.rs"],
+            ["web/src/shell/a.rs"],
             ["core/src/lib.rs"],
         )
         for files in selections:

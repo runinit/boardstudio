@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the headless-Chrome `#[wasm_bindgen_test]` suite (the tests native `cargo test` never compiles).
 
-  run-wasm-tests.py --files web/src/presentation/foo.rs ...   run only the modules those files define
+  run-wasm-tests.py --files web/src/shell/foo.rs ...          run only the modules those files define
   run-wasm-tests.py --all                                     run everything
 
 Known failures (scripts/wasm-known-failures.json) are executed but do not fail the

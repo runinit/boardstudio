@@ -1,7 +1,7 @@
-use crate::runtime::Runtime;
 use boardstudio_application::Durability;
 use boardstudio_application::EditResolver;
 use boardstudio_core::model::ProjectDoc;
+use boardstudio_web_runtime::runtime::Runtime;
 use boardstudio_web_runtime::runtime::test_hooks;
 use gloo_timers::future::TimeoutFuture;
 use wasm_bindgen_test::wasm_bindgen_test;

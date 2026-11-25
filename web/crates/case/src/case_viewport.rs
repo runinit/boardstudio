@@ -232,7 +232,8 @@ pub(crate) fn CaseViewport(
     model_rows: Option<crate::model_delivery::ModelDeliveryRows>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let mechanical_settings = try_use_context::<MechanicalSettingsState>();
+    let mechanical_settings =
+        try_use_context::<mechanical_settings::MechanicalSettingsSlot>().map(|slot| slot.current());
     let scope = source.scope();
     let (token, revision, scene, preview) = match &source {
         CaseViewportSource::Scene { scene, pcb_preview } => (

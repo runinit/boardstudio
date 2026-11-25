@@ -24,7 +24,8 @@ pub fn CasePanel(#[props(default)] generation_ready: Option<bool>) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let instance_selection = use_context::<crate::InstanceSelection>();
     let mechanical_settings =
-        try_use_context::<crate::mechanical_settings::MechanicalSettingsState>();
+        try_use_context::<crate::mechanical_settings::MechanicalSettingsSlot>()
+            .map(|slot| slot.current());
     let store = use_app_store();
     // Targeted subscriptions replacing the blanket runtime-version read. Session
     // slices double as values; preview values below stay live runtime reads

@@ -1,6 +1,6 @@
-use crate::runtime::{KeycapsPreviewInput, test_hooks};
 use boardstudio_application::{Durability, Session};
 use boardstudio_core::model::ProjectDoc;
+use boardstudio_web_runtime::runtime::{KeycapsPreviewInput, test_hooks};
 use boardstudio_web_test_runtime::{in_process_support, project_name_test_support as support};
 use futures_channel::oneshot;
 use std::task::{Context, Poll, Waker};
@@ -56,7 +56,7 @@ async fn pending_store_save_keeps_its_target_while_future_saves_switch_to_memory
     let runtime = support::new_runtime();
     support::install(&runtime, Session::new());
     let store = test_hooks::store(&runtime);
-    let stored_id = crate::runtime::new_project_id().unwrap();
+    let stored_id = boardstudio_web_runtime::runtime::new_project_id().unwrap();
     let mut target_captured = Box::pin(support::track_next_persist_target(&runtime));
     let _ = runtime.open_project(ProjectDoc::empty(&stored_id, "Captured store save"));
     let mut pending = Box::pin(support::run_pending(&runtime));
@@ -88,7 +88,7 @@ async fn pending_store_save_keeps_its_target_while_future_saves_switch_to_memory
     );
     assert!(support::saved_document(&runtime, &stored_id).is_none());
 
-    let memory_id = crate::runtime::new_project_id().unwrap();
+    let memory_id = boardstudio_web_runtime::runtime::new_project_id().unwrap();
     let _ = runtime.open_project(ProjectDoc::empty(&memory_id, "Subsequent memory save"));
     support::run_pending(&runtime).await;
     assert_eq!(runtime.model().accepted.unwrap().document.id, memory_id);

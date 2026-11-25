@@ -1,6 +1,6 @@
-use crate::runtime::{CadScene, test_hooks};
 use boardstudio_application::{Completion, Effect, TerminalOutcome};
 use boardstudio_web_host::cad_jobs::{CadResult, prepare_captured_case};
+use boardstudio_web_runtime::runtime::{CadScene, test_hooks};
 use boardstudio_web_test_runtime::{
     firmware_export_test_support::take_deliveries, project_name_test_support as support,
 };

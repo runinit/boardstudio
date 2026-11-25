@@ -11,7 +11,7 @@ use crate::part_placement::{
     self, ComponentPlacementAction, PartPlacementHost, PartPlacementSession, canvas_world_center,
 };
 use crate::workspace::canvas_adapter::{AnchorRef, make_canvas_gesture_host};
-use crate::workspace::input::{LayoutInput, focus_workbench_if_body, use_layout_input};
+use crate::workspace::input::{LayoutInput, focus_workbench_if_body};
 use boardstudio_application::{
     AcceptedSnapshot, Durability, Lifecycle, ReadModel, Scope, SelectionMode, SessionEpoch,
     SnapshotToken,
@@ -44,6 +44,16 @@ use boardstudio_web_ui_shared::{
 };
 use dioxus::prelude::*;
 use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
+
+/// Live render-time handle to [`LayoutRuntimeBundle`] provided via Dioxus context.
+#[derive(Clone)]
+pub struct LayoutRuntimeHandle(Rc<RefCell<LayoutRuntimeBundle>>);
+
+impl LayoutRuntimeHandle {
+    pub fn current(&self) -> LayoutRuntimeBundle {
+        self.0.borrow().clone()
+    }
+}
 
 #[derive(Clone)]
 pub struct LayoutRuntimeBundle {
@@ -209,7 +219,7 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
     let inspect_open = store.panels.inspector_open;
     let inspector_panel_settings = panels.inspector;
 
-    let input = use_layout_input();
+    let input = use_context::<LayoutInput>();
     let interaction = input.interaction();
     let layout_state =
         objects::use_layout_workspace_state(adapter.selected_context, workspace, input.menu);
@@ -673,7 +683,9 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         has_matrix,
         can_choose_controller,
     };
-    use_context_provider(|| bundle.clone());
+    let handle =
+        use_context_provider(|| LayoutRuntimeHandle(Rc::new(RefCell::new(bundle.clone()))));
+    *handle.0.borrow_mut() = bundle.clone();
     bundle
 }
 
@@ -697,7 +709,7 @@ fn use_layout_transient_highlights(
                 document: document.clone(),
                 scene: snapshot.scene.clone(),
             });
-    use_context_provider(|| field_preview_source);
+    provide_context(field_preview_source);
 
     let interaction = use_context::<LayoutInteraction>();
     let selected_context = adapter.selected_context;

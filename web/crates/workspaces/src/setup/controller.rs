@@ -78,7 +78,10 @@ pub fn use_setup_workspace_state(
     objects_settings: Signal<PanelSettings>,
     inspector_settings: Signal<PanelSettings>,
 ) -> SetupWorkspaceState {
-    let mut guide_prefs = use_signal(|| None::<SetupGuidePreferences>);
+    let fallback_prefs = use_signal(|| None::<SetupGuidePreferences>);
+    let mut guide_prefs = try_use_context::<SetupGuidePreferencesSignal>()
+        .map(|sig| sig.0)
+        .unwrap_or(fallback_prefs);
     use_context_provider(|| SetupGuidePreferencesSignal(guide_prefs));
     let created = created_req();
     let store = use_app_store();

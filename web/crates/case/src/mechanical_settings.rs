@@ -181,6 +181,17 @@ pub(crate) struct MechanicalSettingsDispatch {
     pub(crate) on_request: EventHandler<MechanicalSettingsRequest>,
 }
 
+#[derive(Clone)]
+pub(crate) struct MechanicalSettingsSlot(
+    pub(crate) Rc<std::cell::RefCell<MechanicalSettingsState>>,
+);
+
+impl MechanicalSettingsSlot {
+    pub(crate) fn current(&self) -> MechanicalSettingsState {
+        self.0.borrow().clone()
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct MechanicalSettingsState {
     /// The Case preview may generate: nothing it depends on is still being prepared or edited.
@@ -937,7 +948,7 @@ pub fn MechanicalSettings(
     #[props(default)] basics_only: bool,
     #[props(default)] on_show_finding: Option<EventHandler<String>>,
 ) -> Element {
-    let state = try_use_context::<MechanicalSettingsState>();
+    let state = try_use_context::<MechanicalSettingsSlot>().map(|slot| slot.current());
     let case_selection = try_use_context::<CaseSelection>();
     let Some(state) = state else {
         return rsx! {};

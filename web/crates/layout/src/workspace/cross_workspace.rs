@@ -5,7 +5,7 @@ use crate::objects::{
     Objects, TreeContext, TreeSelectRequest, use_canvas_align,
 };
 use crate::workspace::canvas::SceneSource;
-use crate::workspace::runtime_providers::LayoutRuntimeBundle;
+use crate::workspace::runtime_providers::LayoutRuntimeHandle;
 use crate::workspace::selection_handlers::{
     on_selection_kind_handler, on_snap_intent_handler, tree_select_to_ui,
     use_toolbar_selection_availability,
@@ -36,7 +36,7 @@ pub fn ExportObjects(
     let adapter = use_context::<SelectionAdapter>();
     let actions = try_use_context::<WorkbenchActions>();
     let layout_state = use_context::<LayoutWorkspaceState>();
-    let bundle = use_context::<LayoutRuntimeBundle>();
+    let bundle = use_context::<LayoutRuntimeHandle>().current();
     let parts_state = try_use_context::<PartsWorkspaceState>();
     let fallback_query = use_signal(String::new);
     let query = parts_query
@@ -77,7 +77,7 @@ pub fn PcbCommandToolbar() -> Element {
     let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let panels = use_context::<WorkspacePanelSettings>();
-    let bundle = use_context::<LayoutRuntimeBundle>();
+    let bundle = use_context::<LayoutRuntimeHandle>().current();
     let layout_state = bundle.layout_state;
     let runtime = store.runtime();
     let workspace = store.workspace;
@@ -216,7 +216,7 @@ pub fn PcbAddObjectControl(
     let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let actions = try_use_context::<WorkbenchActions>();
-    let bundle = use_context::<LayoutRuntimeBundle>();
+    let bundle = use_context::<LayoutRuntimeHandle>().current();
     let layout_state = bundle.layout_state;
     let interaction = bundle.input.interaction();
     let parts_state = try_use_context::<PartsWorkspaceState>();
@@ -366,7 +366,7 @@ fn pcb_add_outline_select_handler(
 /// Inline matrix setup panel mounted inside the Setup Guide Layout step.
 #[component]
 pub fn GuideMatrixSetupPanel() -> Element {
-    let bundle = use_context::<LayoutRuntimeBundle>();
+    let bundle = use_context::<LayoutRuntimeHandle>().current();
     let matrix_setup = bundle.matrix_setup;
     let Some(mut projection) = matrix_setup.projection.clone() else {
         return rsx! {};
@@ -385,7 +385,7 @@ pub fn GuideMatrixSetupPanel() -> Element {
 #[component]
 pub fn GuideControllerPickerPanel(#[props(default)] error: Option<String>) -> Element {
     let store = use_app_store();
-    let bundle = use_context::<LayoutRuntimeBundle>();
+    let bundle = use_context::<LayoutRuntimeHandle>().current();
     let parts_state = try_use_context::<PartsWorkspaceState>();
     let fallback_selected = use_signal(|| None);
     let selected = parts_state

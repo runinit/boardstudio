@@ -30,7 +30,7 @@ use crate::workspace::canvas_adapter::{
 use crate::workspace::context_summary::{self, ContextSummary};
 use crate::workspace::input::LayoutInput;
 use crate::workspace::runtime_providers::{
-    LayoutRuntimeBundle, add_matrix_surface, board_visible_parts,
+    LayoutRuntimeBundle, LayoutRuntimeHandle, add_matrix_surface, board_visible_parts,
 };
 use crate::workspace::scene::{
     LayoutCanvasExtras, render_layout_canvas, selected_bridge, selection_geometry_anchor,
@@ -155,7 +155,7 @@ fn LayoutWorkspaceBody(
     let _ = store.panels.objects_open.read();
     let _ = store.panels.inspector_open.read();
 
-    let bundle = use_context::<LayoutRuntimeBundle>();
+    let bundle = use_context::<LayoutRuntimeHandle>().current();
     let adapter = use_context::<SelectionAdapter>();
     let actions = try_use_context::<WorkbenchActions>();
     let panels = use_context::<WorkspacePanelSettings>();
@@ -414,7 +414,7 @@ fn LayoutObjects(
     let adapter = use_context::<SelectionAdapter>();
     let actions = try_use_context::<WorkbenchActions>();
     let layout_state = use_context::<LayoutWorkspaceState>();
-    let bundle = use_context::<LayoutRuntimeBundle>();
+    let bundle = use_context::<LayoutRuntimeHandle>().current();
     let on_select = use_callback(move |req: TreeSelectRequest| {
         if let Some(a) = actions {
             a.select_tree.call(tree_select_to_ui(req));
@@ -587,7 +587,7 @@ fn layout_toolbar(
 #[component]
 fn LayoutInspector(data: LayoutInspectorData) -> Element {
     let store = use_app_store();
-    let bundle = use_context::<LayoutRuntimeBundle>();
+    let bundle = use_context::<LayoutRuntimeHandle>().current();
     let actions = try_use_context::<WorkbenchActions>();
     let ctx = &data.0;
     let layout_state = bundle.layout_state;
@@ -909,7 +909,7 @@ fn ActiveRelationEscape(escape: EventHandler<()>) -> Element {
 }
 
 #[component]
-fn MatrixRelationshipEscape(
+pub fn MatrixRelationshipEscape(
     target: Option<TreeSelectRequest>,
     component_owner: Option<LayoutComponentInspectorOwner>,
     on_escape: EventHandler<TreeSelectRequest>,

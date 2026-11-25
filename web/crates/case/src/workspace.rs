@@ -193,7 +193,12 @@ pub fn CaseWorkspace(
     let on_show_mechanical_finding =
         on_show_mechanical_finding_handler(store, scope.clone(), &model, case_state.selection());
     let mechanical_settings = use_mechanical_settings(case_state, on_show_mechanical_finding);
-    use_context_provider(|| mechanical_settings.clone());
+    let settings_slot = use_context_provider(|| {
+        crate::mechanical_settings::MechanicalSettingsSlot(Rc::new(std::cell::RefCell::new(
+            mechanical_settings.clone(),
+        )))
+    });
+    *settings_slot.0.borrow_mut() = mechanical_settings.clone();
 
     let selection = case_state.selection();
     let scene = scope

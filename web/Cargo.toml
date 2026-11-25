@@ -52,7 +52,7 @@ boardstudio-web-test-runtime = { path = "crates/test-runtime" }
 boardstudio-web-runtime = { path = "crates/runtime", features = ["test-support"] }
 boardstudio-web-ui-model = { path = "crates/ui-model", features = ["test-support"] }
 boardstudio-web-ui-shared = { path = "crates/ui-shared", features = ["test-support"] }
-boardstudio-web-layout = { path = "crates/layout" }
+boardstudio-web-layout = { path = "crates/layout", features = ["test-support"] }
 boardstudio-web-pcb = { path = "crates/pcb" }
 boardstudio-web-parts = { path = "crates/parts" }
 boardstudio-web-case = { path = "crates/case" }

@@ -160,17 +160,42 @@ impl PartialEq for SceneHighlights {
     }
 }
 
+#[derive(Props, Clone)]
+pub struct LayoutCanvasProps {
+    pub source: SceneSource,
+    pub highlights: SceneHighlights,
+    pub viewport: SceneViewport,
+    pub layers: SceneLayers,
+    pub selected_ids: Vec<String>,
+    pub selected_context: Option<ScopedTreeContext>,
+    pub on_matrix_pointer_down: EventHandler<MatrixPointerDown>,
+    pub on_part_pointer_down: EventHandler<PartPointerDown>,
+}
+
+impl PartialEq for LayoutCanvasProps {
+    fn eq(&self, other: &Self) -> bool {
+        // Props memoization refreshes callbacks even when the geometry does not rerender.
+        self.source == other.source
+            && self.highlights == other.highlights
+            && self.viewport == other.viewport
+            && self.layers == other.layers
+            && self.selected_ids == other.selected_ids
+            && self.selected_context == other.selected_context
+    }
+}
+
 #[component]
-pub fn LayoutCanvasScene(
-    source: SceneSource,
-    highlights: SceneHighlights,
-    viewport: SceneViewport,
-    layers: SceneLayers,
-    selected_ids: Vec<String>,
-    selected_context: Option<ScopedTreeContext>,
-    on_matrix_pointer_down: EventHandler<MatrixPointerDown>,
-    on_part_pointer_down: EventHandler<PartPointerDown>,
-) -> Element {
+pub fn LayoutCanvasScene(props: LayoutCanvasProps) -> Element {
+    let LayoutCanvasProps {
+        source,
+        highlights,
+        viewport,
+        layers,
+        selected_ids,
+        selected_context,
+        on_matrix_pointer_down,
+        on_part_pointer_down,
+    } = props;
     #[cfg(feature = "test-support")]
     SCENE_RENDERS.with(|count| count.set(count.get() + 1));
 

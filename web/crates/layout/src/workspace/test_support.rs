@@ -5,6 +5,7 @@ pub use crate::workspace::canvas::{
     SceneSource, SceneViewport, SpacingGhost, part_content_render_count, render_count,
     reset_render_count, snap_origins,
 };
+pub use crate::workspace::view::MatrixRelationshipEscape;
 pub use SceneSource as CanvasSource;
 pub use SpacingGhost as GhostPreview;
 

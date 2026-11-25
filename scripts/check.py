@@ -547,6 +547,10 @@ def quick_plan(selection: "check_quick.Selection", packages: "dict[str, check_qu
                     "web/src/page_suite_tests/cad_worker_keycaps_tests.rs",
                     "web/src/page_suite_tests/cad_worker_qualification_tests.rs",
                 ]
+            if "boardstudio-web-layout" in selection.packages:
+                migrated += [
+                    "web/src/page_suite_tests/layout/mod.rs",
+                ]
             files = sorted(set(selection.page_files) | set(migrated))
             commands = []
             if files:
