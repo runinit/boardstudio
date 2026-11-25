@@ -30,6 +30,20 @@ impl Session {
         retained: Option<OperationId>,
         effects: &mut Vec<Effect>,
     ) {
+        for operation_id in self.retain_export_silent(retained, effects) {
+            self.settle(operation_id, TerminalOutcome::Cancelled, effects);
+        }
+    }
+
+    /// Retire every export except `retained`, returning the cancelled owners
+    /// without settling them. Sync commands use this; the Wave 1–3 `submit`
+    /// shim re-emits the legacy `Cancelled` settlements.
+    pub(super) fn retain_export_silent(
+        &mut self,
+        retained: Option<OperationId>,
+        effects: &mut Vec<Effect>,
+    ) -> Vec<OperationId> {
+        let mut cancelled = Vec::new();
         for export in std::mem::take(&mut self.exports) {
             if Some(export.0) == retained {
                 self.exports.push(export);
@@ -37,16 +51,47 @@ impl Session {
                 effects.push(Effect::CancelExport {
                     operation_id: export.0,
                 });
-                self.settle(export.0, TerminalOutcome::Cancelled, effects);
+                cancelled.push(export.0);
             }
         }
+        cancelled
     }
     pub(super) fn cancel_job(&mut self, effects: &mut Vec<Effect>) {
-        if let Some((job_id, operation_id, _)) = self.active_job.take() {
-            effects.push(Effect::CancelJob { job_id });
-            self.model.generation = GenerationStatus::Cancelled { job_id };
+        if let Some(operation_id) = self.cancel_job_silent(effects) {
             self.settle(operation_id, TerminalOutcome::Cancelled, effects);
         }
+    }
+
+    /// Cancel the active generation job without settling its owner.
+    pub(super) fn cancel_job_silent(&mut self, effects: &mut Vec<Effect>) -> Option<OperationId> {
+        let (job_id, operation_id, _) = self.active_job.take()?;
+        effects.push(Effect::CancelJob { job_id });
+        self.model.generation = GenerationStatus::Cancelled { job_id };
+        Some(operation_id)
+    }
+
+    pub fn cancel_generation(&mut self) -> CommandOutcome<()> {
+        let before = self.dirty_probe();
+        if self.model.lifecycle == Lifecycle::Closed {
+            return self.finish_command(&before, Err("session is closed".into()), Vec::new());
+        }
+        let mut effects = Vec::new();
+        self.cancel_job_silent(&mut effects);
+        self.finish_command(&before, Ok(()), effects)
+    }
+
+    pub fn start_generation(&mut self, operation_id: OperationId, scope: Scope) -> SessionStep {
+        let before = self.dirty_probe();
+        let mut effects = Vec::new();
+        self.start_generation_now(operation_id, scope, &mut effects);
+        self.finish_step(&before, effects, DirtySlices::NONE)
+    }
+
+    pub fn start_export(&mut self, operation_id: OperationId, scope: Scope) -> SessionStep {
+        let before = self.dirty_probe();
+        let mut effects = Vec::new();
+        self.start_export_now(operation_id, scope, &mut effects);
+        self.finish_step(&before, effects, DirtySlices::NONE)
     }
     pub(super) fn start_generation_now(
         &mut self,

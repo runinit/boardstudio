@@ -299,17 +299,28 @@ fn multi_component_drag_keeps_its_relative_placement() {
 #[test]
 fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
     use boardstudio_application::{
-        Completion, Effect, Event, OperationId, SaveResult, Session, TerminalOutcome,
+        CommandOutcome, Completion, DirtySlices, Effect, GestureBegin, GestureEndOutcome,
+        OperationId, SaveResult, Session,
     };
+
+    fn assert_no_settled<T>(outcome: &CommandOutcome<T>) {
+        assert!(
+            outcome
+                .effects
+                .iter()
+                .all(|effect| !matches!(effect, Effect::Settled { .. })),
+            "sync commands must not emit Settled, got {:?}",
+            outcome.effects
+        );
+    }
 
     let mut document = fixture();
     document.revision = 1;
     let mut session = Session::new();
-    let effects = session.submit(Event::Open {
-        operation_id: OperationId(1),
-        document,
-    });
-    let save_attempt_id = effects
+    let opening = session.open_document(OperationId(1), document);
+    assert!(opening.dirty.is_empty());
+    let save_attempt_id = opening
+        .effects
         .into_iter()
         .find_map(|effect| match effect {
             Effect::Persist {
@@ -322,21 +333,268 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
         save_attempt_id,
         result: SaveResult::Committed,
     };
-    session.complete(persist(save_attempt_id));
+    let opened = session.complete_step(persist(save_attempt_id));
+    assert_eq!(
+        opened.dirty,
+        DirtySlices::DOCUMENT
+            | DirtySlices::SCENE
+            | DirtySlices::SELECTION
+            | DirtySlices::SCOPE
+            | DirtySlices::DURABILITY
+            | DirtySlices::INTERACTION
+    );
+    assert_eq!(session.scope_epoch(), 1);
+
     let scope = session.scope().unwrap();
     let token = session.read_model().accepted.as_ref().unwrap().token;
     let export = OperationId(2);
-    let drag = OperationId(3);
-    session.submit(Event::StartExport {
-        operation_id: export,
-        scope: scope.clone(),
-    });
+    let started = session.start_export(export, scope.clone());
+    assert!(
+        started.dirty.is_empty(),
+        "starting an export touches no ReadModel slice"
+    );
+    assert!(
+        started
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::RunExport { .. }))
+    );
+
     let positions = |x| {
         vec![Position {
             id: "moving".into(),
             at: Vec2 { x, y: 0.0 },
         }]
     };
+    let begun = session.begin_gesture(GestureBegin {
+        pointer_id: 1,
+        target_ids: vec!["moving".into()],
+        transaction_id: "drag".into(),
+        start: positions(0.0),
+        pitch: Vec2 { x: 19.0, y: 19.0 },
+        snap_fraction: 0.0,
+        geometry_snap: false,
+        gap: None,
+        pixels_per_world: None,
+        alt: false,
+    });
+    assert_no_settled(&begun);
+    assert_eq!(begun.result, Ok(true));
+    assert_eq!(begun.dirty, DirtySlices::INTERACTION);
+    assert_eq!(begun.effects, [Effect::CapturePointer { pointer_id: 1 }]);
+
+    // A stale remap review rejects inline without disturbing the live drag.
+    let stale = session.review_electrical_remap(0, scope.board_id.clone(), String::new());
+    assert_no_settled(&stale);
+    assert_eq!(stale.result, Err("captured edit revision is stale".into()));
+    assert!(stale.dirty.is_empty());
+    assert!(session.read_model().gesture.is_some());
+
+    let ended = session.gesture_end(1, positions(5.0), None, false);
+    assert_no_settled(&ended);
+    assert!(matches!(ended.result, Ok(GestureEndOutcome::Committed(_))));
+    assert!(
+        ended
+            .effects
+            .contains(&Effect::ReleasePointer { pointer_id: 1 })
+    );
+    assert!(ended.effects.contains(&Effect::CancelExport {
+        operation_id: export
+    }));
+    assert_eq!(
+        ended.dirty,
+        DirtySlices::DOCUMENT
+            | DirtySlices::SCENE
+            | DirtySlices::DURABILITY
+            | DirtySlices::INTERACTION
+    );
+    if let Ok(GestureEndOutcome::Committed(snapshot)) = ended.result {
+        assert_eq!(snapshot.document.revision, 2);
+    } else {
+        panic!("drag must commit, got {:?}", ended.effects);
+    }
+    assert!(session.read_model().gesture.is_none());
+    assert_eq!(session.scope_epoch(), 1);
+
+    let cancelled = session.gesture_cancel(1);
+    assert_eq!(cancelled.result, Ok(()));
+    assert!(cancelled.dirty.is_empty());
+    assert!(cancelled.effects.is_empty());
+
+    let inactive = session.gesture_end(1, positions(9.0), None, false);
+    assert_eq!(inactive.result, Ok(GestureEndOutcome::Inactive));
+    assert!(inactive.dirty.is_empty());
+    assert!(inactive.effects.is_empty());
+
+    for result in [Ok((token, scope)), Err("late failure".into())] {
+        let done = session.complete_step(Completion::Export {
+            operation_id: export,
+            result,
+        });
+        assert!(done.effects.is_empty());
+        assert!(done.dirty.is_empty());
+    }
+}
+
+#[test]
+fn gesture_sample_and_frame_report_interaction_and_scene() {
+    use boardstudio_application::{
+        Completion, Effect, GestureBegin, OperationId, SaveResult, Session,
+    };
+
+    let mut session = Session::new();
+    let opening = session.open_document(OperationId(1), fixture());
+    let save_attempt_id = opening
+        .effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Persist {
+                save_attempt_id, ..
+            } => Some(save_attempt_id),
+            _ => None,
+        })
+        .expect("opening schedules persistence");
+    session.complete_step(Completion::Persist {
+        save_attempt_id,
+        result: SaveResult::Committed,
+    });
+
+    let positions = |x| {
+        vec![Position {
+            id: "moving".into(),
+            at: Vec2 { x, y: 0.0 },
+        }]
+    };
+    let begun = session.begin_gesture(GestureBegin {
+        pointer_id: 1,
+        target_ids: vec!["moving".into()],
+        transaction_id: "drag".into(),
+        start: positions(0.0),
+        pitch: Vec2 { x: 19.0, y: 19.0 },
+        snap_fraction: 0.0,
+        geometry_snap: false,
+        gap: None,
+        pixels_per_world: None,
+        alt: false,
+    });
+    assert_eq!(begun.result, Ok(true));
+
+    // A second begin while a drag is live is a silent no-op.
+    let rebegun = session.begin_gesture(GestureBegin {
+        pointer_id: 2,
+        target_ids: vec!["moving".into()],
+        transaction_id: "drag-2".into(),
+        start: positions(0.0),
+        pitch: Vec2 { x: 19.0, y: 19.0 },
+        snap_fraction: 0.0,
+        geometry_snap: false,
+        gap: None,
+        pixels_per_world: None,
+        alt: false,
+    });
+    assert_eq!(rebegun.result, Ok(false));
+    assert!(rebegun.dirty.is_empty());
+    assert!(rebegun.effects.is_empty());
+
+    let sampled = session.gesture_sample(1, positions(5.0), None, false);
+    assert_eq!(sampled.result, Ok(()));
+    assert!(
+        sampled
+            .dirty
+            .contains(boardstudio_application::DirtySlices::INTERACTION),
+        "sampling updates the gesture view, got {:?}",
+        sampled.dirty
+    );
+    assert!(!sampled.dirty.intersects(
+        boardstudio_application::DirtySlices::DOCUMENT
+            | boardstudio_application::DirtySlices::DURABILITY
+            | boardstudio_application::DirtySlices::SELECTION
+            | boardstudio_application::DirtySlices::SCOPE
+            | boardstudio_application::DirtySlices::CAMERA
+    ));
+
+    let generation = session
+        .read_model()
+        .gesture
+        .as_ref()
+        .expect("live gesture")
+        .generation;
+    let framed = session.gesture_frame(generation);
+    assert_eq!(framed.result, Ok(()));
+    assert_eq!(framed.dirty, boardstudio_application::DirtySlices::SCENE);
+    assert!(framed.effects.is_empty());
+
+    let stale_frame = session.gesture_frame(generation + 100);
+    assert!(stale_frame.dirty.is_empty());
+    assert!(stale_frame.effects.is_empty());
+
+    // Cancelling clears the gesture view plus the live drag preview.
+    let cancelled = session.gesture_cancel(1);
+    assert_eq!(cancelled.result, Ok(()));
+    assert_eq!(
+        cancelled.dirty,
+        boardstudio_application::DirtySlices::INTERACTION
+            | boardstudio_application::DirtySlices::SCENE
+    );
+
+    // Ending a drag back at its start clears without committing.
+    let begun = session.begin_gesture(GestureBegin {
+        pointer_id: 1,
+        target_ids: vec!["moving".into()],
+        transaction_id: "drag-3".into(),
+        start: positions(0.0),
+        pitch: Vec2 { x: 19.0, y: 19.0 },
+        snap_fraction: 0.0,
+        geometry_snap: false,
+        gap: None,
+        pixels_per_world: None,
+        alt: false,
+    });
+    assert_eq!(begun.result, Ok(true));
+    let ended = session.gesture_end(1, positions(0.0), None, false);
+    assert_eq!(
+        ended.result,
+        Ok(boardstudio_application::GestureEndOutcome::Unchanged)
+    );
+    assert_eq!(
+        ended.dirty,
+        boardstudio_application::DirtySlices::INTERACTION
+    );
+    assert_eq!(ended.effects, [Effect::ReleasePointer { pointer_id: 1 }]);
+}
+
+#[test]
+fn submit_shim_preserves_gesture_owner_settlements() {
+    use boardstudio_application::{
+        Completion, Effect, Event, OperationId, SaveResult, Session, TerminalOutcome,
+    };
+
+    let mut session = Session::new();
+    let effects = session.submit(Event::Open {
+        operation_id: OperationId(1),
+        document: fixture(),
+    });
+    let save_attempt_id = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Persist {
+                save_attempt_id, ..
+            } => Some(save_attempt_id),
+            _ => None,
+        })
+        .expect("opening schedules persistence");
+    session.complete(Completion::Persist {
+        save_attempt_id,
+        result: SaveResult::Committed,
+    });
+
+    let positions = |x| {
+        vec![Position {
+            id: "moving".into(),
+            at: Vec2 { x, y: 0.0 },
+        }]
+    };
+    let drag = OperationId(3);
     assert_eq!(
         session.submit(Event::GestureBegin {
             operation_id: drag,
@@ -353,20 +611,6 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
         }),
         [Effect::CapturePointer { pointer_id: 1 }]
     );
-    assert_eq!(
-        session.submit(Event::ReviewElectricalRemap {
-            operation_id: OperationId(4),
-            base_revision: 0,
-            board_id: scope.board_id.clone(),
-            expected_fingerprint: String::new(),
-        }),
-        [Effect::Settled {
-            operation_id: OperationId(4),
-            outcome: TerminalOutcome::Rejected("captured edit revision is stale".into()),
-            landing: None,
-        }]
-    );
-    assert!(session.read_model().gesture.is_some());
 
     let effects = session.submit(Event::GestureEnd {
         pointer_id: 1,
@@ -375,43 +619,37 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
         alt: false,
     });
     assert!(effects.contains(&Effect::ReleasePointer { pointer_id: 1 }));
-    assert!(effects.contains(&Effect::CancelExport {
-        operation_id: export
-    }));
-    assert!(session.read_model().gesture.is_none());
-    let settlements: Vec<_> = effects
+    let landing = effects
         .iter()
-        .filter(|effect| matches!(effect, Effect::Settled { .. }))
-        .collect();
-    let [
-        Effect::Settled {
-            operation_id: cancelled,
-            outcome: TerminalOutcome::Cancelled,
-            landing: None,
-        },
-        Effect::Settled {
-            operation_id: landed,
-            outcome: TerminalOutcome::Completed,
-            landing: Some(landing),
-        },
-    ] = settlements.as_slice()
-    else {
-        panic!("{settlements:?}")
-    };
-    assert_eq!((*cancelled, *landed, landing.revision), (export, drag, 2));
-    assert!(
-        session
-            .submit(Event::GestureCancel { pointer_id: 1 })
-            .is_empty()
-    );
-    for result in [Ok((token, scope)), Err("late failure".into())] {
-        assert!(
-            session
-                .complete(Completion::Export {
-                    operation_id: export,
-                    result
-                })
-                .is_empty()
-        );
-    }
+        .find_map(|effect| match effect {
+            Effect::Settled {
+                operation_id,
+                outcome: TerminalOutcome::Completed,
+                landing: Some(landing),
+            } if *operation_id == drag => Some(*landing),
+            _ => None,
+        })
+        .expect("shimmed drag end settles Completed with a landing");
+    assert_eq!(landing.revision, 1);
+
+    let cancel_drag = OperationId(5);
+    session.submit(Event::GestureBegin {
+        operation_id: cancel_drag,
+        pointer_id: 1,
+        target_ids: vec!["moving".into()],
+        transaction_id: "drag-2".into(),
+        start: positions(0.0),
+        pitch: Vec2 { x: 19.0, y: 19.0 },
+        snap_fraction: 0.0,
+        geometry_snap: false,
+        gap: None,
+        pixels_per_world: None,
+        alt: false,
+    });
+    let effects = session.submit(Event::GestureCancel { pointer_id: 1 });
+    assert!(effects.contains(&Effect::Settled {
+        operation_id: cancel_drag,
+        outcome: TerminalOutcome::Cancelled,
+        landing: None,
+    }));
 }

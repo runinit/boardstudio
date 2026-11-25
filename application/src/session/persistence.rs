@@ -9,13 +9,38 @@ pub(super) struct PendingSave {
 
 pub(super) struct PendingOpen {
     operation_id: OperationId,
-    save_attempt_id: SaveAttemptId,
+    pub(super) save_attempt_id: SaveAttemptId,
     document: Arc<ProjectDoc>,
     scene: Arc<SceneDelta>,
     core: CoreEngine,
 }
 
 impl Session {
+    pub fn open_document(
+        &mut self,
+        operation_id: OperationId,
+        document: ProjectDoc,
+    ) -> SessionStep {
+        let before = self.dirty_probe();
+        let mut effects = Vec::new();
+        self.open(operation_id, document, &mut effects);
+        self.finish_step(&before, effects, DirtySlices::NONE)
+    }
+
+    pub fn retry_save_op(&mut self, operation_id: OperationId) -> SessionStep {
+        let before = self.dirty_probe();
+        let mut effects = Vec::new();
+        self.retry_save(operation_id, &mut effects);
+        self.finish_step(&before, effects, DirtySlices::NONE)
+    }
+
+    pub fn close_session(&mut self, operation_id: OperationId) -> SessionStep {
+        let before = self.dirty_probe();
+        let mut effects = Vec::new();
+        self.close(operation_id, &mut effects);
+        self.finish_step(&before, effects, DirtySlices::NONE)
+    }
+
     pub(super) fn close(&mut self, operation_id: OperationId, effects: &mut Vec<Effect>) {
         self.invalidate_gesture(effects);
         self.cancel_job(effects);
