@@ -102,7 +102,15 @@ fn editor_host() -> Element {
     let generation = use_signal(|| 0u64);
     let adapter = SelectionAdapter::new(selected, anchor, generation);
     *probe.adapter.borrow_mut() = Some(adapter.clone());
-    use_editor_context(workspace, version, adapter);
+    let store = use_editor_context(workspace, version, adapter);
+    use_hook({
+        let runtime = probe.runtime.clone();
+        move || {
+            runtime.subscribe(Rc::new(move |dirty| {
+                store.sync_from_runtime(dirty);
+            }));
+        }
+    });
     rsx! { boardstudio_web_ui_shared::ui::toast::ToastProvider { Editor {} } }
 }
 
@@ -110,7 +118,8 @@ pub(super) fn use_editor_context(
     workspace: Signal<Workspace>,
     version: Signal<u64>,
     adapter: SelectionAdapter,
-) {
+) -> boardstudio_web_ui_model::AppStore {
+    let runtime = use_context::<Rc<Runtime>>();
     let _ = layout_input::use_layout_input();
     use_context_provider(|| WorkspaceState(workspace));
     use_context_provider(|| ExportReturnWorkspace(workspace));
@@ -120,10 +129,11 @@ pub(super) fn use_editor_context(
     use_context_provider(|| created);
     let objects_open = use_signal(|| true);
     let inspector_open = use_signal(|| true);
-    use_context_provider(|| CompactPanelState {
+    let panels = CompactPanelState {
         objects_open,
         inspector_open,
-    });
+    };
+    use_context_provider(|| panels);
     let warning = use_signal(|| false);
     use_context_provider(|| PreferenceStorageWarning(warning));
     let theme = use_signal(|| "light");
@@ -134,12 +144,28 @@ pub(super) fn use_editor_context(
     let hidden = use_signal(BTreeSet::new);
     let modules_hidden = use_signal(BTreeSet::new);
     let footprints = use_signal(|| false);
-    use_context_provider(|| LayerVisibility {
+    let layers = LayerVisibility {
         hidden,
         modules_hidden,
         footprints,
-    });
+    };
+    use_context_provider(|| layers);
+    let instance_selection = InstanceSelection(use_signal(|| None));
+    use_context_provider(|| instance_selection);
+    let store = boardstudio_web_ui_model::AppStore::use_new(
+        runtime,
+        boardstudio_web_ui_model::store::ShellSignals {
+            workspace,
+            return_workspace: workspace,
+            panels,
+            layers,
+            instance_selection,
+            legacy_version: version,
+        },
+    );
+    use_context_provider(|| store);
     boardstudio_web_ui_model::state::use_test_case_generation_state();
+    store
 }
 
 pub(super) fn matrix_part_definition(

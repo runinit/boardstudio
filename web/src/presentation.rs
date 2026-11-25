@@ -180,35 +180,22 @@ fn WorkbenchApp() -> Element {
         Ok(runtime) => runtime,
         Err(error) => return rsx! { main { role: "alert", "Browser startup failed: {error}" } },
     };
+    let (preference_warning, layers) = workbench::use_workbench_appearance();
     let workbench::RuntimeBundle {
-        version,
-        durability_version,
+        store,
         project_created,
         pending_new_keyboard,
         new_keyboard_error,
-        adapter,
-    } = workbench::use_workbench_runtime(runtime.clone());
-    let workbench::PanelsBundle {
         workspace,
         project_browser,
         return_workspace,
-    } = workbench::use_workbench_panels(
-        runtime.clone(),
-        version,
-        project_created,
-        pending_new_keyboard,
-        new_keyboard_error,
-        adapter.clone(),
-    );
+    } = workbench::use_workbench_runtime(runtime.clone(), layers);
     workbench::use_keyboard_creation(
-        runtime.clone(),
-        version,
-        durability_version,
+        store,
         pending_new_keyboard,
         project_created,
         new_keyboard_error,
     );
-    let preference_warning = workbench::use_workbench_appearance();
     let workbench::HeaderBundle {
         project_name,
         mut settings_open,
@@ -217,7 +204,7 @@ fn WorkbenchApp() -> Element {
         on_redo,
         on_export,
     } = workbench::use_workbench_header(
-        runtime.clone(),
+        store,
         workspace,
         return_workspace,
         project_browser,
@@ -243,7 +230,7 @@ fn WorkbenchApp() -> Element {
             layout_input.dispatch(CanvasEvent::WorkspaceChanged);
         }
     }));
-    let has_project = runtime.with_model(|model| model.accepted.is_some());
+    let has_project = store.document.read().is_some();
     rsx! {
         link { rel: "stylesheet", href: "assets/workbench-base.css" }
         link { rel: "stylesheet", href: "assets/header.css" }

@@ -5,18 +5,50 @@ use super::*;
 use boardstudio_web_ui_model::Workspace;
 
 pub(crate) struct RuntimeBundle {
-    pub(crate) version: Signal<u64>,
-    pub(crate) durability_version: Signal<u64>,
+    pub(crate) store: boardstudio_web_ui_model::AppStore,
     pub(crate) project_created: Signal<Option<SetupGuideRequest>>,
     pub(crate) pending_new_keyboard: Signal<Option<PendingNewKeyboard>>,
     pub(crate) new_keyboard_error: Signal<String>,
-    pub(crate) adapter: SelectionAdapter,
+    pub(crate) workspace: Signal<Workspace>,
+    pub(crate) project_browser: Signal<bool>,
+    pub(crate) return_workspace: Signal<Workspace>,
 }
 
-pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
+pub(crate) fn use_workbench_runtime(
+    runtime: Rc<Runtime>,
+    layers: LayerVisibility,
+) -> RuntimeBundle {
     let version = use_signal(|| 0u64);
     let durability_version = use_signal(|| 0u64);
     use_context_provider(|| boardstudio_web_ui_shared::DurabilityVersion(durability_version));
+    let workspace = use_signal(|| Workspace::Layout);
+    let return_workspace = use_signal(|| Workspace::Layout);
+    let panels = CompactPanelState {
+        objects_open: use_signal(|| false),
+        inspector_open: use_signal(|| false),
+    };
+    let instance_selection = InstanceSelection(use_signal(|| {
+        runtime.scope().and_then(|s| {
+            s.instance_id
+                .map(|explicit_id| instance_selection::Preference {
+                    session_epoch: s.session_epoch,
+                    document_id: s.document_id,
+                    explicit_id,
+                })
+        })
+    }));
+    let store = boardstudio_web_ui_model::AppStore::use_new(
+        runtime.clone(),
+        boardstudio_web_ui_model::store::ShellSignals {
+            workspace,
+            return_workspace,
+            panels,
+            layers,
+            instance_selection,
+            legacy_version: version,
+        },
+    );
+    use_context_provider(|| store);
     let project_created = use_signal(|| None::<SetupGuideRequest>);
     let pending_new_keyboard = use_signal(|| None::<PendingNewKeyboard>);
     let new_keyboard_error = use_signal(String::new);
@@ -36,29 +68,16 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
             crate::matrix_transform_lifecycle::SelectionMembershipCache::default(),
         ))
     });
-    let obs_scope = use_hook({
-        let r = runtime.clone();
-        move || Rc::new(RefCell::new(r.scope()))
-    });
-    let obs_token = use_hook({
-        let r = runtime.clone();
-        move || {
-            Rc::new(RefCell::new(
-                r.with_model(|m| m.accepted.as_ref().map(|s| s.token)),
-            ))
-        }
-    });
     let reconciling = use_hook(|| Rc::new(Cell::new(false)));
     let last_durability_failed = use_hook(|| Rc::new(Cell::new(false)));
     use_hook({
-        let (rt, act, weak, ad, ret, mem, os, rec, last_failed) = (
+        let (rt, act, weak, ad, ret, mem, rec, last_failed) = (
             runtime.clone(),
             active.clone(),
             Rc::downgrade(&runtime),
             adapter.clone(),
             retention.clone(),
             membership_cache.clone(),
-            obs_scope.clone(),
             reconciling.clone(),
             last_durability_failed.clone(),
         );
@@ -67,6 +86,13 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
                 if !act.get() {
                     return;
                 }
+                let prev_scope = store.scope.try_peek().ok().and_then(|s| s.clone());
+                let prev_token = store
+                    .snapshot_meta
+                    .try_peek()
+                    .ok()
+                    .and_then(|m| (*m).map(|meta| meta.token));
+                store.sync_from_runtime(dirty);
                 if dirty.contains(DirtySlices::DURABILITY) {
                     let mut dv = durability_version;
                     dv += 1;
@@ -77,7 +103,9 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
                         rt.with_model(|m| matches!(m.durability, Durability::Failed { .. }));
                     let was_failed = last_failed.replace(is_failed);
                     if dirty
-                        .without(DirtySlices::DURABILITY | DirtySlices::STATUS)
+                        .without(
+                            DirtySlices::DURABILITY | DirtySlices::STATUS | DirtySlices::NOTIFICATIONS,
+                        )
                         .is_empty()
                     {
                         if !is_failed && !was_failed {
@@ -101,8 +129,6 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
                         (ad.selected_context, ad.anchor_scope, ad.generation);
                     let next_scope = rt.scope();
                     let next_token = rt.with_model(|m| m.accepted.as_ref().map(|s| s.token));
-                    let prev_token = std::mem::replace(&mut *obs_token.borrow_mut(), next_token);
-                    let prev_scope = std::mem::replace(&mut *os.borrow_mut(), next_scope.clone());
                     if prev_scope != next_scope {
                         sc.set(None);
                         anc.set(None);
@@ -122,9 +148,11 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
                         }
                     }
                     let (clear_ctx, submit_sel_ids) = rt.with_model(|model| {
-                        let clear_ctx = ad.selected_context.read().as_ref().is_some_and(|s| {
-                            next_scope.as_ref() != Some(&s.scope)
-                                || !selection::context_is_current(model, &s.scope, &s.context)
+                        let clear_ctx = ad.selected_context.try_peek().ok().is_some_and(|s| {
+                            s.as_ref().is_some_and(|s| {
+                                next_scope.as_ref() != Some(&s.scope)
+                                    || !selection::context_is_current(model, &s.scope, &s.context)
+                            })
                         });
                         let m = mem.borrow_mut().project(model, |m| {
                             crate::matrix_transform_lifecycle::SelectionMembership {
@@ -135,7 +163,10 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
                         let key_ctx = if clear_ctx {
                             None
                         } else {
-                            (ad.selected_context)()
+                            ad.selected_context
+                                .try_peek()
+                                .ok()
+                                .and_then(|s| s.clone())
                                 .filter(|s| matches!(&s.context, objects::TreeContext::Key { .. }))
                         };
                         let sel_ids = ret.borrow_mut().reconcile(
@@ -165,7 +196,12 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
                                     live: selection::live_board_ids(m),
                                 }
                             });
-                            (ad.anchor_scope)().as_ref() == Some(scope)
+                            ad.anchor_scope
+                                .try_peek()
+                                .ok()
+                                .and_then(|a| a.clone())
+                                .as_ref()
+                                == Some(scope)
                                 && cur
                                     .selection_anchor_id
                                     .as_ref()
@@ -189,58 +225,41 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
             rt.close();
         }
     });
-    RuntimeBundle {
-        version,
-        durability_version,
-        project_created,
-        pending_new_keyboard,
-        new_keyboard_error,
-        adapter,
-    }
-}
-
-pub(crate) struct PanelsBundle {
-    pub(crate) workspace: Signal<Workspace>,
-    pub(crate) project_browser: Signal<bool>,
-    pub(crate) return_workspace: Signal<Workspace>,
-}
-
-pub(crate) fn use_workbench_panels(
-    runtime: Rc<Runtime>,
-    version: Signal<u64>,
-    project_created: Signal<Option<SetupGuideRequest>>,
-    pending_new_keyboard: Signal<Option<PendingNewKeyboard>>,
-    new_keyboard_error: Signal<String>,
-    adapter: SelectionAdapter,
-) -> PanelsBundle {
-    let _ = version();
+    let project_browser = use_signal(|| false);
     use_context_provider(|| runtime);
     use_context_provider(|| version);
     use_context_provider(|| project_created);
     use_context_provider(|| pending_new_keyboard);
     use_context_provider(|| new_keyboard_error);
-    use_context_provider(|| adapter);
-    let workspace = use_signal(|| Workspace::Layout);
+    use_context_provider(|| adapter.clone());
     use_context_provider(|| WorkspaceState(workspace));
-    let project_browser = use_signal(|| false);
     use_context_provider(|| library::ProjectBrowserState(project_browser));
-    let (mut obj_open, mut insp_open) = (use_signal(|| false), use_signal(|| false));
-    use_context_provider(|| CompactPanelState {
-        objects_open: obj_open,
-        inspector_open: insp_open,
-    });
-    let mut return_workspace = use_signal(|| Workspace::Layout);
+    use_context_provider(|| panels);
     use_context_provider(|| ExportReturnWorkspace(return_workspace));
+    use_context_provider(|| instance_selection);
+    let mut obj_open = panels.objects_open;
+    let mut insp_open = panels.inspector_open;
+    let mut ret_ws = return_workspace;
     use_effect(move || {
         let active = workspace();
         if active != Workspace::Export {
-            return_workspace.set(active);
+            if *ret_ws.peek() != active {
+                ret_ws.set(active);
+            }
         } else {
-            obj_open.set(false);
-            insp_open.set(false);
+            if *obj_open.peek() {
+                obj_open.set(false);
+            }
+            if *insp_open.peek() {
+                insp_open.set(false);
+            }
         }
     });
-    PanelsBundle {
+    RuntimeBundle {
+        store,
+        project_created,
+        pending_new_keyboard,
+        new_keyboard_error,
         workspace,
         project_browser,
         return_workspace,
@@ -248,9 +267,7 @@ pub(crate) fn use_workbench_panels(
 }
 
 pub(crate) fn use_keyboard_creation(
-    runtime: Rc<Runtime>,
-    version: Signal<u64>,
-    durability_version: Signal<u64>,
+    store: boardstudio_web_ui_model::AppStore,
     mut pending_new: Signal<Option<PendingNewKeyboard>>,
     mut project_created: Signal<Option<SetupGuideRequest>>,
     mut new_error: Signal<String>,
@@ -262,29 +279,25 @@ pub(crate) fn use_keyboard_creation(
         automatic,
     });
     use_effect(move || {
-        let _ = version();
         let Some(pending) = pending_new() else {
             return;
         };
-        let _ = durability_version();
+        let lifecycle = (store.lifecycle)();
+        let durability = (store.durability)();
+        let doc_meta = store.document.read().as_ref().map(|d| (d.id.clone(), d.revision));
         let Some(outcome) = pending.outcome.borrow().clone() else {
             return;
         };
         match outcome {
             TerminalOutcome::Completed => {
-                let settled = runtime.with_model(|model| {
-                    crate::setup_guide_state::creation_settlement(
-                        &pending.project_id,
-                        model.accepted.as_ref().map(|s| s.document.id.as_str()),
-                        model.lifecycle == Lifecycle::Ready
-                            && model.accepted.as_ref().is_some_and(|s| {
-                                model.durability
-                                    == Durability::Saved {
-                                        revision: s.document.revision,
-                                    }
-                            }),
-                    )
-                });
+                let settled = crate::setup_guide_state::creation_settlement(
+                    &pending.project_id,
+                    doc_meta.as_ref().map(|(id, _)| id.as_str()),
+                    lifecycle == Lifecycle::Ready
+                        && doc_meta.as_ref().is_some_and(|(_, rev)| {
+                            durability == Durability::Saved { revision: *rev }
+                        }),
+                );
                 match settled {
                     crate::setup_guide_state::CreationSettlement::Wait => return,
                     crate::setup_guide_state::CreationSettlement::Retire => {
@@ -319,15 +332,16 @@ pub(crate) fn use_keyboard_creation(
     });
 }
 
-pub(crate) fn use_workbench_appearance() -> Signal<bool> {
+pub(crate) fn use_workbench_appearance() -> (Signal<bool>, LayerVisibility) {
     let hidden = use_signal(BTreeSet::new);
     let modules_hidden = use_signal(pcb_module_footprints::default_hidden_layers);
     let footprints = use_signal(|| false);
-    use_context_provider(move || LayerVisibility {
+    let layers = LayerVisibility {
         hidden,
         modules_hidden,
         footprints,
-    });
+    };
+    use_context_provider(move || layers);
     let pref_warn = use_signal(|| false);
     use_context_provider(|| PreferenceStorageWarning(pref_warn));
     let appearance = use_signal(move || panels::read_appearance_preference(pref_warn));
@@ -364,12 +378,12 @@ pub(crate) fn use_workbench_appearance() -> Signal<bool> {
             let _ = root.set_attribute("data-theme", th);
         }
     }));
-    use_effect(|| {
+    use_hook(|| {
         if let Some(d) = web_sys::window().and_then(|w| w.document()) {
             d.set_title("BoardStudio");
         }
     });
-    pref_warn
+    (pref_warn, layers)
 }
 
 pub(crate) struct HeaderBundle {
@@ -382,37 +396,29 @@ pub(crate) struct HeaderBundle {
 }
 
 pub(crate) fn use_workbench_header(
-    runtime: Rc<Runtime>,
-    mut workspace: Signal<Workspace>,
-    return_workspace: Signal<Workspace>,
+    store: boardstudio_web_ui_model::AppStore,
+    workspace: Signal<Workspace>,
+    _return_workspace: Signal<Workspace>,
     project_browser: Signal<bool>,
 ) -> HeaderBundle {
-    let (project_name, has_accepted) = runtime.with_model(|model| {
-        (
-            model
-                .accepted
-                .as_ref()
-                .map_or_else(|| "Open project".into(), |s| s.document.name.clone()),
-            model.accepted.is_some(),
-        )
-    });
+    let runtime = store.runtime();
+    let (project_name, has_accepted) = match store.document.read().as_ref() {
+        Some(doc) => (doc.name.clone(), true),
+        None => ("Open project".into(), false),
+    };
     let settings_open = use_signal(|| false);
     let palette = command_palette::use_palette_state();
     boardstudio_web_ui_shared::ui::command::use_command_registry();
     library::use_project_tools();
     let (ru, rr) = (runtime.clone(), runtime);
-    let on_undo = EventHandler::new(move |()| {
+    let on_undo = use_callback(move |()| {
         let _ = ru.undo();
     });
-    let on_redo = EventHandler::new(move |()| {
+    let on_redo = use_callback(move |()| {
         let _ = rr.redo();
     });
-    let on_export = EventHandler::new(move |()| {
-        workspace.set(if workspace() == Workspace::Export {
-            return_workspace()
-        } else {
-            Workspace::Export
-        })
+    let on_export = use_callback(move |()| {
+        store.toggle_export();
     });
     command_palette::use_navigation_commands(
         workspace,

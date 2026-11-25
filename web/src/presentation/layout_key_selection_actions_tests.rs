@@ -299,12 +299,13 @@ fn editor_host() -> Element {
     if probe.adapter.borrow().is_none() {
         *probe.adapter.borrow_mut() = Some(adapter.clone());
     }
-    test_mount_helpers::use_editor_context(workspace, version, adapter);
+    let store = test_mount_helpers::use_editor_context(workspace, version, adapter);
     use_hook({
         let runtime = probe.runtime.clone();
         let weak = Rc::downgrade(&runtime);
         move || {
-            runtime.subscribe(Rc::new(move |_dirty| {
+            runtime.subscribe(Rc::new(move |dirty| {
+                store.sync_from_runtime(dirty);
                 if let Some(runtime) = weak.upgrade() {
                     let model = runtime.model();
                     if selected.peek().as_ref().is_some_and(|context| {
