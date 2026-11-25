@@ -24,8 +24,11 @@ pub fn CaseBodyInspector(on_show_configured_board: EventHandler<String>) -> Elem
     let _document = store.document.read().clone();
     let _scope = (store.scope)();
     let _lifecycle = (store.lifecycle)();
-    let _gesture = (store.gesture)();
-    let _display_preview = store.display_preview.read().clone();
+    // Presence-only: `editable` and `commit_edit` check `is_some()` /
+    // `is_none()` on the live model, so subscribe to the deduped presence
+    // memos instead of the per-drag-frame `gesture` / `display_preview` slices.
+    let _has_gesture = (store.has_gesture)();
+    let _is_previewing = (store.is_previewing)();
     let selection = use_context::<CaseSelection>();
     let mut portal = selection.body_edit_portal;
     let selected_body = selection.body;

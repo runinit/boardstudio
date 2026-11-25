@@ -78,10 +78,6 @@ pub enum MechanicalSettingsFeedbackState {
     Failed,
 }
 
-/// Monotonic counter minting `MechanicalSettingsRequest.request_id`s. A distinct
-/// named type so runtime-version subscription searches stay clean.
-pub type RequestSequence = u64;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct MechanicalSettingsFeedback {
     pub request_id: u64,
@@ -142,7 +138,7 @@ pub(crate) fn is_gasket_layer<T>(layer: &str, supports: &[T], id: impl Fn(&T) ->
 #[derive(Props, Clone, PartialEq)]
 pub struct MechanicalSettingsProps {
     pub identity: ScopedOwner,
-    pub request_sequence: Signal<RequestSequence>,
+    pub request_sequence: CopyValue<u64>,
     pub configuration: Option<Rc<MechanicalConfiguration>>,
     /// The suggested stack shown before the board is configured.
     pub preview: Option<Rc<MechanicalConfiguration>>,
@@ -288,11 +284,21 @@ pub fn use_mechanical_settings(
     let _scope = (store.scope)();
     let _durability = (store.durability)();
     let _lifecycle = (store.lifecycle)();
-    let _gesture = (store.gesture)();
-    let _display_preview = store.display_preview.read().clone();
-    let _cad_scene = store.previews.cad_scene.read().clone();
-    let _model_delivery_tick = (store.previews.model_delivery_tick)();
-    let mut request_sequence = use_signal(|| 0 as RequestSequence);
+    // Presence-only: `editable` / `generation_ready` check `is_none()` on the
+    // live model, so subscribe to the deduped presence memos instead of the
+    // per-drag-frame `gesture` / `display_preview` slices.
+    let _has_gesture = (store.has_gesture)();
+    let _is_previewing = (store.is_previewing)();
+    let in_case = workspace() == Workspace::Case;
+    // `props` is `None` and `generation_ready` is `false` outside Case, so only
+    // the Case workspace subscribes to CAD preview deliveries.
+    if in_case {
+        let _cad_scene = store.previews.cad_scene.read().clone();
+        let _model_delivery_tick = (store.previews.model_delivery_tick)();
+    }
+    // Monotonic counter minting `MechanicalSettingsRequest.request_id`s. A
+    // `CopyValue`: nothing subscribes to it reactively.
+    let mut request_sequence = use_hook(|| CopyValue::new(0_u64));
     let mut feedback = use_signal(|| Rc::<[MechanicalSettingsFeedback]>::from([]));
     let mut hole = use_signal(|| None::<Rc<PartDefinition>>);
     use_hook(|| {
@@ -315,7 +321,6 @@ pub fn use_mechanical_settings(
                 && scope.instance_id == model.active_instance_id
                 && accepted.scene.revision == accepted.document.revision
         });
-    let in_case = workspace() == Workspace::Case;
     let key = current
         .as_ref()
         .filter(|_| in_case)
@@ -681,7 +686,7 @@ fn plan_patch(
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Sender {
     identity: ReadSignal<ScopedOwner>,
-    sequence: Signal<RequestSequence>,
+    sequence: CopyValue<u64>,
     on_request: EventHandler<MechanicalSettingsRequest>,
 }
 
@@ -735,7 +740,7 @@ pub(crate) fn submit_settings_patch(
 
 fn submit_settings_request(
     identity: &ScopedOwner,
-    mut sequence: Signal<RequestSequence>,
+    mut sequence: CopyValue<u64>,
     on_request: EventHandler<MechanicalSettingsRequest>,
     field_id: String,
     edit: MechanicalSettingsEdit,
