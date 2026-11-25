@@ -9,7 +9,10 @@ use boardstudio_web_ui_model::{Workspace, state::CompactPanelState};
 use dioxus::prelude::*;
 use policy::decode_settings;
 pub use policy::{PanelMode, PanelSettings, PanelSide};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, Storage};
 
@@ -18,16 +21,20 @@ mod policy;
 /// Open the Parts workspace with its browser panel visible.
 pub fn browse_parts_workspace(
     mut workspace: Signal<Workspace>,
-    mut compact_open: Signal<bool>,
+    compact_open: Signal<bool>,
     mut settings: Signal<PanelSettings>,
     compact: bool,
 ) {
-    workspace.set(Workspace::Parts);
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        store.set_workspace(Workspace::Parts, true);
+    } else if *workspace.peek() != Workspace::Parts {
+        workspace.set(Workspace::Parts);
+    }
     if compact {
-        compact_open.set(true);
+        set_bool(compact_open, true);
         return;
     }
-    let mut current = settings();
+    let mut current = *settings.peek();
     if current.mode != PanelMode::Pinned {
         current.mode = PanelMode::Pinned;
         settings.set(current);
@@ -37,8 +44,8 @@ pub fn browse_parts_workspace(
 /// Apply ordinary workspace panel defaults without overriding an explicit reveal.
 pub fn use_workspace_panel_defaults(
     workspace: Workspace,
-    mut objects_open: Signal<bool>,
-    mut inspector_open: Signal<bool>,
+    objects_open: Signal<bool>,
+    inspector_open: Signal<bool>,
 ) -> Signal<Option<Workspace>> {
     let mut requested_workspace = use_signal(|| None::<Workspace>);
     use_effect(use_reactive((&workspace,), move |_| {
@@ -50,8 +57,8 @@ pub fn use_workspace_panel_defaults(
             return;
         }
         if workspace == Workspace::Keymap || workspace == Workspace::Case {
-            objects_open.set(false);
-            inspector_open.set(true);
+            set_bool(objects_open, false);
+            set_bool(inspector_open, true);
         }
     }));
     requested_workspace
@@ -231,10 +238,24 @@ pub fn DockLayout(
 
 pub fn use_panel_settings(side: PanelSide, storage_warning: Signal<bool>) -> Signal<PanelSettings> {
     let settings = use_signal(|| read_settings(side, storage_warning));
-    use_effect(use_reactive((&settings(),), {
-        move |(value,)| write_settings(side, value, storage_warning)
-    }));
+    let last_persisted = use_hook(|| Rc::new(Cell::new(*settings.peek())));
+    use_effect(move || {
+        let current = settings();
+        write_settings_if_changed(side, &last_persisted, current, storage_warning);
+    });
     settings
+}
+
+fn write_settings_if_changed(
+    side: PanelSide,
+    last_persisted: &Cell<PanelSettings>,
+    next: PanelSettings,
+    storage_warning: Signal<bool>,
+) {
+    if last_persisted.get() != next {
+        last_persisted.set(next);
+        write_settings(side, next, storage_warning);
+    }
 }
 
 fn read_settings(side: PanelSide, mut storage_warning: Signal<bool>) -> PanelSettings {
@@ -455,9 +476,11 @@ fn panel_frame(
 }
 
 fn set_panel_mode(mut settings: Signal<PanelSettings>, mode: PanelMode) {
-    let mut next = settings();
-    next.mode = mode;
-    settings.set(next);
+    let mut next = *settings.peek();
+    if next.mode != mode {
+        next.mode = mode;
+        settings.set(next);
+    }
 }
 
 fn collapse_id(side: PanelSide) -> &'static str {

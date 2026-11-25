@@ -20,7 +20,7 @@ use boardstudio_web_ui_model::finding_navigation::{
 };
 use boardstudio_web_ui_shared::inspector_fields::InspectorSection;
 use dioxus::prelude::*;
-use std::{collections::BTreeSet, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 pub(super) fn use_projection(
     runtime: Rc<Runtime>,
@@ -154,20 +154,22 @@ pub(super) fn inspector(input: InspectorInput) -> Element {
     }
 }
 
-use boardstudio_web_ui_model::editor::EditorContext;
+use boardstudio_web_ui_model::{editor::EditorContext, use_app_store};
 
 pub(super) fn use_clearance_assessment(
-    editor: EditorContext,
+    _editor: EditorContext,
     model: &ReadModel,
     current_scope: Option<&Scope>,
 ) -> keycaps_fit::KeycapsFitActions {
-    let runtime = editor.runtime();
+    let store = use_app_store();
+    let runtime = store.runtime();
     let navigation = use_context::<FindingNavigator>();
+    let cad_scene = store.previews.cad_scene.read().clone();
     let keycaps_fit_source = current_scope
         .filter(|scope| active_board_scope_matches(model, scope))
         .and_then(|scope| {
             model.accepted.as_ref().map(|snapshot| {
-                let case_preview_current = runtime.cad_scene().is_some_and(|scene| {
+                let case_preview_current = cad_scene.as_ref().is_some_and(|scene| {
                     scene.exact
                         && scene.scope == *scope
                         && scene.token == snapshot.token
@@ -187,25 +189,33 @@ pub(super) fn use_clearance_assessment(
 #[component]
 pub(super) fn KeycapsWorkspace() -> Element {
     let editor = use_context::<EditorContext>();
+    let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let frame = use_frame();
     let interaction = use_context::<WorkspaceInteraction>();
-    let runtime = editor.runtime();
-    let workspace = editor.workspace;
-    let instance_selection = editor.instance_selection;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
+    let instance_selection = store.instance_selection;
     let model = &runtime.model();
     let current_scope = &frame.owner.scope;
     let fit = use_clearance_assessment(editor, model, current_scope.as_ref());
     let navigation = use_context::<FindingNavigator>();
     let focused_finding = navigation.focused_finding();
-    let on_finding = {
+    let rendered_nav = use_hook(|| Rc::new(RefCell::new((frame.scope.clone(), frame.owner.generation))));
+    *rendered_nav.borrow_mut() = (frame.scope.clone(), frame.owner.generation);
+    let on_finding = use_callback({
         let navigation = navigation.clone();
-        let scope = frame.scope.clone();
-        let generation = frame.owner.generation;
-        EventHandler::new(move |request: FindingNavigationRequest| {
-            navigation.navigate_keycaps_finding(scope.clone(), generation, request);
-        })
-    };
+        let generation = adapter.generation;
+        move |request: FindingNavigationRequest| {
+            let (scope, expected_generation) = rendered_nav.borrow().clone();
+            if store.scope.peek().as_ref() != Some(&scope)
+                || *generation.peek() != expected_generation
+            {
+                return;
+            }
+            navigation.navigate_keycaps_finding(scope, expected_generation, request);
+        }
+    });
     let document = &frame.document;
     let keycaps_edit_source = current_scope
         .as_ref()
@@ -266,6 +276,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
             .and_then(|view| keycaps_bounds(view, &contours)),
         None,
     );
+    let selected_part_ids = store.selection.read().part_ids.clone();
     let toolbar = design_toolbar(
         &frame,
         editor,
@@ -275,11 +286,11 @@ pub(super) fn KeycapsWorkspace() -> Element {
             workspace_navigation::InspectorActions {
                 label: "Keycaps tools", workspace, inspect_open: editor.panels.inspector_open, inspector_settings: interaction.inspector_settings,
                 generation: adapter.generation, actions: vec![("Profile", "[aria-label^='Keycap overrides for '] [data-slot='select-trigger'][aria-label^='Profile override for ']", false), ("Legend", "[aria-label^='Keycap overrides for '] [aria-label^='Legend for ']", false), ("Color", "[aria-label^='Keycap overrides for '] [aria-label^='Keycap color for ']", false)],
-                disabled: model.selected_part_ids.is_empty(),
+                disabled: selected_part_ids.is_empty(),
             }
         },
     );
-    let selected_key_id = model.selected_part_ids.first().cloned();
+    let selected_key_id = selected_part_ids.first().cloned();
     let mechanical_layer_ids = current_scope
         .as_ref()
         .zip(model.accepted.as_ref())
@@ -328,7 +339,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
                     view: keycaps_view,
                     contours,
                     view_box,
-                    selected_ids: model.selected_part_ids.iter().cloned().collect(),
+                    selected_ids: selected_part_ids.iter().cloned().collect(),
                     handlers,
                     on_select_key,
                 }),

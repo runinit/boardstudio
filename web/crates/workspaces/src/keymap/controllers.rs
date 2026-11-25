@@ -11,7 +11,7 @@ use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope,
 use boardstudio_model::model::{EditCommand, EditOperation, KeyBinding, KeymapChange, KeymapMacro};
 use boardstudio_web_ui_model::{Workspace, wiring::PcbWiringResolution};
 use dioxus::prelude::*;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone)]
 pub struct LayerSource {
@@ -35,16 +35,18 @@ pub fn use_layer_operations(
     admission_current: Rc<dyn Fn() -> bool>,
 ) -> LayerActions {
     let mut feedback = use_signal(|| None::<KeymapLayerFeedback>);
+    let latest_scope = use_hook(|| Rc::new(RefCell::new(None::<Scope>)));
+    *latest_scope.borrow_mut() = source.as_ref().map(|s| s.scope.clone());
     let enabled = workspace() == Workspace::Keymap && admission_current() && source.is_some();
-    let on_operation = EventHandler::new(move |op: KeymapLayerOperation| {
-        let Some(src) = source.as_ref() else {
+    let on_operation = use_callback(move |op: KeymapLayerOperation| {
+        let Some(scope) = latest_scope.borrow().clone() else {
             return;
         };
         let Some(snap) = runtime.model().accepted else {
             return;
         };
         let seed = runtime.operation().0;
-        let resolver = layer_resolver(src.scope.clone(), op, seed);
+        let resolver = layer_resolver(scope, op, seed);
         let added = match resolver.resolve(&snap) {
             Resolution::Submit(EditCommand {
                 operation:
@@ -262,12 +264,13 @@ pub fn use_binding_operations(
     } else {
         (None, None)
     };
-    let on_commit = EventHandler::new(
+    let latest_board_id = use_hook(|| Rc::new(RefCell::new(None::<String>)));
+    *latest_board_id.borrow_mut() = sources.source.as_ref().map(|s| s.scope.board_id.clone());
+    let on_commit = use_callback(
         move |(layer_id, target, binding): (String, BindingTarget, KeyBinding)| {
-            let Some(src) = sources.source.as_ref() else {
+            let Some(board_id) = latest_board_id.borrow().clone() else {
                 return;
             };
-            let board_id = src.scope.board_id.clone();
             let change = match target {
                 BindingTarget::Key { key_id } | BindingTarget::EncoderPush { key_id, .. } => {
                     KeymapChange::Binding {
@@ -332,17 +335,16 @@ pub fn use_macro_operations(
         .as_ref()
         .and_then(|s| s.document.keymap.as_ref())
         .map_or_else(|| Rc::from([]), |m| Rc::from(m.macros.clone()));
-    let on_action = EventHandler::new(move |action: MacroEditAction| {
-        let Some(src) = source.as_ref() else {
+    let latest_scope = use_hook(|| Rc::new(RefCell::new(None::<Scope>)));
+    *latest_scope.borrow_mut() = source.as_ref().map(|s| s.scope.clone());
+    let on_action = use_callback(move |action: MacroEditAction| {
+        let Some(scope) = latest_scope.borrow().clone() else {
             return;
         };
         let seed = runtime.operation().0;
         error.set(
             runtime
-                .commit(
-                    "keymap-macro",
-                    macro_resolver(src.scope.clone(), action, seed),
-                )
+                .commit("keymap-macro", macro_resolver(scope, action, seed))
                 .err(),
         );
     });

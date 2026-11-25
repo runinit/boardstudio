@@ -7,9 +7,9 @@ use super::workspace_composition::{
 use super::*;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_core::model::Contour;
-use boardstudio_web_ui_model::editor::EditorContext;
+use boardstudio_web_ui_model::{AppStore, editor::EditorContext, use_app_store};
 use dioxus::prelude::*;
-use std::{collections::BTreeSet, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 pub(super) fn use_projection(
     runtime: Rc<Runtime>,
@@ -147,14 +147,15 @@ pub(super) struct ActiveLayer(pub Signal<String>);
 #[component]
 pub(super) fn KeymapWorkspace() -> Element {
     let editor = use_context::<EditorContext>();
+    let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let frame = use_frame();
     let interaction = use_context::<WorkspaceInteraction>();
     let ActiveLayer(layer_id) = use_context::<ActiveLayer>();
-    let runtime = editor.runtime();
-    let workspace = editor.workspace;
-    let generation = editor.scope_generation;
-    let instance_selection = editor.instance_selection;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
+    let generation = adapter.generation;
+    let instance_selection = store.instance_selection;
     let current_instance = Rc::new({
         let runtime = runtime.clone();
         move || instance_selection.is_current(&runtime.model())
@@ -237,26 +238,24 @@ pub(super) fn KeymapWorkspace() -> Element {
                 .is_some_and(|view| view.keys.iter().any(|key| key.id.as_ref() == key_id))
         },
     );
-    let on_layer = on_keymap_layer_handler(
-        runtime.clone(),
+    let on_layer = use_keymap_layer_handler(
+        store,
         adapter.clone(),
         scope.clone(),
         render_generation,
-        workspace,
         layer_id,
     );
-    let on_export = on_keymap_export_handler(OnKeymapExportInput {
-        runtime,
-        adapter: adapter.clone(),
-        scope: scope.clone(),
-        token: snapshot.token,
-        revision: snapshot.document.revision,
-        generation: render_generation,
-        workspace,
-        instance_selection,
-    });
-    let selected_ids = model.selected_part_ids.iter().cloned().collect();
-    let selected_key_id = model.selected_part_ids.first().cloned();
+    let on_export = use_keymap_export_handler(
+        store,
+        adapter.clone(),
+        scope.clone(),
+        snapshot.token,
+        snapshot.document.revision,
+        render_generation,
+    );
+    let selected_part_ids = store.selection.read().part_ids.clone();
+    let selected_ids: BTreeSet<String> = selected_part_ids.iter().cloned().collect();
+    let selected_key_id = selected_part_ids.first().cloned();
     let (view_box, handlers, status) = frame.use_design_canvas(
         editor,
         &adapter,
@@ -322,18 +321,22 @@ pub(super) fn KeymapWorkspace() -> Element {
     rsx! {}
 }
 
-pub(super) fn on_keymap_layer_handler(
-    runtime: Rc<Runtime>,
+fn use_keymap_layer_handler(
+    store: AppStore,
     adapter: SelectionAdapter,
     scope: Scope,
     generation: u64,
-    workspace: Signal<Workspace>,
     mut active_layer: Signal<String>,
 ) -> EventHandler<String> {
-    EventHandler::new(move |layer_id: String| {
-        if workspace() != Workspace::Keymap
+    let rendered = use_hook(|| Rc::new(RefCell::new((scope.clone(), generation))));
+    *rendered.borrow_mut() = (scope, generation);
+    use_callback(move |layer_id: String| {
+        let (scope, generation) = rendered.borrow().clone();
+        let runtime = store.runtime();
+        if *store.workspace.peek() != Workspace::Keymap
+            || store.scope.peek().as_ref() != Some(&scope)
             || runtime.scope().as_ref() != Some(&scope)
-            || (adapter.generation)() != generation
+            || *adapter.generation.peek() != generation
         {
             return;
         }
@@ -358,37 +361,44 @@ pub(super) fn on_keymap_layer_handler(
     })
 }
 
-pub(super) struct OnKeymapExportInput {
-    pub runtime: Rc<Runtime>,
-    pub adapter: SelectionAdapter,
-    pub scope: Scope,
-    pub token: boardstudio_application::SnapshotToken,
-    pub revision: u64,
-    pub generation: u64,
-    pub workspace: Signal<Workspace>,
-    pub instance_selection: InstanceSelection,
-}
-
-pub(super) fn on_keymap_export_handler(input: OnKeymapExportInput) -> EventHandler<()> {
-    let OnKeymapExportInput {
-        runtime,
-        adapter,
-        scope,
-        token,
-        revision,
-        generation,
-        workspace,
-        instance_selection,
-    } = input;
-    EventHandler::new(move |_| {
-        if workspace() != Workspace::Keymap
+fn use_keymap_export_handler(
+    store: AppStore,
+    adapter: SelectionAdapter,
+    scope: Scope,
+    token: SnapshotToken,
+    revision: u64,
+    generation: u64,
+) -> EventHandler<()> {
+    let rendered = use_hook(|| {
+        Rc::new(RefCell::new((
+            scope.clone(),
+            token,
+            revision,
+            generation,
+        )))
+    });
+    *rendered.borrow_mut() = (scope, token, revision, generation);
+    use_callback(move |()| {
+        let (scope, token, revision, generation) = rendered.borrow().clone();
+        let runtime = store.runtime();
+        if *store.workspace.peek() != Workspace::Keymap
+            || store.scope.peek().as_ref() != Some(&scope)
             || runtime.scope().as_ref() != Some(&scope)
-            || (adapter.generation)() != generation
+            || *adapter.generation.peek() != generation
+        {
+            return;
+        }
+        if store
+            .snapshot_meta
+            .peek()
+            .is_none_or(|meta| meta.token != token || meta.revision != revision)
         {
             return;
         }
         let model = runtime.model();
-        if !active_board_scope_matches(&model, &scope) || !instance_selection.is_current(&model) {
+        if !active_board_scope_matches(&model, &scope)
+            || !store.instance_selection.is_current(&model)
+        {
             return;
         }
         if model.accepted.as_ref().is_none_or(|accepted| {
