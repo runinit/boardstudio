@@ -5,17 +5,17 @@
 //! Author: @infused-kim
 use crate::Result;
 use crate::context::RenderContext;
-use crate::generators::util::json_string;
-use crate::params::ParamSpec;
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
+use crate::sexpr_writer::SexprWriter;
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 4] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "TXT"),
-    ParamSpec::boolean("reverse", false),
-    ParamSpec::string("text", "Awesomeness"),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side,
+    str("designator", "TXT"),
+    bool("reverse", false),
+    str("text", "Awesomeness"),
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "infused-kim/text",
@@ -23,7 +23,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Utility,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@infused-kim",
@@ -32,17 +32,18 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
 };
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
-    let (text, at) = (json_string(p.text("text")), p.at());
-    let mut out = String::new();
-    if p.side() == "F" || p.flag("reverse") {
-        out.push_str(&format!(
-            "\n      (gr_text {text} {at} (layer F.SilkS)\n        (effects (font (size 1 1) (thickness 0.15)))\n      )\n"
-        ));
+    let (side, reverse, text, at) = (p.side(), p.flag("reverse"), p.text("text"), p.at());
+    let mut w = SexprWriter::kicad5(256, 0.0);
+    if side == "F" || reverse {
+        w.raw("\n  (gr_text")
+            .quoted(text)
+            .atom(&at)
+            .raw(" (layer F.SilkS) (effects (font (size 1 1) (thickness 0.15))))\n");
     }
-    if p.side() == "B" || p.flag("reverse") {
-        out.push_str(&format!(
-            "\n      (gr_text {text} {at} (layer B.SilkS)\n        (effects (font (size 1 1) (thickness 0.15)) (justify mirror))\n      )\n"
-        ));
+    if side == "B" || reverse {
+        w.raw("\n  (gr_text").quoted(text).atom(&at).raw(
+            " (layer B.SilkS) (effects (font (size 1 1) (thickness 0.15)) (justify mirror)))\n",
+        );
     }
-    Ok(out)
+    Ok(w.finish())
 }

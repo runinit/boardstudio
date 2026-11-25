@@ -4,6 +4,31 @@ pub(super) fn js_get(value: &JsValue, field: &str) -> Result<JsValue, String> {
     Reflect::get(value, &field.into()).map_err(js_message)
 }
 
+pub(super) fn parse_u53(value: &JsValue, label: &str) -> Result<u64, String> {
+    let number = value
+        .as_f64()
+        .ok_or_else(|| format!("{label} must be a number"))?;
+    if !number.is_finite()
+        || number < 0.0
+        || number.fract() != 0.0
+        || number > crate::cad_jobs::MAX_CAD_REVISION as f64
+    {
+        return Err(format!("{label} is not an exact u53"));
+    }
+    Ok(number as u64)
+}
+
+fn shallow_without_keys(value: &JsValue, omit: &[&str]) -> Result<JsValue, String> {
+    let object = value
+        .dyn_ref::<Object>()
+        .ok_or("metadata object required")?;
+    let copy = Object::assign(&Object::new(), object);
+    for key in omit {
+        Reflect::delete_property(&copy, &(*key).into()).map_err(js_message)?;
+    }
+    Ok(copy.into())
+}
+
 fn nullable_field<T>(
     value: &JsValue,
     field: &str,
@@ -40,17 +65,7 @@ pub fn decode_result(value: JsValue) -> Result<CadResult, String> {
     if Reflect::has(&value, &"queryQualification".into()).map_err(js_message)? {
         exact_fields(&value, &["revision", "collision", "queryQualification"])?;
     }
-    let revision = js_get(&value, "revision")?
-        .as_f64()
-        .ok_or_else(|| "CAD result omitted revision".to_string())?;
-    if !revision.is_finite()
-        || revision < 0.0
-        || revision.fract() != 0.0
-        || revision > crate::cad_jobs::MAX_CAD_REVISION as f64
-    {
-        return Err("CAD result revision is not an exact u53".into());
-    }
-    let revision = revision as u64;
+    let revision = parse_u53(&js_get(&value, "revision")?, "CAD result revision")?;
     let step = nullable_field(&value, "step", read_u8_buffer)?.unwrap_or_default();
     let mesh = nullable_field(&value, "mesh", decode_mesh)?;
     let bodies_value = js_get(&value, "bodies")?;
@@ -89,58 +104,54 @@ pub fn decode_result(value: JsValue) -> Result<CadResult, String> {
     })
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GeneratedAnalysisMeta {
+    body_id: String,
+    revision: u64,
+    geometry_identity: String,
+    source_faces: Vec<crate::cad_jobs::CadGeneratedSourceFace>,
+    face_occurrences: Vec<crate::cad_jobs::CadGeneratedFaceOccurrence>,
+    analysis_error_bound_mm: Option<f64>,
+    mesh_closed_oriented: bool,
+    deflection_mm: f64,
+}
+
 pub(super) fn decode_generated_analysis(
     value: JsValue,
 ) -> Result<crate::cad_jobs::CadGeneratedAnalysis, String> {
     validate_generated_payload_fields(&value, true)?;
     let positions_value = js_get(&value, "surfacePositionsMmF64")?;
     let tags_value = js_get(&value, "triangleFaceOccurrenceIndices")?;
-    if !positions_value.is_instance_of::<Float64Array>()
-        || !tags_value.is_instance_of::<Uint32Array>()
-    {
-        return Err(
-            "generated analysis requires Float64Array positions and Uint32Array tags".into(),
-        );
-    }
-    let positions = positions_value.unchecked_into::<Float64Array>();
-    let tags = tags_value.unchecked_into::<Uint32Array>();
-    validate_analysis_buffers(positions.as_ref(), tags.as_ref())?;
-    // Deserialize metadata separately so large typed arrays retain their transfer path.
-    let metadata = Object::new();
-    for field in [
-        "bodyId",
-        "revision",
-        "geometryIdentity",
-        "analysisErrorBoundMm",
-        "meshClosedOriented",
-        "deflectionMm",
-    ] {
-        let field = JsValue::from_str(field);
-        Reflect::set(
-            &metadata,
-            &field,
-            &Reflect::get(&value, &field).map_err(js_message)?,
-        )
-        .map_err(js_message)?;
-    }
-    for field in [
-        "surfacePositionsMmF64",
-        "triangleFaceOccurrenceIndices",
-        "sourceFaces",
-        "faceOccurrences",
-    ] {
-        Reflect::set(&metadata, &field.into(), &Array::new()).map_err(js_message)?;
-    }
-    let mut analysis: crate::cad_jobs::CadGeneratedAnalysis =
-        serde_wasm_bindgen::from_value(metadata.into()).map_err(|error| error.to_string())?;
-    analysis.analysis_mesh = optional_strict_field(&value, "analysisMesh")?;
-    analysis.source_qualification = optional_strict_field(&value, "sourceQualification")?;
-    analysis.analysis_ref = optional_strict_field(&value, "analysisRef")?;
-    analysis.surface_positions_mm_f64 = positions.to_vec();
-    analysis.triangle_face_occurrence_indices = tags.to_vec();
-    analysis.source_faces = strict_metadata(js_get(&value, "sourceFaces")?)?;
-    analysis.face_occurrences = strict_metadata(js_get(&value, "faceOccurrences")?)?;
-    Ok(analysis)
+    validate_analysis_buffers(&positions_value, &tags_value)?;
+    // Strip large typed buffers so strict metadata deserialization checks all metadata
+    // and provenance arrays without touching array buffers.
+    let meta_js = shallow_without_keys(
+        &value,
+        &[
+            "surfacePositionsMmF64",
+            "triangleFaceOccurrenceIndices",
+            "analysisMesh",
+            "sourceQualification",
+            "analysisRef",
+        ],
+    )?;
+    let meta: GeneratedAnalysisMeta = strict_metadata(meta_js)?;
+    Ok(crate::cad_jobs::CadGeneratedAnalysis {
+        analysis_mesh: optional_strict_field(&value, "analysisMesh")?,
+        source_qualification: optional_strict_field(&value, "sourceQualification")?,
+        analysis_ref: optional_strict_field(&value, "analysisRef")?,
+        body_id: meta.body_id,
+        revision: meta.revision,
+        geometry_identity: meta.geometry_identity,
+        surface_positions_mm_f64: positions_value.unchecked_into::<Float64Array>().to_vec(),
+        triangle_face_occurrence_indices: tags_value.unchecked_into::<Uint32Array>().to_vec(),
+        source_faces: meta.source_faces,
+        face_occurrences: meta.face_occurrences,
+        analysis_error_bound_mm: meta.analysis_error_bound_mm,
+        mesh_closed_oriented: meta.mesh_closed_oriented,
+        deflection_mm: meta.deflection_mm,
+    })
 }
 
 pub fn validate_generated_payload_fields(
@@ -173,6 +184,28 @@ pub fn validate_generated_payload_fields(
         .map_err(|_| "generated analysis has missing or unexpected fields".into())
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LineOccurrenceMeta {
+    line_occurrence_index: u32,
+    trimmed_curve_id: String,
+    source_line_id: String,
+    curve_set_id: String,
+    representation_id: String,
+    source_unit_to_mm: f64,
+    #[serde(default)]
+    declared_uncertainty_mm: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VendorStepMeta {
+    source_sha256: String,
+    source_faces: Vec<crate::cad_jobs::CadStepSourceFace>,
+    face_occurrences: Vec<crate::cad_jobs::CadStepFaceOccurrence>,
+    precision: Vec<crate::cad_jobs::CadStepPrecision>,
+}
+
 pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String> {
     let v2 = Reflect::has(&value, &"analysisMesh".into()).map_err(js_message)?;
     if v2 {
@@ -201,7 +234,27 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
             &js_get(&value, "triangleFaceOccurrenceIndices")?,
         )?;
     }
-    let source_sha256 = string_field(&value, "sourceSha256")?;
+    let meta_js = shallow_without_keys(
+        &value,
+        &[
+            "importOptions",
+            "accuracy",
+            "surfacePositionsMmF64",
+            "triangleFaceOccurrenceIndices",
+            "lineSegmentsMmF64",
+            "lineRenderPositions",
+            "lineOccurrences",
+            "segmentLineOccurrenceIndices",
+            "analysisMesh",
+            "sourceQualification",
+            "analysisRef",
+        ],
+    )?;
+    let meta: VendorStepMeta = if v2 {
+        strict_metadata(meta_js)?
+    } else {
+        decode_loose(meta_js)?
+    };
     let import_options = nullable_field(&value, "importOptions", |options| {
         if v2 {
             allowed_fields(&options, &["previewRepairBudgetMm", "targetDeflectionMm"])?;
@@ -210,8 +263,6 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
     })?
     .unwrap_or_default();
     let surface_positions_mm_f64 = read_f64_buffer(js_get(&value, "surfacePositionsMmF64")?)?;
-    let source_faces = metadata_field(&value, "sourceFaces", v2)?;
-    let face_occurrences = metadata_field(&value, "faceOccurrences", v2)?;
     let triangle_face_occurrence_indices =
         read_u32_buffer(js_get(&value, "triangleFaceOccurrenceIndices")?)?;
     let line_segments_mm_f64 = read_f64_buffer(js_get(&value, "lineSegmentsMmF64")?)?;
@@ -223,61 +274,29 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
     let line_occurrences_array = Array::from(&line_occurrences_value);
     let mut line_occurrences = Vec::with_capacity(line_occurrences_array.length() as usize);
     for item in line_occurrences_array.iter() {
-        if v2 {
-            exact_fields(
-                &item,
-                &[
-                    "lineOccurrenceIndex",
-                    "trimmedCurveId",
-                    "sourceLineId",
-                    "curveSetId",
-                    "representationId",
-                    "sourceUnitToMm",
-                    "placementF64",
-                    "declaredUncertaintyMm",
-                ],
-            )?;
-        }
+        let meta_js = shallow_without_keys(&item, &["placementF64"])?;
+        let meta: LineOccurrenceMeta = if v2 {
+            strict_metadata(meta_js)?
+        } else {
+            decode_loose(meta_js)?
+        };
         let placement_vec = read_f64_buffer(js_get(&item, "placementF64")?)?;
         let placement_f64: [f64; 16] = placement_vec
             .try_into()
             .map_err(|_| "STEP lineOccurrence placementF64 must have 16 values".to_string())?;
-        let line_occurrence_index = js_get(&item, "lineOccurrenceIndex")?
-            .as_f64()
-            .ok_or_else(|| "STEP lineOccurrence omitted lineOccurrenceIndex".to_string())?;
-        if !line_occurrence_index.is_finite()
-            || line_occurrence_index < 0.0
-            || line_occurrence_index > u32::MAX as f64
-            || line_occurrence_index.fract() != 0.0
-        {
-            return Err("STEP lineOccurrence lineOccurrenceIndex is invalid".into());
-        }
-        let source_unit_to_mm = js_get(&item, "sourceUnitToMm")?
-            .as_f64()
-            .ok_or_else(|| "STEP lineOccurrence omitted sourceUnitToMm".to_string())?;
-        let declared_uncertainty_value = js_get(&item, "declaredUncertaintyMm")?;
-        let declared_uncertainty_mm =
-            if declared_uncertainty_value.is_null() || declared_uncertainty_value.is_undefined() {
-                None
-            } else {
-                Some(declared_uncertainty_value.as_f64().ok_or_else(|| {
-                    "STEP lineOccurrence declaredUncertaintyMm must be a number or null".to_string()
-                })?)
-            };
         line_occurrences.push(CadStepLineOccurrence {
-            line_occurrence_index: line_occurrence_index as u32,
-            trimmed_curve_id: string_field(&item, "trimmedCurveId")?,
-            source_line_id: string_field(&item, "sourceLineId")?,
-            curve_set_id: string_field(&item, "curveSetId")?,
-            representation_id: string_field(&item, "representationId")?,
-            source_unit_to_mm,
+            line_occurrence_index: meta.line_occurrence_index,
+            trimmed_curve_id: meta.trimmed_curve_id,
+            source_line_id: meta.source_line_id,
+            curve_set_id: meta.curve_set_id,
+            representation_id: meta.representation_id,
+            source_unit_to_mm: meta.source_unit_to_mm,
             placement_f64,
-            declared_uncertainty_mm,
+            declared_uncertainty_mm: meta.declared_uncertainty_mm,
         });
     }
     let segment_line_occurrence_indices =
         read_u32_buffer(js_get(&value, "segmentLineOccurrenceIndices")?)?;
-    let precision = metadata_field(&value, "precision", v2)?;
     let accuracy = js_get(&value, "accuracy")?;
     let accuracy = if v2 {
         strict_step_accuracy(accuracy)?
@@ -288,32 +307,19 @@ pub(super) fn decode_vendor_step(value: JsValue) -> Result<CadVendorStep, String
         analysis_ref: optional_strict_field(&value, "analysisRef")?,
         analysis_mesh: optional_strict_field(&value, "analysisMesh")?,
         source_qualification: optional_strict_field(&value, "sourceQualification")?,
-        source_sha256,
+        source_sha256: meta.source_sha256,
         import_options,
         surface_positions_mm_f64,
-        source_faces,
-        face_occurrences,
+        source_faces: meta.source_faces,
+        face_occurrences: meta.face_occurrences,
         triangle_face_occurrence_indices,
         line_segments_mm_f64,
         line_render_positions,
         line_occurrences,
         segment_line_occurrence_indices,
-        precision,
+        precision: meta.precision,
         accuracy,
     })
-}
-
-fn metadata_field<T: serde::de::DeserializeOwned + Serialize>(
-    value: &JsValue,
-    field: &str,
-    strict: bool,
-) -> Result<T, String> {
-    let value = js_get(value, field)?;
-    if strict {
-        strict_metadata(value)
-    } else {
-        serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
-    }
 }
 
 pub fn strict_step_accuracy(value: JsValue) -> Result<CadStepAccuracy, String> {
@@ -353,6 +359,7 @@ pub fn strict_metadata<T: serde::de::DeserializeOwned + Serialize>(
         } else if expected.is_object() && !expected.is_null() {
             let a = actual
                 .dyn_ref::<Object>()
+                .filter(|_| !Array::is_array(actual))
                 .ok_or("metadata object required")?;
             let e = expected.unchecked_ref::<Object>();
             let names = Object::keys(e);
@@ -396,6 +403,7 @@ pub(super) fn exact_fields(value: &JsValue, fields: &[&str]) -> Result<(), Strin
 fn allowed_fields(value: &JsValue, fields: &[&str]) -> Result<(), String> {
     let object = value
         .dyn_ref::<Object>()
+        .filter(|_| value.is_object() && !value.is_null() && !Array::is_array(value))
         .ok_or("metadata object required")?;
     if Object::keys(object).iter().any(|key| {
         !key.as_string()
@@ -409,18 +417,8 @@ fn allowed_fields(value: &JsValue, fields: &[&str]) -> Result<(), String> {
 pub(super) fn raw_query_metadata(query: &CadCollisionQuery) -> Result<JsValue, String> {
     // The retained raw export has strict v1 keys. Selectors stay in the worker;
     // dropping them here cannot confer qualification on this fallback.
-    let mut value = serde_json::to_value(query).map_err(|e| e.to_string())?;
-    let object = value.as_object_mut().ok_or("raw query metadata object")?;
-    object.remove("qualificationLimits");
-    for side in ["left", "right"] {
-        let operand = object
-            .get_mut(side)
-            .and_then(serde_json::Value::as_object_mut)
-            .ok_or("raw query operand object")?;
-        operand.remove("analysisRef");
-        operand.remove("analysisMesh");
-    }
-    js_sys::JSON::parse(&value.to_string()).map_err(js_message)
+    let encoded = serde_json::to_string(&query.to_raw()).map_err(|e| e.to_string())?;
+    js_sys::JSON::parse(&encoded).map_err(js_message)
 }
 
 fn optional_strict_field<T: serde::de::DeserializeOwned + Serialize>(

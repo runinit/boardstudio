@@ -7,12 +7,17 @@ use std::collections::BTreeMap;
 mod case;
 mod collision;
 mod polygon;
+pub mod qualification;
 mod support_owner;
 
 pub use polygon::{path_contains, path_signed_area, polygon_contains, polygon_signed_area};
 
 pub use collision::{
-    AffineTransformError, CadStepImportOptions, is_sha256_hex, validate_affine_row_transform,
+    AffineTransformError, CadStepImportOptions, ClosestPointsWitness, ContactWitness,
+    MAX_PAIR_BUFFER_BYTES, MAX_SAFE_INTEGER, MeshObservation, QualifiedCollisionOperand,
+    QualifiedCollisionQuery, RawCollisionOperand, RawCollisionQuery, TrianglePairProvenance,
+    TriangleProvenance, checked_pair_buffer_bytes, is_sha256_hex, triangle_tag_buffer_bytes,
+    validate_affine_row_transform, validate_triangle_tag_buffers,
 };
 
 pub use case::{

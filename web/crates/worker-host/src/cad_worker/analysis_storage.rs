@@ -13,12 +13,12 @@ fn worker_metadata_storage(
         &descriptor.version,
         &descriptor.mesh_identity,
         &descriptor.source_proof,
-        &request.header.identity.document_id,
-        &request.header.identity.board_id,
-        &request.header.request_id,
-        &request.header.job_id,
+        &request.identity.document_id,
+        &request.identity.board_id,
+        &request.request_id,
+        &request.job_id,
     ];
-    if let Some(instance) = &request.header.identity.instance_id {
+    if let Some(instance) = &request.identity.instance_id {
         strings.push(instance);
     }
     match &reference.source {
@@ -121,16 +121,10 @@ pub(super) fn stage_analysis(
     let retained_bytes = if cost.is_null() {
         None
     } else {
-        let number = cost.as_f64().ok_or("invalid retained storage cost")?;
-        if !number.is_finite()
-            || number < 0.0
-            || number.fract() != 0.0
-            || number > crate::cad_jobs::MAX_CAD_REVISION as f64
-        {
-            return Err("invalid retained storage cost".into());
-        }
-        (number as usize)
-            .checked_add(positions.capacity().saturating_mul(8))
+        let number = parse_u53(&cost, "invalid retained storage cost")?;
+        usize::try_from(number)
+            .ok()
+            .and_then(|n| n.checked_add(positions.capacity().saturating_mul(8)))
             .and_then(|n| n.checked_add(tags.capacity().saturating_mul(4)))
             .and_then(|n| {
                 n.checked_add(worker_metadata_storage(
@@ -153,9 +147,9 @@ pub(super) fn stage_analysis(
         reference,
         descriptor,
         source: report,
-        scope: request.header.identity.clone(),
-        task: request.header.request_id.clone(),
-        job: request.header.job_id.clone(),
+        scope: request.identity.clone(),
+        task: request.request_id.clone(),
+        job: request.job_id.clone(),
         retained_bytes,
         positions,
         tags,

@@ -1,4 +1,4 @@
-//! Shared ceoloide rendering: 3D-model blocks and display jumper/net setup.
+//! Shared ceoloide rendering: display jumper/net setup, jumper pads, and traces.
 //!
 //! Used by the CC-BY-NC-SA-4.0 display and ProMicro-family MCU generators;
 //! MIT-licensed ceoloide generators keep their own copies so the two
@@ -9,36 +9,7 @@
 //! SPDX-License-Identifier: CC-BY-NC-SA-4.0
 //! Author: @infused-kim + @ceoloide improvements
 use crate::context::{NetRef, RenderContext};
-use crate::generators::util::json_string;
-use crate::number::js_number as n;
-
-/// One `(model ...)` block as the ceoloide generators write it.
-pub(crate) fn ceoloide_model(
-    filename: &str,
-    offset: [f64; 3],
-    scale: [f64; 3],
-    rotation: [f64; 3],
-) -> String {
-    format!(
-        r####"
-    (model {e0}
-      (offset (xyz {e1} {e2} {e3}))
-      (scale (xyz {e4} {e5} {e6}))
-      (rotate (xyz {e7} {e8} {e9}))
-    )
-    "####,
-        e0 = json_string(filename),
-        e1 = n(offset[0]),
-        e2 = n(offset[1]),
-        e3 = n(offset[2]),
-        e4 = n(scale[0]),
-        e5 = n(scale[1]),
-        e6 = n(scale[2]),
-        e7 = n(rotation[0]),
-        e8 = n(rotation[1]),
-        e9 = n(rotation[2])
-    )
-}
+use crate::sexpr_writer::SexprWriter;
 
 /// The net lists a reversible display derives from its pin and local nets:
 /// destination order, jumper placement and silk offsets follow the
@@ -68,11 +39,8 @@ pub(crate) fn display_jumper_nets(
     } else {
         dst_nets.clone()
     };
-
-    let mut jumpers_offset = 0.0;
-    let mut labels_offset = 3.75;
-    let mut jumpers_front_top = dst_nets.clone();
-    let mut jumpers_front_bottom = local_nets.clone();
+    let (mut jumpers_offset, mut labels_offset) = (0.0, 3.75);
+    let (mut jumpers_front_top, mut jumpers_front_bottom) = (dst_nets.clone(), local_nets.clone());
     let mut jumpers_back_top = dst_nets.clone();
     let mut jumpers_back_bottom: Vec<NetRef> = local_nets.iter().rev().cloned().collect();
     if p.flag("invert_labels_position") {
@@ -100,5 +68,52 @@ pub(crate) fn display_jumper_nets(
         jumpers_front_bottom,
         jumpers_back_top,
         jumpers_back_bottom,
+    }
+}
+
+/// Emits two rows of 4 reversible jumper SMD pads for `display_nice_view` and `display_ssd1306`.
+pub(crate) fn emit_jumper_row_pair(
+    w: &mut SexprWriter,
+    xs: &[f64; 4],
+    ys: [f64; 2],
+    layers: &str,
+    names: ([&str; 4], [&str; 4]),
+    nets: ([&NetRef; 4], [&NetRef; 4]),
+) {
+    for (row_y, row_names, row_nets) in [(ys[0], names.0, nets.0), (ys[1], names.1, nets.1)] {
+        for i in 0..4 {
+            w.smd(
+                row_names[i],
+                [xs[i], row_y],
+                [0.6, 1.2],
+                layers,
+                Some(row_nets[i]),
+            );
+        }
+    }
+}
+
+/// Emits the 4 front + 4 back copper segments for reversible displays.
+pub(crate) fn emit_display_traces(
+    w: &mut SexprWriter,
+    p: &RenderContext<'_>,
+    xs: [f64; 4],
+    y_end: f64,
+    nets: [u32; 4],
+    gnd_f: usize,
+    gnd_b: usize,
+) {
+    let (sig_w, gnd_w) = (p.number("signal_trace_width"), p.number("gnd_trace_width"));
+    for (layer, gnd_idx) in [("F.Cu", gnd_f), ("B.Cu", gnd_b)] {
+        for i in 0..4 {
+            w.seg(
+                p,
+                [xs[i], 16.7],
+                [xs[i], y_end],
+                if i == gnd_idx { gnd_w } else { sig_w },
+                (layer, None),
+                nets[i],
+            );
+        }
     }
 }

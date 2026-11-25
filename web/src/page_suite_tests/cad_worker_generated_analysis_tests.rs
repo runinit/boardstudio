@@ -241,10 +241,7 @@ async fn generated_analysis_worker_selects_one_body_checks_identity_and_recovers
     let failed = run_request(&queue, &module, request.clone(), vec![]).await;
     assert!(matches!(failed, Err((_, reason, false)) if reason.contains("identity")));
     request.generated_analysis_request = Some(metadata);
-    queue
-        .borrow_mut()
-        .cancelled
-        .insert(request.header.job_id.clone());
+    queue.borrow_mut().cancelled.insert(request.job_id.clone());
     assert!(matches!(
         run_request(&queue, &module, request.clone(), vec![]).await,
         Err((_, _, true))

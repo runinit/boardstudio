@@ -400,7 +400,9 @@ mod tests {
         }
         assert!(matches!(
             pair.containment,
-            Containment::Slab { axis: 2, .. }
+            Containment::RuledOut {
+                evidence: ContainmentExclusion::Slab { axis: 2, .. }
+            }
         ));
         assert!(matches!(pair.contact_region, ContactRegion::Boxes { .. }));
         let vendor = crate::import_step(
@@ -452,7 +454,12 @@ mod tests {
             pair.mesh_distance
         );
         assert!(
-            matches!(pair.containment, Containment::Slab { .. }),
+            matches!(
+                pair.containment,
+                Containment::RuledOut {
+                    evidence: ContainmentExclusion::Slab { .. }
+                }
+            ),
             "{:?}",
             pair.containment
         );

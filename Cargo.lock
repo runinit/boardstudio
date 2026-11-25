@@ -202,6 +202,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -604,6 +605,7 @@ dependencies = [
 name = "boardstudio-web-worker-host"
 version = "0.1.0"
 dependencies = [
+ "boardstudio-contracts",
  "boardstudio-core-kernel",
  "boardstudio-model",
  "futures-channel",

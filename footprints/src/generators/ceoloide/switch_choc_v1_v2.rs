@@ -4,74 +4,33 @@
 //! Copyright (c) 2023 Marco Massarelli
 //! SPDX-License-Identifier: CC-BY-NC-SA-4.0
 //! Authors: @ergogen + @infused-kim, @ceoloide, @grazfather, @nxtk improvements
-use super::display_shared;
 use crate::Result;
 use crate::context::RenderContext;
 use crate::error::GeneratorError;
-use crate::generators::util::{json_string, push_route_segment, push_route_via};
-use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::generators::switch_shared::{
+    CORNER_MARKS, emit_keycap_rect, emit_switch_routes, outer_pad_rratio,
+};
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, KeycapParameters, License};
+use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 47] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "S"),
-    ParamSpec::number("pcb_thickness", 1.6),
-    ParamSpec::boolean("reversible", false),
-    ParamSpec::boolean("hotswap_pads_same_side", false),
-    ParamSpec::boolean("include_traces_vias", true),
-    ParamSpec::number("trace_width", 0.2),
-    ParamSpec::number("via_size", 0.6),
-    ParamSpec::number("via_drill", 0.3),
-    ParamSpec::boolean("locked_traces_vias", false),
-    ParamSpec::boolean("hotswap", true),
-    ParamSpec::boolean("include_plated_holes", false),
-    ParamSpec::boolean("include_stabilizer_nets", false),
-    ParamSpec::boolean("include_centerhole_net", false),
-    ParamSpec::boolean("solder", false),
-    ParamSpec::number("outer_pad_width_front", 2.6),
-    ParamSpec::number("outer_pad_width_back", 2.6),
-    ParamSpec::boolean("include_keycap", true),
-    ParamSpec::number("keycap_width", 18.0),
-    ParamSpec::number("keycap_height", 18.0),
-    ParamSpec::boolean("include_corner_marks", false),
-    ParamSpec::boolean("include_choc_v1_led_cutout_marks", false),
-    ParamSpec::boolean("include_choc_v2_led_cutout_marks", false),
-    ParamSpec::boolean("include_stabilizer_pad", true),
-    ParamSpec::boolean("oval_stabilizer_pad", false),
-    ParamSpec::boolean("choc_v1_support", true),
-    ParamSpec::boolean("choc_v2_support", true),
-    ParamSpec::number("choc_v1_stabilizers_diameter", 1.9),
-    ParamSpec::number("center_hole_diameter", 0.0),
-    ParamSpec::boolean("allow_soldermask_bridges", true),
-    ParamSpec::string(
-        "switch_3dmodel_filename",
-        "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Switch.step",
-    ),
-    ParamSpec::array("switch_3dmodel_xyz_offset", "[]"),
-    ParamSpec::array("switch_3dmodel_xyz_rotation", "[]"),
-    ParamSpec::array("switch_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::string(
-        "hotswap_3dmodel_filename",
-        "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Hotswap.step",
-    ),
-    ParamSpec::array("hotswap_3dmodel_xyz_offset", "[]"),
-    ParamSpec::array("hotswap_3dmodel_xyz_rotation", "[]"),
-    ParamSpec::array("hotswap_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::string(
-        "keycap_3dmodel_filename",
-        "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Keycap_MBK_Black_1u.step",
-    ),
-    ParamSpec::array("keycap_3dmodel_xyz_offset", "[]"),
-    ParamSpec::array("keycap_3dmodel_xyz_rotation", "[]"),
-    ParamSpec::array("keycap_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::net("from"),
-    ParamSpec::net("to"),
-    ParamSpec::net_default("CENTERHOLE", "GND"),
-    ParamSpec::net_default("LEFTSTAB", "D1"),
-    ParamSpec::net_default("RIGHTSTAB", "D2"),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side, str("designator", "S"), num("pcb_thickness", 1.6), bool("reversible", false),
+    bool("hotswap_pads_same_side", false), bool("include_traces_vias", true), num("trace_width", 0.2),
+    num("via_size", 0.6), num("via_drill", 0.3), bool("locked_traces_vias", false), bool("hotswap", true),
+    bool("include_plated_holes", false), bool("include_stabilizer_nets", false), bool("include_centerhole_net", false),
+    bool("solder", false), num("outer_pad_width_front", 2.6), num("outer_pad_width_back", 2.6),
+    bool("include_keycap", true), num("keycap_width", 18.0), num("keycap_height", 18.0),
+    bool("include_corner_marks", false), bool("include_choc_v1_led_cutout_marks", false),
+    bool("include_choc_v2_led_cutout_marks", false), bool("include_stabilizer_pad", true),
+    bool("oval_stabilizer_pad", false), bool("choc_v1_support", true), bool("choc_v2_support", true),
+    num("choc_v1_stabilizers_diameter", 1.9), num("center_hole_diameter", 0.0), bool("allow_soldermask_bridges", true),
+    model_c("switch", "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Switch.step", "[]", "[]", "[1,1,1]"),
+    model_c("hotswap", "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Hotswap.step", "[]", "[]", "[1,1,1]"),
+    model_c("keycap", "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Keycap_MBK_Black_1u.step", "[]", "[]", "[1,1,1]"),
+    nets["from", "to"], net_defaults[("CENTERHOLE", "GND"), ("LEFTSTAB", "D1"), ("RIGHTSTAB", "D2")],
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/switch_choc_v1_v2",
@@ -82,7 +41,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
         width: "keycap_width",
         height: "keycap_height",
     }),
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@ergogen + @infused-kim, @ceoloide, @grazfather, @nxtk improvements",
@@ -90,144 +49,17 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     body: crate::registry::Body::Text(body),
 };
 
-fn choc_routes_unplated(p: &RenderContext<'_>) -> String {
-    let mut out = String::new();
-    let width = n(p.number("trace_width"));
-    let locked = if p.flag("locked_traces_vias") {
-        "yes"
-    } else {
-        "no"
-    };
-    let from = p.net("from").index;
-    let to = p.net("to").index;
-    let size = n(p.number("via_size"));
-    let drill = n(p.number("via_drill"));
-    for ((sx, sy), (ex, ey)) in [
-        ((3.275, -5.95), (1.2, -3.875)),
-        ((1.2, -3.875), (0.0, -3.875)),
-    ] {
-        push_route_segment(
-            &mut out,
-            &p.eaxy(sx, sy),
-            &p.eaxy(ex, ey),
-            &width,
-            locked,
-            "F",
-            from,
-        );
-    }
-    push_route_via(&mut out, &p.eaxy(0.0, -3.875), &size, &drill, locked, from);
-    for ((sx, sy), (ex, ey)) in [
-        ((-1.2, -3.875), (0.0, -3.875)),
-        ((-3.275, -5.95), (-1.2, -3.875)),
-    ] {
-        push_route_segment(
-            &mut out,
-            &p.eaxy(sx, sy),
-            &p.eaxy(ex, ey),
-            &width,
-            locked,
-            "B",
-            from,
-        );
-    }
-    for ((sx, sy), (ex, ey)) in [
-        ((-6.421, -1.896), (-2.154, -1.896)),
-        ((-0.975, -3.075), (0.0, -3.075)),
-        ((-8.275, -3.75), (-6.421, -1.896)),
-        ((-2.154, -1.896), (-0.975, -3.075)),
-    ] {
-        push_route_segment(
-            &mut out,
-            &p.eaxy(sx, sy),
-            &p.eaxy(ex, ey),
-            &width,
-            locked,
-            "F",
-            to,
-        );
-    }
-    push_route_via(&mut out, &p.eaxy(0.0, -3.075), &size, &drill, locked, to);
-    for ((sx, sy), (ex, ey)) in [
-        ((2.140166, -1.896), (0.961166, -3.075)),
-        ((6.421, -1.896), (2.140166, -1.896)),
-        ((0.961166, -3.075), (0.0, -3.075)),
-        ((8.275, -3.75), (6.421, -1.896)),
-    ] {
-        push_route_segment(
-            &mut out,
-            &p.eaxy(sx, sy),
-            &p.eaxy(ex, ey),
-            &width,
-            locked,
-            "B",
-            to,
-        );
-    }
-    out.push_str("\n    ");
-    out
-}
-
-fn choc_routes_same_side(p: &RenderContext<'_>) -> String {
-    let mut out = String::new();
-    let width = n(p.number("trace_width"));
-    let locked = if p.flag("locked_traces_vias") {
-        "yes"
-    } else {
-        "no"
-    };
-    let from = p.net("from").index;
-    let to = p.net("to").index;
-    let size = n(p.number("via_size"));
-    let drill = n(p.number("via_drill"));
-    push_route_segment(
-        &mut out,
-        &p.eaxy(3.275, -5.95),
-        &p.eaxy(7.775, -5.95),
-        &width,
-        locked,
-        "F",
-        from,
-    );
-    push_route_via(&mut out, &p.eaxy(7.775, -5.95), &size, &drill, locked, from);
-    push_route_segment(
-        &mut out,
-        &p.eaxy(7.775, -3.75),
-        &p.eaxy(7.775, -5.95),
-        &width,
-        locked,
-        "B",
-        from,
-    );
-    push_route_segment(
-        &mut out,
-        &p.eaxy(-7.775, -3.75),
-        &p.eaxy(-7.775, -5.95),
-        &width,
-        locked,
-        "F",
-        to,
-    );
-    push_route_via(&mut out, &p.eaxy(-7.775, -5.95), &size, &drill, locked, to);
-    push_route_segment(
-        &mut out,
-        &p.eaxy(-3.275, -5.95),
-        &p.eaxy(-7.775, -5.95),
-        &width,
-        locked,
-        "B",
-        to,
-    );
-    out.push_str("\n    ");
-    out
-}
+const ROUTES_UNPLATED: &str = "F.Cu from: 3.275 -5.95 1.2 -3.875; 1.2 -3.875 0 -3.875; V 0 -3.875|B.Cu from: -1.2 -3.875 0 -3.875; -3.275 -5.95 -1.2 -3.875|F.Cu to: -6.421 -1.896 -2.154 -1.896; -0.975 -3.075 0 -3.075; -8.275 -3.75 -6.421 -1.896; -2.154 -1.896 -0.975 -3.075; V 0 -3.075|B.Cu to: 2.140166 -1.896 0.961166 -3.075; 6.421 -1.896 2.140166 -1.896; 0.961166 -3.075 0 -3.075; 8.275 -3.75 6.421 -1.896";
+const ROUTES_SAME_SIDE: &str = "F.Cu from: 3.275 -5.95 7.775 -5.95; V 7.775 -5.95|B.Cu from: 7.775 -3.75 7.775 -5.95|F.Cu to: -7.775 -3.75 -7.775 -5.95; V -7.775 -5.95|B.Cu to: -3.275 -5.95 -7.775 -5.95";
+const SILK_F: &str = "-7 -5.6 -7 -6.2; -7 -6.2 -2.52 -6.2; -2 -6.78 -2 -7.7; -1.5 -8.2 -2 -7.7; 1.5 -8.2 -1.5 -8.2; 2 -7.7 1.5 -8.2; A -2 -6.78 -2.139878 -6.382304 -2.52 -6.2; -7 -1.5 -7 -2; -2.5 -1.5 -7 -1.5; -2.5 -2.2 -2.5 -1.5; 1.5 -3.7 -0.8 -3.7; 2 -4.2 1.5 -3.7; A -2.5 -2.22 -1.956518 -3.312082 -0.8 -3.7";
+const SILK_B: &str = "-1.5 -8.2 -2 -7.7; 1.5 -8.2 -1.5 -8.2; 2 -7.7 1.5 -8.2; 2 -7.7 2 -6.78; 2.52 -6.2 7 -6.2; 7 -6.2 7 -5.6; A 2.52 -6.2 2.139878 -6.382304 2 -6.78; -1.5 -3.7 -2 -4.2; 0.8 -3.7 -1.5 -3.7; 2.5 -1.5 2.5 -2.2; 7 -1.5 2.5 -1.5; 7 -2 7 -1.5; A 0.8 -3.7 1.956518 -3.312082 2.5 -2.22";
+const LAYERS_ALL: &str = "\"*.Cu\" \"*.Mask\"";
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
     const DEFAULT_SWITCH: &str = "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Switch.step";
     const DEFAULT_HOTSWAP: &str = "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Hotswap.step";
     const DEFAULT_KEYCAP: &str =
         "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Keycap_MBK_Black_1u.step";
-    const CHOC_V2_SWITCH: &str = "${KIPRJMOD}/models/boardstudio/koktoh/Choc_V2_Red.step";
     for name in [
         "switch_3dmodel_xyz_scale",
         "hotswap_3dmodel_xyz_scale",
@@ -237,34 +69,40 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     }
 
     // Without Choc V1 support the bundled V1 models no longer match the footprint.
-    let mut switch_filename = p.text("switch_3dmodel_filename");
-    let mut hotswap_filename = p.text("hotswap_3dmodel_filename");
-    let mut keycap_filename = p.text("keycap_3dmodel_filename");
-    let mut switch_rotation_param = p.vec3("switch_3dmodel_xyz_rotation")?;
-    let mut switch_offset_param = p.vec3("switch_3dmodel_xyz_offset")?;
+    let (mut sw_file, mut hs_file, mut kc_file) = (
+        p.text("switch_3dmodel_filename"),
+        p.text("hotswap_3dmodel_filename"),
+        p.text("keycap_3dmodel_filename"),
+    );
+    let (mut sw_rot_p, mut sw_off_p) = (
+        p.vec3("switch_3dmodel_xyz_rotation")?,
+        p.vec3("switch_3dmodel_xyz_offset")?,
+    );
+    let (side, reversible, hotswap) = (p.side(), p.flag("reversible"), p.flag("hotswap"));
+    let pcb_thickness = p.number("pcb_thickness");
     if !p.flag("choc_v1_support") {
         if !p.flag("choc_v2_support") {
-            for filename in [&mut switch_filename, &mut hotswap_filename] {
-                if *filename == DEFAULT_SWITCH || *filename == DEFAULT_HOTSWAP {
-                    *filename = "";
-                }
+            if sw_file == DEFAULT_SWITCH {
+                sw_file = "";
             }
-            if keycap_filename == DEFAULT_KEYCAP {
-                keycap_filename = "";
+            if hs_file == DEFAULT_HOTSWAP {
+                hs_file = "";
+            }
+            if kc_file == DEFAULT_KEYCAP {
+                kc_file = "";
             }
         } else {
-            if switch_filename == DEFAULT_SWITCH {
-                let automatic = switch_rotation_param.is_none()
-                    && switch_offset_param.is_none()
+            if sw_file == DEFAULT_SWITCH {
+                let automatic = sw_rot_p.is_none()
+                    && sw_off_p.is_none()
                     && p.list("switch_3dmodel_xyz_scale")
                         .iter()
-                        .all(|value| value.as_f64() == Some(1.0));
-                let post_diameter = 4.8;
-                let center_drill = p.number("center_hole_diameter");
+                        .all(|v| v.as_f64() == Some(1.0));
+                let cd = p.number("center_hole_diameter");
                 if automatic
                     && (!p.flag("include_stabilizer_pad")
                         || p.flag("oval_stabilizer_pad")
-                        || (center_drill > 0.0 && center_drill < post_diameter))
+                        || (cd > 0.0 && cd < 4.8))
                 {
                     return Err(GeneratorError::rejected(
                         SPEC.source,
@@ -272,726 +110,375 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
                         "The bundled Choc V2 model requires the round stabilizer hole and a center drill of at least 4.8 mm. Use a matching model or transform for modified hardware.",
                     ));
                 }
-                switch_filename = CHOC_V2_SWITCH;
-                if switch_rotation_param.is_none() {
-                    switch_rotation_param = Some(if p.side() == "F" {
+                sw_file = "${KIPRJMOD}/models/boardstudio/koktoh/Choc_V2_Red.step";
+                if sw_rot_p.is_none() {
+                    sw_rot_p = Some(if side == "F" {
                         [180.0, 0.0, 0.0]
                     } else {
                         [0.0, 180.0, 0.0]
                     });
                 }
-                if switch_offset_param.is_none() {
-                    switch_offset_param = Some([0.0, 0.0, -p.number("pcb_thickness")]);
+                if sw_off_p.is_none() {
+                    sw_off_p = Some([0.0, 0.0, -pcb_thickness]);
                 }
             }
-            if keycap_filename == DEFAULT_KEYCAP {
-                keycap_filename = "";
+            if kc_file == DEFAULT_KEYCAP {
+                kc_file = "";
             }
         }
     }
 
-    let center_hole_diameter = if p.number("center_hole_diameter") > 0.0 {
+    let center_d = if p.number("center_hole_diameter") > 0.0 {
         p.number("center_hole_diameter")
     } else if p.flag("choc_v2_support") {
         5.0
     } else {
         3.4
     };
-    let keycap_xo = 0.5 * p.number("keycap_width");
-    let keycap_yo = 0.5 * p.number("keycap_height");
-
-    // If both hotswap and solder are enabled, move the solder holes "down" to
-    // the opposite side of the switch.
-    let swapped = p.flag("hotswap") && p.flag("solder");
-    let (
-        solder_offset_x_front,
-        solder_offset_x_back,
-        solder_offset_y,
-        stab_offset_x_front,
-        stab_offset_x_back,
-        stab_offset_y,
-    ) = if swapped {
-        ("", "-", "", "-", "", "")
-    } else {
-        ("-", "", "-", "", "-", "")
-    };
-
-    // `side` selects the socket; the switch and cap sit across the PCB.
-    let keycap_height = 6.6;
-    let pcb_thickness = p.number("pcb_thickness");
-    let model_rotation = if p.side() == "B" {
+    let swapped = hotswap && p.flag("solder");
+    let model_rot = if side == "B" {
         [180.0, 0.0, 0.0]
     } else {
         [0.0, 180.0, 0.0]
     };
-    let model_offset = [0.0, 0.0, -pcb_thickness];
-    let cap_offset = [0.0, 0.0, -pcb_thickness - keycap_height];
-    let switch_rotation = switch_rotation_param.unwrap_or(model_rotation);
-    let switch_offset = switch_offset_param.unwrap_or(model_offset);
-    let hotswap_rotation = p
-        .vec3("hotswap_3dmodel_xyz_rotation")?
-        .unwrap_or(model_rotation);
-    let hotswap_offset = p
-        .vec3("hotswap_3dmodel_xyz_offset")?
-        .unwrap_or(model_offset);
-    let keycap_rotation = p
-        .vec3("keycap_3dmodel_xyz_rotation")?
-        .unwrap_or(model_rotation);
-    let keycap_offset = p.vec3("keycap_3dmodel_xyz_offset")?.unwrap_or(cap_offset);
+    let model_off = [0.0, 0.0, -pcb_thickness];
+    let (rot, r195) = (p.rotation(), 195.0 + p.rotation());
+    let plated = p.flag("include_plated_holes");
+    let sc = |k| [0, 1, 2].map(|i| p.component(k, i));
 
-    let common_top = format!(
-        r####"
-  (footprint "ceoloide:switch_choc_v1_v2"
-    (layer "{e0}.Cu")
-    {e1}
-    (property "Reference" {e2}
-      (at 0 8.8 {e3})
-      (layer "{e0}.SilkS")
-      {e4}
-      (effects (font (size 1 1) (thickness 0.15)))
-    )
-    (attr exclude_from_pos_files exclude_from_bom{e5})
-
-    {e6}
-    {e7}
-    "####,
-        e0 = p.side(),
-        e1 = p.at(),
-        e2 = json_string(p.reference()),
-        e3 = n(p.rotation()),
-        e4 = p.ref_hide(),
-        e5 = if p.flag("allow_soldermask_bridges") {
-            " allow_soldermask_bridges".to_string()
+    let mut w = SexprWriter::kicad7(16 * 1024, rot);
+    w.fp_head("ceoloide:switch_choc_v1_v2", side_layer(side, "Cu"), p)
+        .ref_prop(p, [0.0, 8.8], Some(rot), side_layer(side, "SilkS"))
+        .raw(if p.flag("allow_soldermask_bridges") {
+            "\n  (attr exclude_from_pos_files exclude_from_bom allow_soldermask_bridges)"
         } else {
-            "".to_string()
-        },
-        e6 = "",
-        e7 = if p.flag("include_plated_holes") {
-            format!(
-                r####"
-    (pad "" thru_hole circle (at 0 0 {e0}) (size {e1} {e1}) (drill {e2}) (layers "*.Cu" "*.Mask") {e3})
-    "####,
-                e0 = n(p.rotation()),
-                e1 = n(center_hole_diameter + 0.3),
-                e2 = n(center_hole_diameter),
-                e3 = if p.flag("include_centerhole_net") {
-                    p.net("CENTERHOLE").to_string()
-                } else {
-                    "".to_string()
-                }
-            )
-        } else {
-            format!(
-                r####"
-    (pad "" np_thru_hole circle (at 0 0 {e0}) (size {e1} {e1}) (drill {e1}) (layers "*.Cu" "*.Mask"))
-    "####,
-                e0 = n(p.rotation()),
-                e1 = n(center_hole_diameter)
-            )
-        }
-    );
+            "\n  (attr exclude_from_pos_files exclude_from_bom)"
+        });
 
-    let choc_v1_stabilizers = format!(
-        r####"
-    {e0}
-    "####,
-        e0 = if p.flag("include_plated_holes") {
-            format!(
-                r####"
-    (pad "" thru_hole circle (at 5.5 0 {e0}) (size {e1} {e1}) (drill {e2}) (layers "*.Cu" "*.Mask"))
-    (pad "" thru_hole circle (at -5.5 0 {e0}) (size {e1} {e1}) (drill {e2}) (layers "*.Cu" "*.Mask"))
-    "####,
-                e0 = n(p.rotation()),
-                e1 = n(p.number("choc_v1_stabilizers_diameter") + 0.3),
-                e2 = n(p.number("choc_v1_stabilizers_diameter"))
-            )
-        } else {
-            format!(
-                r####"
-    (pad "" np_thru_hole circle (at 5.5 0 {e0}) (size {e1} {e1}) (drill {e1}) (layers "*.Cu" "*.Mask"))
-    (pad "" np_thru_hole circle (at -5.5 0 {e0}) (size {e1} {e1}) (drill {e1}) (layers "*.Cu" "*.Mask"))
-    "####,
-                e0 = n(p.rotation()),
-                e1 = n(p.number("choc_v1_stabilizers_diameter"))
-            )
-        }
-    );
-
-    const CORNER_MARKS: &str = r####"
-    
-    (fp_line (start -7 -6) (end -7 -7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start -7 7) (end -6 7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start -6 -7) (end -7 -7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start -7 7) (end -7 6) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 6) (end 7 7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 -7) (end 6 -7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start 6 7) (end 7 7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 -7) (end 7 -6) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    "####;
-    let keycap_marks = format!(
-        r####"
-    (fp_rect (start {e0} {e1}) (end {e2} {e3}) (layer "Dwgs.User") (stroke (width 0.15) (type solid)) (fill none))
-    "####,
-        e0 = n(keycap_xo),
-        e1 = n(keycap_yo),
-        e2 = n(-keycap_xo),
-        e3 = n(-keycap_yo)
-    );
-
-    const CHOC_V1_LED_CUTOUT_MARKS: &str = r####"
-    (fp_rect (start -2.65 6.325) (end 2.65 3.075) (layer "Dwgs.User") (width 0.15) (stroke (width 0.15) (type solid)) (fill none))
-    "####;
-
-    const CHOC_V2_LED_CUTOUT_MARKS: &str = r####"
-    (fp_rect (start -2.75 6.405) (end 2.75 3.455) (layer "Dwgs.User") (width 0.15) (stroke (width 0.15) (type solid)) (fill none))
-    "####;
-
-    let hotswap_common = format!(
-        r####"
-    
-    {e1}
-    "####,
-        e1 = if p.flag("include_plated_holes") {
-            format!(
-                r####"
-    (pad {e0} thru_hole circle (at 0 -5.95 {e1}) (size 3.3 3.3) (drill 3) (layers "*.Cu" "*.Mask") {e2})
-    "####,
-                e0 = if p.flag("reversible") {
-                    "\"\"".to_string()
-                } else {
-                    "\"1\"".to_string()
-                },
-                e1 = n(p.rotation()),
-                e2 = if p.flag("reversible") {
-                    "".to_string()
-                } else {
-                    p.net("from").to_string()
-                }
-            )
-        } else {
-            format!(
-                r####"
-    (pad "" np_thru_hole circle (at 0 -5.95 {e0}) (size 3 3) (drill 3) (layers "*.Cu" "*.Mask"))
-    "####,
-                e0 = n(p.rotation())
-            )
-        }
-    );
-
-    let hotswap_back_pads_plated = format!(
-        r####"
-    (pad "1" smd roundrect (at -2.648 -5.95 {e0}) (size 3.8 2.15) (layers "B.Cu") (roundrect_rratio 0.1) {e1})
-    (pad "" smd roundrect (at -3.248 -5.95 {e0}) (size 2.6 2.15) (layers "B.Paste" "B.Mask") (roundrect_rratio 0.1))
-    (pad "2" smd roundrect (at {e2} -3.75 {e0}) (size {e3} 2.15) (layers "B.Cu") (roundrect_rratio 0.1) {e4})
-    (pad "" smd roundrect (at {e5} -3.75 {e0}) (size {e6} 2.15) (layers "B.Paste" "B.Mask") (roundrect_rratio {e7}))
-    "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("from"),
-        e2 = n(7.6475 - (2.6 - p.number("outer_pad_width_back")) / 2.0),
-        e3 = n(p.number("outer_pad_width_back") + 1.2),
-        e4 = p.net("to"),
-        e5 = n(8.2475 - (2.6 - p.number("outer_pad_width_back")) / 2.0),
-        e6 = n(p.number("outer_pad_width_back")),
-        e7 = if (2.15 / p.number("outer_pad_width_back")) <= (1.0) {
-            n(0.1)
-        } else {
-            n(0.1 * (2.15 / p.number("outer_pad_width_back")))
-        }
-    );
-
-    let hotswap_front_pads_plated = format!(
-        r####"
-    (pad "1" smd roundrect (at 2.648 -5.95 {e0}) (size 3.8 2.15) (layers "F.Cu") (roundrect_rratio 0.1) {e1})
-    (pad "" smd roundrect (at 3.248 -5.95 {e0}) (size 2.6 2.15) (layers "F.Paste" "F.Mask") (roundrect_rratio 0.1)) 
-    (pad "2" smd roundrect (at {e2} -3.75 {e0}) (size {e3} 2.15) (layers "F.Cu") (roundrect_rratio 0.1) {e4})
-    (pad "" smd roundrect (at {e5} -3.75 {e0}) (size {e6} 2.15) (layers "F.Paste" "F.Mask") (roundrect_rratio {e7}))
-    "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("from"),
-        e2 = n(-7.6475 + (2.6 - p.number("outer_pad_width_front")) / 2.0),
-        e3 = n(p.number("outer_pad_width_front") + 1.2),
-        e4 = p.net("to"),
-        e5 = n(-8.2475 + (2.6 - p.number("outer_pad_width_front")) / 2.0),
-        e6 = n(p.number("outer_pad_width_front")),
-        e7 = if (2.15 / p.number("outer_pad_width_front")) <= (1.0) {
-            n(0.1)
-        } else {
-            n(0.1 * (2.15 / p.number("outer_pad_width_front")))
-        }
-    );
-
-    let hotswap_back_pads_plated_reversible = format!(
-        r####"
-    (pad "1" smd roundrect (at -3.245 -5.95 {e0}) (size 2.65 2.15) (layers "B.Cu" "B.Paste" "B.Mask") (roundrect_rratio 0.1) {e1})
-    (pad "2" smd roundrect (at {e2} -3.75 {e0}) (size {e3} 2.15) (layers "B.Cu") (roundrect_rratio 0.1) {e4})
-    (pad "" smd roundrect (at {e5} -3.75 {e0}) (size {e6} 2.15) (layers "B.Paste" "B.Mask") (roundrect_rratio {e7}))
-    "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("from"),
-        e2 = n(7.6475 - (2.6 - p.number("outer_pad_width_back")) / 2.0),
-        e3 = n(p.number("outer_pad_width_back") + 1.2),
-        e4 = p.net("to"),
-        e5 = n(8.2475 - (2.6 - p.number("outer_pad_width_back")) / 2.0),
-        e6 = n(p.number("outer_pad_width_back")),
-        e7 = if (2.15 / p.number("outer_pad_width_back")) <= (1.0) {
-            n(0.1)
-        } else {
-            n(0.1 * (2.15 / p.number("outer_pad_width_back")))
-        }
-    );
-
-    let hotswap_front_pads_plated_reversible = format!(
-        r####"
-    (pad "2" smd roundrect (at 3.245 -5.95 {e0}) (size 2.65 2.15) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.1) {e1})
-    (pad "1" smd roundrect (at {e2} -3.75 {e0}) (size {e3} 2.15) (layers "F.Cu") (roundrect_rratio 0.1) {e4})
-    (pad "" smd roundrect (at {e5} -3.75 {e0}) (size {e6} 2.15) (layers "F.Paste" "F.Mask") (roundrect_rratio {e7}))
-    "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("to"),
-        e2 = n(-7.6475 + (2.6 - p.number("outer_pad_width_front")) / 2.0),
-        e3 = n(p.number("outer_pad_width_front") + 1.2),
-        e4 = p.net("from"),
-        e5 = n(-8.2475 + (2.6 - p.number("outer_pad_width_front")) / 2.0),
-        e6 = n(p.number("outer_pad_width_front")),
-        e7 = if (2.15 / p.number("outer_pad_width_front")) <= (1.0) {
-            n(0.1)
-        } else {
-            n(0.1 * (2.15 / p.number("outer_pad_width_front")))
-        }
-    );
-
-    let hotswap_front_pad_cutoff = format!(
-        r####"
-    (pad "1" smd roundrect
-      (at 3.275 -5.95 {e0})
-      (size 2.6 2.6)
-      (layers "F.Cu" "F.Paste" "F.Mask")
-      (roundrect_rratio 0)
-			(chamfer_ratio 0.455)
-			(chamfer bottom_right)
-      {e1}
-    )
-    "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("from")
-    );
-
-    let hotswap_front_pad_full = format!(
-        r####"
-    (pad "1" smd rect (at 3.275 -5.95 {e0}) (size 2.6 2.6) (layers "F.Cu" "F.Paste" "F.Mask") {e1})
-    "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("from")
-    );
-
-    let hotswap_back_pad_cutoff = format!(
-        r####"
-    (pad "1" smd roundrect
-      (at -3.275 -5.95 {e0})
-      (size 2.6 2.6)
-      (layers "B.Cu" "B.Paste" "B.Mask")
-      (roundrect_rratio 0)
-			(chamfer_ratio 0.455)
-			(chamfer bottom_left)
-      {e1}
-    )
-    "####,
-        e0 = n(p.rotation()),
-        e1 = if p.flag("hotswap_pads_same_side") {
-            p.net("to").to_string()
-        } else {
-            p.net("from").to_string()
-        }
-    );
-
-    let hotswap_back_pad_full = format!(
-        r####"
-    (pad "1" smd rect (at -3.275 -5.95 {e0}) (size 2.6 2.6) (layers "B.Cu" "B.Paste" "B.Mask") {e1})
-    "####,
-        e0 = n(p.rotation()),
-        e1 = if p.flag("hotswap_pads_same_side") {
-            p.net("to").to_string()
-        } else {
-            p.net("from").to_string()
-        }
-    );
-
-    let hotswap_back = format!(
-        r####"
-    
-    {e1}
-    (fp_line (start -1.5 -8.2) (end -2 -7.7) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 1.5 -8.2) (end -1.5 -8.2) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 2 -7.7) (end 1.5 -8.2) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 2 -7.7) (end 2 -6.78) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 2.52 -6.2) (end 7 -6.2) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 -6.2) (end 7 -5.6) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_arc (start 2.52 -6.2) (mid 2.139878 -6.382304) (end 2 -6.78) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-  
-    {e2}
-    (fp_line (start -1.5 -3.7) (end -2 -4.2) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 0.8 -3.7) (end -1.5 -3.7) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 2.5 -1.5) (end 2.5 -2.2) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 -1.5) (end 2.5 -1.5) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 -2) (end 7 -1.5) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_arc (start 0.8 -3.7) (mid 1.956518 -3.312082) (end 2.5 -2.22) (layer "B.SilkS") (stroke (width 0.15) (type solid)))
-
-    {e3}
-    "####,
-        e1 = "",
-        e2 = "",
-        e3 = if p.flag("include_plated_holes") {
-            format!(
-                r####"
-    
-      {e1}
-    "####,
-                e1 = if p.flag("reversible") {
-                    format!(
-                        r####"
-      (pad "2" thru_hole circle (at 5 -3.75 {e0}) (size 3.3 3.3) (drill 3) (layers "*.Cu" "*.Mask") {e1})
-      {e2}
-      {e3}
-      "####,
-                        e0 = n(195.0 + p.rotation()),
-                        e1 = p.net("to"),
-                        e2 = "",
-                        e3 = hotswap_back_pads_plated_reversible.clone()
-                    )
-                } else {
-                    format!(
-                        r####"
-      (pad "2" thru_hole circle (at 5 -3.75 {e0}) (size 3.3 3.3) (drill 3) (layers "*.Cu" "*.Mask") {e1})
-      {e2}
-      {e3}
-      "####,
-                        e0 = n(195.0 + p.rotation()),
-                        e1 = p.net("to"),
-                        e2 = "",
-                        e3 = hotswap_back_pads_plated.clone()
-                    )
-                }
-            )
-        } else {
-            format!(
-                r####"
-    
-    {e1}
-
-    
-    (pad "2" smd rect (at {e2} -3.75 {e3}) (size {e4} 2.6) (layers "B.Cu" "B.Paste" "B.Mask") {e5})
-
-    
-    (pad "" np_thru_hole circle (at 5 -3.75 {e6}) (size 3 3) (drill 3) (layers "*.Cu" "*.Mask"))
-    "####,
-                e1 = if p.flag("reversible") {
-                    hotswap_back_pad_cutoff.clone()
-                } else {
-                    hotswap_back_pad_full.clone()
-                },
-                e2 = n(8.275 - (2.6 - p.number("outer_pad_width_back")) / 2.0),
-                e3 = n(p.rotation()),
-                e4 = n(p.number("outer_pad_width_back")),
-                e5 = if p.flag("hotswap_pads_same_side") {
-                    p.net("from").to_string()
-                } else {
-                    p.net("to").to_string()
-                },
-                e6 = n(195.0 + p.rotation())
-            )
-        }
-    );
-
-    let hotswap_front = format!(
-        r####"
-    
-    {e1}
-    (fp_line (start -7 -5.6) (end -7 -6.2) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start -7 -6.2) (end -2.52 -6.2) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start -2 -6.78) (end -2 -7.7) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start -1.5 -8.2) (end -2 -7.7) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 1.5 -8.2) (end -1.5 -8.2) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 2 -7.7) (end 1.5 -8.2) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_arc (start -2 -6.78) (mid -2.139878 -6.382304) (end -2.52 -6.2) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-  
-    {e2}
-    (fp_line (start -7 -1.5) (end -7 -2) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start -2.5 -1.5) (end -7 -1.5) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start -2.5 -2.2) (end -2.5 -1.5) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 1.5 -3.7) (end -0.8 -3.7) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_line (start 2 -4.2) (end 1.5 -3.7) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    (fp_arc (start -2.5 -2.22) (mid -1.956518 -3.312082) (end -0.8 -3.7) (layer "F.SilkS") (stroke (width 0.15) (type solid)))
-    
-    {e3}
-    "####,
-        e1 = "",
-        e2 = "",
-        e3 = if p.flag("include_plated_holes") {
-            format!(
-                r####"
-    
-    {e1}
-    "####,
-                e1 = if p.flag("reversible") {
-                    format!(
-                        r####"
-    (pad "1" thru_hole circle (at -5 -3.75 {e0}) (size 3.3 3.3) (drill 3) (layers "*.Cu" "*.Mask") {e1})
-    {e2}
-    {e3}
-    "####,
-                        e0 = n(195.0 + p.rotation()),
-                        e1 = p.net("from"),
-                        e2 = "",
-                        e3 = hotswap_front_pads_plated_reversible.clone()
-                    )
-                } else {
-                    format!(
-                        r####"
-    (pad "2" thru_hole circle (at -5 -3.75 {e0}) (size 3.3 3.3) (drill 3) (layers "*.Cu" "*.Mask") {e1})
-    {e2}
-    {e3}
-    "####,
-                        e0 = n(195.0 + p.rotation()),
-                        e1 = p.net("to"),
-                        e2 = "",
-                        e3 = hotswap_front_pads_plated.clone()
-                    )
-                }
-            )
-        } else {
-            format!(
-                r####"
-    
-    (pad "" np_thru_hole circle (at -5 -3.75 {e1}) (size 3 3) (drill 3) (layers "*.Cu" "*.Mask"))
-
-    
-    {e2}
-
-    
-    (pad "2" smd rect (at {e3} -3.75 {e4}) (size {e5} 2.6) (layers "F.Cu" "F.Paste" "F.Mask") {e6})
-    "####,
-                e1 = n(195.0 + p.rotation()),
-                e2 = if p.flag("reversible") {
-                    hotswap_front_pad_cutoff.clone()
-                } else {
-                    hotswap_front_pad_full.clone()
-                },
-                e3 = n(-8.275 + (2.6 - p.number("outer_pad_width_front")) / 2.0),
-                e4 = n(p.rotation()),
-                e5 = n(p.number("outer_pad_width_front")),
-                e6 = p.net("to")
-            )
-        }
-    );
-
-    let solder_common = format!(
-        r####"
-    (pad "2" thru_hole circle (at 0 {e0}5.9 {e1}) (size 2.032 2.032) (drill 1.27) (layers "*.Cu" "*.Mask") {e2})
-    "####,
-        e0 = solder_offset_y,
-        e1 = n(195.0 + p.rotation()),
-        e2 = p.net("from")
-    );
-
-    let solder_front = format!(
-        r####"
-    (pad "1" thru_hole circle (at {e0}5 {e1}3.8 {e2}) (size 2.032 2.032) (drill 1.27) (layers "*.Cu" "*.Mask") {e3})
-    "####,
-        e0 = solder_offset_x_front,
-        e1 = solder_offset_y,
-        e2 = n(195.0 + p.rotation()),
-        e3 = p.net("to")
-    );
-
-    let solder_back = format!(
-        r####"
-    (pad "1" thru_hole circle (at {e0}5 {e1}3.8 {e2}) (size 2.032 2.032) (drill 1.27) (layers "*.Cu" "*.Mask") {e3})
-    "####,
-        e0 = solder_offset_x_back,
-        e1 = solder_offset_y,
-        e2 = n(195.0 + p.rotation()),
-        e3 = p.net("to")
-    );
-
-    let oval_corner_stab_front = format!(
-        r####"
-    (pad "" thru_hole oval (at {e0}5 {e1}5.15 {e2}) (size 2.4 1.2) (drill oval 1.6 0.4) (layers "*.Cu" "*.Mask") {e3})
-    "####,
-        e0 = stab_offset_x_front,
-        e1 = stab_offset_y,
-        e2 = n(p.rotation()),
-        e3 = if swapped {
-            p.net("to").to_string()
-        } else if p.flag("include_stabilizer_nets") {
-            p.net("RIGHTSTAB").to_string()
-        } else {
-            String::new()
-        }
-    );
-
-    let oval_corner_stab_back = format!(
-        r####"
-    (pad "" thru_hole oval (at {e0}5 {e1}5.15 {e2}) (size 2.4 1.2) (drill oval 1.6 0.4) (layers "*.Cu" "*.Mask") {e3})
-    "####,
-        e0 = stab_offset_x_back,
-        e1 = stab_offset_y,
-        e2 = n(p.rotation()),
-        e3 = if swapped {
-            p.net("to").to_string()
-        } else if p.flag("include_stabilizer_nets") {
-            p.net("LEFTSTAB").to_string()
-        } else {
-            String::new()
-        }
-    );
-
-    let round_corner_stab_front = format!(
-        r####"
-    (pad "" thru_hole circle (at {e0}5.00 {e1}5.15 {e2}) (size 1.9 1.9) (drill 1.6) (layers "*.Cu" "*.Mask") {e3})
-    "####,
-        e0 = stab_offset_x_front,
-        e1 = stab_offset_y,
-        e2 = n(p.rotation()),
-        e3 = if swapped {
-            p.net("to").to_string()
-        } else if p.flag("include_stabilizer_nets") {
-            p.net("RIGHTSTAB").to_string()
-        } else {
-            String::new()
-        }
-    );
-
-    let round_corner_stab_back = format!(
-        r####"
-    (pad "" thru_hole circle (at {e0}5.00 {e1}5.15 {e2}) (size 1.9 1.9) (drill 1.6) (layers "*.Cu" "*.Mask") {e3})
-    "####,
-        e0 = stab_offset_x_back,
-        e1 = stab_offset_y,
-        e2 = n(p.rotation()),
-        e3 = if swapped {
-            p.net("to").to_string()
-        } else if p.flag("include_stabilizer_nets") {
-            p.net("LEFTSTAB").to_string()
-        } else {
-            String::new()
-        }
-    );
-
-    let switch_3dmodel = display_shared::ceoloide_model(
-        switch_filename,
-        switch_offset,
-        [
-            p.component("switch_3dmodel_xyz_scale", 0),
-            p.component("switch_3dmodel_xyz_scale", 1),
-            p.component("switch_3dmodel_xyz_scale", 2),
-        ],
-        switch_rotation,
-    );
-
-    let hotswap_3dmodel = format!(
-        "{}\t  ",
-        display_shared::ceoloide_model(
-            hotswap_filename,
-            hotswap_offset,
-            [
-                p.component("hotswap_3dmodel_xyz_scale", 0),
-                p.component("hotswap_3dmodel_xyz_scale", 1),
-                p.component("hotswap_3dmodel_xyz_scale", 2),
-            ],
-            hotswap_rotation,
-        )
-        .trim_end_matches(' ')
-    );
-
-    let keycap_3dmodel = format!(
-        "{}\t  ",
-        display_shared::ceoloide_model(
-            keycap_filename,
-            keycap_offset,
-            [
-                p.component("keycap_3dmodel_xyz_scale", 0),
-                p.component("keycap_3dmodel_xyz_scale", 1),
-                p.component("keycap_3dmodel_xyz_scale", 2),
-            ],
-            keycap_rotation,
-        )
-        .trim_end_matches(' ')
-    );
-
-    const COMMON_BOTTOM: &str = r####"
-  )
-    "####;
-
-    let (side, reversible, hotswap) = (p.side(), p.flag("reversible"), p.flag("hotswap"));
-    let mut out = common_top;
+    let center_net = (plated && p.flag("include_centerhole_net")).then(|| p.net("CENTERHOLE"));
+    if plated {
+        w.tht(
+            "",
+            "circle",
+            [0.0, 0.0],
+            [center_d + 0.3; 2],
+            Drill::Circle(center_d),
+            center_net,
+        );
+    } else {
+        w.npth("circle", [0.0, 0.0], [center_d; 2], Drill::Circle(center_d));
+    }
     if p.flag("choc_v1_support") {
-        out += &choc_v1_stabilizers;
+        let d = p.number("choc_v1_stabilizers_diameter");
+        let sz = d + if plated { 0.3 } else { 0.0 };
+        for x in [5.5, -5.5] {
+            if plated {
+                w.tht("", "circle", [x, 0.0], [sz; 2], Drill::Circle(d), None);
+            } else {
+                w.npth("circle", [x, 0.0], [sz; 2], Drill::Circle(d));
+            }
+        }
     }
     if p.flag("include_corner_marks") {
-        out += CORNER_MARKS;
+        w.draw("Dwgs.User", "0.15", CORNER_MARKS);
     }
     if p.flag("include_keycap") {
-        out += &keycap_marks;
+        emit_keycap_rect(&mut w, p, StrokeStyle::LayerStroke);
     }
     if p.flag("include_stabilizer_pad") && p.flag("choc_v2_support") {
-        // Combined mounting needs both stabilizer positions, even on one side.
-        let both_stabilizers = reversible || swapped;
-        let oval = p.flag("oval_stabilizer_pad");
-        if both_stabilizers || side == "F" {
-            out += if oval {
-                &oval_corner_stab_front
-            } else {
-                &round_corner_stab_front
-            };
-        }
-        if both_stabilizers || side == "B" {
-            out += if oval {
-                &oval_corner_stab_back
-            } else {
-                &round_corner_stab_back
-            };
+        let (both_stabs, oval) = (reversible || swapped, p.flag("oval_stabilizer_pad"));
+        let xs = if swapped { -1.0 } else { 1.0 };
+        let stab_net = |k| {
+            swapped
+                .then(|| p.net("to"))
+                .or_else(|| p.flag("include_stabilizer_nets").then(|| p.net(k)))
+        };
+        for (cond, x, xr, net) in [
+            (
+                both_stabs || side == "F",
+                xs * 5.0,
+                if swapped { "-5.00" } else { "5.00" },
+                stab_net("RIGHTSTAB"),
+            ),
+            (
+                both_stabs || side == "B",
+                -xs * 5.0,
+                if swapped { "5.00" } else { "-5.00" },
+                stab_net("LEFTSTAB"),
+            ),
+        ] {
+            if cond && oval {
+                w.tht(
+                    "",
+                    "oval",
+                    [x, 5.15],
+                    [2.4, 1.2],
+                    Drill::Oval(1.6, 0.4),
+                    net,
+                );
+            } else if cond {
+                w.pad_raw_x(
+                    "",
+                    "thru_hole",
+                    "circle",
+                    (xr, 5.15),
+                    [1.9, 1.9],
+                    (LAYERS_ALL, Some(1.6), net),
+                );
+            }
         }
     }
     if p.flag("include_choc_v1_led_cutout_marks") {
-        out += CHOC_V1_LED_CUTOUT_MARKS;
+        w.raw("\n  (fp_rect (start -2.65 6.325) (end 2.65 3.075) (layer \"Dwgs.User\") (width 0.15) (stroke (width 0.15) (type solid)) (fill none))");
     }
     if p.flag("include_choc_v2_led_cutout_marks") {
-        out += CHOC_V2_LED_CUTOUT_MARKS;
+        w.raw("\n  (fp_rect (start -2.75 6.405) (end 2.75 3.455) (layer \"Dwgs.User\") (width 0.15) (stroke (width 0.15) (type solid)) (fill none))");
     }
+
     if hotswap {
-        out += &hotswap_common;
+        let (same_side, from_net, to_net) =
+            (p.flag("hotswap_pads_same_side"), p.net("from"), p.net("to"));
+        if plated {
+            w.tht(
+                if reversible { "" } else { "1" },
+                "circle",
+                [0.0, -5.95],
+                [3.3, 3.3],
+                Drill::Circle(3.0),
+                (!reversible).then_some(from_net),
+            );
+        } else {
+            w.npth("circle", [0.0, -5.95], [3.0, 3.0], Drill::Circle(3.0));
+        }
+
         if reversible || side == "F" {
-            out += &hotswap_front;
+            const FL: &str = "\"F.Cu\" \"F.Paste\" \"F.Mask\"";
+            w.draw("F.SilkS", "0.15", SILK_F);
+            let ow = p.number("outer_pad_width_front");
+            let rr = outer_pad_rratio(2.15, ow);
+            let (ox, mx) = (-7.6475 + (2.6 - ow) / 2.0, -8.2475 + (2.6 - ow) / 2.0);
+            if plated {
+                w.rot(r195)
+                    .tht(
+                        if reversible { "1" } else { "2" },
+                        "circle",
+                        [-5.0, -3.75],
+                        [3.3, 3.3],
+                        Drill::Circle(3.0),
+                        Some(if reversible { from_net } else { to_net }),
+                    )
+                    .rot(rot);
+                if reversible {
+                    w.smd_r("2", [3.245, -5.95], [2.65, 2.15], FL, 0.1, Some(to_net))
+                        .smd_r(
+                            "1",
+                            [ox, -3.75],
+                            [ow + 1.2, 2.15],
+                            "\"F.Cu\"",
+                            0.1,
+                            Some(from_net),
+                        );
+                } else {
+                    w.smd_r(
+                        "1",
+                        [2.648, -5.95],
+                        [3.8, 2.15],
+                        "\"F.Cu\"",
+                        0.1,
+                        Some(from_net),
+                    )
+                    .smd_r(
+                        "",
+                        [3.248, -5.95],
+                        [2.6, 2.15],
+                        "\"F.Paste\" \"F.Mask\"",
+                        0.1,
+                        None,
+                    )
+                    .smd_r(
+                        "2",
+                        [ox, -3.75],
+                        [ow + 1.2, 2.15],
+                        "\"F.Cu\"",
+                        0.1,
+                        Some(to_net),
+                    );
+                }
+                w.smd_r(
+                    "",
+                    [mx, -3.75],
+                    [ow, 2.15],
+                    "\"F.Paste\" \"F.Mask\"",
+                    rr,
+                    None,
+                );
+            } else {
+                w.rot(r195)
+                    .npth("circle", [-5.0, -3.75], [3.0, 3.0], Drill::Circle(3.0))
+                    .rot(rot);
+                if reversible {
+                    w.smd_chamfer(
+                        "1",
+                        [3.275, -5.95],
+                        [2.6, 2.6],
+                        FL,
+                        0.455,
+                        ("bottom_right", Some(from_net)),
+                    );
+                } else {
+                    w.smd("1", [3.275, -5.95], [2.6, 2.6], FL, Some(from_net));
+                }
+                w.smd(
+                    "2",
+                    [-8.275 + (2.6 - ow) / 2.0, -3.75],
+                    [ow, 2.6],
+                    FL,
+                    Some(to_net),
+                );
+            }
         }
         if reversible || side == "B" {
-            out += &hotswap_back;
+            const BL: &str = "\"B.Cu\" \"B.Paste\" \"B.Mask\"";
+            w.draw("B.SilkS", "0.15", SILK_B);
+            let ow = p.number("outer_pad_width_back");
+            let rr = outer_pad_rratio(2.15, ow);
+            let (ox, mx) = (7.6475 - (2.6 - ow) / 2.0, 8.2475 - (2.6 - ow) / 2.0);
+            if plated {
+                w.rot(r195)
+                    .tht(
+                        "2",
+                        "circle",
+                        [5.0, -3.75],
+                        [3.3, 3.3],
+                        Drill::Circle(3.0),
+                        Some(to_net),
+                    )
+                    .rot(rot);
+                if reversible {
+                    w.smd_r("1", [-3.245, -5.95], [2.65, 2.15], BL, 0.1, Some(from_net));
+                } else {
+                    w.smd_r(
+                        "1",
+                        [-2.648, -5.95],
+                        [3.8, 2.15],
+                        "\"B.Cu\"",
+                        0.1,
+                        Some(from_net),
+                    )
+                    .smd_r(
+                        "",
+                        [-3.248, -5.95],
+                        [2.6, 2.15],
+                        "\"B.Paste\" \"B.Mask\"",
+                        0.1,
+                        None,
+                    );
+                }
+                w.smd_r(
+                    "2",
+                    [ox, -3.75],
+                    [ow + 1.2, 2.15],
+                    "\"B.Cu\"",
+                    0.1,
+                    Some(to_net),
+                )
+                .smd_r(
+                    "",
+                    [mx, -3.75],
+                    [ow, 2.15],
+                    "\"B.Paste\" \"B.Mask\"",
+                    rr,
+                    None,
+                );
+            } else {
+                let (net1, net2) = if same_side {
+                    (to_net, from_net)
+                } else {
+                    (from_net, to_net)
+                };
+                if reversible {
+                    w.smd_chamfer(
+                        "1",
+                        [-3.275, -5.95],
+                        [2.6, 2.6],
+                        BL,
+                        0.455,
+                        ("bottom_left", Some(net1)),
+                    );
+                } else {
+                    w.smd("1", [-3.275, -5.95], [2.6, 2.6], BL, Some(net1));
+                }
+                w.smd(
+                    "2",
+                    [8.275 - (2.6 - ow) / 2.0, -3.75],
+                    [ow, 2.6],
+                    BL,
+                    Some(net2),
+                )
+                .rot(r195)
+                .npth("circle", [5.0, -3.75], [3.0, 3.0], Drill::Circle(3.0))
+                .rot(rot);
+            }
         }
-        if !hotswap_filename.is_empty() {
-            out += &hotswap_3dmodel;
-        }
+        let hs_rot = p.vec3("hotswap_3dmodel_xyz_rotation")?.unwrap_or(model_rot);
+        let hs_off = p.vec3("hotswap_3dmodel_xyz_offset")?.unwrap_or(model_off);
+        w.model_kicad(hs_file, hs_off, sc("hotswap_3dmodel_xyz_scale"), hs_rot);
     }
     if p.flag("solder") {
-        out += &solder_common;
+        let s = if swapped { 1.0 } else { -1.0 };
+        let (from_net, to_net) = (p.net("from"), p.net("to"));
+        w.rot(r195).tht(
+            "2",
+            "circle",
+            [0.0, s * 5.9],
+            [2.032, 2.032],
+            Drill::Circle(1.27),
+            Some(from_net),
+        );
         if reversible || side == "F" {
-            out += &solder_front;
+            w.tht(
+                "1",
+                "circle",
+                [s * 5.0, s * 3.8],
+                [2.032, 2.032],
+                Drill::Circle(1.27),
+                Some(to_net),
+            );
         }
         if reversible || side == "B" {
-            out += &solder_back;
+            w.tht(
+                "1",
+                "circle",
+                [-s * 5.0, s * 3.8],
+                [2.032, 2.032],
+                Drill::Circle(1.27),
+                Some(to_net),
+            );
         }
+        w.rot(rot);
     }
-    if !switch_filename.is_empty() {
-        out += &switch_3dmodel;
+    let kc_rot = p.vec3("keycap_3dmodel_xyz_rotation")?.unwrap_or(model_rot);
+    let kc_off = p
+        .vec3("keycap_3dmodel_xyz_offset")?
+        .unwrap_or([0.0, 0.0, -pcb_thickness - 6.6]);
+    w.model_kicad(
+        sw_file,
+        sw_off_p.unwrap_or(model_off),
+        sc("switch_3dmodel_xyz_scale"),
+        sw_rot_p.unwrap_or(model_rot),
+    )
+    .model_kicad(kc_file, kc_off, sc("keycap_3dmodel_xyz_scale"), kc_rot)
+    .raw("\n  )\n");
+    if reversible && hotswap && p.flag("include_traces_vias") && !plated {
+        emit_switch_routes(
+            &mut w,
+            p,
+            if p.flag("hotswap_pads_same_side") {
+                ROUTES_SAME_SIDE
+            } else {
+                ROUTES_UNPLATED
+            },
+        );
     }
-    if !keycap_filename.is_empty() {
-        out += &keycap_3dmodel;
-    }
-    out += COMMON_BOTTOM;
-    if reversible && hotswap && p.flag("include_traces_vias") && !p.flag("include_plated_holes") {
-        out += &if p.flag("hotswap_pads_same_side") {
-            choc_routes_same_side(p)
-        } else {
-            choc_routes_unplated(p)
-        };
-    }
-    Ok(out)
+    Ok(w.finish())
 }

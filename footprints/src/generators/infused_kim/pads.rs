@@ -4,36 +4,20 @@
 //! SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see the vendored LICENSE)
 //! Author: @infused-kim
 use crate::Result;
-use crate::context::RenderContext;
-use crate::generators::util::json_string;
-use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::context::{NetRef, RenderContext};
+use crate::generators::util::side_label_justify;
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
+use crate::sexpr_writer::{SexprWriter, side_layer};
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 21] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "PAD"),
-    ParamSpec::boolean("reverse", true),
-    ParamSpec::number("width", 1.25),
-    ParamSpec::number("height", 2.5),
-    ParamSpec::number("space", 2.0),
-    ParamSpec::boolean("mirror", true),
-    ParamSpec::number("pads", 2.0),
-    ParamSpec::net_default("net_1", "PAD_1"),
-    ParamSpec::net_default("net_2", "PAD_2"),
-    ParamSpec::net_default("net_3", "PAD_3"),
-    ParamSpec::net_default("net_4", "PAD_4"),
-    ParamSpec::net_default("net_5", "PAD_5"),
-    ParamSpec::net_default("net_6", "PAD_6"),
-    ParamSpec::string("label_1", ""),
-    ParamSpec::string("label_2", ""),
-    ParamSpec::string("label_3", ""),
-    ParamSpec::string("label_4", ""),
-    ParamSpec::string("label_5", ""),
-    ParamSpec::string("label_6", ""),
-    ParamSpec::boolean("label_at_bottom", false),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side, str("designator", "PAD"), bool("reverse", true), num("width", 1.25), num("height", 2.5),
+    num("space", 2.0), bool("mirror", true), num("pads", 2.0),
+    net_defaults[("net_1", "PAD_1"), ("net_2", "PAD_2"), ("net_3", "PAD_3"), ("net_4", "PAD_4"), ("net_5", "PAD_5"), ("net_6", "PAD_6")],
+    strs[("label_1", ""), ("label_2", ""), ("label_3", ""), ("label_4", ""), ("label_5", ""), ("label_6", "")],
+    bool("label_at_bottom", false),
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "infused-kim/pads",
@@ -41,7 +25,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Custom,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@infused-kim",
@@ -49,118 +33,72 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     body: crate::registry::Body::Text(body),
 };
 
-struct Layout {
-    width: f64,
-    height: f64,
-    space: f64,
-    rotation: f64,
-    label_at_bottom: bool,
-}
-
-fn pad(layout: &Layout, index: usize, count: usize, net: &str, label: &str, layer: &str) -> String {
-    let Layout {
-        width,
-        height,
-        space,
-        rotation,
-        label_at_bottom,
-    } = *layout;
-    let position_raw = (width + space) * index as f64;
-    let position = position_raw - (width + space) * (count as f64 - 1.0) / 2.0;
-    let mut label_y = -(height / 2.0 + 0.2);
-    if label_at_bottom {
-        label_y *= -1.0;
-    }
-    let turned = (rotation > 0.0 && rotation <= 180.0) || rotation <= -180.0;
-    let direction = if !label_at_bottom || layer == "B" {
-        if turned { "right" } else { "left" }
-    } else if turned {
-        "left"
-    } else {
-        "right"
-    };
-    let mirror = if layer == "B" { "mirror" } else { "" };
-    let mut out = format!(
-        "\n                (pad {} smd rect (at {} 0 {}) (size {} {}) (layers {layer}.Cu {layer}.Paste {layer}.Mask) {net})\n            ",
-        index + 1,
-        n(position),
-        n(rotation),
-        n(width),
-        n(height),
+fn emit_pads_side(
+    w: &mut SexprWriter,
+    p: &RenderContext<'_>,
+    items: &[(&NetRef, &str)],
+    layer: &str,
+    rev: bool,
+) {
+    let (width, height, space, rot, bot) = (
+        p.number("width"),
+        p.number("height"),
+        p.number("space"),
+        p.rotation(),
+        p.flag("label_at_bottom"),
     );
-    if !label.is_empty() {
-        out.push_str(&format!(
-            "\n                (fp_text user {label} (at {} {} {}) (layer {layer}.SilkS)\n                  (effects (font (size 1 1) (thickness 0.1)) (justify {direction} {mirror}))\n                )\n              ",
-            n(position),
-            n(label_y),
-            n(90.0 + rotation),
-            label = json_string(label),
-        ));
+    let label_y = (height / 2.0 + 0.2) * if bot { 1.0 } else { -1.0 };
+    let layers = if layer == "F" {
+        "F.Cu F.Paste F.Mask"
+    } else {
+        "B.Cu B.Paste B.Mask"
+    };
+    let n = items.len();
+    for idx in 0..n {
+        let &(net, label) = &items[if rev { n - 1 - idx } else { idx }];
+        let x = (width + space) * (idx as f64 - (n as f64 - 1.0) / 2.0);
+        w.smd(
+            &(idx + 1).to_string(),
+            [x, 0.0],
+            [width, height],
+            layers,
+            Some(net),
+        );
+        if !label.is_empty() {
+            w.text_ex(
+                "user",
+                label,
+                true,
+                ([x, label_y], Some(90.0 + rot)),
+                side_layer(layer, "SilkS"),
+                [1.0, 1.0, 0.1],
+                (Some(side_label_justify(rot, bot, layer)), false),
+            );
+        }
     }
-    out
-}
-
-fn pads(layout: &Layout, nets: &[(String, String)], layer: &str, mirror: bool) -> String {
-    let mut ordered: Vec<&(String, String)> = nets.iter().collect();
-    if mirror {
-        ordered.reverse();
-    }
-    ordered
-        .iter()
-        .enumerate()
-        .map(|(index, (net, label))| pad(layout, index, nets.len(), net, label, layer))
-        .collect()
 }
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
-    let requested = p.number("pads");
-    let available = 6.0;
-    let count = if requested > available {
-        available
-    } else {
-        requested
-    };
-    let mut nets = Vec::new();
+    let count = p.number("pads").min(6.0);
+    let mut items = Vec::new();
     let mut i = 0usize;
     while (i as f64) < count {
-        nets.push((
-            p.net(&format!("net_{}", i + 1)).to_string(),
-            p.text(&format!("label_{}", i + 1)).to_owned(),
+        items.push((
+            p.net(&format!("net_{}", i + 1)),
+            p.text(&format!("label_{}", i + 1)),
         ));
         i += 1;
     }
-    let layout = Layout {
-        width: p.number("width"),
-        height: p.number("height"),
-        space: p.number("space"),
-        rotation: p.rotation(),
-        label_at_bottom: p.flag("label_at_bottom"),
-    };
-    let front = if p.side() == "F" || p.flag("reverse") {
-        pads(&layout, &nets, "F", false)
-    } else {
-        String::new()
-    };
-    let back = if p.side() == "B" || p.flag("reverse") {
-        pads(&layout, &nets, "B", p.flag("mirror"))
-    } else {
-        String::new()
-    };
-    Ok(format!(
-        r#"
-          (module pads (layer F.Cu) (tedit 6446BF3D)
-            {at}
-            (attr smd)
-
-            (fp_text reference {reference} (at 0 2.2) (layer F.SilkS) {hide}
-              (effects (font (size 1 1) (thickness 0.15)))
-            )
-            {front}
-            {back}
-          )
-        "#,
-        at = p.at(),
-        reference = json_string(p.reference()),
-        hide = p.ref_hide(),
-    ))
+    let (side, reverse, mirror) = (p.side(), p.flag("reverse"), p.flag("mirror"));
+    let mut w = SexprWriter::kicad5(2048, p.rotation());
+    w.mod_head("pads", "6446BF3D", p, Some("smd"))
+        .ref_text(p, [0.0, 2.2], None, "F.SilkS");
+    if side == "F" || reverse {
+        emit_pads_side(&mut w, p, &items, "F", false);
+    }
+    if side == "B" || reverse {
+        emit_pads_side(&mut w, p, &items, "B", mirror);
+    }
+    w.raw("\n  )\n");
+    Ok(w.finish())
 }

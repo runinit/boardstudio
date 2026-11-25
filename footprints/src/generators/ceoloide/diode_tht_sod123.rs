@@ -7,34 +7,18 @@
 use crate::Result;
 use crate::context::RenderContext;
 use crate::error::GeneratorError;
-use crate::generators::util::json_string;
-use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
+use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 17] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "D"),
-    ParamSpec::boolean("reversible", false),
-    ParamSpec::boolean("include_traces_vias", false),
-    ParamSpec::number("trace_distance", 1.2),
-    ParamSpec::number("trace_width", 0.25),
-    ParamSpec::number("via_size", 0.6),
-    ParamSpec::number("via_drill", 0.3),
-    ParamSpec::boolean("include_tht", false),
-    ParamSpec::boolean("include_thru_hole_smd_pads", false),
-    ParamSpec::string(
-        "diode_3dmodel_filename",
-        "${KIPRJMOD}/models/boardstudio/infused-kim/Diode_1N4148W.step",
-    ),
-    ParamSpec::array("diode_3dmodel_xyz_offset", "[0,0,0.7]"),
-    ParamSpec::array("diode_3dmodel_xyz_rotation", "[-90,0,0]"),
-    ParamSpec::array("diode_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::net("from"),
-    ParamSpec::net("to"),
-    ParamSpec::boolean("use_vishay_1n4148w_land_pattern", false),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side, str("designator", "D"), bool("reversible", false), bool("include_traces_vias", false),
+    num("trace_distance", 1.2), num("trace_width", 0.25), num("via_size", 0.6), num("via_drill", 0.3),
+    bool("include_tht", false), bool("include_thru_hole_smd_pads", false),
+    model_c("diode", "${KIPRJMOD}/models/boardstudio/infused-kim/Diode_1N4148W.step", "[0,0,0.7]", "[-90,0,0]", "[1,1,1]"),
+    nets["from", "to"], bool("use_vishay_1n4148w_land_pattern", false),
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/diode_tht_sod123",
@@ -42,7 +26,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Passive,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@ergogen + (@infused-kim, @ceoloide, @achamian, @im-AMS improvements)",
@@ -50,9 +34,11 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     body: crate::registry::Body::Text(body),
 };
 
+const SILK: &str = "0.25 0 0.75 0; 0.25 0.4 -0.35 0; 0.25 -0.4 0.25 0.4; -0.35 0 0.25 -0.4; -0.35 0 -0.35 0.55; -0.35 0 -0.35 -0.55; -0.75 0 -0.35 0";
+
 fn body(p: &RenderContext<'_>) -> Result<String> {
-    let use_vishay_land_pattern = p.flag("use_vishay_1n4148w_land_pattern");
-    if use_vishay_land_pattern
+    let use_vishay = p.flag("use_vishay_1n4148w_land_pattern");
+    if use_vishay
         && (!(p.side() == "F" || p.side() == "B")
             || p.flag("reversible")
             || p.flag("include_tht")
@@ -65,7 +51,6 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             "diode_tht_sod123: use_vishay_1n4148w_land_pattern requires side F or B, reversible: false, include_tht: false, include_thru_hole_smd_pads: false, and include_traces_vias: false",
         ));
     }
-
     if p.flag("include_thru_hole_smd_pads") && !p.flag("reversible") {
         return Err(GeneratorError::rejected(
             SPEC.source,
@@ -74,271 +59,74 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         ));
     }
 
-    let standard_opening = format!(
-        r####"
-    (footprint "ceoloide:diode_tht_sod123"
-        (layer "{e0}.Cu")
-        {e1}
-        (property "Reference" {e2}
-            (at 0 0 {e3})
-            (layer "{e0}.SilkS")
-            {e4}
-            (effects (font (size 1 1) (thickness 0.15)))
-        )
-        "####,
-        e0 = if p.flag("reversible") { "F" } else { p.side() },
-        e1 = p.at(),
-        e2 = json_string(p.reference()),
-        e3 = n(p.rotation()),
-        e4 = p.ref_hide(),
+    let (side, reversible, hole_pads, rot) = (
+        p.side(),
+        p.flag("reversible"),
+        p.flag("include_thru_hole_smd_pads"),
+        p.rotation(),
     );
-
-    let thru_hole_smd_pads_description = String::from(
-        r####"
-      (property "Description" "Thru-hole SMD pads, *NOT* via-in-pad (do not plug or tent)."
-        (at 0 0 0)
-        (unlocked yes)
-        (layer "F.Fab")
-        (hide yes)
-        (effects
-          (font
-            (size 1.27 1.27)
-          )
-        )
-      )
-    "####,
+    let (ref_side, to_net, from_net) = (
+        if reversible { "F" } else { side },
+        p.net("to"),
+        p.net("from"),
     );
+    let mut w = SexprWriter::kicad7(4096, rot);
+    w.fp_head("ceoloide:diode_tht_sod123", side_layer(ref_side, "Cu"), p)
+        .ref_prop(p, [0.0, 0.0], Some(rot), side_layer(ref_side, "SilkS"));
 
-    let front_silk = String::from(
-        r####"
-      (fp_line (start 0.25 0) (end 0.75 0) (layer "F.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start 0.25 0.4) (end -0.35 0) (layer "F.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start 0.25 -0.4) (end 0.25 0.4) (layer "F.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start -0.35 0) (end 0.25 -0.4) (layer "F.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start -0.35 0) (end -0.35 0.55) (layer "F.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start -0.35 0) (end -0.35 -0.55) (layer "F.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start -0.75 0) (end -0.35 0) (layer "F.SilkS") (stroke (width 0.1) (type solid)))
-        "####,
-    );
-
-    let front_smd_pads = format!(
-        r####"
-      (pad "1" smd rect (at -1.65 0 {e0}) (size 0.9 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e1})
-      (pad "2" smd rect (at 1.65 0 {e0}) (size 0.9 1.2) (layers "F.Cu" "F.Paste" "F.Mask") {e2})
-        "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("to"),
-        e2 = p.net("from"),
-    );
-
-    let back_silk = String::from(
-        r####"
-      (fp_line (start 0.25 0) (end 0.75 0) (layer "B.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start 0.25 0.4) (end -0.35 0) (layer "B.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start 0.25 -0.4) (end 0.25 0.4) (layer "B.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start -0.35 0) (end 0.25 -0.4) (layer "B.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start -0.35 0) (end -0.35 0.55) (layer "B.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start -0.35 0) (end -0.35 -0.55) (layer "B.SilkS") (stroke (width 0.1) (type solid)))
-      (fp_line (start -0.75 0) (end -0.35 0) (layer "B.SilkS") (stroke (width 0.1) (type solid)))
-        "####,
-    );
-
-    let back_smd_pads = format!(
-        r####"
-      (pad "1" smd rect (at -1.65 0 {e0}) (size 0.9 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e1})
-      (pad "2" smd rect (at 1.65 0 {e0}) (size 0.9 1.2) (layers "B.Cu" "B.Paste" "B.Mask") {e2})
-        "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("to"),
-        e2 = p.net("from"),
-    );
-
-    let reversible_tht_pads = format!(
-        r####"
-      (pad "1" thru_hole rect (at -1.65 0 {e0}) (size 0.9 1.2) (drill 0.3) (layers "*.Cu" "*.Paste" "*.Mask") {e1})
-      (pad "2" thru_hole rect (at 1.65 0 {e0}) (size 0.9 1.2) (drill 0.3) (layers "*.Cu" "*.Paste" "*.Mask") {e2})
-        "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("to"),
-        e2 = p.net("from"),
-    );
-
-    let tht = format!(
-        r####"
-      (pad "1" thru_hole rect (at -3.81 0 {e0}) (size 1.778 1.778) (drill 0.9906) (layers "*.Cu" "*.Mask") {e1})
-      (pad "2" thru_hole circle (at 3.81 0 {e0}) (size 1.905 1.905) (drill 0.9906) (layers "*.Cu" "*.Mask") {e2})
-        "####,
-        e0 = n(p.rotation()),
-        e1 = p.net("to"),
-        e2 = p.net("from"),
-    );
-
-    let diode_3dmodel = format!(
-        r####"
-      (model {e0}
-          (offset (xyz {e1} {e2} {e3}))
-          (scale (xyz {e4} {e5} {e6}))
-          (rotate (xyz {e7} {e8} {e9})))
-        "####,
-        e0 = json_string(p.text("diode_3dmodel_filename")),
-        e1 = n(p.component("diode_3dmodel_xyz_offset", 0)),
-        e2 = n(p.component("diode_3dmodel_xyz_offset", 1)),
-        e3 = n(p.component("diode_3dmodel_xyz_offset", 2)),
-        e4 = n(p.component("diode_3dmodel_xyz_scale", 0)),
-        e5 = n(p.component("diode_3dmodel_xyz_scale", 1)),
-        e6 = n(p.component("diode_3dmodel_xyz_scale", 2)),
-        e7 = n(p.component("diode_3dmodel_xyz_rotation", 0)),
-        e8 = n(p.component("diode_3dmodel_xyz_rotation", 1)),
-        e9 = n(p.component("diode_3dmodel_xyz_rotation", 2)),
-    );
-
-    let standard_closing = String::from(
-        r####"
-    )
-        "####,
-    );
-
-    let tht_traces = format!(
-        r####"
-    (segment
-      (start {e0})
-      (end {e1})
-      (width {e2})
-      (layer "F.Cu")
-      (net {e3})
-    )
-    (segment
-      (start {e0})
-      (end {e1})
-      (width {e2})
-      (layer "B.Cu")
-      (net {e3})
-    )
-    (segment
-      (start {e4})
-      (end {e5})
-      (width {e2})
-      (layer "F.Cu")
-      (net {e6})
-    )
-    (segment
-      (start {e4})
-      (end {e5})
-      (width {e2})
-      (layer "B.Cu")
-      (net {e6})
-    )
-    "####,
-        e0 = p.eaxy(3.81, 0.0),
-        e1 = p.eaxy(1.65, 0.0),
-        e2 = n(p.number("trace_width")),
-        e3 = p.net("from").index,
-        e4 = p.eaxy(-1.65, 0.0),
-        e5 = p.eaxy(-3.81, 0.0),
-        e6 = p.net("to").index,
-    );
-
-    let smd_pad_traces = format!(
-        r####"
-    (segment
-      (start {e0})
-      (end {e1})
-      (width {e2})
-      (layer "F.Cu")
-      (net {e3})
-    )
-    (via
-      (at {e1})
-      (size {e4})
-      (drill {e5})
-      (layers "F.Cu" "B.Cu")
-      (net {e3})
-    )
-    (segment
-      (start {e1})
-      (end {e0})
-      (width {e2})
-      (layer "B.Cu")
-      (net {e3})
-    )
-    (segment
-      (start {e6})
-      (end {e7})
-      (width {e2})
-      (layer "F.Cu")
-      (net {e8})
-    )
-    (via
-      (at {e7})
-      (size {e4})
-      (drill {e5})
-      (layers "F.Cu" "B.Cu")
-      (net {e8})
-    )
-    (segment
-      (start {e7})
-      (end {e6})
-      (width {e2})
-      (layer "B.Cu")
-      (net {e8})
-    )
-    "####,
-        e0 = p.eaxy(1.65, 0.0),
-        e1 = p.eaxy(1.65 + 1.0 * p.number("trace_distance"), 0.0),
-        e2 = n(p.number("trace_width")),
-        e3 = p.net("from").index,
-        e4 = n(p.number("via_size")),
-        e5 = n(p.number("via_drill")),
-        e6 = p.eaxy(-1.65, 0.0),
-        e7 = p.eaxy(-1.65 - 1.0 * p.number("trace_distance"), 0.0),
-        e8 = p.net("to").index,
-    );
-
-    let (side, reversible) = (p.side(), p.flag("reversible"));
-    let hole_pads = p.flag("include_thru_hole_smd_pads");
-    let mut out = standard_opening;
-    if side == "F" || reversible {
-        out += &front_silk;
-        if !hole_pads {
-            if use_vishay_land_pattern {
-                out += &format!(
-                    r####"
-      (pad "1" smd rect (at -1.675 0 {e0}) (size 0.85 0.85) (layers "F.Cu" "F.Paste" "F.Mask") {e1})
-      (pad "2" smd rect (at 1.675 0 {e0}) (size 0.85 0.85) (layers "F.Cu" "F.Paste" "F.Mask") {e2})
-        "####,
-                    e0 = n(p.rotation()),
-                    e1 = p.net("to"),
-                    e2 = p.net("from"),
+    let (px, pw, ph) = if use_vishay {
+        (1.675, 0.85, 0.85)
+    } else {
+        (1.65, 0.9, 1.2)
+    };
+    for (active, silk, layers) in [
+        (
+            side == "F" || reversible,
+            "F.SilkS",
+            "\"F.Cu\" \"F.Paste\" \"F.Mask\"",
+        ),
+        (
+            side == "B" || reversible,
+            "B.SilkS",
+            "\"B.Cu\" \"B.Paste\" \"B.Mask\"",
+        ),
+    ] {
+        if active {
+            w.draw(silk, "0.1", SILK);
+            if !hole_pads {
+                w.smd("1", [-px, 0.0], [pw, ph], layers, Some(to_net)).smd(
+                    "2",
+                    [px, 0.0],
+                    [pw, ph],
+                    layers,
+                    Some(from_net),
                 );
-            } else {
-                out += &front_smd_pads;
-            }
-        }
-    }
-    if side == "B" || reversible {
-        out += &back_silk;
-        if !hole_pads {
-            if use_vishay_land_pattern {
-                out += &format!(
-                    r####"
-      (pad "1" smd rect (at -1.675 0 {e0}) (size 0.85 0.85) (layers "B.Cu" "B.Paste" "B.Mask") {e1})
-      (pad "2" smd rect (at 1.675 0 {e0}) (size 0.85 0.85) (layers "B.Cu" "B.Paste" "B.Mask") {e2})
-        "####,
-                    e0 = n(p.rotation()),
-                    e1 = p.net("to"),
-                    e2 = p.net("from"),
-                );
-            } else {
-                out += &back_smd_pads;
             }
         }
     }
     if p.flag("include_tht") {
-        out += &tht;
+        w.tht(
+            "1",
+            "rect",
+            [-3.81, 0.0],
+            [1.778, 1.778],
+            Drill::Circle(0.9906),
+            Some(to_net),
+        )
+        .tht(
+            "2",
+            "circle",
+            [3.81, 0.0],
+            [1.905, 1.905],
+            Drill::Circle(0.9906),
+            Some(from_net),
+        );
     }
     if reversible && hole_pads {
-        out += &thru_hole_smd_pads_description;
-        out += &reversible_tht_pads;
+        const L: &str = "\"*.Cu\" \"*.Paste\" \"*.Mask\"";
+        w.raw("\n  (property \"Description\" \"Thru-hole SMD pads, *NOT* via-in-pad (do not plug or tent).\" (at 0 0 0) (unlocked yes) (layer \"F.Fab\") (hide yes) (effects (font (size 1.27 1.27))))")
+            .tht_at("1", "rect", ([-1.65, 0.0], Some(rot)), [0.9, 1.2], Drill::Circle(0.3), (L, Some(to_net)))
+            .tht_at("2", "rect", ([1.65, 0.0], Some(rot)), [0.9, 1.2], Drill::Circle(0.3), (L, Some(from_net)));
     }
     if !p.text("diode_3dmodel_filename").is_empty() {
         for name in [
@@ -348,15 +136,37 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         ] {
             p.vec3(name)?;
         }
-        out += &diode_3dmodel;
+        w.model_p(
+            p,
+            "diode",
+            [0, 1, 2].map(|i| p.component("diode_3dmodel_xyz_offset", i)),
+            [0, 1, 2].map(|i| p.component("diode_3dmodel_xyz_rotation", i)),
+        );
     }
-    out += &standard_closing;
+    w.raw("\n  )\n");
+
     if reversible && p.flag("include_traces_vias") {
+        let tw = p.number("trace_width");
         if p.flag("include_tht") {
-            out += &tht_traces;
+            for (a, b, net) in [
+                ([3.81, 0.0], [1.65, 0.0], from_net.index),
+                ([-1.65, 0.0], [-3.81, 0.0], to_net.index),
+            ] {
+                w.seg(p, a, b, tw, ("F.Cu", None), net)
+                    .seg(p, a, b, tw, ("B.Cu", None), net);
+            }
         } else if !hole_pads {
-            out += &smd_pad_traces;
+            let vz = [p.number("via_size"), p.number("via_drill")];
+            let td = p.number("trace_distance");
+            for (x0, x1, net) in [
+                (1.65, 1.65 + td, from_net.index),
+                (-1.65, -1.65 - td, to_net.index),
+            ] {
+                w.seg(p, [x0, 0.0], [x1, 0.0], tw, ("F.Cu", None), net)
+                    .via(p, [x1, 0.0], vz, None, net)
+                    .seg(p, [x1, 0.0], [x0, 0.0], tw, ("B.Cu", None), net);
+            }
         }
     }
-    Ok(out)
+    Ok(w.finish())
 }

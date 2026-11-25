@@ -6,61 +6,25 @@
 //! Author: @ceoloide
 use crate::Result;
 use crate::context::RenderContext;
-use crate::generators::util::{json_string, kicad_model, push_route_segment, push_route_via};
-use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::generators::switch_shared::{CORNER_MARKS, emit_keycap_rect, emit_switch_routes};
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, KeycapParameters, License};
+use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 41] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "S"),
-    ParamSpec::number("pcb_thickness", 1.6),
-    ParamSpec::boolean("reversible", false),
-    ParamSpec::boolean("hotswap", true),
-    ParamSpec::boolean("hotswap_pads_same_side", false),
-    ParamSpec::boolean("include_traces_vias", true),
-    ParamSpec::number("trace_width", 0.2),
-    ParamSpec::number("via_size", 0.6),
-    ParamSpec::number("via_drill", 0.3),
-    ParamSpec::boolean("locked_traces_vias", false),
-    ParamSpec::boolean("include_plated_holes", false),
-    ParamSpec::boolean("include_stabilizer_nets", false),
-    ParamSpec::boolean("include_centerhole_net", false),
-    ParamSpec::boolean("solder", false),
-    ParamSpec::number("outer_pad_width_front", 2.6),
-    ParamSpec::number("outer_pad_width_back", 2.6),
-    ParamSpec::number("outer_pad_height", 2.5),
-    ParamSpec::number("stabilizers_diameter", 1.9),
-    ParamSpec::boolean("include_keycap", true),
-    ParamSpec::number("keycap_width", 18.0),
-    ParamSpec::number("keycap_height", 18.0),
-    ParamSpec::boolean("include_corner_marks", false),
-    ParamSpec::boolean("include_silkscreen", true),
-    ParamSpec::string(
-        "switch_3dmodel_filename",
-        "${KIPRJMOD}/models/boardstudio/kiswitch/SW_Cherry_MX_PCB.stp",
-    ),
-    ParamSpec::array("switch_3dmodel_xyz_offset", "[]"),
-    ParamSpec::array("switch_3dmodel_xyz_rotation", "[]"),
-    ParamSpec::array("switch_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::string(
-        "hotswap_3dmodel_filename",
-        "${KIPRJMOD}/models/boardstudio/kiswitch/SW_Hotswap_Kailh_MX.stp",
-    ),
-    ParamSpec::array("hotswap_3dmodel_xyz_offset", "[]"),
-    ParamSpec::array("hotswap_3dmodel_xyz_rotation", "[]"),
-    ParamSpec::array("hotswap_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::string("keycap_3dmodel_filename", ""),
-    ParamSpec::array("keycap_3dmodel_xyz_offset", "[0,0,0]"),
-    ParamSpec::array("keycap_3dmodel_xyz_rotation", "[0,0,0]"),
-    ParamSpec::array("keycap_3dmodel_xyz_scale", "[1,1,1]"),
-    ParamSpec::net("from"),
-    ParamSpec::net("to"),
-    ParamSpec::net_default("CENTERHOLE", "GND"),
-    ParamSpec::net_default("LEFTSTAB", "D1"),
-    ParamSpec::net_default("RIGHTSTAB", "D2"),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side, str("designator", "S"), num("pcb_thickness", 1.6), bool("reversible", false), bool("hotswap", true),
+    bool("hotswap_pads_same_side", false), bool("include_traces_vias", true), num("trace_width", 0.2),
+    num("via_size", 0.6), num("via_drill", 0.3), bool("locked_traces_vias", false), bool("include_plated_holes", false),
+    bool("include_stabilizer_nets", false), bool("include_centerhole_net", false), bool("solder", false),
+    num("outer_pad_width_front", 2.6), num("outer_pad_width_back", 2.6), num("outer_pad_height", 2.5),
+    num("stabilizers_diameter", 1.9), bool("include_keycap", true), num("keycap_width", 18.0),
+    num("keycap_height", 18.0), bool("include_corner_marks", false), bool("include_silkscreen", true),
+    model_c("switch", "${KIPRJMOD}/models/boardstudio/kiswitch/SW_Cherry_MX_PCB.stp", "[]", "[]", "[1,1,1]"),
+    model_c("hotswap", "${KIPRJMOD}/models/boardstudio/kiswitch/SW_Hotswap_Kailh_MX.stp", "[]", "[]", "[1,1,1]"),
+    model_c("keycap", "", "[0,0,0]", "[0,0,0]", "[1,1,1]"),
+    nets["from", "to"], net_defaults[("CENTERHOLE", "GND"), ("LEFTSTAB", "D1"), ("RIGHTSTAB", "D2")],
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/switch_mx",
@@ -71,7 +35,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
         width: "keycap_width",
         height: "keycap_height",
     }),
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "MIT",
         author: "@ceoloide",
@@ -79,152 +43,12 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     body: crate::registry::Body::Text(body),
 };
 
-fn mx_routes_unplated(p: &RenderContext<'_>) -> String {
-    let mut out = String::new();
-    let width = n(p.number("trace_width"));
-    let locked = if p.flag("locked_traces_vias") {
-        "yes"
-    } else {
-        "no"
-    };
-    let to = p.net("to").index;
-    let from = p.net("from").index;
-    let size = n(p.number("via_size"));
-    let drill = n(p.number("via_drill"));
-    for ((sx, sy), (ex, ey)) in [
-        ((-5.842, -5.08), (-3.963, -6.959)),
-        ((-3.963, -6.959), (0.0, -6.959)),
-    ] {
-        push_route_segment(
-            &mut out,
-            &p.eaxy(sx, sy),
-            &p.eaxy(ex, ey),
-            &width,
-            locked,
-            "F",
-            to,
-        );
-    }
-    push_route_via(&mut out, &p.eaxy(0.0, -6.959), &size, &drill, locked, to);
-    for ((sx, sy), (ex, ey)) in [
-        ((0.0, -6.959), (3.963, -6.9595)),
-        ((3.963, -6.959), (5.842, -5.08)),
-    ] {
-        push_route_segment(
-            &mut out,
-            &p.eaxy(sx, sy),
-            &p.eaxy(ex, ey),
-            &width,
-            locked,
-            "B",
-            to,
-        );
-    }
-    for ((sx, sy), (ex, ey)) in [
-        ((0.0, -5.93), (1.029, -6.959)),
-        ((4.166, -6.959), (7.085, -4.04)),
-        ((7.085, -4.04), (7.085, -2.54)),
-        ((1.029, -6.959), (4.166, -6.959)),
-    ] {
-        push_route_segment(
-            &mut out,
-            &p.eaxy(sx, sy),
-            &p.eaxy(ex, ey),
-            &width,
-            locked,
-            "F",
-            from,
-        );
-    }
-    push_route_via(&mut out, &p.eaxy(0.0, -5.93), &size, &drill, locked, from);
-    for ((sx, sy), (ex, ey)) in [
-        ((-4.166, -6.959), (-1.029, -6.959)),
-        ((-7.085, -2.54), (-7.085, -4.04)),
-        ((-7.085, -4.04), (-4.166, -6.959)),
-        ((-1.029, -6.959), (0.0, -5.93)),
-    ] {
-        push_route_segment(
-            &mut out,
-            &p.eaxy(sx, sy),
-            &p.eaxy(ex, ey),
-            &width,
-            locked,
-            "B",
-            from,
-        );
-    }
-    out.push_str("\n    ");
-    out
-}
-
-fn mx_routes_same_side(p: &RenderContext<'_>) -> String {
-    let mut out = String::new();
-    let width = n(p.number("trace_width"));
-    let locked = if p.flag("locked_traces_vias") {
-        "yes"
-    } else {
-        "no"
-    };
-    let to = p.net("to").index;
-    let from = p.net("from").index;
-    let size = n(p.number("via_size"));
-    let drill = n(p.number("via_drill"));
-    for ((sx, sy), (ex, ey)) in [
-        ((7.085, -4.415), (7.085, -2.54)),
-        ((7.75, -5.08), (7.085, -4.415)),
-    ] {
-        push_route_segment(
-            &mut out,
-            &p.eaxy(sx, sy),
-            &p.eaxy(ex, ey),
-            &width,
-            locked,
-            "F",
-            from,
-        );
-    }
-    push_route_via(&mut out, &p.eaxy(7.75, -5.08), &size, &drill, locked, from);
-    push_route_segment(
-        &mut out,
-        &p.eaxy(5.842, -5.08),
-        &p.eaxy(7.75, -5.08),
-        &width,
-        locked,
-        "B",
-        from,
-    );
-    out.push('\n');
-    for ((sx, sy), (ex, ey)) in [
-        ((-7.085, -4.415), (-7.085, -2.54)),
-        ((-7.75, -5.08), (-7.085, -4.415)),
-    ] {
-        push_route_segment(
-            &mut out,
-            &p.eaxy(sx, sy),
-            &p.eaxy(ex, ey),
-            &width,
-            locked,
-            "B",
-            to,
-        );
-    }
-    push_route_via(&mut out, &p.eaxy(-7.75, -5.08), &size, &drill, locked, to);
-    push_route_segment(
-        &mut out,
-        &p.eaxy(-5.842, -5.08),
-        &p.eaxy(-7.75, -5.08),
-        &width,
-        locked,
-        "F",
-        to,
-    );
-    out.push_str("\n    ");
-    out
-}
+const ROUTES_UNPLATED: &str = "F.Cu to: -5.842 -5.08 -3.963 -6.959; -3.963 -6.959 0 -6.959; V 0 -6.959|B.Cu to: 0 -6.959 3.963 -6.9595; 3.963 -6.959 5.842 -5.08|F.Cu from: 0 -5.93 1.029 -6.959; 4.166 -6.959 7.085 -4.04; 7.085 -4.04 7.085 -2.54; 1.029 -6.959 4.166 -6.959; V 0 -5.93|B.Cu from: -4.166 -6.959 -1.029 -6.959; -7.085 -2.54 -7.085 -4.04; -7.085 -4.04 -4.166 -6.959; -1.029 -6.959 0 -5.93";
+const ROUTES_SAME_SIDE: &str = "F.Cu from: 7.085 -4.415 7.085 -2.54; 7.75 -5.08 7.085 -4.415; V 7.75 -5.08|B.Cu from: 5.842 -5.08 7.75 -5.08|B.Cu to: -7.085 -4.415 -7.085 -2.54; -7.75 -5.08 -7.085 -4.415; V -7.75 -5.08|F.Cu to: -5.842 -5.08 -7.75 -5.08";
+const HOTSWAP_SILK: &str = "PS -3.6 -6.5 -3.8 -6.5 -4.1 -6.45 -4.4 -6.35 -4.6 -6.25 -4.75 -6.15 -4.95 -6 -5.1 -5.85 -5.25 -5.65 -5.4 -5.4 -5.5 -5 -5.5 -4.6 -5.35 -4.5 -5.2 -4.4 -4.75 -4.65 -4.5 -4.75 -4.05 -4.85 -3.55 -4.85 -2.95 -4.7 -2.45 -4.4 -2.15 -4.15 -1.75 -3.6 -1.55 -3.05 -1.5 -2.6 -1.25 -2.8 -0.9 -2.9 -0.4 -2.95 1.65 -2.95 1.2 -3.2 0.95 -3.4 0.65 -3.75 0.5 -4 0.35 -4.35 0.25 -4.75 0.25 -5.05 0.25 -5.4 0.3 -5.65 0.45 -6.05 0.75 -6.5";
+const MASK_NPTH: &str = "\"F&B.Cu\" \"*.Mask\"";
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
-    let keycap_xo = 0.5 * p.number("keycap_width");
-    let keycap_yo = 0.5 * p.number("keycap_height");
     for name in [
         "switch_3dmodel_xyz_scale",
         "hotswap_3dmodel_xyz_scale",
@@ -235,384 +59,243 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         p.vec3(name)?;
     }
     // Socket side is opposite the switch; correct the downloaded housing datum.
-    const SWITCH_XY_DATUM: f64 = 0.00709;
-    const SWITCH_Z_DATUM: f64 = 0.24252;
-    const SOCKET_Z_DATUM: f64 = 0.27094;
-    let back = p.side() == "B";
-    let pcb_thickness = p.number("pcb_thickness");
-    let model_rotation = if back {
+    const SW_XY: f64 = 0.00709;
+    let (side, reversible, hotswap) = (p.side(), p.flag("reversible"), p.flag("hotswap"));
+    let (back, pcb_t) = (side == "B", p.number("pcb_thickness"));
+    let model_rot = if back {
         [180.0, 0.0, 0.0]
     } else {
         [0.0, 180.0, 0.0]
     };
-    let switch_rotation = p
-        .vec3("switch_3dmodel_xyz_rotation")?
-        .unwrap_or(model_rotation);
-    let switch_offset = p.vec3("switch_3dmodel_xyz_offset")?.unwrap_or([
-        if back {
-            SWITCH_XY_DATUM
-        } else {
-            -SWITCH_XY_DATUM
-        },
-        if back {
-            -SWITCH_XY_DATUM
-        } else {
-            SWITCH_XY_DATUM
-        },
-        -pcb_thickness + SWITCH_Z_DATUM,
+    let sw_rot = p.vec3("switch_3dmodel_xyz_rotation")?.unwrap_or(model_rot);
+    let sw_off = p.vec3("switch_3dmodel_xyz_offset")?.unwrap_or([
+        if back { SW_XY } else { -SW_XY },
+        if back { -SW_XY } else { SW_XY },
+        -pcb_t + 0.24252,
     ]);
-    let hotswap_rotation = p
-        .vec3("hotswap_3dmodel_xyz_rotation")?
-        .unwrap_or(model_rotation);
-    let hotswap_offset = p.vec3("hotswap_3dmodel_xyz_offset")?.unwrap_or([
-        0.0,
-        0.0,
-        -pcb_thickness - SOCKET_Z_DATUM,
-    ]);
+    let hs_rot = p.vec3("hotswap_3dmodel_xyz_rotation")?.unwrap_or(model_rot);
+    let hs_off = p
+        .vec3("hotswap_3dmodel_xyz_offset")?
+        .unwrap_or([0.0, 0.0, -pcb_t - 0.27094]);
 
-    let common_top = format!(
-        r####"
-  (footprint "ceoloide:switch_mx"
-    (layer "{e0}.Cu")
-    {e1}
-    (property "Reference" {e2}
-      (at 0 -7.5 180)
-      (layer "{e0}.SilkS")
-      {e3}
-      (effects (font (size 1 1) (thickness 0.15)))
-    )
-    
-    (pad "" {e4} circle 
-      (at 0 0 {e5})
-      (size {e6})
-      (drill 4.1)
-      (layers "*.Cu" "*.Mask")
-      {e7}
-    )
-    (pad "" {e4} circle 
-      (at 5.08 0 {e5})
-      (size {e8} {e8})
-      (drill {e9})
-      (layers "*.Cu" "*.Mask")
-      {e10}
-    )
-    (pad "" {e4} circle 
-      (at -5.08 0 {e5})
-      (size {e8} {e8})
-      (drill {e9})
-      (layers "*.Cu" "*.Mask")
-      {e11}
-    )
-    "####,
-        e0 = p.side(),
-        e1 = p.at(),
-        e2 = json_string(p.reference()),
-        e3 = p.ref_hide(),
-        e4 = if !(p.flag("include_plated_holes")) {
-            "np_thru_hole".to_string()
-        } else {
-            "thru_hole".to_string()
-        },
-        e5 = n(p.rotation()),
-        e6 = if p.flag("include_plated_holes") {
-            "4.4 4.4".to_string()
-        } else {
-            "4.1 4.1".to_string()
-        },
-        e7 = if p.flag("include_plated_holes") && p.flag("include_centerhole_net") {
-            p.net("CENTERHOLE").to_string()
-        } else {
-            "".to_string()
-        },
-        e8 = n(p.number("stabilizers_diameter")
-            + (if p.flag("include_plated_holes") {
-                0.3
-            } else {
-                0.0
-            })),
-        e9 = n(p.number("stabilizers_diameter")),
-        e10 = if p.flag("include_plated_holes") && p.flag("include_stabilizer_nets") {
-            p.net("RIGHTSTAB").to_string()
-        } else {
-            "".to_string()
-        },
-        e11 = if p.flag("include_plated_holes") && p.flag("include_stabilizer_nets") {
-            p.net("LEFTSTAB").to_string()
-        } else {
-            "".to_string()
-        },
+    let (rot, plated) = (p.rotation(), p.flag("include_plated_holes"));
+    let center_sz = if plated { 4.4 } else { 4.1 };
+    let (stab_drill, stab_sz) = (
+        p.number("stabilizers_diameter"),
+        p.number("stabilizers_diameter") + if plated { 0.3 } else { 0.0 },
     );
+    let stab_nets = plated && p.flag("include_stabilizer_nets");
+    let kc = |k| [0, 1, 2].map(|i| p.component(k, i));
 
-    const CORNER_MARKS: &str = r####"
-    (fp_line (start -7 -6) (end -7 -7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start -7 7) (end -6 7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start -6 -7) (end -7 -7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start -7 7) (end -7 6) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 6) (end 7 7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 -7) (end 6 -7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start 6 7) (end 7 7) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    (fp_line (start 7 -7) (end 7 -6) (layer "Dwgs.User") (stroke (width 0.15) (type solid)))
-    "####;
+    let mut w = SexprWriter::kicad7(8192, rot);
+    w.fp_head("ceoloide:switch_mx", side_layer(side, "Cu"), p)
+        .ref_prop(p, [0.0, -7.5], Some(180.0), side_layer(side, "SilkS"));
 
-    let keycap_marks = format!(
-        r####"
-    (fp_rect (start {e0} {e1}) (end {e2} {e3}) (layer "Dwgs.User") (stroke (width 0.15) (type solid)) (fill none))
-    "####,
-        e0 = n(keycap_xo),
-        e1 = n(keycap_yo),
-        e2 = n(-keycap_xo),
-        e3 = n(-keycap_yo),
-    );
+    let center_net = (plated && p.flag("include_centerhole_net")).then(|| p.net("CENTERHOLE"));
+    if plated {
+        w.tht(
+            "",
+            "circle",
+            [0.0, 0.0],
+            [center_sz; 2],
+            Drill::Circle(4.1),
+            center_net,
+        )
+        .tht(
+            "",
+            "circle",
+            [5.08, 0.0],
+            [stab_sz; 2],
+            Drill::Circle(stab_drill),
+            stab_nets.then(|| p.net("RIGHTSTAB")),
+        )
+        .tht(
+            "",
+            "circle",
+            [-5.08, 0.0],
+            [stab_sz; 2],
+            Drill::Circle(stab_drill),
+            stab_nets.then(|| p.net("LEFTSTAB")),
+        );
+    } else {
+        w.npth("circle", [0.0, 0.0], [center_sz; 2], Drill::Circle(4.1))
+            .npth(
+                "circle",
+                [5.08, 0.0],
+                [stab_sz; 2],
+                Drill::Circle(stab_drill),
+            )
+            .npth(
+                "circle",
+                [-5.08, 0.0],
+                [stab_sz; 2],
+                Drill::Circle(stab_drill),
+            );
+    }
 
-    let hotswap_front = format!(
-        r####"
-		(pad "" np_thru_hole circle (at -2.54 -5.08 180) (size 3 3) (drill 3) (layers "F&B.Cu" "*.Mask"))
-		(pad "" np_thru_hole circle (at 3.81 -2.54 180) (size 3 3) (drill 3) (layers "F&B.Cu" "*.Mask"))
-		(pad "1" smd rect (at {e0} -2.54 {e1}) (size {e2} {e3}) (layers "F.Cu" "F.Paste" "F.Mask") {e4})
-		(pad "2" smd {e5}
-      (at -5.842 -5.08 {e1})
-      (size 2.55 2.5)
-      (layers "F.Cu" "F.Paste" "F.Mask"){e6}
-      {e7}
-    )
-    "####,
-        e0 = n(5.81 + p.number("outer_pad_width_front") / 2.0),
-        e1 = n(p.rotation()),
-        e2 = n(p.number("outer_pad_width_front")),
-        e3 = n(p.number("outer_pad_height")),
-        e4 = p.net("from"),
-        e5 = if p.flag("reversible") {
-            "roundrect".to_string()
-        } else {
-            "rect".to_string()
-        },
-        e6 = if p.flag("reversible") {
-            "\n\t\t\t(roundrect_rratio 0)\n\t\t\t(chamfer_ratio 0.2)\n\t\t\t(chamfer bottom_right)"
-                .to_string()
-        } else {
-            "".to_string()
-        },
-        e7 = p.net("to"),
-    );
-
-    let hotswap_back = format!(
-        r####"
-		(pad "" np_thru_hole circle (at 2.54 -5.08 180) (size 3 3) (drill 3) (layers "F&B.Cu" "*.Mask"))
-		(pad "" np_thru_hole circle (at -3.81 -2.54 180) (size 3 3) (drill 3) (layers "F&B.Cu" "*.Mask"))
-		(pad "1" smd rect
-      (at {e0} -2.54 {e1})
-      (size {e2} {e3})
-      (layers "B.Cu" "B.Paste" "B.Mask")
-      {e4}
-    )
-		(pad "2" smd {e5}
-      (at 5.842 -5.08 {e1})
-      (size 2.55 2.5)
-      (layers "B.Cu" "B.Paste" "B.Mask"){e6}
-      {e7}
-    )
-    "####,
-        e0 = n(-5.81 - p.number("outer_pad_width_back") / 2.0),
-        e1 = n(p.rotation()),
-        e2 = n(p.number("outer_pad_width_back")),
-        e3 = n(p.number("outer_pad_height")),
-        e4 = if p.flag("hotswap_pads_same_side") {
-            p.net("to").to_string()
-        } else {
-            p.net("from").to_string()
-        },
-        e5 = if p.flag("reversible") {
-            "roundrect".to_string()
-        } else {
-            "rect".to_string()
-        },
-        e6 = if p.flag("reversible") {
-            "\n\t\t\t(roundrect_rratio 0)\n\t\t\t(chamfer_ratio 0.2)\n\t\t\t(chamfer bottom_left)"
-                .to_string()
-        } else {
-            "".to_string()
-        },
-        e7 = if p.flag("hotswap_pads_same_side") {
-            p.net("from").to_string()
-        } else {
-            p.net("to").to_string()
-        },
-    );
-
-    const HOTSWAP_SILKSCREEN_BACK: &str = r####"
-		(fp_poly
-			(pts
-				(xy -3.6 -6.5) (xy -3.8 -6.5) (xy -4.1 -6.45) (xy -4.4 -6.35) (xy -4.6 -6.25) (xy -4.75 -6.15) (xy -4.95 -6)
-				(xy -5.1 -5.85) (xy -5.25 -5.65) (xy -5.4 -5.4) (xy -5.5 -5) (xy -5.5 -4.6) (xy -5.35 -4.5) (xy -5.2 -4.4)
-				(xy -4.75 -4.65) (xy -4.5 -4.75) (xy -4.05 -4.85) (xy -3.55 -4.85) (xy -2.95 -4.7) (xy -2.45 -4.4) (xy -2.15 -4.15)
-        (xy -1.75 -3.6) (xy -1.55 -3.05) (xy -1.5 -2.6) (xy -1.25 -2.8) (xy -0.9 -2.9) (xy -0.4 -2.95) (xy 1.65 -2.95)
-        (xy 1.2 -3.2) (xy 0.95 -3.4) (xy 0.65 -3.75) (xy 0.5 -4) (xy 0.35 -4.35) (xy 0.25 -4.75) (xy 0.25 -5.05)
-        (xy 0.25 -5.4) (xy 0.3 -5.65) (xy 0.45 -6.05) (xy 0.75 -6.5)
-			)
-			(stroke (width 0.4) (type solid))
-			(fill solid)
-			(layer "B.SilkS")
-		)
-    "####;
-
-    const HOTSWAP_SILKSCREEN_FRONT: &str = r####"
-		(fp_poly
-			(pts
-				(xy 3.6 -6.5) (xy 3.8 -6.5) (xy 4.1 -6.45) (xy 4.4 -6.35) (xy 4.6 -6.25) (xy 4.75 -6.15) (xy 4.95 -6)
-				(xy 5.1 -5.85) (xy 5.25 -5.65) (xy 5.4 -5.4) (xy 5.5 -5) (xy 5.5 -4.6) (xy 5.35 -4.5) (xy 5.2 -4.4)
-				(xy 4.75 -4.65) (xy 4.5 -4.75) (xy 4.05 -4.85) (xy 3.55 -4.85) (xy 2.95 -4.7) (xy 2.45 -4.4) (xy 2.15 -4.15)
-				(xy 1.75 -3.6) (xy 1.55 -3.05) (xy 1.5 -2.6) (xy 1.25 -2.8) (xy 0.9 -2.9) (xy 0.4 -2.95) (xy -1.65 -2.95)
-				(xy -1.2 -3.2) (xy -0.95 -3.4) (xy -0.65 -3.75) (xy -0.5 -4) (xy -0.35 -4.35) (xy -0.25 -4.75) (xy -0.25 -5.05)
-				(xy -0.25 -5.4) (xy -0.3 -5.65) (xy -0.45 -6.05) (xy -0.75 -6.5)
-			)
-			(stroke (width 0.4) (type solid))
-			(fill solid)
-			(layer "F.SilkS")
-		)
-    "####;
-
-    const HOTSWAP_SILKSCREEN_REVERSIBLE: &str = r####"
-		(fp_line (start 1.22 -3.77) (end 0 -2.52) (stroke (width 0.1) (type default)) (layer "B.SilkS"))
-		(fp_line (start 0 -2.52) (end -1.88 -2.52) (stroke (width 0.1) (type default)) (layer "B.SilkS"))
-		(fp_line (start -1.22 -3.77) (end 0 -2.52) (stroke (width 0.1) (type default)) (layer "F.SilkS"))
-		(fp_line (start 0 -2.52) (end 1.88 -2.52) (stroke (width 0.1) (type default)) (layer "F.SilkS"))
-    "####;
-
-    let solder_front = format!(
-        r####"
-    (pad "1" thru_hole circle (at {e0}2.54 {e0}5.08) (size 2.286 2.286) (drill 1.4986) (layers "F&B.Cu" "*.Mask") {e1})
-    (pad "2" thru_hole circle (at {e2}3.81 {e0}2.54) (size 2.286 2.286) (drill 1.4986) (layers "F&B.Cu" "*.Mask") {e3})
-    "####,
-        e0 = if p.flag("solder") && p.flag("hotswap") {
-            "".to_string()
-        } else {
-            "-".to_string()
-        },
-        e1 = p.net("from"),
-        e2 = if p.flag("solder") && p.flag("hotswap") {
-            "-".to_string()
-        } else {
-            "".to_string()
-        },
-        e3 = p.net("to"),
-    );
-
-    let solder_back = format!(
-        r####"
-    (pad "1" thru_hole circle (at {e0}2.54 {e1}5.08) (size 2.286 2.286) (drill 1.4986) (layers "F&B.Cu" "*.Mask") {e2})
-    (pad "2" thru_hole circle (at {e1}3.81 {e1}2.54) (size 2.286 2.286) (drill 1.4986) (layers "F&B.Cu" "*.Mask") {e3})
-    "####,
-        e0 = if p.flag("solder") && p.flag("hotswap") {
-            "-".to_string()
-        } else {
-            "".to_string()
-        },
-        e1 = if p.flag("solder") && p.flag("hotswap") {
-            "".to_string()
-        } else {
-            "-".to_string()
-        },
-        e2 = p.net("from"),
-        e3 = p.net("to"),
-    );
-
-    let switch_3dmodel = kicad_model(
-        p.text("switch_3dmodel_filename"),
-        switch_offset,
-        [
-            p.component("switch_3dmodel_xyz_scale", 0),
-            p.component("switch_3dmodel_xyz_scale", 1),
-            p.component("switch_3dmodel_xyz_scale", 2),
-        ],
-        switch_rotation,
-        "    ",
-    );
-
-    let hotswap_3dmodel = kicad_model(
-        p.text("hotswap_3dmodel_filename"),
-        hotswap_offset,
-        [
-            p.component("hotswap_3dmodel_xyz_scale", 0),
-            p.component("hotswap_3dmodel_xyz_scale", 1),
-            p.component("hotswap_3dmodel_xyz_scale", 2),
-        ],
-        hotswap_rotation,
-        "\t  ",
-    );
-
-    let keycap_3dmodel = kicad_model(
-        p.text("keycap_3dmodel_filename"),
-        [
-            p.component("keycap_3dmodel_xyz_offset", 0),
-            p.component("keycap_3dmodel_xyz_offset", 1),
-            p.component("keycap_3dmodel_xyz_offset", 2),
-        ],
-        [
-            p.component("keycap_3dmodel_xyz_scale", 0),
-            p.component("keycap_3dmodel_xyz_scale", 1),
-            p.component("keycap_3dmodel_xyz_scale", 2),
-        ],
-        [
-            p.component("keycap_3dmodel_xyz_rotation", 0),
-            p.component("keycap_3dmodel_xyz_rotation", 1),
-            p.component("keycap_3dmodel_xyz_rotation", 2),
-        ],
-        "\t  ",
-    );
-
-    const COMMON_BOTTOM: &str = r####"
-  )
-    "####;
-
-    let (side, reversible, hotswap) = (p.side(), p.flag("reversible"), p.flag("hotswap"));
-    let mut out = common_top;
     if p.flag("include_corner_marks") {
-        out += CORNER_MARKS;
+        w.draw("Dwgs.User", "0.15", CORNER_MARKS);
     }
     if p.flag("include_keycap") {
-        out += &keycap_marks;
+        emit_keycap_rect(&mut w, p, StrokeStyle::LayerStroke);
     }
     if hotswap {
+        let (same_side, oh, silk) = (
+            p.flag("hotswap_pads_same_side"),
+            p.number("outer_pad_height"),
+            p.flag("include_silkscreen"),
+        );
         if reversible || side == "F" {
-            out += &hotswap_front;
-            if p.flag("include_silkscreen") && !reversible {
-                out += HOTSWAP_SILKSCREEN_FRONT;
+            const FL: &str = "\"F.Cu\" \"F.Paste\" \"F.Mask\"";
+            let ow = p.number("outer_pad_width_front");
+            w.rot(180.0)
+                .npth_layers(
+                    "circle",
+                    [-2.54, -5.08],
+                    [3.0, 3.0],
+                    Drill::Circle(3.0),
+                    MASK_NPTH,
+                )
+                .npth_layers(
+                    "circle",
+                    [3.81, -2.54],
+                    [3.0, 3.0],
+                    Drill::Circle(3.0),
+                    MASK_NPTH,
+                )
+                .rot(rot)
+                .smd(
+                    "1",
+                    [5.81 + ow / 2.0, -2.54],
+                    [ow, oh],
+                    FL,
+                    Some(p.net("from")),
+                );
+            if reversible {
+                w.smd_chamfer(
+                    "2",
+                    [-5.842, -5.08],
+                    [2.55, 2.5],
+                    FL,
+                    0.2,
+                    ("bottom_right", Some(p.net("to"))),
+                );
+            } else {
+                w.smd("2", [-5.842, -5.08], [2.55, 2.5], FL, Some(p.net("to")));
+                if silk {
+                    w.style(StrokeStyle::StrokeLayer)
+                        .draw_mx("F.SilkS", "0.4", HOTSWAP_SILK);
+                }
             }
         }
         if reversible || side == "B" {
-            out += &hotswap_back;
-            if p.flag("include_silkscreen") && !reversible {
-                out += HOTSWAP_SILKSCREEN_BACK;
+            const BL: &str = "\"B.Cu\" \"B.Paste\" \"B.Mask\"";
+            let ow = p.number("outer_pad_width_back");
+            let (net1, net2) = if same_side {
+                (p.net("to"), p.net("from"))
+            } else {
+                (p.net("from"), p.net("to"))
+            };
+            w.rot(180.0)
+                .npth_layers(
+                    "circle",
+                    [2.54, -5.08],
+                    [3.0, 3.0],
+                    Drill::Circle(3.0),
+                    MASK_NPTH,
+                )
+                .npth_layers(
+                    "circle",
+                    [-3.81, -2.54],
+                    [3.0, 3.0],
+                    Drill::Circle(3.0),
+                    MASK_NPTH,
+                )
+                .rot(rot)
+                .smd("1", [-5.81 - ow / 2.0, -2.54], [ow, oh], BL, Some(net1));
+            if reversible {
+                w.smd_chamfer(
+                    "2",
+                    [5.842, -5.08],
+                    [2.55, 2.5],
+                    BL,
+                    0.2,
+                    ("bottom_left", Some(net2)),
+                );
+            } else {
+                w.smd("2", [5.842, -5.08], [2.55, 2.5], BL, Some(net2));
+                if silk {
+                    w.style(StrokeStyle::StrokeLayer)
+                        .draw("B.SilkS", "0.4", HOTSWAP_SILK);
+                }
             }
         }
-        if !p.text("hotswap_3dmodel_filename").is_empty() {
-            out += &hotswap_3dmodel;
-        }
-        if p.flag("include_silkscreen") && reversible {
-            out += HOTSWAP_SILKSCREEN_REVERSIBLE;
+        w.model_p(p, "hotswap", hs_off, hs_rot);
+        if silk && reversible {
+            w.style(StrokeStyle::StrokeLayerDefault)
+                .draw("B.SilkS", "0.1", "1.22 -3.77 0 -2.52; 0 -2.52 -1.88 -2.52")
+                .draw("F.SilkS", "0.1", "-1.22 -3.77 0 -2.52; 0 -2.52 1.88 -2.52");
         }
     }
     if p.flag("solder") {
+        let ys = if hotswap { 1.0 } else { -1.0 };
+        let x1s = if hotswap { -1.0 } else { 1.0 };
+        let (fn_, tn) = (Some(p.net("from")), Some(p.net("to")));
         if reversible || side == "F" {
-            out += &solder_front;
+            w.tht_at(
+                "1",
+                "circle",
+                ([ys * 2.54, ys * 5.08], None),
+                [2.286, 2.286],
+                Drill::Circle(1.4986),
+                (MASK_NPTH, fn_),
+            )
+            .tht_at(
+                "2",
+                "circle",
+                ([x1s * 3.81, ys * 2.54], None),
+                [2.286, 2.286],
+                Drill::Circle(1.4986),
+                (MASK_NPTH, tn),
+            );
         }
         if reversible || side == "B" {
-            out += &solder_back;
+            w.tht_at(
+                "1",
+                "circle",
+                ([x1s * 2.54, ys * 5.08], None),
+                [2.286, 2.286],
+                Drill::Circle(1.4986),
+                (MASK_NPTH, fn_),
+            )
+            .tht_at(
+                "2",
+                "circle",
+                ([ys * 3.81, ys * 2.54], None),
+                [2.286, 2.286],
+                Drill::Circle(1.4986),
+                (MASK_NPTH, tn),
+            );
         }
     }
-    if !p.text("switch_3dmodel_filename").is_empty() {
-        out += &switch_3dmodel;
+    w.model_p(p, "switch", sw_off, sw_rot)
+        .model_p(
+            p,
+            "keycap",
+            kc("keycap_3dmodel_xyz_offset"),
+            kc("keycap_3dmodel_xyz_rotation"),
+        )
+        .raw("\n  )\n");
+    if reversible && hotswap && p.flag("include_traces_vias") && !plated {
+        emit_switch_routes(
+            &mut w,
+            p,
+            if p.flag("hotswap_pads_same_side") {
+                ROUTES_SAME_SIDE
+            } else {
+                ROUTES_UNPLATED
+            },
+        );
     }
-    if !p.text("keycap_3dmodel_filename").is_empty() {
-        out += &keycap_3dmodel;
-    }
-    out += COMMON_BOTTOM;
-    if reversible && hotswap && p.flag("include_traces_vias") && !p.flag("include_plated_holes") {
-        out += &if p.flag("hotswap_pads_same_side") {
-            mx_routes_same_side(p)
-        } else {
-            mx_routes_unplated(p)
-        };
-    }
-    Ok(out)
+    Ok(w.finish())
 }

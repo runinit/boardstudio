@@ -21,7 +21,7 @@ pub async fn run_request(
             execute_operation(queue, module, &request, &bytes, &mut staged, &mut pinned).await?;
         // Let queued cancel messages run after synchronous CAD calls before publishing.
         yield_to_worker().await;
-        if queue.borrow().cancelled.contains(&request.header.job_id) {
+        if queue.borrow().cancelled.contains(&request.job_id) {
             return Err((
                 "CAD job cancelled after the synchronous kernel call".into(),
                 true,
@@ -31,7 +31,7 @@ pub async fn run_request(
             .borrow()
             .latest_snapshot
             .as_ref()
-            .is_some_and(|latest| latest != &request.header.identity)
+            .is_some_and(|latest| latest != &request.identity)
         {
             return Err(failed("CAD result became stale after kernel yield"));
         }
@@ -39,7 +39,7 @@ pub async fn run_request(
             queue.borrow_mut().retain_analysis(entry).map_err(failed)?;
         }
         drop(pinned);
-        let fields: &[(&str, &str)] = match request.header.operation {
+        let fields: &[(&str, &str)] = match request.operation {
             CadOperation::ReadStep => &[
                 ("mesh", "mesh"),
                 ("bounds", "bounds"),
@@ -51,17 +51,17 @@ pub async fn run_request(
             ],
             _ => return Ok(result),
         };
-        let reply = revision_object(request.header.identity.revision)?;
+        let reply = revision_object(request.identity.revision)?;
         for &(field, source) in fields {
             js_set(&reply, field, &js_get(&result, source).map_err(failed)?)?;
         }
         Ok(reply.into())
     }
     .await
-    .map_err(|(reason, cancelled)| (request.header.clone(), reason, cancelled))?;
+    .map_err(|(reason, cancelled)| (request.header(), reason, cancelled))?;
     Ok((
         WireReply {
-            header: request.header,
+            header: request.header(),
             outcome: CadReplyOutcome::Completed,
             error: None,
         },
@@ -77,9 +77,9 @@ async fn execute_operation(
     staged: &mut Option<Rc<OwnedAnalysis>>,
     pinned: &mut Vec<Rc<OwnedAnalysis>>,
 ) -> Result<JsValue, OperationError> {
-    let identity = &request.header.identity;
+    let identity = &request.identity;
     let check_cancelled = || {
-        if queue.borrow().cancelled.contains(&request.header.job_id) {
+        if queue.borrow().cancelled.contains(&request.job_id) {
             Err(("CAD job cancelled".into(), true))
         } else {
             Ok(())
@@ -99,7 +99,7 @@ async fn execute_operation(
             .as_ref()
             .ok_or_else(|| failed("CAD request omitted prepared case"))
     };
-    Ok(match request.header.operation {
+    Ok(match request.operation {
         CadOperation::AnalyzeGeneratedBody => {
             let metadata = request
                 .generated_analysis_request
@@ -157,7 +157,7 @@ async fn execute_operation(
             let bodies = Array::new();
             let revision = if let Some(keycaps) = request.keycaps.as_ref() {
                 // Yield between batches so the worker can receive cancellation before more CAD.
-                let printable = request.header.operation == CadOperation::PrintKeycaps;
+                let printable = request.operation == CadOperation::PrintKeycaps;
                 let batch_size = if printable {
                     1
                 } else {
@@ -214,7 +214,7 @@ async fn execute_operation(
             let prepared = prepare()?;
             let input = json_to_js(prepared)?;
             let keys = Array::new();
-            let step_only = request.header.operation == CadOperation::ExportStep;
+            let step_only = request.operation == CadOperation::ExportStep;
             js_set(&input, "stepOnly", &JsValue::from_bool(step_only))?;
             for body in &prepared.bodies {
                 // ADR-0016: STEP-only export runs independently and deliberately misses.
@@ -368,8 +368,7 @@ async fn execute_operation(
                 )?;
                 let result = Object::new();
                 js_set(&result, "observation", &raw)?;
-                let report =
-                    qualification::unavailable(expected, query.qualification_limits.clone());
+                let report = qualification::unavailable(expected, query.qualification_limits);
                 js_set(&result, "queryQualification", &json_to_js(&report)?)?;
                 result.into()
             };

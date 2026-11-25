@@ -1,109 +1,30 @@
 //! The only JavaScript evidence authority is a module-issued opaque owner.
 use super::{collision, js_error, set};
-use boardstudio_cad::qualification::{
-    self as q, AnalysisMesh, PreparedAnalysisMesh, PreparedAnalysisView,
+use boardstudio_cad::qualification::{self as q, PreparedAnalysisMesh, PreparedAnalysisView};
+use boardstudio_contracts::{
+    is_sha256_hex,
+    qualification::{
+        AnalysisRef, Binding, ImportOptions, QualificationContext, QueryQualification, Source,
+        derivation_identity,
+    },
+    MAX_SAFE_INTEGER, QualifiedCollisionOperand, QualifiedCollisionQuery,
 };
 use js_sys::{Array, ArrayBuffer, Float64Array, Object, Reflect, Uint32Array};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use wasm_bindgen::{prelude::*, JsCast};
-
-const MAX_REVISION: u64 = 9_007_199_254_740_991;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ImportOptions {
-    preview_repair_budget_mm: Option<f64>,
-    target_deflection_mm: Option<f64>,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
-enum Source {
-    #[serde(rename = "vendor-step", rename_all = "camelCase")]
-    Vendor {
-        source_sha256: String,
-        import_options: ImportOptions,
-    },
-    #[serde(rename = "generated-body", rename_all = "camelCase")]
-    Generated {
-        body_id: String,
-        revision: u64,
-        geometry_identity: String,
-    },
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AnalysisRef {
-    worker_generation: String,
-    mesh_identity: String,
-    source: Source,
-    derivation_identity: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Snapshot {
-    token: String,
-    session_epoch: String,
-    document_id: String,
-    board_id: String,
-    instance_id: Option<String>,
-    revision: u64,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Context {
-    snapshot: Snapshot,
-    worker_generation: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Operand {
-    model_id: String,
-    source_sha256: Option<String>,
-    generated_geometry_identity: Option<String>,
-    import_options: boardstudio_contracts::CadStepImportOptions,
-    row_transform_f64: [f64; 16],
-    analysis_ref: AnalysisRef,
-    analysis_mesh: AnalysisMesh,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Metadata {
-    left: Operand,
-    right: Operand,
-    clearance_threshold_mm: f64,
-    requested_accuracy_mm: Option<f64>,
-    qualification_limits: q::Limits,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Binding<'a> {
-    snapshot_revision: u64,
-    snapshot: &'a Snapshot,
-    worker_generation: &'a str,
-    left_model_id: &'a str,
-    right_model_id: &'a str,
-    left_mesh_identity: &'a str,
-    right_mesh_identity: &'a str,
-    left_analysis: &'a AnalysisRef,
-    right_analysis: &'a AnalysisRef,
-    left_mesh: &'a AnalysisMesh,
-    right_mesh: &'a AnalysisMesh,
-    left_row_transform_f64: [f64; 16],
-    right_row_transform_f64: [f64; 16],
-    clearance_threshold_mm: f64,
-    requested_accuracy_mm: Option<f64>,
-}
 
 // Separate from Source: the provider never authors the worker's generated digest.
 enum Origin {
     Generated { body_id: String, revision: u64 },
     Vendor { sha: String, options: ImportOptions },
 }
+
 #[wasm_bindgen]
 pub struct AnalysisHandle {
     owner: PreparedAnalysisMesh,
     origin: Origin,
 }
+
 #[wasm_bindgen]
 impl AnalysisHandle {
     #[wasm_bindgen(js_name = retainedStorageBytes)]
@@ -117,11 +38,12 @@ impl AnalysisHandle {
             .and_then(|n| n.checked_add(std::mem::size_of::<Self>()))
             .and_then(|n| n.checked_add(extra?))
             .and_then(|n| u64::try_from(n).ok())
-            .filter(|n| *n <= MAX_REVISION)
+            .filter(|n| *n <= MAX_SAFE_INTEGER)
             .map(|n| JsValue::from_f64(n as f64))
             .unwrap_or(JsValue::NULL)
     }
 }
+
 pub(super) fn generated_handle(
     owner: PreparedAnalysisMesh,
     body_id: String,
@@ -132,6 +54,7 @@ pub(super) fn generated_handle(
         origin: Origin::Generated { body_id, revision },
     }
 }
+
 pub(super) fn vendor_handle(owner: PreparedAnalysisMesh, sha: String) -> AnalysisHandle {
     let settings = &owner.analysis_mesh().settings;
     let options = ImportOptions {
@@ -143,6 +66,7 @@ pub(super) fn vendor_handle(owner: PreparedAnalysisMesh, sha: String) -> Analysi
         origin: Origin::Vendor { sha, options },
     }
 }
+
 pub(super) fn add_reports(result: &Object, owner: &PreparedAnalysisMesh) -> Result<(), JsValue> {
     set(result, "analysisMesh", &to_js(owner.analysis_mesh())?)?;
     set(
@@ -151,239 +75,198 @@ pub(super) fn add_reports(result: &Object, owner: &PreparedAnalysisMesh) -> Resu
         &to_js(owner.source_qualification())?,
     )
 }
+
 fn to_js(value: &impl Serialize) -> Result<JsValue, JsValue> {
     value
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
         .map_err(js_error)
 }
+
 fn get(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(value, &key.into())
 }
-fn keys(value: &JsValue, required: &[&str], optional: &[&str]) -> Result<(), JsValue> {
-    let object = value
+
+fn plain_object(value: &JsValue, message: &str) -> Result<Object, JsValue> {
+    value
         .dyn_ref::<Object>()
         .filter(|_| value.is_object() && !value.is_null() && !Array::is_array(value))
-        .ok_or_else(|| js_error("qualification expects an object"))?;
-    let actual = Object::keys(object)
-        .iter()
-        .map(|x| x.as_string().unwrap_or_default())
-        .collect::<Vec<_>>();
-    if required.iter().any(|k| !actual.iter().any(|a| a == k))
-        || actual
+        .cloned()
+        .ok_or_else(|| js_error(message))
+}
+
+fn exact_keys(value: &JsValue, expected: &[&str]) -> Result<(), JsValue> {
+    let object = plain_object(value, "qualification expects an object")?;
+    let keys = Object::keys(&object);
+    if keys.length() as usize != expected.len()
+        || keys
             .iter()
-            .any(|k| !required.contains(&k.as_str()) && !optional.contains(&k.as_str()))
+            .any(|k| !k.as_string().is_some_and(|name| expected.contains(&name.as_str())))
     {
         return Err(js_error("qualification object has missing or extra keys"));
     }
     Ok(())
 }
-fn descriptor_keys(value: &JsValue) -> Result<(), JsValue> {
-    keys(
-        value,
-        &[
-            "version",
-            "meshIdentity",
-            "sourceProof",
-            "settings",
-            "sourceLimits",
-        ],
-        &[],
-    )?;
-    keys(
-        &get(value, "settings")?,
-        &[
-            "targetDeflectionMm",
-            "selectedDeflectionMm",
-            "angularRad",
-            "previewRepairBudgetMm",
-        ],
-        &[],
-    )?;
-    let limits = get(value, "sourceLimits")?;
-    match get(&limits, "profile")?.as_string().as_deref() {
-        Some("planar-final-v2") => keys(
-            &limits,
-            &[
-                "profile",
-                "maxSourceBytes",
-                "maxSourceRecords",
-                "maxDecimalCharacters",
-                "minimumDecimalExponent",
-                "maximumDecimalExponent",
-                "minimumExponent",
-                "maximumExponent",
-                "maxFinalTriangles",
-                "maxDirectBoundMm",
-                "cornerSnapDistanceSquaredMm2",
-            ],
-            &[],
-        ),
-        Some("analytic-generated-v1") => keys(
-            &limits,
-            &[
-                "profile",
-                "maxFinalTriangles",
-                "minimumNonzeroMagnitude",
-                "maximumMagnitude",
-            ],
-            &[],
-        ),
-        _ => Err(js_error("unsupported source profile")),
+
+fn allowed_keys(value: &JsValue, allowed: &[&str]) -> Result<Object, JsValue> {
+    let object = plain_object(value, "qualification expects an object")?;
+    if Object::keys(&object)
+        .iter()
+        .any(|k| !k.as_string().is_some_and(|name| allowed.contains(&name.as_str())))
+    {
+        return Err(js_error("qualification object has unexpected keys"));
     }
+    Ok(object)
 }
-fn operand_keys(value: &JsValue) -> Result<(), JsValue> {
-    let vendor = Reflect::has(value, &"sourceSha256".into())?;
-    let identity = if vendor {
+
+fn check_strict_keys(actual: &JsValue, expected: &JsValue) -> Result<(), JsValue> {
+    if Array::is_array(expected) {
+        if !Array::is_array(actual) {
+            return Err(js_error("qualification expects an array"));
+        }
+        let a = Array::from(actual);
+        let e = Array::from(expected);
+        if a.length() != e.length() {
+            return Err(js_error("qualification array length mismatch"));
+        }
+        for i in 0..a.length() {
+            check_strict_keys(&a.get(i), &e.get(i))?;
+        }
+    } else if expected.is_object() && !expected.is_null() {
+        let a = plain_object(actual, "qualification expects an object")?;
+        let e = expected.unchecked_ref::<Object>();
+        let names = Object::keys(e);
+        if Object::keys(&a).length() != names.length() {
+            return Err(js_error("qualification object has missing or extra keys"));
+        }
+        for name in names.iter() {
+            if !Object::has_own(&a, &name) {
+                return Err(js_error("qualification object omitted required key"));
+            }
+            check_strict_keys(&Reflect::get(actual, &name)?, &Reflect::get(expected, &name)?)?;
+        }
+    } else if expected.is_null() && !actual.is_null() {
+        return Err(js_error("qualification requires explicit null"));
+    }
+    Ok(())
+}
+
+fn strict_decode<T: serde::de::DeserializeOwned + Serialize>(
+    value: JsValue,
+) -> Result<T, JsValue> {
+    let decoded: T = serde_wasm_bindgen::from_value(value.clone()).map_err(js_error)?;
+    let expected = js_sys::JSON::parse(&serde_json::to_string(&decoded).map_err(js_error)?)?;
+    check_strict_keys(&value, &expected)?;
+    Ok(decoded)
+}
+
+// Serde alone treats explicit `null` as `None`; the v2 JS boundary additionally
+// requires `importOptions`, `analysisRef`, `analysisMesh`, and exactly one string identity key.
+// `CadStepImportOptions` omits `None` keys on serialization, so strip explicit `null`s into
+// a shallow clone before strict key matching while keeping `analysisRef.source.importOptions` strict.
+fn normalize_operand_js(metadata: &JsValue, side: &str) -> Result<JsValue, JsValue> {
+    let op = get(metadata, side)?;
+    let op_obj = plain_object(&op, "qualification expects an operand object")?;
+    let has_sha = Object::has_own(&op_obj, &"sourceSha256".into());
+    let has_gen = Object::has_own(&op_obj, &"generatedGeometryIdentity".into());
+    if has_sha == has_gen {
+        return Err(js_error("operand requires an exclusive source identity key"));
+    }
+    let id_key = if has_sha {
         "sourceSha256"
     } else {
         "generatedGeometryIdentity"
     };
-    keys(
-        value,
-        &[
-            "modelId",
-            identity,
-            "importOptions",
-            "rowTransformF64",
-            "analysisRef",
-            "analysisMesh",
-        ],
-        &[],
-    )?;
-    keys(
-        &get(value, "importOptions")?,
-        &[],
-        &["targetDeflectionMm", "previewRepairBudgetMm"],
-    )?;
-    descriptor_keys(&get(value, "analysisMesh")?)?;
-    let reference = get(value, "analysisRef")?;
-    keys(
-        &reference,
-        &[
-            "workerGeneration",
-            "meshIdentity",
-            "source",
-            "derivationIdentity",
-        ],
-        &[],
-    )?;
-    let source = get(&reference, "source")?;
-    match get(&source, "kind")?.as_string().as_deref() {
-        Some("vendor-step") => {
-            keys(&source, &["kind", "sourceSha256", "importOptions"], &[])?;
-            keys(
-                &get(&source, "importOptions")?,
-                &["targetDeflectionMm", "previewRepairBudgetMm"],
-                &[],
-            )
+    if get(&op, id_key)?.as_string().is_none() {
+        return Err(js_error("operand source identity must be a string"));
+    }
+    for required in ["importOptions", "analysisRef", "analysisMesh"] {
+        if !Object::has_own(&op_obj, &required.into()) {
+            return Err(js_error("operand omitted required v2 qualification field"));
         }
-        Some("generated-body") => keys(
-            &source,
-            &["kind", "bodyId", "revision", "geometryIdentity"],
-            &[],
-        ),
-        _ => Err(js_error("unsupported analysis source")),
     }
+    let import_opts = get(&op, "importOptions")?;
+    let import_obj = allowed_keys(
+        &import_opts,
+        &["previewRepairBudgetMm", "targetDeflectionMm"],
+    )?;
+    let normalized_opts = Object::new();
+    for key in Object::keys(&import_obj).iter() {
+        let v = Reflect::get(&import_opts, &key)?;
+        if v.is_undefined() {
+            return Err(js_error("operand importOptions field cannot be undefined"));
+        }
+        if !v.is_null() {
+            Reflect::set(&normalized_opts, &key, &v)?;
+        }
+    }
+    let normalized_op = Object::assign(&Object::new(), &op_obj);
+    Reflect::set(&normalized_op, &"importOptions".into(), &normalized_opts)?;
+    Ok(normalized_op.into())
 }
-fn validate_context(context: &Context) -> Result<(), String> {
-    fn decimal(value: &str) -> bool {
-        value.parse::<u64>().is_ok_and(|x| x.to_string() == value)
+
+fn normalize_metadata_js(metadata: &JsValue) -> Result<JsValue, JsValue> {
+    let meta_obj = plain_object(metadata, "qualification expects a metadata object")?;
+    if !Object::has_own(&meta_obj, &"left".into()) || !Object::has_own(&meta_obj, &"right".into()) {
+        return Err(js_error("qualification metadata omitted operand"));
     }
-    let snapshot = &context.snapshot;
-    if context.worker_generation.is_empty()
-        || snapshot.document_id.is_empty()
-        || snapshot.board_id.is_empty()
-        || snapshot.instance_id.as_ref().is_some_and(String::is_empty)
-        || snapshot.revision > MAX_REVISION
-        || !decimal(&snapshot.token)
-        || !decimal(&snapshot.session_epoch)
+    let normalized = Object::assign(&Object::new(), &meta_obj);
+    Reflect::set(&normalized, &"left".into(), &normalize_operand_js(metadata, "left")?)?;
+    Reflect::set(&normalized, &"right".into(), &normalize_operand_js(metadata, "right")?)?;
+    Ok(normalized.into())
+}
+
+fn authenticate_operand(
+    operand: &QualifiedCollisionOperand,
+    reference: &AnalysisRef,
+    mesh: &q::AnalysisMesh,
+    handle: &AnalysisHandle,
+    context: &QualificationContext,
+) -> Result<(), String> {
+    if mesh != handle.owner.analysis_mesh()
+        || reference.mesh_identity != mesh.mesh_identity
+        || reference.worker_generation != context.worker_generation
+        || reference.derivation_identity.is_empty()
+        || reference.derivation_identity != derivation_identity(&reference.source, mesh)
     {
-        return Err("invalid qualification context".into());
+        return Err("analysis descriptor/reference/handle mismatch".into());
     }
-    Ok(())
-}
-impl Operand {
-    fn raw(&self) -> collision::CadCollisionOperand {
-        collision::CadCollisionOperand {
-            model_id: self.model_id.clone(),
-            source_sha256: self.source_sha256.clone(),
-            generated_geometry_identity: self.generated_geometry_identity.clone(),
-            import_options: self.import_options,
-            row_transform_f64: self.row_transform_f64,
-        }
-    }
-    fn authenticate(&self, handle: &AnalysisHandle, context: &Context) -> Result<(), String> {
-        let reference = &self.analysis_ref;
-        if self.analysis_mesh != *handle.owner.analysis_mesh()
-            || reference.mesh_identity != self.analysis_mesh.mesh_identity
-            || reference.worker_generation != context.worker_generation
-            || reference.derivation_identity.is_empty()
+    match (&handle.origin, &reference.source) {
+        (
+            Origin::Vendor { sha, options },
+            Source::VendorStep {
+                source_sha256,
+                import_options,
+            },
+        ) if sha == source_sha256
+            && operand.source_sha256.as_ref() == Some(sha)
+            && operand.generated_geometry_identity.is_none()
+            && options == import_options
+            && *options == ImportOptions::from(operand.import_options) =>
         {
-            return Err("analysis descriptor/reference/handle mismatch".into());
+            Ok(())
         }
-        // Match Runtime's existing derived_step_cache_key suffix exactly; the
-        // worker authenticates the source bytes before issuing this reference.
-        let vendor_derivation = |sha: &str, options: &ImportOptions| {
-            let mut key = format!("vendor-step-analysis-v2/{sha}");
-            if let Some(budget) = options.preview_repair_budget_mm {
-                key.push_str(&format!(":repair={:016x}", budget.to_bits()));
-            }
-            if let Some(target) = options.target_deflection_mm {
-                key.push_str(&format!(":deflection={:016x}", target.to_bits()));
-            }
-            key
-        };
-        let generated_derivation = |identity: &str| {
-            let requested = handle
-                .owner
-                .analysis_mesh()
-                .settings
-                .target_deflection_mm
-                .map(|x| format!("{:016x}", x.to_bits()))
-                .unwrap_or_else(|| "default".into());
-            format!("{identity}/deflection={requested}/analytic-generated-v1")
-        };
-        match (&handle.origin, &reference.source) {
-            (
-                Origin::Vendor { sha, options },
-                Source::Vendor {
-                    source_sha256,
-                    import_options,
-                },
-            ) if sha == source_sha256
-                && self.source_sha256.as_ref() == Some(sha)
-                && self.generated_geometry_identity.is_none()
-                && options == import_options
-                && options.target_deflection_mm == self.import_options.target_deflection_mm
-                && options.preview_repair_budget_mm
-                    == self.import_options.preview_repair_budget_mm
-                && reference.derivation_identity == vendor_derivation(sha, options) =>
-            {
-                Ok(())
-            }
-            (
-                Origin::Generated { body_id, revision },
-                Source::Generated {
-                    body_id: expected_id,
-                    revision: expected_revision,
-                    geometry_identity,
-                },
-            ) if body_id == expected_id
-                && revision == expected_revision
-                && *revision == context.snapshot.revision
-                && self.generated_geometry_identity.as_ref() == Some(geometry_identity)
-                && self.source_sha256.is_none()
-                && geometry_identity
-                    .strip_prefix("m1/generated-analysis-v2/")
-                    .is_some_and(boardstudio_contracts::is_sha256_hex)
-                && reference.derivation_identity == generated_derivation(geometry_identity) =>
-            {
-                Ok(())
-            }
-            _ => Err("analysis source/handle mismatch".into()),
+        (
+            Origin::Generated { body_id, revision },
+            Source::GeneratedBody {
+                body_id: expected_id,
+                revision: expected_revision,
+                geometry_identity,
+            },
+        ) if body_id == expected_id
+            && revision == expected_revision
+            && *revision == context.snapshot.revision
+            && operand.generated_geometry_identity.as_ref() == Some(geometry_identity)
+            && operand.source_sha256.is_none()
+            && geometry_identity
+                .strip_prefix("m1/generated-analysis-v2/")
+                .is_some_and(is_sha256_hex) =>
+        {
+            Ok(())
         }
+        _ => Err("analysis source/handle mismatch".into()),
     }
 }
+
 fn validate_buffers(
     positions: &Float64Array,
     tags: &Uint32Array,
@@ -436,70 +319,45 @@ pub fn query_qualified_collision_mesh_pair(
     left_handle: &AnalysisHandle,
     right_handle: &AnalysisHandle,
 ) -> Result<JsValue, JsValue> {
-    keys(
+    exact_keys(
         &buffers,
         &["leftPositions", "leftTags", "rightPositions", "rightTags"],
-        &[],
     )?;
-    keys(
-        &metadata,
-        &[
-            "left",
-            "right",
-            "clearanceThresholdMm",
-            "requestedAccuracyMm",
-            "qualificationLimits",
-        ],
-        &[],
-    )?;
-    operand_keys(&get(&metadata, "left")?)?;
-    operand_keys(&get(&metadata, "right")?)?;
-    keys(
-        &get(&metadata, "qualificationLimits")?,
-        &[
-            "maxTriangles",
-            "maxNodePairs",
-            "maxExactPairs",
-            "maxContactBoxes",
-            "minimumExponent",
-            "maximumExponent",
-            "requestedNumericalWidthMm",
-        ],
-        &[],
-    )?;
-    keys(&context, &["snapshot", "workerGeneration"], &[])?;
-    keys(
-        &get(&context, "snapshot")?,
-        &[
-            "token",
-            "sessionEpoch",
-            "documentId",
-            "boardId",
-            "instanceId",
-            "revision",
-        ],
-        &[],
-    )?;
-    let metadata: Metadata = serde_wasm_bindgen::from_value(metadata).map_err(js_error)?;
-    let context: Context = serde_wasm_bindgen::from_value(context).map_err(js_error)?;
-    validate_context(&context).map_err(js_error)?;
-    metadata.qualification_limits.validate().map_err(js_error)?;
-    let raw = collision::CadCollisionQuery {
-        left: metadata.left.raw(),
-        right: metadata.right.raw(),
-        clearance_threshold_mm: metadata.clearance_threshold_mm,
-        requested_accuracy_mm: metadata.requested_accuracy_mm,
-    };
-    // The raw query owner keeps its existing validation and observation semantics.
-    collision::validate_qualified_request(&raw).map_err(js_error)?;
-    metadata
+    let normalized_metadata = normalize_metadata_js(&metadata)?;
+    let mut metadata: QualifiedCollisionQuery = strict_decode(normalized_metadata)?;
+    let context: QualificationContext = strict_decode(context)?;
+    context.validate().map_err(js_error)?;
+    metadata.validate_base().map_err(js_error)?;
+    let left_ref = metadata
         .left
-        .authenticate(left_handle, &context)
-        .map_err(js_error)?;
-    metadata
+        .analysis_ref
+        .take()
+        .ok_or_else(|| js_error("left operand omitted analysisRef"))?;
+    let left_mesh = metadata
+        .left
+        .analysis_mesh
+        .take()
+        .ok_or_else(|| js_error("left operand omitted analysisMesh"))?;
+    let right_ref = metadata
         .right
-        .authenticate(right_handle, &context)
+        .analysis_ref
+        .take()
+        .ok_or_else(|| js_error("right operand omitted analysisRef"))?;
+    let right_mesh = metadata
+        .right
+        .analysis_mesh
+        .take()
+        .ok_or_else(|| js_error("right operand omitted analysisMesh"))?;
+    authenticate_operand(&metadata.left, &left_ref, &left_mesh, left_handle, &context)
         .map_err(js_error)?;
+    authenticate_operand(
+        &metadata.right,
+        &right_ref,
+        &right_mesh,
+        right_handle,
+        &context,
+    )
+    .map_err(js_error)?;
     let left_positions = get(&buffers, "leftPositions")?
         .dyn_into::<Float64Array>()
         .map_err(|_| js_error("leftPositions must be Float64Array"))?;
@@ -534,31 +392,34 @@ pub fn query_qualified_collision_mesh_pair(
     let observation =
         collision::observe_qualified_world(left_world, &left_tags, right_world, &right_tags)
             .map_err(js_error)?;
-    let binding = Binding {
-        snapshot_revision: context.snapshot.revision,
-        snapshot: &context.snapshot,
-        worker_generation: &context.worker_generation,
-        left_model_id: &metadata.left.model_id,
-        right_model_id: &metadata.right.model_id,
-        left_mesh_identity: &metadata.left.analysis_mesh.mesh_identity,
-        right_mesh_identity: &metadata.right.analysis_mesh.mesh_identity,
-        left_analysis: &metadata.left.analysis_ref,
-        right_analysis: &metadata.right.analysis_ref,
-        left_mesh: &metadata.left.analysis_mesh,
-        right_mesh: &metadata.right.analysis_mesh,
-        left_row_transform_f64: metadata.left.row_transform_f64,
-        right_row_transform_f64: metadata.right.row_transform_f64,
-        clearance_threshold_mm: metadata.clearance_threshold_mm,
-        requested_accuracy_mm: metadata.requested_accuracy_mm,
+    let qualifier = QueryQualification {
+        version: 1,
+        algorithm: "aabb-interval-exact-v1".into(),
+        binding: Binding {
+            snapshot_revision: context.snapshot.revision,
+            snapshot: context.snapshot,
+            worker_generation: context.worker_generation,
+            left_model_id: metadata.left.model_id,
+            right_model_id: metadata.right.model_id,
+            left_mesh_identity: left_mesh.mesh_identity.clone(),
+            right_mesh_identity: right_mesh.mesh_identity.clone(),
+            left_analysis: left_ref,
+            right_analysis: right_ref,
+            left_mesh,
+            right_mesh,
+            left_row_transform_f64: metadata.left.row_transform_f64,
+            right_row_transform_f64: metadata.right.row_transform_f64,
+            clearance_threshold_mm: metadata.clearance_threshold_mm,
+            requested_accuracy_mm: metadata.requested_accuracy_mm,
+        },
+        limits: metadata.qualification_limits,
+        mesh_distance: evidence.mesh_distance,
+        source_bounds: evidence.source_bounds,
+        contact_region: evidence.contact_region,
+        containment: evidence.containment,
     };
-    let qualifier = to_js(&evidence)?
-        .dyn_into::<Object>()
-        .map_err(|_| js_error("query report is not object"))?;
-    set(&qualifier, "version", &1.into())?;
-    set(&qualifier, "algorithm", &"aabb-interval-exact-v1".into())?;
-    set(&qualifier, "binding", &to_js(&binding)?)?;
     let result = Object::new();
     set(&result, "observation", &to_js(&observation)?)?;
-    set(&result, "queryQualification", &qualifier)?;
+    set(&result, "queryQualification", &to_js(&qualifier)?)?;
     Ok(result.into())
 }

@@ -9,18 +9,18 @@ use crate::Result;
 use crate::build::{at, atom, effects, form, layer, num, nums, placement, string};
 use crate::context::RenderContext;
 use crate::number::js_number;
-use crate::params::ParamSpec;
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 6] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("designator", "H"),
-    ParamSpec::number("outline", 0.8),
-    ParamSpec::number("drill", 2.2),
-    ParamSpec::number("drill_y", 0.0),
-    ParamSpec::boolean("include_courtyard", true),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side,
+    str("designator", "H"),
+    num("outline", 0.8),
+    num("drill", 2.2),
+    num("drill_y", 0.0),
+    bool("include_courtyard", true),
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/mounting_hole_plated",
@@ -28,7 +28,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Custom,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "CC-BY-NC-SA-4.0",
         author: "@infused-kim + @ceoloide improvements",

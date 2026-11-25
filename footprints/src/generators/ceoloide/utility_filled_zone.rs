@@ -9,35 +9,35 @@
 //! the zone. That behaviour is kept until it is decided separately.
 use crate::Result;
 use crate::context::RenderContext;
-use crate::generators::util::{json_string, points_text, yes_no};
-use crate::number::js_number as n;
-use crate::params::ParamSpec;
+use crate::generators::util::{points_text, yes_no};
+use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
+use crate::sexpr_writer::SexprWriter;
 use crate::types::PartKind;
 
-static PARAMS: [ParamSpec; 21] = [
-    ParamSpec::SIDE,
-    ParamSpec::net_default("net", "GND"),
-    ParamSpec::string("name", ""),
-    ParamSpec::number("priority", 0.0),
-    ParamSpec::boolean("locked", false),
-    ParamSpec::string("corner_smoothing", "chamfer"),
-    ParamSpec::number("smoothing_radius", 0.5),
-    ParamSpec::string("connect_pads", ""),
-    ParamSpec::number("pad_clearance", 0.508),
-    ParamSpec::number("min_thickness", 0.25),
-    ParamSpec::number("thermal_gap", 0.5),
-    ParamSpec::number("thermal_bridge_width", 0.5),
-    ParamSpec::string("remove_islands", "never"),
-    ParamSpec::number("min_island_size", 5.0),
-    ParamSpec::string("fill_type", "solid"),
-    ParamSpec::number("hatch_thickness", 1.0),
-    ParamSpec::number("hatch_gap", 1.5),
-    ParamSpec::number("hatch_orientation", 0.0),
-    ParamSpec::number("hatch_smoothing_level", 0.0),
-    ParamSpec::number("hatch_smoothing_value", 0.1),
-    ParamSpec::array("points", "[[0,0],[420,0],[420,297],[0,297]]"),
-];
+static PARAMS: &[ParamSpec] = param_specs!(
+    side,
+    net("net", "GND"),
+    str("name", ""),
+    num("priority", 0.0),
+    bool("locked", false),
+    str("corner_smoothing", "chamfer"),
+    num("smoothing_radius", 0.5),
+    str("connect_pads", ""),
+    num("pad_clearance", 0.508),
+    num("min_thickness", 0.25),
+    num("thermal_gap", 0.5),
+    num("thermal_bridge_width", 0.5),
+    str("remove_islands", "never"),
+    num("min_island_size", 5.0),
+    str("fill_type", "solid"),
+    num("hatch_thickness", 1.0),
+    num("hatch_gap", 1.5),
+    num("hatch_orientation", 0.0),
+    num("hatch_smoothing_level", 0.0),
+    num("hatch_smoothing_value", 0.1),
+    arr("points", "[[0,0],[420,0],[420,297],[0,297]]"),
+);
 
 pub static SPEC: GeneratorSpec = GeneratorSpec {
     source: "ceoloide/utility_filled_zone",
@@ -45,7 +45,7 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     kind: PartKind::Utility,
     matrix_terminals: None,
     keycap_parameters: None,
-    parameters: &PARAMS,
+    parameters: PARAMS,
     license: License {
         spdx: "MIT",
         author: "@ceoloide",
@@ -56,109 +56,80 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
 fn body(p: &RenderContext<'_>) -> Result<String> {
     let polygon_pts = points_text("ceoloide/utility_filled_zone", p, "points")?;
     let net = p.net("net");
-    let name = p.text("name");
-    let fill_type = p.text("fill_type");
+    let (name, fill_type, smoothing, islands) = (
+        p.text("name"),
+        p.text("fill_type"),
+        p.text("corner_smoothing"),
+        p.text("remove_islands"),
+    );
     let solid = fill_type == "solid";
-    let smoothing = p.text("corner_smoothing");
-    let islands = p.text("remove_islands");
     let hatch_smoothing_level = p.number("hatch_smoothing_level");
     let hatch_smoothing = solid || hatch_smoothing_level < 1.0;
-    let when = |condition: bool, text: String| if condition { text } else { String::new() };
-    Ok(format!(
-        r#"
-  (zone
-    (net {index})
-    (net_name "{net_name}")
-    (locked {locked})
-    (layers "{side}.Cu")
-    {name_form}
-    (hatch edge 0.5)
-    {priority}
-    (connect_pads {connect_pads}
-      (clearance {pad_clearance})
-    )
-    (min_thickness {min_thickness})
-    (filled_areas_thickness no)
-    (fill
-      {mode}
-      (thermal_gap {thermal_gap})
-      (thermal_bridge_width {thermal_bridge_width})
-      {smoothing_form}
-      {radius_form}
-      {island_mode}
-      {island_area}
-      {hatch_thickness}
-      {hatch_gap}
-      {hatch_orientation}
-      {hatch_smoothing_level_form}
-      {hatch_smoothing_value_form}
-      {hatch_border}
-      {hatch_hole}
-    )
-    (polygon
-      (pts
-        {polygon_pts}
-      )
-    )
-  )
-"#,
-        index = net.index,
-        net_name = net.name,
-        locked = yes_no(p.flag("locked")),
-        side = p.side(),
-        name_form = when(!name.is_empty(), format!("(name {})", json_string(name))),
-        // `p.prority` never exists in the source, so priority is never written.
-        priority = "",
-        connect_pads = p.text("connect_pads"),
-        pad_clearance = n(p.number("pad_clearance")),
-        min_thickness = n(p.number("min_thickness")),
-        mode = if solid {
-            "yes".to_owned()
-        } else {
-            format!("(mode {fill_type})")
-        },
-        thermal_gap = n(p.number("thermal_gap")),
-        thermal_bridge_width = n(p.number("thermal_bridge_width")),
-        smoothing_form = when(!smoothing.is_empty(), format!("(smoothing {smoothing})")),
-        radius_form = when(
-            !smoothing.is_empty(),
-            format!("(radius {})", n(p.number("smoothing_radius")))
-        ),
-        island_mode = when(
-            islands != "always",
-            format!(
-                "(island_removal_mode {})",
-                if islands == "never" { 1 } else { 2 }
-            )
-        ),
-        island_area = when(
-            islands != "always",
-            format!("(island_area_min {})", n(p.number("min_island_size")))
-        ),
-        hatch_thickness = when(
-            !solid,
-            format!("(hatch_thickness {})", n(p.number("hatch_thickness")))
-        ),
-        hatch_gap = when(!solid, format!("(hatch_gap {})", n(p.number("hatch_gap")))),
-        hatch_orientation = when(
-            !solid,
-            format!("(hatch_orientation {})", n(p.number("hatch_orientation")))
-        ),
-        hatch_smoothing_level_form = when(
-            !hatch_smoothing,
-            format!("(hatch_smoothing_level {})", n(hatch_smoothing_level))
-        ),
-        hatch_smoothing_value_form = when(
-            !hatch_smoothing,
-            format!(
-                "(hatch_smoothing_value {})",
-                n(p.number("hatch_smoothing_value"))
-            )
-        ),
-        hatch_border = when(
-            !solid,
-            "(hatch_border_algorithm hatch_thickness)".to_owned()
-        ),
-        hatch_hole = when(!solid, "(hatch_min_hole_area 0.3)".to_owned()),
-    ))
+
+    let mut w = SexprWriter::kicad7(1024, 0.0);
+    w.raw("\n  (zone (net ")
+        .raw(&net.index.to_string())
+        .raw(") (net_name")
+        .quoted(&net.name)
+        .raw(") (locked ")
+        .raw(yes_no(p.flag("locked")))
+        .raw(") (layers \"")
+        .raw(p.side())
+        .raw(".Cu\")");
+    if !name.is_empty() {
+        w.raw(" (name").quoted(name).close();
+    }
+    // `p.prority` never exists in the source, so priority is never written.
+    w.raw(" (hatch edge 0.5) (connect_pads ")
+        .raw(p.text("connect_pads"))
+        .raw(" (clearance")
+        .num(p.number("pad_clearance"))
+        .raw(")) (min_thickness")
+        .num(p.number("min_thickness"))
+        .raw(") (filled_areas_thickness no) (fill ");
+    if solid {
+        w.raw("yes");
+    } else {
+        w.raw("(mode ").raw(fill_type).close();
+    }
+    w.raw(" (thermal_gap")
+        .num(p.number("thermal_gap"))
+        .raw(") (thermal_bridge_width")
+        .num(p.number("thermal_bridge_width"))
+        .close();
+    if !smoothing.is_empty() {
+        w.raw(" (smoothing ")
+            .raw(smoothing)
+            .raw(") (radius")
+            .num(p.number("smoothing_radius"))
+            .close();
+    }
+    if islands != "always" {
+        w.raw(" (island_removal_mode ")
+            .raw(if islands == "never" { "1" } else { "2" })
+            .raw(") (island_area_min")
+            .num(p.number("min_island_size"))
+            .close();
+    }
+    if !solid {
+        w.raw(" (hatch_thickness")
+            .num(p.number("hatch_thickness"))
+            .raw(") (hatch_gap")
+            .num(p.number("hatch_gap"))
+            .raw(") (hatch_orientation")
+            .num(p.number("hatch_orientation"))
+            .close();
+    }
+    if !hatch_smoothing {
+        w.raw(" (hatch_smoothing_level")
+            .num(hatch_smoothing_level)
+            .raw(") (hatch_smoothing_value")
+            .num(p.number("hatch_smoothing_value"))
+            .close();
+    }
+    if !solid {
+        w.raw(" (hatch_border_algorithm hatch_thickness) (hatch_min_hole_area 0.3)");
+    }
+    w.raw(") (polygon (pts ").raw(&polygon_pts).raw(")))\n");
+    Ok(w.finish())
 }
