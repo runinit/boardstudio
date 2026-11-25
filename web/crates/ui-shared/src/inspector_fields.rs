@@ -71,6 +71,104 @@ mod draft_field_tests {
     }
 }
 
+#[cfg(test)]
+mod commit_field_state_tests {
+    use super::{CommitState, attempt_commit, use_commit_field_state};
+    use dioxus::prelude::*;
+    use std::{cell::Cell, rc::Rc};
+
+    type DraftCell = Rc<Cell<Option<Signal<(u64, String)>>>>;
+
+    #[derive(Clone)]
+    struct ProbeOut {
+        accepted: Rc<Cell<Option<Signal<String>>>>,
+        state: Rc<Cell<Option<CommitState>>>,
+        draft: DraftCell,
+        epoch: Rc<Cell<u64>>,
+    }
+
+    impl PartialEq for ProbeOut {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.epoch, &other.epoch)
+        }
+    }
+
+    #[component]
+    fn ProbeHost(out: ProbeOut) -> Element {
+        let accepted = use_signal(|| "1".to_owned());
+        out.accepted.set(Some(accepted));
+        let current = accepted();
+        let (state, draft, epoch) = use_commit_field_state("field", &current, Some("owner"));
+        out.state.set(Some(state));
+        out.draft.set(Some(draft));
+        out.epoch.set(epoch);
+        rsx! {}
+    }
+
+    fn mount() -> (VirtualDom, ProbeOut) {
+        let out = ProbeOut {
+            accepted: Rc::new(Cell::new(None)),
+            state: Rc::new(Cell::new(None)),
+            draft: Rc::new(Cell::new(None)),
+            epoch: Rc::new(Cell::new(0)),
+        };
+        let mut dom = VirtualDom::new_with_props(ProbeHost, ProbeHostProps { out: out.clone() });
+        dom.rebuild_in_place();
+        (dom, out)
+    }
+
+    /// Simulate one user keystroke: replace the draft text and mark it dirty.
+    fn type_text(out: &ProbeOut, text: &str) {
+        let epoch = out.epoch.get();
+        let mut draft = out.draft.get().unwrap();
+        let mut state = out.state.get().unwrap();
+        draft.set((epoch, text.to_owned()));
+        state.dirty_epoch.set(Some(epoch));
+    }
+
+    #[test]
+    fn draft_converging_onto_accepted_is_clean_not_preserved() {
+        let (mut dom, out) = mount();
+        assert_eq!(out.epoch.get(), 0);
+        type_text(&out, "2");
+
+        // An outside commit landing exactly on the draft means the draft is now
+        // identical to accepted (clean), so the epoch advances instead of
+        // preserving.
+        out.accepted.get().unwrap().set("2".into());
+        dom.render_immediate(&mut dioxus_core::NoOpMutations);
+        assert_eq!(out.epoch.get(), 1);
+
+        // The stale dirty marker must not trigger a wasted commit.
+        let committed = Rc::new(Cell::new(false));
+        attempt_commit(
+            out.state.get().unwrap(),
+            out.draft.get().unwrap(),
+            out.epoch.get(),
+            &|_: &str| None::<String>,
+            |_| committed.set(true),
+        );
+        assert!(!committed.get());
+
+        // A further outside change adopts the new accepted value.
+        out.accepted.get().unwrap().set("5".into());
+        dom.render_immediate(&mut dioxus_core::NoOpMutations);
+        assert_eq!(out.epoch.get(), 2);
+    }
+
+    #[test]
+    fn dirty_draft_differing_from_accepted_is_preserved() {
+        let (mut dom, out) = mount();
+        type_text(&out, "1.");
+
+        // An outside commit landing elsewhere keeps the dirty draft; epoch stable.
+        out.accepted.get().unwrap().set("2".into());
+        dom.render_immediate(&mut dioxus_core::NoOpMutations);
+        assert_eq!(out.epoch.get(), 0);
+        assert_eq!(out.draft.get().unwrap().peek().1, "1.");
+    }
+}
+
 /// Touch-target sizing shared by inspector controls on narrow/coarse-pointer viewports.
 pub const TOUCH_CLS: &str =
     "max-[960px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch";
@@ -189,15 +287,21 @@ fn use_commit_field_state(
         let mut prev = last_key.borrow_mut();
         if prev.0 != id || prev.1 != accepted || prev.3.as_deref() != owner {
             let current_owner = owner.map(str::to_owned);
+            let draft_text = draft.peek().1.clone();
             let preserve = owner.is_some()
                 && prev.0 == id
                 && *dirty_epoch.peek() == Some(prev.2)
                 && DraftField {
                     owner: &prev.3,
                     accepted_baseline: &prev.1,
-                    draft: &draft.peek().1,
+                    draft: &draft_text,
                 }
-                .dirty_for(&current_owner);
+                .dirty_for(&current_owner)
+                // A draft that already equals the incoming accepted value is clean:
+                // there is nothing left to preserve even though it differed from
+                // the previous baseline, and the stale dirty marker must not cause
+                // a wasted commit on the next blur/Enter.
+                && draft_text.as_str() != accepted;
             if !preserve {
                 prev.2 += 1;
             }

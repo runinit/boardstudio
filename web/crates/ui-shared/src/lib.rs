@@ -55,6 +55,20 @@ impl Drop for DomEventListener {
     }
 }
 
+/// Distinguish a return to a previous owner from the original editing session.
+///
+/// Shared replacement for the duplicated helpers in the layout and parts
+/// crates: returns a generation counter that increments whenever `key` changes.
+pub fn use_owner_generation<K: PartialEq + Clone + 'static>(key: &K) -> u64 {
+    use dioxus::prelude::*;
+    let mut previous = use_hook(|| CopyValue::new((key.clone(), 0_u64)));
+    let mut state = previous.write();
+    if &state.0 != key {
+        *state = (key.clone(), state.1.wrapping_add(1));
+    }
+    state.1
+}
+
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 pub(crate) use boardstudio_web_runtime::runtime;
 
@@ -108,4 +122,54 @@ mod panels {
     #[allow(dead_code)]
     #[path = "policy.rs"]
     mod policy;
+}
+
+#[cfg(test)]
+mod owner_generation_tests {
+    use super::use_owner_generation;
+    use dioxus::prelude::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[derive(Clone)]
+    struct GenOut {
+        key: Rc<Cell<Option<Signal<String>>>>,
+        generation: Rc<Cell<u64>>,
+    }
+
+    impl PartialEq for GenOut {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.generation, &other.generation)
+        }
+    }
+
+    #[component]
+    fn GenProbe(out: GenOut) -> Element {
+        let key = use_signal(|| "a".to_owned());
+        out.key.set(Some(key));
+        let generation = use_owner_generation(&key());
+        out.generation.set(generation);
+        rsx! {}
+    }
+
+    #[test]
+    fn generation_increments_only_when_key_changes() {
+        let out = GenOut {
+            key: Rc::new(Cell::new(None)),
+            generation: Rc::new(Cell::new(0)),
+        };
+        let mut dom = VirtualDom::new_with_props(GenProbe, GenProbeProps { out: out.clone() });
+        dom.rebuild_in_place();
+        assert_eq!(out.generation.get(), 0);
+        let mut key = out.key.get().unwrap();
+        key.set("b".into());
+        dom.render_immediate(&mut dioxus_core::NoOpMutations);
+        assert_eq!(out.generation.get(), 1);
+        key.set("b".into());
+        dom.render_immediate(&mut dioxus_core::NoOpMutations);
+        assert_eq!(out.generation.get(), 1);
+        // Returning to a previously seen key still counts as a change.
+        key.set("a".into());
+        dom.render_immediate(&mut dioxus_core::NoOpMutations);
+        assert_eq!(out.generation.get(), 2);
+    }
 }

@@ -54,11 +54,54 @@ impl Scope {
             && self.instance_id == other.instance_id
     }
 
+    /// Board-level location equality ignoring visit epoch (`scope_epoch`) and focused
+    /// instance, for Stage 2 `WiringPlanIdentity` keys.
+    pub fn board_location_eq(&self, other: &Self) -> bool {
+        self.session_epoch == other.session_epoch
+            && self.document_id == other.document_id
+            && self.board_id == other.board_id
+    }
+
     pub fn with_board_only(&self) -> Self {
         Self {
             instance_id: None,
             ..self.clone()
         }
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::{Scope, SessionEpoch};
+
+    fn scope(board: &str, instance: Option<&str>, scope_epoch: u64) -> Scope {
+        Scope {
+            session_epoch: SessionEpoch(7),
+            scope_epoch,
+            document_id: "doc-1".into(),
+            board_id: board.into(),
+            instance_id: instance.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn board_location_eq_ignores_epoch_and_instance_only() {
+        let base = scope("board-1", Some("inst-1"), 1);
+        assert!(base.board_location_eq(&scope("board-1", Some("inst-2"), 2)));
+        assert!(base.board_location_eq(&base.with_board_only()));
+        assert!(!base.board_location_eq(&scope("board-2", Some("inst-1"), 1)));
+        assert!(!base.board_location_eq(&Scope {
+            session_epoch: SessionEpoch(8),
+            ..scope("board-1", Some("inst-1"), 1)
+        }));
+    }
+
+    #[test]
+    fn same_location_still_distinguishes_instances() {
+        let base = scope("board-1", Some("inst-1"), 1);
+        assert!(base.same_location(&scope("board-1", Some("inst-1"), 9)));
+        assert!(!base.same_location(&scope("board-1", Some("inst-2"), 1)));
+        assert!(!base.same_location(&base.with_board_only()));
     }
 }
 

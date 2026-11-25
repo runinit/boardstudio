@@ -85,7 +85,10 @@ mod reactive {
         runtime::CadScene,
     };
     use dioxus::prelude::*;
-    use std::{borrow::Cow, cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc};
+    use dioxus::signals::{BorrowError, BorrowMutError};
+    use std::{borrow::Cow, rc::Rc, sync::Arc};
+    #[cfg(any(test, feature = "test-support"))]
+    use std::{cell::Cell, collections::BTreeSet};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct SnapshotMeta {
@@ -192,6 +195,10 @@ mod reactive {
         pub scene: Signal<Option<PtrArc<SceneDelta>>>,
         /// Live drag / edit preview scene; only 2D canvas & preview overlays subscribe.
         pub display_preview: Signal<Option<PtrArc<SceneDelta>>>,
+        /// Boolean presence memos so chrome (badges, toolbars) re-renders only on
+        /// `None <-> Some` transitions, never on repeated preview/gesture frames.
+        pub is_previewing: Memo<bool>,
+        pub has_gesture: Memo<bool>,
         pub snap_guide: Signal<Option<SnapGuide>>,
         pub scope: Signal<Option<Scope>>,
         pub selection: Signal<SelectionSlice>,
@@ -251,44 +258,84 @@ mod reactive {
         }
     }
 
+    /// A dropped signal is silently skipped (its owner unmounted), but failing to
+    /// lock a live signal (`AlreadyBorrowed` / `AlreadyBorrowedMut`) drops an update
+    /// and is a bug, surfaced in debug builds without panicking release builds.
+    fn debug_assert_dropped_read(error: &BorrowError) {
+        debug_assert!(
+            matches!(error, BorrowError::Dropped(_)),
+            "AppStore lost an update to a contended live signal: {error}"
+        );
+    }
+
+    fn debug_assert_dropped_write(error: &BorrowMutError) {
+        debug_assert!(
+            matches!(error, BorrowMutError::Dropped(_)),
+            "AppStore lost an update to a contended live signal: {error}"
+        );
+    }
+
     fn set_if_changed<T: PartialEq + 'static>(mut sig: Signal<T>, next: T) {
-        if sig.try_peek().is_ok_and(|cur| *cur != next)
-            && let Ok(mut cur) = sig.try_write()
-        {
-            *cur = next;
+        let changed = match sig.try_peek() {
+            Ok(current) => *current != next,
+            Err(error) => {
+                debug_assert_dropped_read(&error);
+                return;
+            }
+        };
+        if changed {
+            match sig.try_write() {
+                Ok(mut current) => *current = next,
+                Err(error) => debug_assert_dropped_write(&error),
+            }
         }
     }
 
     fn set_arc_opt<T: ?Sized + 'static>(mut sig: Signal<Option<PtrArc<T>>>, next: Option<Arc<T>>) {
-        let changed = sig
-            .try_peek()
-            .is_ok_and(|cur| match (cur.as_ref(), next.as_ref()) {
+        let changed = match sig.try_peek() {
+            Ok(current) => match (current.as_ref(), next.as_ref()) {
                 (Some(a), Some(b)) => !Arc::ptr_eq(&a.0, b),
                 (None, None) => false,
                 _ => true,
-            });
-        if changed && let Ok(mut cur) = sig.try_write() {
-            *cur = next.map(PtrArc);
+            },
+            Err(error) => {
+                debug_assert_dropped_read(&error);
+                return;
+            }
+        };
+        if changed {
+            match sig.try_write() {
+                Ok(mut current) => *current = next.map(PtrArc),
+                Err(error) => debug_assert_dropped_write(&error),
+            }
         }
     }
 
     #[cfg(target_arch = "wasm32")]
     fn set_rc_opt<T: ?Sized + 'static>(mut sig: Signal<Option<PtrRc<T>>>, next: Option<Rc<T>>) {
-        let changed = sig
-            .try_peek()
-            .is_ok_and(|cur| match (cur.as_ref(), next.as_ref()) {
+        let changed = match sig.try_peek() {
+            Ok(current) => match (current.as_ref(), next.as_ref()) {
                 (Some(a), Some(b)) => !Rc::ptr_eq(&a.0, b),
                 (None, None) => false,
                 _ => true,
-            });
-        if changed && let Ok(mut cur) = sig.try_write() {
-            *cur = next.map(PtrRc);
+            },
+            Err(error) => {
+                debug_assert_dropped_read(&error);
+                return;
+            }
+        };
+        if changed {
+            match sig.try_write() {
+                Ok(mut current) => *current = next.map(PtrRc),
+                Err(error) => debug_assert_dropped_write(&error),
+            }
         }
     }
 
     fn bump_tick(mut sig: Signal<u64>) {
-        if let Ok(mut cur) = sig.try_write() {
-            *cur = cur.wrapping_add(1);
+        match sig.try_write() {
+            Ok(mut current) => *current = current.wrapping_add(1),
+            Err(error) => debug_assert_dropped_write(&error),
         }
     }
 
@@ -364,12 +411,14 @@ mod reactive {
             });
             let scene = use_signal(move || initial_scene);
             let display_preview = use_signal(move || initial_preview);
+            let is_previewing = use_memo(move || display_preview.read().is_some());
             let snap_guide = use_signal(move || initial_snap_guide);
             let scope = use_signal(move || initial_scope);
             let selection = use_signal(move || initial_selection);
             let camera = use_signal(move || initial_camera);
             let durability = use_signal(move || initial_durability);
             let gesture = use_signal(move || initial_gesture);
+            let has_gesture = use_memo(move || gesture.read().is_some());
             let generation = use_signal(move || initial_generation);
             let last_error = use_signal(move || initial_error);
 
@@ -395,6 +444,8 @@ mod reactive {
                 resolved_document,
                 scene,
                 display_preview,
+                is_previewing,
+                has_gesture,
                 snap_guide,
                 scope,
                 selection,
@@ -445,25 +496,15 @@ mod reactive {
             })
         }
 
-        /// Synchronous workspace switch that keeps `return_workspace` and compact panel
-        /// defaults consistent without reactive `use_effect` write-back loops.
-        pub fn set_workspace(mut self, next: Workspace, explicit_panel_reveal: bool) {
-            if self.workspace.try_peek().is_ok_and(|cur| *cur == next) {
-                return;
-            }
-            if let Ok(mut ws) = self.workspace.try_write() {
-                *ws = next;
-            }
-            if next == Workspace::Export {
-                set_if_changed(self.panels.objects_open, false);
-                set_if_changed(self.panels.inspector_open, false);
-            } else {
-                set_if_changed(self.return_workspace, next);
-                if !explicit_panel_reveal && matches!(next, Workspace::Keymap | Workspace::Case) {
-                    set_if_changed(self.panels.objects_open, false);
-                    set_if_changed(self.panels.inspector_open, true);
-                }
-            }
+        /// Switch the active workspace. Transition side effects (`return_workspace`,
+        /// panel defaults, PCB `cancel_scoped`, `CanvasEvent::WorkspaceChanged`) belong
+        /// solely to the `WorkbenchApp` shell effect in `web/src/presentation.rs`, so
+        /// this only flips the `workspace` signal when it actually changes.
+        ///
+        /// `_explicit_panel_reveal` is retained so existing callers compile unchanged;
+        /// it no longer affects panel behavior.
+        pub fn set_workspace(self, next: Workspace, _explicit_panel_reveal: bool) {
+            set_if_changed(self.workspace, next);
         }
 
         pub fn toggle_export(self) {
@@ -619,7 +660,9 @@ mod reactive {
 
     /// Minimal provider for native/browser unit tests: creates default UI signals,
     /// wires `Runtime::subscribe` → `AppStore::sync_from_runtime`, provides `AppStore`
-    /// in context, and unsubscribes on drop.
+    /// in context, and unsubscribes on drop. Never compiled into production `wasm32`
+    /// builds; out-of-crate tests enable it via the `test-support` feature.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn use_app_store_test_provider(runtime: Rc<Runtime>) -> AppStore {
         let workspace = use_signal(|| Workspace::Layout);
         let return_workspace = use_signal(|| Workspace::Layout);
@@ -1045,6 +1088,129 @@ mod reactive {
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(rt.model().lifecycle, Lifecycle::Closed);
             assert!(lifecycle_renders.get() >= 2);
+            rt.unsubscribe();
+        }
+
+        #[derive(Clone, Default)]
+        struct MemoCounts {
+            preview: Rc<Cell<usize>>,
+            gesture: Rc<Cell<usize>>,
+        }
+
+        impl PartialEq for MemoCounts {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.preview, &other.preview)
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct MemoOut {
+            store: Rc<Cell<Option<AppStore>>>,
+        }
+
+        impl PartialEq for MemoOut {
+            fn eq(&self, other: &Self) -> bool {
+                Rc::ptr_eq(&self.store, &other.store)
+            }
+        }
+
+        #[component]
+        fn PreviewReader(counts: MemoCounts) -> Element {
+            let store = use_app_store();
+            let _ = store.is_previewing.read();
+            counts.preview.set(counts.preview.get() + 1);
+            rsx! {}
+        }
+
+        #[component]
+        fn GestureReader(counts: MemoCounts) -> Element {
+            let store = use_app_store();
+            let _ = store.has_gesture.read();
+            counts.gesture.set(counts.gesture.get() + 1);
+            rsx! {}
+        }
+
+        #[component]
+        fn MemoHost(runtime: PtrRc<Runtime>, counts: MemoCounts, out: MemoOut) -> Element {
+            let store = use_app_store_test_provider(runtime.0);
+            out.store.set(Some(store));
+            rsx! {
+                PreviewReader { counts: counts.clone() }
+                GestureReader { counts }
+            }
+        }
+
+        #[test]
+        fn preview_and_gesture_presence_memos_dedupe_repeated_frames() {
+            let rt = Runtime::new();
+            let _ = rt.open_project(test_doc());
+            let counts = MemoCounts::default();
+            let out = MemoOut::default();
+
+            let mut dom = VirtualDom::new_with_props(
+                MemoHost,
+                MemoHostProps {
+                    runtime: PtrRc(rt.clone()),
+                    counts: counts.clone(),
+                    out: out.clone(),
+                },
+            );
+            dom.rebuild_in_place();
+            assert_eq!((counts.preview.get(), counts.gesture.get()), (1, 1));
+            let mut store = out.store.get().unwrap();
+
+            // `is_previewing` flips false -> true once, then stays quiet across
+            // repeated drag preview frames carrying distinct scene Arcs.
+            let scene = rt.model().accepted.as_ref().unwrap().scene.clone();
+            let rescene = Arc::new((*scene).clone());
+            assert!(!Arc::ptr_eq(&scene, &rescene));
+            store.display_preview.set(Some(PtrArc(scene)));
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.preview.get(), 2);
+            assert_eq!(counts.gesture.get(), 1);
+            store.display_preview.set(Some(PtrArc(rescene)));
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(
+                counts.preview.get(),
+                2,
+                "Some(scene2) must not re-render is_previewing subscribers"
+            );
+            store.display_preview.set(None);
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.preview.get(), 3);
+
+            // `has_gesture` dedupes gesture updates the same way.
+            let first = GestureView {
+                pointer_id: 1,
+                generation: 0,
+                target_ids: vec!["p1".into()],
+                changed: true,
+                snap: false,
+                alt: false,
+            };
+            store.gesture.set(Some(first));
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.gesture.get(), 2);
+            assert_eq!(counts.preview.get(), 3);
+            let second = GestureView {
+                pointer_id: 1,
+                generation: 1,
+                target_ids: vec!["p1".into()],
+                changed: true,
+                snap: true,
+                alt: false,
+            };
+            store.gesture.set(Some(second));
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(
+                counts.gesture.get(),
+                2,
+                "updated gesture must not re-render has_gesture subscribers"
+            );
+            store.gesture.set(None);
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.gesture.get(), 3);
+            assert_eq!(counts.preview.get(), 3);
             rt.unsubscribe();
         }
     }

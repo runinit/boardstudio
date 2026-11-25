@@ -7,8 +7,8 @@ use crate::ui::{
 };
 use boardstudio_web_ui_model::{Workspace, state::CompactPanelState};
 use dioxus::prelude::*;
-use policy::decode_settings;
-pub use policy::{PanelMode, PanelSettings, PanelSide};
+pub use policy::{PanelMode, PanelSettings, PanelSide, browse_parts_workspace};
+use policy::{decode_settings, set_bool};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -17,29 +17,6 @@ use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, Storage};
 
 mod policy;
-
-/// Open the Parts workspace with its browser panel visible.
-pub fn browse_parts_workspace(
-    mut workspace: Signal<Workspace>,
-    compact_open: Signal<bool>,
-    mut settings: Signal<PanelSettings>,
-    compact: bool,
-) {
-    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
-        store.set_workspace(Workspace::Parts, true);
-    } else if *workspace.peek() != Workspace::Parts {
-        workspace.set(Workspace::Parts);
-    }
-    if compact {
-        set_bool(compact_open, true);
-        return;
-    }
-    let mut current = *settings.peek();
-    if current.mode != PanelMode::Pinned {
-        current.mode = PanelMode::Pinned;
-        settings.set(current);
-    }
-}
 
 #[derive(Clone, Copy)]
 pub struct RequestedWorkspacePanel(pub Signal<Option<Workspace>>);
@@ -535,10 +512,4 @@ fn use_viewport_width() -> Signal<f64> {
 fn use_compact_viewport() -> Memo<bool> {
     let width = use_viewport_width();
     use_memo(move || width() < 980.0)
-}
-
-fn set_bool(mut signal: Signal<bool>, value: bool) {
-    if *signal.peek() != value {
-        signal.set(value);
-    }
 }
