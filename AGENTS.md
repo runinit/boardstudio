@@ -31,5 +31,5 @@
 
 - Browser automation: use `agent-browser` (`agent-browser --help`: `open` -> `snapshot -i` -> `click`/`fill` by `@ref` -> re-snapshot).
 - Tickets & triage: [issue tracker](docs/agents/issue-tracker.md), [triage labels](docs/agents/triage-labels.md), [domain docs](docs/agents/domain.md).
-- Orchestration: [model routing](docs/agents/model-routing.md), [model lookup](docs/agents/model-lookup.md). Handle small/coupled (< ~5 files) work directly; for 2–3 disjoint crate tracks or > ~10-file sweeps in T3 Code, act as coordinator and spread lanes across providers (`gemini-4-hydrogen`, Pi/Codex) via `delegate_task` (`isolation: "worktree"`, `mode: "async"`), reserving Claude (`isolation: "shared"`) for read-only reviews.
+- Orchestration: [model routing](docs/agents/model-routing.md), [model lookup](docs/agents/model-lookup.md). Handle small/coupled (< ~5 files) work directly; for 2–3 disjoint crate tracks or > ~10-file sweeps in T3 Code, act as coordinator and spread lanes across providers (`gemini-4-hydrogen`, `muse-spark-1.3` max, Codex) via `delegate_task` (`isolation: "worktree"`, `mode: "async"`), reserving Claude (`isolation: "shared"`) for read-only reviews.
 - Historical workflow documents are not operating instructions.
