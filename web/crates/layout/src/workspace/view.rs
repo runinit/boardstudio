@@ -293,7 +293,7 @@ fn LayoutWorkspaceBody(
         &ctx.selection,
         layout_state,
     );
-    let commands = use_view_commands(
+    let mut commands = use_view_commands(
         ctx.on_view_mode,
         ctx.on_toggle_footprints,
         layout_state,
@@ -301,6 +301,7 @@ fn LayoutWorkspaceBody(
         store.panels.inspector_open,
         panels.objects,
     );
+    commands.extend(canvas_out.commands);
     use_commands(commands);
 
     let toolbar = layout_toolbar(&owner, &bundle, &ctx, layout_state, store);

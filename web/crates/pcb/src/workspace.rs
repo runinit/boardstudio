@@ -118,6 +118,7 @@ fn PcbWorkspaceBody(
         selection_bounds: None,
         toolbar_height: default_toolbar_height,
     });
+    boardstudio_web_ui_shared::ui::command::use_commands(canvas_out.commands);
 
     let pcb_wiring_source = pcb_source(store, &model, layout_owner.scope.clone(), &snapshot);
     let resolution = wiring.current_resolution(&runtime, true);

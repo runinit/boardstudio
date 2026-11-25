@@ -436,6 +436,7 @@ pub struct WorkspaceCanvasOutput {
     pub scene_bounds: SceneBounds,
     pub handlers: Option<CanvasEventHandlers>,
     pub status: Element,
+    pub commands: Vec<crate::ui::command::Command>,
 }
 
 /// Shared 2D/3D canvas camera, gesture handlers, palette commands, and status footer
@@ -632,7 +633,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             use_callback(move |_| zoom(1.0))
         },
     };
-    crate::ui::command::use_commands(if assembly_3d() {
+    let commands = if assembly_3d() {
         Vec::new()
     } else {
         [
@@ -649,7 +650,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             on_select,
         })
         .collect()
-    });
+    };
     let findings = finding_navigation::layout_findings_for_display(
         &snapshot.scene.findings,
         model
@@ -727,6 +728,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         scene_bounds,
         handlers,
         status,
+        commands,
     }
 }
 
