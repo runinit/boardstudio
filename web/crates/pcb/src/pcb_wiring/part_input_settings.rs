@@ -4,8 +4,9 @@
 use super::part_connections::{board_nets, net_on_board};
 use super::part_input_projection::{binding_schema, project, validate_parameter_value};
 use super::{PartNetEditAction, PartNetEditRequest, PcbWiringSource, WIRING_CARD_CLS};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{EditOperation, PressScanMode};
+use boardstudio_web_ui_model::ScopedOwner;
 use boardstudio_web_ui_model::editor::EditorContext;
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, TOUCH_CLS, TextField,
@@ -19,16 +20,15 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PartInputIdentity {
-    pub ui_scope: Scope,
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartInputEditRequest {
+    pub identity: ScopedOwner,
     pub board_id: String,
     pub part_id: String,
     pub definition_id: String,
     pub generator_source: Option<String>,
-    pub token: SnapshotToken,
-    pub revision: u64,
-    pub scope_generation: u64,
+    pub intent: PartInputIntent,
+    pub(crate) schema: Rc<BTreeMap<String, Value>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,13 +43,6 @@ pub enum PartInputIntent {
         axis: String,
         value: Option<f64>,
     },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PartInputEditRequest {
-    pub identity: PartInputIdentity,
-    pub intent: PartInputIntent,
-    pub(crate) schema: Rc<BTreeMap<String, Value>>,
 }
 
 #[derive(Props, Clone, PartialEq)]
@@ -77,12 +70,13 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                     super::mode::pcb_source(&runtime, current_generation).is_some_and(
                         |(_, live)| {
                             super::part_input_projection::part_edit_matches_live(
-                                &request.ui_scope,
-                                &request.board_id,
+                                &ScopedOwner::new(
+                                    request.ui_scope.clone(),
+                                    request.token,
+                                    request.revision,
+                                )
+                                .with_scope_generation(request.scope_generation),
                                 &request.part_id,
-                                request.token,
-                                request.revision,
-                                request.scope_generation,
                                 &live,
                                 &runtime.model().selected_part_ids,
                                 current_generation,
@@ -146,19 +140,15 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                 return;
             };
             if !super::part_input_projection::part_edit_matches_live(
-                &identity.ui_scope,
-                &identity.board_id,
-                &identity.part_id,
-                identity.token,
-                identity.revision,
-                identity.scope_generation,
+                identity,
+                &request.part_id,
                 &live,
                 &runtime.model().selected_part_ids,
                 current_generation,
             ) {
                 return;
             }
-            let key = identity.part_id.clone();
+            let key = request.part_id.clone();
             let _ =
                 input_failure.commit("pcb-part-settings", Some(&key), || input_resolver(request));
         }
@@ -395,20 +385,24 @@ fn PartInputSection(
     let Some(projection) = projection else {
         return rsx! {};
     };
-    let identity = PartInputIdentity {
-        ui_scope: source.ui_scope.clone(),
-        board_id,
-        part_id: projection.part.id.clone(),
-        definition_id: projection.definition.id.clone(),
-        generator_source: generator_source.clone(),
-        token: source.identity.token,
-        revision: source.identity.revision,
-        scope_generation: source.scope_generation,
-    };
+    let owner = ScopedOwner::new(
+        source.ui_scope.clone(),
+        source.identity.token,
+        source.identity.revision,
+    )
+    .with_scope_generation(source.scope_generation);
+    let target_board_id = board_id;
+    let target_part_id = projection.part.id.clone();
+    let target_definition_id = projection.definition.id.clone();
+    let target_generator_source = generator_source.clone();
     let schema_state = schema.read().clone();
     let read_only = !editable || projection.part.locked == Some(true);
     let matrix_enabled = projection.matrix_mode_enabled;
-    let scan_identity = identity.clone();
+    let scan_owner = owner.clone();
+    let scan_board_id = target_board_id.clone();
+    let scan_part_id = target_part_id.clone();
+    let scan_definition_id = target_definition_id.clone();
+    let scan_generator_source = target_generator_source.clone();
     let scan_change = move |value: String| {
         let mode = match value.as_str() {
             "matrix" if matrix_enabled => PressScanMode::Matrix,
@@ -417,7 +411,11 @@ fn PartInputSection(
             _ => return,
         };
         on_edit.call(PartInputEditRequest {
-            identity: scan_identity.clone(),
+            identity: scan_owner.clone(),
+            board_id: scan_board_id.clone(),
+            part_id: scan_part_id.clone(),
+            definition_id: scan_definition_id.clone(),
+            generator_source: scan_generator_source.clone(),
             intent: PartInputIntent::ScanMode(mode),
             schema: Rc::default(),
         });
@@ -449,7 +447,11 @@ fn PartInputSection(
                                 if kind == "net" {
                                     {
                                         let current = projection.generator_parameters.get(&name).and_then(Value::as_str).unwrap_or("").to_owned();
-                                        let field_identity = identity.clone();
+                                        let field_owner = owner.clone();
+                                        let field_board_id = target_board_id.clone();
+                                        let field_part_id = target_part_id.clone();
+                                        let field_definition_id = target_definition_id.clone();
+                                        let field_generator_source = target_generator_source.clone();
                                         let field_name = name.clone();
                                         let nets = projection.nets.clone();
                                         let schema = schema.clone();
@@ -457,7 +459,12 @@ fn PartInputSection(
                                             SelectField::<String> { key: "net-{name}", label: name.clone(),
                                                 aria_label: format!("Generator net {name}"), value: current, disabled: read_only,
                                                 on_commit: move |value: String| on_edit.call(PartInputEditRequest {
-                                                    identity: field_identity.clone(), schema: schema.clone(),
+                                                    identity: field_owner.clone(),
+                                                    board_id: field_board_id.clone(),
+                                                    part_id: field_part_id.clone(),
+                                                    definition_id: field_definition_id.clone(),
+                                                    generator_source: field_generator_source.clone(),
+                                                    schema: schema.clone(),
                                                     intent: PartInputIntent::GeneratorParameter { name: field_name.clone(), value: (!value.is_empty()).then_some(Value::String(value)) },
                                                 }),
                                                 options: std::iter::once((String::new(), "Default".into())).chain(nets.into_iter().map(|net| (net.name.clone(), net.name))).collect(),
@@ -469,10 +476,18 @@ fn PartInputSection(
                                         let current = projection.generator_parameters.get(&name).and_then(Value::as_object).cloned().unwrap_or_default();
                                         let render_axis = |axis: &'static str| {
                                             let number = current.get(axis).and_then(Value::as_f64);
-                                            let field_identity = identity.clone();
+                                            let field_owner = owner.clone();
+                                            let field_board_id = target_board_id.clone();
+                                            let field_part_id = target_part_id.clone();
+                                            let field_definition_id = target_definition_id.clone();
+                                            let field_generator_source = target_generator_source.clone();
                                             let field_name = name.clone();
                                             let schema = schema.clone();
-                                            let clear_identity = field_identity.clone();
+                                            let clear_owner = field_owner.clone();
+                                            let clear_board_id = field_board_id.clone();
+                                            let clear_part_id = field_part_id.clone();
+                                            let clear_definition_id = field_definition_id.clone();
+                                            let clear_generator_source = field_generator_source.clone();
                                             let clear_name = field_name.clone();
                                             let clear_schema = schema.clone();
                                             rsx! {
@@ -481,14 +496,24 @@ fn PartInputSection(
                                                     value: number.unwrap_or_default(), mixed: number.is_none(), placeholder: "Unset",
                                                     disabled_reason: read_only.then(|| "Generator settings are read-only".to_owned()),
                                                     on_commit: move |value| on_edit.call(PartInputEditRequest {
-                                                        identity: field_identity.clone(), schema: schema.clone(),
+                                                        identity: field_owner.clone(),
+                                                        board_id: field_board_id.clone(),
+                                                        part_id: field_part_id.clone(),
+                                                        definition_id: field_definition_id.clone(),
+                                                        generator_source: field_generator_source.clone(),
+                                                        schema: schema.clone(),
                                                         intent: PartInputIntent::GeneratorAnchor { name: field_name.clone(), axis: axis.to_owned(), value: Some(value) },
                                                     }),
                                                 }
                                                 if number.is_some() {
                                                     Button { disabled: read_only,
                                                         onclick: move |_| on_edit.call(PartInputEditRequest {
-                                                            identity: clear_identity.clone(), schema: clear_schema.clone(),
+                                                            identity: clear_owner.clone(),
+                                                            board_id: clear_board_id.clone(),
+                                                            part_id: clear_part_id.clone(),
+                                                            definition_id: clear_definition_id.clone(),
+                                                            generator_source: clear_generator_source.clone(),
+                                                            schema: clear_schema.clone(),
                                                             intent: PartInputIntent::GeneratorAnchor { name: clear_name.clone(), axis: axis.to_owned(), value: None },
                                                         }), "Clear {axis_upper(axis)}" }
                                                 }
@@ -583,21 +608,20 @@ fn axis_upper(axis: &str) -> &'static str {
 
 pub(super) fn input_resolver(request: PartInputEditRequest) -> EditResolver {
     EditResolver::new("pcb-part-settings", move |accepted: &AcceptedSnapshot| {
-        let identity = &request.identity;
-        let Some(projection) = project(&accepted.document, &identity.board_id, &identity.part_id)
+        let Some(projection) = project(&accepted.document, &request.board_id, &request.part_id)
         else {
             return Resolution::Retire(
                 "The part was deleted or no longer supports these controls.".into(),
             );
         };
         if projection.part.locked == Some(true)
-            || projection.definition.id != identity.definition_id
+            || projection.definition.id != request.definition_id
             || projection
                 .definition
                 .generator
                 .as_ref()
                 .map(|generator| &generator.source)
-                != identity.generator_source.as_ref()
+                != request.generator_source.as_ref()
         {
             return Resolution::Retire("The part is locked or its definition changed.".into());
         }
@@ -609,7 +633,7 @@ pub(super) fn input_resolver(request: PartInputEditRequest) -> EditResolver {
             let Some(part) = document
                 .parts
                 .iter_mut()
-                .find(|part| part.id == identity.part_id)
+                .find(|part| part.id == request.part_id)
             else {
                 return Resolution::Retire("The part was deleted.".into());
             };
@@ -621,7 +645,7 @@ pub(super) fn input_resolver(request: PartInputEditRequest) -> EditResolver {
             }
             part.generator_parameters = Some(parameters);
             Resolution::submit(
-                vec![identity.part_id.clone()],
+                vec![request.part_id.clone()],
                 EditOperation::ReplaceDocument {
                     document: Box::new(document),
                 },
@@ -640,9 +664,9 @@ pub(super) fn input_resolver(request: PartInputEditRequest) -> EditResolver {
                     return Resolution::Unchanged;
                 }
                 Resolution::submit(
-                    vec![identity.part_id.clone()],
+                    vec![request.part_id.clone()],
                     EditOperation::SetInputScanMode {
-                        part_id: identity.part_id.clone(),
+                        part_id: request.part_id.clone(),
                         mode: *mode,
                     },
                 )

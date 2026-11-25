@@ -1,4 +1,4 @@
-use super::GeneratorOwner;
+use super::GeneratorEditOwner;
 use crate::parts_custom_definition::replacement_commit;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{Asset, EditOperation, Net, PartDefinition, Pin};
@@ -112,7 +112,7 @@ fn remap_terminal_nets(
 /// cloned from the accepted document, so an Apply queued behind another edit never
 /// reverts it. Vanished or ineligible targets retire with a reason.
 pub fn generator_apply_resolver(
-    owner: GeneratorOwner,
+    owner: GeneratorEditOwner,
     candidate: PartDefinition,
     changed_parameters: BTreeSet<String>,
 ) -> EditResolver {
@@ -121,8 +121,8 @@ pub fn generator_apply_resolver(
         move |accepted: &AcceptedSnapshot| {
             let document = &accepted.document;
             // ADR-0005: the queued Apply rebases onto the accepted document —
-            // session + document via the ScopedOwner-backed guard, never token/revision.
-            if !owner.guard.matches_document(accepted)
+            // session + document via the ScopedOwner, never token/revision.
+            if !owner.owner.matches_document(accepted)
                 || candidate.id != owner.definition_id
                 || candidate.generator.as_ref().is_none_or(|generator| {
                     generator.source != owner.source || generator.version != owner.generator_version
@@ -146,7 +146,7 @@ pub fn generator_apply_resolver(
 /// `Asset` metadata, choosing an identity that is unique against the accepted assets at
 /// execution, and binds it into the generator parameters.
 pub fn generator_model_upload_resolver(
-    owner: GeneratorOwner,
+    owner: GeneratorEditOwner,
     candidate: PartDefinition,
     parameter: String,
     asset: Asset,
@@ -156,8 +156,8 @@ pub fn generator_model_upload_resolver(
         "parts-generator-settings",
         move |accepted: &AcceptedSnapshot| {
             let document = &accepted.document;
-            // ADR-0005: session + document via the ScopedOwner-backed guard.
-            if !owner.guard.matches_document(accepted)
+            // ADR-0005: session + document via the ScopedOwner.
+            if !owner.owner.matches_document(accepted)
                 || candidate.id != owner.definition_id
                 || candidate.generator.is_none()
             {
@@ -218,7 +218,7 @@ pub fn generator_model_upload_resolver(
 /// survives, and equality with the accepted document resolves `Unchanged`.
 fn generator_replacement(
     document: &boardstudio_model::model::ProjectDoc,
-    owner: &GeneratorOwner,
+    owner: &GeneratorEditOwner,
     candidate: &PartDefinition,
     changed_parameters: &BTreeSet<String>,
 ) -> Result<Resolution, String> {

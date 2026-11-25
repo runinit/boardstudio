@@ -2,17 +2,20 @@
 mod reassignment_owner;
 
 use crate::{physical_setup::SetupIntent, runtime::Runtime};
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Event, OperationId, Resolution};
+use boardstudio_application::{
+    AcceptedSnapshot, EditResolver, Event, OperationId, Resolution, Scope,
+};
 use boardstudio_model::model::{EditOperation, HardwareTopology, HardwareTransport, ProjectDoc};
 use boardstudio_web_catalogue::physical_setup::PreparedSetup;
+use boardstudio_web_ui_model::ScopedOwner;
 use dioxus::prelude::*;
 use reassignment_owner::expected_case_reassignment_owner;
-pub use reassignment_owner::{OwnerContext, OwnerIdentity};
+pub use reassignment_owner::{OwnerContext, PhysicalSetupOwner};
 use std::{future::Future, pin::Pin, rc::Rc};
 
 pub type ProposalFuture = Pin<Box<dyn Future<Output = Result<PreparedSetup, String>>>>;
 pub type ProposalPreparer = Rc<dyn Fn(ProjectDoc, SetupIntent) -> ProposalFuture>;
-pub type CurrentOwner = Rc<dyn Fn(&OwnerIdentity, bool) -> bool>;
+pub type CurrentOwner = Rc<dyn Fn(&PhysicalSetupOwner, bool) -> bool>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PhysicalSetupIntent {
@@ -56,14 +59,14 @@ pub struct PhysicalSetupProjection {
 pub struct PhysicalSetupMount {
     pub projection: PhysicalSetupProjection,
     pub busy: Signal<Option<OperationId>>,
-    project_owner: Option<OwnerIdentity>,
-    case_owner: Option<OwnerIdentity>,
+    project_owner: Option<PhysicalSetupOwner>,
+    case_owner: Option<PhysicalSetupOwner>,
     on_intent: EventHandler<PhysicalSetupRequest>,
 }
 
 #[derive(Clone)]
 struct PhysicalSetupRequest {
-    owner: OwnerIdentity,
+    owner: PhysicalSetupOwner,
     intent: PhysicalSetupIntent,
 }
 
@@ -90,7 +93,7 @@ struct OwnerActivity {
     is_current: CurrentOwner,
 }
 impl OwnerActivity {
-    fn matches(&self, owner: &OwnerIdentity, strict: bool) -> bool {
+    fn matches(&self, owner: &PhysicalSetupOwner, strict: bool) -> bool {
         (owner.context != OwnerContext::ProjectGuide || (self.project_active)())
             && (self.is_current)(owner, strict)
     }
@@ -99,7 +102,7 @@ impl OwnerActivity {
 #[derive(Clone)]
 struct OperationFeedback {
     operation_id: OperationId,
-    owner: OwnerIdentity,
+    owner: PhysicalSetupOwner,
     message: String,
 }
 pub fn use_controller(
@@ -220,15 +223,14 @@ enum CaseInstanceEdit {
 
 fn propose_case_instance_edit(
     accepted: &ProjectDoc,
-    owner: &OwnerIdentity,
+    owner: &PhysicalSetupOwner,
     edit: CaseInstanceEdit,
 ) -> Result<ProjectDoc, String> {
     if owner.context != OwnerContext::CaseInspector {
         return Err("Case assembly controls are unavailable in this workspace".into());
     }
     let instance_id = owner
-        .instance_id
-        .as_deref()
+        .instance_id()
         .ok_or_else(|| "Select a physical assembly before editing its PCB setup".to_string())?;
     let mut proposed = accepted.clone();
     let hardware = proposed
@@ -238,7 +240,7 @@ fn propose_case_instance_edit(
     let instance = hardware
         .instances
         .iter_mut()
-        .find(|instance| instance.id == instance_id && instance.board_id == owner.board_id)
+        .find(|instance| instance.id == instance_id && instance.board_id == owner.board_id())
         .ok_or_else(|| "The selected physical assembly changed; select it again".to_string())?;
     match edit {
         CaseInstanceEdit::PcbDesign(board_id) => {
@@ -259,7 +261,7 @@ fn current_source(
     runtime: &Runtime,
     generation: u64,
     context: OwnerContext,
-) -> Option<(AcceptedSnapshot, String, Option<String>, OwnerIdentity)> {
+) -> Option<(AcceptedSnapshot, String, Option<String>, PhysicalSetupOwner)> {
     let accepted = crate::pcb_wiring::ready_snapshot(runtime)?;
     let model = runtime.model();
     let (board_id, instance_id) = match context {
@@ -287,23 +289,27 @@ fn current_source(
     {
         return None;
     }
-    let identity = OwnerIdentity {
+    let owner = PhysicalSetupOwner {
         context,
-        session_epoch: accepted.session_epoch,
-        document_id: accepted.document.id.clone(),
-        board_id: board_id.clone(),
-        instance_id: instance_id.clone(),
-        token: accepted.token,
-        revision: accepted.document.revision,
-        generation,
+        owner: ScopedOwner::new(
+            Scope {
+                session_epoch: accepted.session_epoch,
+                document_id: accepted.document.id.clone(),
+                board_id: board_id.clone(),
+                instance_id: instance_id.clone(),
+            },
+            accepted.token,
+            accepted.document.revision,
+        )
+        .with_scope_generation(generation),
         scope_transition: None,
     };
-    Some((accepted, board_id, instance_id, identity))
+    Some((accepted, board_id, instance_id, owner))
 }
 
 fn project_setup(
     runtime: &Runtime,
-    case_owner: Option<&OwnerIdentity>,
+    case_owner: Option<&PhysicalSetupOwner>,
     feedback: Option<String>,
     project_feedback: Option<String>,
     busy: bool,
@@ -313,13 +319,13 @@ fn project_setup(
         .as_ref()
         .and_then(|document| document.hardware.as_ref());
     let case_instance = case_owner.and_then(|owner| {
-        let id = owner.instance_id.as_deref()?;
+        let id = owner.instance_id()?;
         let document = document.as_ref()?;
         let hardware = hardware?;
         let instance = hardware
             .instances
             .iter()
-            .find(|instance| instance.id == id && instance.board_id == owner.board_id)?;
+            .find(|instance| instance.id == id && instance.board_id == owner.board_id())?;
         Some(CaseInstanceProjection {
             name: instance.name.clone(),
             role: instance.role.clone(),
@@ -379,14 +385,14 @@ fn project_setup(
 
 fn setup_intent(
     document: &ProjectDoc,
-    owner: &OwnerIdentity,
+    owner: &PhysicalSetupOwner,
     intent: &PhysicalSetupIntent,
     seed: u64,
 ) -> Option<SetupIntent> {
     match intent {
         PhysicalSetupIntent::ProjectTopology(split) => Some(SetupIntent::Topology {
-            board_id: owner.board_id.clone(),
-            selected_instance_id: owner.instance_id.clone(),
+            board_id: owner.board_id().to_owned(),
+            selected_instance_id: owner.instance_id().map(str::to_owned),
             split: *split,
             new_primary_id: fresh_id(document, "physical-primary", seed),
             new_secondary_id: fresh_id(document, "physical-secondary", seed),
@@ -401,7 +407,7 @@ fn setup_intent(
 }
 
 fn setup_resolver(
-    owner: OwnerIdentity,
+    owner: PhysicalSetupOwner,
     intent: PhysicalSetupIntent,
     seed: u64,
     prepared: Result<PreparedSetup, String>,
@@ -415,7 +421,7 @@ fn setup_resolver(
             .document
             .boards
             .iter()
-            .any(|board| board.id == owner.board_id)
+            .any(|board| board.id == owner.board_id())
         {
             return Resolution::Retire("The PCB design was deleted.".into());
         }
@@ -457,7 +463,7 @@ fn setup_resolver(
             return Resolution::Unchanged;
         }
         Resolution::submit(
-            vec![owner.board_id.clone()],
+            vec![owner.board_id().to_owned()],
             EditOperation::ReplaceDocument {
                 document: Box::new(proposal),
             },
@@ -468,7 +474,7 @@ fn setup_resolver(
 fn navigate_after_setup(
     runtime: &Rc<Runtime>,
     accepted: &AcceptedSnapshot,
-    identity: &OwnerIdentity,
+    identity: &PhysicalSetupOwner,
     intent: &PhysicalSetupIntent,
     instance_selection: super::InstanceSelection,
     activity: &OwnerActivity,
@@ -476,9 +482,8 @@ fn navigate_after_setup(
 ) {
     let destination = match intent {
         PhysicalSetupIntent::CasePcbDesign(board_id) => identity
-            .instance_id
-            .as_ref()
-            .map(|id| (board_id.clone(), id.clone())),
+            .instance_id()
+            .map(|id| (board_id.clone(), id.to_owned())),
         PhysicalSetupIntent::ProjectTopology(_) => accepted
             .document
             .hardware
@@ -487,7 +492,7 @@ fn navigate_after_setup(
                 hardware
                     .instances
                     .iter()
-                    .find(|instance| instance.board_id == identity.board_id)
+                    .find(|instance| instance.board_id == identity.board_id())
             })
             .map(|instance| (instance.board_id.clone(), instance.id.clone())),
         _ => None,

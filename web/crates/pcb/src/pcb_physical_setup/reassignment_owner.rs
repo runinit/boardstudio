@@ -1,4 +1,6 @@
-use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};
+use boardstudio_application::{Scope, SnapshotToken};
+use boardstudio_web_ui_model::ScopedOwner;
+use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::scope_transition::ScopeTransition;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7,72 +9,109 @@ pub enum OwnerContext {
     CaseInspector,
 }
 
+/// Accepted-owner identity for physical assembly setup, backed by
+/// [`ScopedOwner`]. The case/setup scope (session, document, board and
+/// optional instance) plus snapshot token, revision and scope generation
+/// live in `owner`; `context` selects the guide vs. inspector admission
+/// path and `scope_transition` carries the accepted board reassignment.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OwnerIdentity {
+pub struct PhysicalSetupOwner {
     pub context: OwnerContext,
-    pub session_epoch: SessionEpoch,
-    pub document_id: String,
-    pub board_id: String,
-    pub instance_id: Option<String>,
-    pub token: SnapshotToken,
-    pub revision: u64,
-    pub generation: u64,
+    pub owner: ScopedOwner,
     pub scope_transition: Option<ScopeTransition>,
 }
 
+impl PhysicalSetupOwner {
+    pub fn board_id(&self) -> &str {
+        &self.owner.scope.board_id
+    }
+
+    pub fn instance_id(&self) -> Option<&str> {
+        self.owner.scope.instance_id.as_deref()
+    }
+
+    /// Case-inspector setup context admission: the inspector context,
+    /// the Case workspace, and a live scope on the same session, document
+    /// and board (plus the same instance when `strict`).
+    pub fn case_context_is_current(
+        &self,
+        workspace: Workspace,
+        live_scope: Option<&Scope>,
+        strict: bool,
+    ) -> bool {
+        self.context == OwnerContext::CaseInspector
+            && workspace == Workspace::Case
+            && live_scope.is_some_and(|scope| {
+                scope.session_epoch == self.owner.scope.session_epoch
+                    && scope.document_id == self.owner.scope.document_id
+                    && scope.board_id == self.owner.scope.board_id
+                    && (!strict || scope.instance_id == self.owner.scope.instance_id)
+            })
+    }
+}
+
 pub(super) fn expected_case_reassignment_owner(
-    owner: &OwnerIdentity,
+    owner: &PhysicalSetupOwner,
     target_board_id: &str,
     accepted_token: SnapshotToken,
     current_generation: u64,
-) -> Option<OwnerIdentity> {
-    if owner.context != OwnerContext::CaseInspector || target_board_id == owner.board_id {
+) -> Option<PhysicalSetupOwner> {
+    if owner.context != OwnerContext::CaseInspector || target_board_id == owner.board_id() {
         return None;
     }
-    let instance_id = owner.instance_id.clone()?;
-    let next_generation = owner.generation.checked_add(1)?;
+    let instance_id = owner.instance_id()?.to_owned();
+    let generation = owner.owner.scope_generation?;
+    let next_generation = generation.checked_add(1)?;
     if current_generation != next_generation {
         return None;
     }
-    let previous_scope = Scope {
-        session_epoch: owner.session_epoch,
-        document_id: owner.document_id.clone(),
-        board_id: owner.board_id.clone(),
-        instance_id: Some(instance_id),
-    };
+    let previous_scope = owner.owner.scope.clone();
+    debug_assert_eq!(
+        previous_scope.instance_id.as_deref(),
+        Some(instance_id.as_str())
+    );
     let next_scope = Scope {
         instance_id: None,
         ..previous_scope.clone()
     };
     let transition = ScopeTransition {
         previous_scope: Some(previous_scope),
-        previous_token: Some(owner.token),
-        next_scope: Some(next_scope),
+        previous_token: Some(owner.owner.token),
+        next_scope: Some(next_scope.clone()),
         next_token: Some(accepted_token),
-        previous_generation: owner.generation,
+        previous_generation: generation,
         next_generation,
     };
-    let mut current_owner = owner.clone();
-    current_owner.instance_id = None;
-    current_owner.generation = next_generation;
-    current_owner.scope_transition = Some(transition);
-    Some(current_owner)
+    Some(PhysicalSetupOwner {
+        context: owner.context,
+        // The reassigned owner keeps the pre-navigation snapshot token and
+        // revision: it only bridges the accepted board reassignment before
+        // the next render captures a fresh owner from the new snapshot.
+        owner: ScopedOwner::new(next_scope, owner.owner.token, owner.owner.revision)
+            .with_scope_generation(next_generation),
+        scope_transition: Some(transition),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boardstudio_application::SessionEpoch;
 
-    fn owner() -> OwnerIdentity {
-        OwnerIdentity {
+    fn owner() -> PhysicalSetupOwner {
+        PhysicalSetupOwner {
             context: OwnerContext::CaseInspector,
-            session_epoch: SessionEpoch(3),
-            document_id: "project".into(),
-            board_id: "board-a".into(),
-            instance_id: Some("right-half".into()),
-            token: SnapshotToken(41),
-            revision: 8,
-            generation: 12,
+            owner: ScopedOwner::new(
+                Scope {
+                    session_epoch: SessionEpoch(3),
+                    document_id: "project".into(),
+                    board_id: "board-a".into(),
+                    instance_id: Some("right-half".into()),
+                },
+                SnapshotToken(41),
+                8,
+            )
+            .with_scope_generation(12),
             scope_transition: None,
         }
     }
@@ -84,6 +123,10 @@ mod tests {
         let normalized_owner =
             expected_case_reassignment_owner(&owner, "board-b", accepted_token, 13)
                 .expect("one accepted scope normalization advances generation once");
+        // The reassignment clears the instance while keeping session/document/board.
+        assert_eq!(normalized_owner.instance_id(), None);
+        assert_eq!(normalized_owner.board_id(), "board-a");
+        assert_eq!(normalized_owner.owner.scope_generation, Some(13));
         let expected = normalized_owner
             .scope_transition
             .as_ref()
@@ -92,7 +135,7 @@ mod tests {
         assert!(expected.matches_current(Some(expected), Some(accepted_token), 13));
 
         let mut user_cleared = expected.clone();
-        user_cleared.next_token = Some(owner.token);
+        user_cleared.next_token = Some(owner.owner.token);
         assert!(!expected.matches_current(Some(&user_cleared), Some(accepted_token), 13));
 
         let mut user_navigated = expected.clone();
@@ -105,5 +148,22 @@ mod tests {
         });
         assert!(!expected.matches_current(Some(&user_navigated), Some(accepted_token), 13));
         assert!(!expected.matches_current(Some(expected), Some(accepted_token), 12));
+    }
+
+    #[test]
+    fn case_context_admission_requires_inspector_context_and_case_workspace() {
+        let owner = owner();
+        let scope = owner.owner.scope.clone();
+        assert!(owner.case_context_is_current(Workspace::Case, Some(&scope), true));
+        assert!(!owner.case_context_is_current(Workspace::Layout, Some(&scope), true));
+        assert!(!owner.case_context_is_current(Workspace::Case, None, true));
+        let mut other_board = scope.clone();
+        other_board.board_id = "board-b".into();
+        assert!(!owner.case_context_is_current(Workspace::Case, Some(&other_board), false));
+        // Non-strict admission tolerates an instance change; strict does not.
+        let mut other_instance = scope.clone();
+        other_instance.instance_id = Some("left-half".into());
+        assert!(owner.case_context_is_current(Workspace::Case, Some(&other_instance), false));
+        assert!(!owner.case_context_is_current(Workspace::Case, Some(&other_instance), true));
     }
 }

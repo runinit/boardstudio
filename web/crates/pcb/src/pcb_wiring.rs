@@ -39,7 +39,7 @@ pub use crate::firmware_position_projection::{
 use crate::runtime::Runtime;
 pub(crate) use mode::ready_snapshot;
 use part_connections::PartNetIntent;
-pub use part_input_settings::{PartInputEditRequest, PartInputIdentity, PartInputIntent};
+pub use part_input_settings::{PartInputEditRequest, PartInputIntent};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PartNetEditAction {

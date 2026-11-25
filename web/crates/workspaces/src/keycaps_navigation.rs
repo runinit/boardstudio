@@ -56,7 +56,7 @@ pub fn focused_finding_for_admitted_route(
 
 pub struct NavigationAdmission<'a> {
     pub current_workspace: Workspace,
-    pub owner: OwnerIdentity<'a>,
+    pub owner: &'a ScopedOwner,
     pub live_scope: Option<&'a Scope>,
     pub live_generation: u64,
     pub accepted: &'a AcceptedNavigationSource,
@@ -79,24 +79,15 @@ pub enum RouteAction {
     FocusInspector,
 }
 
-#[derive(Clone, Copy)]
-pub struct OwnerIdentity<'a> {
-    pub scope: &'a Scope,
-    pub generation: u64,
-}
-
 pub fn request_owner_is_current(
     workspace: Workspace,
-    owner: OwnerIdentity<'_>,
+    owner: &ScopedOwner,
     live_scope: Option<&Scope>,
     live_generation: u64,
     request_scope: &Scope,
 ) -> bool {
-    ScopedOwner::lineage(owner.scope.clone())
-        .with_scope_generation(owner.generation)
-        .with_workspace(Workspace::Keycaps)
-        .matches_lineage(live_scope, Some(live_generation), Some(workspace))
-        && request_scope == owner.scope
+    owner.matches_lineage(live_scope, Some(live_generation), Some(workspace))
+        && request_scope == &owner.scope
 }
 
 pub fn route_effects(

@@ -119,7 +119,13 @@ pub(super) fn part_pointer_down(
         if request.scope != scope
             || request.token != accepted_token
             || request.generation != generation
-            || !pcb_owner_is_current(&runtime, workspace, &adapter, &owner)
+            || !selection::workspace_owner_is_current(
+                &runtime,
+                workspace,
+                &adapter,
+                &owner,
+                Workspace::Pcb,
+            )
             || !instance_selection.is_current(&runtime.model())
             || canvas_interaction.current().is_some()
             || runtime.model().gesture.is_some()
