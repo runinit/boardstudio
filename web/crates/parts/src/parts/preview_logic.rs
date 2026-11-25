@@ -1,6 +1,5 @@
-use crate::footprint_graphics::{Graphic, Shape};
+use crate::footprint_graphics::Graphic;
 use boardstudio_application::{Scope, SnapshotToken};
-use boardstudio_model::matrix::splay::rotate;
 use boardstudio_model::model::{EnvelopeOrigin, Pad, PartDefinition, Side, Vec2};
 use std::{
     cell::{Cell, RefCell},
@@ -31,25 +30,11 @@ pub(crate) struct PreviewGeometry {
     pub(crate) side: Side,
 }
 
+/// Centered rectangle corner points for keycap/courtyard outlines, shared with
+/// the SVG preview: delegates to [`footprint_graphics::rectangle_points`] so the
+/// library envelope and the keycap outline use one implementation.
 pub(crate) fn rectangle_points(size: Vec2) -> Vec<Vec2> {
-    vec![
-        Vec2 {
-            x: -size.x / 2.0,
-            y: -size.y / 2.0,
-        },
-        Vec2 {
-            x: size.x / 2.0,
-            y: -size.y / 2.0,
-        },
-        Vec2 {
-            x: size.x / 2.0,
-            y: size.y / 2.0,
-        },
-        Vec2 {
-            x: -size.x / 2.0,
-            y: size.y / 2.0,
-        },
-    ]
+    crate::footprint_graphics::rectangle_points(size)
 }
 
 pub(crate) fn preview_layers(
@@ -196,73 +181,17 @@ pub(crate) fn recipe_view_box(members: &[PreviewGeometry]) -> Option<String> {
     ))
 }
 
-#[derive(Default)]
-struct Bounds {
-    min_x: f64,
-    min_y: f64,
-    max_x: f64,
-    max_y: f64,
-    has_point: bool,
-}
-
-impl Bounds {
-    fn include_transformed(&mut self, x: f64, y: f64, at: Vec2, degrees: f64) {
-        let point = rotate(Vec2 { x, y }, degrees, Vec2::default());
-        self.include(at.x + point.x, at.y + point.y);
-    }
-
-    fn include(&mut self, x: f64, y: f64) {
-        if !x.is_finite() || !y.is_finite() {
-            return;
-        }
-        if !self.has_point {
-            self.min_x = x;
-            self.min_y = y;
-            self.max_x = x;
-            self.max_y = y;
-            self.has_point = true;
-            return;
-        }
-        self.min_x = self.min_x.min(x);
-        self.min_y = self.min_y.min(y);
-        self.max_x = self.max_x.max(x);
-        self.max_y = self.max_y.max(y);
-    }
-
-    fn finish(&self) -> Option<(f64, f64, f64, f64)> {
-        self.has_point
-            .then_some((self.min_x, self.min_y, self.max_x, self.max_y))
-    }
-}
+/// Axis-aligned 2D bounding accumulator for footprint graphics, pads and
+/// outlines, shared with the SVG preview: an alias of
+/// [`footprint_graphics::Bounds2D`] so pad corners, graphics and the origin
+/// point accumulate identically on both targets.
+type Bounds = crate::footprint_graphics::Bounds2D;
 
 fn include_graphic_bounds(bounds: &mut Bounds, graphic: &Graphic) {
-    let include = |bounds: &mut Bounds, point: &crate::footprint_graphics::Point| {
-        // `footprint_forms::point` already converts native Y into the preview
-        // frame. GraphicElement consumes that value under the one outer flip;
-        // use the same point here rather than applying a second conversion.
-        bounds.include(point.0, point.1);
-    };
-    match &graphic.shape {
-        Shape::Line(start, end) | Shape::Rect(start, end) => {
-            include(bounds, start);
-            include(bounds, end);
-        }
-        Shape::Arc(start, middle, end) => {
-            include(bounds, start);
-            include(bounds, middle);
-            include(bounds, end);
-        }
-        Shape::Circle(center, radius) => {
-            bounds.include(center.0 - radius, center.1 - radius);
-            bounds.include(center.0 + radius, center.1 + radius);
-        }
-        Shape::Polygon(points, _) => {
-            for point in points {
-                include(bounds, point);
-            }
-        }
-        Shape::Text(at, _) => include(bounds, at),
-    }
+    // `footprint_forms::point` already converts native Y into the preview
+    // frame. GraphicElement consumes that value under the one outer flip;
+    // use the same point here rather than applying a second conversion.
+    bounds.include_graphic(graphic)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -364,18 +293,11 @@ pub(super) fn visible_hidden(definition_id: &str, visibility: &Visibility) -> BT
     }
 }
 
-pub(super) fn drill_class(pad: &Pad) -> &'static str {
-    if pad.plated == Some(false) {
-        "fill-canvas stroke-geometry-outline stroke-[0.1] is-mechanical"
-    } else {
-        "fill-canvas stroke-geometry-outline stroke-[0.1]"
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::test_fixtures::{definition, pad};
     use super::*;
+    use crate::footprint_graphics::Shape;
     use boardstudio_application::SessionEpoch;
     use boardstudio_model::model::{EnvelopeSource, Side};
     #[test]
@@ -469,16 +391,17 @@ mod tests {
 
     #[test]
     fn non_plated_drills_keep_the_mechanical_hole_class() {
+        use crate::footprint_graphics::pad_drill_class;
         let mut mechanical = pad("NPTH", Side::Front, Some(1.0));
         mechanical.plated = Some(false);
         let plated = pad("PTH", Side::Front, Some(1.0));
         assert!(
-            drill_class(&mechanical)
+            pad_drill_class(&mechanical)
                 .split_whitespace()
                 .any(|class| class == "is-mechanical")
         );
         assert!(
-            !drill_class(&plated)
+            !pad_drill_class(&plated)
                 .split_whitespace()
                 .any(|class| class == "is-mechanical")
         );

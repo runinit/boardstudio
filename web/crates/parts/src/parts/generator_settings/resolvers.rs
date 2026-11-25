@@ -120,7 +120,9 @@ pub fn generator_apply_resolver(
         "parts-generator-settings",
         move |accepted: &AcceptedSnapshot| {
             let document = &accepted.document;
-            if accepted.document.id != owner.guard.document_id
+            // ADR-0005: the queued Apply rebases onto the accepted document —
+            // session + document via the ScopedOwner-backed guard, never token/revision.
+            if !owner.guard.matches_document(accepted)
                 || candidate.id != owner.definition_id
                 || candidate.generator.as_ref().is_none_or(|generator| {
                     generator.source != owner.source || generator.version != owner.generator_version
@@ -154,7 +156,8 @@ pub fn generator_model_upload_resolver(
         "parts-generator-settings",
         move |accepted: &AcceptedSnapshot| {
             let document = &accepted.document;
-            if accepted.document.id != owner.guard.document_id
+            // ADR-0005: session + document via the ScopedOwner-backed guard.
+            if !owner.guard.matches_document(accepted)
                 || candidate.id != owner.definition_id
                 || candidate.generator.is_none()
             {

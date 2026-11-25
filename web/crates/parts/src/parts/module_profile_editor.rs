@@ -11,10 +11,11 @@ use boardstudio_model::model::{
     CaseOpening, EditOperation, EncoderDriver, HardwareOutput, ModuleDefinition, ModuleVolume,
     PartModel, RotaryProfile, Vec2,
 };
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, TOUCH_CLS, TextCommitField, ToggleField,
 };
+use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -111,17 +112,28 @@ fn module_profile_owner_is_current(
     selection_generation: u64,
     workspace: &Signal<Workspace>,
 ) -> Option<AcceptedSnapshot> {
-    let snapshot = runtime.model().accepted?;
-    owner
-        .is_current(
-            &snapshot,
-            runtime.scope(),
-            selected(),
-            Some(selection_generation),
+    let live = runtime.model().accepted?;
+    if selected() != owner.selection {
+        return None;
+    }
+    if owner
+        .selection_generation
+        .is_some_and(|generation| generation != selection_generation)
+    {
+        return None;
+    }
+    // ADR-0005: session + document + scope lineage via ScopedOwner, never the
+    // snapshot token or revision, so queued profile saves resolve against
+    // whatever document is accepted when they run.
+    let scoped: ScopedOwner = owner.scoped_owner(live.token, live.document.revision);
+    scoped
+        .is_document_current(
+            runtime.scope().as_ref(),
+            Some(&live),
             None,
             Some(workspace()),
         )
-        .then_some(snapshot)
+        .then_some(live)
 }
 
 fn module_profile_resolver(
@@ -135,9 +147,7 @@ fn module_profile_resolver(
     EditResolver::new(
         "parts-module-profile",
         move |snapshot: &AcceptedSnapshot| {
-            if snapshot.session_epoch != owner.session_epoch
-                || snapshot.document.id != owner.document_id
-            {
+            if !owner.matches_document(snapshot) {
                 return Resolution::Retire("The selected module's project changed.".into());
             }
             let resolve = || -> Result<ModuleDefinition, String> {
@@ -271,13 +281,14 @@ pub fn ModuleProfileEditor(
     let mut rotary_dirty = use_signal(|| false);
     let mut shape = use_signal(ModuleVolumeDraft::default);
     let mut reviewed = use_signal(|| false);
-    let mut failure = use_signal(|| None::<String>);
+    let commit: ScopedCommit = use_scoped_commit(runtime.clone());
     let mut error = use_signal(|| None::<ModuleProfileError>);
     let draft_owner = owner.clone();
     let mut processed_owner = use_signal(|| None);
     use_effect(use_reactive((&draft_owner,), {
         let baseline = baseline.clone();
         let baseline_rotary = baseline_rotary.clone();
+        let commit = commit.clone();
         move |(next_owner,)| {
             if processed_owner.peek().as_ref() == Some(&next_owner) {
                 return;
@@ -288,7 +299,7 @@ pub fn ModuleProfileEditor(
             profile_dirty.set(false);
             rotary_dirty.set(false);
             error.set(None);
-            failure.set(None);
+            commit.clear_error();
         }
     }));
     use_effect(use_reactive((&baseline, &baseline_rotary), {
@@ -317,7 +328,7 @@ pub fn ModuleProfileEditor(
     let visible_error = error()
         .filter(|feedback| feedback.owner == owner && current_owner.is_some())
         .map(|feedback| feedback.message)
-        .or_else(|| current_owner.as_ref().and_then(|_| failure()));
+        .or_else(|| current_owner.as_ref().and_then(|_| commit.error()));
     let runtime_for_add = runtime.clone();
     let add_volume = {
         let mut draft = draft;
@@ -432,21 +443,20 @@ pub fn ModuleProfileEditor(
         let rotary = rotary;
         let mut rotary = rotary;
         let mut draft = draft;
-        let mut failure = failure;
         let mut error = error;
         let selected = selected;
+        let commit = commit.clone();
         move |rotary_override: Option<Option<RotaryProfile>>| {
-            if module_profile_owner_is_current(
+            let live = match module_profile_owner_is_current(
                 &runtime,
                 &owner,
                 &selected,
                 selection_generation(),
                 &workspace,
-            )
-            .is_none()
-            {
-                return;
-            }
+            ) {
+                Some(live) => live,
+                None => return,
+            };
             let rotary_override = match rotary_override {
                 Some(_) => match rotary_profile_from_draft(&rotary()) {
                     Ok(profile) => Some(Some(profile)),
@@ -474,7 +484,18 @@ pub fn ModuleProfileEditor(
                 rotary_override,
                 reviewed,
             );
-            let result = runtime.commit("parts-module-profile", resolver);
+            // ADR-0005 document-scoped commit: the profile save resolves against
+            // whatever document is accepted when it runs, surviving revision advances.
+            let scoped: ScopedOwner = owner.scoped_owner(live.token, live.document.revision);
+            commit.commit_for_document_owner(
+                &scoped,
+                runtime.scope().as_ref(),
+                None,
+                Some(workspace()),
+                "parts-module-profile",
+                None,
+                || resolver,
+            );
             let accepted = runtime.model().accepted.and_then(|snapshot| {
                 snapshot
                     .document
@@ -497,7 +518,6 @@ pub fn ModuleProfileEditor(
                 }
             }
             error.set(None);
-            failure.set(result.err());
         }
     });
 
