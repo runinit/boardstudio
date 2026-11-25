@@ -1,52 +1,58 @@
 use super::*;
+use boardstudio_application::SessionEpoch;
 
 pub(crate) struct SetupProjectNameEdit {
-    pub(crate) draft: Signal<Option<(String, String)>>,
-    pub(crate) failure: Signal<Option<String>>,
+    draft: Signal<Option<(SessionEpoch, String, String)>>,
+    failure: Signal<Option<(SessionEpoch, String, String)>>,
     pub(crate) on_change: Callback<String>,
     pub(crate) on_commit: Callback<()>,
 }
 
+impl SetupProjectNameEdit {
+    pub(crate) fn name_value(
+        &self,
+        epoch: SessionEpoch,
+        project_id: &str,
+        accepted_name: &str,
+    ) -> String {
+        self.draft
+            .read()
+            .as_ref()
+            .filter(|(e, id, _)| *e == epoch && id == project_id)
+            .map(|(_, _, name)| name.clone())
+            .unwrap_or_else(|| accepted_name.to_owned())
+    }
+
+    pub(crate) fn failure_message(
+        &self,
+        epoch: SessionEpoch,
+        project_id: &str,
+    ) -> Option<String> {
+        self.failure
+            .read()
+            .as_ref()
+            .filter(|(e, id, _)| *e == epoch && id == project_id)
+            .map(|(_, _, msg)| msg.clone())
+    }
+}
+
 pub(crate) fn use_setup_project_name(runtime: Rc<Runtime>) -> SetupProjectNameEdit {
     let store = boardstudio_web_ui_model::use_app_store();
-    let meta = *store.snapshot_meta.read();
-    let doc = store.document.read().clone();
-    let owner = meta
-        .zip(doc.as_ref())
-        .map(|(m, d)| (m.session_epoch, d.id.clone()));
-    let accepted_name = doc.as_ref().map(|d| (d.id.clone(), d.name.clone()));
-    let mut draft = use_signal(|| accepted_name.clone());
-    let mut dirty = use_signal(|| false);
-    let mut failure = use_signal(|| None::<String>);
-    let mut prev_owner = use_signal(|| owner.clone());
-    use_effect(use_reactive(
-        (&owner, &accepted_name),
-        move |(owner, name)| {
-            let changed = *prev_owner.peek() != owner;
-            prev_owner.set(owner);
-            if changed || !*dirty.peek() {
-                draft.set(name);
-                dirty.set(false);
-            }
-            if changed {
-                failure.set(None);
-            }
-        },
-    ));
+    let mut draft = use_signal(|| None::<(SessionEpoch, String, String)>);
+    let mut failure = use_signal(|| None::<(SessionEpoch, String, String)>);
+    let current_owner = move || {
+        let meta = *store.snapshot_meta.peek();
+        let doc_id = store.document.peek().as_ref().map(|d| d.id.clone());
+        meta.zip(doc_id).map(|(m, id)| (m.session_epoch, id))
+    };
     let on_change = use_callback(move |name: String| {
-        if let Some((_, id)) = prev_owner.peek().as_ref() {
-            let id = id.clone();
+        if let Some((epoch, id)) = current_owner() {
             failure.set(None);
-            dirty.set(true);
-            draft.set(Some((id, name)));
+            draft.set(Some((epoch, id, name)));
         }
     });
     let on_commit = use_callback(move |_| {
-        if !dirty() {
-            return;
-        }
-        dirty.set(false);
-        let Some((epoch, id)) = prev_owner.peek().as_ref().cloned() else {
+        let Some((epoch, id, raw)) = draft.peek().clone() else {
             return;
         };
         let Some((cur_epoch, cur_id, cur_name)) = runtime.with_model(|m| {
@@ -54,31 +60,24 @@ pub(crate) fn use_setup_project_name(runtime: Rc<Runtime>) -> SetupProjectNameEd
                 .as_ref()
                 .map(|a| (a.session_epoch, a.document.id.clone(), a.document.name.clone()))
         }) else {
+            draft.set(None);
             return;
         };
         if cur_epoch != epoch || cur_id != id {
+            draft.set(None);
             return;
         }
-        let proposed = draft()
-            .filter(|(pid, _)| pid == &id)
-            .map(|(_, n)| n.trim().to_owned())
-            .unwrap_or_default();
-        if proposed.is_empty() {
-            draft.set(Some((id, cur_name)));
+        let proposed = raw.trim().to_owned();
+        if proposed.is_empty() || proposed == cur_name {
+            draft.set(None);
             return;
         }
         let res = runtime.commit(
             "setup-project-name",
             boardstudio_application::EditResolver::rename_project("setup-project-name", proposed),
         );
-        if let Some((acc_id, acc_name)) = runtime.with_model(|m| {
-            m.accepted
-                .as_ref()
-                .map(|a| (a.document.id.clone(), a.document.name.clone()))
-        }) {
-            draft.set(Some((acc_id, acc_name)));
-        }
-        failure.set(res.err());
+        draft.set(None);
+        failure.set(res.err().map(|msg| (epoch, id, msg)));
     });
     SetupProjectNameEdit {
         draft,

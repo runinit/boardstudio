@@ -34,12 +34,12 @@ pub(in crate::presentation) fn use_layout_canvas(
         findings: use_context::<finding_navigation::FindingNavigator>(),
     };
     let layout_assembly_3d = contexts.layout_state.assembly_3d();
-    let focused_keycaps_finding = contexts.findings.focused_finding();
+    let focused_keycaps_finding = contexts.findings.current_focused_finding();
     if layout_assembly_3d() {
         return rsx! {
             keycaps_viewer::KeycapsAssemblyViewer {
                 on_mounted_module_pick: Some(frame.select_module),
-                focused_finding: focused_keycaps_finding(),
+                focused_finding: focused_keycaps_finding,
             }
         };
     }
@@ -493,7 +493,7 @@ fn finding_marker_draft(
     let render_scope = frame.scope.clone();
     let snapshot = &frame.snapshot;
     let model = frame.model.as_ref();
-    let focused_keycaps_finding = findings.focused_finding();
+    let focused_keycaps_finding = findings.current_focused_finding();
     let outline_inspector = &frame.layout_services().outline_inspector;
     let outline_overlay_key = &overlay.outline_overlay_key;
     let outline_snap_settings = &overlay.outline_snap_settings;
@@ -511,7 +511,7 @@ fn finding_marker_draft(
             token: Some(snapshot.token),
             revision: Some(snapshot.document.revision),
             active_board_id: model.active_board_id.clone(),
-            finding: focused_keycaps_finding(),
+            finding: focused_keycaps_finding,
             markers: Rc::from(snapshot.scene.finding_markers.clone()),
         }
         if let Some(projection) = outline_inspector.clone().filter(|projection| (projection.ui.drawing_operation)().is_some()) {

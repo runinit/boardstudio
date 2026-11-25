@@ -134,6 +134,7 @@ pub(in crate::presentation) fn EditorSession() -> Element {
         store.runtime(),
         &cam.placement.part_placement,
         &state.matrix_pair.matrix_placement,
+        &state.matrix_pair.mirrored_pair,
     );
     let session_selected_tree_context =
         workspace_composition::current_tree_context(&state.adapter, model, &render_scope);
@@ -199,11 +200,8 @@ pub(in crate::presentation) fn EditorSession() -> Element {
         layout_input.keyboard.set(Some(layout_keyboard));
         layout_input.cancel_placement.set(Some(cancel_placement));
     });
-    use_effect(move || {
+    use_effect(use_reactive((&snapshot.token,), move |_| {
         let _ = interaction.version();
-        layout_input::focus_workbench_if_body();
-    });
-    use_effect(use_reactive((&snapshot.token,), |_| {
         layout_input::focus_workbench_if_body();
     }));
     use_drop(move || {
@@ -375,7 +373,9 @@ pub(in crate::presentation) fn EditorSession() -> Element {
                         full_case_settings: guide.full_case_settings,
                         active_workspace: state.active_workspace,
                         mechanical_settings: &mechanical_settings,
-                        guide_name_failure: state.guide_name_edit.failure,
+                        guide_name_failure: state
+                            .guide_name_edit
+                            .failure_message(snapshot.session_epoch, &views.document.id),
                         guide_stage_readiness: guide.guide_stage_readiness,
                         guide_stage_detail: guide.guide_stage_detail,
                         name_value: guide.name_value,

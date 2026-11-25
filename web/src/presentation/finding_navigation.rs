@@ -104,14 +104,7 @@ pub(crate) fn use_finding_navigator(
     let pending_layout_fit = use_signal(|| None);
     let fit = use_signal(|| None);
     let alive = keycaps_navigation::use_navigation_lifetime();
-    keycaps_finding_marker::use_retire_stale_finding(
-        focused_finding,
-        layout_owner.workspace,
-        layout_owner.scope.clone(),
-        layout_owner.token,
-        layout_owner.revision,
-        active_board_id,
-    );
+    let _ = active_board_id;
     let navigator = FindingNavigator {
         runtime: store.runtime(),
         adapter,
@@ -146,8 +139,23 @@ impl FindingNavigator {
     pub(crate) fn return_target(&self) -> Signal<Option<LayoutFindingReturnTarget>> {
         self.layout_findings.return_target
     }
-    pub(crate) fn focused_finding(&self) -> Signal<Option<keycaps_finding_marker::FocusedFinding>> {
-        self.focused_finding
+    pub(crate) fn current_focused_finding(&self) -> Option<keycaps_finding_marker::FocusedFinding> {
+        let owner = self.rendered_owner();
+        let active_board_id = owner
+            .scope
+            .as_ref()
+            .map(|s| s.board_id.as_str())
+            .unwrap_or_default();
+        (self.focused_finding)().filter(|f| {
+            keycaps_finding_marker::is_current_finding(
+                f,
+                owner.workspace,
+                owner.scope.as_ref(),
+                owner.token,
+                owner.revision,
+                active_board_id,
+            )
+        })
     }
 
     pub(crate) fn keycaps_fit(&self) -> Signal<Option<finding_navigation::KeycapsFitState>> {

@@ -15,6 +15,7 @@ use wasm_bindgen::JsCast;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PaletteState {
     pub open: Signal<bool>,
+    query: Signal<String>,
     opener: Signal<Option<web_sys::HtmlElement>>,
     pending: Signal<Option<Command>>,
 }
@@ -22,6 +23,7 @@ pub(super) struct PaletteState {
 pub(super) fn use_palette_state() -> PaletteState {
     PaletteState {
         open: use_signal(|| false),
+        query: use_signal(String::new),
         opener: use_signal(|| None),
         pending: use_signal(|| None),
     }
@@ -38,6 +40,9 @@ impl PaletteState {
             .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
         self.opener.set(active.clone());
         self.pending.set(None);
+        if !self.query.peek().is_empty() {
+            self.query.set(String::new());
+        }
         if let Some(el) = active
             && matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT")
         {
@@ -52,6 +57,9 @@ impl PaletteState {
         }
         self.pending.set(command);
         self.open.set(false);
+        if !self.query.peek().is_empty() {
+            self.query.set(String::new());
+        }
         let opener = (self.opener)();
         spawn(async move {
             gloo_timers::future::TimeoutFuture::new(0).await;
@@ -72,13 +80,8 @@ impl PaletteState {
 pub(super) fn CommandPalette(state: PaletteState) -> Element {
     let registry = use_context::<CommandRegistry>();
     let browser = use_context::<super::library::ProjectBrowserState>().0;
-    let mut query = use_signal(String::new);
+    let mut query = state.query;
     let open = (state.open)();
-    use_effect(move || {
-        if !(state.open)() {
-            query.set(String::new());
-        }
-    });
     let _palette_guard = use_hook(move || {
         Rc::new(
             web_sys::window()

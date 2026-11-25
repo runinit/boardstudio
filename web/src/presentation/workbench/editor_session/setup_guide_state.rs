@@ -286,19 +286,6 @@ pub(super) fn use_guide_overlays(input: GuideOverlaysInput<'_>) -> GuideOverlays
     }
 }
 
-pub(super) fn guide_name_fields(
-    guide_name_draft: Signal<Option<(String, String)>>,
-    document: std::sync::Arc<boardstudio_core::model::ProjectDoc>,
-    on_change: Callback<String>,
-    on_commit: Callback<()>,
-) -> (String, Callback<String>, Callback<()>) {
-    let name_value = guide_name_draft()
-        .filter(|(project_id, _)| project_id == &document.id)
-        .map(|(_, name)| name)
-        .unwrap_or_else(|| document.name.clone());
-    (name_value, on_change, on_commit)
-}
-
 pub(super) struct OnStageChangeArgs {
     pub setup_state_for_stage: setup_workspace::SetupWorkspaceState,
     pub guide_project_id: String,
@@ -474,7 +461,6 @@ pub(super) fn use_setup_guide<'a>(
     let current_scope = &state.view.current_scope;
     let parts_selection = state.view.parts_selection;
     let layout_assembly_3d = state.layout_state.assembly_3d();
-    let guide_name_draft = state.guide_name_edit.draft;
     let guide_name_edit = &state.guide_name_edit;
     let setup_state = state.setup_state;
     let requested_workspace_panel = state.requested_workspace_panel;
@@ -530,9 +516,8 @@ pub(super) fn use_setup_guide<'a>(
         guide_preferences,
         workspace,
     });
-    let (name_value, on_name_change, on_name_commit) = guide_name_fields(
-        guide_name_draft,
-        document.clone(),
+    let (name_value, on_name_change, on_name_commit) = (
+        guide_name_edit.name_value(snapshot.session_epoch, &document.id, &document.name),
         guide_name_edit.on_change,
         guide_name_edit.on_commit,
     );

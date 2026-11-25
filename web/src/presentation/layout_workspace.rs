@@ -291,29 +291,18 @@ pub(super) fn LayoutInspector() -> Element {
     let store = use_app_store();
     let interaction = use_context::<LayoutInteraction>();
     let mut key_size_open = use_signal(|| true);
-    let mut matrix_relationship_escape_target = use_signal(|| None::<objects::TreeSelectRequest>);
+    let matrix_relationship_escape_target = use_signal(|| None::<objects::TreeSelectRequest>);
     let component_owner = ctx
         .component_inspector
         .as_ref()
         .map(|projection| projection.owner.clone());
     let board_inspector_visible = ctx.board_inspector.projection.is_some();
-    let observed_relationship_target = matrix_relationship_escape_target();
-    let observed_component_owner = component_owner.clone();
-    let observed_board_visible = board_inspector_visible;
-    use_effect(use_reactive!(
-        |observed_relationship_target, observed_component_owner, observed_board_visible| {
-            let Some(target_value) = observed_relationship_target.as_ref() else {
-                return;
-            };
-            if observed_board_visible
-                || observed_component_owner.as_ref().is_some_and(|owner| {
-                    !matrix_relationship_escape_target_is_current(target_value, owner)
-                })
-            {
-                matrix_relationship_escape_target.set(None);
-            }
-        }
-    ));
+    let observed_relationship_target = matrix_relationship_escape_target().filter(|target_value| {
+        !board_inspector_visible
+            && component_owner.as_ref().is_none_or(|owner| {
+                matrix_relationship_escape_target_is_current(target_value, owner)
+            })
+    });
 
     let services = frame.layout_services();
     let findings_nav = use_context::<super::FindingNavigator>();
@@ -536,7 +525,7 @@ pub(super) fn LayoutInspector() -> Element {
     rsx! {
         layout_key_selection_actions::SelectedKeysActions {}
         MatrixRelationshipEscape {
-            target: matrix_relationship_escape_target(),
+            target: observed_relationship_target,
             component_owner,
             on_escape: on_matrix_relationship_escape,
         }
@@ -607,12 +596,25 @@ pub(super) fn LayoutInspector() -> Element {
 }
 
 #[component]
+fn ActiveRelationEscape(escape: EventHandler<()>) -> Element {
+    let mut input = use_context::<layout_input::LayoutInput>();
+    use_hook(move || {
+        input.relation_escape.set(Some(escape));
+    });
+    use_drop(move || {
+        if *input.relation_escape.peek() == Some(escape) {
+            input.relation_escape.set(None);
+        }
+    });
+    rsx! {}
+}
+
+#[component]
 fn MatrixRelationshipEscape(
     target: Option<objects::TreeSelectRequest>,
     component_owner: Option<inspector::LayoutComponentInspectorOwner>,
     on_escape: EventHandler<objects::TreeSelectRequest>,
 ) -> Element {
-    let mut input = use_context::<layout_input::LayoutInput>();
     let request = target
         .as_ref()
         .filter(|target| {
@@ -628,21 +630,18 @@ fn MatrixRelationshipEscape(
             mode: target.mode,
             outline_action: None,
         });
-    let active = request.is_some();
+    let latest = use_hook(|| Rc::new(std::cell::RefCell::new(request.clone())));
+    *latest.borrow_mut() = request.clone();
     let escape = use_callback(move |()| {
-        if let Some(request) = request.clone() {
+        if let Some(request) = latest.borrow().clone() {
             on_escape.call(request);
         }
     });
-    use_effect(use_reactive((&active,), move |(active,)| {
-        input.relation_escape.set(active.then_some(escape));
-    }));
-    use_drop(move || {
-        if *input.relation_escape.peek() == Some(escape) {
-            input.relation_escape.set(None);
+    rsx! {
+        if request.is_some() {
+            ActiveRelationEscape { escape }
         }
-    });
-    rsx! {}
+    }
 }
 
 fn matrix_relationship_escape_target_is_current(
@@ -1317,15 +1316,6 @@ pub(in crate::presentation) fn use_layout_transient_highlights(
     // clears it; an accepted revision that drops its parts is handled by the canvas filter.
     let relation_highlight = use_signal(|| None::<Vec<String>>);
     use_context_provider(|| super::RelationHighlight(relation_highlight));
-    let highlight_context = (
-        adapter.selected_context.read().clone(),
-        model.selected_part_ids.clone(),
-        model.active_board_id.clone(),
-        active_workspace,
-    );
-    use_effect(use_reactive((&highlight_context,), move |(_,)| {
-        super::RelationHighlight(relation_highlight).clear();
-    }));
     // Hovering or focusing an Inspector number field shows its accepted geometry.
     // Leave, blur, unmount, selection changes, and accepted revisions clear it.
     let field_preview = use_signal(|| None::<super::FieldPreviewState>);
@@ -1340,18 +1330,28 @@ pub(in crate::presentation) fn use_layout_transient_highlights(
                 scene: snapshot.scene.clone(),
             });
     use_context_provider(|| field_preview_source.clone());
-    let field_preview_context = (
+    let highlight_context = (
         adapter.selected_context.read().clone(),
         model.selected_part_ids.clone(),
         model.active_board_id.clone(),
         active_workspace,
-        model
-            .accepted
-            .as_ref()
-            .map(|snapshot| snapshot.document.revision),
     );
-    use_effect(use_reactive((&field_preview_context,), move |(_,)| {
-        super::FieldPreview(field_preview).clear();
+    let revision = model
+        .accepted
+        .as_ref()
+        .map(|snapshot| snapshot.document.revision);
+    let last_highlight_context =
+        use_hook(|| Rc::new(std::cell::RefCell::new(highlight_context.clone())));
+    use_effect(use_reactive((&highlight_context, &revision), {
+        let last_highlight_context = last_highlight_context.clone();
+        move |(next_highlight, _rev)| {
+            let mut prev = last_highlight_context.borrow_mut();
+            if *prev != next_highlight {
+                *prev = next_highlight;
+                super::RelationHighlight(relation_highlight).clear();
+            }
+            super::FieldPreview(field_preview).clear();
+        }
     }));
     field_preview
 }

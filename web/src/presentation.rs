@@ -210,8 +210,33 @@ fn WorkbenchApp() -> Element {
     let current_view = (workspace(), project_browser());
     let previous_view = use_hook(|| Rc::new(Cell::new(current_view)));
     let interaction = use_context::<LayoutInteraction>();
+    let requested_workspace_panel = use_context::<panels::RequestedWorkspacePanel>().0;
+    let mut ret_ws = return_workspace;
+    let mut obj_open = store.panels.objects_open;
+    let mut insp_open = store.panels.inspector_open;
     use_effect(use_reactive((&current_view,), move |(current,)| {
         let previous = previous_view.replace(current);
+        let active = current.0;
+        if active != Workspace::Export {
+            if *ret_ws.peek() != active {
+                ret_ws.set(active);
+            }
+            if previous.0 != active {
+                panels::apply_workspace_panel_defaults(
+                    active,
+                    requested_workspace_panel,
+                    obj_open,
+                    insp_open,
+                );
+            }
+        } else {
+            if *obj_open.peek() {
+                obj_open.set(false);
+            }
+            if *insp_open.peek() {
+                insp_open.set(false);
+            }
+        }
         // Catalogue and PCB placement can hand an already armed tool into Layout.
         if previous != current
             && !(current == (Workspace::Layout, false)

@@ -197,24 +197,8 @@ pub(crate) fn use_workbench_runtime(
     use_context_provider(|| library::ProjectBrowserState(project_browser));
     use_context_provider(|| panels);
     use_context_provider(|| instance_selection);
-    let mut obj_open = panels.objects_open;
-    let mut insp_open = panels.inspector_open;
-    let mut ret_ws = return_workspace;
-    use_effect(move || {
-        let active = workspace();
-        if active != Workspace::Export {
-            if *ret_ws.peek() != active {
-                ret_ws.set(active);
-            }
-        } else {
-            if *obj_open.peek() {
-                obj_open.set(false);
-            }
-            if *insp_open.peek() {
-                insp_open.set(false);
-            }
-        }
-    });
+    let requested_workspace_panel = use_signal(|| None::<Workspace>);
+    use_context_provider(|| panels::RequestedWorkspacePanel(requested_workspace_panel));
     RuntimeBundle {
         store,
         project_created,

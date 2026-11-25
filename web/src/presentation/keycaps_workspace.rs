@@ -198,7 +198,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
     let current_scope = &frame.owner.scope;
     let fit = use_clearance_assessment(model, current_scope.as_ref());
     let navigation = use_context::<FindingNavigator>();
-    let focused_finding = navigation.focused_finding();
+    let focused_finding = navigation.current_focused_finding();
     let rendered_nav = use_hook(|| Rc::new(RefCell::new(frame.scope.clone())));
     *rendered_nav.borrow_mut() = frame.scope.clone();
     let on_finding = use_callback({
@@ -322,7 +322,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
             rsx! {
                 keycaps_viewer::KeycapsAssemblyViewer {
                     keycaps_fit: fit.state.clone(),
-                    focused_finding: focused_finding(),
+                    focused_finding,
                 }
             }
         } else {

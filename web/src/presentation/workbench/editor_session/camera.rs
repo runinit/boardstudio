@@ -69,6 +69,7 @@ pub(in crate::presentation) fn use_session_canvas_mount(
     runtime: Rc<Runtime>,
     part_placement: &part_placement::PartPlacementSession,
     matrix_placement: &objects::MatrixPlacementSession,
+    mirrored_pair: &objects::MirroredPairSession,
 ) -> EventHandler<MountedEvent> {
     let mut inner = CanvasNavigationState::mount_handler(
         svg_surface.zoom_surface_size,
@@ -85,13 +86,19 @@ pub(in crate::presentation) fn use_session_canvas_mount(
             attach_geometry_observer(&observer, surface, size);
         }
     });
-    let placement_active = part_placement.projection.is_some()
-        || part_placement.busy
-        || matrix_placement.placement.is_some()
-        || matrix_placement.busy;
+    let placement_focus_key = (
+        part_placement.projection.is_some()
+            || part_placement.busy
+            || matrix_placement.placement.is_some()
+            || matrix_placement.busy,
+        mirrored_pair
+            .placement
+            .as_ref()
+            .map(|placement| placement.owner.clone()),
+    );
     let focus_svg = svg_surface.svg.clone();
-    use_effect(use_reactive!(|placement_active| {
-        if !placement_active {
+    use_effect(use_reactive((&placement_focus_key,), move |(key,)| {
+        if !(key.0 || key.1.is_some()) {
             return;
         }
         if let Some(element) = focus_svg.borrow().as_ref() {
@@ -196,22 +203,7 @@ pub(in crate::presentation) fn use_placement_bindings(
     if canvas_interaction.current().is_some() {
         matrix_setup.can_open = false;
     }
-    let pair_placement_owner = mirrored_pair
-        .placement
-        .as_ref()
-        .map(|placement| placement.owner.clone());
-    use_effect(use_reactive((&pair_placement_owner,), {
-        let svg = svg.clone();
-        move |(owner,)| {
-            if owner.is_some()
-                && let Some(surface) = svg.borrow().as_ref()
-            {
-                let options = web_sys::FocusOptions::new();
-                options.set_prevent_scroll(true);
-                let _ = surface.focus_with_options(&options);
-            }
-        }
-    }));
+    let _ = (mirrored_pair, svg);
     let interaction_version = use_signal(|| 0_u64);
     let observed_interaction_version = interaction_version() + canvas_interaction.version();
     PlacementBindings {

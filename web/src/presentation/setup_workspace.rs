@@ -40,11 +40,13 @@ pub(super) fn use_setup_workspace_state(
                         .map(|p| p.current_stage)
                         .unwrap_or_else(|| setup_guide::read_preferences(pid).current_stage)
                 };
-                guide_prefs.set(Some(setup_guide::SetupGuidePreferences {
+                let next = setup_guide::SetupGuidePreferences {
                     project_id: pid.clone(),
                     open: true,
                     current_stage: stage,
-                }));
+                };
+                setup_guide::write_preferences(&next);
+                guide_prefs.set(Some(next));
                 if req.start_at_project {
                     workspace.set(Workspace::Layout);
                 }
@@ -68,15 +70,10 @@ pub(super) fn use_setup_workspace_state(
                     inspector_settings,
                 );
             }
+            setup_guide::write_preferences(&prefs);
             guide_prefs.set(Some(prefs));
         }
     }));
-    let to_persist = guide_prefs();
-    use_effect(use_reactive!(
-        |to_persist| if let Some(p) = to_persist.as_ref() {
-            setup_guide::write_preferences(p);
-        }
-    ));
     SetupWorkspaceState {
         guide_preferences: guide_prefs,
     }
@@ -87,6 +84,9 @@ impl SetupWorkspaceState {
         self.guide_preferences
     }
     pub(super) fn set_guide_preferences(&self, p: Option<setup_guide::SetupGuidePreferences>) {
+        if let Some(prefs) = p.as_ref() {
+            setup_guide::write_preferences(prefs);
+        }
         let mut s = self.guide_preferences;
         s.set(p);
     }

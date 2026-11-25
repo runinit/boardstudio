@@ -93,8 +93,10 @@ pub(in crate::presentation) fn use_session_state<'a>(
     });
     let canvas_navigation = use_canvas_navigation_state();
     let active_workspace = workspace();
-    let requested_workspace_panel =
-        panels::use_workspace_panel_defaults(active_workspace, objects_open, inspect_open);
+    let fallback_requested_panel = use_signal(|| None::<Workspace>);
+    let requested_workspace_panel = try_use_context::<panels::RequestedWorkspacePanel>()
+        .map(|slot| slot.0)
+        .unwrap_or(fallback_requested_panel);
     let layout_workspace::LayoutViewState {
         tree_cell_anchor,
         matrix_inspector,
@@ -410,18 +412,7 @@ pub(in crate::presentation) fn use_editor_contexts(
             .map(|snapshot| snapshot.document.revision),
         workspace: active_workspace,
     };
-    use_effect(use_reactive((&layout_owner,), {
-        let tree_cell_anchor = tree_cell_anchor.clone();
-        move |(owner,)| {
-            let stale = tree_cell_anchor
-                .borrow()
-                .as_ref()
-                .is_some_and(|anchor| anchor.owner != owner);
-            if stale {
-                tree_cell_anchor.borrow_mut().take();
-            }
-        }
-    }));
+    let _ = tree_cell_anchor;
     // Provides the RelationHighlight and FieldPreview contexts; Layout reads
     // the field preview through its context inside its canvas surface.
     layout_workspace::use_layout_transient_highlights(

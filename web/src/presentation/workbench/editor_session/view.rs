@@ -117,7 +117,7 @@ pub(super) struct GuidePanelInput<'a> {
     pub full_case_settings: Signal<bool>,
     pub active_workspace: Workspace,
     pub mechanical_settings: &'a mechanical_settings::MechanicalSettingsState,
-    pub guide_name_failure: Signal<Option<String>>,
+    pub guide_name_failure: Option<String>,
     pub guide_stage_readiness: [bool; 5],
     pub guide_stage_detail: String,
     pub name_value: String,
@@ -183,7 +183,7 @@ pub(super) fn guide_panel(
                 }
             } else {
             if let Some(preferences) = guide.clone() {
-                if let Some(message) = guide_name_failure() { FieldError { "{message}" } }
+                if let Some(message) = guide_name_failure { FieldError { "{message}" } }
                 setup_guide::ProjectSetupGuide {
                     stage: preferences.current_stage,
                     stage_readiness: guide_stage_readiness,

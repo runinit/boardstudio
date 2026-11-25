@@ -41,27 +41,27 @@ pub fn browse_parts_workspace(
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct RequestedWorkspacePanel(pub Signal<Option<Workspace>>);
+
 /// Apply ordinary workspace panel defaults without overriding an explicit reveal.
-pub fn use_workspace_panel_defaults(
+pub fn apply_workspace_panel_defaults(
     workspace: Workspace,
+    mut requested_workspace: Signal<Option<Workspace>>,
     objects_open: Signal<bool>,
     inspector_open: Signal<bool>,
-) -> Signal<Option<Workspace>> {
-    let mut requested_workspace = use_signal(|| None::<Workspace>);
-    use_effect(use_reactive((&workspace,), move |_| {
-        let requested = *requested_workspace.peek();
-        if requested.is_some() {
-            requested_workspace.set(None);
-        }
-        if requested == Some(workspace) {
-            return;
-        }
-        if workspace == Workspace::Keymap || workspace == Workspace::Case {
-            set_bool(objects_open, false);
-            set_bool(inspector_open, true);
-        }
-    }));
-    requested_workspace
+) {
+    let requested = *requested_workspace.peek();
+    if requested.is_some() {
+        requested_workspace.set(None);
+    }
+    if requested == Some(workspace) {
+        return;
+    }
+    if workspace == Workspace::Keymap || workspace == Workspace::Case {
+        set_bool(objects_open, false);
+        set_bool(inspector_open, true);
+    }
 }
 
 /// Header controls use the App-owned compact panel signals.

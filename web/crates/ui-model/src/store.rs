@@ -907,6 +907,123 @@ mod reactive {
             assert_eq!(selected_seen.get(), 1);
             rt.unsubscribe();
         }
+
+        #[test]
+        fn all_session_commands_preserve_slice_isolation_without_borrow_mut_panic() {
+            let mut doc = test_doc();
+            doc.boards.push(Board {
+                id: "board-2".into(),
+                name: "Right".into(),
+                outline_ids: vec![],
+                part_ids: vec![],
+                net_ids: vec![],
+                thickness: 1.6,
+                traces: vec![],
+                vias: vec![],
+            });
+            let rt = Runtime::new();
+            let _ = rt.open_project(doc);
+            let counts = RenderCounts::default();
+            let scope_renders = Rc::new(Cell::new(0usize));
+            let lifecycle_renders = Rc::new(Cell::new(0usize));
+
+            #[derive(Clone)]
+            struct FullProps {
+                runtime: PtrRc<Runtime>,
+                counts: RenderCounts,
+                scope_renders: Rc<Cell<usize>>,
+                lifecycle_renders: Rc<Cell<usize>>,
+            }
+            impl PartialEq for FullProps {
+                fn eq(&self, other: &Self) -> bool {
+                    Rc::ptr_eq(&self.scope_renders, &other.scope_renders)
+                }
+            }
+
+            #[component]
+            fn ScopeReader(renders: Rc<Cell<usize>>) -> Element {
+                let store = use_app_store();
+                let _ = store.scope.read();
+                renders.set(renders.get() + 1);
+                rsx! {}
+            }
+
+            #[component]
+            fn LifecycleReader(renders: Rc<Cell<usize>>) -> Element {
+                let store = use_app_store();
+                let _ = store.lifecycle.read();
+                renders.set(renders.get() + 1);
+                rsx! {}
+            }
+
+            fn full_host(props: FullProps) -> Element {
+                let _store = use_app_store_test_provider(props.runtime.0);
+                rsx! {
+                    DocReader { counts: props.counts.clone() }
+                    ResolvedDocReader { counts: props.counts.clone() }
+                    CameraReader { counts: props.counts.clone() }
+                    SelectionReader { counts: props.counts.clone() }
+                    DurabilityReader { counts: props.counts }
+                    ScopeReader { renders: props.scope_renders }
+                    LifecycleReader { renders: props.lifecycle_renders }
+                }
+            }
+
+            let mut dom = VirtualDom::new_with_props(
+                full_host,
+                FullProps {
+                    runtime: PtrRc(rt.clone()),
+                    counts: counts.clone(),
+                    scope_renders: scope_renders.clone(),
+                    lifecycle_renders: lifecycle_renders.clone(),
+                },
+            );
+            dom.rebuild_in_place();
+
+            // 1. Rename commit
+            rt.commit("rename", EditResolver::rename_project("rename", "V2".into()))
+                .unwrap();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.doc.get(), 2);
+            assert_eq!(counts.camera.get(), 1);
+            assert_eq!(scope_renders.get(), 1);
+
+            // 2. Selection
+            rt.select_parts(vec!["p1".into()], vec![], SelectionMode::Replace)
+                .unwrap();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.selection.get(), 2);
+            assert_eq!(counts.doc.get(), 2);
+
+            // 3. Camera
+            rt.set_camera(Vec2 { x: 5.0, y: -3.0 }, 1.5).unwrap();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.camera.get(), 2);
+            assert_eq!(counts.doc.get(), 2);
+            assert_eq!(counts.selection.get(), 2);
+
+            // 4. Undo & Redo
+            let _ = rt.undo();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.doc.get(), 3);
+            let _ = rt.redo();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.doc.get(), 4);
+
+            // 5. Navigate board (scope change + scope_epoch bump)
+            let before_epoch = rt.scope_epoch();
+            rt.navigate("board-2".into(), None).unwrap();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert!(rt.scope_epoch() > before_epoch);
+            assert_eq!(scope_renders.get(), 2);
+
+            // 6. Close project
+            rt.close();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(rt.model().lifecycle, Lifecycle::Closed);
+            assert!(lifecycle_renders.get() >= 2);
+            rt.unsubscribe();
+        }
     }
 }
 
