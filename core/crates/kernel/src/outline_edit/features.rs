@@ -335,17 +335,8 @@ pub(super) fn version_identity(doc: &ProjectDoc, version_id: &str) -> Result<(),
     Ok(())
 }
 
-pub(super) fn push_fixed_version(
-    doc: &mut ProjectDoc,
-    board_id: &str,
-    version_id: &str,
-    name: &str,
-    mut geometry: OutlineSnapshot,
-    provenance: Option<String>,
-) -> Result<(), String> {
-    version_identity(doc, version_id)?;
-    let prefix = format!("board:{board_id}:version:{version_id}");
-    for (index, feature) in geometry.features.iter_mut().enumerate() {
+fn reprefix_features(features: &mut [OutlineFeature], prefix: &str) {
+    for (index, feature) in features.iter_mut().enumerate() {
         let id = match feature {
             OutlineFeature::Polygon { id, .. }
             | OutlineFeature::Rect { id, .. }
@@ -353,20 +344,55 @@ pub(super) fn push_fixed_version(
         };
         *id = format!("{prefix}:contour:{index}");
     }
+}
+
+fn append_version(
+    doc: &mut ProjectDoc,
+    board_id: &str,
+    version_id: &str,
+    name: String,
+    mut geometry: OutlineSnapshot,
+    provenance: Option<String>,
+    ownership: OutlineOwnership,
+) -> Result<(), String> {
+    reprefix_features(
+        &mut geometry.features,
+        &format!("board:{board_id}:version:{version_id}"),
+    );
     let revision = doc.revision;
     let state = state_mut(doc, board_id)?;
     state.versions.push(OutlineVersion {
         id: version_id.to_owned(),
-        name: name.to_owned(),
+        name,
         source: OutlineProvenance {
             revision,
             version_id: provenance,
         },
         geometry,
-        ownership: OutlineOwnership::Fixed,
+        ownership,
     });
     state.active_version_id = Some(version_id.to_owned());
     Ok(())
+}
+
+pub(super) fn push_fixed_version(
+    doc: &mut ProjectDoc,
+    board_id: &str,
+    version_id: &str,
+    name: &str,
+    geometry: OutlineSnapshot,
+    provenance: Option<String>,
+) -> Result<(), String> {
+    version_identity(doc, version_id)?;
+    append_version(
+        doc,
+        board_id,
+        version_id,
+        name.to_owned(),
+        geometry,
+        provenance,
+        OutlineOwnership::Fixed,
+    )
 }
 
 pub(super) fn create_linked_refinement(
@@ -377,7 +403,6 @@ pub(super) fn create_linked_refinement(
 ) -> Result<Vec<String>, String> {
     let name = outline_versions::name(name)?;
     version_identity(doc, version_id)?;
-    let prefix = format!("board:{board_id}:version:{version_id}");
     let composed = {
         let resolved = super::resolved_doc(doc);
         let (cache, _, _) = geometry::outlines(&resolved, None, &[]);
@@ -404,7 +429,7 @@ pub(super) fn create_linked_refinement(
     {
         return Err("Resolve the generated outline before making a linked refinement".into());
     }
-    let mut features: Vec<OutlineFeature> = doc
+    let features: Vec<OutlineFeature> = doc
         .outline
         .iter()
         .filter(|feature| board.outline_ids.iter().any(|id| id == feature.id()))
@@ -412,14 +437,6 @@ pub(super) fn create_linked_refinement(
         .collect();
     if features.is_empty() {
         return Err("Resolve the generated outline before making a linked refinement".into());
-    }
-    for (index, feature) in features.iter_mut().enumerate() {
-        let id = match feature {
-            OutlineFeature::Polygon { id, .. }
-            | OutlineFeature::Rect { id, .. }
-            | OutlineFeature::PartEnvelope { id, .. } => id,
-        };
-        *id = format!("{prefix}:contour:{index}");
     }
     let settings = features
         .iter()
@@ -440,19 +457,15 @@ pub(super) fn create_linked_refinement(
         protected_gaps: vec![],
     };
     let provenance = active_version_id(doc, board_id);
-    let revision = doc.revision;
-    let state = state_mut(doc, board_id)?;
-    state.versions.push(OutlineVersion {
-        id: version_id.to_owned(),
+    append_version(
+        doc,
+        board_id,
+        version_id,
         name,
-        source: OutlineProvenance {
-            revision,
-            version_id: provenance,
-        },
         geometry,
-        ownership: OutlineOwnership::Linked,
-    });
-    state.active_version_id = Some(version_id.to_owned());
+        provenance,
+        OutlineOwnership::Linked,
+    )?;
     Ok(vec![board_id.to_owned(), version_id.to_owned()])
 }
 
@@ -498,28 +511,15 @@ pub(super) fn freeze(
             outline_versions::resolved_features(&super::resolved_doc(doc), &board_id, &source);
         geometry.features = resolved;
     }
-    let prefix = format!("board:{board_id}:version:{new_id}");
-    for (index, feature) in geometry.features.iter_mut().enumerate() {
-        let id = match feature {
-            OutlineFeature::Polygon { id, .. }
-            | OutlineFeature::Rect { id, .. }
-            | OutlineFeature::PartEnvelope { id, .. } => id,
-        };
-        *id = format!("{prefix}:contour:{index}");
-    }
-    let revision = doc.revision;
-    let state = state_mut(doc, &board_id)?;
-    state.versions.push(OutlineVersion {
-        id: new_id.clone(),
+    append_version(
+        doc,
+        &board_id,
+        &new_id,
         name,
-        source: OutlineProvenance {
-            revision,
-            version_id: Some(source.id.clone()),
-        },
         geometry,
-        ownership: OutlineOwnership::Fixed,
-    });
-    state.active_version_id = Some(new_id.clone());
+        Some(source.id),
+        OutlineOwnership::Fixed,
+    )?;
     Ok(vec![board_id, new_id])
 }
 
@@ -613,29 +613,16 @@ pub(super) fn edit_feature_perimeter(
     geometry.features =
         outline_versions::resolved_features(&super::resolved_doc(doc), &board_id, &source);
     replace(&mut geometry.features)?;
-    let prefix = format!("board:{board_id}:version:{new_id}");
-    for (index, feature) in geometry.features.iter_mut().enumerate() {
-        let id = match feature {
-            OutlineFeature::Polygon { id, .. }
-            | OutlineFeature::Rect { id, .. }
-            | OutlineFeature::PartEnvelope { id, .. } => id,
-        };
-        *id = format!("{prefix}:contour:{index}");
-    }
     let name = default_version_name(doc, &board_id);
-    let revision = doc.revision;
-    let state = state_mut(doc, &board_id)?;
-    state.versions.push(OutlineVersion {
-        id: new_id.clone(),
+    append_version(
+        doc,
+        &board_id,
+        &new_id,
         name,
-        source: OutlineProvenance {
-            revision,
-            version_id: Some(version_id),
-        },
         geometry,
-        ownership: OutlineOwnership::Fixed,
-    });
-    state.active_version_id = Some(new_id.clone());
+        Some(version_id),
+        OutlineOwnership::Fixed,
+    )?;
     Ok(vec![board_id, new_id])
 }
 

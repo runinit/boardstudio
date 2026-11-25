@@ -5,7 +5,7 @@
 pub use boardstudio_model::model;
 
 #[allow(unused_imports)]
-pub(crate) use boardstudio_core_kernel::{hash, matrix};
+pub(crate) use boardstudio_core_kernel::{geometry2d, hash, matrix};
 use model::Vec2;
 
 pub mod footprint_geometry;
@@ -20,7 +20,7 @@ pub(crate) fn legacy_arc_parameters(
     end: Vec2,
     degrees: f64,
 ) -> Option<(Vec2, f64, f64, f64)> {
-    let radius = (end.x - start.x).hypot(end.y - start.y);
+    let radius = geometry2d::distance(end, start);
     if radius <= 0.0 {
         return None;
     }

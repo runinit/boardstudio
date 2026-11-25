@@ -31,26 +31,13 @@
 
 use super::splay::rotate;
 use super::{evaluation, layout, member_id};
+use crate::geometry2d::{add, sub};
 use crate::model::{
     Follow, MirroredItemKind, Part, PartAnchor, PartAnchorValueChange, Pose2, ProjectDoc, Vec2,
 };
 
 fn zero() -> Vec2 {
     Vec2::default()
-}
-
-fn add(a: Vec2, b: Vec2) -> Vec2 {
-    Vec2 {
-        x: a.x + b.x,
-        y: a.y + b.y,
-    }
-}
-
-fn sub(a: Vec2, b: Vec2) -> Vec2 {
-    Vec2 {
-        x: a.x - b.x,
-        y: a.y - b.y,
-    }
 }
 
 fn transform(pose: Pose2, v: Vec2) -> Vec2 {
@@ -200,6 +187,30 @@ fn finite_anchor(anchor: &PartAnchor) -> bool {
         && finite(anchor.rotation)
 }
 
+fn ensure_unlocked_independent(doc: &ProjectDoc, part: &Part) -> Result<(), String> {
+    let part_id = part.id.as_str();
+    if layout::is_member_or_companion(doc, part_id) {
+        return Err(format!(
+            "Part {part_id} follows its matrix and cannot anchor"
+        ));
+    }
+    if part.locked == Some(true) {
+        return Err(format!("Part {part_id} is locked"));
+    }
+    Ok(())
+}
+
+fn ensure_anchorable(doc: &ProjectDoc, part: &Part) -> Result<(), String> {
+    ensure_unlocked_independent(doc, part)?;
+    if doc.constraint_driving_part(&part.id)?.is_some() {
+        return Err(format!(
+            "Part {} is driven by a constraint and cannot anchor",
+            part.id
+        ));
+    }
+    Ok(())
+}
+
 /// Validate an anchor target for an unlocked, undriven independent part homed
 /// on a layout, naming a live key in its own layout that no constraint
 /// drives. The part need not be in the document yet, so drops validate their
@@ -211,19 +222,7 @@ pub fn validate_target(
     anchor: &PartAnchor,
 ) -> Result<(String, Pose2), String> {
     let part_id = part.id.as_str();
-    if layout::is_member_or_companion(doc, part_id) {
-        return Err(format!(
-            "Part {part_id} follows its matrix and cannot anchor"
-        ));
-    }
-    if part.locked == Some(true) {
-        return Err(format!("Part {part_id} is locked"));
-    }
-    if doc.constraint_driving_part(part_id)?.is_some() {
-        return Err(format!(
-            "Part {part_id} is driven by a constraint and cannot anchor"
-        ));
-    }
+    ensure_anchorable(doc, part)?;
     let layout_id = part_layout_id(doc, part_id)
         .ok_or_else(|| format!("Part {part_id} is not on a layout and cannot anchor"))?;
     let target = doc
@@ -435,19 +434,7 @@ pub fn set_follow(
         .as_ref()
         .ok_or_else(|| format!("Part {part_id} has no anchor"))?
         .clone();
-    if layout::is_member_or_companion(doc, part_id) {
-        return Err(format!(
-            "Part {part_id} follows its matrix and cannot anchor"
-        ));
-    }
-    if part.locked == Some(true) {
-        return Err(format!("Part {part_id} is locked"));
-    }
-    if doc.constraint_driving_part(part_id)?.is_some() {
-        return Err(format!(
-            "Part {part_id} is driven by a constraint and cannot anchor"
-        ));
-    }
+    ensure_anchorable(doc, &part)?;
     let layout_id = part_layout_id(doc, part_id)
         .ok_or_else(|| format!("Part {part_id} is not on a layout and cannot anchor"))?;
     let key = anchor_key_pose(doc, &existing, &layout_id).ok_or_else(|| {
@@ -497,14 +484,7 @@ pub fn set_value(
         .as_ref()
         .ok_or_else(|| format!("Part {part_id} has no anchor"))?
         .clone();
-    if layout::is_member_or_companion(doc, part_id) {
-        return Err(format!(
-            "Part {part_id} follows its matrix and cannot anchor"
-        ));
-    }
-    if part.locked == Some(true) {
-        return Err(format!("Part {part_id} is locked"));
-    }
+    ensure_unlocked_independent(doc, &part)?;
     let mut anchor = existing;
     match change {
         PartAnchorValueChange::Spread(value) => anchor.spread = *value,

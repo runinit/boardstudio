@@ -262,7 +262,7 @@ pub(super) fn local_conflict(
             continue;
         }
         let other_radius = other.boss_diameter.unwrap_or(other.hole_diameter) / 2.0;
-        let distance = (mount.at.x - other.at.x).hypot(mount.at.y - other.at.y);
+        let distance = crate::geometry2d::distance(mount.at, other.at);
         if distance < radius + other_radius {
             return Some(other.id.clone());
         }

@@ -14,9 +14,8 @@ fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
     a[0] * b[0] + a[1] * b[1]
 }
 fn distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-    let d = sub(b, a);
-    let t = (dot(sub(p, a), d) / dot(d, d)).clamp(0.0, 1.0);
-    (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
+    let pt = |[x, y]: [f64; 2]| Vec2 { x, y };
+    crate::geometry2d::point_segment_distance(pt(p), pt(a), pt(b))
 }
 
 pub(super) fn validate(settings: &OutlineRepairSettings) -> Result<(), String> {

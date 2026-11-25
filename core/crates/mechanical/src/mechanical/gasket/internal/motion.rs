@@ -1,5 +1,6 @@
 //! Exact planar intersections over all stationary Z bands and vertically swept moving prisms.
 use super::*;
+use crate::geometry2d::polygon_path;
 
 fn combine(
     a: &Vec<FloatPath>,
@@ -44,10 +45,7 @@ pub(super) fn validate(
             .iter()
             .flat_map(|r| std::iter::once(r.outer.clone()).chain(r.holes.clone()))
             .collect();
-        let footprints = contours
-            .iter()
-            .map(|p| p.iter().map(|v| [v.x, v.y]).collect())
-            .collect();
+        let footprints = contours.iter().map(|p| polygon_path(p)).collect();
         let z = body.body.z.unwrap_or(0.);
         moving.push((
             body.body.id.clone(),
@@ -105,14 +103,11 @@ pub(super) fn validate(
                 for region in &body.regions {
                     let mut region_paths: Vec<FloatPath> = std::iter::once(&region.outer)
                         .chain(region.holes.iter())
-                        .map(|p| p.iter().map(|v| [v.x, v.y]).collect())
+                        .map(|p| polygon_path(p))
                         .collect();
                     if body.body.kind == CaseKind::Tray && middle >= floor {
-                        let cavities: Vec<FloatPath> = region
-                            .cavities
-                            .iter()
-                            .map(|p| p.iter().map(|v| [v.x, v.y]).collect())
-                            .collect();
+                        let cavities: Vec<FloatPath> =
+                            region.cavities.iter().map(|p| polygon_path(p)).collect();
                         region_paths = combine(
                             &region_paths,
                             &cavities,
@@ -135,7 +130,7 @@ pub(super) fn validate(
                 {
                     material = combine(
                         &material,
-                        &vec![points.iter().map(|p| [p.x, p.y]).collect()],
+                        &vec![polygon_path(points)],
                         crate::geometry::BooleanOverlayRule::Union,
                     );
                 }
@@ -144,7 +139,7 @@ pub(super) fn validate(
                 if middle >= opening.z && middle < opening.z + opening.height {
                     material = combine(
                         &material,
-                        &vec![opening.points.iter().map(|p| [p.x, p.y]).collect()],
+                        &vec![polygon_path(&opening.points)],
                         crate::geometry::BooleanOverlayRule::Difference,
                     );
                 }

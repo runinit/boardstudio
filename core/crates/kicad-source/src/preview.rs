@@ -5,10 +5,11 @@ use super::sexpr::{
     NumberError, atom, atom_at, chain_loop_from, child, children, decoded_text, head,
     is_back_layer, items, parse_finite, rect_corners, sample_arc, three_point_arc,
 };
+use crate::geometry2d::{add, distance, regular_polygon, rotate_point};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 use kiutils_sexpr::Node;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 
 fn error(message: impl Into<String>) -> ArtifactError {
     ArtifactError::new(ArtifactErrorCode::ParseError, message)
@@ -62,21 +63,7 @@ fn pose(n: &Node) -> Result<Pose2, ArtifactError> {
 }
 fn transform(p: Vec2, pose: &Pose2) -> Vec2 {
     let (s, c) = pose.rotation.to_radians().sin_cos();
-    Vec2 {
-        x: pose.at.x + p.x * c - p.y * s,
-        y: pose.at.y + p.x * s + p.y * c,
-    }
-}
-fn circle(at: Vec2, rx: f64, ry: f64) -> Vec<Vec2> {
-    (0..64)
-        .map(|i| {
-            let t = i as f64 * TAU / 64.;
-            Vec2 {
-                x: at.x + rx * t.cos(),
-                y: at.y + ry * t.sin(),
-            }
-        })
-        .collect()
+    add(pose.at, rotate_point(p, s, c))
 }
 fn round_rect(size: Vec2, radius: f64) -> Vec<Vec2> {
     let r = radius.max(0.).min(size.x.min(size.y) / 2.);
@@ -180,8 +167,8 @@ fn graphic(
         closed = true;
         let c = xy(n, "center")?;
         let e = xy(n, "end")?;
-        let r = (e.x - c.x).hypot(e.y - c.y);
-        circle(c, r, r)
+        let r = distance(e, c);
+        regular_polygon(c, r, r, 64, true)
     } else if tag.ends_with("_rect") {
         closed = true;
         rect_corners(xy(n, "start")?, xy(n, "end")?).to_vec()
@@ -465,12 +452,13 @@ pub fn board_parsed(
                 for layer in ["F.Cu", "B.Cu"] {
                     out.surfaces.push(surface(
                         layer.into(),
-                        circle(at, size / 2., size / 2.),
+                        regular_polygon(at, size / 2., size / 2., 64, true),
                         0.,
                         true,
                     ));
                 }
-                out.holes.push(circle(at, drill / 2., drill / 2.));
+                out.holes
+                    .push(regular_polygon(at, drill / 2., drill / 2., 64, true));
             }
             "zone" => {
                 let layer = child(n, "layer").map(|n| value(n, 1)).unwrap_or("F.Cu");

@@ -220,183 +220,149 @@ pub(super) fn validate_mount_positive(value: f64, label: &str) -> Result<(), Str
     }
 }
 
+enum DimensionAction {
+    Config(fn(&mut MechanicalConfiguration, f64)),
+    Closure(fn(&mut InternalClosureHardware) -> &mut f64),
+    Battery(fn(&mut MechanicalBattery, f64)),
+    NeedsSelection(&'static str, bool),
+}
+
+fn classify_dimension(field: MechanicalDimension) -> DimensionAction {
+    use MechanicalDimension::*;
+    match field {
+        PlateThickness => DimensionAction::Config(|c, v| c.plate_thickness = v),
+        PlateFoamThickness => DimensionAction::Config(|c, v| c.plate_foam_thickness = v),
+        PcbThickness => DimensionAction::Config(|c, v| c.pcb_thickness = v),
+        BottomFoamThickness => DimensionAction::Config(|c, v| c.bottom_foam_thickness = v),
+        BottomThickness => DimensionAction::Config(|c, v| c.bottom_thickness = v),
+        WallThickness => DimensionAction::Config(|c, v| c.wall_thickness = v),
+        Clearance => DimensionAction::Config(|c, v| c.clearance = v),
+        OpeningAllowance => DimensionAction::Config(|c, v| c.opening_allowance = Some(v)),
+        MountPositionX | MountPositionY | MountHoleDiameter | MountBossDiameter
+        | MountBossHeight => DimensionAction::NeedsSelection(
+            "Mount dimensions require a current mount selection.",
+            false,
+        ),
+        GasketSupportLength | GasketSupportWidth => DimensionAction::NeedsSelection(
+            "Gasket support dimensions require a current support selection.",
+            false,
+        ),
+        OpeningBottomZ | OpeningHeight | OpeningPointX | OpeningPointY => {
+            DimensionAction::NeedsSelection(
+                "Opening dimensions require a current access opening selection.",
+                true,
+            )
+        }
+        CriticalFitFromX | CriticalFitFromY | CriticalFitToX | CriticalFitToY => {
+            DimensionAction::NeedsSelection(
+                "Critical-fit endpoint dimensions require a current fit selection.",
+                false,
+            )
+        }
+        HardwareLength | HardwareQuantity => DimensionAction::NeedsSelection(
+            "Hardware dimensions require a current hardware selection.",
+            false,
+        ),
+        ClosureThreadDiameter => DimensionAction::Closure(|h| &mut h.thread_diameter),
+        ClosurePitch => DimensionAction::Closure(|h| &mut h.pitch),
+        ClosureHeadDiameter => DimensionAction::Closure(|h| &mut h.head_diameter),
+        ClosureHeadHeight => DimensionAction::Closure(|h| &mut h.head_height),
+        ClosureHoleDiameter => DimensionAction::Closure(|h| &mut h.hole_diameter),
+        ClosureInsertDiameter => DimensionAction::Closure(|h| &mut h.insert_diameter),
+        ClosureInsertLength => DimensionAction::Closure(|h| &mut h.insert_length),
+        ClosureSeatDiameter => DimensionAction::Closure(|h| &mut h.seat_diameter),
+        ClosureSeatDepth => DimensionAction::Closure(|h| &mut h.seat_depth),
+        ClosureEngagement => DimensionAction::Closure(|h| &mut h.engagement),
+        ClosureThreadStart => DimensionAction::Closure(|h| &mut h.thread_start),
+        ClosureTipAllowance => DimensionAction::Closure(|h| &mut h.tip_allowance),
+        ClosureBottomingClearance => DimensionAction::Closure(|h| &mut h.bottoming_clearance),
+        ClosureRoof => DimensionAction::Closure(|h| &mut h.roof),
+        ClosureSurround => DimensionAction::Closure(|h| &mut h.surround),
+        ClosureSeatLeadDepth => DimensionAction::Closure(|h| &mut h.seat_lead_depth),
+        ClosureSeatLeadDiameter => DimensionAction::Closure(|h| &mut h.seat_lead_diameter),
+        ClosureBearingThickness => DimensionAction::Closure(|h| &mut h.bearing_thickness),
+        BatteryWidth => DimensionAction::Battery(|b, v| b.size.x = v),
+        BatteryDepth => DimensionAction::Battery(|b, v| b.size.y = v),
+        BatteryHeight => DimensionAction::Battery(|b, v| b.size.z = v),
+        BatteryCableWidth => DimensionAction::Battery(|b, v| b.cable_width = Some(v)),
+        BatteryPositionX => DimensionAction::Battery(|b, v| b.at.x = v),
+        BatteryPositionY => DimensionAction::Battery(|b, v| b.at.y = v),
+        BatteryCableExitX => DimensionAction::Battery(|b, v| b.cable_exit.x = v),
+        BatteryCableExitY => DimensionAction::Battery(|b, v| b.cable_exit.y = v),
+    }
+}
+
+pub(super) fn dimension_skips_process_normalization(field: MechanicalDimension) -> bool {
+    matches!(
+        classify_dimension(field),
+        DimensionAction::Closure(_)
+            | DimensionAction::Battery(_)
+            | DimensionAction::NeedsSelection(_, true)
+    )
+}
+
 pub(super) fn set_dimension(
     configuration: &mut MechanicalConfiguration,
     field: MechanicalDimension,
     value: f64,
 ) -> Result<(), String> {
-    match field {
-        MechanicalDimension::PlateThickness => configuration.plate_thickness = value,
-        MechanicalDimension::PlateFoamThickness => configuration.plate_foam_thickness = value,
-        MechanicalDimension::PcbThickness => configuration.pcb_thickness = value,
-        MechanicalDimension::BottomFoamThickness => configuration.bottom_foam_thickness = value,
-        MechanicalDimension::BottomThickness => configuration.bottom_thickness = value,
-        MechanicalDimension::WallThickness => configuration.wall_thickness = value,
-        MechanicalDimension::Clearance => configuration.clearance = value,
-        MechanicalDimension::OpeningAllowance => configuration.opening_allowance = Some(value),
-        MechanicalDimension::MountPositionX
-        | MechanicalDimension::MountPositionY
-        | MechanicalDimension::MountHoleDiameter
-        | MechanicalDimension::MountBossDiameter
-        | MechanicalDimension::MountBossHeight => {
-            return Err("Mount dimensions require a current mount selection.".into());
+    match classify_dimension(field) {
+        DimensionAction::Config(set) => set(configuration, value),
+        DimensionAction::Closure(slot) => *slot(closure_hardware_mut(configuration)?) = value,
+        DimensionAction::Battery(set) => {
+            let battery = configuration
+                .battery
+                .as_mut()
+                .ok_or("The battery envelope was removed before this field update.")?;
+            set(battery, value);
         }
-        MechanicalDimension::GasketSupportLength | MechanicalDimension::GasketSupportWidth => {
-            return Err("Gasket support dimensions require a current support selection.".into());
-        }
-        MechanicalDimension::OpeningBottomZ
-        | MechanicalDimension::OpeningHeight
-        | MechanicalDimension::OpeningPointX
-        | MechanicalDimension::OpeningPointY => {
-            return Err("Opening dimensions require a current access opening selection.".into());
-        }
-        MechanicalDimension::ClosureThreadDiameter
-        | MechanicalDimension::ClosurePitch
-        | MechanicalDimension::ClosureHeadDiameter
-        | MechanicalDimension::ClosureHeadHeight
-        | MechanicalDimension::ClosureHoleDiameter
-        | MechanicalDimension::ClosureInsertDiameter
-        | MechanicalDimension::ClosureInsertLength
-        | MechanicalDimension::ClosureSeatDiameter
-        | MechanicalDimension::ClosureSeatDepth
-        | MechanicalDimension::ClosureEngagement
-        | MechanicalDimension::ClosureThreadStart
-        | MechanicalDimension::ClosureTipAllowance
-        | MechanicalDimension::ClosureBottomingClearance
-        | MechanicalDimension::ClosureRoof
-        | MechanicalDimension::ClosureSurround
-        | MechanicalDimension::ClosureSeatLeadDepth
-        | MechanicalDimension::ClosureSeatLeadDiameter
-        | MechanicalDimension::ClosureBearingThickness => {
-            let hardware = closure_hardware_mut(configuration)?;
-            match field {
-                MechanicalDimension::ClosureThreadDiameter => hardware.thread_diameter = value,
-                MechanicalDimension::ClosurePitch => hardware.pitch = value,
-                MechanicalDimension::ClosureHeadDiameter => hardware.head_diameter = value,
-                MechanicalDimension::ClosureHeadHeight => hardware.head_height = value,
-                MechanicalDimension::ClosureHoleDiameter => hardware.hole_diameter = value,
-                MechanicalDimension::ClosureInsertDiameter => hardware.insert_diameter = value,
-                MechanicalDimension::ClosureInsertLength => hardware.insert_length = value,
-                MechanicalDimension::ClosureSeatDiameter => hardware.seat_diameter = value,
-                MechanicalDimension::ClosureSeatDepth => hardware.seat_depth = value,
-                MechanicalDimension::ClosureEngagement => hardware.engagement = value,
-                MechanicalDimension::ClosureThreadStart => hardware.thread_start = value,
-                MechanicalDimension::ClosureTipAllowance => hardware.tip_allowance = value,
-                MechanicalDimension::ClosureBottomingClearance => {
-                    hardware.bottoming_clearance = value
-                }
-                MechanicalDimension::ClosureRoof => hardware.roof = value,
-                MechanicalDimension::ClosureSurround => hardware.surround = value,
-                MechanicalDimension::ClosureSeatLeadDepth => hardware.seat_lead_depth = value,
-                MechanicalDimension::ClosureSeatLeadDiameter => hardware.seat_lead_diameter = value,
-                MechanicalDimension::ClosureBearingThickness => hardware.bearing_thickness = value,
-                _ => unreachable!("closure dimension variant checked above"),
-            }
-        }
-        MechanicalDimension::CriticalFitFromX
-        | MechanicalDimension::CriticalFitFromY
-        | MechanicalDimension::CriticalFitToX
-        | MechanicalDimension::CriticalFitToY => {
-            return Err("Critical-fit endpoint dimensions require a current fit selection.".into());
-        }
-        MechanicalDimension::HardwareLength | MechanicalDimension::HardwareQuantity => {
-            return Err("Hardware dimensions require a current hardware selection.".into());
-        }
-        MechanicalDimension::BatteryWidth
-        | MechanicalDimension::BatteryDepth
-        | MechanicalDimension::BatteryHeight
-        | MechanicalDimension::BatteryCableWidth
-        | MechanicalDimension::BatteryPositionX
-        | MechanicalDimension::BatteryPositionY
-        | MechanicalDimension::BatteryCableExitX
-        | MechanicalDimension::BatteryCableExitY => {
-            let battery = configuration.battery.as_mut().ok_or_else(|| {
-                "The battery envelope was removed before this field update.".to_owned()
-            })?;
-            match field {
-                MechanicalDimension::BatteryWidth => battery.size.x = value,
-                MechanicalDimension::BatteryDepth => battery.size.y = value,
-                MechanicalDimension::BatteryHeight => battery.size.z = value,
-                MechanicalDimension::BatteryCableWidth => battery.cable_width = Some(value),
-                MechanicalDimension::BatteryPositionX => battery.at.x = value,
-                MechanicalDimension::BatteryPositionY => battery.at.y = value,
-                MechanicalDimension::BatteryCableExitX => battery.cable_exit.x = value,
-                MechanicalDimension::BatteryCableExitY => battery.cable_exit.y = value,
-                _ => unreachable!("battery dimension variant checked above"),
-            }
-        }
+        DimensionAction::NeedsSelection(message, _) => return Err(message.into()),
     }
     Ok(())
 }
 
 pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Result<(), String> {
-    let valid = match field {
-        MechanicalDimension::OpeningAllowance => (-1.0..=1.0).contains(&value),
-        MechanicalDimension::BatteryWidth
-        | MechanicalDimension::BatteryDepth
-        | MechanicalDimension::BatteryHeight
-        | MechanicalDimension::BatteryCableWidth
-        | MechanicalDimension::HardwareLength
-        | MechanicalDimension::OpeningHeight => value >= 0.1,
-        MechanicalDimension::HardwareQuantity => {
-            value >= 1.0 && value.fract() == 0.0 && value <= f64::from(u32::MAX)
-        }
-        MechanicalDimension::GasketSupportLength => value >= 5.0,
-        MechanicalDimension::GasketSupportWidth => value >= 0.5,
-        MechanicalDimension::OpeningBottomZ
-        | MechanicalDimension::OpeningPointX
-        | MechanicalDimension::OpeningPointY
-        | MechanicalDimension::BatteryPositionX
-        | MechanicalDimension::BatteryPositionY
-        | MechanicalDimension::BatteryCableExitX
-        | MechanicalDimension::BatteryCableExitY
-        | MechanicalDimension::MountPositionX
-        | MechanicalDimension::MountPositionY
-        | MechanicalDimension::CriticalFitFromX
-        | MechanicalDimension::CriticalFitFromY
-        | MechanicalDimension::CriticalFitToX
-        | MechanicalDimension::CriticalFitToY => coordinate_is_valid(value),
-        _ => value >= 0.0,
-    } && value.is_finite();
-    if valid {
+    use MechanicalDimension::*;
+    let (valid, message) = match field {
+        OpeningAllowance => (
+            (-1.0..=1.0).contains(&value),
+            "Opening allowance must be between −1 and 1 mm.",
+        ),
+        BatteryWidth | BatteryDepth | BatteryHeight | BatteryCableWidth => (
+            value >= 0.1,
+            "Battery dimensions and cable width must be at least 0.1 mm.",
+        ),
+        HardwareLength => (value >= 0.1, "Hardware length must be at least 0.1 mm."),
+        OpeningHeight => (
+            value >= 0.1,
+            "Access opening height must be at least 0.1 mm.",
+        ),
+        HardwareQuantity => (
+            value >= 1.0 && value.fract() == 0.0 && value <= f64::from(u32::MAX),
+            "Hardware quantity must be a positive whole number.",
+        ),
+        GasketSupportLength => (value >= 5.0, "Cut length must be at least 5 mm."),
+        GasketSupportWidth => (value >= 0.5, "Pad width must be at least 0.5 mm."),
+        BatteryPositionX | BatteryPositionY | BatteryCableExitX | BatteryCableExitY => (
+            coordinate_is_valid(value),
+            "Battery positions and cable exits must be at least −1,000,000 mm.",
+        ),
+        CriticalFitFromX | CriticalFitFromY | CriticalFitToX | CriticalFitToY => (
+            coordinate_is_valid(value),
+            "Critical-fit coordinates must be at least −1,000,000 mm.",
+        ),
+        OpeningBottomZ | OpeningPointX | OpeningPointY | MountPositionX | MountPositionY => (
+            coordinate_is_valid(value),
+            "Mechanical dimensions must be finite and nonnegative.",
+        ),
+        _ => (
+            value >= 0.0,
+            "Mechanical dimensions must be finite and nonnegative.",
+        ),
+    };
+    if valid && value.is_finite() {
         Ok(())
-    } else if field == MechanicalDimension::GasketSupportLength {
-        Err("Cut length must be at least 5 mm.".into())
-    } else if field == MechanicalDimension::GasketSupportWidth {
-        Err("Pad width must be at least 0.5 mm.".into())
-    } else if field == MechanicalDimension::OpeningAllowance {
-        Err("Opening allowance must be between −1 and 1 mm.".into())
-    } else if matches!(
-        field,
-        MechanicalDimension::BatteryWidth
-            | MechanicalDimension::BatteryDepth
-            | MechanicalDimension::BatteryHeight
-            | MechanicalDimension::BatteryCableWidth
-    ) {
-        Err("Battery dimensions and cable width must be at least 0.1 mm.".into())
-    } else if field == MechanicalDimension::HardwareLength {
-        Err("Hardware length must be at least 0.1 mm.".into())
-    } else if field == MechanicalDimension::HardwareQuantity {
-        Err("Hardware quantity must be a positive whole number.".into())
-    } else if field == MechanicalDimension::OpeningHeight {
-        Err("Access opening height must be at least 0.1 mm.".into())
-    } else if matches!(
-        field,
-        MechanicalDimension::BatteryPositionX
-            | MechanicalDimension::BatteryPositionY
-            | MechanicalDimension::BatteryCableExitX
-            | MechanicalDimension::BatteryCableExitY
-    ) {
-        Err("Battery positions and cable exits must be at least −1,000,000 mm.".into())
-    } else if matches!(
-        field,
-        MechanicalDimension::CriticalFitFromX
-            | MechanicalDimension::CriticalFitFromY
-            | MechanicalDimension::CriticalFitToX
-            | MechanicalDimension::CriticalFitToY
-    ) {
-        Err("Critical-fit coordinates must be at least −1,000,000 mm.".into())
     } else {
-        Err("Mechanical dimensions must be finite and nonnegative.".into())
+        Err(message.into())
     }
 }

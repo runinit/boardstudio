@@ -1,4 +1,5 @@
 //! Fabrication checks consume only the active perimeter, independently per board.
+use crate::geometry2d::{add, centered_rect, paths, regular_polygon, rotate_point};
 use crate::{geometry, model::*, outline_versions};
 use boardstudio_contracts::{path_contains, path_signed_area};
 
@@ -57,12 +58,6 @@ impl Material {
             .fold(false, |inside, path| inside ^ path_contains(path, p))
     }
 }
-fn paths(contours: &[Contour]) -> Vec<Path> {
-    contours
-        .iter()
-        .map(|contour| contour.points.iter().map(|p| [p.x, p.y]).collect())
-        .collect()
-}
 fn contour(path: Path) -> Contour {
     Contour {
         points: path
@@ -73,18 +68,9 @@ fn contour(path: Path) -> Contour {
     }
 }
 fn pad_path(at: Vec2, size: Vec2, shape: &PadShape, rotation: f64) -> Vec<Vec2> {
-    let hx = size.x / 2.0;
-    let hy = size.y / 2.0;
-    let mut points = match shape {
-        PadShape::Circle => (0..64)
-            .map(|i| {
-                let angle = i as f64 * std::f64::consts::TAU / 64.0;
-                Vec2 {
-                    x: hx * angle.cos(),
-                    y: hy * angle.sin(),
-                }
-            })
-            .collect(),
+    let (hx, hy) = (size.x / 2.0, size.y / 2.0);
+    let points = match shape {
+        PadShape::Circle => regular_polygon(Vec2::default(), hx, hy, 64, true),
         PadShape::Oval => {
             let r = hx.min(hy);
             (0..64)
@@ -100,21 +86,13 @@ fn pad_path(at: Vec2, size: Vec2, shape: &PadShape, rotation: f64) -> Vec<Vec2> 
                 .collect()
         }
         // Persisted pad projections do not carry a roundrect ratio; use its conservative envelope.
-        _ => vec![
-            Vec2 { x: -hx, y: -hy },
-            Vec2 { x: hx, y: -hy },
-            Vec2 { x: hx, y: hy },
-            Vec2 { x: -hx, y: hy },
-        ],
+        _ => centered_rect(size).to_vec(),
     };
     let (sin, cos) = rotation.to_radians().sin_cos();
-    for p in &mut points {
-        *p = Vec2 {
-            x: at.x + p.x * cos - p.y * sin,
-            y: at.y + p.x * sin + p.y * cos,
-        };
-    }
     points
+        .into_iter()
+        .map(|p| add(at, rotate_point(p, sin, cos)))
+        .collect()
 }
 fn world_transform(doc: &ProjectDoc, part: &Part) -> impl Fn(&[Vec2]) -> Path {
     // Ticket 12: half-frame parts validate at their evaluated board pose.
@@ -179,10 +157,7 @@ fn support_paths(
         } = &primitive.geometry
         {
             let (sin, cos) = rotation_degrees.to_radians().sin_cos();
-            let center = Vec2 {
-                x: at.x + offset.x * cos - offset.y * sin,
-                y: at.y + offset.x * sin + offset.y * cos,
-            };
+            let center = add(*at, rotate_point(*offset, sin, cos));
             let shape = if *shape == MechanicalDrillShape::Oval {
                 PadShape::Oval
             } else {

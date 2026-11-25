@@ -1,5 +1,6 @@
 use super::{ArtifactError, ArtifactErrorCode};
-use crate::model::{ArtifactFile, Contour, OutlineExportFormat, OutlineExportRequest, Vec2};
+use crate::geometry2d::contour_bounds as bounds;
+use crate::model::{ArtifactFile, Contour, OutlineExportFormat, OutlineExportRequest};
 
 fn invalid(message: impl Into<String>) -> ArtifactError {
     ArtifactError::new(ArtifactErrorCode::Validation, message)
@@ -19,24 +20,6 @@ fn validate(contours: &[Contour]) -> Result<(), ArtifactError> {
         return Err(invalid("Invalid resolved contour"));
     }
     Ok(())
-}
-
-fn bounds(contours: &[Contour]) -> (Vec2, Vec2) {
-    let mut min = Vec2 {
-        x: f64::INFINITY,
-        y: f64::INFINITY,
-    };
-    let mut max = Vec2 {
-        x: f64::NEG_INFINITY,
-        y: f64::NEG_INFINITY,
-    };
-    for point in contours.iter().flat_map(|contour| &contour.points) {
-        min.x = min.x.min(point.x);
-        min.y = min.y.min(point.y);
-        max.x = max.x.max(point.x);
-        max.y = max.y.max(point.y);
-    }
-    (min, max)
 }
 
 fn svg(contours: &[Contour]) -> String {
@@ -147,6 +130,7 @@ pub fn export_outline(request: OutlineExportRequest) -> Result<ArtifactFile, Art
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Vec2;
 
     fn outline() -> Vec<Contour> {
         vec![Contour {

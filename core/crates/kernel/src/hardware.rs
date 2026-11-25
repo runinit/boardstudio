@@ -5,11 +5,9 @@ pub use boardstudio_model::hardware::*;
 pub fn nominal_fit(
     document: &crate::model::ProjectDoc,
 ) -> (Vec<crate::model::Finding>, Vec<crate::model::FindingMarker>) {
-    use crate::model::{CaseOpening, Contour, Finding, FindingMarker, Scope, Severity, Side, Vec2};
-    use i_overlay::{
-        core::{fill_rule::FillRule, overlay_rule::OverlayRule},
-        float::single::SingleFloatOverlay,
-    };
+    use crate::geometry::{BooleanOverlayRule, overlay};
+    use crate::geometry2d::{polygon_path, shapes_ref_to_contours};
+    use crate::model::{CaseOpening, Finding, FindingMarker, Scope, Severity, Side};
     let mut findings = Vec::new();
     let mut markers = Vec::new();
     for board in &document.boards {
@@ -75,30 +73,16 @@ pub fn nominal_fit(
                 {
                     continue;
                 }
-                let paths = |volume: &CaseOpening| {
-                    vec![volume.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>()]
-                };
-                let overlap =
-                    paths(av).overlay(&paths(bv), OverlayRule::Intersect, FillRule::EvenOdd);
+                let overlap = overlay(
+                    &polygon_path(&av.points),
+                    &polygon_path(&bv.points),
+                    BooleanOverlayRule::Intersect,
+                );
                 if overlap.is_empty() {
                     continue;
                 }
                 let id = format!("hardware-fit/{}/{}/{}", board.id, a.id, b.id);
-                let contours = overlap
-                    .into_iter()
-                    .flat_map(|shape| {
-                        shape
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, points)| Contour {
-                                hole: index > 0,
-                                points: points
-                                    .into_iter()
-                                    .map(|p| Vec2 { x: p[0], y: p[1] })
-                                    .collect(),
-                            })
-                    })
-                    .collect();
+                let contours = shapes_ref_to_contours(&overlap);
                 if let Some(marker) = markers
                     .iter_mut()
                     .find(|marker: &&mut FindingMarker| marker.finding_id == id)

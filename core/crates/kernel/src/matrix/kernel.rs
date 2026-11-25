@@ -6,6 +6,7 @@
 //! cell is returned in column-major order, including disabled/deleted/Omitted contributors.
 
 use super::splay::rotate;
+use crate::geometry2d::{add, sub};
 pub use crate::model::{ColumnLayout, Follow, RowLayout};
 use crate::model::{Mirror, Pose2, Vec2};
 
@@ -605,20 +606,6 @@ fn reflect(v: Vec2, mirror: Mirror) -> Vec2 {
 
 fn transform(pose: Pose2, v: Vec2) -> Vec2 {
     add(pose.at, rotate(v, pose.rotation, Vec2::default()))
-}
-
-fn sub(a: Vec2, b: Vec2) -> Vec2 {
-    Vec2 {
-        x: a.x - b.x,
-        y: a.y - b.y,
-    }
-}
-
-fn add(a: Vec2, b: Vec2) -> Vec2 {
-    Vec2 {
-        x: a.x + b.x,
-        y: a.y + b.y,
-    }
 }
 
 #[cfg(test)]

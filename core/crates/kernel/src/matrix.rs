@@ -114,6 +114,37 @@ fn cell_members(matrix: &Matrix) -> BTreeMap<(u32, u32), String> {
     members
 }
 
+pub fn default_cell(row: u32, column: u32) -> MatrixCell {
+    MatrixCell {
+        shift: None,
+        bend: None,
+        deleted: false,
+        row,
+        column,
+        enabled: true,
+        definition_id: None,
+        variant: None,
+        offset: None,
+        rotation: None,
+        assemblies: vec![],
+        assemblies_local: None,
+    }
+}
+
+pub fn cell_mut(matrix: &mut Matrix, row: u32, column: u32) -> &mut MatrixCell {
+    if let Some(index) = matrix
+        .cells
+        .iter()
+        .position(|cell| cell.row == row && cell.column == column)
+    {
+        &mut matrix.cells[index]
+    } else {
+        matrix.cells.push(default_cell(row, column));
+        let last = matrix.cells.len() - 1;
+        &mut matrix.cells[last]
+    }
+}
+
 // Record deletions in the parametric source before cleaning up generated parts.
 pub fn removed_members(doc: &mut ProjectDoc, requested: &[String]) -> Vec<String> {
     let mut removed: BTreeSet<String> = requested.iter().cloned().collect();
@@ -132,29 +163,7 @@ pub fn removed_members(doc: &mut ProjectDoc, requested: &[String]) -> Vec<String
                 {
                     continue;
                 }
-                let index = matrix
-                    .cells
-                    .iter()
-                    .position(|cell| cell.row == row && cell.column == column)
-                    .unwrap_or_else(|| {
-                        matrix.cells.push(MatrixCell {
-                            shift: None,
-                            bend: None,
-                            deleted: false,
-                            row,
-                            column,
-                            enabled: true,
-
-                            definition_id: None,
-                            variant: None,
-                            offset: None,
-                            rotation: None,
-                            assemblies: vec![],
-                            assemblies_local: None,
-                        });
-                        matrix.cells.len() - 1
-                    });
-                let cell = &mut matrix.cells[index];
+                let cell = cell_mut(matrix, row, column);
                 if requested.contains(&id) {
                     cell.enabled = false;
                     cell.deleted = true;

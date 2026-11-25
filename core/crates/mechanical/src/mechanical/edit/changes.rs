@@ -4,7 +4,10 @@ use super::super::change::{
     MechanicalHardwareTextField, MechanicalMountCollection,
 };
 use super::super::inferred_switch_family;
-use super::validation::{find_item_mut, upsert_item, validate_gasket_anchor_selection};
+use super::validation::{
+    dimension_skips_process_normalization, find_item_mut, upsert_item,
+    validate_gasket_anchor_selection,
+};
 use super::{
     IdentityFloor, ProfileTargetKind, closure_hardware_mut, critical_fit_mut, hardware_mut,
     identity_index_for, initial_switch_family, is_process_target, material_options,
@@ -266,42 +269,10 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::SetHardwareText { .. }
         | MechanicalChange::SetHardwareDimension { .. }
         | MechanicalChange::SetStabilizerKind(_) => (false, false),
-        MechanicalChange::SetDimension { field, .. } => {
-            let skip = matches!(
-                field,
-                MechanicalDimension::BatteryWidth
-                    | MechanicalDimension::OpeningBottomZ
-                    | MechanicalDimension::OpeningHeight
-                    | MechanicalDimension::OpeningPointX
-                    | MechanicalDimension::OpeningPointY
-                    | MechanicalDimension::BatteryDepth
-                    | MechanicalDimension::BatteryHeight
-                    | MechanicalDimension::BatteryCableWidth
-                    | MechanicalDimension::BatteryPositionX
-                    | MechanicalDimension::BatteryPositionY
-                    | MechanicalDimension::BatteryCableExitX
-                    | MechanicalDimension::BatteryCableExitY
-                    | MechanicalDimension::ClosureThreadDiameter
-                    | MechanicalDimension::ClosurePitch
-                    | MechanicalDimension::ClosureHeadDiameter
-                    | MechanicalDimension::ClosureHeadHeight
-                    | MechanicalDimension::ClosureHoleDiameter
-                    | MechanicalDimension::ClosureInsertDiameter
-                    | MechanicalDimension::ClosureInsertLength
-                    | MechanicalDimension::ClosureSeatDiameter
-                    | MechanicalDimension::ClosureSeatDepth
-                    | MechanicalDimension::ClosureEngagement
-                    | MechanicalDimension::ClosureThreadStart
-                    | MechanicalDimension::ClosureTipAllowance
-                    | MechanicalDimension::ClosureBottomingClearance
-                    | MechanicalDimension::ClosureRoof
-                    | MechanicalDimension::ClosureSurround
-                    | MechanicalDimension::ClosureSeatLeadDepth
-                    | MechanicalDimension::ClosureSeatLeadDiameter
-                    | MechanicalDimension::ClosureBearingThickness
-            );
-            (!skip, matches!(field, MechanicalDimension::Clearance))
-        }
+        MechanicalChange::SetDimension { field, .. } => (
+            !dimension_skips_process_normalization(*field),
+            matches!(field, MechanicalDimension::Clearance),
+        ),
     }
 }
 

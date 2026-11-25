@@ -2,10 +2,10 @@
 //! owns the index and value rules; a gesture and an Inspector field reach the same
 //! matrix for a given value.
 use super::splay::rotate;
-use super::{OVERRIDE, member_id, valid_projection_matrix};
+use super::{OVERRIDE, cell_mut, member_id, valid_projection_matrix};
 use crate::model::{
-    ColumnLayout, EditOperation, Matrix, MatrixCell, MatrixPlacementChange, Mirror,
-    MirroredExceptionState, MirroredItemKind, OutlineFeature, Part, Pose2, ProjectDoc, Side, Vec2,
+    ColumnLayout, EditOperation, Matrix, MatrixPlacementChange, Mirror, MirroredExceptionState,
+    MirroredItemKind, OutlineFeature, Part, Pose2, ProjectDoc, Side, Vec2,
     convert_offset_available,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -271,28 +271,7 @@ pub fn update(
                 }
                 _ => unreachable!("only key Shift and Bend enter this arm"),
             }
-            let index = after
-                .cells
-                .iter()
-                .position(|cell| cell.row == *row && cell.column == *column)
-                .unwrap_or_else(|| {
-                    after.cells.push(MatrixCell {
-                        row: *row,
-                        column: *column,
-                        enabled: true,
-                        deleted: false,
-                        shift: None,
-                        bend: None,
-                        definition_id: None,
-                        variant: None,
-                        offset: None,
-                        rotation: None,
-                        assemblies: vec![],
-                        assemblies_local: None,
-                    });
-                    after.cells.len() - 1
-                });
-            let cell = &mut after.cells[index];
+            let cell = cell_mut(&mut after, *row, *column);
             match change {
                 MatrixPlacementChange::KeyShift { value, .. } => cell.shift = Some(*value),
                 MatrixPlacementChange::KeyBend { value, .. } => cell.bend = Some(*value),

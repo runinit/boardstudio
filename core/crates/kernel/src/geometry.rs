@@ -826,7 +826,7 @@ fn compose<'a>(
             target_ids: target_ids.clone(),
         });
     }
-    let source = contours(&shapes);
+    let source = crate::geometry2d::shapes_ref_to_contours(&shapes);
     let mut corner_locations = vec![];
     if let Some(settings) = finishing {
         match automatic::finish(shapes.clone(), settings) {
@@ -849,27 +849,13 @@ fn compose<'a>(
     ComposedOutline {
         source,
         corner_locations,
-        contours: contours(&shapes),
+        contours: crate::geometry2d::shapes_ref_to_contours(&shapes),
         findings,
         bridges,
         gaps,
     }
 }
 
-fn contours(shapes: &Shapes) -> Vec<Contour> {
-    shapes
-        .iter()
-        .flat_map(|shape| {
-            shape.iter().enumerate().map(|(index, path)| Contour {
-                points: path.iter().map(|p| Vec2 { x: p[0], y: p[1] }).collect(),
-                hole: index > 0,
-            })
-        })
-        .collect()
-}
-
-/// Keep a complete authored rounded opening analytic when it survives composition.
-/// Intersected/combined openings retain their resolved polygon instead.
 pub fn retained_cutout(
     doc: &ProjectDoc,
     cache: &OutlineCache,

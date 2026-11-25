@@ -1,5 +1,6 @@
 //! Presentation geometry uses the same resolved occupied solids as mechanical generation.
 use super::*;
+use crate::geometry2d::regular_polygon;
 
 pub fn prepare_preview(
     doc: &ProjectDoc,
@@ -49,42 +50,30 @@ pub fn prepare_preview(
             if is_board {
                 contours.extend(module.board_holes.clone())
             }
-            bodies.push(CaseIR {
-                revision: doc.revision,
+            let name = format!(
+                "{} · {}",
+                doc.module_definitions
+                    .iter()
+                    .find(|def| def.id == module.definition_id)
+                    .map_or("Module", |def| def.name.as_str()),
+                if is_board { "PCB" } else { "Assembly volume" }
+            );
+            let mut body_ir = crate::mechanical::plate_case_ir(
+                doc.revision,
+                format!("module-body/{}/{index}", module.id),
+                name,
+                board_id,
+                Some(solid.z + top_z),
+                solid.height,
                 contours,
-                body: CaseBody {
-                    id: format!("module-body/{}/{index}", module.id),
-                    name: format!(
-                        "{} · {}",
-                        doc.module_definitions
-                            .iter()
-                            .find(|def| def.id == module.definition_id)
-                            .map_or("Module", |def| def.name.as_str()),
-                        if is_board { "PCB" } else { "Assembly volume" }
-                    ),
-                    board_id: board_id.into(),
-                    kind: CaseKind::Plate,
-                    thickness: solid.height,
-                    clearance: 0.0,
-                    z: Some(solid.z + top_z),
-                    features: None,
-                    openings: None,
-                    material_id: None,
-                    wall_height: None,
-                    wall_thickness: None,
-                    mounts: if is_board && !module.round_drills.is_empty() {
-                        Some(module.round_drills.clone())
-                    } else {
-                        None
-                    },
-                    pcb_source: if is_board {
-                        module.pcb_source.clone()
-                    } else {
-                        None
-                    },
-                    gasket: None,
-                },
-            });
+            );
+            if is_board {
+                if !module.round_drills.is_empty() {
+                    body_ir.body.mounts = Some(module.round_drills.clone());
+                }
+                body_ir.body.pcb_source = module.pcb_source.clone();
+            }
+            bodies.push(body_ir);
         }
         let board_attached = doc
             .modules
@@ -93,48 +82,26 @@ pub fn prepare_preview(
             .is_some_and(|instance| instance.attachment == ModuleAttachment::Board);
         if board_attached {
             for support in &module.mount_supports {
-                let circle = |diameter: f64, clockwise: bool| {
-                    (0..48)
-                        .map(|index| {
-                            let angle = std::f64::consts::TAU * index as f64 / 48.0;
-                            let direction = if clockwise { -1.0 } else { 1.0 };
-                            Vec2 {
-                                x: support.at.x + diameter / 2.0 * (direction * angle).cos(),
-                                y: support.at.y + diameter / 2.0 * (direction * angle).sin(),
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                };
-                bodies.push(CaseIR {
-                    revision: doc.revision,
-                    contours: vec![
+                let outer_r = support.outer_diameter / 2.0;
+                let hole_r = support.hole_diameter / 2.0;
+                bodies.push(crate::mechanical::plate_case_ir(
+                    doc.revision,
+                    format!("module-standoff/{}/{}", module.id, support.mount_id),
+                    format!("{} · PCB standoff", module.id),
+                    board_id,
+                    Some(support.z + top_z),
+                    support.height,
+                    vec![
                         Contour {
-                            points: circle(support.outer_diameter, false),
+                            points: regular_polygon(support.at, outer_r, outer_r, 48, true),
                             hole: false,
                         },
                         Contour {
-                            points: circle(support.hole_diameter, true),
+                            points: regular_polygon(support.at, hole_r, hole_r, 48, false),
                             hole: true,
                         },
                     ],
-                    body: CaseBody {
-                        id: format!("module-standoff/{}/{}", module.id, support.mount_id),
-                        name: format!("{} · PCB standoff", module.id),
-                        board_id: board_id.into(),
-                        kind: CaseKind::Plate,
-                        thickness: support.height,
-                        clearance: 0.0,
-                        z: Some(support.z + top_z),
-                        features: None,
-                        openings: None,
-                        material_id: None,
-                        wall_height: None,
-                        wall_thickness: None,
-                        mounts: None,
-                        pcb_source: None,
-                        gasket: None,
-                    },
-                });
+                ));
             }
         }
         for (index, model) in module.models.iter().enumerate() {

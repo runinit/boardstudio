@@ -111,21 +111,7 @@ pub fn reflected(
                     ..template.clone()
                 };
             }
-            MatrixCell {
-                shift: None,
-                bend: None,
-                deleted: false,
-                row: source_cell.row,
-                column: source_cell.column,
-                enabled: true,
-
-                definition_id: None,
-                variant: None,
-                offset: None,
-                rotation: None,
-                assemblies: vec![],
-                assemblies_local: None,
-            }
+            matrix::default_cell(source_cell.row, source_cell.column)
         });
     }
     for (coordinate, cell) in &mut cells {
