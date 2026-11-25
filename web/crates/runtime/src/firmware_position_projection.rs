@@ -347,99 +347,80 @@ mod tests {
         );
     }
 
-    fn plan_scope() -> Scope {
-        Scope {
+    #[test]
+    fn plan_identity_is_board_scoped_while_position_identity_tracks_visit() {
+        let scope = Scope {
             session_epoch: SessionEpoch(7),
             scope_epoch: 0,
             document_id: "project".into(),
             board_id: "main".into(),
             instance_id: None,
-        }
-    }
-
-    fn plan_identity(scope: Scope) -> FirmwarePlanIdentity {
-        FirmwarePlanIdentity {
-            scope,
+        };
+        let mk = |s: Scope| FirmwarePlanIdentity {
+            scope: s,
             token: SnapshotToken(11),
             revision: 12,
-        }
-    }
-
-    #[test]
-    fn plan_identity_ignores_visit_epoch_and_instance_switches() {
-        let base = plan_identity(plan_scope());
-        let switched = plan_identity(Scope {
-            scope_epoch: 3,
-            instance_id: Some("left".into()),
-            ..plan_scope()
-        });
-        assert_eq!(base, switched);
-    }
-
-    #[test]
-    fn plan_identity_distinguishes_board_location_token_and_revision() {
-        let base = plan_identity(plan_scope());
-        for scope in [
-            Scope {
-                board_id: "right".into(),
-                ..plan_scope()
-            },
-            Scope {
-                document_id: "other".into(),
-                ..plan_scope()
-            },
-            Scope {
-                session_epoch: SessionEpoch(8),
-                ..plan_scope()
-            },
-        ] {
-            assert_ne!(base, plan_identity(scope));
-        }
-        assert_ne!(
+        };
+        let base = mk(scope.clone());
+        assert_eq!(
             base,
+            mk(Scope {
+                scope_epoch: 3,
+                instance_id: Some("left".into()),
+                ..scope.clone()
+            })
+        );
+        for other in [
+            mk(Scope {
+                board_id: "right".into(),
+                ..scope.clone()
+            }),
+            mk(Scope {
+                document_id: "other".into(),
+                ..scope.clone()
+            }),
+            mk(Scope {
+                session_epoch: SessionEpoch(8),
+                ..scope.clone()
+            }),
             FirmwarePlanIdentity {
                 token: SnapshotToken(12),
                 ..base.clone()
-            }
-        );
-        assert_ne!(
-            base,
+            },
             FirmwarePlanIdentity {
                 revision: 13,
                 ..base.clone()
-            }
-        );
-    }
-
-    #[test]
-    fn position_identity_still_scopes_to_the_live_ui_visit() {
-        let plan = plan_identity(plan_scope());
-        let base = FirmwarePositionIdentity {
-            plan,
-            ui_scope: Scope {
-                scope_epoch: 1,
-                instance_id: Some("left".into()),
-                ..plan_scope()
             },
+        ] {
+            assert_ne!(base, other);
+        }
+        let ui_scope = Scope {
+            scope_epoch: 1,
+            instance_id: Some("left".into()),
+            ..scope
+        };
+        let pos = FirmwarePositionIdentity {
+            plan: base,
+            ui_scope: ui_scope.clone(),
         };
         assert_ne!(
-            base,
+            pos,
             FirmwarePositionIdentity {
                 ui_scope: Scope {
                     scope_epoch: 2,
-                    ..base.ui_scope.clone()
+                    ..ui_scope.clone()
                 },
-                ..base.clone()
+                ..pos.clone()
             }
         );
         assert_ne!(
-            base,
+            pos,
             FirmwarePositionIdentity {
                 ui_scope: Scope {
                     instance_id: Some("right".into()),
-                    ..base.ui_scope.clone()
+                    ..ui_scope
                 },
-                ..base.clone()
+                ..pos.clone()
             }
         );
     }

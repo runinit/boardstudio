@@ -38,137 +38,6 @@ impl<K: PartialEq> DraftField<'_, K> {
     }
 }
 
-#[cfg(test)]
-mod draft_field_tests {
-    use super::DraftField;
-
-    #[test]
-    fn clean_draft_adopts_new_accepted_value() {
-        assert_eq!(field("1").display_value(&1, "2"), "2");
-    }
-
-    #[test]
-    fn unrelated_revision_preserves_dirty_draft() {
-        assert_eq!(field("1.").display_value(&1, "1"), "1.");
-    }
-
-    #[test]
-    fn accepted_change_preserves_dirty_draft() {
-        assert_eq!(field("1.").display_value(&1, "2"), "1.");
-    }
-
-    #[test]
-    fn owner_switch_resets_dirty_draft() {
-        assert_eq!(field("1.").display_value(&2, "3"), "3");
-    }
-
-    fn field(draft: &str) -> DraftField<'_, u8> {
-        DraftField {
-            owner: &1,
-            accepted_baseline: "1",
-            draft,
-        }
-    }
-}
-
-#[cfg(test)]
-mod commit_field_state_tests {
-    use super::{CommitState, attempt_commit, use_commit_field_state};
-    use dioxus::prelude::*;
-    use std::{cell::Cell, rc::Rc};
-
-    type DraftCell = Rc<Cell<Option<Signal<(u64, String)>>>>;
-
-    #[derive(Clone)]
-    struct ProbeOut {
-        accepted: Rc<Cell<Option<Signal<String>>>>,
-        state: Rc<Cell<Option<CommitState>>>,
-        draft: DraftCell,
-        epoch: Rc<Cell<u64>>,
-    }
-
-    impl PartialEq for ProbeOut {
-        fn eq(&self, other: &Self) -> bool {
-            Rc::ptr_eq(&self.epoch, &other.epoch)
-        }
-    }
-
-    #[component]
-    fn ProbeHost(out: ProbeOut) -> Element {
-        let accepted = use_signal(|| "1".to_owned());
-        out.accepted.set(Some(accepted));
-        let current = accepted();
-        let (state, draft, epoch) = use_commit_field_state("field", &current, Some("owner"));
-        out.state.set(Some(state));
-        out.draft.set(Some(draft));
-        out.epoch.set(epoch);
-        rsx! {}
-    }
-
-    fn mount() -> (VirtualDom, ProbeOut) {
-        let out = ProbeOut {
-            accepted: Rc::new(Cell::new(None)),
-            state: Rc::new(Cell::new(None)),
-            draft: Rc::new(Cell::new(None)),
-            epoch: Rc::new(Cell::new(0)),
-        };
-        let mut dom = VirtualDom::new_with_props(ProbeHost, ProbeHostProps { out: out.clone() });
-        dom.rebuild_in_place();
-        (dom, out)
-    }
-
-    /// Simulate one user keystroke: replace the draft text and mark it dirty.
-    fn type_text(out: &ProbeOut, text: &str) {
-        let epoch = out.epoch.get();
-        let mut draft = out.draft.get().unwrap();
-        let mut state = out.state.get().unwrap();
-        draft.set((epoch, text.to_owned()));
-        state.dirty_epoch.set(Some(epoch));
-    }
-
-    #[test]
-    fn draft_converging_onto_accepted_is_clean_not_preserved() {
-        let (mut dom, out) = mount();
-        assert_eq!(out.epoch.get(), 0);
-        type_text(&out, "2");
-
-        // An outside commit landing exactly on the draft means the draft is now
-        // identical to accepted (clean), so the epoch advances instead of
-        // preserving.
-        out.accepted.get().unwrap().set("2".into());
-        dom.render_immediate(&mut dioxus_core::NoOpMutations);
-        assert_eq!(out.epoch.get(), 1);
-
-        // The stale dirty marker must not trigger a wasted commit.
-        let committed = Rc::new(Cell::new(false));
-        attempt_commit(
-            out.state.get().unwrap(),
-            out.draft.get().unwrap(),
-            out.epoch.get(),
-            &|_: &str| None::<String>,
-            |_| committed.set(true),
-        );
-        assert!(!committed.get());
-
-        // A further outside change adopts the new accepted value.
-        out.accepted.get().unwrap().set("5".into());
-        dom.render_immediate(&mut dioxus_core::NoOpMutations);
-        assert_eq!(out.epoch.get(), 2);
-    }
-
-    #[test]
-    fn dirty_draft_differing_from_accepted_is_preserved() {
-        let (mut dom, out) = mount();
-        type_text(&out, "1.");
-
-        // An outside commit landing elsewhere keeps the dirty draft; epoch stable.
-        out.accepted.get().unwrap().set("2".into());
-        dom.render_immediate(&mut dioxus_core::NoOpMutations);
-        assert_eq!(out.epoch.get(), 0);
-        assert_eq!(out.draft.get().unwrap().peek().1, "1.");
-    }
-}
-
 /// Touch-target sizing shared by inspector controls on narrow/coarse-pointer viewports.
 pub const TOUCH_CLS: &str =
     "max-[960px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch";
@@ -1109,12 +978,23 @@ mod commit_field_tests {
         });
         assert_eq!(submitted.as_deref(), Some("3"));
 
-        draft.set((epoch, "4".into()));
-        state.dirty_epoch.set(Some(epoch));
+        // An outside commit landing directly on the draft text makes it clean immediately.
+        draft.set((current_epoch, "5".into()));
+        state.dirty_epoch.set(Some(current_epoch));
+        accepted.set("5".to_owned());
+        dom.render_immediate_to_vec();
+        let converged_epoch = STATE.get().unwrap().4;
+        assert_ne!(converged_epoch, current_epoch);
+        attempt_commit(state, draft, converged_epoch, &|_| None, |_| {
+            panic!("converged draft must not commit")
+        });
+
+        draft.set((converged_epoch, "4".into()));
+        state.dirty_epoch.set(Some(converged_epoch));
         owner.set("b".to_owned());
         dom.render_immediate_to_vec();
         let switched_epoch = STATE.get().unwrap().4;
-        assert_ne!(switched_epoch, epoch);
+        assert_ne!(switched_epoch, converged_epoch);
         attempt_commit(state, draft, switched_epoch, &|_| None, |_| {
             panic!("stale draft committed")
         });

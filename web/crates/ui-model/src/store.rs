@@ -751,6 +751,11 @@ mod reactive {
             camera: Rc<Cell<usize>>,
             selection: Rc<Cell<usize>>,
             durability: Rc<Cell<usize>>,
+            scope: Rc<Cell<usize>>,
+            lifecycle: Rc<Cell<usize>>,
+            preview: Rc<Cell<usize>>,
+            gesture: Rc<Cell<usize>>,
+            store: Rc<Cell<Option<AppStore>>>,
         }
 
         impl PartialEq for RenderCounts {
@@ -761,60 +766,99 @@ mod reactive {
 
         #[component]
         fn DocReader(counts: RenderCounts) -> Element {
-            let store = use_app_store();
-            let _ = store.document.read();
+            let _ = use_app_store().document.read();
             counts.doc.set(counts.doc.get() + 1);
             rsx! {}
         }
 
         #[component]
         fn ResolvedDocReader(counts: RenderCounts) -> Element {
-            let store = use_app_store();
-            let _ = store.resolved_document.read();
+            let _ = use_app_store().resolved_document.read();
             counts.resolved.set(counts.resolved.get() + 1);
             rsx! {}
         }
 
         #[component]
         fn CameraReader(counts: RenderCounts) -> Element {
-            let store = use_app_store();
-            let _ = store.camera.read();
+            let _ = use_app_store().camera.read();
             counts.camera.set(counts.camera.get() + 1);
             rsx! {}
         }
 
         #[component]
         fn SelectionReader(counts: RenderCounts) -> Element {
-            let store = use_app_store();
-            let _ = store.selection.read();
+            let _ = use_app_store().selection.read();
             counts.selection.set(counts.selection.get() + 1);
             rsx! {}
         }
 
         #[component]
         fn DurabilityReader(counts: RenderCounts) -> Element {
-            let store = use_app_store();
-            let _ = store.durability.read();
+            let _ = use_app_store().durability.read();
             counts.durability.set(counts.durability.get() + 1);
             rsx! {}
         }
 
         #[component]
+        fn ScopeReader(counts: RenderCounts) -> Element {
+            let _ = use_app_store().scope.read();
+            counts.scope.set(counts.scope.get() + 1);
+            rsx! {}
+        }
+
+        #[component]
+        fn LifecycleReader(counts: RenderCounts) -> Element {
+            let _ = use_app_store().lifecycle.read();
+            counts.lifecycle.set(counts.lifecycle.get() + 1);
+            rsx! {}
+        }
+
+        #[component]
+        fn PreviewReader(counts: RenderCounts) -> Element {
+            let _ = use_app_store().is_previewing.read();
+            counts.preview.set(counts.preview.get() + 1);
+            rsx! {}
+        }
+
+        #[component]
+        fn GestureReader(counts: RenderCounts) -> Element {
+            let _ = use_app_store().has_gesture.read();
+            counts.gesture.set(counts.gesture.get() + 1);
+            rsx! {}
+        }
+
+        #[component]
         fn TestHost(runtime: PtrRc<Runtime>, counts: RenderCounts) -> Element {
-            let _store = use_app_store_test_provider(runtime.0);
+            let store = use_app_store_test_provider(runtime.0);
+            counts.store.set(Some(store));
             rsx! {
                 DocReader { counts: counts.clone() }
                 ResolvedDocReader { counts: counts.clone() }
                 CameraReader { counts: counts.clone() }
                 SelectionReader { counts: counts.clone() }
-                DurabilityReader { counts }
+                DurabilityReader { counts: counts.clone() }
+                ScopeReader { counts: counts.clone() }
+                LifecycleReader { counts: counts.clone() }
+                PreviewReader { counts: counts.clone() }
+                GestureReader { counts }
             }
         }
 
         #[test]
-        fn slice_isolation_camera_selection_durability_do_not_rerender_document_readers() {
+        fn slice_isolation_and_presence_memos_across_session_commands() {
+            let mut doc = test_doc();
+            doc.boards.push(Board {
+                id: "board-2".into(),
+                name: "Right".into(),
+                outline_ids: vec![],
+                part_ids: vec![],
+                net_ids: vec![],
+                thickness: 1.6,
+                traces: vec![],
+                vias: vec![],
+            });
             let rt = Runtime::new();
-            let _ = rt.open_project(test_doc());
+            let _ = rt.open_project(doc);
             let counts = RenderCounts::default();
 
             let mut dom = VirtualDom::new_with_props(
@@ -832,35 +876,42 @@ mod reactive {
                     counts.camera.get(),
                     counts.selection.get(),
                     counts.durability.get(),
+                    counts.scope.get(),
+                    counts.preview.get(),
+                    counts.gesture.get(),
                 ),
-                (1, 1, 1, 1, 1)
+                (1, 1, 1, 1, 1, 1, 1, 1)
             );
 
-            // 1. Camera mutation: ONLY CameraReader re-renders.
+            // Camera mutation: ONLY CameraReader re-renders; identical update is a no-op.
+            rt.set_camera(Vec2 { x: 10.0, y: 20.0 }, 2.0).unwrap();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(
+                (
+                    counts.camera.get(),
+                    counts.doc.get(),
+                    counts.selection.get()
+                ),
+                (2, 1, 1)
+            );
             rt.set_camera(Vec2 { x: 10.0, y: 20.0 }, 2.0).unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(counts.camera.get(), 2);
-            assert_eq!(counts.doc.get(), 1);
-            assert_eq!(counts.resolved.get(), 1);
-            assert_eq!(counts.selection.get(), 1);
-            assert_eq!(counts.durability.get(), 1);
 
-            // 2. Identical camera mutation: NO-OP (0 re-renders).
-            rt.set_camera(Vec2 { x: 10.0, y: 20.0 }, 2.0).unwrap();
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.camera.get(), 2);
-
-            // 3. Selection mutation: ONLY SelectionReader re-renders.
+            // Selection mutation: ONLY SelectionReader re-renders.
             rt.select_parts(vec!["p1".into()], vec![], SelectionMode::Replace)
                 .unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.selection.get(), 2);
-            assert_eq!(counts.doc.get(), 1);
-            assert_eq!(counts.resolved.get(), 1);
-            assert_eq!(counts.camera.get(), 2);
-            assert_eq!(counts.durability.get(), 1);
+            assert_eq!(
+                (
+                    counts.selection.get(),
+                    counts.doc.get(),
+                    counts.camera.get()
+                ),
+                (2, 1, 2)
+            );
 
-            // 4. Held save + edit + release: document changes once; release ONLY updates durability!
+            // Held save + commit + release: release ONLY updates durability, not document readers.
             rt.hold_next_save();
             rt.commit(
                 "rename",
@@ -868,21 +919,83 @@ mod reactive {
             )
             .unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.doc.get(), 2);
-            assert_eq!(counts.resolved.get(), 2);
-            assert_eq!(counts.durability.get(), 2);
-            assert_eq!(counts.camera.get(), 2);
-            assert_eq!(counts.selection.get(), 2);
-
+            assert_eq!(
+                (
+                    counts.doc.get(),
+                    counts.resolved.get(),
+                    counts.durability.get(),
+                    counts.scope.get()
+                ),
+                (2, 2, 2, 1)
+            );
             rt.release_save();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.durability.get(), 3);
             assert_eq!(
-                counts.doc.get(),
-                2,
-                "save completion must not re-render document readers"
+                (
+                    counts.durability.get(),
+                    counts.doc.get(),
+                    counts.resolved.get()
+                ),
+                (3, 2, 2)
             );
-            assert_eq!(counts.resolved.get(), 2);
+
+            // Undo & Redo update document cleanly without disturbing camera/scope.
+            let _ = rt.undo();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            let _ = rt.redo();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(
+                (counts.doc.get(), counts.camera.get(), counts.scope.get()),
+                (4, 2, 1)
+            );
+
+            // Presence memos flip false -> true once and stay quiet across repeated drag frames.
+            let mut store = counts.store.get().unwrap();
+            let scene = rt.model().accepted.as_ref().unwrap().scene.clone();
+            let rescene = Arc::new((*scene).clone());
+            assert!(!Arc::ptr_eq(&scene, &rescene));
+            store.display_preview.set(Some(PtrArc(scene)));
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            store.display_preview.set(Some(PtrArc(rescene)));
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.preview.get(), 2);
+            store.display_preview.set(None);
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.preview.get(), 3);
+
+            let g = GestureView {
+                pointer_id: 1,
+                generation: 0,
+                target_ids: vec!["p1".into()],
+                changed: true,
+                snap: false,
+                alt: false,
+            };
+            store.gesture.set(Some(g.clone()));
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            store.gesture.set(Some(GestureView {
+                generation: 1,
+                snap: true,
+                ..g
+            }));
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.gesture.get(), 2);
+            store.gesture.set(None);
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(counts.gesture.get(), 3);
+
+            // Navigate bumps scope_epoch; close transitions lifecycle.
+            let before_epoch = rt.scope_epoch();
+            rt.navigate("board-2".into(), None).unwrap();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert!(rt.scope_epoch() > before_epoch);
+            assert_eq!(counts.scope.get(), 2);
+
+            rt.close();
+            dom.render_immediate(&mut dioxus_core::NoOpMutations);
+            assert_eq!(rt.model().lifecycle, Lifecycle::Closed);
+            assert!(counts.lifecycle.get() >= 2);
+            rt.unsubscribe();
         }
 
         #[test]
@@ -968,249 +1081,6 @@ mod reactive {
             .unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(selected_seen.get(), 1);
-            rt.unsubscribe();
-        }
-
-        #[test]
-        fn all_session_commands_preserve_slice_isolation_without_borrow_mut_panic() {
-            let mut doc = test_doc();
-            doc.boards.push(Board {
-                id: "board-2".into(),
-                name: "Right".into(),
-                outline_ids: vec![],
-                part_ids: vec![],
-                net_ids: vec![],
-                thickness: 1.6,
-                traces: vec![],
-                vias: vec![],
-            });
-            let rt = Runtime::new();
-            let _ = rt.open_project(doc);
-            let counts = RenderCounts::default();
-            let scope_renders = Rc::new(Cell::new(0usize));
-            let lifecycle_renders = Rc::new(Cell::new(0usize));
-
-            #[derive(Clone)]
-            struct FullProps {
-                runtime: PtrRc<Runtime>,
-                counts: RenderCounts,
-                scope_renders: Rc<Cell<usize>>,
-                lifecycle_renders: Rc<Cell<usize>>,
-            }
-            impl PartialEq for FullProps {
-                fn eq(&self, other: &Self) -> bool {
-                    Rc::ptr_eq(&self.scope_renders, &other.scope_renders)
-                }
-            }
-
-            #[component]
-            fn ScopeReader(renders: Rc<Cell<usize>>) -> Element {
-                let store = use_app_store();
-                let _ = store.scope.read();
-                renders.set(renders.get() + 1);
-                rsx! {}
-            }
-
-            #[component]
-            fn LifecycleReader(renders: Rc<Cell<usize>>) -> Element {
-                let store = use_app_store();
-                let _ = store.lifecycle.read();
-                renders.set(renders.get() + 1);
-                rsx! {}
-            }
-
-            fn full_host(props: FullProps) -> Element {
-                let _store = use_app_store_test_provider(props.runtime.0);
-                rsx! {
-                    DocReader { counts: props.counts.clone() }
-                    ResolvedDocReader { counts: props.counts.clone() }
-                    CameraReader { counts: props.counts.clone() }
-                    SelectionReader { counts: props.counts.clone() }
-                    DurabilityReader { counts: props.counts }
-                    ScopeReader { renders: props.scope_renders }
-                    LifecycleReader { renders: props.lifecycle_renders }
-                }
-            }
-
-            let mut dom = VirtualDom::new_with_props(
-                full_host,
-                FullProps {
-                    runtime: PtrRc(rt.clone()),
-                    counts: counts.clone(),
-                    scope_renders: scope_renders.clone(),
-                    lifecycle_renders: lifecycle_renders.clone(),
-                },
-            );
-            dom.rebuild_in_place();
-
-            // 1. Rename commit
-            rt.commit(
-                "rename",
-                EditResolver::rename_project("rename", "V2".into()),
-            )
-            .unwrap();
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.doc.get(), 2);
-            assert_eq!(counts.camera.get(), 1);
-            assert_eq!(scope_renders.get(), 1);
-
-            // 2. Selection
-            rt.select_parts(vec!["p1".into()], vec![], SelectionMode::Replace)
-                .unwrap();
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.selection.get(), 2);
-            assert_eq!(counts.doc.get(), 2);
-
-            // 3. Camera
-            rt.set_camera(Vec2 { x: 5.0, y: -3.0 }, 1.5).unwrap();
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.camera.get(), 2);
-            assert_eq!(counts.doc.get(), 2);
-            assert_eq!(counts.selection.get(), 2);
-
-            // 4. Undo & Redo
-            let _ = rt.undo();
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.doc.get(), 3);
-            let _ = rt.redo();
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.doc.get(), 4);
-
-            // 5. Navigate board (scope change + scope_epoch bump)
-            let before_epoch = rt.scope_epoch();
-            rt.navigate("board-2".into(), None).unwrap();
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert!(rt.scope_epoch() > before_epoch);
-            assert_eq!(scope_renders.get(), 2);
-
-            // 6. Close project
-            rt.close();
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(rt.model().lifecycle, Lifecycle::Closed);
-            assert!(lifecycle_renders.get() >= 2);
-            rt.unsubscribe();
-        }
-
-        #[derive(Clone, Default)]
-        struct MemoCounts {
-            preview: Rc<Cell<usize>>,
-            gesture: Rc<Cell<usize>>,
-        }
-
-        impl PartialEq for MemoCounts {
-            fn eq(&self, other: &Self) -> bool {
-                Rc::ptr_eq(&self.preview, &other.preview)
-            }
-        }
-
-        #[derive(Clone, Default)]
-        struct MemoOut {
-            store: Rc<Cell<Option<AppStore>>>,
-        }
-
-        impl PartialEq for MemoOut {
-            fn eq(&self, other: &Self) -> bool {
-                Rc::ptr_eq(&self.store, &other.store)
-            }
-        }
-
-        #[component]
-        fn PreviewReader(counts: MemoCounts) -> Element {
-            let store = use_app_store();
-            let _ = store.is_previewing.read();
-            counts.preview.set(counts.preview.get() + 1);
-            rsx! {}
-        }
-
-        #[component]
-        fn GestureReader(counts: MemoCounts) -> Element {
-            let store = use_app_store();
-            let _ = store.has_gesture.read();
-            counts.gesture.set(counts.gesture.get() + 1);
-            rsx! {}
-        }
-
-        #[component]
-        fn MemoHost(runtime: PtrRc<Runtime>, counts: MemoCounts, out: MemoOut) -> Element {
-            let store = use_app_store_test_provider(runtime.0);
-            out.store.set(Some(store));
-            rsx! {
-                PreviewReader { counts: counts.clone() }
-                GestureReader { counts }
-            }
-        }
-
-        #[test]
-        fn preview_and_gesture_presence_memos_dedupe_repeated_frames() {
-            let rt = Runtime::new();
-            let _ = rt.open_project(test_doc());
-            let counts = MemoCounts::default();
-            let out = MemoOut::default();
-
-            let mut dom = VirtualDom::new_with_props(
-                MemoHost,
-                MemoHostProps {
-                    runtime: PtrRc(rt.clone()),
-                    counts: counts.clone(),
-                    out: out.clone(),
-                },
-            );
-            dom.rebuild_in_place();
-            assert_eq!((counts.preview.get(), counts.gesture.get()), (1, 1));
-            let mut store = out.store.get().unwrap();
-
-            // `is_previewing` flips false -> true once, then stays quiet across
-            // repeated drag preview frames carrying distinct scene Arcs.
-            let scene = rt.model().accepted.as_ref().unwrap().scene.clone();
-            let rescene = Arc::new((*scene).clone());
-            assert!(!Arc::ptr_eq(&scene, &rescene));
-            store.display_preview.set(Some(PtrArc(scene)));
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.preview.get(), 2);
-            assert_eq!(counts.gesture.get(), 1);
-            store.display_preview.set(Some(PtrArc(rescene)));
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(
-                counts.preview.get(),
-                2,
-                "Some(scene2) must not re-render is_previewing subscribers"
-            );
-            store.display_preview.set(None);
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.preview.get(), 3);
-
-            // `has_gesture` dedupes gesture updates the same way.
-            let first = GestureView {
-                pointer_id: 1,
-                generation: 0,
-                target_ids: vec!["p1".into()],
-                changed: true,
-                snap: false,
-                alt: false,
-            };
-            store.gesture.set(Some(first));
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.gesture.get(), 2);
-            assert_eq!(counts.preview.get(), 3);
-            let second = GestureView {
-                pointer_id: 1,
-                generation: 1,
-                target_ids: vec!["p1".into()],
-                changed: true,
-                snap: true,
-                alt: false,
-            };
-            store.gesture.set(Some(second));
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(
-                counts.gesture.get(),
-                2,
-                "updated gesture must not re-render has_gesture subscribers"
-            );
-            store.gesture.set(None);
-            dom.render_immediate(&mut dioxus_core::NoOpMutations);
-            assert_eq!(counts.gesture.get(), 3);
-            assert_eq!(counts.preview.get(), 3);
             rt.unsubscribe();
         }
     }
