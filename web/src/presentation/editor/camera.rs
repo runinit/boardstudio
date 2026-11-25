@@ -1,7 +1,5 @@
 use super::super::*;
-use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_model::editor::EditorContext;
-use boardstudio_web_ui_model::finding_navigation;
+use boardstudio_web_ui_model::{AppStore, Workspace, finding_navigation};
 
 pub(in crate::presentation) struct SceneBoundsInput<'a> {
     pub enabled: bool,
@@ -447,7 +445,7 @@ impl CameraActions {
 
 /// Compact inputs for the shared Fit/zoom camera actions on every 2D canvas.
 pub(in crate::presentation) struct CameraActionsInput<'a> {
-    pub editor: EditorContext,
+    pub store: AppStore,
     pub adapter: &'a SelectionAdapter,
     pub layout_owner: &'a LayoutOwnerIdentity,
     pub render_scope: &'a Scope,
@@ -460,7 +458,7 @@ pub(in crate::presentation) struct CameraActionsInput<'a> {
 
 pub(in crate::presentation) fn camera_actions(input: CameraActionsInput<'_>) -> CameraActions {
     let CameraActionsInput {
-        editor,
+        store,
         adapter,
         layout_owner,
         render_scope,
@@ -470,8 +468,8 @@ pub(in crate::presentation) fn camera_actions(input: CameraActionsInput<'_>) -> 
         bounds,
         selection_ids,
     } = input;
-    let runtime = editor.runtime();
-    let workspace = editor.workspace;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
     let FooterBounds {
         footer_board_bounds,
         footer_camera_bounds,

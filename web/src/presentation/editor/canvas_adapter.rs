@@ -138,18 +138,18 @@ fn use_cancel_callback(
 }
 
 pub(in crate::presentation) fn build_canvas_pointer(f: &WorkspaceFrame) -> LayoutPointer {
-    let ed = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
+    let store = boardstudio_web_ui_model::use_app_store();
     let svc = f.layout_services();
     let wi = use_context::<WorkspaceInteraction>();
     let s = Rc::new(CanvasSurface {
-        runtime: ed.runtime(),
+        runtime: store.runtime(),
         svg: f.svg.clone(),
         adapter: use_context(),
         interaction: use_context(),
         scope: f.scope.clone(),
         generation: f.owner.generation,
         owner: f.owner.clone(),
-        workspace: ed.workspace,
+        workspace: store.workspace,
         bounds: f.camera.canvas_bounds(),
         tree_cell_anchor: wi.tree_cell_anchor,
         layout_state: use_context(),

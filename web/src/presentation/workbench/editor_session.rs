@@ -1,6 +1,5 @@
 use super::*;
-use boardstudio_web_ui_model::editor::EditorContext;
-use boardstudio_web_ui_model::finding_navigation;
+use boardstudio_web_ui_model::{AppStore, finding_navigation, use_app_store};
 pub(in crate::presentation) mod action_handlers;
 mod camera;
 mod commands;
@@ -15,48 +14,54 @@ pub(in crate::presentation) mod workspace_inputs;
 
 #[component]
 pub(in crate::presentation) fn Editor() -> Element {
-    let runtime = use_context::<Rc<Runtime>>();
-    let version = use_context::<Signal<u64>>();
-    let _ = version();
-    let snapshot = runtime.with_model(|model| model.accepted.clone());
-    let (Some(scope), Some(snapshot)) = (runtime.scope(), snapshot) else {
+    let store = use_app_store();
+    let has_document = use_memo(move || {
+        store.scope.read().is_some() && store.snapshot_meta.read().is_some()
+    });
+    if !has_document() {
+        return rsx! {};
+    }
+    rsx! { EditorBody {} }
+}
+
+#[component]
+fn EditorBody() -> Element {
+    let store = use_app_store();
+    use_hook(move || {
+        if store.instance_selection.0.peek().is_none()
+            && let Some(pref) = store.scope.peek().as_ref().and_then(|s| {
+                s.instance_id.clone().map(|explicit_id| {
+                    instance_selection::Preference {
+                        session_epoch: s.session_epoch,
+                        document_id: s.document_id.clone(),
+                        explicit_id,
+                    }
+                })
+            })
+        {
+            let mut sig = store.instance_selection.0;
+            sig.set(Some(pref));
+        }
+    });
+    rsx! { EditorSession {} }
+}
+
+#[component]
+pub(in crate::presentation) fn EditorSession() -> Element {
+    let store: AppStore = use_app_store();
+    let render_scope = store.scope.read().clone();
+    let snapshot = store.accepted_snapshot();
+    // Subscribe EditorSession to session slices still rendered through WorkspaceFrame
+    // until P7-3 removes the RoutedWorkspace/WorkspaceFrame bridge.
+    let _ = store.selection.read();
+    let _ = store.camera.read();
+    let _ = store.display_preview.read();
+    let _ = store.snap_guide.read();
+    let _ = store.gesture.read();
+    let _ = store.lifecycle.read();
+    let (Some(render_scope), Some(snapshot)) = (render_scope, snapshot) else {
         return rsx! {};
     };
-    rsx! { EditorBody { scope, snapshot } }
-}
-
-#[component]
-fn EditorBody(scope: Scope, snapshot: AcceptedSnapshot) -> Element {
-    let runtime = use_context::<Rc<Runtime>>();
-    let inst_pref = use_signal(|| {
-        runtime.scope().and_then(|s| {
-            s.instance_id
-                .map(|explicit_id| instance_selection::Preference {
-                    session_epoch: s.session_epoch,
-                    document_id: s.document_id,
-                    explicit_id,
-                })
-        })
-    });
-    let instance_selection = use_context_provider(|| InstanceSelection(inst_pref));
-    let editor = EditorContext {
-        runtime: use_hook(|| CopyValue::new(runtime)),
-        version: use_context::<Signal<u64>>(),
-        workspace: use_context::<WorkspaceState>().0,
-        scope_generation: use_context::<SelectionAdapter>().generation,
-        instance_selection,
-        panels: use_context::<CompactPanelState>(),
-        layers: use_context::<LayerVisibility>(),
-        return_workspace: use_context::<ExportReturnWorkspace>().0,
-    };
-    use_context_provider(|| editor);
-    rsx! { EditorSession { scope, snapshot } }
-}
-
-#[component]
-pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSnapshot) -> Element {
-    let editor = use_context::<EditorContext>();
-    let render_scope = scope;
     let snapshot = &snapshot;
     let (state, workspace_routing, mut matrix_setup) =
         session_state::use_session_state(snapshot, &render_scope);
@@ -70,8 +75,7 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
         .as_ref()
         .is_some_and(|guide| guide.open);
     let shared_wiring = pcb_wiring::use_pcb_wiring_shared(
-        editor.runtime(),
-        editor.version,
+        store.runtime(),
         guide_wiring_active
             || matches!(
                 state.active_workspace,
@@ -126,9 +130,8 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
             workspace_routing,
         );
     let mount = camera::use_session_canvas_mount(
-        &cam.svg_surface.svg,
-        cam.svg_surface.zoom_surface_size,
-        editor.runtime(),
+        &cam.svg_surface,
+        store.runtime(),
         &cam.placement.part_placement,
         &state.matrix_pair.matrix_placement,
     );
@@ -141,14 +144,14 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
     let handlers = super::super::editor::canvas_adapter::use_canvas_surface(
         super::super::editor::canvas_adapter::CanvasAdapter {
             surface: super::super::editor::canvas_adapter::CanvasSurface {
-                runtime: editor.runtime(),
+                runtime: store.runtime(),
                 svg: cam.svg_surface.svg.clone(),
                 adapter: state.adapter.clone(),
                 interaction,
                 scope: render_scope.clone(),
                 generation: state.render_generation,
                 owner: state.view.layout_owner.clone(),
-                workspace: editor.workspace,
+                workspace: store.workspace,
                 bounds: cam.scene_bounds.canvas_bounds(),
                 tree_cell_anchor: state.tree_cell_anchor.clone(),
                 layout_state: state.layout_state,
@@ -241,7 +244,7 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
     let footer = view::view_footer(
         workspace,
         state.layout_state.assembly_3d(),
-        editor.runtime(),
+        store.runtime(),
         &status,
         model,
         &cam,
@@ -348,7 +351,7 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
                 DockLayout {
                     objects: view::objects_panel(view::ObjectsPanelInput {
                         guide_none: guide_state.guide.is_none(),
-                        objects_open: editor.panels.objects_open,
+                        objects_open: store.panels.objects_open,
                         objects_panel_settings: state.objects_panel_settings,
                         active_workspace: state.active_workspace,
                         export_objects,
@@ -358,7 +361,7 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
                     inspector: view::inspector_panel(view::InspectorPanelInput {
                         guide_none: guide_state.guide.is_none(),
                         has_inspector: state.view.has_inspector,
-                        inspect_open: editor.panels.inspector_open,
+                        inspect_open: store.panels.inspector_open,
                         inspector_panel_settings: state.inspector_panel_settings,
                         active_workspace: state.active_workspace,
                         document: views.document.clone(),
@@ -410,9 +413,9 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
                     view::CanvasSectionInput {
                         setup_guide_active: guide_state.setup_guide_active,
                         active_workspace: state.active_workspace,
-                        objects_open: editor.panels.objects_open,
-                        inspect_open: editor.panels.inspector_open,
-                        workspace: editor.workspace,
+                        objects_open: store.panels.objects_open,
+                        inspect_open: store.panels.inspector_open,
+                        workspace: store.workspace,
                         matrix_setup,
                         mirrored_pair: state.matrix_pair.mirrored_pair.clone(),
                         guide_none: guide_state.guide.is_none(),
@@ -423,7 +426,7 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
                             == boardstudio_core::model::HardwareTopology::Split,
                         hardware_wired: physical_setup.projection.transport
                             == boardstudio_core::model::HardwareTransport::Wired,
-                        return_workspace: editor.return_workspace,
+                        return_workspace: store.return_workspace,
                         inspector_panel_settings: state.inspector_panel_settings,
                         snapshot,
                         on_empty_board_matrix: wir.on_empty_board_matrix,

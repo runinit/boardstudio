@@ -7,7 +7,7 @@ use super::workspace_composition::{
 use super::*;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_core::model::Contour;
-use boardstudio_web_ui_model::{AppStore, editor::EditorContext, use_app_store};
+use boardstudio_web_ui_model::{AppStore, use_app_store};
 use dioxus::prelude::*;
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
@@ -146,7 +146,6 @@ pub(super) struct ActiveLayer(pub Signal<String>);
 
 #[component]
 pub(super) fn KeymapWorkspace() -> Element {
-    let editor = use_context::<EditorContext>();
     let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let frame = use_frame();
@@ -162,7 +161,7 @@ pub(super) fn KeymapWorkspace() -> Element {
     });
     let model = runtime.model();
     let current_scope = frame.owner.scope.clone();
-    let fit = keycaps_workspace::use_clearance_assessment(editor, &model, current_scope.as_ref());
+    let fit = keycaps_workspace::use_clearance_assessment(&model, current_scope.as_ref());
     let layer_source =
         current_scope
             .clone()
@@ -221,7 +220,7 @@ pub(super) fn KeymapWorkspace() -> Element {
     let scope = &frame.scope;
     let snapshot = &frame.snapshot;
     let on_select_key = design_key_select_handler(
-        editor,
+        store,
         adapter.clone(),
         &frame,
         Workspace::Keymap,
@@ -257,7 +256,7 @@ pub(super) fn KeymapWorkspace() -> Element {
     let selected_ids: BTreeSet<String> = selected_part_ids.iter().cloned().collect();
     let selected_key_id = selected_part_ids.first().cloned();
     let (view_box, handlers, status) = frame.use_design_canvas(
-        editor,
+        store,
         &adapter,
         &model,
         view.as_deref()
@@ -267,12 +266,12 @@ pub(super) fn KeymapWorkspace() -> Element {
     );
     let toolbar = design_toolbar(
         &frame,
-        editor,
+        store,
         &adapter,
         "Layers & key behaviors",
         rsx! {
             workspace_navigation::InspectorActions {
-                label: "Keymap tools", workspace, inspect_open: editor.panels.inspector_open,
+                label: "Keymap tools", workspace, inspect_open: store.panels.inspector_open,
                 inspector_settings: interaction.inspector_settings, generation: adapter.generation,
                 actions: vec![("Assign", "[aria-label='Keymap editors'] [aria-label='Keys']", true), ("Macros", "[aria-label='Keymap editors'] [aria-label='Macros']", true), ("Encoders", "[aria-label='Keymap editors'] [aria-label='Encoders']", true)],
                 disabled: false,

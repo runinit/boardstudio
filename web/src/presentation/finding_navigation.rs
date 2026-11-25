@@ -90,13 +90,13 @@ pub(crate) fn use_finding_navigator(
     svg: Rc<RefCell<Option<SvgElement>>>,
     active_board_id: String,
 ) -> FindingNavigator {
-    let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
+    let store = boardstudio_web_ui_model::use_app_store();
     let interaction = use_context::<WorkspaceInteraction>();
     let rendered_owner = use_hook(|| Rc::new(RefCell::new(layout_owner.clone())));
     *rendered_owner.borrow_mut() = layout_owner.clone();
     let layout_findings = use_layout_findings_state(
-        editor.runtime(),
-        editor.workspace,
+        store.runtime(),
+        store.workspace,
         adapter.clone(),
         layout_owner.clone(),
     );
@@ -113,14 +113,14 @@ pub(crate) fn use_finding_navigator(
         active_board_id,
     );
     let navigator = FindingNavigator {
-        runtime: editor.runtime(),
+        runtime: store.runtime(),
         adapter,
         rendered_owner,
         layout_findings,
-        workspace: editor.workspace,
+        workspace: store.workspace,
         routing,
-        objects_open: editor.panels.objects_open,
-        inspect_open: editor.panels.inspector_open,
+        objects_open: store.panels.objects_open,
+        inspect_open: store.panels.inspector_open,
         inspector_settings: interaction.inspector_settings,
         case_selection,
         svg,
@@ -130,7 +130,7 @@ pub(crate) fn use_finding_navigator(
         pending_layout_fit,
     };
     use_context_provider(|| navigator.clone());
-    navigator.use_effects(editor.version);
+    navigator.use_effects(store);
     navigator
 }
 
@@ -604,7 +604,7 @@ impl FindingNavigator {
     /// Session effects for pending layout fits: resumes queued findings and
     /// drives the camera fit plus inspector focus once the destination
     /// surface is mounted.
-    fn use_effects(&self, version: Signal<u64>) {
+    fn use_effects(&self, store: boardstudio_web_ui_model::AppStore) {
         let navigator = self.clone();
         let mut layout_findings = self.layout_findings;
         layout_findings.resume.replace(Box::new(move |event| {
@@ -622,7 +622,10 @@ impl FindingNavigator {
                 (self.workspace)(),
                 observed_navigation_selection,
                 observed_navigation_generation,
-                version(),
+                (store.scope)(),
+                (store.snapshot_meta)(),
+                (store.previews.cad_scene)(),
+                (store.previews.model_delivery_tick)(),
             ),
             self.alive.clone(),
             {

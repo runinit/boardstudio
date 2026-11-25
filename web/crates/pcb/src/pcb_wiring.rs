@@ -13,8 +13,7 @@ pub(crate) const WIRING_SECTION_CLS: &str = "flex flex-1 flex-col min-w-0 min-h-
 /// Shared bordered card wrapper for the wiring detail groups.
 pub(crate) const WIRING_CARD_CLS: &str = "mt-2.5 pt-0.5 border-t border-border [&_ul]:grid [&_ul]:gap-[7px] [&_ul]:my-2 [&_ul]:p-0 [&_ul]:list-none [&_li]:flex [&_li]:justify-between [&_li]:gap-2 [&_li]:text-xs";
 use boardstudio_model::model::{EditOperation, PartDefinition, PartKind, ProjectDoc};
-use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_model::editor::EditorContext;
+use boardstudio_web_ui_model::{AppStore, Workspace, selection::SelectionAdapter, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{InspectorSection, SelectField, TOUCH_CLS};
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
@@ -109,17 +108,17 @@ pub fn firmware_position_projection(
 
 /// A synchronous edit may land only while the PCB workspace and its physical
 /// instance selection are still the ones the inspector rendered for.
-fn guard_current(editor: EditorContext, runtime: &Runtime) -> bool {
-    (editor.workspace)() == Workspace::Pcb && editor.instance_selection.is_current(&runtime.model())
+fn guard_current(store: AppStore, runtime: &Runtime) -> bool {
+    (store.workspace)() == Workspace::Pcb && store.instance_selection.is_current(&runtime.model())
 }
 
 /// The accepted snapshot when it still matches the rendered wiring source.
 fn current_snapshot(
-    editor: EditorContext,
+    generation: Signal<u64>,
     runtime: &Runtime,
     source: &PcbWiringSource,
 ) -> Option<AcceptedSnapshot> {
-    let (snapshot, live) = mode::pcb_source(runtime, (editor.scope_generation)())?;
+    let (snapshot, live) = mode::pcb_source(runtime, generation())?;
     (live.identity == source.identity
         && live.ui_scope == source.ui_scope
         && live.scope_generation == source.scope_generation)
@@ -138,19 +137,20 @@ pub struct PcbWiringInspectorProps {
 
 #[component]
 pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
+    let scope_generation = use_context::<SelectionAdapter>().generation;
     let wiring = use_context::<SharedPcbWiring>();
     let board_failure =
-        boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(editor.runtime());
+        boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(store.runtime());
     let mut firmware_feedback = use_signal(|| None::<FirmwarePositionFeedback>);
     let remap_feedback = use_signal(|| None::<(String, Result<(), String>)>);
 
     let on_firmware_edit = use_callback(move |request: FirmwarePositionEditRequest| {
-        let runtime = editor.runtime();
-        if !guard_current(editor, &runtime) {
+        let runtime = store.runtime();
+        if !guard_current(store, &runtime) {
             return;
         }
-        let generation = (editor.scope_generation)();
+        let generation = scope_generation();
         let Some((snapshot, live)) = mode::pcb_source(&runtime, generation) else {
             return;
         };
@@ -220,7 +220,7 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
             on_resolve: wiring.on_resolve,
             board_failure: board_failure.clone(),
             remap_feedback,
-            firmware_controls: firmware_panel(props, editor, firmware_feedback, on_firmware_edit),
+            firmware_controls: firmware_panel(props, store, firmware_feedback, on_firmware_edit),
         } }
     };
     match (active_part, active_kind) {
@@ -235,7 +235,7 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
             _ => rsx! {
                 part_input_settings::PartSection {
                     source: props.source.clone(),
-                    editable: mode::pcb_source(&editor.runtime(), (editor.scope_generation)()).is_some(),
+                    editable: mode::pcb_source(&store.runtime(), scope_generation()).is_some(),
                 }
             },
         },
@@ -245,7 +245,7 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
 
 fn firmware_panel(
     props: &PcbWiringInspectorProps,
-    editor: EditorContext,
+    store: AppStore,
     firmware_feedback: Signal<Option<FirmwarePositionFeedback>>,
     on_firmware_edit: EventHandler<FirmwarePositionEditRequest>,
 ) -> Element {
@@ -261,7 +261,7 @@ fn firmware_panel(
             &projection,
         )
     });
-    let editable = guard_current(editor, &editor.runtime())
+    let editable = guard_current(store, &store.runtime())
         && projection.identity.is_some()
         && !projection.keys.is_empty();
     rsx! {
@@ -287,7 +287,8 @@ fn BoardWiring(
     firmware_controls: Element,
 ) -> Element {
     let props = &inspector;
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
+    let scope_generation = use_context::<SelectionAdapter>().generation;
     let source = props.source.clone();
     let document = &props.source.document;
     let board_id = props.source.identity.scope.board_id.clone();
@@ -296,13 +297,13 @@ fn BoardWiring(
         let source = source.clone();
         let board_failure = board_failure.clone();
         move |label: &'static str, resolver: EditResolver| {
-            let runtime = editor.runtime();
+            let runtime = store.runtime();
             board_failure.commit_if(
                 label,
                 None,
                 || {
-                    guard_current(editor, &runtime)
-                        && current_snapshot(editor, &runtime, &source).is_some()
+                    guard_current(store, &runtime)
+                        && current_snapshot(scope_generation, &runtime, &source).is_some()
                 },
                 || resolver,
             );
@@ -431,9 +432,13 @@ fn BoardWiring(
                                     let fingerprint = handoff.fingerprint.clone();
                                     let board_id = board_id.clone();
                                     move |_| {
-                                        let runtime = editor.runtime();
-                                        let Some(snapshot) = current_snapshot(editor, &runtime, &source)
-                                            .filter(|_| guard_current(editor, &runtime)) else { return };
+                                        let runtime = store.runtime();
+                                        let Some(snapshot) =
+                                            current_snapshot(scope_generation, &runtime, &source)
+                                                .filter(|_| guard_current(store, &runtime))
+                                        else {
+                                            return;
+                                        };
                                         let result = runtime
                                             .review_electrical_remap(
                                                 snapshot.document.revision,
@@ -708,7 +713,6 @@ impl SharedPcbWiring {
 
 pub fn use_pcb_wiring_shared(
     runtime: Rc<Runtime>,
-    _version: Signal<u64>,
     enabled: bool,
 ) -> SharedPcbWiring {
     let app = boardstudio_web_ui_model::store::use_app_store();

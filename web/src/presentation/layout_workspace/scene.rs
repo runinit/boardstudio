@@ -16,7 +16,7 @@ pub(in crate::presentation) struct LayoutCanvasExtras {
 }
 
 struct CanvasContexts {
-    editor: boardstudio_web_ui_model::editor::EditorContext,
+    store: boardstudio_web_ui_model::AppStore,
     layout_state: layout_workspace::LayoutWorkspaceState,
     findings: finding_navigation::FindingNavigator,
     adapter: SelectionAdapter,
@@ -30,7 +30,7 @@ pub(in crate::presentation) fn use_layout_canvas(
     extras: LayoutCanvasExtras,
 ) -> Element {
     let contexts = CanvasContexts {
-        editor: use_context::<boardstudio_web_ui_model::editor::EditorContext>(),
+        store: boardstudio_web_ui_model::use_app_store(),
         layout_state: use_context::<layout_workspace::LayoutWorkspaceState>(),
         findings: use_context::<finding_navigation::FindingNavigator>(),
         adapter: use_context::<SelectionAdapter>(),
@@ -75,7 +75,7 @@ pub(in crate::presentation) fn use_layout_canvas(
     let view_box = &camera.view_box;
     let (view_x, view_y, width, height) =
         (camera.view_x, camera.view_y, camera.width, camera.height);
-    let layer_visibility = &contexts.editor.layers;
+    let layer_visibility = &contexts.store.layers;
     let model = frame.model.as_ref();
     let canvas_source = camera.canvas_source.clone();
     let zoom_surface_size = frame.surface_size;
@@ -131,7 +131,7 @@ fn scene_boards(
     overlay: &OutlineOverlay,
     selected_bridge: Option<&boardstudio_core::model::OutlineBridge>,
 ) -> Element {
-    let editor = &contexts.editor;
+    let editor = &contexts.store;
     let layer_visibility = &editor.layers;
     let scene = frame.scene.as_ref();
     let model = frame.model.as_ref();
@@ -232,7 +232,7 @@ fn selection_anchor(
     selection_geometry_anchor: Option<(f64, f64, f64)>,
     canvas_transform_menu: Option<objects::LayoutTransformMenuMount>,
 ) -> Element {
-    let editor = &contexts.editor;
+    let editor = &contexts.store;
     let adapter = &contexts.adapter;
     let matrix_transform_inspector = frame.layout_services().matrix_transform_inspector.clone();
     let selected_tree_context = &selection.selected_tree_context;
@@ -319,7 +319,7 @@ fn render_rail_with_anchor_pick(
     snap_settings: objects::LayoutSnapSettings,
     snap_origins: Rc<Vec<outline_snapping::Origin>>,
 ) -> Element {
-    let runtime = contexts.editor.runtime();
+    let runtime = contexts.store.runtime();
     let splay_affect = contexts.layout_state.splay_affect();
     let anchored = tools.contains(&objects::LayoutTransformTool::Anchor);
     let slots = tools.len();
@@ -490,7 +490,7 @@ fn finding_marker_draft(
     frame: &workspace_composition::WorkspaceFrame,
     overlay: &OutlineOverlay,
 ) -> Element {
-    let editor = &contexts.editor;
+    let editor = &contexts.store;
     let findings = &contexts.findings;
     let active_workspace = Workspace::Layout;
     let render_scope = frame.scope.clone();
@@ -553,11 +553,10 @@ pub(in crate::presentation) struct CanvasSelectionState {
 pub(in crate::presentation) fn use_canvas_selection_state(
     frame: &workspace_composition::WorkspaceFrame,
 ) -> CanvasSelectionState {
-    let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
+    let store = boardstudio_web_ui_model::use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let layout_state = use_context::<layout_workspace::LayoutWorkspaceState>();
-    let version = editor.version;
-    let runtime = editor.runtime();
+    let runtime = store.runtime();
     // A spacing commit shows the previous accepted scene until another edit,
     // undo/redo, selection change, or workspace switch. The tracker only writes view state.
     let mut last_spacing_seen = use_signal(|| None::<spacing_ghost::SeenAccepted>);
@@ -565,7 +564,10 @@ pub(in crate::presentation) fn use_canvas_selection_state(
     let ghost_effect_runtime = runtime.clone();
     let ghost_effect_selection = adapter.selected_context;
     use_effect(move || {
-        let _ = version();
+        let _ = store.snapshot_meta.read();
+        let _ = store.document.read();
+        let _ = store.scene.read();
+        let _ = store.selection.read();
         let tree_context = (ghost_effect_selection)();
         let model = ghost_effect_runtime.model();
         let Some(snapshot) = model.accepted.clone() else {
@@ -602,7 +604,7 @@ pub(in crate::presentation) fn use_canvas_selection_state(
     let render_scope = frame.scope.clone();
     let model = &frame.model;
     let snapshot = &frame.snapshot;
-    let layer_visibility = editor.layers;
+    let layer_visibility = store.layers;
     let canvas_source = frame.camera.canvas_source.clone();
     let accepted_canvas_source = frame.camera.accepted_canvas_source.clone();
     let document = frame.document.clone();

@@ -8,7 +8,11 @@ use boardstudio_web_runtime::runtime::Runtime;
 #[cfg(target_arch = "wasm32")]
 use boardstudio_web_test_runtime::project_name_test_support as support;
 #[cfg(target_arch = "wasm32")]
-use boardstudio_web_ui_model::{Workspace, state::WorkspaceState};
+use boardstudio_web_ui_model::{
+    AppStore, Workspace,
+    state::{CompactPanelState, InstanceSelection, LayerVisibility, WorkspaceState},
+    store::ShellSignals,
+};
 #[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
 #[cfg(target_arch = "wasm32")]
@@ -50,20 +54,36 @@ fn fixture_document() -> ProjectDoc {
 #[component]
 fn InspectorHost() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let version = use_signal(|| 0_u64);
-    use_context_provider(|| version);
+    let workspace = use_signal(|| Workspace::Parts);
+    use_context_provider(|| WorkspaceState(workspace));
+    let store = AppStore::use_new(
+        runtime.clone(),
+        ShellSignals {
+            workspace,
+            return_workspace: workspace,
+            panels: CompactPanelState {
+                objects_open: use_signal(|| true),
+                inspector_open: use_signal(|| true),
+            },
+            layers: LayerVisibility {
+                hidden: use_signal(std::collections::BTreeSet::new),
+                modules_hidden: use_signal(std::collections::BTreeSet::new),
+                footprints: use_signal(|| false),
+            },
+            instance_selection: InstanceSelection(use_signal(|| None)),
+        },
+    );
+    use_context_provider(|| store);
+    let mut refresh = use_signal(|| 0_u64);
     use_hook({
         let runtime = runtime.clone();
         move || {
-            runtime.subscribe(Rc::new(move |_dirty| {
-                let mut version = version;
-                version += 1;
+            runtime.subscribe(Rc::new(move |dirty| {
+                store.sync_from_runtime(dirty);
             }))
         }
     });
-    let _ = version();
-    let workspace = use_signal(|| Workspace::Parts);
-    use_context_provider(|| WorkspaceState(workspace));
+    let _ = refresh();
     let assembly = use_signal(|| None::<MatrixPresetId>);
     use_context_provider(|| PartsAssemblySelection(assembly));
     let orientation = use_signal(SwitchOrientation::default);
@@ -85,7 +105,7 @@ fn InspectorHost() -> Element {
                 onclick: move |_| { selected.set(Some((choose_scope.clone(), "module:no-port".into()))); generation += 1; },
                 "Choose module without port"
             }
-            boardstudio_web_ui_shared::ui::button::Button { onclick: move |_| { let mut version = version; version += 1; }, "Refresh parent" }
+            boardstudio_web_ui_shared::ui::button::Button { onclick: move |_| { refresh += 1; }, "Refresh parent" }
             PartsInspectorPanel {
                 snapshot, scope, query, selected, selected_context, layout_target,
                 on_place_controller: |_| {}, on_place_component: |_| {},

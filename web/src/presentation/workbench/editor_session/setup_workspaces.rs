@@ -4,7 +4,6 @@ use boardstudio_web_ui_model::Workspace;
 pub(super) fn use_physical_setup(
     runtime: Rc<Runtime>,
     guide_preferences: Signal<Option<setup_guide::SetupGuidePreferences>>,
-    version: Signal<u64>,
     adapter: SelectionAdapter,
     instance_selection: InstanceSelection,
     workspace: Signal<Workspace>,
@@ -34,7 +33,6 @@ pub(super) fn use_physical_setup(
     });
     pcb_physical_setup::use_controller(
         runtime.clone(),
-        version,
         adapter.generation,
         project_setup_active.clone(),
         instance_selection,

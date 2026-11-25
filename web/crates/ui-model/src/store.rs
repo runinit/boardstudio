@@ -173,8 +173,6 @@ mod reactive {
         pub panels: CompactPanelState,
         pub layers: LayerVisibility,
         pub instance_selection: InstanceSelection,
-        /// Coexistence bridge for unmigrated `Signal<u64>` readers; removed in Wave 5.
-        pub legacy_version: Signal<u64>,
     }
 
     /// Fine-grained reactive store provided via Dioxus context at the workbench root.
@@ -215,10 +213,6 @@ mod reactive {
         pub panels: CompactPanelState,
         pub layers: LayerVisibility,
         pub instance_selection: InstanceSelection,
-
-        // --- Coexistence shim (deleted in Wave 5) ---
-        #[doc(hidden)]
-        pub legacy_version: Signal<u64>,
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -415,7 +409,6 @@ mod reactive {
                 panels: shell.panels,
                 layers: shell.layers,
                 instance_selection: shell.instance_selection,
-                legacy_version: shell.legacy_version,
             }
         }
 
@@ -626,7 +619,6 @@ mod reactive {
             footprints: use_signal(|| false),
         };
         let instance_selection = InstanceSelection(use_signal(|| None));
-        let legacy_version = use_signal(|| 0u64);
         let store = AppStore::use_new(
             runtime.clone(),
             ShellSignals {
@@ -635,7 +627,6 @@ mod reactive {
                 panels,
                 layers,
                 instance_selection,
-                legacy_version,
             },
         );
         use_context_provider(|| store);
@@ -871,7 +862,6 @@ mod reactive {
                         panels,
                         layers,
                         instance_selection: InstanceSelection(use_signal(|| None)),
-                        legacy_version: use_signal(|| 0u64),
                     },
                 );
                 let reentering = use_hook(|| Rc::new(Cell::new(false)));

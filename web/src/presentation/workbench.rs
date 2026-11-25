@@ -18,9 +18,6 @@ pub(crate) fn use_workbench_runtime(
     runtime: Rc<Runtime>,
     layers: LayerVisibility,
 ) -> RuntimeBundle {
-    let version = use_signal(|| 0u64);
-    let durability_version = use_signal(|| 0u64);
-    use_context_provider(|| boardstudio_web_ui_shared::DurabilityVersion(durability_version));
     let workspace = use_signal(|| Workspace::Layout);
     let return_workspace = use_signal(|| Workspace::Layout);
     let panels = CompactPanelState {
@@ -45,7 +42,6 @@ pub(crate) fn use_workbench_runtime(
             panels,
             layers,
             instance_selection,
-            legacy_version: version,
         },
     );
     use_context_provider(|| store);
@@ -69,9 +65,8 @@ pub(crate) fn use_workbench_runtime(
         ))
     });
     let reconciling = use_hook(|| Rc::new(Cell::new(false)));
-    let last_durability_failed = use_hook(|| Rc::new(Cell::new(false)));
     use_hook({
-        let (rt, act, weak, ad, ret, mem, rec, last_failed) = (
+        let (rt, act, weak, ad, ret, mem, rec) = (
             runtime.clone(),
             active.clone(),
             Rc::downgrade(&runtime),
@@ -79,7 +74,6 @@ pub(crate) fn use_workbench_runtime(
             retention.clone(),
             membership_cache.clone(),
             reconciling.clone(),
-            last_durability_failed.clone(),
         );
         move || {
             rt.subscribe(Rc::new(move |dirty: DirtySlices| {
@@ -93,29 +87,6 @@ pub(crate) fn use_workbench_runtime(
                     .ok()
                     .and_then(|m| (*m).map(|meta| meta.token));
                 store.sync_from_runtime(dirty);
-                if dirty.contains(DirtySlices::DURABILITY) {
-                    let mut dv = durability_version;
-                    dv += 1;
-                    let Some(rt) = weak.upgrade() else {
-                        return;
-                    };
-                    let is_failed =
-                        rt.with_model(|m| matches!(m.durability, Durability::Failed { .. }));
-                    let was_failed = last_failed.replace(is_failed);
-                    if dirty
-                        .without(
-                            DirtySlices::DURABILITY | DirtySlices::STATUS | DirtySlices::NOTIFICATIONS,
-                        )
-                        .is_empty()
-                    {
-                        if !is_failed && !was_failed {
-                            return;
-                        }
-                        let mut v = version;
-                        v += 1;
-                        return;
-                    }
-                }
                 let Some(rt) = weak.upgrade() else {
                     return;
                 };
@@ -212,8 +183,6 @@ pub(crate) fn use_workbench_runtime(
                         }
                     }
                 }
-                let mut v = version;
-                v += 1;
             }))
         }
     });
@@ -227,7 +196,6 @@ pub(crate) fn use_workbench_runtime(
     });
     let project_browser = use_signal(|| false);
     use_context_provider(|| runtime);
-    use_context_provider(|| version);
     use_context_provider(|| project_created);
     use_context_provider(|| pending_new_keyboard);
     use_context_provider(|| new_keyboard_error);
@@ -235,7 +203,6 @@ pub(crate) fn use_workbench_runtime(
     use_context_provider(|| WorkspaceState(workspace));
     use_context_provider(|| library::ProjectBrowserState(project_browser));
     use_context_provider(|| panels);
-    use_context_provider(|| ExportReturnWorkspace(return_workspace));
     use_context_provider(|| instance_selection);
     let mut obj_open = panels.objects_open;
     let mut insp_open = panels.inspector_open;

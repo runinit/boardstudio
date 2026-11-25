@@ -2,7 +2,7 @@ use super::layout_key_selection_actions::SelectedKeysActions;
 use super::test_mount_helpers::{self, MountedRoot};
 use crate::presentation::*;
 use crate::presentation::{
-    SelectionAdapter, WorkspaceState,
+    SelectionAdapter,
     objects::{ScopedTreeContext, TreeContext},
 };
 use crate::runtime::Runtime;
@@ -31,12 +31,10 @@ fn host() -> Element {
     if probe.version.borrow().is_none() {
         *probe.version.borrow_mut() = Some(version);
     }
-    use_context_provider(|| version);
     let workspace = use_signal(|| Workspace::Layout);
     if probe.workspace.borrow().is_none() {
         *probe.workspace.borrow_mut() = Some(workspace);
     }
-    use_context_provider(|| WorkspaceState(workspace));
     let selected_context = use_signal(|| {
         Some(ScopedTreeContext {
             scope: probe.runtime.scope().unwrap(),
@@ -53,7 +51,15 @@ fn host() -> Element {
     if probe.adapter.borrow().is_none() {
         *probe.adapter.borrow_mut() = Some(adapter.clone());
     }
-    use_context_provider(|| adapter);
+    let store = test_mount_helpers::use_editor_context(workspace, adapter);
+    use_hook({
+        let runtime = probe.runtime.clone();
+        move || {
+            runtime.subscribe(Rc::new(move |dirty| {
+                store.sync_from_runtime(dirty);
+            }));
+        }
+    });
     rsx! {
         SelectedKeysActions {}
         output { class: "selected-keys-test-render", "{version()}" }
@@ -299,7 +305,7 @@ fn editor_host() -> Element {
     if probe.adapter.borrow().is_none() {
         *probe.adapter.borrow_mut() = Some(adapter.clone());
     }
-    let store = test_mount_helpers::use_editor_context(workspace, version, adapter);
+    let store = test_mount_helpers::use_editor_context(workspace, adapter);
     use_hook({
         let runtime = probe.runtime.clone();
         let weak = Rc::downgrade(&runtime);

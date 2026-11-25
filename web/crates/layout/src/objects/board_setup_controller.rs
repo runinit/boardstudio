@@ -67,7 +67,6 @@ fn add_board_resolver(board_id: String, outline_id: String) -> EditResolver {
 
 pub fn use_board_setup(
     runtime: Rc<Runtime>,
-    _version: Signal<u64>,
     workspace: Signal<Workspace>,
     generation: Signal<u64>,
     on_navigate: EventHandler<(Scope, String, Option<String>)>,

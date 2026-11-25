@@ -6,15 +6,44 @@ use dioxus::prelude::*;
 fn fixture() -> Element {
     use boardstudio_model::model::{Board, ProjectDoc};
     use boardstudio_web_test_runtime::project_name_test_support as support;
-    use boardstudio_web_ui_model::Workspace;
-    use boardstudio_web_ui_model::{selection::SelectionAdapter, state::WorkspaceState};
+    use std::rc::Rc;
+    use boardstudio_web_ui_model::{
+        AppStore, Workspace,
+        selection::SelectionAdapter,
+        state::{CompactPanelState, InstanceSelection, LayerVisibility, WorkspaceState},
+        store::ShellSignals,
+    };
 
     let runtime = use_hook(support::new_runtime);
     use_context_provider(|| runtime.clone());
-    let version = use_signal(|| 0_u64);
-    use_context_provider(|| version);
     let workspace = use_signal(|| Workspace::Layout);
     use_context_provider(|| WorkspaceState(workspace));
+    let store = AppStore::use_new(
+        runtime.clone(),
+        ShellSignals {
+            workspace,
+            return_workspace: workspace,
+            panels: CompactPanelState {
+                objects_open: use_signal(|| true),
+                inspector_open: use_signal(|| true),
+            },
+            layers: LayerVisibility {
+                hidden: use_signal(std::collections::BTreeSet::new),
+                modules_hidden: use_signal(std::collections::BTreeSet::new),
+                footprints: use_signal(|| false),
+            },
+            instance_selection: InstanceSelection(use_signal(|| None)),
+        },
+    );
+    use_context_provider(|| store);
+    use_hook({
+        let runtime = runtime.clone();
+        move || {
+            runtime.subscribe(Rc::new(move |dirty| {
+                store.sync_from_runtime(dirty);
+            }))
+        }
+    });
     let selected = use_signal(|| None);
     let anchor = use_signal(|| None);
     let generation = use_signal(|| 1_u64);

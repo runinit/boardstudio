@@ -71,13 +71,14 @@ pub(super) fn PartsWorkspace() -> Element {
     use super::workspace_composition::{
         WorkspacePayload, WorkspaceSurfaces, use_frame, use_publish_surfaces,
     };
-    use boardstudio_web_ui_model::editor::EditorContext;
+    use boardstudio_web_ui_model::use_app_store;
 
     let frame = use_frame();
     let WorkspacePayload::Parts(parts) = &frame.payload else {
         return rsx! {};
     };
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
+    let adapter = use_context::<SelectionAdapter>();
     let state = use_context::<PartsWorkspaceState>();
     let layout = frame.status.layout;
     let placement = &frame.part_placement;
@@ -87,12 +88,12 @@ pub(super) fn PartsWorkspace() -> Element {
         PartsLibraryPanel {
             snapshot: snapshot.clone(),
             scope: scope.clone(),
-            scope_generation: editor.scope_generation,
-            workspace: editor.workspace,
+            scope_generation: adapter.generation,
+            workspace: store.workspace,
             query: state.query(),
             selected: state.selected(),
             on_select: move |_| {
-                let mut panels = editor.panels;
+                let mut panels = store.panels;
                 panels.objects_open.set(false);
                 panels.inspector_open.set(true);
             },

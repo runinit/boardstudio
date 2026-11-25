@@ -6,8 +6,7 @@ use super::part_input_projection::{binding_schema, project, validate_parameter_v
 use super::{PartNetEditAction, PartNetEditRequest, PcbWiringSource, WIRING_CARD_CLS};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{EditOperation, PressScanMode};
-use boardstudio_web_ui_model::ScopedOwner;
-use boardstudio_web_ui_model::editor::EditorContext;
+use boardstudio_web_ui_model::{ScopedOwner, selection::SelectionAdapter, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, TOUCH_CLS, TextField,
 };
@@ -53,20 +52,21 @@ pub struct PartSectionProps {
 
 #[component]
 pub fn PartSection(props: PartSectionProps) -> Element {
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
+    let scope_generation = use_context::<SelectionAdapter>().generation;
     let mut new_net_name = use_signal(String::new);
-    let net_failure = boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(editor.runtime());
+    let net_failure = boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(store.runtime());
     let input_failure =
-        boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(editor.runtime());
+        boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(store.runtime());
     let mut create_pending = use_signal(|| false);
     let on_net_edit = use_callback({
         let net_failure = net_failure.clone();
         move |request: PartNetEditRequest| {
-            let runtime = editor.runtime();
+            let runtime = store.runtime();
             let part_current = {
                 let runtime = runtime.clone();
                 move |request: &PartNetEditRequest| {
-                    let current_generation = (editor.scope_generation)();
+                    let current_generation = scope_generation();
                     super::mode::pcb_source(&runtime, current_generation).is_some_and(
                         |(_, live)| {
                             super::part_input_projection::part_edit_matches_live(
@@ -85,7 +85,7 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                     )
                 }
             };
-            if !super::guard_current(editor, &runtime) || !part_current(&request) {
+            if !super::guard_current(store, &runtime) || !part_current(&request) {
                 return;
             }
             let create = matches!(&request.action, PartNetEditAction::CreateNet { .. });
@@ -113,7 +113,7 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                 if create {
                     create_pending.set(false);
                 }
-                if !super::guard_current(editor, &runtime) || !part_current(&request) {
+                if !super::guard_current(store, &runtime) || !part_current(&request) {
                     return;
                 }
                 match classified {
@@ -130,12 +130,12 @@ pub fn PartSection(props: PartSectionProps) -> Element {
     let on_input_edit = use_callback({
         let input_failure = input_failure.clone();
         move |request: PartInputEditRequest| {
-            let runtime = editor.runtime();
-            if !super::guard_current(editor, &runtime) {
+            let runtime = store.runtime();
+            if !super::guard_current(store, &runtime) {
                 return;
             }
             let identity = &request.identity;
-            let current_generation = (editor.scope_generation)();
+            let current_generation = scope_generation();
             let Some((_, live)) = super::mode::pcb_source(&runtime, current_generation) else {
                 return;
             };

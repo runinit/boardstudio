@@ -6,7 +6,7 @@ pub(crate) fn design_consumer_view_mode_handler(
     workspace: Signal<Workspace>,
     adapter: SelectionAdapter,
     owner: LayoutOwnerIdentity,
-    mut is_assembly_3d: Signal<bool>,
+    layout_state: layout_workspace::LayoutWorkspaceState,
 ) -> EventHandler<bool> {
     EventHandler::new(move |assembly_3d| {
         if owner.workspace != Workspace::Layout
@@ -17,7 +17,7 @@ pub(crate) fn design_consumer_view_mode_handler(
                     && runtime.scope().as_ref() == Some(s)
             })
         {
-            is_assembly_3d.set(assembly_3d);
+            layout_state.set_assembly_3d(assembly_3d);
         }
     })
 }

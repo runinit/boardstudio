@@ -359,7 +359,6 @@ mod browser {
         pub load_definition: DefinitionLoader,
         pub workspace: Signal<Workspace>,
         pub generation: Signal<u64>,
-        pub version: Signal<u64>,
         pub adapter: SelectionAdapter,
         pub layout_selection_kind: Signal<objects::LayoutSelectionKind>,
         pub guide_preferences: Signal<Option<SetupGuidePreferences>>,

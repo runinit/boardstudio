@@ -56,7 +56,6 @@ struct AlignProjection {
 /// other owner keeps a mount-local choice.
 pub fn use_canvas_align(
     runtime: Rc<Runtime>,
-    _version: Signal<u64>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
     scope_generation: Signal<u64>,

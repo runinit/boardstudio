@@ -1,6 +1,5 @@
 use super::super::*;
-use super::EditorContext;
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{AppStore, Workspace, use_app_store};
 
 pub(in crate::presentation) struct SessionState<'a> {
     pub snapshot: &'a AcceptedSnapshot,
@@ -11,7 +10,6 @@ pub(in crate::presentation) struct SessionState<'a> {
     pub setup_state: setup_workspace::SetupWorkspaceState,
     pub guide_name_edit: SetupProjectNameEdit,
     pub adapter: SelectionAdapter,
-    pub observed_version: u64,
     pub case_selection: shared_viewer::CaseSelection,
     pub layout_state: layout_workspace::LayoutWorkspaceState,
     pub canvas_navigation: CanvasNavigationState,
@@ -34,18 +32,18 @@ pub(in crate::presentation) fn use_session_state<'a>(
     WorkspaceRoutingSlots,
     objects::MatrixSetupMount,
 ) {
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
     boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
     parts::use_assembly_action_provider();
     let workspace_routing = use_hook(|| WorkspaceRoutingSlots {
         select_tree: EventHandler::new(|_: objects::TreeSelectRequest| {}),
         navigate: EventHandler::new(|_: (Scope, String, Option<String>)| {}),
     });
-    let runtime = editor.runtime();
+    let runtime = store.runtime();
     let CompactPanelState {
         objects_open,
         inspector_open: inspect_open,
-    } = editor.panels;
+    } = store.panels;
     let preference_warning = use_context::<PreferenceStorageWarning>().0;
     let objects_panel_settings = use_panel_settings(PanelSide::Objects, preference_warning);
     let inspector_panel_settings = use_panel_settings(PanelSide::Inspector, preference_warning);
@@ -60,11 +58,10 @@ pub(in crate::presentation) fn use_session_state<'a>(
     );
     let guide_name_edit = use_setup_project_name(runtime.clone());
     let adapter = use_context::<SelectionAdapter>();
-    let observed_version = (editor.version)();
     let case_workspace_state = case_workspace::use_case_workspace_state();
     use_context_provider(|| case_workspace_state);
     let case_selection = case_workspace_state.selection();
-    let workspace = editor.workspace;
+    let workspace = store.workspace;
     let layout_state = layout_workspace::use_layout_workspace_state(
         adapter.selected_context,
         workspace,
@@ -99,7 +96,7 @@ pub(in crate::presentation) fn use_session_state<'a>(
     let active_workspace = workspace();
     let requested_workspace_panel =
         panels::use_workspace_panel_defaults(active_workspace, objects_open, inspect_open);
-    let render_generation = (editor.scope_generation)();
+    let render_generation = (adapter.generation)();
     let layout_workspace::LayoutViewState {
         tree_cell_anchor,
         matrix_inspector,
@@ -107,9 +104,9 @@ pub(in crate::presentation) fn use_session_state<'a>(
         mut matrix_setup,
         parts_state,
         parts_assembly_orientation,
-    } = layout_workspace::use_layout_view_state(editor, &adapter, layout_state);
+    } = layout_workspace::use_layout_view_state(store, &adapter, layout_state);
     let matrix_pair = use_matrix_pair_wiring(MatrixPairWiringInput {
-        editor,
+        store,
         adapter: adapter.clone(),
         layout_assembly_3d: layout_state.assembly_3d(),
         layout_state,
@@ -118,7 +115,7 @@ pub(in crate::presentation) fn use_session_state<'a>(
         matrix_setup: &mut matrix_setup,
     });
     let view = use_editor_contexts(
-        editor,
+        store,
         &adapter,
         parts_state,
         &tree_cell_anchor,
@@ -142,7 +139,6 @@ pub(in crate::presentation) fn use_session_state<'a>(
             setup_state,
             guide_name_edit,
             adapter,
-            observed_version,
             case_selection,
             layout_state,
             canvas_navigation,
@@ -167,21 +163,19 @@ pub(in crate::presentation) fn use_case_and_project_setup(
     pcb_physical_setup::PhysicalSetupMount,
     mechanical_settings::MechanicalSettingsState,
 ) {
-    let editor = use_context::<EditorContext>();
-    let runtime = editor.runtime();
-    let workspace = editor.workspace;
-    let version = editor.version;
+    let store = use_app_store();
+    let runtime = store.runtime();
+    let workspace = store.workspace;
     let adapter = &state.adapter;
-    let instance_selection = editor.instance_selection;
+    let instance_selection = store.instance_selection;
     let guide_preferences = state.setup_state.guide_preferences();
-    let inspect_open = editor.panels.inspector_open;
+    let inspect_open = store.panels.inspector_open;
     let case_selection = state.case_selection;
     let model = &state.view.model;
     let current_scope = &state.view.current_scope;
     let physical_setup_mount = super::setup_workspaces::use_physical_setup(
         runtime.clone(),
         guide_preferences,
-        version,
         adapter.clone(),
         instance_selection,
         workspace,
@@ -209,7 +203,7 @@ pub(in crate::presentation) fn use_case_and_project_setup(
 }
 
 pub(in crate::presentation) struct MatrixPairWiringInput<'a> {
-    pub editor: EditorContext,
+    pub store: AppStore,
     pub adapter: SelectionAdapter,
     pub layout_assembly_3d: Signal<bool>,
     pub layout_state: layout_workspace::LayoutWorkspaceState,
@@ -229,7 +223,7 @@ pub(in crate::presentation) fn use_matrix_pair_wiring(
     input: MatrixPairWiringInput<'_>,
 ) -> MatrixPairWiring {
     let MatrixPairWiringInput {
-        editor,
+        store,
         adapter,
         layout_assembly_3d,
         layout_state,
@@ -237,21 +231,15 @@ pub(in crate::presentation) fn use_matrix_pair_wiring(
         parts_assembly_orientation,
         matrix_setup,
     } = input;
-    let runtime = editor.runtime();
-    let EditorContext {
-        version,
-        workspace,
-        panels,
-        ..
-    } = editor;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
     let CompactPanelState {
         objects_open,
         inspector_open: inspect_open,
-    } = panels;
+    } = store.panels;
     let matrix_placement = objects::use_matrix_placement(
         runtime.clone(),
         objects::MatrixPlacementInput {
-            version,
             selected_context: adapter.selected_context,
             anchor_scope: adapter.anchor_scope,
             workspace,
@@ -262,19 +250,18 @@ pub(in crate::presentation) fn use_matrix_pair_wiring(
     let on_place_matrix_assembly = {
         let on_place = matrix_placement.on_place;
         let runtime = runtime.clone();
-        let mut workspace = workspace;
         let mut selected_context = adapter.selected_context;
         let mut anchor_scope = adapter.anchor_scope;
         let mut layout_assembly_3d = layout_assembly_3d;
         let mut objects_open = objects_open;
         let mut inspect_open = inspect_open;
         let canvas_interaction = use_context::<LayoutInteraction>();
-        EventHandler::new(move |source: objects::MatrixPlacementSource| {
-            if workspace() != Workspace::Parts || canvas_interaction.current().is_some() {
+        use_callback(move |source: objects::MatrixPlacementSource| {
+            if *workspace.peek() != Workspace::Parts || canvas_interaction.current().is_some() {
                 return;
             }
             on_place.call(source);
-            workspace.set(Workspace::Layout);
+            store.set_workspace(Workspace::Layout, false);
             layout_assembly_3d.set(false);
             selected_context.set(None);
             anchor_scope.set(None);
@@ -364,7 +351,6 @@ pub(in crate::presentation) fn use_matrix_pair_wiring(
     });
     let mut mirrored_pair = objects::use_mirrored_pair(
         runtime.clone(),
-        version,
         workspace,
         adapter.generation,
         on_mirrored_pair_created,
@@ -398,15 +384,15 @@ pub(in crate::presentation) struct EditorContexts {
 }
 
 pub(in crate::presentation) fn use_editor_contexts(
-    editor: EditorContext,
+    store: AppStore,
     adapter: &SelectionAdapter,
     parts_state: parts_workspace::PartsWorkspaceState,
     tree_cell_anchor: &Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
     render_generation: u64,
     active_workspace: Workspace,
 ) -> EditorContexts {
-    let runtime = editor.runtime();
-    let workspace = editor.workspace;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
     let outline_ui = outline::use_outline_state(
         &runtime,
         adapter.selected_context,
@@ -426,27 +412,11 @@ pub(in crate::presentation) fn use_editor_contexts(
     let layout_target: Signal<Option<String>> = use_signal(|| None);
     let has_inspector = active_workspace != Workspace::Export;
     let model = Rc::new(runtime.model());
-    let resolved_doc_cache = use_hook(|| {
-        Rc::new(RefCell::new(
-            None::<(
-                std::sync::Arc<boardstudio_core::model::ProjectDoc>,
-                std::sync::Arc<boardstudio_core::model::ProjectDoc>,
-            )>,
-        ))
-    });
-    let resolved_document = model.accepted.as_ref().map(|snapshot| {
-        if let Some((raw, resolved)) = resolved_doc_cache.borrow().as_ref()
-            && std::sync::Arc::ptr_eq(raw, &snapshot.document)
-        {
-            return resolved.clone();
-        }
-        let resolved = match boardstudio_application::resolved_document(&snapshot.document) {
-            std::borrow::Cow::Borrowed(_) => snapshot.document.clone(),
-            std::borrow::Cow::Owned(doc) => std::sync::Arc::new(doc),
-        };
-        *resolved_doc_cache.borrow_mut() = Some((snapshot.document.clone(), resolved.clone()));
-        resolved
-    });
+    let resolved_document = store
+        .resolved_document
+        .read()
+        .as_ref()
+        .map(|doc| doc.0.clone());
     let current_scope = runtime.scope();
     let accepted_token = model.accepted.as_ref().map(|snapshot| snapshot.token);
     let layout_owner = LayoutOwnerIdentity {

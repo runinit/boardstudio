@@ -105,7 +105,6 @@ struct OperationFeedback {
 }
 pub fn use_controller(
     runtime: Rc<Runtime>,
-    _version: Signal<u64>,
     generation: Signal<u64>,
     project_setup_active: Rc<dyn Fn() -> bool>,
     instance_selection: super::InstanceSelection,

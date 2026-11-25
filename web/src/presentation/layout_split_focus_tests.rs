@@ -77,18 +77,15 @@ fn split_document() -> ProjectDoc {
 
 fn host() -> Element {
     let workspace = use_signal(|| Workspace::Layout);
-    let version = use_signal(|| 0u64);
     let runtime = use_context::<Rc<Runtime>>();
     let selected = use_signal(|| None);
     let anchor = use_signal(|| None);
     let generation = use_signal(|| 0u64);
     let adapter = SelectionAdapter::new(selected, anchor, generation);
-    let store = test_mount_helpers::use_editor_context(workspace, version, adapter);
+    let store = test_mount_helpers::use_editor_context(workspace, adapter);
     use_hook(move || {
         runtime.subscribe(Rc::new(move |dirty| {
             store.sync_from_runtime(dirty);
-            let mut version = version;
-            version += 1;
         }))
     });
     // The header workspace tabs live above `Editor` and write this same

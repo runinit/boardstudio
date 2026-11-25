@@ -154,10 +154,9 @@ pub(super) fn inspector(input: InspectorInput) -> Element {
     }
 }
 
-use boardstudio_web_ui_model::{editor::EditorContext, use_app_store};
+use boardstudio_web_ui_model::use_app_store;
 
 pub(super) fn use_clearance_assessment(
-    _editor: EditorContext,
     model: &ReadModel,
     current_scope: Option<&Scope>,
 ) -> keycaps_fit::KeycapsFitActions {
@@ -188,7 +187,6 @@ pub(super) fn use_clearance_assessment(
 
 #[component]
 pub(super) fn KeycapsWorkspace() -> Element {
-    let editor = use_context::<EditorContext>();
     let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let frame = use_frame();
@@ -198,7 +196,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
     let instance_selection = store.instance_selection;
     let model = &runtime.model();
     let current_scope = &frame.owner.scope;
-    let fit = use_clearance_assessment(editor, model, current_scope.as_ref());
+    let fit = use_clearance_assessment(model, current_scope.as_ref());
     let navigation = use_context::<FindingNavigator>();
     let focused_finding = navigation.focused_finding();
     let rendered_nav = use_hook(|| Rc::new(RefCell::new((frame.scope.clone(), frame.owner.generation))));
@@ -249,7 +247,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
         |(view, contours)| (Some(view), contours),
     );
     let on_select_key = design_key_select_handler(
-        editor,
+        store,
         adapter.clone(),
         &frame,
         Workspace::Keycaps,
@@ -268,7 +266,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
         },
     );
     let (view_box, handlers, status) = frame.use_design_canvas(
-        editor,
+        store,
         &adapter,
         model,
         keycaps_view
@@ -279,12 +277,12 @@ pub(super) fn KeycapsWorkspace() -> Element {
     let selected_part_ids = store.selection.read().part_ids.clone();
     let toolbar = design_toolbar(
         &frame,
-        editor,
+        store,
         &adapter,
         "Profiles, legends & fit",
         rsx! {
             workspace_navigation::InspectorActions {
-                label: "Keycaps tools", workspace, inspect_open: editor.panels.inspector_open, inspector_settings: interaction.inspector_settings,
+                label: "Keycaps tools", workspace, inspect_open: store.panels.inspector_open, inspector_settings: interaction.inspector_settings,
                 generation: adapter.generation, actions: vec![("Profile", "[aria-label^='Keycap overrides for '] [data-slot='select-trigger'][aria-label^='Profile override for ']", false), ("Legend", "[aria-label^='Keycap overrides for '] [aria-label^='Legend for ']", false), ("Color", "[aria-label^='Keycap overrides for '] [aria-label^='Keycap color for ']", false)],
                 disabled: selected_part_ids.is_empty(),
             }

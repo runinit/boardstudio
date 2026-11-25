@@ -93,7 +93,6 @@ pub struct MatrixPlacementSession {
 }
 #[derive(Clone)]
 pub struct MatrixPlacementInput {
-    pub version: Signal<u64>,
     pub selected_context: Signal<Option<ScopedTreeContext>>,
     pub anchor_scope: Signal<Option<Scope>>,
     pub workspace: Signal<Workspace>,

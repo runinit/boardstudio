@@ -54,7 +54,6 @@ pub(super) fn mount_editor(root_id: &str, runtime: Rc<Runtime>) -> (EditorProbe,
     let probe = EditorProbe {
         runtime: runtime.clone(),
         adapter: Rc::default(),
-        version: Rc::default(),
     };
     let dom = VirtualDom::new(editor_host);
     dom.provide_root_context(runtime);
@@ -66,7 +65,6 @@ pub(super) fn mount_editor(root_id: &str, runtime: Rc<Runtime>) -> (EditorProbe,
 pub(super) struct EditorProbe {
     pub(super) runtime: Rc<crate::runtime::Runtime>,
     adapter: Rc<RefCell<Option<SelectionAdapter>>>,
-    pub(super) version: Rc<RefCell<Option<Signal<u64>>>>,
 }
 
 impl EditorProbe {
@@ -95,14 +93,12 @@ impl EditorProbe {
 fn editor_host() -> Element {
     let probe = use_context::<EditorProbe>();
     let workspace = use_signal(|| Workspace::Layout);
-    let version = use_signal(|| 0u64);
-    *probe.version.borrow_mut() = Some(version);
     let selected = use_signal(|| None);
     let anchor = use_signal(|| None);
     let generation = use_signal(|| 0u64);
     let adapter = SelectionAdapter::new(selected, anchor, generation);
     *probe.adapter.borrow_mut() = Some(adapter.clone());
-    let store = use_editor_context(workspace, version, adapter);
+    let store = use_editor_context(workspace, adapter);
     use_hook({
         let runtime = probe.runtime.clone();
         move || {
@@ -116,14 +112,11 @@ fn editor_host() -> Element {
 
 pub(super) fn use_editor_context(
     workspace: Signal<Workspace>,
-    version: Signal<u64>,
     adapter: SelectionAdapter,
 ) -> boardstudio_web_ui_model::AppStore {
     let runtime = use_context::<Rc<Runtime>>();
     let _ = layout_input::use_layout_input();
     use_context_provider(|| WorkspaceState(workspace));
-    use_context_provider(|| ExportReturnWorkspace(workspace));
-    use_context_provider(|| version);
     use_context_provider(|| adapter);
     let created = use_signal(|| None::<SetupGuideRequest>);
     use_context_provider(|| created);
@@ -160,7 +153,6 @@ pub(super) fn use_editor_context(
             panels,
             layers,
             instance_selection,
-            legacy_version: version,
         },
     );
     use_context_provider(|| store);

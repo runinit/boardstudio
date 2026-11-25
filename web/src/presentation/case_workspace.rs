@@ -923,17 +923,17 @@ pub(super) fn CaseWorkspace() -> Element {
     use super::workspace_composition::{
         WorkspacePayload, WorkspaceSurfaces, use_frame, use_publish_surfaces,
     };
-    use boardstudio_web_ui_model::{Workspace, editor::EditorContext};
+    use boardstudio_web_ui_model::{Workspace, use_app_store};
 
     let frame = use_frame();
     let WorkspacePayload::Case(case) = &frame.payload else {
         return rsx! {};
     };
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let case_state = use_context::<CaseWorkspaceState>();
     let selection = case_state.selection();
-    let runtime = editor.runtime();
+    let runtime = store.runtime();
     let model = frame.model.as_ref();
     let scope = frame.owner.scope.clone();
     let scene = workspace_display_scene(runtime.cad_scene(), &frame.scope);
@@ -955,10 +955,7 @@ pub(super) fn CaseWorkspace() -> Element {
             super::selection::context_is_current(model, &selected.scope, &selected.context)
         })
         .and_then(|selected| selected_part_summary(model, Some(selected)));
-    let store = boardstudio_web_ui_model::try_use_app_store();
-    let workspace = store
-        .map(|store| store.workspace)
-        .unwrap_or(editor.workspace);
+    let workspace = store.workspace;
     // `frame.objects.on_navigate` is the session's stable routing slot (its inner
     // closure is replaced every render), so capturing it in a stable callback
     // still dispatches to the latest navigation handler.
@@ -972,11 +969,11 @@ pub(super) fn CaseWorkspace() -> Element {
             return;
         }
         let Some(admission) = live_admission(
-            store,
+            Some(store),
             &action_runtime,
             &action_adapter,
             case_state,
-            editor.instance_selection,
+            store.instance_selection,
         ) else {
             return;
         };
@@ -989,11 +986,11 @@ pub(super) fn CaseWorkspace() -> Element {
             return;
         }
         let Some(admission) = live_admission(
-            store,
+            Some(store),
             &display_runtime,
             &display_adapter,
             case_state,
-            editor.instance_selection,
+            store.instance_selection,
         ) else {
             return;
         };

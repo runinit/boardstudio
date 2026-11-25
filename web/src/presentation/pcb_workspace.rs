@@ -8,7 +8,7 @@ use super::workspace_composition::{
 };
 use super::*;
 use boardstudio_application::{AcceptedSnapshot, Scope};
-use boardstudio_web_ui_model::editor::EditorContext;
+use boardstudio_web_ui_model::{AppStore, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::InspectorSection;
 use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
 use dioxus::prelude::*;
@@ -126,13 +126,13 @@ pub(super) fn PcbInspector(selected: bool, children: Element) -> Element {
 }
 
 pub(super) fn pcb_source(
-    editor: EditorContext,
+    store: AppStore,
     model: &ReadModel,
     current_scope: Option<Scope>,
     snapshot: &AcceptedSnapshot,
     scope_generation: u64,
 ) -> Option<pcb_wiring::PcbWiringSource> {
-    let instance_selection = editor.instance_selection;
+    let instance_selection = store.instance_selection;
     current_scope
         .as_ref()
         .filter(|scope| {
@@ -153,22 +153,18 @@ pub(super) fn pcb_source(
 
 #[component]
 pub(super) fn PcbWorkspace() -> Element {
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let frame = use_frame();
     let interaction = use_context::<WorkspaceInteraction>();
-    let runtime = editor.runtime();
-    let EditorContext {
-        version,
-        workspace,
-        instance_selection,
-        scope_generation,
-        ..
-    } = editor;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
+    let instance_selection = store.instance_selection;
+    let scope_generation = adapter.generation;
     let CompactPanelState {
         mut objects_open,
         inspector_open: mut inspect_open,
-    } = editor.panels;
+    } = store.panels;
     let model = runtime.model();
     let snapshot = &frame.snapshot;
     let render_scope = &frame.scope;
@@ -180,7 +176,7 @@ pub(super) fn PcbWorkspace() -> Element {
     let layout_assembly_3d = frame.status.layout.assembly_3d();
     let part_placement = &frame.part_placement;
     let pcb_wiring_source = pcb_source(
-        editor,
+        store,
         &model,
         layout_owner.scope.clone(),
         snapshot,
@@ -288,7 +284,6 @@ pub(super) fn PcbWorkspace() -> Element {
     );
     let align = objects::use_canvas_align(
         runtime.clone(),
-        version,
         adapter.selected_context,
         workspace,
         scope_generation,
@@ -354,10 +349,10 @@ pub(super) fn PcbWorkspace() -> Element {
         on_transform_tool: use_callback(|_| {}),
     };
     let bounds = &frame.camera;
-    let on_part_hit = interaction::part_hit(editor, adapter.clone(), &frame, &interaction);
+    let on_part_hit = interaction::part_hit(store, adapter.clone(), &frame, &interaction);
     let on_part_pointer_down =
-        interaction::part_pointer_down(editor, adapter.clone(), &frame, &interaction);
-    let on_empty_hit = interaction::empty_hit(editor, adapter, &frame);
+        interaction::part_pointer_down(store, adapter.clone(), &frame, &interaction);
+    let on_empty_hit = interaction::empty_hit(store, adapter, &frame);
     let surfaces = WorkspaceSurfaces {
         objects: objects(ObjectsInput {
             shared,

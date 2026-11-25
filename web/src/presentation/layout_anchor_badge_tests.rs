@@ -176,8 +176,6 @@ async fn mount_anchored_thumb(root_id: &'static str) -> (EditorProbe, MountedRoo
     );
     support::submit_fixed_command(&probe.runtime, replace_command(document.revision, document));
     support::run_pending(&probe.runtime).await;
-    let mut version = probe.version.borrow().expect("mounted version signal");
-    version += 1;
     support::submit_fixed_command(
         &probe.runtime,
         anchor_command(
@@ -188,8 +186,6 @@ async fn mount_anchored_thumb(root_id: &'static str) -> (EditorProbe, MountedRoo
         ),
     );
     support::run_pending(&probe.runtime).await;
-    let mut version = probe.version.borrow().expect("mounted version signal");
-    version += 1;
     (probe, root)
 }
 

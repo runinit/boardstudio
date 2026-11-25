@@ -14,7 +14,7 @@ use super::{
 };
 use boardstudio_web_layout::canvas_interaction::{CanvasEvent, CanvasMode};
 use boardstudio_web_ui_model::{
-    Workspace, editor::EditorContext, selection::layout_owner_is_current,
+    AppStore, Workspace, selection::layout_owner_is_current, use_app_store,
 };
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::collapsible::{
@@ -149,12 +149,12 @@ pub(super) fn LayoutToolbar() -> Element {
     let frame = use_frame();
     let ctx = use_layout_workspace_context_value();
     let layout_state = use_context::<LayoutWorkspaceState>();
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
     let services = frame.layout_services();
     let assembly_3d = layout_state.assembly_3d()();
     let footprints_pressed =
-        (editor.layers.footprints)() && !(editor.layers.hidden)().contains("Footprints");
-    let mut inspect_open = editor.panels.inspector_open;
+        (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
+    let mut inspect_open = store.panels.inspector_open;
     let on_view_mode = ctx.on_view_mode;
     let on_toggle_footprints = ctx.on_toggle_footprints;
     let has_selection_context =
@@ -288,7 +288,7 @@ pub(super) fn LayoutInspector() -> Element {
     let frame = use_frame();
     let ctx = use_layout_workspace_context_value();
     let layout_state = use_context::<LayoutWorkspaceState>();
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
     let interaction = use_context::<LayoutInteraction>();
     let mut key_size_open = use_signal(|| true);
     let mut matrix_relationship_escape_target = use_signal(|| None::<objects::TreeSelectRequest>);
@@ -317,7 +317,7 @@ pub(super) fn LayoutInspector() -> Element {
 
     let services = frame.layout_services();
     let findings_nav = use_context::<super::FindingNavigator>();
-    let runtime = editor.runtime();
+    let runtime = store.runtime();
     let selected_tree_context = &ctx.selection.selected_tree_context;
     let relation_scope = selected_tree_context
         .as_ref()
@@ -863,14 +863,13 @@ mod relation_escape_regression_tests {
 }
 
 fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let interaction = use_context::<WorkspaceInteraction>();
     let layout_state = use_context::<LayoutWorkspaceState>();
     let input = use_context::<layout_input::LayoutInput>();
-    let runtime = editor.runtime();
-    let workspace = editor.workspace;
-    let version = editor.version;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
     let services = frame.layout_services();
 
     let board_inspector = board_inspector::use_board_inspector(
@@ -881,14 +880,12 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
     );
     let key_size = objects::use_key_size(
         runtime.clone(),
-        version,
         adapter.selected_context,
         workspace,
         adapter.generation,
     );
     let layout_align = objects::use_canvas_align(
         runtime.clone(),
-        version,
         adapter.selected_context,
         workspace,
         adapter.generation,
@@ -986,8 +983,8 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
     let layout_snap_settings = layout_state.snap_settings();
     let layout_selection_kind = layout_state.selection_kind();
     let layout_transform_tool = layout_state.transform_tool();
-    let objects_open = editor.panels.objects_open;
-    let inspect_open = editor.panels.inspector_open;
+    let objects_open = store.panels.objects_open;
+    let inspect_open = store.panels.inspector_open;
     let on_selection_kind = selection_handlers::on_selection_kind_handler(
         selection_handlers::SelectionKindInput {
             runtime: runtime.clone(),
@@ -1010,7 +1007,7 @@ fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
         workspace,
         Workspace::Layout,
     );
-    let on_toggle_footprints = toggle_footprints(editor.layers);
+    let on_toggle_footprints = toggle_footprints(store.layers);
     let on_view_mode = {
         let runtime = runtime.clone();
         let adapter = adapter.clone();
@@ -1205,7 +1202,7 @@ pub(super) fn LayoutWorkspace() -> Element {
     let frame_signal = use_context::<ReadSignal<Frame>>();
     let frame_value = frame_signal.read().clone();
     let frame = use_frame();
-    let editor = use_context::<EditorContext>();
+    let store = use_app_store();
     let layout_state = use_context::<LayoutWorkspaceState>();
     let services = frame.layout_services();
 
@@ -1250,8 +1247,8 @@ pub(super) fn LayoutWorkspace() -> Element {
         ctx.on_view_mode,
         ctx.on_toggle_footprints,
         layout_state,
-        editor.panels.objects_open,
-        editor.panels.inspector_open,
+        store.panels.objects_open,
+        store.panels.inspector_open,
         services.objects_panel_settings,
     );
     let surfaces = WorkspaceSurfaces {
@@ -1294,14 +1291,12 @@ pub(in crate::presentation) struct LayoutViewState {
 }
 
 pub(in crate::presentation) fn use_layout_view_state(
-    editor: boardstudio_web_ui_model::editor::EditorContext,
+    store: AppStore,
     adapter: &super::SelectionAdapter,
     layout_state: LayoutWorkspaceState,
 ) -> LayoutViewState {
-    let runtime = editor.runtime();
-    let boardstudio_web_ui_model::editor::EditorContext {
-        version, workspace, ..
-    } = editor;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
     let tree_cell_anchor =
         use_hook(|| Rc::new(std::cell::RefCell::new(None::<super::OwnedTreeCellAnchor>)));
     let matrix_inspector = objects::use_matrix_inspector(runtime.clone(), adapter.selected_context);
@@ -1312,7 +1307,6 @@ pub(in crate::presentation) fn use_layout_view_state(
     );
     let matrix_setup = objects::use_matrix_setup(
         runtime.clone(),
-        version,
         adapter.selected_context,
         adapter.anchor_scope,
         workspace,

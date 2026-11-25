@@ -453,12 +453,12 @@ pub(super) fn use_setup_guide<'a>(
 ) -> GuideNamed {
     let views = &state.views;
     let snapshot = state.snapshot;
-    let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
+    let store = boardstudio_web_ui_model::use_app_store();
     let active_workspace = state.active_workspace;
     let document = &views.document;
     let adapter = &state.adapter;
-    let runtime = &editor.runtime();
-    let workspace = editor.workspace;
+    let runtime = &store.runtime();
+    let workspace = store.workspace;
     let model = &state.view.model;
     let scene = &views.scene;
     let part_placement = &cam.placement.part_placement;
@@ -469,7 +469,7 @@ pub(super) fn use_setup_guide<'a>(
     let guide_wiring_active = guide_preferences().as_ref().is_some_and(|guide| guide.open);
     // Read the shared solve only while the guide is open; a disabled read
     // never subscribes this session to wiring resolution changes.
-    let resolution = shared_wiring.current_resolution(&editor.runtime(), guide_wiring_active);
+    let resolution = shared_wiring.current_resolution(runtime, guide_wiring_active);
     let resolution = &resolution;
     let current_scope = &state.view.current_scope;
     let parts_selection = state.view.parts_selection;
@@ -478,8 +478,8 @@ pub(super) fn use_setup_guide<'a>(
     let guide_name_edit = &state.guide_name_edit;
     let setup_state = state.setup_state;
     let requested_workspace_panel = state.requested_workspace_panel;
-    let objects_open = editor.panels.objects_open;
-    let inspect_open = editor.panels.inspector_open;
+    let objects_open = store.panels.objects_open;
+    let inspect_open = store.panels.inspector_open;
     let objects_panel_settings = state.objects_panel_settings;
     let inspector_panel_settings = state.inspector_panel_settings;
     let GuideState {

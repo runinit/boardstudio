@@ -116,26 +116,27 @@ pub(super) fn ExportWithWiring(
     inspect_open: Signal<bool>,
     inspector_settings: Signal<super::PanelSettings>,
 ) -> Element {
-    let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
-    let runtime = editor.runtime();
+    let store = boardstudio_web_ui_model::use_app_store();
+    let adapter = use_context::<super::SelectionAdapter>();
+    let runtime = store.runtime();
     let model = runtime.model();
     let source = model.accepted.as_ref().and_then(|snapshot| {
         super::pcb_workspace::pcb_source(
-            editor,
+            store,
             &model,
             runtime.scope(),
             snapshot,
-            (editor.scope_generation)(),
+            (adapter.generation)(),
         )
     });
     let wiring = use_context::<super::pcb_wiring::SharedPcbWiring>();
     let zmk_firmware = super::use_export_panel_input(
         runtime,
         workspace,
-        editor.scope_generation,
+        adapter.generation,
         source,
         wiring.resolution_signal,
-        editor.instance_selection,
+        store.instance_selection,
     );
     rsx! { super::export_workspace::ExportWorkspace { zmk_firmware: Some(zmk_firmware), workspace, return_workspace, inspect_open, inspector_settings } }
 }

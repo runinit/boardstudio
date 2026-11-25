@@ -165,9 +165,6 @@ use std::{
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{HtmlElement, SvgElement};
 
-#[derive(Clone, Copy)]
-pub(super) struct ExportReturnWorkspace(pub(super) Signal<Workspace>);
-
 #[allow(non_snake_case)]
 pub fn App() -> Element {
     rsx! { notifications::NotificationProvider { WorkbenchApp {} } }

@@ -91,7 +91,6 @@ pub(super) fn navigate_handler(
 pub(super) struct PhysicalSetupReconcileInput {
     pub instance_preference: Signal<Option<instance_selection::Preference>>,
     pub physical_setup_busy: Signal<Option<boardstudio_application::OperationId>>,
-    pub observed_version: u64,
     pub observed_interaction_version: u64,
     pub runtime: Rc<Runtime>,
     pub adapter: SelectionAdapter,
@@ -109,7 +108,6 @@ pub(super) fn use_physical_setup_reconcile(
     let PhysicalSetupReconcileInput {
         instance_preference,
         physical_setup_busy,
-        observed_version,
         observed_interaction_version,
         runtime,
         adapter,
@@ -119,45 +117,49 @@ pub(super) fn use_physical_setup_reconcile(
         generation,
         interaction,
     } = input;
-    let preference_version = instance_preference();
-    let physical_setup_busy_value = physical_setup_busy();
-    let durability_version = try_use_context::<boardstudio_web_ui_shared::DurabilityVersion>();
+    let store = boardstudio_web_ui_model::use_app_store();
     use_effect(use_reactive(
         (
-            &observed_version,
-            &preference_version,
             &observed_interaction_version,
-            &physical_setup_busy_value,
+            &scope,
+            &token,
+            &revision,
+            &generation,
         ),
-        {
-            move |_| {
-                let _ = durability_version.map(|d| d.0());
-                let model = runtime.model();
-                if runtime.scope().as_ref() != Some(&scope)
-                    || (adapter.generation)() != generation
-                    || !instance_selection::can_reconcile(&model)
-                    || physical_setup_busy.peek().is_some()
-                    || interaction.part_drag().is_some()
-                    || interaction.pan().is_some()
-                {
-                    return;
-                }
-                let Some(snapshot) = model.accepted.as_ref() else {
-                    return;
-                };
-                if snapshot.token != token || snapshot.document.revision != revision {
-                    return;
-                }
-                let instance_id = instance_selection::resolve(
-                    &snapshot.document,
-                    snapshot.session_epoch,
-                    &scope.board_id,
-                    instance_preference.read().as_ref(),
-                )
-                .map(str::to_owned);
-                if instance_id != scope.instance_id {
-                    navigate_scoped((scope.clone(), scope.board_id.clone(), instance_id));
-                }
+        move |(_, scope, token, revision, generation)| {
+            let _ = (store.durability)();
+            let _ = (store.lifecycle)();
+            let _ = (store.snapshot_meta)();
+            let _ = (store.scope)();
+            let _ = store.gesture.read().is_some();
+            let _ = store.display_preview.read().is_some();
+            let busy = physical_setup_busy.read().is_some();
+            let preference = instance_preference.read().clone();
+            let model = runtime.model();
+            if runtime.scope().as_ref() != Some(&scope)
+                || (adapter.generation)() != generation
+                || !instance_selection::can_reconcile(&model)
+                || busy
+                || interaction.part_drag().is_some()
+                || interaction.pan().is_some()
+            {
+                return;
+            }
+            let Some(snapshot) = model.accepted.as_ref() else {
+                return;
+            };
+            if snapshot.token != token || snapshot.document.revision != revision {
+                return;
+            }
+            let instance_id = instance_selection::resolve(
+                &snapshot.document,
+                snapshot.session_epoch,
+                &scope.board_id,
+                preference.as_ref(),
+            )
+            .map(str::to_owned);
+            if instance_id != scope.instance_id {
+                navigate_scoped((scope.clone(), scope.board_id.clone(), instance_id));
             }
         },
     ));
@@ -201,18 +203,17 @@ pub(super) fn use_navigation_bundle(
     render_scope: &Scope,
     workspace_routing: WorkspaceRoutingSlots,
 ) -> (EventHandler<String>, NavigateFn, bool) {
-    let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
-    let runtime = &editor.runtime();
+    let store = boardstudio_web_ui_model::use_app_store();
+    let runtime = &store.runtime();
     let adapter = &state.adapter;
     let svg = &cam.svg_surface.svg;
     let render_generation = state.render_generation;
     let interaction = use_context::<LayoutInteraction>();
-    let instance_preference = editor.instance_selection.0;
+    let instance_preference = store.instance_selection.0;
     let case_selection = state.case_selection;
     let layout_owner = &state.view.layout_owner;
-    let observed_version = state.observed_version;
     let observed_interaction_version = cam.placement.observed_interaction_version;
-    let instance_selection = editor.instance_selection;
+    let instance_selection = store.instance_selection;
     let model = &state.view.model;
     let navigate_scoped = navigate_scoped_handler(
         runtime.clone(),
@@ -239,7 +240,6 @@ pub(super) fn use_navigation_bundle(
         PhysicalSetupReconcileInput {
             instance_preference,
             physical_setup_busy: physical_setup_mount.busy,
-            observed_version,
             observed_interaction_version,
             runtime: runtime.clone(),
             adapter: adapter.clone(),

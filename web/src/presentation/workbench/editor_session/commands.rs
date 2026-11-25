@@ -10,14 +10,14 @@ pub(super) fn use_view_commands(
 ) {
     let snapshot = state.snapshot;
     let render_scope = state.render_scope.clone();
-    let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
+    let store = boardstudio_web_ui_model::use_app_store();
     let accepted_canvas_source = cam.scene_bounds.accepted_canvas_source.clone();
     let render_generation = state.render_generation;
     let active_workspace = state.active_workspace;
     let model = &state.view.model;
     let layout_assembly_3d = state.layout_state.assembly_3d();
-    let objects_open = editor.panels.objects_open;
-    let inspect_open = editor.panels.inspector_open;
+    let objects_open = store.panels.objects_open;
+    let inspect_open = store.panels.inspector_open;
     let objects_panel_settings = state.objects_panel_settings;
     let inspector_panel_settings = state.inspector_panel_settings;
     let has_inspector = state.view.has_inspector;

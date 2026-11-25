@@ -121,15 +121,15 @@ pub(super) fn build_selection_handlers(
     SelHandlers,
     impl FnMut(objects::TreeSelectRequest) + 'static,
 ) {
-    let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
-    let runtime = &editor.runtime();
+    let store = boardstudio_web_ui_model::use_app_store();
+    let runtime = &store.runtime();
     let adapter = &state.adapter;
-    let workspace = editor.workspace;
+    let workspace = store.workspace;
     let render_generation = state.render_generation;
-    let inspect_open = editor.panels.inspector_open;
+    let inspect_open = store.panels.inspector_open;
     let tree_cell_anchor = &state.tree_cell_anchor;
-    let objects_open = editor.panels.objects_open;
-    let instance_selection = editor.instance_selection;
+    let objects_open = store.panels.objects_open;
+    let instance_selection = store.instance_selection;
     let layout_owner = &state.view.layout_owner;
     let inspector_panel_settings = state.inspector_panel_settings;
     let parts_selection = state.view.parts_selection;

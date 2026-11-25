@@ -44,7 +44,6 @@ pub struct KeySizeMount {
 
 pub fn use_key_size(
     runtime: Rc<Runtime>,
-    _version: Signal<u64>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
     scope_generation: Signal<u64>,

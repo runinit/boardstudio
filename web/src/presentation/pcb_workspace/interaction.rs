@@ -2,14 +2,14 @@ use super::*;
 use crate::presentation::workspace_composition::WorkspaceFrame;
 
 pub(super) fn part_hit(
-    editor: EditorContext,
+    store: AppStore,
     adapter: SelectionAdapter,
     frame: &WorkspaceFrame,
     interaction: &WorkspaceInteraction,
 ) -> EventHandler<PcbPartHit> {
-    let runtime = editor.runtime();
-    let workspace = editor.workspace;
-    let instance_selection = editor.instance_selection;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
+    let instance_selection = store.instance_selection;
     let scope = frame.scope.clone();
     let generation = frame.owner.generation;
     let token = frame.snapshot.token;
@@ -92,14 +92,14 @@ pub(super) fn part_hit(
 }
 
 pub(super) fn part_pointer_down(
-    editor: EditorContext,
+    store: AppStore,
     adapter: SelectionAdapter,
     frame: &WorkspaceFrame,
     interaction: &WorkspaceInteraction,
 ) -> EventHandler<PcbPartPointerDown> {
-    let runtime = editor.runtime();
-    let workspace = editor.workspace;
-    let instance_selection = editor.instance_selection;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
+    let instance_selection = store.instance_selection;
     let scope = frame.scope.clone();
     let generation = frame.owner.generation;
     let svg = frame.svg.clone();
@@ -286,13 +286,13 @@ pub(super) fn part_pointer_down(
 }
 
 pub(super) fn empty_hit(
-    editor: EditorContext,
+    store: AppStore,
     adapter: SelectionAdapter,
     frame: &WorkspaceFrame,
 ) -> EventHandler<PointerEvent> {
-    let runtime = editor.runtime();
-    let workspace = editor.workspace;
-    let instance_selection = editor.instance_selection;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
+    let instance_selection = store.instance_selection;
     let scope = frame.scope.clone();
     let generation = frame.owner.generation;
     let token = frame.snapshot.token;

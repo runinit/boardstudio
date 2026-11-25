@@ -112,7 +112,6 @@ use boardstudio_web_layout_core::matrix_setup_logic::create_matrix_resolver;
 /// completes; that operation always settles against its captured scope and never retargets.
 pub fn use_matrix_setup(
     runtime: Rc<Runtime>,
-    _version: Signal<u64>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     anchor_scope: Signal<Option<Scope>>,
     workspace: Signal<Workspace>,
@@ -497,7 +496,6 @@ mod native_tests {
         }
         let mount = use_matrix_setup(
             probe.runtime.clone(),
-            version,
             selected,
             anchor,
             workspace,

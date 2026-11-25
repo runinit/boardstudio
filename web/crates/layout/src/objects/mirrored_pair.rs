@@ -351,7 +351,6 @@ fn owner_live(rt: &Runtime, owner: &MirroredPairOwner, ws: Workspace, gen_id: u6
 
 pub fn use_mirrored_pair(
     runtime: Rc<Runtime>,
-    _version: Signal<u64>,
     workspace: Signal<Workspace>,
     scope_generation: Signal<u64>,
     on_created: EventHandler<MirroredPairCreated>,

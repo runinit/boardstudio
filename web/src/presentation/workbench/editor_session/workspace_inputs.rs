@@ -1,5 +1,5 @@
 use super::super::*;
-use boardstudio_web_ui_model::{Workspace, editor::EditorContext};
+use boardstudio_web_ui_model::{Workspace, use_app_store};
 
 pub(in crate::presentation) struct WsWiring {
     pub mounted_module_select: EventHandler<String>,
@@ -28,10 +28,10 @@ pub(super) fn use_workspace_wiring(
         on_open_module_placement,
         on_module_attached,
     } = sel;
-    let editor = use_context::<EditorContext>();
-    let runtime = &editor.runtime();
+    let store = use_app_store();
+    let runtime = &store.runtime();
     let adapter = &state.adapter;
-    let workspace = editor.workspace;
+    let workspace = store.workspace;
     let layout_assembly_3d = state.layout_state.assembly_3d();
     let render_generation = state.render_generation;
     let active_workspace = state.active_workspace;
@@ -45,15 +45,14 @@ pub(super) fn use_workspace_wiring(
         on_nudge: nudge_tree,
         board_setup: objects::use_board_setup(
             runtime.clone(),
-            editor.version,
             workspace,
             adapter.generation,
             workspace_routing.navigate,
         ),
     };
-    let panels = editor.panels;
+    let panels = store.panels;
     let scope_generation = adapter.generation;
-    let on_browse_parts = EventHandler::new(move |_| {
+    let on_browse_parts = use_callback(move |_| {
         browse_parts_workspace(
             workspace,
             panels.objects_open,

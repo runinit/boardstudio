@@ -18,16 +18,7 @@ async fn undo(runtime: &Rc<Runtime>) {
 fn old_inspector_host() -> dioxus::prelude::Element {
     use dioxus::prelude::*;
     let runtime = use_context::<Rc<Runtime>>();
-    let store = boardstudio_web_ui_model::store::use_app_store_test_provider(runtime.clone());
-    let version = store.legacy_version;
-    use_context_provider(|| version);
-    use_hook(move || {
-        runtime.subscribe(Rc::new(move |dirty| {
-            store.sync_from_runtime(dirty);
-            let mut version = version;
-            version += 1;
-        }))
-    });
+    let _store = boardstudio_web_ui_model::store::use_app_store_test_provider(runtime);
     rsx! { super::inspector::Inspector {} }
 }
 

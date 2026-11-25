@@ -2,63 +2,62 @@ use super::super::*;
 use crate::presentation::editor::camera::*;
 use boardstudio_web_ui_model::Workspace;
 
+type GeometryObserverSlot = Rc<
+    RefCell<
+        Option<(
+            web_sys::ResizeObserver,
+            Closure<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>,
+        )>,
+    >,
+>;
+
 pub(in crate::presentation) struct SvgSurface {
     pub svg: Rc<RefCell<Option<SvgElement>>>,
     pub zoom_surface_size: Signal<(f64, f64)>,
+    geometry_observer: GeometryObserverSlot,
+}
+
+fn attach_geometry_observer(
+    observer: &GeometryObserverSlot,
+    surface: &SvgElement,
+    mut size: Signal<(f64, f64)>,
+) {
+    if let Some((previous, _)) = observer.borrow_mut().take() {
+        previous.disconnect();
+    }
+    let measured = surface.clone();
+    let callback =
+        Closure::<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>::new(move |_, _| {
+            let rect = measured.get_bounding_client_rect();
+            let next = (rect.width(), rect.height());
+            if size.try_peek().is_ok_and(|cur| *cur != next) {
+                let _ = size.try_write().map(|mut cur| *cur = next);
+            }
+        });
+    if let Ok(next) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
+        next.observe(surface);
+        *observer.borrow_mut() = Some((next, callback));
+    }
 }
 
 pub(in crate::presentation) fn use_svg_surface(
     canvas_navigation: &CanvasNavigationState,
-    workspace: Signal<Workspace>,
 ) -> SvgSurface {
     let svg = use_hook(|| Rc::new(RefCell::new(None::<SvgElement>)));
     let zoom_surface_size = canvas_navigation.surface_size();
-    // Read actual post-layout dimensions so attached controls keep their screen size
-    // when the viewport or either dock changes, without polling or a resize loop.
-    let geometry_observer = use_hook(|| {
-        Rc::new(RefCell::new(
-            None::<(
-                web_sys::ResizeObserver,
-                Closure<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>,
-            )>,
-        ))
-    });
-    use_effect({
-        let svg = svg.clone();
-        let observer = geometry_observer.clone();
+    let geometry_observer: GeometryObserverSlot = use_hook(|| Rc::new(RefCell::new(None)));
+    use_drop({
+        let geometry_observer = geometry_observer.clone();
         move || {
-            let _ = zoom_surface_size();
-            let _ = workspace();
-            let Some(surface) = svg.borrow().clone() else {
-                return;
-            };
-            if let Some((previous, _)) = observer.borrow_mut().take() {
-                previous.disconnect();
+            if let Some((observer, _)) = geometry_observer.borrow_mut().take() {
+                observer.disconnect();
             }
-            let measured = surface.clone();
-            let mut size = zoom_surface_size;
-            let callback =
-                Closure::<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>::new(move |_, _| {
-                    let rect = measured.get_bounding_client_rect();
-                    let next = (rect.width(), rect.height());
-                    if next != *size.peek() {
-                        size.set(next);
-                    }
-                });
-            if let Ok(next) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
-                next.observe(&surface);
-                *observer.borrow_mut() = Some((next, callback));
-            }
-        }
-    });
-    use_drop(move || {
-        if let Some((observer, _)) = geometry_observer.borrow_mut().take() {
-            observer.disconnect();
         }
     });
     SvgSurface {
         svg,
         zoom_surface_size,
+        geometry_observer,
     }
 }
 
@@ -66,23 +65,31 @@ pub(in crate::presentation) fn use_svg_surface(
 /// workspace canvas needs these at session lifetime; Layout-only inspector
 /// projections moved into `LayoutWorkspace`.
 pub(in crate::presentation) fn use_session_canvas_mount(
-    svg: &Rc<RefCell<Option<SvgElement>>>,
-    zoom_surface_size: Signal<(f64, f64)>,
+    svg_surface: &SvgSurface,
     runtime: Rc<Runtime>,
     part_placement: &part_placement::PartPlacementSession,
     matrix_placement: &objects::MatrixPlacementSession,
 ) -> EventHandler<MountedEvent> {
-    let mount = EventHandler::new(CanvasNavigationState::mount_handler(
-        zoom_surface_size,
-        runtime.clone(),
-        svg.clone(),
+    let mut inner = CanvasNavigationState::mount_handler(
+        svg_surface.zoom_surface_size,
+        runtime,
+        svg_surface.svg.clone(),
         part_placement.projection.is_some(),
-    ));
+    );
+    let svg = svg_surface.svg.clone();
+    let observer = svg_surface.geometry_observer.clone();
+    let size = svg_surface.zoom_surface_size;
+    let mount = EventHandler::new(move |event: MountedEvent| {
+        inner(event);
+        if let Some(surface) = svg.borrow().as_ref() {
+            attach_geometry_observer(&observer, surface, size);
+        }
+    });
     let placement_active = part_placement.projection.is_some()
         || part_placement.busy
         || matrix_placement.placement.is_some()
         || matrix_placement.busy;
-    let focus_svg = svg.clone();
+    let focus_svg = svg_surface.svg.clone();
     use_effect(use_reactive!(|placement_active| {
         if !placement_active {
             return;
@@ -121,7 +128,6 @@ pub(in crate::presentation) struct PlacementBindingsInput<'a> {
     pub runtime: Rc<Runtime>,
     pub workspace: Signal<Workspace>,
     pub adapter: SelectionAdapter,
-    pub version: Signal<u64>,
     pub layout_selection_kind: Signal<objects::LayoutSelectionKind>,
     pub guide_preferences: Signal<Option<setup_guide::SetupGuidePreferences>>,
     pub parts_query: parts::PartsQuery,
@@ -154,7 +160,6 @@ pub(in crate::presentation) fn use_placement_bindings(
         runtime,
         workspace,
         adapter,
-        version,
         layout_selection_kind,
         guide_preferences,
         parts_query,
@@ -178,7 +183,6 @@ pub(in crate::presentation) fn use_placement_bindings(
         }),
         workspace,
         generation: adapter.generation,
-        version,
         adapter: adapter.clone(),
         layout_selection_kind,
         guide_preferences,
@@ -252,31 +256,29 @@ pub(in crate::presentation) fn use_camera_bundle(
     visible_positions: Option<(f64, f64, f64, f64)>,
     matrix_setup: &mut objects::MatrixSetupMount,
 ) -> CamNamed {
-    let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
-    let runtime = &editor.runtime();
+    let store = boardstudio_web_ui_model::use_app_store();
+    let runtime = &store.runtime();
     let adapter = &state.adapter;
-    let workspace = editor.workspace;
+    let workspace = store.workspace;
     let layout_owner = &state.view.layout_owner;
     let model = &state.view.model;
     let document = &views.document;
     let scene = &views.scene;
     let active_workspace = state.active_workspace;
     let layout_assembly_3d = state.layout_state.assembly_3d();
-    let version = editor.version;
     let layout_selection_kind = state.layout_state.selection_kind();
     let guide_preferences = state.setup_state.guide_preferences();
     let parts_query = state.view.parts_query;
     let parts_selection = state.view.parts_selection;
     let layout_snap_settings = state.layout_state.snap_settings();
     let layout_target = state.view.layout_target;
-    let objects_open = editor.panels.objects_open;
-    let inspect_open = editor.panels.inspector_open;
+    let objects_open = store.panels.objects_open;
+    let inspect_open = store.panels.inspector_open;
     let mirrored_pair = &state.matrix_pair.mirrored_pair;
     let canvas_navigation = &state.canvas_navigation;
-    let SvgSurface {
-        svg,
-        zoom_surface_size,
-    } = use_svg_surface(canvas_navigation, workspace);
+    let svg_surface = use_svg_surface(canvas_navigation);
+    let svg = svg_surface.svg.clone();
+    let zoom_surface_size = svg_surface.zoom_surface_size;
 
     // Keymap and Keycaps derive their own bounds, footer and camera actions
     // through the design-canvas path, so the session bundle skips the
@@ -326,7 +328,7 @@ pub(in crate::presentation) fn use_camera_bundle(
         CameraActions::noop()
     } else {
         camera_actions(CameraActionsInput {
-            editor,
+            store,
             adapter,
             layout_owner,
             render_scope,
@@ -350,7 +352,6 @@ pub(in crate::presentation) fn use_camera_bundle(
         runtime: runtime.clone(),
         workspace,
         adapter: adapter.clone(),
-        version,
         layout_selection_kind,
         guide_preferences,
         parts_query,
@@ -364,10 +365,7 @@ pub(in crate::presentation) fn use_camera_bundle(
         svg: svg.clone(),
     });
     CamNamed {
-        svg_surface: SvgSurface {
-            svg,
-            zoom_surface_size,
-        },
+        svg_surface,
         scene_bounds,
         footer_bounds: footer,
         placement: PlacementBindings {

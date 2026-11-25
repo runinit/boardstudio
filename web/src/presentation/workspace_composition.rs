@@ -1,8 +1,7 @@
 //! Private routing for the six independently owned workspace surfaces.
 use super::editor::camera::{self, camera_commands};
 use super::*;
-use boardstudio_web_ui_model::editor::EditorContext;
-use boardstudio_web_ui_model::finding_navigation;
+use boardstudio_web_ui_model::{AppStore, finding_navigation};
 
 #[derive(Clone)]
 pub(super) struct SharedObjectsInput {
@@ -335,7 +334,7 @@ pub(super) fn use_toolbar_selection_availability(
 /// key that still exists after the selection lands. `is_current` carries
 /// each workspace's extra currency guard and `key_exists` its projection.
 pub(super) fn design_key_select_handler(
-    editor: EditorContext,
+    store: AppStore,
     adapter: SelectionAdapter,
     frame: &WorkspaceFrame,
     expected_workspace: Workspace,
@@ -343,14 +342,14 @@ pub(super) fn design_key_select_handler(
     is_current: impl Fn(&ReadModel, &Scope) -> bool + 'static,
     key_exists: impl Fn(&ReadModel, &Scope, &str) -> bool + 'static,
 ) -> EventHandler<String> {
-    let runtime = editor.runtime();
-    let workspace = editor.workspace;
+    let runtime = store.runtime();
+    let workspace = store.workspace;
     let scope = frame.scope.clone();
     let generation = frame.owner.generation;
     let CompactPanelState {
         mut objects_open,
         inspector_open: mut inspect_open,
-    } = editor.panels;
+    } = store.panels;
     EventHandler::new(move |key_id: String| {
         if workspace() != expected_workspace
             || runtime.scope().as_ref() != Some(&scope)
@@ -413,13 +412,13 @@ pub(super) fn toggle_footprints(layers: LayerVisibility) -> EventHandler<()> {
 
 pub(super) fn design_toolbar(
     frame: &WorkspaceFrame,
-    editor: EditorContext,
+    store: AppStore,
     adapter: &SelectionAdapter,
     detail: &str,
     contextual_tools: Element,
 ) -> Element {
     let assembly = frame.status.layout.assembly_3d();
-    let layers = editor.layers;
+    let layers = store.layers;
     rsx! {
         boardstudio_web_ui_shared::design_view_toolbar::DesignViewToolbar {
             contextual_tools: Some(contextual_tools),
@@ -427,7 +426,7 @@ pub(super) fn design_toolbar(
             detail: detail.to_owned(),
             assembly_3d: assembly(),
             footprints_visible: (layers.footprints)() && !(layers.hidden)().contains("Footprints"),
-            on_view_mode: design_consumer_view_mode_handler(editor.runtime(), editor.workspace, adapter.clone(), frame.owner.clone(), assembly),
+            on_view_mode: design_consumer_view_mode_handler(store.runtime(), store.workspace, adapter.clone(), frame.owner.clone(), frame.status.layout),
             on_toggle_footprints: toggle_footprints(layers),
         }
     }
@@ -436,7 +435,7 @@ pub(super) fn design_toolbar(
 impl WorkspaceFrame {
     pub(super) fn use_design_canvas(
         &self,
-        editor: EditorContext,
+        store: AppStore,
         adapter: &SelectionAdapter,
         model: &ReadModel,
         workspace_bounds: Option<(f64, f64, f64, f64)>,
@@ -473,7 +472,7 @@ impl WorkspaceFrame {
             model,
         });
         let actions = camera::camera_actions(camera::CameraActionsInput {
-            editor,
+            store,
             adapter,
             layout_owner: &self.owner,
             render_scope: &self.scope,
@@ -500,7 +499,7 @@ impl WorkspaceFrame {
         };
         let handlers = CanvasEventHandlers {
             wheel: EventHandler::new(super::editor::canvas_adapter::wheel_handler(
-                editor.runtime(),
+                store.runtime(),
                 self.svg.clone(),
                 self.scope.clone(),
                 adapter.clone(),

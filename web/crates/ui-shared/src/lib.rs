@@ -58,9 +58,6 @@ impl Drop for DomEventListener {
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 pub(crate) use boardstudio_web_runtime::runtime;
 
-#[derive(Clone, Copy)]
-pub struct DurabilityVersion(pub dioxus::prelude::Signal<u64>);
-
 pub mod board_layer;
 pub mod board_reference_effect;
 #[cfg(target_arch = "wasm32")]
