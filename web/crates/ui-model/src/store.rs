@@ -337,7 +337,7 @@ mod reactive {
                     preview,
                     m.snap_guide.clone(),
                     selection,
-                    m.camera.clone(),
+                    m.camera,
                     m.durability.clone(),
                     m.gesture.clone(),
                     m.generation.clone(),
@@ -533,7 +533,7 @@ mod reactive {
                         anchor_id: m.selection_anchor_id.clone(),
                         mode: m.selection_mode,
                     });
-                    let camera = need_camera.then(|| m.camera.clone());
+                    let camera = need_camera.then_some(m.camera);
                     let durability = need_durability.then(|| m.durability.clone());
                     let interaction =
                         need_interaction.then(|| (m.gesture.clone(), m.generation.clone()));
