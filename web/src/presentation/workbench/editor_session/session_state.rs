@@ -404,7 +404,6 @@ pub(in crate::presentation) struct EditorContexts {
     pub model: Rc<ReadModel>,
     pub current_scope: Option<Scope>,
     pub layout_owner: LayoutOwnerIdentity,
-    pub layout_findings: boardstudio_web_layout::layout_findings_state::LayoutFindingsState,
     pub resolved_document: Option<std::sync::Arc<boardstudio_core::model::ProjectDoc>>,
 }
 
@@ -470,12 +469,6 @@ pub(in crate::presentation) fn use_editor_contexts(
         generation: render_generation,
         workspace: active_workspace,
     };
-    let layout_findings = use_layout_findings_state(
-        runtime.clone(),
-        workspace,
-        adapter.clone(),
-        layout_owner.clone(),
-    );
     use_effect(use_reactive((&layout_owner,), {
         let tree_cell_anchor = tree_cell_anchor.clone();
         move |(owner,)| {
@@ -507,7 +500,6 @@ pub(in crate::presentation) fn use_editor_contexts(
         model,
         current_scope,
         layout_owner,
-        layout_findings,
         resolved_document,
     }
 }

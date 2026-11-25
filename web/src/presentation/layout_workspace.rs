@@ -2,15 +2,15 @@
 use super::editor::selection_handlers;
 use super::objects;
 use super::workspace_composition::{
-    Frame, SharedObjectsInput, WorkspaceFrame, WorkspaceInteraction, WorkspaceSurfaces,
-    toggle_footprints, use_frame, use_publish_surfaces, use_toolbar_selection_availability,
+    Frame, WorkspaceFrame, WorkspaceInteraction, WorkspaceSurfaces, toggle_footprints, use_frame,
+    use_publish_surfaces, use_toolbar_selection_availability,
 };
 use super::{
     LayoutInteraction, SelectionAdapter, board_inspector, companion_placement_projection,
     component_dispatch, context_summary, inspector, layout_canvas,
-    layout_finding_return_is_current, layout_findings, layout_findings_for_display, layout_input,
-    layout_key_selection_actions, layout_matrix_relations, matrix_context_relations, outline,
-    pin_inspector_on_desktop, relation_target_request, selection,
+    layout_finding_return_is_current, layout_input, layout_key_selection_actions,
+    layout_matrix_relations, matrix_context_relations, outline, pin_inspector_on_desktop,
+    relation_target_request, selection,
 };
 use boardstudio_web_layout::canvas_interaction::{CanvasEvent, CanvasMode};
 use boardstudio_web_ui_model::{
@@ -35,47 +35,6 @@ use std::{
 
 pub(in crate::presentation) mod scene;
 
-// Phase B: remove once Export stops calling layout_objects_input
-#[derive(Clone)]
-pub(super) struct ObjectsInput {
-    pub(super) shared: SharedObjectsInput,
-    pub(super) matrix_setup: objects::MatrixSetupMount,
-    pub(super) matrix_inspector: objects::MatrixInspectorMount,
-    pub(super) pair_created: Signal<Option<objects::MirroredPairCreated>>,
-    pub(super) on_place_component: EventHandler<super::part_placement::ComponentPlacementAction>,
-    pub(super) layout_target: Signal<Option<String>>,
-    pub(super) parts_query: super::parts::PartsQuery,
-    pub(super) on_browse_parts: EventHandler<()>,
-    pub(super) placement_error: Option<String>,
-    pub(super) add_object_menu_open: Signal<bool>,
-}
-
-// Phase B: remove once Export stops calling layout_objects_input
-pub(super) fn objects(input: ObjectsInput) -> Element {
-    rsx! {
-        div { class: "block h-auto overflow-visible",
-            objects::Objects {
-                selected_context: input.shared.selected_context,
-                on_select: input.shared.on_select,
-                on_navigate: input.shared.on_navigate,
-                on_nudge: input.shared.on_nudge,
-                board_setup: Some(input.shared.board_setup),
-                matrix_setup: Some(input.matrix_setup),
-                matrix_inspector: Some(input.matrix_inspector),
-                pair_created: Some(input.pair_created),
-                on_place_component: Some(input.on_place_component),
-                layout_target: Some(input.layout_target),
-                parts_query: Some(input.parts_query),
-                on_browse_parts: Some(input.on_browse_parts),
-                placement_error: input.placement_error,
-                add_object_menu_open: Some(input.add_object_menu_open),
-            }
-        }
-    }
-}
-
-/// Per-render Layout mounts, projections, and handlers shared across Layout
-/// surfaces (`LayoutObjects`, `LayoutToolbar`, `LayoutInspector`, and `scene`).
 pub(in crate::presentation) struct LayoutWorkspaceContextInner {
     pub board_inspector: board_inspector::BoardInspectorMount,
     pub key_size: objects::KeySizeMount,
@@ -168,7 +127,7 @@ pub(super) fn add_object_header_action(mut menu_open: Signal<bool>) -> Element {
                 id: "m1-add-object-trigger",
                 aria_label: "Add object",
                 class: "max-[760px]:min-h-control-touch!",
-                onkeydown: super::view_helpers::stop_space_propagation,
+                onkeydown: boardstudio_web_ui_shared::keyboard::stop_space_pan,
                 aria_expanded: open,
                 onclick: move |_| menu_open.set(!menu_open()),
 
@@ -202,7 +161,7 @@ pub(super) fn LayoutToolbar() -> Element {
         services.matrix_transform_inspector.is_active() || ctx.component_inspector.is_some();
     rsx! {
         div { class: "pointer-events-none absolute inset-0 z-[12] [container:layout-toolbar/inline-size] [&>*]:pointer-events-auto", "data-workspace-toolbar": "layout",
-        onkeydown: super::view_helpers::stop_space_propagation,
+        onkeydown: boardstudio_web_ui_shared::keyboard::stop_space_pan,
             div { class: "pointer-events-none! absolute inset-x-3 top-3 max-[760px]:inset-x-2 max-[760px]:top-2",
                 if !assembly_3d {
                     objects::LayoutCommandPill {
@@ -357,33 +316,7 @@ pub(super) fn LayoutInspector() -> Element {
     ));
 
     let services = frame.layout_services();
-    let layout_findings = services.layout_findings;
-    if (layout_findings.open)() {
-        return rsx! {
-            layout_findings::LayoutFindingsInspector {
-                open: true,
-                document: Rc::new(frame.document.as_ref().clone()),
-                findings: layout_findings_for_display(
-                    &frame.snapshot.scene.findings,
-                    frame
-                        .model
-                        .display_preview
-                        .as_ref()
-                        .map(|preview| preview.findings.as_slice()),
-                ),
-                source: layout_findings::Source {
-                    workspace: Workspace::Layout,
-                    scope: frame.scope.clone(),
-                    token: frame.snapshot.token,
-                    revision: frame.snapshot.document.revision,
-                    generation: frame.owner.generation,
-                },
-                on_close: services.on_close_layout_findings,
-                on_navigate: services.on_layout_finding,
-            }
-        };
-    }
-
+    let findings_nav = use_context::<super::FindingNavigator>();
     let runtime = editor.runtime();
     let selected_tree_context = &ctx.selection.selected_tree_context;
     let relation_scope = selected_tree_context
@@ -431,29 +364,8 @@ pub(super) fn LayoutInspector() -> Element {
             on_select_context.call(request);
         })
     };
-    // Parameter entries select their owner and open the matching tool/editor
-    // beside the selection. The same currency guard applies: a target removed
-    // since the row was projected does nothing.
-    let on_open_owner_relation = {
-        let scope = relation_scope.clone();
-        let relation_target = relation_target.clone();
-        EventHandler::new(move |context: objects::TreeContext| {
-            let Some(scope) = scope.clone() else {
-                return;
-            };
-            let request = objects::TreeSelectRequest {
-                scope,
-                context,
-                mode: boardstudio_application::SelectionMode::Replace,
-                outline_action: None,
-            };
-            let Some(request) = relation_target(request) else {
-                return;
-            };
-            on_select_context.call(request);
-        })
-    };
-    let on_navigate_anchor_part = {
+    // Relation-owner and anchor-part selections share the same guarded replace request.
+    let on_open_relation_context = {
         let scope = relation_scope;
         EventHandler::new(move |context: objects::TreeContext| {
             let Some(scope) = scope.clone() else {
@@ -465,8 +377,8 @@ pub(super) fn LayoutInspector() -> Element {
                 mode: boardstudio_application::SelectionMode::Replace,
                 outline_action: None,
             };
-            // A part key removed since the section was projected:
-            // do nothing; the next accepted revision re-projects.
+            // A target or part key removed since projection: do nothing; the
+            // next accepted revision re-projects without it.
             let Some(request) = relation_target(request) else {
                 return;
             };
@@ -530,17 +442,16 @@ pub(super) fn LayoutInspector() -> Element {
         })
     };
     let matrix_relations = matrix_context_relations(&frame.model, selected_tree_context.as_ref());
-    let findings_return_available =
-        (layout_findings.return_target)()
-            .as_ref()
-            .is_some_and(|target| {
-                layout_finding_return_is_current(
-                    &frame.model,
-                    &frame.owner,
-                    selected_tree_context.as_ref(),
-                    target,
-                )
-            });
+    let findings_return_available = findings_nav.return_target()()
+        .as_ref()
+        .is_some_and(|target| {
+            layout_finding_return_is_current(
+                &frame.model,
+                &frame.owner,
+                selected_tree_context.as_ref(),
+                target,
+            )
+        });
     let context_title = ctx
         .context_summary
         .as_ref()
@@ -611,7 +522,7 @@ pub(super) fn LayoutInspector() -> Element {
                 on_pick_anchor,
                 anchor_pick_pending,
                 on_cancel_anchor_pick,
-                on_navigate_anchor_part,
+                on_navigate_anchor_part: on_open_relation_context,
             }
         }
         if let Some(projection) = services.outline_inspector.clone() {
@@ -622,7 +533,6 @@ pub(super) fn LayoutInspector() -> Element {
         }
     };
     let mut tab = layout_state.inspector_tab();
-    let on_return_from_layout_finding = services.on_return_from_layout_finding;
     rsx! {
         layout_key_selection_actions::SelectedKeysActions {}
         MatrixRelationshipEscape {
@@ -632,13 +542,13 @@ pub(super) fn LayoutInspector() -> Element {
         }
         if findings_return_available {
             div { class: "flex items-center gap-2 text-sm text-muted-foreground",
-            onkeydown: super::view_helpers::stop_space_propagation,
+            onkeydown: boardstudio_web_ui_shared::keyboard::stop_space_pan,
                 Button {
                     variant: ButtonVariant::Secondary,
                     class: "max-[760px]:min-h-control-touch",
                     id: "m1-layout-findings-back-to-selection",
                     button_type: "button",
-                    onclick: move |_| on_return_from_layout_finding.call(()),
+                    onclick: move |_| findings_nav.return_from_layout_finding(),
 
                     "Back to selection"
 
@@ -661,11 +571,11 @@ pub(super) fn LayoutInspector() -> Element {
         if matrix_context_tabs {
             if let Some(relations) = matrix_relations.clone() {
                 layout_matrix_relations::PlacementBreadcrumb {
-                    relations, on_navigate: on_navigate_relation, on_open_owner: on_open_owner_relation,
+                    relations, on_navigate: on_navigate_relation, on_open_owner: on_open_relation_context,
                 }
             }
             Tabs { horizontal: true,
-                attributes: vec![dioxus::events::onkeydown(super::view_helpers::stop_space_propagation)],
+                attributes: vec![dioxus::events::onkeydown(boardstudio_web_ui_shared::keyboard::stop_space_pan)],
                 value: Some(
                     if tab() == LayoutInspectorTab::Properties {
                         "properties".to_owned()
@@ -686,7 +596,7 @@ pub(super) fn LayoutInspector() -> Element {
                         relations: matrix_relations,
                         mount: matrix_transform_inspector.clone(),
                         on_navigate: on_navigate_relation,
-                        on_open_owner: on_open_owner_relation,
+                        on_open_owner: on_open_relation_context,
                     }
                 }
             }
@@ -1335,16 +1245,7 @@ pub(super) fn LayoutWorkspace() -> Element {
             anchor,
         },
     );
-    let pills = canvas_status_pills(CanvasStatusPillsInput {
-        active: true,
-        part_placement: &frame.part_placement,
-        document: frame.document.clone(),
-        pending_splay_origin_pick: layout_state.pending_splay_origin_pick(),
-        pending_anchor_pick: layout_state.pending_anchor_pick(),
-        field_preview: use_context::<super::FieldPreview>().0,
-        layout_assembly_3d: layout_state.assembly_3d(),
-        canvas_anchor_badge: &ctx.selection.canvas_anchor_badge,
-    });
+    let pills = canvas_status_pills(&frame, &ctx, layout_state);
     let commands = view_commands(
         ctx.on_view_mode,
         ctx.on_toggle_footprints,
@@ -1548,14 +1449,12 @@ pub(in crate::presentation) fn canvas_layers() -> Element {
 /// Layout snap settings dock under the Objects panel.
 pub(in crate::presentation) fn snap_dock(
     layout_state: LayoutWorkspaceState,
-    layout_snap_settings: Signal<objects::LayoutSnapSettings>,
-    layout_command_menu: Signal<Option<objects::LayoutCommandMenu>>,
     layout_snap_intent: EventHandler<objects::LayoutSnapIntent>,
 ) -> Element {
     rsx! {
         objects::LayoutSnapDock {
-            settings: layout_snap_settings.read().clone(),
-            open_menu: layout_command_menu,
+            settings: layout_state.snap_settings().read().clone(),
+            open_menu: layout_state.command_menu(),
             on_snap_intent: layout_snap_intent,
             handles_visible: layout_state.transform_handles()(),
             on_toggle_handles: EventHandler::new(move |visible| layout_state.transform_handles().set(visible)),
@@ -1574,25 +1473,16 @@ pub(in crate::presentation) fn add_matrix_surface(
     }
 }
 
-pub(in crate::presentation) struct CanvasStatusPillsInput<'a> {
-    pub active: bool,
-    pub part_placement: &'a super::part_placement::PartPlacementSession,
-    pub document: std::sync::Arc<boardstudio_core::model::ProjectDoc>,
-    pub pending_splay_origin_pick: Signal<Option<objects::MatrixTransformInspectorOwner>>,
-    pub pending_anchor_pick: Signal<Option<objects::MatrixTransformInspectorOwner>>,
-    pub field_preview: Signal<Option<super::FieldPreviewState>>,
-    pub layout_assembly_3d: Signal<bool>,
-    pub canvas_anchor_badge: &'a Option<super::anchor_badge::AnchorBadge>,
-}
-
 /// Transient Layout canvas status pills: placement, pending picks, the
 /// field-preview hint and the "Placed from" anchor readout.
-pub(in crate::presentation) fn canvas_status_pills(input: CanvasStatusPillsInput<'_>) -> Element {
-    if !input.active {
-        return rsx! {};
-    }
-    let placement_pill = input.part_placement.projection.as_ref().map(|placement| {
-        let document = &input.document;
+fn canvas_status_pills(
+    frame: &WorkspaceFrame,
+    ctx: &LayoutWorkspaceContext,
+    layout_state: LayoutWorkspaceState,
+) -> Element {
+    let field_preview = use_context::<super::FieldPreview>().0;
+    let placement_pill = frame.part_placement.projection.as_ref().map(|placement| {
+        let document = &frame.document;
         rsx! {
             div { class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded-sm border border-border bg-card px-[9px] py-[7px] text-[10px] text-muted-foreground shadow-[0_4px_14px_#24373312]", role: "status",
                 {format!("Place {}", super::parts::placement_label(&placement.pending.definition))}
@@ -1608,19 +1498,19 @@ pub(in crate::presentation) fn canvas_status_pills(input: CanvasStatusPillsInput
     });
     rsx! {
         {placement_pill}
-        if (input.pending_splay_origin_pick)().is_some() {
+        if (layout_state.pending_splay_origin_pick())().is_some() {
             div { class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded-sm border border-border bg-card px-[9px] py-[7px] text-[10px] text-muted-foreground shadow-[0_4px_14px_#24373312]", role: "status",
                 "Pick splay origin · Click the canvas · Esc cancels"
             }
         }
-        if (input.pending_anchor_pick)().is_some() {
+        if (layout_state.pending_anchor_pick())().is_some() {
             div { class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded border border-border bg-card px-2 py-1.5 text-[10px] text-muted-foreground shadow-sm", role: "status",
                 "Pick anchor key · Click a key · Esc cancels"
             }
         }
         // Ticket 16: the at-rest field preview names the keys the
         // hovered or focused Inspector number field would move.
-        if let Some(state) = (input.field_preview)() {
+        if let Some(state) = field_preview() {
             div { class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded border border-border bg-card px-2 py-1.5 text-[10px] font-semibold text-warning shadow-sm", role: "status", "data-field-preview-hint": "",
                 "{state.hint}"
             }
@@ -1629,8 +1519,8 @@ pub(in crate::presentation) fn canvas_status_pills(input: CanvasStatusPillsInput
         // D) names what the selection is placed from at the
         // canvas's bottom left. It shares the canvas ring's badge
         // projection and clears with the selection.
-        if !(input.layout_assembly_3d)()
-            && let Some(badge) = input.canvas_anchor_badge.as_ref()
+        if !(layout_state.assembly_3d())()
+            && let Some(badge) = ctx.selection.canvas_anchor_badge.as_ref()
         {
             div { class: "pointer-events-none absolute bottom-[62px] left-3 flex items-center gap-1.5 rounded border border-border bg-card px-2 py-1.5 font-mono text-[11px] text-geometry-part shadow-sm", "data-canvas-anchor-readout": "",
                 "Placed from {badge.label}"

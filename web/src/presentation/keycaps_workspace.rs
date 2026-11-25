@@ -12,7 +12,6 @@ use super::workspace_composition::{
     use_publish_surfaces,
 };
 use super::*;
-use super::{keycaps_finding_marker, keycaps_navigation};
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_core::model::Contour;
 use boardstudio_web_ui_model::Workspace;
@@ -43,56 +42,6 @@ pub(super) fn use_projection(
     ))
     .read()
     .clone()
-}
-
-#[derive(Clone)]
-pub(super) struct KeycapsWorkspaceState {
-    focused_finding: Signal<Option<keycaps_finding_marker::FocusedFinding>>,
-    pub fit: Signal<Option<KeycapsFitState>>,
-    pending_layout_fit: Signal<Option<keycaps_navigation::PendingLayoutFit>>,
-    navigation_alive: Rc<std::cell::Cell<bool>>,
-}
-
-pub(super) fn use_keycaps_workspace_state(
-    workspace: Workspace,
-    scope: Option<Scope>,
-    token: Option<SnapshotToken>,
-    revision: Option<u64>,
-    active_board_id: String,
-) -> KeycapsWorkspaceState {
-    let focused_finding = use_signal(|| None);
-    let pending_layout_fit = use_signal(|| None);
-    keycaps_finding_marker::use_retire_stale_finding(
-        focused_finding,
-        workspace,
-        scope,
-        token,
-        revision,
-        active_board_id,
-    );
-    KeycapsWorkspaceState {
-        focused_finding,
-        fit: use_signal(|| None),
-        pending_layout_fit,
-        navigation_alive: keycaps_navigation::use_navigation_lifetime(),
-    }
-}
-
-impl KeycapsWorkspaceState {
-    pub(super) fn focused_finding(&self) -> Signal<Option<keycaps_finding_marker::FocusedFinding>> {
-        self.focused_finding
-    }
-    pub(super) fn navigation_alive(&self) -> Rc<std::cell::Cell<bool>> {
-        self.navigation_alive.clone()
-    }
-    pub(super) fn fit_signal(&self) -> Signal<Option<KeycapsFitState>> {
-        self.fit
-    }
-    pub(super) fn pending_layout_fit_signal(
-        &self,
-    ) -> Signal<Option<keycaps_navigation::PendingLayoutFit>> {
-        self.pending_layout_fit
-    }
 }
 
 pub(super) struct CanvasInput {

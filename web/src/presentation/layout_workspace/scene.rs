@@ -18,7 +18,7 @@ pub(in crate::presentation) struct LayoutCanvasExtras {
 struct CanvasContexts {
     editor: boardstudio_web_ui_model::editor::EditorContext,
     layout_state: layout_workspace::LayoutWorkspaceState,
-    keycaps: keycaps_workspace::KeycapsWorkspaceState,
+    findings: finding_navigation::FindingNavigator,
     adapter: SelectionAdapter,
 }
 
@@ -32,11 +32,11 @@ pub(in crate::presentation) fn use_layout_canvas(
     let contexts = CanvasContexts {
         editor: use_context::<boardstudio_web_ui_model::editor::EditorContext>(),
         layout_state: use_context::<layout_workspace::LayoutWorkspaceState>(),
-        keycaps: use_context::<keycaps_workspace::KeycapsWorkspaceState>(),
+        findings: use_context::<finding_navigation::FindingNavigator>(),
         adapter: use_context::<SelectionAdapter>(),
     };
     let layout_assembly_3d = contexts.layout_state.assembly_3d();
-    let focused_keycaps_finding = contexts.keycaps.focused_finding();
+    let focused_keycaps_finding = contexts.findings.focused_finding();
     if layout_assembly_3d() {
         return rsx! {
             keycaps_viewer::KeycapsAssemblyViewer {
@@ -491,12 +491,12 @@ fn finding_marker_draft(
     overlay: &OutlineOverlay,
 ) -> Element {
     let editor = &contexts.editor;
-    let keycaps = &contexts.keycaps;
+    let findings = &contexts.findings;
     let active_workspace = Workspace::Layout;
     let render_scope = frame.scope.clone();
     let snapshot = &frame.snapshot;
     let model = frame.model.as_ref();
-    let focused_keycaps_finding = keycaps.focused_finding();
+    let focused_keycaps_finding = findings.focused_finding();
     let outline_inspector = &frame.layout_services().outline_inspector;
     let outline_overlay_key = &overlay.outline_overlay_key;
     let outline_snap_settings = &overlay.outline_snap_settings;

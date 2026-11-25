@@ -13,7 +13,6 @@ pub(in crate::presentation) fn CanvasStatusFooter(
     selection_available: bool,
     zoom_percent: f64,
     findings_count: Option<usize>,
-    on_toggle_findings: EventHandler<()>,
     on_fit_board: EventHandler<()>,
     on_fit_selection: EventHandler<()>,
     on_zoom_out: EventHandler<()>,
@@ -31,16 +30,23 @@ pub(in crate::presentation) fn CanvasStatusFooter(
             span { class: "shell-zoom-label", "{zoom_percent:.0}%" }
             ToolbarButton { index: 3usize, aria_label: "Zoom in", on_click: move |_| on_zoom_in.call(()), "+" }
         }
-        if let Some(count) = findings_count { FindingsButton { count, on_toggle: on_toggle_findings } }
+        if let Some(count) = findings_count { FindingsButton { count } }
     }
 }
 
 #[component]
-pub(super) fn FindingsButton(count: usize, on_toggle: EventHandler<()>) -> Element {
+pub(super) fn FindingsButton(count: usize) -> Element {
+    let findings = try_use_context::<super::FindingNavigator>();
     rsx! {
         Button { id: "m1-layout-findings-trigger", class: "ml-auto", variant: ButtonVariant::Ghost, aria_label: "Layout findings: {count}",
             button_type: "button",
-            onkeydown: super::view_helpers::stop_space_propagation,
-            onclick: move |_| on_toggle.call(()), "Layout findings: " Badge { variant: BadgeVariant::Warning, "{count}" } }
+            onkeydown: boardstudio_web_ui_shared::keyboard::stop_space_pan,
+            onclick: move |_| {
+                if let Some(findings) = findings.as_ref() {
+                    findings.toggle_layout_findings();
+                }
+            },
+            "Layout findings: " Badge { variant: BadgeVariant::Warning, "{count}" }
+        }
     }
 }

@@ -9,9 +9,6 @@ pub(super) struct ObjectsPanelInput {
     pub active_workspace: Workspace,
     pub export_objects: Option<Element>,
     pub layout_state: layout_workspace::LayoutWorkspaceState,
-    pub layout_assembly_3d: Signal<bool>,
-    pub layout_snap_settings: Signal<objects::LayoutSnapSettings>,
-    pub layout_command_menu: Signal<Option<objects::LayoutCommandMenu>>,
     pub layout_snap_intent: EventHandler<objects::LayoutSnapIntent>,
 }
 
@@ -23,11 +20,9 @@ pub(super) fn objects_panel(input: ObjectsPanelInput) -> Option<Element> {
         active_workspace,
         export_objects,
         layout_state,
-        layout_assembly_3d,
-        layout_snap_settings,
-        layout_command_menu,
         layout_snap_intent,
     } = input;
+    let layout_assembly_3d = layout_state.assembly_3d();
     if guide_none {
         Some(rsx! {
             ObjectsPanel { compact_open: objects_open, settings: objects_panel_settings,
@@ -51,7 +46,7 @@ pub(super) fn objects_panel(input: ObjectsPanelInput) -> Option<Element> {
                     boardstudio_web_ui_shared::layer_dock::LayerDockOutlet {}
                 }
                 if active_workspace == Workspace::Layout && !layout_assembly_3d() {
-                    {layout_workspace::snap_dock(layout_state, layout_snap_settings, layout_command_menu, layout_snap_intent)}
+                    {layout_workspace::snap_dock(layout_state, layout_snap_intent)}
                 }
             }
         })
@@ -66,14 +61,11 @@ pub(super) struct InspectorPanelInput<'a> {
     pub inspect_open: Signal<bool>,
     pub inspector_panel_settings: Signal<PanelSettings>,
     pub active_workspace: Workspace,
-    pub layout_findings: boardstudio_web_layout::layout_findings_state::LayoutFindingsState,
     pub document: std::sync::Arc<boardstudio_core::model::ProjectDoc>,
     pub findings: &'a Vec<LayoutFinding>,
     pub render_scope: Scope,
     pub snapshot: &'a AcceptedSnapshot,
     pub render_generation: u64,
-    pub on_close_layout_findings: Callback<(), ()>,
-    pub on_layout_finding: Callback<layout_findings::Request, ()>,
 }
 
 pub(super) fn inspector_panel(input: InspectorPanelInput<'_>) -> Option<Element> {
@@ -83,19 +75,20 @@ pub(super) fn inspector_panel(input: InspectorPanelInput<'_>) -> Option<Element>
         inspect_open,
         inspector_panel_settings,
         active_workspace,
-        layout_findings,
         document,
         findings,
         render_scope,
         snapshot,
         render_generation,
-        on_close_layout_findings,
-        on_layout_finding,
     } = input;
+    let navigator = use_context::<super::super::FindingNavigator>();
+    let close_nav = navigator.clone();
+    let navigate_nav = navigator;
     if has_inspector && guide_none {
+        let findings_open = close_nav.findings_open();
         Some(rsx! {
             InspectorPanel { compact_open: inspect_open, settings: inspector_panel_settings,
-                if active_workspace != Workspace::Layout && (layout_findings.open)() {
+                if findings_open {
                     layout_findings::LayoutFindingsInspector {
                         open: true,
                         document: Rc::new(document.as_ref().clone()),
@@ -107,8 +100,8 @@ pub(super) fn inspector_panel(input: InspectorPanelInput<'_>) -> Option<Element>
                             revision: snapshot.document.revision,
                             generation: render_generation,
                         },
-                        on_close: on_close_layout_findings,
-                        on_navigate: on_layout_finding,
+                        on_close: move |()| close_nav.close_layout_findings(),
+                        on_navigate: move |request| navigate_nav.request_layout_finding(request),
                     }
                 } else {
                     WorkspaceOutlet { workspace: active_workspace, surface: Surface::Inspector }

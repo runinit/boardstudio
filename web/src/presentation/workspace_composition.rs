@@ -45,10 +45,6 @@ pub(super) struct LayoutSessionServices {
     pub matrix_placement: objects::MatrixPlacementSession,
     pub mirrored_pair: objects::MirroredPairSession,
     pub outline_inspector: Option<outline::OutlineInspectorProjection>,
-    pub layout_findings: boardstudio_web_layout::layout_findings_state::LayoutFindingsState,
-    pub on_return_from_layout_finding: Callback<(), ()>,
-    pub on_close_layout_findings: Callback<(), ()>,
-    pub on_layout_finding: Callback<layout_findings::Request, ()>,
     pub visible_ids: Rc<Vec<String>>,
     pub objects_panel_settings: Signal<PanelSettings>,
 }
@@ -532,7 +528,6 @@ impl WorkspaceFrame {
 
 pub(super) struct StatusFooter {
     pub count: usize,
-    pub toggle_findings: Callback<()>,
     pub layout: layout_workspace::LayoutWorkspaceState,
     pub part_position: Option<Vec2>,
 }
@@ -552,7 +547,6 @@ impl StatusFooter {
                 selection_available,
                 zoom_percent,
                 findings_count: Some(self.count),
-                on_toggle_findings: self.toggle_findings,
                 on_fit_board: actions.fit_board,
                 on_fit_selection: actions.fit_selection,
                 on_zoom_out: actions.zoom_out,
@@ -567,7 +561,7 @@ impl StatusFooter {
     pub(super) fn summary(&self, zoom: f64) -> Element {
         rsx! {
             span { "{zoom * 100.0:.0}%" }
-            canvas_status_footer::FindingsButton { count: self.count, on_toggle: self.toggle_findings }
+            canvas_status_footer::FindingsButton { count: self.count }
         }
     }
 }

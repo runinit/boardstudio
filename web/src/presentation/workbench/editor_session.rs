@@ -84,16 +84,6 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
         inspector_settings: state.inspector_panel_settings,
     });
     let model = &state.view.model;
-    let owner = &state.view.layout_owner;
-    // A finding can switch workspaces before its destination canvas mounts.
-    let keycaps_state = keycaps_workspace::use_keycaps_workspace_state(
-        owner.workspace,
-        owner.scope.clone(),
-        owner.token,
-        owner.revision,
-        model.active_board_id.clone(),
-    );
-    use_context_provider(|| keycaps_state.clone());
     let keymap_layer = use_signal(|| "base".to_owned());
     use_context_provider(|| keymap_workspace::ActiveLayer(keymap_layer));
     let views = &state.views;
@@ -126,15 +116,15 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
         visible_positions,
         &mut matrix_setup,
     );
-    let (nav, navigate_box, instance_scope_pending) = findings_navigation::use_navigation_bundle(
-        &state,
-        &physical_setup,
-        &keycaps_state,
-        &cam,
-        snapshot,
-        &render_scope,
-        workspace_routing,
-    );
+    let (show_configured_board, navigate_box, instance_scope_pending) =
+        findings_navigation::use_navigation_bundle(
+            &state,
+            &physical_setup,
+            &cam,
+            snapshot,
+            &render_scope,
+            workspace_routing,
+        );
     let mount = camera::use_session_canvas_mount(
         &cam.svg_surface.svg,
         cam.svg_surface.zoom_surface_size,
@@ -245,7 +235,6 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
     let workspace = state.active_workspace;
     let status = workspace_composition::StatusFooter {
         count: finding_navigation::presented_findings(&views.findings, &snapshot.document).len(),
-        toggle_findings: nav.callbacks.on_toggle_layout_findings,
         layout: state.layout_state,
         part_position: guide_state.active_part_position,
     };
@@ -264,7 +253,7 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
                 instance_scope_pending,
                 mechanical_settings: mechanical_settings.clone(),
                 physical_setup: physical_setup.clone(),
-                on_show_configured_board: nav.show_configured_board,
+                on_show_configured_board: show_configured_board,
             })
         }
         Workspace::Parts => {
@@ -282,10 +271,6 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
                 matrix_placement: state.matrix_pair.matrix_placement.clone(),
                 mirrored_pair: state.matrix_pair.mirrored_pair.clone(),
                 outline_inspector: state.view.outline_inspector.clone(),
-                layout_findings: state.view.layout_findings,
-                on_return_from_layout_finding: nav.callbacks.on_return_from_layout_finding,
-                on_close_layout_findings: nav.callbacks.on_close_layout_findings,
-                on_layout_finding: nav.callbacks.on_layout_finding,
                 visible_ids: views.visible_ids.clone(),
                 objects_panel_settings: state.objects_panel_settings,
             },
@@ -296,12 +281,32 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
         Workspace::Export => workspace_composition::WorkspacePayload::Export,
     };
     let export_objects = (workspace == Workspace::Export).then(|| {
-        layout_workspace::objects(workspace_inputs::layout_objects_input(
-            &state,
-            &cam,
-            &wir,
-            &matrix_setup,
-        ))
+        let shared = &wir.shared_objects;
+        rsx! {
+            div { class: "block h-auto overflow-visible",
+                crate::presentation::objects::Objects {
+                    selected_context: shared.selected_context,
+                    on_select: shared.on_select,
+                    on_navigate: shared.on_navigate,
+                    on_nudge: shared.on_nudge,
+                    board_setup: Some(shared.board_setup.clone()),
+                    matrix_setup: Some(matrix_setup.clone()),
+                    matrix_inspector: Some(state.matrix_inspector.clone()),
+                    pair_created: Some(state.matrix_pair.pair_created_selection),
+                    on_place_component: Some(cam.placement.part_placement.on_place_component),
+                    layout_target: Some(state.view.layout_target),
+                    parts_query: Some(state.view.parts_query),
+                    on_browse_parts: Some(wir.on_browse_parts),
+                    placement_error: state
+                        .matrix_pair
+                        .matrix_placement
+                        .error
+                        .clone()
+                        .or_else(|| cam.placement.part_placement.error.clone()),
+                    add_object_menu_open: Some(state.layout_state.add_object_menu_open()),
+                }
+            }
+        }
     });
     let frame = (workspace != Workspace::Export).then(|| {
         workspace_composition::Frame::new(workspace_composition::WorkspaceFrame {
@@ -348,9 +353,6 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
                         active_workspace: state.active_workspace,
                         export_objects,
                         layout_state: state.layout_state,
-                        layout_assembly_3d: state.layout_state.assembly_3d(),
-                        layout_snap_settings: state.layout_state.snap_settings(),
-                        layout_command_menu: state.layout_state.command_menu(),
                         layout_snap_intent: wir.layout_snap_intent,
                     }),
                     inspector: view::inspector_panel(view::InspectorPanelInput {
@@ -359,14 +361,11 @@ pub(in crate::presentation) fn EditorSession(scope: Scope, snapshot: AcceptedSna
                         inspect_open: editor.panels.inspector_open,
                         inspector_panel_settings: state.inspector_panel_settings,
                         active_workspace: state.active_workspace,
-                        layout_findings: state.view.layout_findings,
                         document: views.document.clone(),
                         findings: &views.findings,
                         render_scope: render_scope.clone(),
                         snapshot,
                         render_generation: state.render_generation,
-                        on_close_layout_findings: nav.callbacks.on_close_layout_findings,
-                        on_layout_finding: nav.callbacks.on_layout_finding,
                     }),
                 }
                 {view::guide_panel(

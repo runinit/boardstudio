@@ -92,55 +92,6 @@ pub(super) fn navigate_handler(
     }
 }
 
-pub(in crate::presentation) struct LayoutFindingCallbacks {
-    pub on_toggle_layout_findings: Callback<(), ()>,
-    pub on_close_layout_findings: Callback<(), ()>,
-    pub on_return_from_layout_finding: Callback<(), ()>,
-    pub on_layout_finding: Callback<layout_findings::Request, ()>,
-    pub resume_pending_layout_finding:
-        Callback<(layout_findings::Request, LayoutOwnerIdentity), ()>,
-}
-
-/// Compatibility closures delegating to the shared [`FindingNavigator`];
-/// kept so `editor_session` and the layout scene compile unchanged.
-pub(super) fn use_layout_finding_callbacks(
-    navigator: &super::super::finding_navigation::FindingNavigator,
-) -> LayoutFindingCallbacks {
-    let on_toggle_layout_findings = {
-        let navigator = navigator.clone();
-        use_callback(move |()| navigator.toggle_layout_findings())
-    };
-    let on_close_layout_findings = {
-        let navigator = navigator.clone();
-        use_callback(move |()| navigator.close_layout_findings())
-    };
-    let on_return_from_layout_finding = {
-        let navigator = navigator.clone();
-        use_callback(move |()| navigator.return_from_layout_finding())
-    };
-    let on_layout_finding = {
-        let navigator = navigator.clone();
-        use_callback(move |request: layout_findings::Request| {
-            navigator.request_layout_finding(request);
-        })
-    };
-    let resume_pending_layout_finding = {
-        let navigator = navigator.clone();
-        use_callback(
-            move |(request, _owner): (layout_findings::Request, LayoutOwnerIdentity)| {
-                navigator.navigate_layout_finding(request, true);
-            },
-        )
-    };
-    LayoutFindingCallbacks {
-        on_toggle_layout_findings,
-        on_close_layout_findings,
-        on_return_from_layout_finding,
-        on_layout_finding,
-        resume_pending_layout_finding,
-    }
-}
-
 pub(super) struct PhysicalSetupReconcileInput {
     pub instance_preference: Signal<Option<instance_selection::Preference>>,
     pub physical_setup_busy: Signal<Option<boardstudio_application::OperationId>>,
@@ -246,20 +197,14 @@ pub(super) fn use_selection_cleanup(adapter: SelectionAdapter) {
 
 pub(super) type NavigateFn = Box<dyn FnMut((Scope, String, Option<String>))>;
 
-pub(in crate::presentation) struct NavNamed {
-    pub callbacks: LayoutFindingCallbacks,
-    pub show_configured_board: EventHandler<String>,
-}
-
 pub(super) fn use_navigation_bundle(
     state: &super::session_state::SessionState,
     physical_setup_mount: &pcb_physical_setup::PhysicalSetupMount,
-    keycaps_state: &keycaps_workspace::KeycapsWorkspaceState,
     cam: &super::camera::CamNamed,
     snapshot: &AcceptedSnapshot,
     render_scope: &Scope,
     workspace_routing: WorkspaceRoutingSlots,
-) -> (NavNamed, NavigateFn, bool) {
+) -> (EventHandler<String>, NavigateFn, bool) {
     let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
     let runtime = &editor.runtime();
     let adapter = &state.adapter;
@@ -269,8 +214,6 @@ pub(super) fn use_navigation_bundle(
     let instance_preference = editor.instance_selection.0;
     let case_selection = state.case_selection;
     let layout_owner = &state.view.layout_owner;
-    let layout_findings = state.view.layout_findings;
-    let version = editor.version;
     let observed_version = state.observed_version;
     let observed_interaction_version = cam.placement.observed_interaction_version;
     let instance_selection = editor.instance_selection;
@@ -288,23 +231,14 @@ pub(super) fn use_navigation_bundle(
         render_generation,
         instance_selection,
     );
-    let navigator = super::super::finding_navigation::use_finding_navigator(
+    super::super::finding_navigation::use_finding_navigator(
         adapter.clone(),
         layout_owner.clone(),
-        layout_findings,
         workspace_routing,
         case_selection,
         svg.clone(),
-        keycaps_state,
+        model.active_board_id.clone(),
     );
-    navigator.use_effects(version);
-    let LayoutFindingCallbacks {
-        on_toggle_layout_findings,
-        on_close_layout_findings,
-        on_return_from_layout_finding,
-        on_layout_finding,
-        resume_pending_layout_finding,
-    } = use_layout_finding_callbacks(&navigator);
     use_physical_setup_reconcile(
         PhysicalSetupReconcileInput {
             instance_preference,
@@ -329,16 +263,7 @@ pub(super) fn use_navigation_bundle(
         );
     use_selection_cleanup(adapter.clone());
     (
-        NavNamed {
-            callbacks: LayoutFindingCallbacks {
-                on_toggle_layout_findings,
-                on_close_layout_findings,
-                on_return_from_layout_finding,
-                on_layout_finding,
-                resume_pending_layout_finding,
-            },
-            show_configured_board: on_show_configured_board,
-        },
+        on_show_configured_board,
         Box::new(navigate.clone()),
         instance_scope_pending,
     )

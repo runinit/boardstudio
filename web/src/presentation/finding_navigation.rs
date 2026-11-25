@@ -66,7 +66,7 @@ pub(crate) fn current_case_layer_ids(
 pub(crate) struct FindingNavigator {
     runtime: Rc<Runtime>,
     adapter: SelectionAdapter,
-    layout_owner: LayoutOwnerIdentity,
+    rendered_owner: Rc<RefCell<LayoutOwnerIdentity>>,
     layout_findings: boardstudio_web_layout::layout_findings_state::LayoutFindingsState,
     workspace: Signal<Workspace>,
     routing: WorkspaceRoutingSlots,
@@ -81,25 +81,41 @@ pub(crate) struct FindingNavigator {
     pending_layout_fit: Signal<Option<keycaps_navigation::PendingLayoutFit>>,
 }
 
-/// Provide the shared [`FindingNavigator`] for the session. The keycaps
-/// signals stay owned by `KeycapsWorkspaceState` (kept as a compatibility
-/// wrapper so `editor_session` and the layout scene keep compiling); the
-/// navigator clones those signals so both contexts observe the same state.
+/// Provide the shared [`FindingNavigator`] for the session.
 pub(crate) fn use_finding_navigator(
     adapter: SelectionAdapter,
     layout_owner: LayoutOwnerIdentity,
-    layout_findings: boardstudio_web_layout::layout_findings_state::LayoutFindingsState,
     routing: WorkspaceRoutingSlots,
     case_selection: shared_viewer::CaseSelection,
     svg: Rc<RefCell<Option<SvgElement>>>,
-    keycaps: &keycaps_workspace::KeycapsWorkspaceState,
+    active_board_id: String,
 ) -> FindingNavigator {
     let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
     let interaction = use_context::<WorkspaceInteraction>();
+    let rendered_owner = use_hook(|| Rc::new(RefCell::new(layout_owner.clone())));
+    *rendered_owner.borrow_mut() = layout_owner.clone();
+    let layout_findings = use_layout_findings_state(
+        editor.runtime(),
+        editor.workspace,
+        adapter.clone(),
+        layout_owner.clone(),
+    );
+    let focused_finding = use_signal(|| None);
+    let pending_layout_fit = use_signal(|| None);
+    let fit = use_signal(|| None);
+    let alive = keycaps_navigation::use_navigation_lifetime();
+    keycaps_finding_marker::use_retire_stale_finding(
+        focused_finding,
+        layout_owner.workspace,
+        layout_owner.scope.clone(),
+        layout_owner.token,
+        layout_owner.revision,
+        active_board_id,
+    );
     let navigator = FindingNavigator {
         runtime: editor.runtime(),
         adapter,
-        layout_owner,
+        rendered_owner,
         layout_findings,
         workspace: editor.workspace,
         routing,
@@ -108,16 +124,28 @@ pub(crate) fn use_finding_navigator(
         inspector_settings: interaction.inspector_settings,
         case_selection,
         svg,
-        alive: keycaps.navigation_alive(),
-        focused_finding: keycaps.focused_finding(),
-        fit: keycaps.fit_signal(),
-        pending_layout_fit: keycaps.pending_layout_fit_signal(),
+        alive,
+        focused_finding,
+        fit,
+        pending_layout_fit,
     };
     use_context_provider(|| navigator.clone());
+    navigator.use_effects(editor.version);
     navigator
 }
 
 impl FindingNavigator {
+    pub(crate) fn rendered_owner(&self) -> LayoutOwnerIdentity {
+        self.rendered_owner.borrow().clone()
+    }
+
+    pub(crate) fn findings_open(&self) -> bool {
+        (self.layout_findings.open)()
+    }
+
+    pub(crate) fn return_target(&self) -> Signal<Option<LayoutFindingReturnTarget>> {
+        self.layout_findings.return_target
+    }
     pub(crate) fn focused_finding(&self) -> Signal<Option<keycaps_finding_marker::FocusedFinding>> {
         self.focused_finding
     }
@@ -128,9 +156,9 @@ impl FindingNavigator {
 
     fn findings_owner_is_current(&self) -> bool {
         let model = self.runtime.model();
-        let owner = &self.layout_owner;
+        let owner = self.rendered_owner();
         owner.workspace != Workspace::Export
-            && current_layout_owner(self.runtime.as_ref(), self.workspace, &self.adapter) == *owner
+            && current_layout_owner(self.runtime.as_ref(), self.workspace, &self.adapter) == owner
             && owner
                 .scope
                 .as_ref()
@@ -225,10 +253,11 @@ impl FindingNavigator {
         let Some(target) = return_target.peek().clone() else {
             return;
         };
+        let layout_owner = self.rendered_owner();
         if !self.findings_owner_is_current()
             || !layout_finding_return_is_current(
                 &self.runtime.model(),
-                &self.layout_owner,
+                &layout_owner,
                 self.adapter.selected_context.read().as_ref(),
                 &target,
             )
@@ -236,7 +265,7 @@ impl FindingNavigator {
             return_target.set(None);
             return;
         }
-        let Some(scope) = self.layout_owner.scope.clone() else {
+        let Some(scope) = layout_owner.scope else {
             return_target.set(None);
             return;
         };
@@ -258,8 +287,9 @@ impl FindingNavigator {
     /// queue `pending` and route to Layout; same-board hops record the return
     /// target and navigate immediately.
     pub(crate) fn request_layout_finding(&self, request: layout_findings::Request) {
+        let layout_owner = self.rendered_owner();
         if !self.findings_owner_is_current()
-            || !source_matches_layout_owner(&request.source, &self.layout_owner, false)
+            || !source_matches_layout_owner(&request.source, &layout_owner, false)
         {
             return;
         }
@@ -281,7 +311,7 @@ impl FindingNavigator {
             return;
         }
         let target_board = finding_navigation::target_board_id(&request.target).to_owned();
-        let Some(scope) = self.layout_owner.scope.as_ref() else {
+        let Some(scope) = layout_owner.scope.as_ref() else {
             return;
         };
         let mut return_target = self.layout_findings.return_target;
@@ -295,7 +325,7 @@ impl FindingNavigator {
             navigate.call((scope.clone(), target_board, None));
             return;
         }
-        if self.layout_owner.workspace != Workspace::Layout {
+        if layout_owner.workspace != Workspace::Layout {
             return_target.set(None);
             pending.set(Some(request));
             workspace.set(Workspace::Layout);
@@ -314,7 +344,7 @@ impl FindingNavigator {
             return;
         };
         return_target.set(selected.map(|selection| LayoutFindingReturnTarget {
-            owner: self.layout_owner.clone(),
+            owner: layout_owner,
             selection,
             destination,
         }));
@@ -332,16 +362,17 @@ impl FindingNavigator {
         req: layout_findings::Request,
         resumed_after_board_navigation: bool,
     ) {
+        let layout_owner = self.rendered_owner();
         if !self.findings_owner_is_current()
             || !source_matches_layout_owner(
                 &req.source,
-                &self.layout_owner,
+                &layout_owner,
                 resumed_after_board_navigation,
             )
         {
             return;
         }
-        let Some(scope) = self.layout_owner.scope.as_ref() else {
+        let Some(scope) = layout_owner.scope.as_ref() else {
             return;
         };
         let model = self.runtime.model();
@@ -577,7 +608,7 @@ impl FindingNavigator {
     /// Session effects for pending layout fits: resumes queued findings and
     /// drives the camera fit plus inspector focus once the destination
     /// surface is mounted.
-    pub(crate) fn use_effects(&self, version: Signal<u64>) {
+    fn use_effects(&self, version: Signal<u64>) {
         let navigator = self.clone();
         let mut layout_findings = self.layout_findings;
         layout_findings.resume.replace(Box::new(move |event| {
