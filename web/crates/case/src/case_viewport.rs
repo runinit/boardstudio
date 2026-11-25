@@ -6,7 +6,7 @@ use gesture::{CaseDrag, handle_case_gesture, retire_drag};
 use crate::case_bodies::CaseBodyEdit;
 use crate::case_preview::NativePreviewSnapshot;
 use crate::mechanical_settings::{
-    self, MechanicalSettingsPatchExt, is_gasket_layer, submit_settings_patch,
+    self, MechanicalSettingsPatchExt, MechanicalSettingsState, is_gasket_layer,
 };
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{
@@ -24,7 +24,6 @@ use boardstudio_web_ui_shared::ui::{
     item::{Item, ItemSize},
 };
 use dioxus::prelude::*;
-use mechanical_settings::MechanicalSettingsProps as Settings;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 pub use boardstudio_web_ui_model::finding_navigation::{BodySelection, LayerSelection};
@@ -231,9 +230,9 @@ impl CaseViewportSource {
 pub(crate) fn CaseViewport(
     source: CaseViewportSource,
     model_rows: Option<crate::model_delivery::ModelDeliveryRows>,
-    mechanical_settings: Option<crate::MechanicalSettingsProps>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
+    let mechanical_settings = try_use_context::<MechanicalSettingsState>();
     let scope = source.scope();
     let (token, revision, scene, preview) = match &source {
         CaseViewportSource::Scene { scene, pcb_preview } => (
@@ -301,16 +300,13 @@ pub(crate) fn CaseViewport(
         })
     });
     let handles = scene.as_ref().map_or_else(Vec::new, |scene| {
-        let settings = mechanical_settings.as_ref().filter(|settings| {
-            settings.editable
-                && settings
-                    .identity
-                    .is_current(Some(&scene.scope), Some(&scene.snapshot), None)
-        });
+        let settings = mechanical_settings
+            .as_ref()
+            .filter(|settings| settings.is_editable_for(&scene.scope, &scene.snapshot));
         crate::case_handles::project_handles(
             scene,
             settings.is_some(),
-            settings.and_then(|settings| settings.configuration.as_deref()),
+            settings.and_then(MechanicalSettingsState::configuration),
             (selection.body_edit_portal.editable)(),
         )
     });
@@ -462,9 +458,10 @@ pub(crate) fn CaseViewport(
             .case_gesture_preview_scene(scene)
             .unwrap_or_else(|| scene.clone())
     });
+    let mechanical_for_scene = scene.as_ref().and(mechanical_settings.as_ref());
     let toolbar_extra = case_edit_extra(
         &selected_layer,
-        mechanical_settings.as_ref(),
+        mechanical_for_scene,
         edit_mode(),
         runtime.clone(),
         scene.clone(),
@@ -473,9 +470,8 @@ pub(crate) fn CaseViewport(
         let Some(field_id) = gesture_field() else {
             return gesture_message();
         };
-        let feedback = mechanical_settings
-            .as_ref()?
-            .feedback
+        let feedback_entries = mechanical_for_scene?.feedback.read();
+        let feedback = feedback_entries
             .iter()
             .rev()
             .find(|entry| entry.field_id == field_id)?;
@@ -575,7 +571,7 @@ fn is_layer(scene: &CadScene, id: &str) -> bool {
 /// selected gasket support, shown while the gasket edit mode is active.
 fn case_edit_extra(
     selected_layer: &str,
-    settings: Option<&Settings>,
+    settings: Option<&MechanicalSettingsState>,
     edit_mode: Option<usize>,
     runtime: Rc<Runtime>,
     scene: Option<Rc<CadScene>>,
@@ -583,69 +579,79 @@ fn case_edit_extra(
     if edit_mode != Some(0) {
         return None;
     }
-    let selected_support = settings.and_then(|settings| {
+    let gasket_supports = settings
+        .and_then(|settings| settings.scene.as_ref())
+        .map(|scene| &scene.gasket_supports);
+    let selected_support = gasket_supports.and_then(|supports| {
         let id = mechanical_settings::gasket_support_id(selected_layer)?;
-        settings
-            .gasket_supports
+        supports
             .iter()
             .find(|support| !support.is_previous && support.id == id)
     });
-    let unlink = selected_support.zip(settings).map(|(support, settings)| {
-        let settings = settings.clone();
-        let anchors = settings
-            .gasket_supports
-            .iter()
-            .filter(|candidate| {
-                candidate.id == support.id
-                    || candidate.pair_id.as_deref() == Some(support.id.as_str())
-            })
-            .map(mechanical_settings::MechanicalGasketSupportRow::saved_anchor)
-            .collect();
-        let patch = mechanical_settings::MechanicalSettingsPatch::SetGasketSupportUnlinked {
-            support_id: support.id.clone(),
-            pair_id: support.pair_id.clone(),
-            anchors,
-        };
-        let field_id = patch.field_id();
-        let feedback = settings
-            .feedback
-            .iter()
-            .rev()
-            .find(|feedback| feedback.field_id == field_id)
-            .filter(|feedback| {
-                feedback.state == mechanical_settings::MechanicalSettingsFeedbackState::Failed
-            })
-            .map(|feedback| {
-                feedback
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "The support could not be unlinked.".into())
-            });
-        let unlinked = support.unlinked;
-        let disabled = !settings.editable || unlinked;
-        let on_click = move |_| {
-            let current = settings.identity.is_current(
-                runtime.scope().as_ref(),
-                runtime.model().accepted.as_ref(),
-                None,
-            ) && scene.as_ref().is_some_and(|scene| {
-                runtime
-                    .cad_scene()
-                    .is_some_and(|current| Rc::ptr_eq(&current, scene))
-            });
-            if current {
-                submit_settings_patch(&settings, patch.clone());
+    let unlink = selected_support.zip(settings).zip(gasket_supports).map(
+        |((support, settings), supports)| {
+            let settings = settings.clone();
+            let anchors = supports
+                .iter()
+                .filter(|candidate| {
+                    candidate.id == support.id
+                        || candidate.pair_id.as_deref() == Some(support.id.as_str())
+                })
+                .map(mechanical_settings::MechanicalGasketSupportRow::saved_anchor)
+                .collect();
+            let patch = mechanical_settings::MechanicalSettingsPatch::SetGasketSupportUnlinked {
+                support_id: support.id.clone(),
+                pair_id: support.pair_id.clone(),
+                anchors,
+            };
+            let field_id = patch.field_id();
+            let feedback = settings
+                .feedback
+                .read()
+                .iter()
+                .rev()
+                .find(|feedback| feedback.field_id == field_id)
+                .filter(|feedback| {
+                    feedback.state == mechanical_settings::MechanicalSettingsFeedbackState::Failed
+                })
+                .map(|feedback| {
+                    feedback
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "The support could not be unlinked.".into())
+                });
+            let unlinked = support.unlinked;
+            let disabled = settings
+                .status
+                .as_ref()
+                .is_none_or(|status| !status.editable)
+                || unlinked;
+            let on_click = move |_| {
+                let current = settings.identity().is_some_and(|identity| {
+                    identity.is_current(
+                        runtime.scope().as_ref(),
+                        runtime.model().accepted.as_ref(),
+                        None,
+                    )
+                }) && scene.as_ref().is_some_and(|scene| {
+                    runtime
+                        .cad_scene()
+                        .is_some_and(|current| Rc::ptr_eq(&current, scene))
+                });
+                if current {
+                    settings.submit_patch(patch.clone());
+                }
+            };
+            rsx! {
+                Button { variant: ButtonVariant::Secondary, button_type: "button",
+                    class: "max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11",
+                    disabled, onclick: on_click, "Unlink selected support"
+                }
+                if let Some(message) = feedback { p { role: "alert", "{message}" } }
+                if unlinked { p { "This gasket is unlinked from its pair." } }
             }
-        };
-        rsx! {
-            Button { variant: ButtonVariant::Secondary, button_type: "button",
-                class: "max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11",
-                disabled, onclick: on_click, "Unlink selected support"
-            }
-            if let Some(message) = feedback { p { role: "alert", "{message}" } }
-            if unlinked { p { "This gasket is unlinked from its pair." } }
-        }
-    });
+        },
+    );
     Some(match unlink {
         Some(unlink) => unlink,
         None => rsx! { p { "Select a gasket in Objects to unlink its mirrored support pair." } },
