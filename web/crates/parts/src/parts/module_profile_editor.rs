@@ -20,6 +20,7 @@ use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
 };
+use boardstudio_web_ui_shared::use_owner_generation;
 use dioxus::prelude::*;
 use std::rc::Rc;
 
@@ -298,7 +299,7 @@ pub fn ModuleProfileEditor(
         Some(selection_generation()),
     );
     let owner = captured.owner.clone();
-    let generation = super::use_owner_generation(&captured);
+    let generation = use_owner_generation(&captured);
     let (draft, mut profile_edit) = use_profile_draft(generation, &baseline);
     let (rotary, mut rotary_edit) = use_profile_draft(generation, &baseline_rotary);
     let mut shape = use_signal(ModuleVolumeDraft::default);
@@ -313,7 +314,7 @@ pub fn ModuleProfileEditor(
         changes.set(next);
         next
     });
-    let review_generation = super::use_owner_generation(&(
+    let review_generation = use_owner_generation(&(
         generation,
         baseline.clone(),
         baseline_rotary.clone(),

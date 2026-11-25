@@ -4,12 +4,25 @@ use boardstudio_core_mechanical::electrical::ElectricalPlan;
 use boardstudio_model::model::ProjectDoc;
 use std::{collections::BTreeMap, rc::Rc};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct FirmwarePlanIdentity {
     pub scope: Scope,
     pub token: SnapshotToken,
     pub revision: u64,
 }
+
+/// Board-level plan equality: a physical-instance switch bumps `scope_epoch`
+/// and changes `instance_id` without changing the accepted board plan, so
+/// those visit fields must not churn `resolve_electrical_preview` consumers.
+impl PartialEq for FirmwarePlanIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.scope.board_location_eq(&other.scope)
+            && self.token == other.token
+            && self.revision == other.revision
+    }
+}
+
+impl Eq for FirmwarePlanIdentity {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FirmwarePositionIdentity {
@@ -331,6 +344,103 @@ mod tests {
                 .instance_id
                 .as_deref(),
             Some("main")
+        );
+    }
+
+    fn plan_scope() -> Scope {
+        Scope {
+            session_epoch: SessionEpoch(7),
+            scope_epoch: 0,
+            document_id: "project".into(),
+            board_id: "main".into(),
+            instance_id: None,
+        }
+    }
+
+    fn plan_identity(scope: Scope) -> FirmwarePlanIdentity {
+        FirmwarePlanIdentity {
+            scope,
+            token: SnapshotToken(11),
+            revision: 12,
+        }
+    }
+
+    #[test]
+    fn plan_identity_ignores_visit_epoch_and_instance_switches() {
+        let base = plan_identity(plan_scope());
+        let switched = plan_identity(Scope {
+            scope_epoch: 3,
+            instance_id: Some("left".into()),
+            ..plan_scope()
+        });
+        assert_eq!(base, switched);
+    }
+
+    #[test]
+    fn plan_identity_distinguishes_board_location_token_and_revision() {
+        let base = plan_identity(plan_scope());
+        for scope in [
+            Scope {
+                board_id: "right".into(),
+                ..plan_scope()
+            },
+            Scope {
+                document_id: "other".into(),
+                ..plan_scope()
+            },
+            Scope {
+                session_epoch: SessionEpoch(8),
+                ..plan_scope()
+            },
+        ] {
+            assert_ne!(base, plan_identity(scope));
+        }
+        assert_ne!(
+            base,
+            FirmwarePlanIdentity {
+                token: SnapshotToken(12),
+                ..base.clone()
+            }
+        );
+        assert_ne!(
+            base,
+            FirmwarePlanIdentity {
+                revision: 13,
+                ..base.clone()
+            }
+        );
+    }
+
+    #[test]
+    fn position_identity_still_scopes_to_the_live_ui_visit() {
+        let plan = plan_identity(plan_scope());
+        let base = FirmwarePositionIdentity {
+            plan,
+            ui_scope: Scope {
+                scope_epoch: 1,
+                instance_id: Some("left".into()),
+                ..plan_scope()
+            },
+        };
+        assert_ne!(
+            base,
+            FirmwarePositionIdentity {
+                ui_scope: Scope {
+                    scope_epoch: 2,
+                    ..base.ui_scope.clone()
+                },
+                ..base.clone()
+            }
+        );
+        assert_ne!(
+            base,
+            FirmwarePositionIdentity {
+                ui_scope: Scope {
+                    instance_id: Some("right".into()),
+                    ..base.ui_scope.clone()
+                },
+                ..base.clone()
+            }
         );
     }
 }

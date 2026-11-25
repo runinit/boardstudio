@@ -430,21 +430,6 @@ fn GeneratorForm(
             store.set(None);
         }
     }));
-    let schema = match schema_result {
-        Some(Ok(schema)) => schema,
-        Some(Err(error)) => {
-            return rsx! { Alert { variant: AlertVariant::Destructive, "Generator settings could not be loaded: {error}" } };
-        }
-        None => {
-            return rsx! { div { role: "status", class: "flex items-center gap-2", Spinner {} "Loading generator settings…" } };
-        }
-    };
-    let entries = parameters(&definition, &schema);
-
-    let active_draft = store().filter(|draft| draft.owner == owner);
-    let preview_ready = active_draft.as_ref().is_some_and(|draft| {
-        draft.status == GeneratorPreviewStatus::Ready && draft.definition.is_some()
-    });
     let model_import_runtime = runtime.clone();
     let model_import_owner = owner.clone();
     let model_import_commit = commit.clone();
@@ -566,6 +551,21 @@ fn GeneratorForm(
                 request_preview.call(remaining);
             }
         });
+    });
+    let schema = match schema_result {
+        Some(Ok(schema)) => schema,
+        Some(Err(error)) => {
+            return rsx! { Alert { variant: AlertVariant::Destructive, "Generator settings could not be loaded: {error}" } };
+        }
+        None => {
+            return rsx! { div { role: "status", class: "flex items-center gap-2", Spinner {} "Loading generator settings…" } };
+        }
+    };
+    let entries = parameters(&definition, &schema);
+
+    let active_draft = store().filter(|draft| draft.owner == owner);
+    let preview_ready = active_draft.as_ref().is_some_and(|draft| {
+        draft.status == GeneratorPreviewStatus::Ready && draft.definition.is_some()
     });
     let on_apply = {
         let runtime = runtime.clone();
