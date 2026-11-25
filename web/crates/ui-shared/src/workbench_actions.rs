@@ -121,6 +121,13 @@ pub fn design_consumer_view_mode_handler(
     })
 }
 
+fn query_html(doc: &web_sys::Document, selector: &str) -> Option<HtmlElement> {
+    doc.query_selector(selector)
+        .ok()
+        .flatten()
+        .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+}
+
 pub fn focus_first_inspector_control_on_next_frame(
     alive: Rc<Cell<bool>>,
     owner: finding_navigation::NavigationOwner,
@@ -135,20 +142,13 @@ pub fn focus_first_inspector_control_on_next_frame(
         current_owner,
         || {
             if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-                if let Some(body) = doc
-                    .query_selector("#m1-inspector-panel-content > div")
-                    .ok()
-                    .flatten()
-                    .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-                {
+                if let Some(body) = query_html(&doc, "#m1-inspector-panel-content > div") {
                     body.set_scroll_top(0);
                 }
-                if let Some(el) = doc
-                    .query_selector("#m1-inspector-panel-content :is(button, input):not(:disabled)")
-                    .ok()
-                    .flatten()
-                    .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-                {
+                if let Some(el) = query_html(
+                    &doc,
+                    "#m1-inspector-panel-content :is(button, input):not(:disabled)",
+                ) {
                     let _ = el.focus();
                 }
             }
@@ -169,24 +169,15 @@ pub fn focus_layout_finding_return_destination() -> bool {
         "#m1-inspector-panel-content [aria-label='Board Inspector'] :is(input, select, button):not(:disabled)",
         "#m1-inspector-panel-content [aria-label='Board outline'] :is(input, select, button):not(:disabled)",
     ] {
-        if let Some(element) = document
-            .query_selector(selector)
-            .ok()
-            .flatten()
-            .and_then(|element| element.dyn_into::<HtmlElement>().ok())
-        {
+        if let Some(element) = query_html(&document, selector) {
             let _ = element.focus();
             return true;
         }
     }
-    if let Some(element) = document
-        .query_selector(
-            "#m1-inspector-panel-content > div, #m1-inspector-panel-content [aria-label='Board Inspector'], #m1-inspector-panel-content [aria-label='Board outline']",
-        )
-        .ok()
-        .flatten()
-        .and_then(|element| element.dyn_into::<HtmlElement>().ok())
-    {
+    if let Some(element) = query_html(
+        &document,
+        "#m1-inspector-panel-content > div, #m1-inspector-panel-content [aria-label='Board Inspector'], #m1-inspector-panel-content [aria-label='Board outline']",
+    ) {
         let _ = element.set_attribute("tabindex", "-1");
         let _ = element.focus();
         return true;

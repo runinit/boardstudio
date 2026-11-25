@@ -323,6 +323,28 @@ fn ExportRowView(row: ExportRow, zmk_firmware: Option<ZmkFirmwareExportPanelInpu
     }
 }
 
+impl ExportRow {
+    fn new(
+        label: &'static str,
+        detail: &'static str,
+        action: &'static str,
+        ready: bool,
+        blocked_status: &'static str,
+        blocked_reason: &'static str,
+        on_export: Option<EventHandler<()>>,
+    ) -> Self {
+        Self {
+            label,
+            detail,
+            status: if ready { "Available" } else { blocked_status },
+            action,
+            ready,
+            reason: (!ready).then_some(blocked_reason),
+            on_export,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn export_rows(
     snap: Option<&AcceptedSnapshot>,
@@ -341,144 +363,101 @@ fn export_rows(
     let sel = scene.board_readiness.iter().find(|r| r.board_id == bid);
     let pcb_ready = sel.map_or(doc.boards.len() <= 1 && scene.readiness.pcb, |r| r.pcb);
     let outline_ready = sel.map_or(scene.readiness.outline, |r| r.outline);
-    let pcb_blk = (!pcb_ready).then_some("Review the board outline and layout findings.");
-    let out_blk = (!outline_ready).then_some("Review the board outline and layout findings.");
-    let wire_blk =
-        (!wiring_ready).then_some("Review the layout and resolve controller wiring in PCB.");
+    let outline_msg = "Review the board outline and layout findings.";
+    let wire_msg = "Review the layout and resolve controller wiring in PCB.";
     let case_ready = authored_case_geometry_ready(doc, scene, bid);
     let gen_case = scope
         .and_then(|s| boardstudio_web_host::cad_jobs::captured_case_document(snap, s).ok())
         .and_then(|d| d.mechanical)
         .is_some_and(|c| c.board_id == bid);
-    let token = snap.token;
     let keycaps_ready = scene.revision == doc.revision && doc.boards.iter().any(|b| b.id == bid);
     let mut rows = vec![
-        ExportRow {
-            label: "KiCad board",
-            detail: "Placements, resolved wiring, and board edges for KiCad",
-            status: if !wiring_ready {
+        ExportRow::new(
+            "KiCad board",
+            "Placements, resolved wiring, and board edges for KiCad",
+            "Export KiCad",
+            pcb_ready && wiring_ready,
+            if !wiring_ready {
                 "Needs controller wiring"
-            } else if !pcb_ready {
-                "Needs board review"
-            } else {
-                "Available"
-            },
-            action: "Export KiCad",
-            ready: pcb_ready && wiring_ready,
-            reason: if pcb_ready && wiring_ready {
-                None
-            } else if wiring_ready {
-                pcb_blk
-            } else {
-                wire_blk
-            },
-            on_export: Some(callbacks.kicad),
-        },
-        ExportRow {
-            label: "Draft KiCad board",
-            detail: "Incomplete wiring with a findings report",
-            status: if pcb_ready {
-                "Available"
             } else {
                 "Needs board review"
             },
-            action: "Export draft",
-            ready: pcb_ready,
-            reason: pcb_blk,
-            on_export: Some(callbacks.draft_kicad),
-        },
-        ExportRow {
-            label: "Keycap STLs",
-            detail: "One fused mesh per keycap, with a millimetre manifest in a ZIP",
-            status: if keycaps_ready {
-                "Available"
-            } else {
-                "Needs board"
-            },
-            action: "Export keycap STLs",
-            ready: keycaps_ready,
-            reason: (!keycaps_ready)
-                .then_some("Select a board with a current design before exporting keycaps."),
-            on_export: Some(callbacks.keycaps_stl),
-        },
-        ExportRow {
-            label: "ZMK firmware",
-            detail: "ZMK v0.3.0 configuration and editable starter keymap",
-            status: if firmware_ready {
-                "Available"
-            } else {
-                "Needs controller wiring"
-            },
-            action: "Export firmware",
-            ready: firmware_ready,
-            reason: wire_blk,
-            on_export: None,
-        },
-        ExportRow {
-            label: "KiCad footprints",
-            detail: "Component footprint library",
-            status: if !doc.definitions.is_empty() {
-                "Available"
-            } else {
-                "Needs component definition"
-            },
-            action: "Export footprints",
-            ready: !doc.definitions.is_empty(),
-            reason: doc
-                .definitions
-                .is_empty()
-                .then_some("Add a component definition before exporting footprints."),
-            on_export: Some(callbacks.footprints),
-        },
-        ExportRow {
-            label: "SVG board outline",
-            detail: "Resolved board contour",
-            status: if outline_ready {
-                "Available"
-            } else {
-                "Needs outline review"
-            },
-            action: "Export SVG",
-            ready: outline_ready,
-            reason: out_blk,
-            on_export: Some(callbacks.svg),
-        },
-        ExportRow {
-            label: "DXF board outline",
-            detail: "Resolved board contour",
-            status: if outline_ready {
-                "Available"
-            } else {
-                "Needs outline review"
-            },
-            action: "Export DXF",
-            ready: outline_ready,
-            reason: out_blk,
-            on_export: Some(callbacks.dxf),
-        },
-        ExportRow {
-            label: if gen_case {
+            if wiring_ready { outline_msg } else { wire_msg },
+            Some(callbacks.kicad),
+        ),
+        ExportRow::new(
+            "Draft KiCad board",
+            "Incomplete wiring with a findings report",
+            "Export draft",
+            pcb_ready,
+            "Needs board review",
+            outline_msg,
+            Some(callbacks.draft_kicad),
+        ),
+        ExportRow::new(
+            "Keycap STLs",
+            "One fused mesh per keycap, with a millimetre manifest in a ZIP",
+            "Export keycap STLs",
+            keycaps_ready,
+            "Needs board",
+            "Select a board with a current design before exporting keycaps.",
+            Some(callbacks.keycaps_stl),
+        ),
+        ExportRow::new(
+            "ZMK firmware",
+            "ZMK v0.3.0 configuration and editable starter keymap",
+            "Export firmware",
+            firmware_ready,
+            "Needs controller wiring",
+            wire_msg,
+            None,
+        ),
+        ExportRow::new(
+            "KiCad footprints",
+            "Component footprint library",
+            "Export footprints",
+            !doc.definitions.is_empty(),
+            "Needs component definition",
+            "Add a component definition before exporting footprints.",
+            Some(callbacks.footprints),
+        ),
+        ExportRow::new(
+            "SVG board outline",
+            "Resolved board contour",
+            "Export SVG",
+            outline_ready,
+            "Needs outline review",
+            outline_msg,
+            Some(callbacks.svg),
+        ),
+        ExportRow::new(
+            "DXF board outline",
+            "Resolved board contour",
+            "Export DXF",
+            outline_ready,
+            "Needs outline review",
+            outline_msg,
+            Some(callbacks.dxf),
+        ),
+        ExportRow::new(
+            if gen_case {
                 "Authored Case STEP"
             } else {
                 "Case STEP"
             },
-            detail: "Saved authored case bodies",
-            status: if case_ready {
-                "Available"
-            } else {
-                "Needs case geometry"
-            },
-            action: "Export STEP",
-            ready: case_ready,
-            reason: (!case_ready).then_some("Add and generate case geometry in Case."),
-            on_export: Some(callbacks.step),
-        },
+            "Saved authored case bodies",
+            "Export STEP",
+            case_ready,
+            "Needs case geometry",
+            "Add and generate case geometry in Case.",
+            Some(callbacks.step),
+        ),
     ];
     if gen_case {
         let ready = outline_ready
             && cad_scene.is_some_and(|c| {
                 Some(&c.scope) == scope
-                    && c.token == token
+                    && c.token == snap.token
                     && c.exact
                     && gen_exact
                     && c.mechanical.as_ref().is_some_and(|a| {
@@ -487,19 +466,15 @@ fn export_rows(
                             && !a.diagnostics.iter().any(|f| f.severity == Severity::Error)
                     })
             });
-        rows.push(ExportRow {
-            label: "Generated mechanical package",
-            detail: "STEP/STL parts, outlines, specifications and FR4 plate project",
-            status: if ready {
-                "Available"
-            } else {
-                "Preview needs update"
-            },
-            action: "Export package",
+        rows.push(ExportRow::new(
+            "Generated mechanical package",
+            "STEP/STL parts, outlines, specifications and FR4 plate project",
+            "Export package",
             ready,
-            reason: (!ready).then_some("Update the current mechanical preview before export."),
-            on_export: Some(callbacks.mechanical),
-        });
+            "Preview needs update",
+            "Update the current mechanical preview before export.",
+            Some(callbacks.mechanical),
+        ));
     }
     rows
 }

@@ -181,15 +181,15 @@ fn PcbWorkspaceBody(
         }
     });
 
-    let on_part_hit = interaction::part_hit(interaction::PartHitInput {
+    let on_part_hit = interaction::part_hit(
         store,
-        adapter: adapter.clone(),
-        scope: render_scope.clone(),
-        token: snapshot.token,
-        owner: layout_owner.clone(),
-        tree_cell_anchor: tree_cell_anchor.clone(),
+        adapter.clone(),
+        render_scope.clone(),
+        snapshot.token,
+        layout_owner.clone(),
+        tree_cell_anchor.clone(),
         selection_kind,
-    });
+    );
     let on_part_pointer_down = interaction::part_pointer_down(interaction::PartPointerDownInput {
         store,
         adapter: adapter.clone(),

@@ -16,7 +16,6 @@ use crate::{
         KeycapsBoardSettingsEditor, KeycapsEditSource, KeycapsMatrixSettingsEditor,
         KeycapsSettingsEditor, project_selected_key, use_keycaps_settings_actions,
     },
-    keycaps_viewer::KeycapsAssemblyViewer,
     runtime::Runtime,
 };
 #[cfg(target_arch = "wasm32")]
@@ -43,6 +42,7 @@ use boardstudio_web_ui_shared::{
     inspector_fields::InspectorSection,
     objects_tree::SharedObjectsTree,
     panels::{WorkspacePanelSettings, pin_inspector_on_desktop},
+    viewport_3d::assembly_viewer::AssemblyViewer3d,
     workbench_actions::{InspectorActions, WorkbenchActions, design_key_select_handler},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
@@ -317,7 +317,7 @@ fn KeycapsWorkspaceBody(
         // Keycaps crate viewer, with the focused finding wired to its
         // camera focus.
         rsx! {
-            KeycapsAssemblyViewer {
+            AssemblyViewer3d {
                 keycaps_fit: fit.state,
                 focused_finding,
             }

@@ -10,7 +10,6 @@ use crate::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
     icons::ChevronDown,
-    toggle_group::{ToggleGroup, ToggleItem},
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
 };
 use boardstudio_application::{ReadModel, Scope, SelectionMode, SessionEpoch};
@@ -80,17 +79,18 @@ pub fn tree_glyph(kind: TreeKind) -> Element {
 type DisclosureScope = (SessionEpoch, String, String);
 type StoredExpansion = (DisclosureScope, BTreeSet<String>);
 
-fn expanded_for_render(
-    stored: &StoredExpansion,
-    scope: &DisclosureScope,
-    defaults: &BTreeSet<String>,
-    extra: Option<&BTreeSet<String>>,
-) -> BTreeSet<String> {
-    let mut current = defaults.clone();
-    if &stored.0 == scope {
+struct TreeDisclosure {
+    scope: DisclosureScope,
+    defaults: BTreeSet<String>,
+    extra: Option<BTreeSet<String>>,
+}
+
+fn expanded_for_render(stored: &StoredExpansion, d: &TreeDisclosure) -> BTreeSet<String> {
+    let mut current = d.defaults.clone();
+    if stored.0 == d.scope {
         current.extend(stored.1.iter().cloned());
     }
-    if let Some(extra) = extra {
+    if let Some(extra) = d.extra.as_ref() {
         current.extend(extra.iter().cloned());
     }
     current
@@ -98,17 +98,15 @@ fn expanded_for_render(
 
 fn toggle_tree(
     mut expanded: Signal<StoredExpansion>,
-    scope: &DisclosureScope,
-    defaults: &BTreeSet<String>,
-    extra: Option<&BTreeSet<String>>,
+    d: &TreeDisclosure,
     on_toggle_extra: Option<EventHandler<()>>,
     id: &str,
 ) {
-    let mut current = expanded_for_render(&expanded.peek(), scope, defaults, extra);
+    let mut current = expanded_for_render(&expanded.peek(), d);
     if !current.remove(id) {
         current.insert(id.to_owned());
     }
-    expanded.set((scope.clone(), current));
+    expanded.set((d.scope.clone(), current));
     if let Some(cb) = on_toggle_extra {
         cb.call(());
     }
@@ -128,9 +126,7 @@ fn activate_row(
     scope: Option<Scope>,
     activate_outline: Option<OutlineVersionActivation>,
     handlers: RowHandlers,
-    disclosure_scope: &DisclosureScope,
-    defaults: &BTreeSet<String>,
-    extra: Option<&BTreeSet<String>>,
+    d: &TreeDisclosure,
 ) {
     if let Some(context) = item.context.clone() {
         if let Some(scope) = scope {
@@ -151,24 +147,10 @@ fn activate_row(
             }
         }
         if item.kind == TreeKind::Board && item.expanded != Some(true) {
-            toggle_tree(
-                handlers.expanded,
-                disclosure_scope,
-                defaults,
-                extra,
-                handlers.on_toggle_extra,
-                &item.id,
-            );
+            toggle_tree(handlers.expanded, d, handlers.on_toggle_extra, &item.id);
         }
     } else if item.expandable {
-        toggle_tree(
-            handlers.expanded,
-            disclosure_scope,
-            defaults,
-            extra,
-            handlers.on_toggle_extra,
-            &item.id,
-        );
+        toggle_tree(handlers.expanded, d, handlers.on_toggle_extra, &item.id);
     }
 }
 
@@ -188,7 +170,6 @@ pub fn SharedObjectsTree(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let workspace = use_context::<WorkspaceState>().0;
-    let case_workspace = workspace() == Workspace::Case;
     let pcb_workspace = workspace() == Workspace::Pcb;
     let store = boardstudio_web_ui_model::try_use_app_store();
     if let Some(store) = store {
@@ -213,8 +194,6 @@ pub fn SharedObjectsTree(
     let document = &*resolved;
     let board_id = model.active_board_id.clone();
     let active_scope = runtime.scope();
-    let instance_scope = active_scope.clone();
-    let navigate_instance = on_navigate;
     let mut defaults = tree::default_disclosures(document, &board_id);
     defaults.extend(
         [
@@ -228,30 +207,17 @@ pub fn SharedObjectsTree(
         ]
         .map(|name| format!("category:{name}")),
     );
-    let disclosure_scope: DisclosureScope = (
-        snapshot.session_epoch,
-        document.id.clone(),
-        board_id.clone(),
-    );
-    let expanded = use_signal(|| (disclosure_scope.clone(), defaults.clone()));
-    let current_expanded = expanded_for_render(
-        &expanded.read(),
-        &disclosure_scope,
-        &defaults,
-        extra_expanded.as_ref(),
-    );
-    let instances: Vec<_> = document
-        .hardware
-        .as_ref()
-        .map(|hardware| {
-            hardware
-                .instances
-                .iter()
-                .filter(|instance| instance.board_id == board_id)
-                .collect()
-        })
-        .unwrap_or_default();
-    let active_instance = model.active_instance_id.clone().unwrap_or_default();
+    let disclosure = Rc::new(TreeDisclosure {
+        scope: (
+            snapshot.session_epoch,
+            document.id.clone(),
+            board_id.clone(),
+        ),
+        defaults,
+        extra: extra_expanded,
+    });
+    let expanded = use_signal(|| (disclosure.scope.clone(), disclosure.defaults.clone()));
+    let current_expanded = expanded_for_render(&expanded.read(), &disclosure);
     let mut by_part = use_signal(stored_object_view);
     let source = AcceptedSource(snapshot.clone());
     let grouping_choice = use_memo(move || if by_part() { "part" } else { "layout" }.to_owned());
@@ -319,9 +285,13 @@ pub fn SharedObjectsTree(
         .and_then(|selected| tree::context_label(&model, &selected.context))
         .unwrap_or_else(|| board_name.to_owned());
     let selection_count = model.selected_part_ids.len();
-    let disclosure_scope_rc = Rc::new(disclosure_scope);
-    let defaults_rc = Rc::new(defaults);
-    let extra_rc = Rc::new(extra_expanded);
+    let handlers = RowHandlers {
+        on_select,
+        on_navigate,
+        on_row_selected,
+        on_toggle_extra,
+        expanded,
+    };
     rsx! {
         aside { class: "relative flex min-h-0 min-w-0 flex-1 flex-col bg-card [&>header]:hidden", "aria-label": "Objects",
             onkeydown: stop_space_pan,
@@ -345,38 +315,6 @@ pub fn SharedObjectsTree(
                         store_object_view(next);
                     },
                 }
-                div { class: "grid gap-[7px] border-b border-border px-2.5 py-[9px] empty:hidden",
-                    if !pcb_workspace && !instances.is_empty() && case_workspace {
-                        div {
-                            class: "grid gap-1 text-muted-foreground text-xs",
-                            role: "group",
-                            "aria-label": "Physical instance",
-                            span { "Physical instance" }
-                            div { class: "flex flex-wrap gap-1 [&_button]:min-h-11 [&_button]:text-left [&_button]:break-words",
-                                for instance in &instances {
-                                    {
-                                        let id = instance.id.clone();
-                                        let navigation_id = id.clone();
-                                        let scope = instance_scope.clone();
-                                        let selected = id == active_instance;
-                                        rsx! {
-                                            ToggleGroup {
-                                                aria_label: format!("{} selection", instance.name),
-                                                pressed: Some(if selected { std::collections::HashSet::from([0usize]) } else { std::collections::HashSet::new() }),
-                                                on_pressed_change: move |_| {
-                                                    if let Some(scope) = scope.clone() {
-                                                        navigate_instance.call((scope.clone(), scope.board_id, Some(navigation_id.clone())));
-                                                    }
-                                                },
-                                                ToggleItem { index: 0usize, key: "{id}", "{instance.name}" }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
                 div { class: "flex min-h-0 flex-1 flex-col",
                     div {
                         role: "tree",
@@ -391,26 +329,13 @@ pub fn SharedObjectsTree(
                                 let toggle_item = item.clone();
                                 let select_item = item.clone();
                                 let keyboard_item = item.clone();
-                                let ds_toggle = disclosure_scope_rc.clone();
-                                let df_toggle = defaults_rc.clone();
-                                let ex_toggle = extra_rc.clone();
-                                let ds_click = disclosure_scope_rc.clone();
-                                let df_click = defaults_rc.clone();
-                                let ex_click = extra_rc.clone();
-                                let ds_key = disclosure_scope_rc.clone();
-                                let df_key = defaults_rc.clone();
-                                let ex_key = extra_rc.clone();
-                                let disclosure_label = format!(
-                                    "{} {}",
-                                    if item.expanded == Some(true) { "Collapse" } else { "Expand" },
-                                    item.label,
-                                );
+                                let (d_toggle, d_click, d_key) = (disclosure.clone(), disclosure.clone(), disclosure.clone());
+                                let is_expanded = item.expanded == Some(true);
+                                let disclosure_label = format!("{} {}", if is_expanded { "Collapse" } else { "Expand" }, item.label);
                                 let disclosure_id = format!("{tree_item_id}-disclosure");
                                 let tooltip_label = disclosure_label.clone();
-                                let is_expanded = item.expanded == Some(true);
                                 let nudge_on_key = on_nudge;
-                                let click_scope = active_scope.clone();
-                                let key_scope = active_scope.clone();
+                                let (click_scope, key_scope) = (active_scope.clone(), active_scope.clone());
                                 let activate_outline = matches!(
                                     item.context.as_ref(),
                                     Some(TreeContext::OutlineVersion { .. })
@@ -428,15 +353,13 @@ pub fn SharedObjectsTree(
                                         "aria-labelledby": "{tree_item_id}",
                                         "aria-level": "{item.level + 1}",
                                         "aria-selected": "{selected}",
-                                        "aria-expanded": if item.expandable { "{item.expanded == Some(true)}" },
+                                        "aria-expanded": if item.expandable { "{is_expanded}" },
                                         if item.expandable {
                                             Tooltip {
                                                 TooltipTrigger {
                                                     r#as: move |attributes: Vec<Attribute>| {
                                                         let toggle_item = toggle_item.clone();
-                                                        let ds = ds_toggle.clone();
-                                                        let df = df_toggle.clone();
-                                                        let ex = ex_toggle.clone();
+                                                        let d = d_toggle.clone();
                                                         rsx! {
                                                             Button {
                                                                 attributes,
@@ -445,7 +368,7 @@ pub fn SharedObjectsTree(
                                                                 class: "min-h-11 min-w-11",
                                                                 aria_label: disclosure_label.clone(),
                                                                 aria_expanded: is_expanded,
-                                                                onclick: move |_| toggle_tree(expanded, &ds, &df, ex.as_ref().as_ref(), on_toggle_extra, &toggle_item.id),
+                                                                onclick: move |_| toggle_tree(expanded, &d, on_toggle_extra, &toggle_item.id),
                                                                 size: ButtonSize::IconSm,
                                                                 ChevronDown { class: if is_expanded { "size-4" } else { "size-4 -rotate-90" } }
                                                             }
@@ -461,16 +384,12 @@ pub fn SharedObjectsTree(
                                             variant: ButtonVariant::Secondary,
                                             id: "{tree_item_id}",
                                             class: if selected { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-[9px] rounded-[3px] border-primary bg-selected px-[5px] text-left text-selected-foreground [&_span]:text-selected-foreground" } else { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-[9px] rounded-[3px] border-transparent bg-transparent px-[5px] text-left hover:bg-accent" },
-                                            onclick: move |_| {
-                                                let handlers = RowHandlers { on_select, on_navigate, on_row_selected, on_toggle_extra, expanded };
-                                                activate_row(&select_item, click_scope.clone(), activate_outline, handlers, &ds_click, &df_click, ex_click.as_ref().as_ref());
-                                            },
+                                            onclick: move |_| activate_row(&select_item, click_scope.clone(), activate_outline, handlers, &d_click),
                                             onkeydown: move |event: KeyboardEvent| {
                                                 let key = event.data().key().to_string();
                                                 if key == "Enter" || key == " " {
                                                     event.prevent_default();
-                                                    let handlers = RowHandlers { on_select, on_navigate, on_row_selected, on_toggle_extra, expanded };
-                                                    activate_row(&keyboard_item, key_scope.clone(), activate_outline, handlers, &ds_key, &df_key, ex_key.as_ref().as_ref());
+                                                    activate_row(&keyboard_item, key_scope.clone(), activate_outline, handlers, &d_key);
                                                 } else if let Some((dx, dy)) = match key.as_str() {
                                                     "ArrowLeft" => Some((-1, 0)),
                                                     "ArrowRight" => Some((1, 0)),

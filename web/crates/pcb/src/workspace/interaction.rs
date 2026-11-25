@@ -75,54 +75,51 @@ fn resolve_pcb_part_selection(
     })
 }
 
-pub(super) struct PartHitInput {
-    pub store: AppStore,
-    pub adapter: SelectionAdapter,
-    pub scope: Scope,
-    pub token: SnapshotToken,
-    pub owner: LayoutOwnerIdentity,
-    pub tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
-    pub selection_kind: Signal<LayoutSelectionKind>,
+fn live_pcb_model(
+    store: AppStore,
+    scope: &Scope,
+    token: SnapshotToken,
+) -> Option<(ReadModel, boardstudio_application::AcceptedSnapshot)> {
+    let runtime = store.runtime();
+    if (store.workspace)() != Workspace::Pcb || runtime.scope().as_ref() != Some(scope) {
+        return None;
+    }
+    let model = runtime.model();
+    if !active_board_scope_matches(&model, scope) || !store.instance_selection.is_current(&model) {
+        return None;
+    }
+    let snapshot = model
+        .accepted
+        .clone()
+        .filter(|s| s.token == token && s.document.boards.iter().any(|b| b.id == scope.board_id))?;
+    Some((model, snapshot))
 }
 
-pub(super) fn part_hit(input: PartHitInput) -> EventHandler<PcbPartHit> {
-    let PartHitInput {
-        store,
-        adapter,
-        scope,
-        token,
-        owner,
-        tree_cell_anchor,
-        selection_kind,
-    } = input;
+pub(super) fn part_hit(
+    store: AppStore,
+    adapter: SelectionAdapter,
+    scope: Scope,
+    token: SnapshotToken,
+    owner: LayoutOwnerIdentity,
+    tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
+    selection_kind: Signal<LayoutSelectionKind>,
+) -> EventHandler<PcbPartHit> {
     let runtime = store.runtime();
-    let workspace = store.workspace;
-    let instance_selection = store.instance_selection;
     use_callback(move |request: PcbPartHit| {
-        if workspace() != Workspace::Pcb
-            || request.scope != scope
+        if request.scope != scope
             || request.token != token
             || request.generation != scope.scope_epoch
-            || runtime.scope().as_ref() != Some(&scope)
         {
             return;
         }
-        let model = runtime.model();
-        if !active_board_scope_matches(&model, &scope) || !instance_selection.is_current(&model) {
-            return;
-        }
-        let Some(snapshot) = model
-            .accepted
-            .as_ref()
-            .filter(|snapshot| snapshot.token == request.token)
-        else {
+        let Some((model, snapshot)) = live_pcb_model(store, &scope, request.token) else {
             return;
         };
         let Some(board) = snapshot
             .document
             .boards
             .iter()
-            .find(|board| board.id == scope.board_id)
+            .find(|b| b.id == scope.board_id)
         else {
             return;
         };
@@ -338,39 +335,15 @@ pub(super) fn empty_hit(
     gesture_host: CanvasGestureHost,
 ) -> EventHandler<PointerEvent> {
     let runtime = store.runtime();
-    let workspace = store.workspace;
-    let instance_selection = store.instance_selection;
     use_callback(move |event: PointerEvent| {
         let Some(pointer) = event.data().try_as_web_event() else {
             return;
         };
-        if pointer.button() != 0
-            || (gesture_host.is_busy)()
-            || (gesture_host.space_down)()
-            || workspace() != Workspace::Pcb
-            || runtime.scope().as_ref() != Some(&scope)
-        {
+        if pointer.button() != 0 || (gesture_host.is_busy)() || (gesture_host.space_down)() {
             return;
         }
-        let model = runtime.model();
-        if !active_board_scope_matches(&model, &scope) || !instance_selection.is_current(&model) {
-            return;
+        if live_pcb_model(store, &scope, token).is_some() {
+            selection::clear_selection(&runtime, &adapter);
         }
-        let Some(snapshot) = model
-            .accepted
-            .as_ref()
-            .filter(|snapshot| snapshot.token == token)
-        else {
-            return;
-        };
-        if !snapshot
-            .document
-            .boards
-            .iter()
-            .any(|board| board.id == scope.board_id)
-        {
-            return;
-        }
-        selection::clear_selection(&runtime, &adapter);
     })
 }

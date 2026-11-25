@@ -6,7 +6,6 @@ use boardstudio_web_ui_shared::layout_camera::key_and_contour_bounds;
 #[cfg(target_arch = "wasm32")]
 use crate::{
     design_toolbar::design_toolbar,
-    keycaps_viewer::KeycapsAssemblyViewer,
     keycaps_workspace::use_clearance_assessment,
     keymap::{
         BindingEditor, BindingProjectionSources, BindingTarget, EncoderEditor, KeymapCanvas,
@@ -33,6 +32,7 @@ use boardstudio_web_ui_shared::{
     },
     panels::WorkspacePanelSettings,
     pcb_wiring::SharedPcbWiring,
+    viewport_3d::assembly_viewer::AssemblyViewer3d,
     workbench_actions::{InspectorActions, design_key_select_handler},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
@@ -302,7 +302,7 @@ fn KeymapWorkspaceBody(
         }
     };
     let canvas_view = if assembly_3d() {
-        rsx! { KeycapsAssemblyViewer { keycaps_fit: fit.state } }
+        rsx! { AssemblyViewer3d { keycaps_fit: fit.state } }
     } else if let Some(view) = view {
         svg_canvas_viewport(
             "block w-full h-full min-h-[250px] bg-canvas touch-none max-[760px]:h-[54svh] max-[760px]:min-h-[270px]",
