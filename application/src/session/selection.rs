@@ -1,23 +1,27 @@
 use super::*;
 use std::collections::HashSet;
 
-pub(super) struct MatrixCellSelection {
-    pub(super) scope: Scope,
-    pub(super) matrix_id: String,
-    pub(super) target_part_id: String,
-    pub(super) part_ids: Vec<String>,
-    pub(super) mode: SelectionMode,
-}
-
 impl Session {
-    pub(super) fn select_parts(
+    pub fn select_parts(
         &mut self,
-        operation_id: OperationId,
         part_ids: Vec<String>,
         range_part_ids: Vec<String>,
         mode: SelectionMode,
-        effects: &mut Vec<Effect>,
-    ) {
+    ) -> CommandOutcome<()> {
+        let before = self.dirty_probe();
+        let result = self.select_parts_inner(part_ids, range_part_ids, mode);
+        self.finish_command(&before, result, Vec::new())
+    }
+
+    fn select_parts_inner(
+        &mut self,
+        part_ids: Vec<String>,
+        range_part_ids: Vec<String>,
+        mode: SelectionMode,
+    ) -> Result<(), String> {
+        if self.model.lifecycle == Lifecycle::Closed {
+            return Err("session is closed".into());
+        }
         if let Some(snapshot) = &self.model.accepted {
             let (incoming, valid_order) = {
                 let document = crate::resolved_document(&snapshot.document);
@@ -59,18 +63,19 @@ impl Session {
             if let Some(anchor) = incoming.first() {
                 self.model.selection_anchor_id = Some(anchor.clone());
             }
-            self.settle(operation_id, TerminalOutcome::Completed, effects);
+            Ok(())
         } else {
-            self.reject(operation_id, "no accepted document is open", effects);
+            Err("no accepted document is open".into())
         }
     }
 
-    pub(super) fn select_matrix_cell(
-        &mut self,
-        operation_id: OperationId,
-        selection: MatrixCellSelection,
-        effects: &mut Vec<Effect>,
-    ) {
+    pub fn select_matrix_cell(&mut self, selection: MatrixCellSelection) -> CommandOutcome<bool> {
+        let before = self.dirty_probe();
+        let result = self.select_matrix_cell_inner(selection);
+        self.finish_command(&before, result, Vec::new())
+    }
+
+    fn select_matrix_cell_inner(&mut self, selection: MatrixCellSelection) -> Result<bool, String> {
         let MatrixCellSelection {
             scope,
             matrix_id,
@@ -78,9 +83,11 @@ impl Session {
             part_ids,
             mode,
         } = selection;
+        if self.model.lifecycle == Lifecycle::Closed {
+            return Err("session is closed".into());
+        }
         let Some(snapshot) = self.model.accepted.as_ref() else {
-            self.reject(operation_id, "no accepted document is open", effects);
-            return;
+            return Err("no accepted document is open".into());
         };
         let Some((mut primary_cells, incoming)) = ({
             let document = crate::resolved_document(&snapshot.document);
@@ -129,14 +136,12 @@ impl Session {
                     (primary_cells, incoming)
                 })
         }) else {
-            self.settle(operation_id, TerminalOutcome::Superseded, effects);
-            return;
+            return Ok(false);
         };
         primary_cells.sort_by_key(|(row, column, _)| (*row, *column));
         let target_is_live = primary_cells.iter().any(|(_, _, id)| id == &target_part_id);
         if !target_is_live {
-            self.settle(operation_id, TerminalOutcome::Superseded, effects);
-            return;
+            return Ok(false);
         }
         let mut retained_anchor = self.model.selection_anchor_id.clone();
         let mut effective_mode = mode;
@@ -175,7 +180,7 @@ impl Session {
         update_selection(&mut self.model.selected_part_ids, selected, effective_mode);
         self.model.selection_mode = effective_mode;
         self.model.selection_anchor_id = retained_anchor;
-        self.settle(operation_id, TerminalOutcome::Completed, effects);
+        Ok(true)
     }
 
     pub(super) fn reconcile_selection_and_board(&mut self) {
