@@ -16,7 +16,7 @@ use crate::matrix_transform_operation::{
 };
 use crate::outline_snapping::Origin;
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, EditResolver, Event, Resolution};
+use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
 use boardstudio_model::model::{
     EditOperation, Matrix, MatrixScene, MatrixSplayAffect, Position, ProjectDoc, Vec2,
@@ -229,17 +229,9 @@ impl RailView {
         })
     }
     fn preview_edit(&self, tx: &str, target: &str, operation: EditOperation) {
-        let (operation_id, transaction_id, target_ids) = (
-            self.runtime.operation(),
-            tx.to_owned(),
-            vec![target.to_owned()],
-        );
-        self.runtime.submit(Event::PreviewEdit {
-            operation_id,
-            transaction_id,
-            target_ids,
-            operation,
-        });
+        let _ = self
+            .runtime
+            .preview_edit(tx.to_owned(), vec![target.to_owned()], operation);
     }
     fn choose_token(&self, hovered: Option<usize>, tool: T, name: &str, val: &str) {
         let mut ch = self.chrome;
@@ -328,23 +320,13 @@ fn drag_feedback(v: &RailView, lbl: &str, value: String, delta: FeedbackDelta, f
 }
 
 fn clear_rail_preview(rt: &Rc<Runtime>, a: &ActiveRailDrag) {
-    let (operation_id, token, revision) = (rt.operation(), a.token, a.revision);
-    let (board_id, transaction_id) = (a.board_id.clone(), a.transaction_id.clone());
-    rt.submit(Event::ClearPreview {
-        operation_id,
-        token,
-        revision,
-        board_id,
-        transaction_id,
-    });
+    rt.clear_preview(a.token, a.revision, &a.board_id, &a.transaction_id);
 }
 
 fn cancel_active_rail_drag(view: &RailView, active: &ActiveRailDrag) {
     match &active.kind {
         RailDragKind::Body(b) if b.last_sample.is_some() => {
-            view.runtime.submit(Event::GestureCancel {
-                pointer_id: i64::from(active.pointer_id),
-            });
+            view.runtime.gesture_cancel(i64::from(active.pointer_id));
         }
         _ if active.last_preview.is_some() => clear_rail_preview(&view.runtime, active),
         _ => {}

@@ -2,7 +2,7 @@ use crate::Workspace;
 use crate::runtime::Runtime;
 pub use crate::scope_transition::ScopeTransition;
 use crate::tree::{self as objects, ScopedTreeContext, TreeContext};
-use boardstudio_application::{Event, Scope, SelectionMode};
+use boardstudio_application::{Scope, SelectionMode};
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -184,16 +184,15 @@ pub fn submit_context(runtime: &Rc<Runtime>, adapter: &SelectionAdapter, request
     }));
     let mut anchor_scope = adapter.anchor_scope;
     anchor_scope.set(None);
-    runtime.submit(Event::SelectParts {
-        operation_id: runtime.operation(),
-        part_ids: ids.clone(),
-        range_part_ids: Vec::new(),
-        mode: if ids.is_empty() {
+    let _ = runtime.select_parts(
+        ids.clone(),
+        Vec::new(),
+        if ids.is_empty() {
             SelectionMode::Replace
         } else {
             request.mode
         },
-    });
+    );
     anchor_to_first_selection(runtime, adapter, &request.scope, &ids);
 }
 
@@ -237,16 +236,15 @@ pub fn submit_canvas_selection(
     if effective_mode != SelectionMode::Range {
         anchor_scope.set(None);
     }
-    runtime.submit(Event::SelectParts {
-        operation_id: runtime.operation(),
-        part_ids: ids.clone(),
-        range_part_ids: if effective_mode == SelectionMode::Range {
+    let _ = runtime.select_parts(
+        ids.clone(),
+        if effective_mode == SelectionMode::Range {
             range_ids
         } else {
             Vec::new()
         },
-        mode: effective_mode,
-    });
+        effective_mode,
+    );
     anchor_to_first_selection(runtime, adapter, scope, &ids);
     Some(ids)
 }
@@ -324,8 +322,7 @@ pub fn submit_matrix_cell_selection(
         scope: scope.clone(),
         context,
     }));
-    runtime.submit(Event::SelectMatrixCell {
-        operation_id: runtime.operation(),
+    let _ = runtime.select_matrix_cell(boardstudio_application::MatrixCellSelection {
         scope: scope.clone(),
         matrix_id,
         target_part_id,
@@ -455,9 +452,7 @@ pub fn cancel_drag_if_owned(
     if !owns_session_gesture(runtime, pointer, scope, gesture_generation) {
         return;
     }
-    runtime.submit(Event::GestureCancel {
-        pointer_id: pointer,
-    });
+    runtime.gesture_cancel(pointer);
 }
 
 pub fn owns_session_gesture(

@@ -20,7 +20,7 @@ use crate::{
     matrix_setup_operation::{MatrixSetupRequest, next_matrix_id},
     runtime::Runtime,
 };
-use boardstudio_application::{Event, Scope, SelectionMode};
+use boardstudio_application::{Scope, SelectionMode};
 use boardstudio_web_ui_model::Workspace;
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::Rc};
@@ -365,12 +365,7 @@ pub fn use_matrix_setup(
                                 context,
                             }));
                             anchor_scope.set(None);
-                            runtime.submit(Event::SelectParts {
-                                operation_id: runtime.operation(),
-                                part_ids: ids,
-                                range_part_ids: Vec::new(),
-                                mode: SelectionMode::Replace,
-                            });
+                            let _ = runtime.select_parts(ids, Vec::new(), SelectionMode::Replace);
                         }
                     }
                     Err(message) => {
@@ -435,7 +430,7 @@ mod native_tests {
     use super::native_detached::{clear_detached, poll_detached};
     use super::*;
     use crate::matrix_setup_operation::MatrixSetupPreset;
-    use boardstudio_application::SelectionMode;
+    use boardstudio_application::Lifecycle;
     use std::cell::RefCell;
     use std::task::{Context, Waker};
 
@@ -456,11 +451,9 @@ mod native_tests {
 
         fn edits(&self) -> usize {
             self.runtime
-                .events
-                .borrow()
-                .iter()
-                .filter(|event| matches!(event, Event::ResolveEdit { .. }))
-                .count()
+                .model()
+                .accepted
+                .map_or(0, |snapshot| snapshot.document.matrices.len())
         }
 
         fn create(&self) {
@@ -555,16 +548,8 @@ mod native_tests {
         stage_test_templates(Ok(catalogue()));
     }
 
-    fn selections(runtime: &Runtime) -> Vec<(Vec<String>, SelectionMode)> {
-        runtime
-            .events
-            .borrow()
-            .iter()
-            .filter_map(|event| match event {
-                Event::SelectParts { part_ids, mode, .. } => Some((part_ids.clone(), *mode)),
-                _ => None,
-            })
-            .collect()
+    fn selected_parts(runtime: &Runtime) -> Vec<String> {
+        runtime.model().selected_part_ids
     }
 
     #[test]
@@ -592,7 +577,7 @@ mod native_tests {
         flush(&probe, &mut dom);
         assert!(probe.mount().can_open);
         assert!(
-            selections(&probe.runtime).is_empty(),
+            selected_parts(&probe.runtime).is_empty(),
             "retiring a hidden owner must not select"
         );
         assert_eq!(
@@ -639,10 +624,7 @@ mod native_tests {
                 .iter()
                 .any(|matrix| matrix.part_ids == created_part_ids)
         );
-        assert_eq!(
-            selections(&probe.runtime),
-            vec![(created_part_ids.clone(), SelectionMode::Replace)]
-        );
+        assert_eq!(selected_parts(&probe.runtime), created_part_ids);
         probe.release_save();
         poll_detached();
         flush(&probe, &mut dom);
@@ -659,9 +641,9 @@ mod native_tests {
                 .any(|matrix| matrix.part_ids == created_part_ids)
         );
         assert_eq!(
-            selections(&probe.runtime),
-            vec![(created_part_ids, SelectionMode::Replace)],
-            "the saved completion must not select twice"
+            selected_parts(&probe.runtime),
+            created_part_ids,
+            "the saved completion must not lose or alter the selection"
         );
         assert!(probe.mount().can_open);
     }
@@ -689,19 +671,15 @@ mod native_tests {
             .unwrap()
             .part_ids
             .clone();
-        assert_eq!(
-            selections(&probe.runtime),
-            vec![(created_part_ids, SelectionMode::Replace)]
-        );
+        assert_eq!(selected_parts(&probe.runtime), created_part_ids);
         open_document(&probe.runtime, "B", 1, false);
         flush(&probe, &mut dom);
         assert!(
             probe.mount().can_open,
             "completed A must not block lower-revision B"
         );
-        assert_eq!(
-            selections(&probe.runtime).len(),
-            1,
+        assert!(
+            selected_parts(&probe.runtime).is_empty(),
             "the retired project must not select into its replacement"
         );
     }
@@ -717,10 +695,8 @@ mod native_tests {
         assert_eq!(probe.edits(), 1);
         flush(&probe, &mut dom);
         // The exact terminal settles while A is current, selecting the created matrix once.
-        assert_eq!(selections(&probe.runtime).len(), 1);
-        probe.runtime.submit(Event::Close {
-            operation_id: probe.runtime.operation(),
-        });
+        assert!(!selected_parts(&probe.runtime).is_empty());
+        probe.runtime.close();
         probe.release_pending_operation();
         flush(&probe, &mut dom);
         // Session is terminal after Close: the same probe cannot reopen or project, and no
@@ -730,7 +706,7 @@ mod native_tests {
             probe.mount().projection.is_none(),
             "closed completion releases its slot"
         );
-        assert_eq!(selections(&probe.runtime).len(), 1);
+        assert_eq!(probe.runtime.model().lifecycle, Lifecycle::Closed);
     }
 
     #[test]

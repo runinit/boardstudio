@@ -135,7 +135,6 @@ pub use tree::{ScopedTreeContext, TreeContext};
 #[cfg(all(not(target_arch = "wasm32"), test))]
 mod test_fixtures {
     use crate::runtime::Runtime;
-    use boardstudio_application::Event;
     use boardstudio_core::model::{Board, ProjectDoc};
     pub use boardstudio_web_catalogue::matrix_setup_operation::test_catalogue::catalogue;
 
@@ -166,10 +165,7 @@ mod test_fixtures {
 
     /// Open `board_document` on the headless test Runtime.
     pub fn open_board_document(runtime: &Runtime, id: &str, revision: u64, with_instance: bool) {
-        runtime.submit(Event::Open {
-            operation_id: runtime.operation(),
-            document: board_document(id, revision, with_instance),
-        });
+        let _ = runtime.open_project(board_document(id, revision, with_instance));
     }
 }
 

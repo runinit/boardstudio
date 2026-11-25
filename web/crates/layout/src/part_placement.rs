@@ -326,7 +326,7 @@ mod browser {
     use crate::selection::SelectionAdapter;
     use crate::setup_guide::{SetupGuidePreferences, SetupGuideStage};
     use boardstudio_application::{
-        AcceptedSnapshot, Durability, Event, Lifecycle, ReadModel, Scope, SelectionMode,
+        AcceptedSnapshot, Durability, Lifecycle, ReadModel, Scope, SelectionMode,
     };
     use boardstudio_model::model::{PartDefinition, PartKind, ProjectDoc, Vec2};
     use boardstudio_web_ui_model::Workspace;
@@ -546,12 +546,10 @@ mod browser {
             sel.set(context);
             anchor.set(None);
             ws_s.set(ws);
-            self.host.runtime.submit(Event::SelectParts {
-                operation_id: self.host.runtime.operation(),
-                part_ids,
-                range_part_ids: vec![],
-                mode: SelectionMode::Replace,
-            });
+            let _ = self
+                .host
+                .runtime
+                .select_parts(part_ids, vec![], SelectionMode::Replace);
         }
     }
 

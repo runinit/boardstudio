@@ -157,19 +157,9 @@ impl<K: Clone + PartialEq> SelectionRetention<K> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod selection_retention_tests {
     use super::*;
-    use boardstudio_application::{
-        EditResolver, Event, OperationId, Resolution, Scope, SelectionMode,
-    };
+    use boardstudio_application::{MatrixCellSelection, Resolution, Scope, SelectionMode};
     use boardstudio_model::model::*;
     use std::collections::BTreeMap;
-
-    fn fixed_commit(operation_id: OperationId, resolution: Resolution) -> Event {
-        Event::ResolveEdit {
-            operation_id,
-            label: "test fixed command".into(),
-            resolver: EditResolver::new("test fixed command", move |_| resolution.clone()),
-        }
-    }
 
     fn live_ids(model: &boardstudio_application::ReadModel, key_id: &str) -> Vec<String> {
         let Some(snapshot) = &model.accepted else {
@@ -252,10 +242,7 @@ mod selection_retention_tests {
         use std::{cell::Cell, rc::Rc, sync::Arc};
 
         let runtime = boardstudio_web_runtime::runtime::Runtime::new();
-        runtime.submit(Event::Open {
-            operation_id: OperationId(1),
-            document: matrix_fixture(),
-        });
+        let _ = runtime.open_project(matrix_fixture());
         let mut model = runtime.model();
         assert!(
             model.accepted.is_some(),
@@ -338,10 +325,7 @@ mod selection_retention_tests {
     #[test]
     fn core_disable_then_undo_restores_scoped_key_selection() {
         let runtime = boardstudio_web_runtime::runtime::Runtime::new();
-        runtime.submit(Event::Open {
-            operation_id: OperationId(1),
-            document: matrix_fixture(),
-        });
+        let _ = runtime.open_project(matrix_fixture());
         let matrix = Matrix {
             id: "matrix-main".into(),
             name: None,
@@ -361,8 +345,7 @@ mod selection_retention_tests {
             anchor: None,
             cells: vec![],
         };
-        runtime.submit(fixed_commit(
-            OperationId(2),
+        let _ = runtime.commit_with("test fixed command", |_| {
             Resolution::submit_with_transaction_id(
                 vec![matrix.id.clone()],
                 "create-matrix",
@@ -370,8 +353,8 @@ mod selection_retention_tests {
                     matrix,
                     definitions: None,
                 },
-            ),
-        ));
+            )
+        });
         let key_id = "matrix/matrix-main/r0c0";
         let accepted = runtime.model().accepted.unwrap();
         let scope = Scope {
@@ -380,8 +363,7 @@ mod selection_retention_tests {
             board_id: "main".into(),
             instance_id: None,
         };
-        runtime.submit(Event::SelectMatrixCell {
-            operation_id: OperationId(3),
+        let _ = runtime.select_matrix_cell(MatrixCellSelection {
             scope: scope.clone(),
             matrix_id: "matrix-main".into(),
             target_part_id: key_id.into(),
@@ -419,8 +401,7 @@ mod selection_retention_tests {
             assemblies: vec![],
             assemblies_local: None,
         });
-        runtime.submit(fixed_commit(
-            OperationId(4),
+        let _ = runtime.commit_with("test fixed command", |_| {
             Resolution::submit_with_transaction_id(
                 vec!["matrix-main".into()],
                 "disable-key",
@@ -428,8 +409,8 @@ mod selection_retention_tests {
                     matrix: disabled,
                     definitions: None,
                 },
-            ),
-        ));
+            )
+        });
         let after_disable = runtime.model();
         assert!(
             live_ids(&after_disable, key_id).is_empty(),
@@ -451,9 +432,7 @@ mod selection_retention_tests {
                 .is_empty()
         );
 
-        runtime.submit(Event::Undo {
-            operation_id: OperationId(5),
-        });
+        let _ = runtime.undo();
         let after_undo = runtime.model();
         assert_eq!(live_ids(&after_undo, key_id), selected);
         assert_eq!(eligible_ids(&after_undo, "matrix-main", key_id), selected);

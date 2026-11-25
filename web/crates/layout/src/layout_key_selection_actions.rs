@@ -2,7 +2,7 @@
 use crate::objects;
 use crate::runtime::Runtime;
 use crate::selection::SelectionAdapter;
-use boardstudio_application::{EditResolver, Event, ReadModel, Resolution, Scope, SelectionMode};
+use boardstudio_application::{EditResolver, ReadModel, Resolution, Scope, SelectionMode};
 use boardstudio_model::model::EditOperation;
 use boardstudio_web_ui_model::{Workspace, state::WorkspaceState};
 use boardstudio_web_ui_shared::keyboard::stop_space_pan;
@@ -267,12 +267,7 @@ pub fn SelectedKeysActions() -> Element {
                     .collect(),
             };
             if runtime.model().selected_part_ids != ids {
-                runtime.submit(Event::SelectParts {
-                    operation_id: runtime.operation(),
-                    part_ids: ids,
-                    range_part_ids: vec![],
-                    mode: SelectionMode::Replace,
-                });
+                let _ = runtime.select_parts(ids, vec![], SelectionMode::Replace);
             }
         }
     });

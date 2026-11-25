@@ -12,7 +12,6 @@ use crate::canvas_interaction::{
     OutlineHandleSeed, client_point, focus_svg, release_capture,
 };
 use crate::runtime::Runtime;
-use boardstudio_application::Event;
 use boardstudio_model::model::{EditPhase, Operation, OutlineFeature, Vec2, polygon_signed_area};
 use dioxus::prelude::*;
 use dioxus_web::WebEventExt;
@@ -71,13 +70,12 @@ fn clear_outline_preview_and_chrome(
     mut guides: Signal<Option<crate::presentation::outline_snapping::Snap>>,
 ) {
     if active.preview_submitted {
-        runtime.submit(Event::ClearPreview {
-            operation_id: runtime.operation(),
-            token: active.envelope.token,
-            revision: active.envelope.revision,
-            board_id: active.envelope.board_id.clone(),
-            transaction_id: active.transaction_id.clone(),
-        });
+        runtime.clear_preview(
+            active.envelope.token,
+            active.envelope.revision,
+            &active.envelope.board_id,
+            &active.transaction_id,
+        );
     }
     if let Ok(mut state) = preview.try_write() {
         *state = None;
@@ -207,13 +205,12 @@ fn finish_outline_point(
             ),
         );
     } else if active.preview_submitted {
-        ctx.runtime.submit(Event::ClearPreview {
-            operation_id: ctx.runtime.operation(),
-            token: active.envelope.token,
-            revision: active.envelope.revision,
-            board_id: active.envelope.board_id,
-            transaction_id: active.transaction_id,
-        });
+        ctx.runtime.clear_preview(
+            active.envelope.token,
+            active.envelope.revision,
+            &active.envelope.board_id,
+            &active.transaction_id,
+        );
     }
 }
 

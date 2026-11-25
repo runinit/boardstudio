@@ -97,8 +97,7 @@ pub fn create_matrix_resolver(
 mod tests {
     use super::*;
     use boardstudio_application::{
-        Completion, Durability, Effect, Event, OperationId, SaveResult, SelectionMode, Session,
-        TerminalOutcome,
+        Completion, Durability, Effect, OperationId, SaveResult, SelectionMode, Session,
     };
     use boardstudio_model::model::*;
     use boardstudio_web_catalogue::matrix_setup_operation::{
@@ -164,10 +163,7 @@ mod tests {
     }
 
     fn open_session_saved(session: &mut Session, document: ProjectDoc, id: u64) {
-        let effects = session.submit(Event::Open {
-            operation_id: OperationId(id),
-            document,
-        });
+        let effects = session.open_document(OperationId(id), document).effects;
         // Opening commits through the Persist round-trip before the snapshot is accepted.
         persist_open_committed(session, effects);
         let model = session.read_model();
@@ -176,9 +172,12 @@ mod tests {
         assert!(matches!(model.durability, Durability::Saved { .. }));
     }
 
-    fn session_history_action(session: &mut Session, event: Event) {
-        let effects = session.submit(event);
-        persist_session_committed(session, effects);
+    fn persist_outcome<T>(
+        session: &mut Session,
+        outcome: boardstudio_application::CommandOutcome<T>,
+    ) {
+        assert!(outcome.result.is_ok());
+        persist_session_committed(session, outcome.effects);
     }
 
     #[test]
@@ -206,24 +205,9 @@ mod tests {
                 definitions: Some(prepared.definitions),
             },
         );
-        let edit_effects = session.submit(Event::ResolveEdit {
-            operation_id: OperationId(2),
-            label: "fixed matrix setup test".into(),
-            resolver: boardstudio_application::EditResolver::new(
-                "fixed matrix setup test",
-                move |_| resolution.clone(),
-            ),
-        });
-        persist_session_committed(&mut session, edit_effects.clone());
-        let completion_effects = edit_effects;
-        assert!(completion_effects.iter().any(|effect| matches!(
-            effect,
-            Effect::Settled {
-                operation_id: OperationId(2),
-                outcome: TerminalOutcome::Completed,
-                ..
-            }
-        )));
+        let edit_outcome =
+            session.commit_edit("fixed matrix setup test", move |_| resolution.clone());
+        persist_outcome(&mut session, edit_outcome);
 
         let accepted = session
             .read_model()
@@ -254,31 +238,16 @@ mod tests {
                     .is_some_and(|board| board.part_ids.contains(id))
         }));
 
-        let selection = session.submit(Event::SelectParts {
-            operation_id: OperationId(3),
-            part_ids: matrix_part_ids.clone(),
-            range_part_ids: vec![],
-            mode: SelectionMode::Replace,
-        });
+        let selection =
+            session.select_parts(matrix_part_ids.clone(), vec![], SelectionMode::Replace);
         assert!(
-            selection.iter().any(|effect| matches!(
-                effect,
-                Effect::Settled {
-                    operation_id: OperationId(3),
-                    outcome: TerminalOutcome::Completed,
-                    ..
-                }
-            )),
+            selection.result.is_ok(),
             "selection settles synchronously in Session"
         );
         assert_eq!(session.read_model().selected_part_ids, matrix_part_ids);
 
-        session_history_action(
-            &mut session,
-            Event::Undo {
-                operation_id: OperationId(4),
-            },
-        );
+        let undo_outcome = session.undo();
+        persist_outcome(&mut session, undo_outcome);
         let undone = session.read_model().accepted.as_ref().expect("saved undo");
         assert!(
             !undone
@@ -299,12 +268,8 @@ mod tests {
             Durability::Saved { revision: 2 }
         ));
 
-        session_history_action(
-            &mut session,
-            Event::Redo {
-                operation_id: OperationId(5),
-            },
-        );
+        let redo_outcome = session.redo();
+        persist_outcome(&mut session, redo_outcome);
         let redone = session.read_model().accepted.as_ref().expect("saved redo");
         assert!(
             redone

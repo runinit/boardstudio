@@ -4,7 +4,6 @@ use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
 };
 use boardstudio_model::model::{Board, EditOperation, Operation, OutlineFeature};
-use boardstudio_web_runtime::operation_outcomes::{EditOutcome, Settlement};
 use boardstudio_web_ui_model::Workspace;
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -68,54 +67,16 @@ fn add_board_resolver(board_id: String, outline_id: String) -> EditResolver {
 
 pub fn use_board_setup(
     runtime: Rc<Runtime>,
-    version: Signal<u64>,
+    _version: Signal<u64>,
     workspace: Signal<Workspace>,
     generation: Signal<u64>,
     on_navigate: EventHandler<(Scope, String, Option<String>)>,
 ) -> BoardSetupMount {
-    // The committed add-board edit is observed through its ticket; the waiting entry
-    // (ticket plus the board it should navigate to) is the pending state. There is no
-    // separate disabled flag: the button derives its availability from this entry.
-    let waiting = use_signal(|| None::<(EditOutcome, BoardCreateOwner, String)>);
-    use_effect(use_reactive((&version(), &workspace(), &generation()), {
-        let runtime = runtime.clone();
-        let mut waiting = waiting;
-        move |(_, current_workspace, current_generation)| {
-            let Some((ticket, owner, board_id)) = waiting.read().clone() else {
-                return;
-            };
-            let owner_is_live = runtime.scope().as_ref() == Some(&owner.scope)
-                && current_workspace == owner.workspace
-                && current_generation == owner.generation;
-            match ticket.settlement(owner_is_live) {
-                Settlement::Landed { .. } => {
-                    let exists = runtime.model().accepted.as_ref().is_some_and(|snapshot| {
-                        snapshot
-                            .document
-                            .boards
-                            .iter()
-                            .any(|board| board.id == board_id)
-                    });
-                    waiting.set(None);
-                    if exists {
-                        on_navigate.call((owner.scope.clone(), board_id.clone(), None));
-                    }
-                }
-                Settlement::Failed { .. } | Settlement::Retired => {
-                    waiting.set(None);
-                }
-            }
-        }
-    }));
-    let busy = waiting.read().is_some();
-    let owner = board_source(&runtime, workspace(), generation()).filter(|_| !busy);
+    let owner = board_source(&runtime, workspace(), generation());
     let on_add = use_callback({
         let runtime = runtime.clone();
-        let mut waiting = waiting;
         move |owner: BoardCreateOwner| {
-            if waiting.peek().is_some()
-                || board_source(&runtime, workspace(), generation()).as_ref() != Some(&owner)
-            {
+            if board_source(&runtime, workspace(), generation()).as_ref() != Some(&owner) {
                 return;
             }
             let model = runtime.model();
@@ -145,12 +106,17 @@ pub fn use_board_setup(
                 };
                 suffix = next;
             };
-            let ticket = runtime.resolve_edit(
+            if let Ok(snapshot) = runtime.commit(
                 "layout-add-board",
-                Some("board".into()),
                 add_board_resolver(board_id.clone(), outline_id),
-            );
-            waiting.set(Some((ticket, owner.clone(), board_id.clone())));
+            ) && snapshot
+                .document
+                .boards
+                .iter()
+                .any(|board| board.id == board_id)
+            {
+                on_navigate.call((owner.scope.clone(), board_id, None));
+            }
         }
     });
     BoardSetupMount { owner, on_add }
