@@ -1,18 +1,18 @@
 //! Layout Align toolbar controls and synchronous alignment execution.
-use super::layout_align_geometry::reference_choice;
-pub use super::layout_align_geometry::{
-    AlignCommand, alignment_delta, reconcile_reference_choice, transformed_envelope,
-};
-use super::layout_align_logic::{make_edit, workspace_route_matches};
 use super::layout_toolbar::{LayoutCommandMenu, close_layout_command_menu};
-use super::mirror_links::{layout_for_matrix, partner_layout};
 use super::{LayoutWorkspaceState, ScopedTreeContext, TreeContext};
 use crate::runtime::Runtime;
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
 };
 use boardstudio_model::model::{MatrixScene, Part, ProjectDoc, Vec2};
+use boardstudio_web_layout_core::layout_align_geometry::reference_choice;
+pub use boardstudio_web_layout_core::layout_align_geometry::{
+    AlignCommand, alignment_delta, reconcile_reference_choice, transformed_envelope,
+};
+use boardstudio_web_layout_core::layout_align_logic::{make_edit, workspace_route_matches};
 use boardstudio_web_layout_core::matrix_by_id;
+use boardstudio_web_layout_core::mirror_links::{layout_for_matrix, partner_layout};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonSize, ButtonVariant},

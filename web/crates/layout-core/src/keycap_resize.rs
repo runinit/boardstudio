@@ -4,13 +4,8 @@ use boardstudio_model::model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-// Explicit paths: this file also loads natively through lib.rs's `#[path]`
-// inline `objects` module, where bare `mod` children would resolve beside
-// `objects.rs` instead of in this module's directory.
-#[path = "keycap_resize/geometry.rs"]
 mod geometry;
 #[cfg(test)]
-#[path = "keycap_resize/tests.rs"]
 mod tests;
 
 use geometry::{

@@ -1,8 +1,8 @@
 //! Private Layout selection and snap controls plus their shared value adapters.
 // Pure value adapters live in `layout_toolbar_logic` so they run under `cargo test`.
 // The toolbar delegates to that production module (no duplicate predicates).
-pub(super) use super::layout_toolbar_logic::SNAP_STEPS;
-pub use super::layout_toolbar_logic::{
+pub(super) use boardstudio_web_layout_core::layout_toolbar_logic::SNAP_STEPS;
+pub use boardstudio_web_layout_core::layout_toolbar_logic::{
     GestureSnapInputs, LayoutCanvasGridStyle, LayoutSnapIntent, context_for_selection_kind,
     gesture_snap_inputs, layout_canvas_grid_style, snap_label,
 };
@@ -28,7 +28,8 @@ use dioxus_web::WebEventExt;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
-pub use super::{layout_selection_kind::LayoutSelectionKind, workspace_state::LayoutCommandMenu};
+pub use super::workspace_state::LayoutCommandMenu;
+pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 
 impl LayoutCommandMenu {
     const fn meta(self) -> (&'static str, &'static str) {

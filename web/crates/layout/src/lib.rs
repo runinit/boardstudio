@@ -10,24 +10,39 @@
 // Shared imports keep the paths used by Layout's view and controller modules.
 pub(crate) use crate as presentation;
 #[cfg(target_arch = "wasm32")]
-pub use boardstudio_web_layout_objects::canvas_interaction;
+pub mod canvas_interaction;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use boardstudio_web_catalogue::matrix_setup_operation;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+pub(crate) use boardstudio_web_catalogue::matrix_setup_operation;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use boardstudio_web_layout_core::outline as outline_lifecycle;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_parts::parts;
 #[cfg(target_arch = "wasm32")]
+pub(crate) use boardstudio_web_runtime::operation_outcomes;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use boardstudio_web_runtime::runtime;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
 pub(crate) use boardstudio_web_runtime::runtime;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_ui_model::selection::{self, SelectionAdapter};
 pub(crate) use boardstudio_web_ui_model::state::*;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use boardstudio_web_ui_model::svg_coordinates::coordinates;
+pub(crate) use boardstudio_web_ui_model::svg_coordinates::{coordinates, coordinates_with_scale};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_ui_shared::panels;
 
 pub use boardstudio_web_layout_core::{
     anchor_badge, anchor_pick, canvas_projection, companion_placement, component_inspector,
-    component_offset, inspector_types, matrix_relations, matrix_transform_lifecycle,
-    matrix_transform_operation, mirror_existing_half, mirrored_pair_geometry,
+    component_offset, inspector_types, keycap_resize, keycap_size_logic, layout_align_geometry,
+    layout_align_logic, layout_rail_tool, layout_selection_kind, layout_toolbar_logic,
+    matrix_preset_logic, matrix_relations, matrix_setup_logic, matrix_transform_lifecycle,
+    matrix_transform_operation, mirror_existing_half, mirror_links, mirrored_pair_geometry,
     mirrored_pair_lifecycle, outline_settings, part_rail, screen_scale, setup_guide_state,
+    tree_projection_logic,
 };
 mod findings_return;
 pub mod outline;
@@ -38,10 +53,9 @@ pub mod board_inspector;
 pub mod layout_findings;
 #[cfg(target_arch = "wasm32")]
 pub mod layout_findings_state;
+pub mod objects;
 #[cfg(target_arch = "wasm32")]
 pub use boardstudio_web_layout_core::outline_snapping;
-#[cfg(target_arch = "wasm32")]
-pub use boardstudio_web_layout_objects::objects;
 pub mod part_placement;
 #[cfg(target_arch = "wasm32")]
 pub mod setup_guide;

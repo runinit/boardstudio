@@ -84,7 +84,7 @@ WEB_WASM_LINT_PACKAGES = (
     "boardstudio-web", "boardstudio-web-host", "boardstudio-web-worker-host",
     "boardstudio-web-runtime", "boardstudio-web-ui-shared", "boardstudio-web-workspaces",
     "boardstudio-web-case", "boardstudio-web-parts", "boardstudio-web-pcb",
-    "boardstudio-web-layout", "boardstudio-web-layout-objects",
+    "boardstudio-web-layout",
 )
 
 BROWSER_PREBUILDS = [PAGE_TEST_BUILD]

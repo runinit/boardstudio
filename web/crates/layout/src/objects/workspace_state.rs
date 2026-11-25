@@ -1,7 +1,9 @@
 //! Layout selection, command and view state shared by the workspace's surfaces.
-use super::{layout_rail_tool::LayoutTransformTool, layout_selection_kind::LayoutSelectionKind};
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::MatrixSplayAffect;
+use boardstudio_web_layout_core::{
+    layout_rail_tool::LayoutTransformTool, layout_selection_kind::LayoutSelectionKind,
+};
 use boardstudio_web_ui_model::{
     Workspace,
     split_focus::SplitHalf,
@@ -63,6 +65,34 @@ pub enum LayoutInspectorTab {
     Relations,
 }
 
+/// Draft text and field-level validation failures for the Component Inspector.
+#[derive(Clone, Copy)]
+pub struct ComponentInspectorDrafts {
+    pub x: Signal<String>,
+    pub y: Signal<String>,
+    pub margin: Signal<String>,
+    pub error: Signal<Option<String>>,
+    pub x_failure: Signal<Option<String>>,
+    pub y_failure: Signal<Option<String>>,
+    pub margin_failure: Signal<Option<String>>,
+}
+
+/// Active canvas transform tool, its owning context, handle visibility, and splay affect.
+#[derive(Clone, Copy)]
+pub struct TransformToolState {
+    pub tool: Signal<Option<LayoutTransformTool>>,
+    pub owner: Signal<Option<TransformToolOwner>>,
+    pub handles: Signal<bool>,
+    pub splay_affect: Signal<MatrixSplayAffect>,
+}
+
+/// Armed canvas pick requests for splay origin and anchor selection.
+#[derive(Clone, Copy)]
+pub struct AnchorPickState {
+    pub splay_origin: Signal<Option<MatrixTransformInspectorOwner>>,
+    pub anchor: Signal<Option<MatrixTransformInspectorOwner>>,
+}
+
 /// Layout's selection, command, transform, and view state. Editor retains the
 /// cross-workspace owner and supplies the current selected tree context.
 #[derive(Clone, Copy)]
@@ -71,24 +101,14 @@ pub struct LayoutWorkspaceState {
     snap_settings: Signal<LayoutSnapSettings>,
     inspector_tab: Signal<LayoutInspectorTab>,
     command_menu: Signal<Option<LayoutCommandMenu>>,
-    transform_tool: Signal<Option<LayoutTransformTool>>,
-    transform_tool_owner: Signal<Option<TransformToolOwner>>,
-    transform_handles: Signal<bool>,
+    transform_state: TransformToolState,
     /// Split editing focus starts on the source half and survives workspace
     /// switches and spacing changes without editing the document.
     split_focus: Signal<SplitHalf>,
     assembly_3d: Signal<bool>,
-    splay_affect: Signal<MatrixSplayAffect>,
-    pending_splay_origin_pick: Signal<Option<MatrixTransformInspectorOwner>>,
-    pending_anchor_pick: Signal<Option<MatrixTransformInspectorOwner>>,
+    anchor_picks: AnchorPickState,
     pair_created_selection: Signal<Option<MirroredPairCreated>>,
-    component_inspector_x: Signal<String>,
-    component_inspector_y: Signal<String>,
-    component_inspector_margin: Signal<String>,
-    component_inspector_error: Signal<Option<String>>,
-    component_inspector_x_failure: Signal<Option<String>>,
-    component_inspector_y_failure: Signal<Option<String>>,
-    component_inspector_margin_failure: Signal<Option<String>>,
+    component_inspector: ComponentInspectorDrafts,
     companion_placement_error: Signal<Option<String>>,
     add_object_menu_open: Signal<bool>,
     /// The Align toolbar's reference part. Owned here at session lifetime so
@@ -107,22 +127,28 @@ pub fn use_layout_workspace_state(
         snap_settings: use_signal(LayoutSnapSettings::default),
         inspector_tab: use_signal(LayoutInspectorTab::default),
         command_menu,
-        transform_tool: use_signal(|| None),
-        transform_tool_owner: use_signal(|| None),
-        transform_handles: use_signal(|| true),
+        transform_state: TransformToolState {
+            tool: use_signal(|| None),
+            owner: use_signal(|| None),
+            handles: use_signal(|| true),
+            splay_affect: use_signal(|| MatrixSplayAffect::Following),
+        },
         split_focus: use_signal(SplitHalf::default),
         assembly_3d: use_signal(|| false),
-        splay_affect: use_signal(|| MatrixSplayAffect::Following),
-        pending_splay_origin_pick: use_signal(|| None),
-        pending_anchor_pick: use_signal(|| None),
+        anchor_picks: AnchorPickState {
+            splay_origin: use_signal(|| None),
+            anchor: use_signal(|| None),
+        },
         pair_created_selection: use_signal(|| None),
-        component_inspector_x: use_signal(String::new),
-        component_inspector_y: use_signal(String::new),
-        component_inspector_margin: use_signal(String::new),
-        component_inspector_error: use_signal(|| None),
-        component_inspector_x_failure: use_signal(|| None),
-        component_inspector_y_failure: use_signal(|| None),
-        component_inspector_margin_failure: use_signal(|| None),
+        component_inspector: ComponentInspectorDrafts {
+            x: use_signal(String::new),
+            y: use_signal(String::new),
+            margin: use_signal(String::new),
+            error: use_signal(|| None),
+            x_failure: use_signal(|| None),
+            y_failure: use_signal(|| None),
+            margin_failure: use_signal(|| None),
+        },
         companion_placement_error: use_signal(|| None),
         add_object_menu_open: use_signal(|| false),
         selected_reference: use_signal(|| None),
@@ -139,20 +165,29 @@ pub fn use_layout_workspace_state(
     let observed_workspace = workspace();
     use_effect(use_reactive!(|observed_workspace| {
         if observed_workspace != Workspace::Layout {
-            state.transform_tool.set(None);
+            state.transform_state.tool.set(None);
         }
     }));
     let observed_assembly_3d = state.assembly_3d()();
     use_effect(use_reactive!(|observed_assembly_3d| {
         if observed_assembly_3d {
-            state.pending_splay_origin_pick.set(None);
-            state.pending_anchor_pick.set(None);
+            state.anchor_picks.splay_origin.set(None);
+            state.anchor_picks.anchor.set(None);
         }
     }));
     state
 }
 
 impl LayoutWorkspaceState {
+    pub fn component_inspector(self) -> ComponentInspectorDrafts {
+        self.component_inspector
+    }
+    pub fn transform_state(self) -> TransformToolState {
+        self.transform_state
+    }
+    pub fn anchor_picks(self) -> AnchorPickState {
+        self.anchor_picks
+    }
     pub fn add_object_menu_open(self) -> Signal<bool> {
         self.add_object_menu_open
     }
@@ -172,10 +207,10 @@ impl LayoutWorkspaceState {
         self.command_menu
     }
     pub fn transform_tool(self) -> Signal<Option<LayoutTransformTool>> {
-        self.transform_tool
+        self.transform_state.tool
     }
     pub fn transform_handles(self) -> Signal<bool> {
-        self.transform_handles
+        self.transform_state.handles
     }
     pub fn split_focus(self) -> Signal<SplitHalf> {
         self.split_focus
@@ -184,13 +219,13 @@ impl LayoutWorkspaceState {
         self.assembly_3d
     }
     pub fn splay_affect(self) -> Signal<MatrixSplayAffect> {
-        self.splay_affect
+        self.transform_state.splay_affect
     }
     pub fn pending_splay_origin_pick(self) -> Signal<Option<MatrixTransformInspectorOwner>> {
-        self.pending_splay_origin_pick
+        self.anchor_picks.splay_origin
     }
     pub fn pending_anchor_pick(self) -> Signal<Option<MatrixTransformInspectorOwner>> {
-        self.pending_anchor_pick
+        self.anchor_picks.anchor
     }
     pub fn pair_created_selection(self) -> Signal<Option<MirroredPairCreated>> {
         self.pair_created_selection
@@ -205,10 +240,10 @@ impl LayoutWorkspaceState {
         Signal<Option<String>>,
     ) {
         (
-            self.component_inspector_x,
-            self.component_inspector_y,
-            self.component_inspector_margin,
-            self.component_inspector_error,
+            self.component_inspector.x,
+            self.component_inspector.y,
+            self.component_inspector.margin,
+            self.component_inspector.error,
         )
     }
     pub fn companion_placement_error(self) -> Signal<Option<String>> {
@@ -217,9 +252,9 @@ impl LayoutWorkspaceState {
 
     pub fn component_inspector_field_failures(self) -> InspectorFieldFailures {
         (
-            self.component_inspector_x_failure,
-            self.component_inspector_y_failure,
-            self.component_inspector_margin_failure,
+            self.component_inspector.x_failure,
+            self.component_inspector.y_failure,
+            self.component_inspector.margin_failure,
         )
     }
 
@@ -232,8 +267,8 @@ impl LayoutWorkspaceState {
     pub fn set_assembly_3d(mut self, assembly_3d: bool) {
         self.assembly_3d.set(assembly_3d);
         if assembly_3d {
-            self.pending_splay_origin_pick.set(None);
-            self.pending_anchor_pick.set(None);
+            self.anchor_picks.splay_origin.set(None);
+            self.anchor_picks.anchor.set(None);
         }
     }
 
@@ -242,14 +277,15 @@ impl LayoutWorkspaceState {
         let owner = owner.clone();
         use_effect(use_reactive!(|owner| {
             if state
-                .transform_tool_owner
+                .transform_state
+                .owner
                 .peek()
                 .as_ref()
                 .is_some_and(|previous| previous != &owner)
             {
-                state.transform_tool.set(None);
+                state.transform_state.tool.set(None);
             }
-            state.transform_tool_owner.set(Some(owner));
+            state.transform_state.owner.set(Some(owner));
         }));
     }
 }

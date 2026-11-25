@@ -10,7 +10,7 @@ use boardstudio_web_ui_model::tree::{self, TreeContext};
 
 use super::layout_selection_kind::LayoutSelectionKind;
 
-pub(crate) const DEFAULT_PITCH_MM: f64 = 19.05;
+pub const DEFAULT_PITCH_MM: f64 = 19.05;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LayoutSnapIntent {
@@ -122,7 +122,7 @@ pub struct LayoutSelectionProjection {
     pub part_ids: Vec<String>,
 }
 
-pub(super) fn retained_coordinates(
+pub fn retained_coordinates(
     current: &TreeContext,
     anchor: &TreeCellAnchor,
 ) -> Option<(String, u32, u32)> {
@@ -148,7 +148,7 @@ pub(super) fn retained_coordinates(
     matches.then(|| (anchor.matrix_id.clone(), anchor.row, anchor.column))
 }
 
-pub(super) fn part_context(cell_context: TreeContext, part_ids: &[String]) -> Option<TreeContext> {
+pub fn part_context(cell_context: TreeContext, part_ids: &[String]) -> Option<TreeContext> {
     match part_ids {
         [] => Some(cell_context),
         [part_id] => Some(TreeContext::Component {
@@ -259,7 +259,7 @@ pub fn context_for_selection_kind(
     Some(LayoutSelectionProjection { context, part_ids })
 }
 
-pub(super) const SNAP_STEPS: [(f64, &str, &str); 8] = [
+pub const SNAP_STEPS: [(f64, &str, &str); 8] = [
     (0.0, "0", "Off"),
     (0.125, "0.125", "⅛u"),
     (0.25, "0.25", "¼u"),

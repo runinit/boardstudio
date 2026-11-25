@@ -8,7 +8,7 @@ use boardstudio_web_ui_model::tree::{self, TreeKind};
 use std::collections::BTreeSet;
 
 #[derive(Clone)]
-pub(crate) struct AcceptedSource(pub(crate) AcceptedSnapshot);
+pub struct AcceptedSource(pub AcceptedSnapshot);
 
 impl PartialEq for AcceptedSource {
     fn eq(&self, other: &Self) -> bool {
@@ -19,10 +19,7 @@ impl PartialEq for AcceptedSource {
     }
 }
 
-pub(crate) fn grouped_part_tree(
-    model: &ReadModel,
-    expanded: &BTreeSet<String>,
-) -> Vec<tree::TreeItem> {
+pub fn grouped_part_tree(model: &ReadModel, expanded: &BTreeSet<String>) -> Vec<tree::TreeItem> {
     let Some(snapshot) = model.accepted.as_ref() else {
         return Vec::new();
     };

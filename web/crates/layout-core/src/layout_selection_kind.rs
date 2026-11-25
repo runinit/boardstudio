@@ -12,10 +12,9 @@ pub enum LayoutSelectionKind {
 }
 
 impl LayoutSelectionKind {
-    pub(crate) const ALL: [Self; 5] =
-        [Self::Matrix, Self::Row, Self::Column, Self::Key, Self::Part];
+    pub const ALL: [Self; 5] = [Self::Matrix, Self::Row, Self::Column, Self::Key, Self::Part];
 
-    pub(crate) const fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Matrix => "Matrix",
             Self::Row => "Row",

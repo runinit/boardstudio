@@ -4,10 +4,10 @@ use super::layout_rail::LayoutTransformRuntime;
 use super::matrix_preset::{
     MatrixPreset, SwitchOrientation, apply_preset, duplicate_variant, matrix_preset, switch_choices,
 };
-use super::matrix_preset_logic::resize;
 use super::{ScopedTreeContext, TreeContext};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{DiodeDirection, EditOperation, Matrix, PartDefinition, Vec2};
+use boardstudio_web_layout_core::matrix_preset_logic::resize;
 use boardstudio_web_layout_core::rail_drag::nudge_session_is_ready;
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, TextCommitField,
@@ -226,7 +226,10 @@ pub fn MatrixInspector(mount: MatrixInspectorMount) -> Element {
         })
         .cloned();
     let linked = layout.as_ref().and_then(|active| {
-        let partner = super::mirror_links::partner_layout(&snapshot.document.layouts, active)?;
+        let partner = boardstudio_web_layout_core::mirror_links::partner_layout(
+            &snapshot.document.layouts,
+            active,
+        )?;
         let carrier = if active.mirror_link.is_some() {
             &active.id
         } else {

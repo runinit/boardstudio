@@ -3,7 +3,6 @@
 //! [`LayoutInteraction`] into `CanvasInteraction`; pure gesture math lives in
 //! `layout_core::rail_gesture`.
 use super::TreeContext;
-pub use super::layout_rail_tool::{LayoutTransformTool, ToolActivation, activate_transform_tool};
 use super::layout_toolbar::{GestureSnapInputs, LayoutSnapSettings};
 use crate::canvas_interaction::{
     ActiveRailDrag, CanvasEvent, CanvasMode, GestureSeed, InteractionEffect, LayoutInteraction,
@@ -21,6 +20,9 @@ use boardstudio_application::{AcceptedSnapshot, EditResolver, Event, Resolution}
 use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
 use boardstudio_model::model::{
     EditOperation, Matrix, MatrixScene, MatrixSplayAffect, Position, ProjectDoc, Vec2,
+};
+pub use boardstudio_web_layout_core::layout_rail_tool::{
+    LayoutTransformTool, ToolActivation, activate_transform_tool,
 };
 use boardstudio_web_layout_core::rail_drag::{drag_session_is_ready, nudge_session_is_ready};
 use boardstudio_web_layout_core::rail_gesture::{

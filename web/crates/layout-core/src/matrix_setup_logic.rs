@@ -6,7 +6,7 @@
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::{EditOperation, Matrix, PartDefinition};
 
-pub(super) fn create_matrix_resolver(
+pub fn create_matrix_resolver(
     board_id: String,
     matrix: Matrix,
     definitions: Vec<PartDefinition>,
@@ -36,7 +36,7 @@ pub(super) fn create_matrix_resolver(
         if document.hardware.as_ref().is_some_and(|hardware| {
             hardware.topology == boardstudio_model::model::HardwareTopology::Split
         }) {
-            let ids = boardstudio_web_layout_core::mirrored_pair_geometry::MirroredPairIds {
+            let ids = crate::mirrored_pair_geometry::MirroredPairIds {
                 right_matrix_id: format!("{}-right", matrix.id),
                 left_layout_id: format!("{}-left-layout", matrix.id),
                 right_layout_id: format!("{}-right-layout", matrix.id),
@@ -54,20 +54,19 @@ pub(super) fn create_matrix_resolver(
                     "The mirrored layout identity is already in use.".into(),
                 );
             }
-            let pair =
-                match boardstudio_web_layout_core::mirrored_pair_geometry::project_mirrored_pair(
-                    matrix.clone(),
-                    &ids,
-                    &boardstudio_web_layout_core::mirrored_pair_geometry::MirroredPairGeometryInput {
-                        left_name: "Left half".into(),
-                        right_name: "Right half".into(),
-                        gap_mm: 40.0,
-                    },
-                    matrix.origin,
-                ) {
-                    Ok(pair) => pair,
-                    Err(error) => return Resolution::Retire(error),
-                };
+            let pair = match crate::mirrored_pair_geometry::project_mirrored_pair(
+                matrix.clone(),
+                &ids,
+                &crate::mirrored_pair_geometry::MirroredPairGeometryInput {
+                    left_name: "Left half".into(),
+                    right_name: "Right half".into(),
+                    gap_mm: 40.0,
+                },
+                matrix.origin,
+            ) {
+                Ok(pair) => pair,
+                Err(error) => return Resolution::Retire(error),
+            };
             return Resolution::submit(
                 vec![
                     matrix.id.clone(),
@@ -107,7 +106,7 @@ mod tests {
     };
     use std::sync::Arc;
 
-    use super::super::test_fixtures::catalogue;
+    use boardstudio_web_catalogue::matrix_setup_operation::test_catalogue::catalogue;
 
     fn session_document() -> ProjectDoc {
         let mut document = ProjectDoc::empty("matrix-session", "Matrix session");

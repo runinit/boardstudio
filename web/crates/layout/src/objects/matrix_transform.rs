@@ -5,7 +5,6 @@ use super::{
     ScopedTreeContext, TreeContext,
     layout_rail::LayoutTransformRuntime,
     matrix_preset::{missing_definitions, switch_choices},
-    mirror_links::matrix_is_linked,
 };
 use crate::matrix_relations::{DepartureAction, field_preview};
 use crate::matrix_setup_operation::next_matrix_id;
@@ -20,6 +19,7 @@ use boardstudio_model::model::{
     AggregateMethod, AnchorPart, EditOperation, Follow, Matrix, MatrixAnchor, MatrixSplayAffect,
     Mirror, PartDefinition, Vec2, convert_offset_available,
 };
+use boardstudio_web_layout_core::mirror_links::matrix_is_linked;
 use boardstudio_web_layout_core::{
     canonical_matrix_member, matrix_by_id, rail_drag::nudge_session_is_ready, scene_by_id,
     scene_cell_in,

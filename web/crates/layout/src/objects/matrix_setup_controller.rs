@@ -106,7 +106,7 @@ mod native_detached {
     }
 }
 
-use super::matrix_setup_logic::create_matrix_resolver;
+use boardstudio_web_layout_core::matrix_setup_logic::create_matrix_resolver;
 
 /// Called once for the Editor lifetime. The form may be hidden while its admitted SetMatrix
 /// completes; that operation always settles against its captured scope and never retargets.

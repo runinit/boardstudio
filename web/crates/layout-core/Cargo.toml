@@ -11,14 +11,16 @@ boardstudio-application = { path = "../../../application" }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel" }
 boardstudio-core-mirrored-half = { path = "../../../core/crates/mirrored-half" }
 boardstudio-model = { path = "../../../core/crates/model" }
+boardstudio-web-catalogue = { path = "../catalogue" }
 boardstudio-web-runtime = { path = "../runtime" }
 boardstudio-web-ui-model = { path = "../ui-model" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 boardstudio_core = { path = "../../../core" }
+boardstudio-web-catalogue = { path = "../catalogue", features = ["test-support"] }
 boardstudio-web-test-runtime = { path = "../test-runtime" }
 boardstudio-web-runtime = { path = "../runtime", features = ["test-support"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

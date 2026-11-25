@@ -50,7 +50,7 @@ impl MatrixPreset {
             .find(|preset| preset.as_str() == value)
     }
 
-    pub(crate) fn setup(self) -> MatrixSetupPreset {
+    pub fn setup(self) -> MatrixSetupPreset {
         match self {
             Self::MxSolder => MatrixSetupPreset::MxSolder,
             Self::MxHotswap => MatrixSetupPreset::MxHotswap,
@@ -107,7 +107,7 @@ pub fn is_reversible(document: &ProjectDoc) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn preset_variant(
+pub fn preset_variant(
     preset: MatrixPreset,
     orientation: SwitchOrientation,
     reversible: bool,
@@ -271,7 +271,7 @@ pub fn missing_definitions(
 }
 
 /// Resize keeping preset cells: new cells copy the preset template's assemblies.
-pub(crate) fn resize(matrix: &Matrix, rows: u32, columns: u32) -> Result<Matrix, String> {
+pub fn resize(matrix: &Matrix, rows: u32, columns: u32) -> Result<Matrix, String> {
     if rows.checked_mul(columns).is_none_or(|cells| cells > 4096) {
         return Err("Matrix dimensions cannot exceed 4096 cells.".into());
     }

@@ -306,7 +306,7 @@ pub fn use_existing_half(
 }
 
 fn eligible_options(document: &ProjectDoc, board_id: &str) -> Vec<ExistingHalfOption> {
-    super::mirror_links::unlinked_board_matrices(document, board_id)
+    boardstudio_web_layout_core::mirror_links::unlinked_board_matrices(document, board_id)
         .into_iter()
         .map(|(matrix_id, label)| ExistingHalfOption { matrix_id, label })
         .collect()
