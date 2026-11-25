@@ -29,7 +29,9 @@ use boardstudio_web_layout_core::rail_gesture::{
     PartAxis, RailGesture, RailInput, RailNudge, anchor_key_base_rotation, format_placement_value,
     part_edit_guard, placement_current,
 };
-use boardstudio_web_ui_model::state::{FieldPreview, FieldPreviewSource, FieldPreviewState};
+use boardstudio_web_ui_model::state::{
+    FieldPreview, FieldPreviewSource, FieldPreviewSourceSlot, FieldPreviewState,
+};
 use boardstudio_web_ui_model::transform_feedback::{
     FeedbackDelta, FeedbackEvent, FeedbackState, advance_feedback,
 };
@@ -969,7 +971,8 @@ pub fn LayoutRailOverlay(
         ),
         RailTarget::Part { snap, .. } => (CanvasMode::DraggingPartRail, *snap),
     };
-    let preview_source = try_use_context::<Option<FieldPreviewSource>>().flatten();
+    let preview_source =
+        try_use_context::<FieldPreviewSourceSlot>().and_then(|slot| slot.current());
     let rv = RailView {
         runtime: runtime.clone(),
         surface,

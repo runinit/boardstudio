@@ -6,7 +6,7 @@ use crate::instance_selection;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_web_runtime::operation_outcomes::OutcomeSlot;
 use dioxus::prelude::*;
-use std::collections::BTreeSet;
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutOwnerIdentity {
@@ -86,6 +86,58 @@ impl FieldPreview {
 pub struct FieldPreviewSource {
     pub document: std::sync::Arc<boardstudio_model::model::ProjectDoc>,
     pub scene: std::sync::Arc<boardstudio_model::model::SceneDelta>,
+}
+
+/// Live `Rc<RefCell<_>>` context slot for [`FieldPreviewSource`] so long-lived
+/// `try_use_context` consumers always read the latest document/scene.
+#[derive(Clone)]
+pub struct FieldPreviewSourceSlot(pub Rc<RefCell<Option<FieldPreviewSource>>>);
+
+impl FieldPreviewSourceSlot {
+    pub fn current(&self) -> Option<FieldPreviewSource> {
+        self.0.borrow().clone()
+    }
+}
+
+/// Render-updated context slot that notifies subscribers after commit without
+/// writing any reactive signal during render.
+pub struct ReactiveSlot<T: 'static> {
+    value: Rc<RefCell<T>>,
+    version: Signal<u64>,
+}
+
+impl<T: 'static> Clone for ReactiveSlot<T> {
+    fn clone(&self) -> Self {
+        Self {
+            value: self.value.clone(),
+            version: self.version,
+        }
+    }
+}
+
+impl<T: Clone + 'static> ReactiveSlot<T> {
+    pub fn current(&self) -> T {
+        let _ = self.version.read();
+        self.value.borrow().clone()
+    }
+}
+
+pub fn use_reactive_slot<T: Clone + 'static>(value: T) -> ReactiveSlot<T> {
+    let cell = use_hook(|| Rc::new(RefCell::new(value.clone())));
+    *cell.borrow_mut() = value;
+    let render_seq = use_hook(|| Rc::new(std::cell::Cell::new(0_u64)));
+    let seq = render_seq.get().wrapping_add(1);
+    render_seq.set(seq);
+    let mut version = use_signal(|| seq);
+    use_effect(use_reactive((&seq,), move |(seq,)| {
+        if *version.peek() != seq {
+            version.set(seq);
+        }
+    }));
+    ReactiveSlot {
+        value: cell,
+        version,
+    }
 }
 
 /// Transient Relations highlight: the part IDs a hovered or focused Relations reference marks

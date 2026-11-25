@@ -17,7 +17,7 @@ use crate::canvas_interaction::{CanvasMode, LayoutInteraction, focus_svg};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_core_kernel::matrix::layout::{evaluated_part_pose, layout_half_offset};
 use boardstudio_model::model::{Matrix, MatrixScene, Pose2, ProjectDoc, Vec2};
-use boardstudio_web_ui_model::state::FieldPreviewSource;
+use boardstudio_web_ui_model::state::FieldPreviewSourceSlot;
 use boardstudio_web_ui_model::transform_feedback::{FeedbackDelta, FeedbackEvent, FeedbackState};
 use dioxus::prelude::*;
 use dioxus_web::WebEventExt;
@@ -188,8 +188,8 @@ pub fn LayoutAnchorPickOverlay(
         return rsx! {};
     };
     let document = accepted.document.clone();
-    let scenes: Vec<MatrixScene> = try_use_context::<Option<FieldPreviewSource>>()
-        .flatten()
+    let scenes: Vec<MatrixScene> = try_use_context::<FieldPreviewSourceSlot>()
+        .and_then(|slot| slot.current())
         .map(|source| source.scene.matrix_scenes.clone())
         .unwrap_or_default();
     let Some(projected) = anchor_pick_candidates(&document, &context) else {

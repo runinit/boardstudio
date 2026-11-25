@@ -22,8 +22,8 @@ use boardstudio_web_ui_model::{
     selection::SelectionAdapter,
     setup_guide::{SetupGuidePreferences, SetupGuidePreferencesSignal},
     state::{
-        ActiveSvgSurface, FieldPreview, FieldPreviewSource, FieldPreviewState, RelationHighlight,
-        TreeCellAnchorSlot,
+        ActiveSvgSurface, FieldPreview, FieldPreviewSource, FieldPreviewSourceSlot,
+        FieldPreviewState, ReactiveSlot, RelationHighlight, TreeCellAnchorSlot, use_reactive_slot,
     },
     tree::OwnedTreeCellAnchor,
     use_app_store,
@@ -35,13 +35,13 @@ use boardstudio_web_ui_shared::{
 use dioxus::prelude::*;
 use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
-/// Live render-time handle to [`LayoutRuntimeBundle`] provided via Dioxus context.
+/// Reactive render-time handle to [`LayoutRuntimeBundle`] provided via Dioxus context.
 #[derive(Clone)]
-pub struct LayoutRuntimeHandle(Rc<RefCell<LayoutRuntimeBundle>>);
+pub struct LayoutRuntimeHandle(ReactiveSlot<LayoutRuntimeBundle>);
 
 impl LayoutRuntimeHandle {
     pub fn current(&self) -> LayoutRuntimeBundle {
-        self.0.borrow().clone()
+        self.0.current()
     }
 }
 
@@ -380,13 +380,11 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         }
         _ => {}
     });
-    let mut input_signal = input;
-    use_hook(move || {
-        input_signal.cancel_placement.set(Some(cancel_placement));
-    });
+    let mut input_slot = input;
+    input_slot.cancel_placement.set(Some(cancel_placement));
     use_drop(move || {
-        if *input_signal.cancel_placement.peek() == Some(cancel_placement) {
-            input_signal.cancel_placement.set(None);
+        if *input_slot.cancel_placement.peek() == Some(cancel_placement) {
+            input_slot.cancel_placement.set(None);
         }
     });
 
@@ -463,9 +461,8 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         placement_bridge,
         matrix_count,
     };
-    let handle =
-        use_context_provider(|| LayoutRuntimeHandle(Rc::new(RefCell::new(bundle.clone()))));
-    *handle.0.borrow_mut() = bundle.clone();
+    let slot = use_reactive_slot(bundle.clone());
+    use_context_provider(|| LayoutRuntimeHandle(slot));
     bundle
 }
 
@@ -489,7 +486,8 @@ fn use_layout_transient_highlights(
                 document: document.clone(),
                 scene: snapshot.scene.clone(),
             });
-    provide_context(field_preview_source);
+    let preview_slot = use_context_provider(|| FieldPreviewSourceSlot(Rc::new(RefCell::new(None))));
+    *preview_slot.0.borrow_mut() = field_preview_source;
 
     let interaction = use_context::<LayoutInteraction>();
     let selected_context = adapter.selected_context;

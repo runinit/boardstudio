@@ -36,15 +36,21 @@ pub struct CanvasEventHandlers {
 pub type BeginPanFn = Rc<dyn Fn(i32, (f64, f64), Scope, u64, Vec2, &SvgRef) -> bool>;
 pub type BeginPartDragFn =
     Rc<dyn Fn(i32, (f64, f64), Scope, u64, Vec2, Vec<Position>, &SvgRef) -> bool>;
-pub type MakeCanvasHandlersFn = Rc<
-    dyn Fn(
-        SvgRef,
-        Scope,
-        LayoutOwnerIdentity,
-        CanvasBounds,
-        EventHandler<MountedEvent>,
-    ) -> CanvasEventHandlers,
->;
+
+/// Non-allocating raw event closures returned per render by [`CanvasGestureHost`],
+/// invoked through long-lived `use_callback` slots in [`use_workspace_canvas`].
+#[derive(Clone)]
+pub struct RawCanvasHandlers {
+    pub start_pan: Rc<dyn Fn(PointerEvent)>,
+    pub move_pointer: Rc<dyn Fn(PointerEvent)>,
+    pub end_pointer: Rc<dyn Fn(PointerEvent)>,
+    pub cancel_pointer: Rc<dyn Fn(PointerEvent)>,
+    pub lost_capture: Rc<dyn Fn(PointerEvent)>,
+    pub key_up: Rc<dyn Fn(KeyboardEvent)>,
+}
+
+pub type MakeRawCanvasHandlersFn =
+    Rc<dyn Fn(SvgRef, Scope, LayoutOwnerIdentity, CanvasBounds) -> RawCanvasHandlers>;
 
 /// Shared pan / part-drag gesture bridge provided by the shell's unified
 /// workbench keyboard/pointer controller so PCB, Keymap, and Keycaps drive
@@ -58,7 +64,7 @@ pub struct CanvasGestureHost {
     pub cancel_scoped: Rc<dyn Fn(&Scope)>,
     pub begin_pan: BeginPanFn,
     pub begin_part_drag: BeginPartDragFn,
-    pub make_handlers: MakeCanvasHandlersFn,
+    pub make_raw_handlers: MakeRawCanvasHandlersFn,
 }
 
 type GeometryObserverSlot = Rc<
@@ -152,13 +158,15 @@ pub fn use_svg_surface(
     (SvgSurface { svg, surface_size }, mount)
 }
 
-pub fn wheel_handler(
+pub type WheelCoalescerSlot = Rc<RefCell<layout_camera::WheelZoomCoalescer>>;
+
+pub fn wheel_handler_with_coalescer(
+    pending: WheelCoalescerSlot,
     runtime: Rc<Runtime>,
     svg: SvgRef,
     scope: Scope,
     bounds: CanvasBounds,
 ) -> impl FnMut(WheelEvent) + Clone + 'static {
-    let pending = Rc::new(RefCell::new(layout_camera::WheelZoomCoalescer::new()));
     move |event: WheelEvent| {
         if runtime.scope().as_ref() != Some(&scope) {
             return;
@@ -663,14 +671,54 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             cam_actions,
         )
     };
-    let handlers = gesture_host.map(|host| {
-        (host.make_handlers)(
+    type HandlerFn<E> = Rc<dyn Fn(E)>;
+    fn use_slot_cb<E: 'static>(
+        slot: &Rc<RefCell<Option<RawCanvasHandlers>>>,
+        get: fn(&RawCanvasHandlers) -> HandlerFn<E>,
+    ) -> EventHandler<E> {
+        let slot = slot.clone();
+        use_callback(move |e| {
+            let f = slot.borrow().as_ref().map(get);
+            if let Some(f) = f {
+                f(e);
+            }
+        })
+    }
+    let wheel_pending: WheelCoalescerSlot =
+        use_hook(|| Rc::new(RefCell::new(layout_camera::WheelZoomCoalescer::new())));
+    let raw_slot: Rc<RefCell<Option<RawCanvasHandlers>>> = use_hook(|| Rc::new(RefCell::new(None)));
+    *raw_slot.borrow_mut() = gesture_host.map(|host| {
+        (host.make_raw_handlers)(
             svg_surface.svg.clone(),
             render_scope.clone(),
             layout_owner.clone(),
             scene_bounds.canvas_bounds(),
-            mount,
         )
+    });
+    let start_pan = use_slot_cb(&raw_slot, |h| h.start_pan.clone());
+    let move_pointer = use_slot_cb(&raw_slot, |h| h.move_pointer.clone());
+    let end_pointer = use_slot_cb(&raw_slot, |h| h.end_pointer.clone());
+    let cancel_pointer = use_slot_cb(&raw_slot, |h| h.cancel_pointer.clone());
+    let lost_capture = use_slot_cb(&raw_slot, |h| h.lost_capture.clone());
+    let keyboard = use_callback(|_| {});
+    let key_up = use_slot_cb(&raw_slot, |h| h.key_up.clone());
+    let wheel = use_callback(wheel_handler_with_coalescer(
+        wheel_pending,
+        store.runtime(),
+        svg_surface.svg.clone(),
+        render_scope.clone(),
+        scene_bounds.canvas_bounds(),
+    ));
+    let handlers = gesture_host.map(|_| CanvasEventHandlers {
+        mount,
+        start_pan,
+        move_pointer,
+        end_pointer,
+        cancel_pointer,
+        lost_capture,
+        keyboard,
+        key_up,
+        wheel,
     });
     WorkspaceCanvasOutput {
         svg: svg_surface.svg,

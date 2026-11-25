@@ -48,6 +48,11 @@ pub struct SetupGuidePreferences {
 #[derive(Clone, Copy)]
 pub struct SetupGuidePreferencesSignal(pub dioxus::prelude::Signal<Option<SetupGuidePreferences>>);
 
+/// Shared Setup Guide wiring auto-materialization error read by the Wiring step picker.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+pub struct SetupWiringError(pub dioxus::prelude::Signal<Option<String>>);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuideReveal {
     Guide,

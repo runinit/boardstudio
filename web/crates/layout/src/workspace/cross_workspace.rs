@@ -347,6 +347,8 @@ pub fn GuideControllerPickerPanel(#[props(default)] error: Option<String>) -> El
         return rsx! {};
     };
     let current_scope = store.scope.read().clone();
+    let wiring_error = try_use_context::<boardstudio_web_ui_model::setup_guide::SetupWiringError>()
+        .and_then(|slot| (slot.0)());
     rsx! {
         div {
             ControllerSetupPicker {
@@ -356,7 +358,7 @@ pub fn GuideControllerPickerPanel(#[props(default)] error: Option<String>) -> El
                 on_place: bundle.part_placement.on_place_controller,
                 enabled: bundle.part_placement.controller_placement_enabled,
                 busy: (bundle.placement_bridge.busy)(),
-                error: error.or_else(|| bundle.placement_error()),
+                error: error.or(wiring_error).or_else(|| bundle.placement_error()),
             }
         }
     }

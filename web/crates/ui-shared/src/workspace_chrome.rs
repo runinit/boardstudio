@@ -24,6 +24,7 @@ pub struct ChromeGuideSlots {
     pub active: bool,
     pub panel: Option<Element>,
     pub project_preview: Option<Element>,
+    pub empty_board: Option<Element>,
 }
 
 fn canvas_focus_handler(
@@ -169,6 +170,7 @@ pub fn WorkspaceChrome(
                         {preview}
                     } else {
                         {canvas}
+                        {guide.empty_board}
                     }
                 }
             }

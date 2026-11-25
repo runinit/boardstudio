@@ -866,7 +866,9 @@ pub(crate) fn use_canvas_selection_state(
         Workspace::Layout,
         layout_assembly_3d(),
     );
-    layout_state.observe_transform_tool_owner(transform_tool_owner);
+    use_effect(use_reactive((&transform_tool_owner,), move |(owner,)| {
+        layout_state.observe_transform_tool_owner(owner);
+    }));
 
     CanvasSelectionState {
         selected_tree_context,

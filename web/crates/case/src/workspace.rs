@@ -153,12 +153,9 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let on_show_mechanical_finding =
         on_show_mechanical_finding_handler(store, scope.clone(), &model, case_state.selection());
     let mechanical_settings = use_mechanical_settings(case_state, on_show_mechanical_finding);
-    let settings_slot = use_context_provider(|| {
-        crate::mechanical_settings::MechanicalSettingsSlot(Rc::new(std::cell::RefCell::new(
-            mechanical_settings.clone(),
-        )))
-    });
-    *settings_slot.0.borrow_mut() = mechanical_settings.clone();
+    let settings_slot =
+        boardstudio_web_ui_model::state::use_reactive_slot(mechanical_settings.clone());
+    use_context_provider(|| crate::mechanical_settings::MechanicalSettingsSlot(settings_slot));
 
     let selection = case_state.selection();
     let scene = scope

@@ -20,7 +20,7 @@ use boardstudio_model::model::EditOperation;
 #[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_model::{
     selection::SelectionAdapter,
-    setup_guide::{GuideReveal, SetupGuidePreferencesSignal, stage_readiness},
+    setup_guide::{GuideReveal, SetupGuidePreferencesSignal, SetupWiringError, stage_readiness},
     state::{SetupGuideRequest, WorkspaceState},
     use_app_store,
     wiring::PcbWiringResolution,
@@ -155,6 +155,8 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
                 guide_preferences.set(Some(next));
                 if req.start_at_project {
                     workspace.set(Workspace::Layout);
+                } else if stage == SetupGuideStage::Case {
+                    workspace.set(Workspace::Case);
                 }
                 reveal_panels(
                     GuideReveal::Guide,
@@ -171,6 +173,9 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
         {
             let prefs = read_preferences(pid);
             if prefs.open {
+                if prefs.current_stage == SetupGuideStage::Case {
+                    workspace.set(Workspace::Case);
+                }
                 reveal_panels(
                     GuideReveal::Guide,
                     objects_open,
@@ -185,7 +190,10 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
     }));
 
     let name_edit: SetupProjectNameEdit = use_setup_project_name(runtime.clone());
-    let mut setup_wiring_error = use_signal(|| None::<String>);
+    let fallback_wiring_error = use_signal(|| None::<String>);
+    let mut setup_wiring_error = try_use_context::<SetupWiringError>()
+        .map(|slot| slot.0)
+        .unwrap_or(fallback_wiring_error);
     let mut full_case_settings = use_signal(|| false);
 
     let guide_wiring_active = guide_preferences().as_ref().is_some_and(|guide| guide.open);
@@ -306,6 +314,9 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
             prefs.open = true;
             write_preferences(&prefs);
             guide_preferences.set(Some(prefs));
+            if stage != SetupGuideStage::Case {
+                full_case_settings.set(false);
+            }
             activate_stage(
                 stage,
                 workspace,
@@ -361,6 +372,8 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
     };
 
     let dismiss_guide = move |project_id: &str| {
+        let mut full_case = full_case_settings;
+        full_case.set(false);
         let mut prefs_sig = guide_preferences;
         let current = prefs_sig
             .peek()
@@ -500,6 +513,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
         active: true,
         panel: Some(panel),
         project_preview,
+        empty_board: None,
     }
 }
 

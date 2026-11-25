@@ -7,8 +7,8 @@ use boardstudio_web_case::workspace::{
     CaseGuideBasicsPanel, CaseGuideFullSettingsPanel, CaseWorkspace, use_case_workspace_state,
 };
 use boardstudio_web_layout::workspace::{
-    ExportObjects, GuideControllerPickerPanel, GuideMatrixSetupPanel, LayoutWorkspace,
-    PcbAddObjectControl, PcbCommandToolbar, use_layout_runtime_providers,
+    EmptyBoardCanvas, ExportObjects, GuideControllerPickerPanel, GuideMatrixSetupPanel,
+    LayoutWorkspace, PcbAddObjectControl, PcbCommandToolbar, use_layout_runtime_providers,
 };
 use boardstudio_web_parts::workspace::{PartsWorkspace, use_parts_workspace_state};
 use boardstudio_web_pcb::{
@@ -18,7 +18,9 @@ use boardstudio_web_pcb::{
 use boardstudio_web_ui_model::{
     Workspace,
     selection::SelectionAdapter,
-    setup_guide::{SetupGuidePreferences, SetupGuidePreferencesSignal, SetupGuideStage},
+    setup_guide::{
+        SetupGuidePreferences, SetupGuidePreferencesSignal, SetupGuideStage, SetupWiringError,
+    },
     state::{
         ActiveSelectionKind, ActiveSvgSurface, Assembly3dMode, PreferenceStorageWarning,
         SetupGuideRequest, TreeCellAnchorSlot,
@@ -87,6 +89,7 @@ fn WorkspaceRouter() -> Element {
     let guide_preferences =
         SetupGuidePreferencesSignal(use_signal(|| None::<SetupGuidePreferences>));
     use_context_provider(|| guide_preferences);
+    use_context_provider(|| SetupWiringError(use_signal(|| None::<String>)));
     let canvas_navigation = use_canvas_navigation_state();
     use_context_provider(|| canvas_navigation);
 
@@ -138,17 +141,22 @@ fn WorkspaceRouter() -> Element {
                 .as_ref()
                 .is_some_and(|prefs| prefs.current_stage == SetupGuideStage::Wiring));
     let physical_projection = (physical_setup.projection)();
-    let guide = use_setup_guide_chrome(SetupGuideChromeInput {
+    let mut guide = use_setup_guide_chrome(SetupGuideChromeInput {
         created_request,
         requested_workspace_panel,
         hide_for_layout_overlay,
         hide_for_controller_picker,
         matrix_count: layout_bundle.matrix_count,
         can_open_matrix_setup: layout_bundle.matrix_setup.can_open,
-        placing_matrix: layout_bundle.matrix_placement.placement.is_some(),
+        placing_matrix: layout_bundle.matrix_placement.placement.is_some()
+            || layout_bundle.matrix_placement.busy,
         on_open_matrix_setup: layout_bundle.matrix_setup.on_open,
         project_controls: Some(rsx! { ProjectSetupControls {} }),
-        matrix_setup: Some(rsx! { GuideMatrixSetupPanel {} }),
+        matrix_setup: layout_bundle
+            .matrix_setup
+            .projection
+            .is_some()
+            .then(|| rsx! { GuideMatrixSetupPanel {} }),
         case_basics: Some(rsx! { CaseGuideBasicsPanel {} }),
         full_case_settings_panel: Some(rsx! { CaseGuideFullSettingsPanel {} }),
         controller_picker: Some(rsx! { GuideControllerPickerPanel {} }),
@@ -159,6 +167,47 @@ fn WorkspaceRouter() -> Element {
         hardware_split: physical_projection.topology == HardwareTopology::Split,
         hardware_wired: physical_projection.transport == HardwareTransport::Wired,
     });
+    let on_empty_board_matrix = {
+        let mut ws = store.workspace;
+        let mut a3d = assembly_3d.0;
+        let open_matrix = layout_bundle.matrix_setup.on_open;
+        use_callback(move |()| {
+            ws.set(Workspace::Layout);
+            a3d.set(false);
+            open_matrix.call(());
+        })
+    };
+    if !guide.active
+        && matches!(
+            active_workspace,
+            Workspace::Layout | Workspace::Pcb | Workspace::Keymap | Workspace::Keycaps
+        )
+        && !(assembly_3d.0)()
+        && layout_bundle.matrix_count == 0
+        && layout_bundle.matrix_setup.projection.is_none()
+        && !hide_for_layout_overlay
+        && !hide_for_controller_picker
+        && let Some(snap) = store.accepted_snapshot()
+    {
+        let doc = store.resolved_document_or(&snap);
+        let board_id = runtime.model().active_board_id;
+        let has_parts =
+            !boardstudio_web_ui_model::tree::board_visible_parts(&doc, &board_id).is_empty();
+        let has_contours = snap
+            .scene
+            .board_contours
+            .iter()
+            .any(|c| c.board_id == board_id && !c.contours.is_empty());
+        if !has_parts && !has_contours {
+            guide.empty_board = Some(rsx! {
+                EmptyBoardCanvas {
+                    revision: snap.document.revision,
+                    on_matrix: on_empty_board_matrix,
+                    on_parts: actions.browse_parts,
+                }
+            });
+        }
+    }
 
     // Register shared Object palette commands and panel toggles.
     use_shell_commands(

@@ -24,7 +24,7 @@ use boardstudio_web_layout_core::{
     canonical_matrix_member, matrix_by_id, rail_drag::nudge_session_is_ready, scene_by_id,
     scene_cell_in,
 };
-use boardstudio_web_ui_model::state::{FieldPreview, FieldPreviewSource, FieldPreviewState};
+use boardstudio_web_ui_model::state::{FieldPreview, FieldPreviewSourceSlot, FieldPreviewState};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, ToggleField, format_numeric,
 };
@@ -561,13 +561,16 @@ fn TransformNumber(
     mut error: Signal<Option<String>>,
 ) -> Element {
     let preview = try_use_context::<FieldPreview>();
-    let source = try_use_context::<Option<FieldPreviewSource>>().flatten();
+    let source_slot = try_use_context::<FieldPreviewSourceSlot>();
     let shown = use_signal(Vec::<String>::new);
     let show = {
         let controller = controller.clone();
         move || {
             let mut shown = shown;
-            let (Some(p), Some(s), Some((_, ctx, _))) = (preview, &source, controller.parts())
+            let source = source_slot
+                .as_ref()
+                .and_then(FieldPreviewSourceSlot::current);
+            let (Some(p), Some(s), Some((_, ctx, _))) = (preview, source, controller.parts())
             else {
                 return;
             };

@@ -243,7 +243,7 @@ fn LayoutWorkspaceBody(
                 matrix: bundle.matrix_placement.clone(),
                 mirrored_pair: bundle.mirrored_pair.clone(),
             }),
-            interaction_version,
+            interaction_version: Some(interaction_version),
         },
         canvas_out.mount,
         keyboard,
@@ -251,9 +251,7 @@ fn LayoutWorkspaceBody(
     );
     let mut input = bundle.input;
     let layout_keyboard = handlers.keyboard;
-    use_hook(move || {
-        input.keyboard.set(Some(layout_keyboard));
-    });
+    input.keyboard.set(Some(layout_keyboard));
     use_drop(move || {
         if *input.keyboard.peek() == Some(layout_keyboard) {
             input.dispatch(CanvasEvent::ScopeChanged);
@@ -785,11 +783,11 @@ fn LayoutInspector(data: LayoutInspectorData) -> Element {
 #[component]
 fn ActiveRelationEscape(escape: EventHandler<()>) -> Element {
     let mut input = use_context::<LayoutInput>();
-    use_hook(move || {
-        input.relation_escape.set(Some(escape));
-    });
+    let latest = use_hook(|| Rc::new(std::cell::Cell::new(escape)));
+    latest.set(escape);
+    input.relation_escape.set(Some(escape));
     use_drop(move || {
-        if *input.relation_escape.peek() == Some(escape) {
+        if *input.relation_escape.peek() == Some(latest.get()) {
             input.relation_escape.set(None);
         }
     });

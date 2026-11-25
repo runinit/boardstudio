@@ -35,7 +35,11 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     canvas_navigation::CanvasNavigationState,
-    canvas_surface::{CanvasBounds, CanvasEventHandlers, CanvasGestureHost, SvgRef},
+    canvas_surface::{
+        CanvasBounds, CanvasEventHandlers, CanvasGestureHost, RawCanvasHandlers, SvgRef,
+        WheelCoalescerSlot, wheel_handler_with_coalescer,
+    },
+    layout_camera::WheelZoomCoalescer,
 };
 use dioxus::prelude::*;
 use dioxus_web::WebEventExt;
@@ -71,7 +75,7 @@ pub(crate) struct CanvasAdapter {
     pub surface: CanvasSurface,
     pub navigation: CanvasNavigationState,
     pub placement: Option<PlacementSessions>,
-    pub interaction_version: Signal<u64>,
+    pub interaction_version: Option<Signal<u64>>,
 }
 
 pub(crate) struct LayoutPointer {
@@ -96,7 +100,15 @@ pub(crate) fn use_canvas_surface(
     key_up: impl FnMut(KeyboardEvent) + Clone + 'static,
 ) -> CanvasEventHandlers {
     let (s, ver) = (&ctx.surface, ctx.interaction_version);
-    let wh = wheel_handler(s.runtime.clone(), s.svg.clone(), s.scope.clone(), s.bounds);
+    let wheel_pending: WheelCoalescerSlot =
+        use_hook(|| Rc::new(RefCell::new(WheelZoomCoalescer::new())));
+    let wh = wheel_handler_with_coalescer(
+        wheel_pending,
+        s.runtime.clone(),
+        s.svg.clone(),
+        s.scope.clone(),
+        s.bounds,
+    );
     let inp = use_context::<LayoutInput>();
     let cancel_pointer = use_cancel_callback(inp, ver, false);
     let lost_capture = use_cancel_callback(inp, ver, true);
@@ -117,7 +129,7 @@ pub(crate) fn use_canvas_surface(
 
 fn use_cancel_callback(
     inp: LayoutInput,
-    mut ver: Signal<u64>,
+    ver: Option<Signal<u64>>,
     lost: bool,
 ) -> EventHandler<PointerEvent> {
     use_callback(move |e: PointerEvent| {
@@ -132,8 +144,9 @@ fn use_cancel_callback(
                 .dispatch(ev)
                 .iter()
                 .any(|x| matches!(x, InteractionEffect::Cancel(_)))
+                && let Some(mut v) = ver
             {
-                ver += 1;
+                v += 1;
             }
         }
     })
@@ -180,12 +193,11 @@ pub(crate) fn make_canvas_gesture_host(
                 capture_canvas_drag(interaction, pointer_id, client, false, seed, &runtime, svg)
             }
         }),
-        make_handlers: Rc::new({
-            move |svg, scope, owner, bounds, mount| {
-                let wh = wheel_handler(runtime.clone(), svg.clone(), scope.clone(), bounds);
-                let cancel = |lost: bool| {
+        make_raw_handlers: Rc::new({
+            move |svg, scope, owner, bounds| {
+                let cancel = |lost: bool| -> Rc<dyn Fn(PointerEvent)> {
                     let (rt, svg_ref, sc) = (runtime.clone(), svg.clone(), scope.clone());
-                    Callback::new(move |e: PointerEvent| {
+                    Rc::new(move |e: PointerEvent| {
                         if let Some(p) = e.data().try_as_web_event()
                             && interaction.pointer() == Some(p.pointer_id())
                         {
@@ -220,19 +232,16 @@ pub(crate) fn make_canvas_gesture_host(
                     },
                     navigation: navigation.clone(),
                     placement: None,
-                    interaction_version: Signal::new(0),
+                    interaction_version: None,
                 });
                 let (c1, c2, c3) = (adapter_ctx.clone(), adapter_ctx.clone(), adapter_ctx);
-                CanvasEventHandlers {
-                    mount,
-                    start_pan: Callback::new(move |e| c1.handle_start_pan(e)),
-                    move_pointer: Callback::new(move |e| c2.handle_move(e)),
-                    end_pointer: Callback::new(move |e| c3.handle_end(e)),
+                RawCanvasHandlers {
+                    start_pan: Rc::new(move |e| c1.handle_start_pan(e)),
+                    move_pointer: Rc::new(move |e| c2.handle_move(e)),
+                    end_pointer: Rc::new(move |e| c3.handle_end(e)),
                     cancel_pointer,
                     lost_capture,
-                    keyboard: Callback::new(|_| {}),
-                    key_up: Callback::new(move |e| input.keyup(e)),
-                    wheel: Callback::new(wh),
+                    key_up: Rc::new(move |e| input.keyup(e)),
                 }
             }
         }),
@@ -730,8 +739,9 @@ impl CanvasAdapter {
             return;
         };
         s.interaction.pointer_up(id);
-        let mut ver = self.interaction_version;
-        ver += 1;
+        if let Some(mut ver) = self.interaction_version {
+            ver += 1;
+        }
         match g {
             LiveGesture::Pan(p) => {
                 self.navigation.finish_pan(
@@ -958,5 +968,3 @@ fn prevent_and_focus(ptr: &web_sys::PointerEvent, svg: &SvgRef) {
         focus_svg(s);
     }
 }
-
-pub(crate) use boardstudio_web_ui_shared::canvas_surface::wheel_handler;

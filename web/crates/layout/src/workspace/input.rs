@@ -11,9 +11,9 @@ use wasm_bindgen::JsCast;
 
 #[derive(Clone, Copy)]
 pub struct LayoutInput {
-    pub keyboard: Signal<Option<EventHandler<KeyboardEvent>>>,
-    pub cancel_placement: Signal<Option<EventHandler<CanvasMode>>>,
-    pub relation_escape: Signal<Option<EventHandler<()>>>,
+    pub keyboard: CopyValue<Option<EventHandler<KeyboardEvent>>>,
+    pub cancel_placement: CopyValue<Option<EventHandler<CanvasMode>>>,
+    pub relation_escape: CopyValue<Option<EventHandler<()>>>,
     pub menu: Signal<Option<LayoutCommandMenu>>,
     interaction: LayoutInteraction,
 }
@@ -22,9 +22,9 @@ pub fn use_layout_input() -> LayoutInput {
     let interaction = crate::canvas_interaction::use_layout_interaction();
     use_context_provider(|| interaction);
     let input = LayoutInput {
-        keyboard: use_signal(|| None),
-        cancel_placement: use_signal(|| None),
-        relation_escape: use_signal(|| None),
+        keyboard: use_hook(|| CopyValue::new(None)),
+        cancel_placement: use_hook(|| CopyValue::new(None)),
+        relation_escape: use_hook(|| CopyValue::new(None)),
         menu: use_signal(|| None),
         interaction,
     };

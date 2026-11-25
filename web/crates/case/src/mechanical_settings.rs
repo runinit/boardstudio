@@ -160,12 +160,12 @@ pub(crate) struct MechanicalSceneData {
 
 #[derive(Clone)]
 pub(crate) struct MechanicalSettingsSlot(
-    pub(crate) Rc<std::cell::RefCell<MechanicalSettingsState>>,
+    pub(crate) boardstudio_web_ui_model::state::ReactiveSlot<MechanicalSettingsState>,
 );
 
 impl MechanicalSettingsSlot {
     pub(crate) fn current(&self) -> MechanicalSettingsState {
-        self.0.borrow().clone()
+        self.0.current()
     }
 }
 
