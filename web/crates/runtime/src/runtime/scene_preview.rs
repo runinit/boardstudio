@@ -656,7 +656,7 @@ impl Runtime {
     pub(super) fn run_preview_pipeline(
         &self,
         request: PrepareExportRequest,
-        operation: u64,
+        _operation: u64,
         scope: Scope,
         source_generation: u64,
         is_current: Rc<dyn Fn() -> bool>,
@@ -675,15 +675,10 @@ impl Runtime {
         if !is_current() {
             return Err("Accepted board preview source became stale".into());
         }
-        let preview_id = format!("board-preview-{operation}");
-        let preview = self.board_preview(
-            &ArtifactRequest::PreviewPcb {
-                id: preview_id.clone(),
-                request: request.clone(),
-            },
-            &preview_id,
-        )?;
-        if preview.revision != request.expected_revision {
+        let expected_revision = request.expected_revision;
+        let preview = boardstudio_core::artifact::preview_pcb(request)
+            .map_err(|error| error.format_with_diagnostics())?;
+        if preview.revision != expected_revision {
             return Err("Core returned a board preview for another revision".into());
         }
         Ok(preview)

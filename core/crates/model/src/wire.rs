@@ -47,9 +47,7 @@ fn core_reply_identity(reply: &CoreReply) -> (&str, u64) {
         CoreReply::Preview { id, scene } | CoreReply::Scene { id, scene, .. } => {
             (id, scene.revision)
         }
-        CoreReply::ElectricalApplied { id, revision, .. }
-        | CoreReply::ElectricalHandoffProtected { id, revision, .. }
-        | CoreReply::MatrixProjections { id, revision, .. }
+        CoreReply::MatrixProjections { id, revision, .. }
         | CoreReply::Error { id, revision, .. } => (id, *revision),
     }
 }

@@ -5,21 +5,26 @@ mod module_import;
 pub mod outline;
 mod source;
 
+pub use kicad::{export as export_pcb, preview as preview_pcb};
+pub use outline::export_outline;
+
 pub use boardstudio_core_kicad_source::mechanical_extract;
 use boardstudio_core_kicad_source::{footprint_geometry, parsed_board, preview, sexpr};
 
 #[cfg(feature = "wire-json")]
-use crate::model::{ArtifactDiagnostic, ArtifactDiagnosticKind};
+use crate::model::{ArtifactDiagnostic, ArtifactDiagnosticKind, ArtifactReply, ArtifactRequest};
 pub use crate::model::{ArtifactError, ArtifactErrorCode};
 use crate::model::{
-    ArtifactReply, ArtifactRequest, CompiledFootprint, FootprintCompileJob, PartDefinition, Vec2,
+    CompiledFootprint, Contour, ExportArtifact, FootprintCompileJob, HardwareSource,
+    MechanicalExtraction, MechanicalPurposeMapping, ModuleBoard, ModuleCircuitRepair,
+    ModuleDefinition, PartDefinition, PcbPreview, Pose2, ProjectDoc, Vec2,
 };
 
-fn read_board_source(
+pub fn read_board_source(
     source: &str,
-    placement: crate::model::Pose2,
+    placement: Pose2,
     flipped: bool,
-) -> Result<crate::model::ModuleBoard, ArtifactError> {
+) -> Result<ModuleBoard, ArtifactError> {
     if !placement.at.x.is_finite() || !placement.at.y.is_finite() || !placement.rotation.is_finite()
     {
         return Err(ArtifactError::new(
@@ -32,7 +37,7 @@ fn read_board_source(
     let (profile, round_drills) =
         mechanical_extract::extract_board_source(&board, Vec2::default())?;
     Ok(crate::modules::placed(
-        crate::model::ModuleBoard {
+        ModuleBoard {
             contours: preview.contours,
             holes: preview.holes,
             thickness,
@@ -44,9 +49,72 @@ fn read_board_source(
     ))
 }
 
+pub fn import_module_board(
+    source: &str,
+    definition_id: &str,
+    name: &str,
+    provenance: HardwareSource,
+    family: String,
+    variant: String,
+    repair: Option<ModuleCircuitRepair>,
+) -> Result<ModuleDefinition, ArtifactError> {
+    module_import::import(
+        source,
+        definition_id,
+        name,
+        provenance,
+        family,
+        variant,
+        repair,
+    )
+}
+
+pub fn export_mechanical_plate(
+    document: &ProjectDoc,
+    contours: &[Contour],
+) -> Result<ExportArtifact, ArtifactError> {
+    mechanical_plate::export(document, contours)
+}
+
+pub fn extract_mechanical(
+    source: &str,
+    mappings: &[MechanicalPurposeMapping],
+    max_deviation_mm: f64,
+) -> Result<MechanicalExtraction, ArtifactError> {
+    let geometry = mechanical_extract::extract(source, mappings)?;
+    let plate_cutouts = mechanical_extract::plate_cutout_contours(&geometry, max_deviation_mm)?;
+    let clearance_envelopes = mechanical_extract::clearance_envelopes(&geometry, max_deviation_mm)?;
+    let pcb_holes = mechanical_extract::pcb_mounting_holes(&geometry)?;
+    let source_geometry = mechanical_extract::profile_source(source, mappings)?;
+    Ok(MechanicalExtraction {
+        geometry,
+        plate_cutouts,
+        clearance_envelopes,
+        pcb_holes,
+        source_geometry,
+    })
+}
+
+pub fn preview_board(source: &str, revision: u64) -> Result<PcbPreview, ArtifactError> {
+    preview::board(source, revision)
+}
+
+pub fn compile_footprints(
+    jobs: &[FootprintCompileJob],
+) -> Result<Vec<CompiledFootprint>, ArtifactError> {
+    jobs.iter().map(compile_job).collect()
+}
+
+pub fn import_footprint(
+    source: &str,
+    definition_id: &str,
+) -> Result<CompiledFootprint, ArtifactError> {
+    source::import_footprint(source, definition_id)
+}
+
 /// Handle a stateless artifact operation without touching CoreEngine history or the document.
 ///
-/// JSON entry point for native tests only; production callers use the typed [`handle`].
+/// JSON entry point for native tests and Python importers only; production callers use the typed functions above.
 #[cfg(feature = "wire-json")]
 pub fn request(json: &str) -> String {
     let reply = match boardstudio_model::wire::decode_artifact_request(json) {
@@ -80,6 +148,7 @@ pub fn request(json: &str) -> String {
     boardstudio_model::wire::encode_artifact_reply(&reply)
 }
 
+#[cfg(feature = "wire-json")]
 pub fn handle(request: ArtifactRequest) -> ArtifactReply {
     match request {
         ArtifactRequest::ReadBoardSource {
@@ -100,7 +169,7 @@ pub fn handle(request: ArtifactRequest) -> ArtifactReply {
             family,
             variant,
             repair,
-        } => match module_import::import(
+        } => match import_module_board(
             &source,
             &definition_id,
             &name,
@@ -119,7 +188,7 @@ pub fn handle(request: ArtifactRequest) -> ArtifactReply {
             id,
             document,
             contours,
-        } => match mechanical_plate::export(&document, &contours) {
+        } => match export_mechanical_plate(&document, &contours) {
             Ok(result) => ArtifactReply::ExportMechanicalPlate { id, result },
             Err(error) => ArtifactReply::Error { id, error },
         },
@@ -128,66 +197,45 @@ pub fn handle(request: ArtifactRequest) -> ArtifactReply {
             source,
             mappings,
             max_deviation_mm,
-        } => {
-            match mechanical_extract::extract(&source, &mappings).and_then(|geometry| {
-                let plate_cutouts =
-                    mechanical_extract::plate_cutout_contours(&geometry, max_deviation_mm)?;
-                let clearance_envelopes =
-                    mechanical_extract::clearance_envelopes(&geometry, max_deviation_mm)?;
-                let pcb_holes = mechanical_extract::pcb_mounting_holes(&geometry)?;
-                let source_geometry = mechanical_extract::profile_source(&source, &mappings)?;
-                Ok(crate::model::MechanicalExtraction {
-                    geometry,
-                    plate_cutouts,
-                    clearance_envelopes,
-                    pcb_holes,
-                    source_geometry,
-                })
-            }) {
-                Ok(result) => ArtifactReply::ExtractMechanical { id, result },
-                Err(error) => ArtifactReply::Error { id, error },
-            }
-        }
+        } => match extract_mechanical(&source, &mappings, max_deviation_mm) {
+            Ok(result) => ArtifactReply::ExtractMechanical { id, result },
+            Err(error) => ArtifactReply::Error { id, error },
+        },
         ArtifactRequest::PreviewBoard {
             id,
             source,
             revision,
-        } => match preview::board(&source, revision) {
+        } => match preview_board(&source, revision) {
             Ok(result) => ArtifactReply::PreviewBoard { id, result },
             Err(error) => ArtifactReply::Error { id, error },
         },
-        ArtifactRequest::CompileFootprints { id, jobs } => compile_jobs(id, jobs),
+        ArtifactRequest::CompileFootprints { id, jobs } => match compile_footprints(&jobs) {
+            Ok(result) => ArtifactReply::CompileFootprints { id, result },
+            Err(error) => ArtifactReply::Error { id, error },
+        },
         ArtifactRequest::ImportFootprint {
             id,
             definition_id,
             source,
-        } => match source::import_footprint(&source, &definition_id) {
+        } => match import_footprint(&source, &definition_id) {
             Ok(result) => ArtifactReply::ImportFootprint {
                 id,
                 result: Box::new(result),
             },
             Err(error) => ArtifactReply::Error { id, error },
         },
-        ArtifactRequest::PreviewPcb { id, request } => match kicad::preview(request) {
+        ArtifactRequest::PreviewPcb { id, request } => match preview_pcb(request) {
             Ok(result) => ArtifactReply::PreviewBoard { id, result },
             Err(error) => ArtifactReply::Error { id, error },
         },
-        ArtifactRequest::ExportPcb { id, request } => match kicad::export(request) {
+        ArtifactRequest::ExportPcb { id, request } => match export_pcb(request) {
             Ok(result) => ArtifactReply::ExportPcb { id, result },
             Err(error) => ArtifactReply::Error { id, error },
         },
-        ArtifactRequest::ExportOutline { id, request } => match outline::export_outline(request) {
+        ArtifactRequest::ExportOutline { id, request } => match export_outline(request) {
             Ok(result) => ArtifactReply::ExportOutline { id, result },
             Err(error) => ArtifactReply::Error { id, error },
         },
-    }
-}
-
-fn compile_jobs(id: String, jobs: Vec<FootprintCompileJob>) -> ArtifactReply {
-    let compiled = jobs.iter().map(compile_job).collect::<Result<Vec<_>, _>>();
-    match compiled {
-        Ok(result) => ArtifactReply::CompileFootprints { id, result },
-        Err(error) => ArtifactReply::Error { id, error },
     }
 }
 

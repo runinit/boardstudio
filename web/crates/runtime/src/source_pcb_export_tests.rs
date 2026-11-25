@@ -11,20 +11,20 @@ use boardstudio_web_host::cad_jobs::{
 
 #[test]
 fn source_pcb_nested_curve_ownership_survives_core_preparation() {
-    let reply: serde_json::Value = serde_json::from_str(&boardstudio_core::artifact::request(
-        &serde_json::json!({"id":"nested-source","kind":"read-board-source",
-            "source":r#"(kicad_pcb (general (thickness 1.6))
+    let board = boardstudio_core::artifact::read_board_source(
+        r#"(kicad_pcb (general (thickness 1.6))
                 (gr_circle (center 10 20) (end 11 20) (layer "Edge.Cuts") (tstamp island-hole))
                 (gr_circle (center 10 20) (end 20 20) (layer "Edge.Cuts") (tstamp outer))
                 (gr_circle (center 10 20) (end 12 20) (layer "Edge.Cuts") (tstamp island))
                 (gr_circle (center 10 20) (end 15 20) (layer "Edge.Cuts") (tstamp moat)))"#,
-            "placement":{"at":{"x":0,"y":0},"rotation":0},"flipped":true
-        })
-        .to_string(),
-    ))
+        boardstudio_model::model::Pose2 {
+            at: boardstudio_model::model::Vec2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+        },
+        true,
+    )
     .unwrap();
-    assert_eq!(reply["kind"], "read-board-source", "{reply}");
-    let board = &reply["result"];
+    let board = &serde_json::to_value(&board).unwrap();
     let contours = board["pcbSource"]["contours"].as_array().unwrap();
     assert_eq!(contours.len(), 4);
     let hole = contours

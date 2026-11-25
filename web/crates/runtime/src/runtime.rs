@@ -18,7 +18,7 @@ use crate::model_delivery::{
 };
 use crate::native_model_mapping::{NativeModelDeliveryState, resolve_native_model_paths};
 use crate::parts_preview::{PartsPreviewCapture, PartsPreviewSnapshot};
-use crate::physical_pcb::{artifact_reply, install_source_pcb, verify_source_digest};
+use crate::physical_pcb::{install_source_pcb, verify_source_digest};
 pub use crate::runtime_report::RuntimeNotification;
 use crate::runtime_report::{RuntimeReport, publish};
 use boardstudio_application::{
@@ -29,12 +29,12 @@ use boardstudio_core_mechanical::electrical::{
     ElectricalMode, ElectricalPlan, ElectricalPlanRequest,
 };
 use boardstudio_model::model::{
-    ArchiveReply, ArtifactReply, ArtifactRequest, Board, BoardReference, CaseAssemblyIR, CaseIR,
-    CompiledFootprint, HardwareTopology, KeycapSpec, Material, MechanicalAssembly,
-    MechanicalBuiltinProfile, MechanicalConfiguration, MechanicalExtraction, MechanicalPartProfile,
-    MechanicalPurposeMapping, MechanicalSwitchFamily, Operation, OutlineExportFormat,
-    OutlineFeature, OutlineSettings, PcbModel, PcbPreview, PrepareExportRequest,
-    PreparedCaseAssemblyIR, PreparedCaseIR, ProjectDoc, Severity,
+    ArchiveReply, Board, BoardReference, CaseAssemblyIR, CaseIR, CompiledFootprint,
+    HardwareTopology, KeycapSpec, Material, MechanicalAssembly, MechanicalBuiltinProfile,
+    MechanicalConfiguration, MechanicalExtraction, MechanicalPartProfile, MechanicalPurposeMapping,
+    MechanicalSwitchFamily, Operation, OutlineExportFormat, OutlineFeature, OutlineSettings,
+    PcbModel, PcbPreview, PrepareExportRequest, PreparedCaseAssemblyIR, PreparedCaseIR, ProjectDoc,
+    Severity,
 };
 
 use boardstudio_web_host::browser::browser_uuid;
@@ -718,40 +718,25 @@ impl Runtime {
     /// The Parts owner admits the returned definition into Session after rechecking scope.
     pub fn import_footprint(
         &self,
-        request_id: String,
+        _request_id: String,
         definition_id: String,
         source: String,
     ) -> Result<CompiledFootprint, String> {
-        let request = ArtifactRequest::ImportFootprint {
-            id: request_id,
-            definition_id,
-            source,
-        };
-        match artifact_reply(&request)? {
-            ArtifactReply::ImportFootprint { result, .. } => Ok(*result),
-            _ => Err("Unexpected KiCad artifact reply.".into()),
-        }
+        boardstudio_core::artifact::import_footprint(&source, &definition_id)
+            .map_err(|error| error.format_with_diagnostics())
     }
 
     /// Read KiCad mechanical geometry for a Parts editor draft. The caller owns the
     /// selected-definition and scope admission before applying any returned geometry.
     pub fn extract_mechanical_profile(
         &self,
-        request_id: String,
+        _request_id: String,
         source: String,
         mappings: Vec<MechanicalPurposeMapping>,
         max_deviation_mm: f64,
     ) -> Result<MechanicalExtraction, String> {
-        let request = ArtifactRequest::ExtractMechanical {
-            id: request_id,
-            source,
-            mappings,
-            max_deviation_mm,
-        };
-        match artifact_reply(&request)? {
-            ArtifactReply::ExtractMechanical { result, .. } => Ok(result),
-            _ => Err("Unexpected KiCad artifact reply.".into()),
-        }
+        boardstudio_core::artifact::extract_mechanical(&source, &mappings, max_deviation_mm)
+            .map_err(|error| error.format_with_diagnostics())
     }
 
     /// Ask the document Core to project candidate matrices with its authoritative

@@ -244,12 +244,8 @@ impl Runtime {
         if !is_current() {
             return Err("Imported board preview source changed.".into());
         }
-        let request = ArtifactRequest::PreviewBoard {
-            id: request_id.clone(),
-            source,
-            revision,
-        };
-        self.board_preview(&request, &request_id)
+        boardstudio_core::artifact::preview_board(&source, revision)
+            .map_err(|error| error.format_with_diagnostics())
     }
 
     /// Parse a routed KiCad board for the accepted reference editor before its
@@ -263,25 +259,8 @@ impl Runtime {
         if request_id.is_empty() {
             return Err("Routed-board preview request identity must not be empty".into());
         }
-        self.board_preview(
-            &ArtifactRequest::PreviewBoard {
-                id: request_id.clone(),
-                source,
-                revision,
-            },
-            &request_id,
-        )
-    }
-
-    pub(super) fn board_preview(
-        &self,
-        request: &ArtifactRequest,
-        request_id: &str,
-    ) -> Result<PcbPreview, String> {
-        match artifact_reply(request)? {
-            ArtifactReply::PreviewBoard { id, result } if id == request_id => Ok(result),
-            _ => Err("Core returned an unexpected board preview reply.".into()),
-        }
+        boardstudio_core::artifact::preview_board(&source, revision)
+            .map_err(|error| error.format_with_diagnostics())
     }
 
     pub(super) async fn load_preview_document_asset(

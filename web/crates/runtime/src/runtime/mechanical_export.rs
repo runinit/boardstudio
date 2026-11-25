@@ -236,17 +236,8 @@ impl Runtime {
             .map(|process| &process.method)
             .unwrap_or(&configuration.method);
         if matches!(plate_method, boardstudio_model::model::PlateMethod::PcbFr4) {
-            let request_id = format!("mechanical-plate-{}", operation_id.0);
-            let request = ArtifactRequest::ExportMechanicalPlate {
-                id: request_id.clone(),
-                document: document.clone(),
-                contours: contours.clone(),
-            };
-            let reply = artifact_reply(&request)?;
-            let result = match reply {
-                ArtifactReply::ExportMechanicalPlate { id, result } if id == request_id => result,
-                _ => return Err("Core returned an unexpected mechanical plate artifact.".into()),
-            };
+            let result = boardstudio_core::artifact::export_mechanical_plate(&document, &contours)
+                .map_err(|error| error.format_with_diagnostics())?;
             if result.revision != initial_snapshot.document.revision {
                 return Err("Core returned a mechanical plate for another revision.".into());
             }
@@ -357,22 +348,15 @@ impl Runtime {
                     ("svg", boardstudio_model::model::OutlineExportFormat::Svg),
                 ] {
                     let filename = format!("{part_name}.{extension}");
-                    let request_id =
-                        format!("mechanical-outline-{}-{index}-{extension}", operation_id.0);
-                    let request = ArtifactRequest::ExportOutline {
-                        id: request_id.clone(),
-                        request: boardstudio_model::model::OutlineExportRequest {
+                    let file = boardstudio_core::artifact::export_outline(
+                        boardstudio_model::model::OutlineExportRequest {
                             filename: filename.clone(),
                             board: export_board.clone(),
                             contours: outline_contours.clone(),
                             format,
                         },
-                    };
-                    let reply = artifact_reply(&request)?;
-                    let file = match reply {
-                        ArtifactReply::ExportOutline { id, result } if id == request_id => result,
-                        _ => return Err("Core returned an unexpected mechanical outline.".into()),
-                    };
+                    )
+                    .map_err(|error| error.format_with_diagnostics())?;
                     if file.filename != filename {
                         return Err("Core returned a mechanical outline under another name.".into());
                     }

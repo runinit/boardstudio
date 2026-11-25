@@ -7,9 +7,7 @@ use crate::bundled_models::model_extension;
 use crate::portable_archive::pack_files;
 use boardstudio_application::{AcceptedSnapshot, OperationId};
 use boardstudio_core_kernel::hash::sha256_hex;
-use boardstudio_model::model::{
-    ArtifactReply, ArtifactRequest, ExportTarget, PrepareExportRequest,
-};
+use boardstudio_model::model::{ExportTarget, PrepareExportRequest};
 use boardstudio_web_host::host::BrowserStore;
 use std::collections::BTreeMap;
 
@@ -24,7 +22,7 @@ pub async fn build_zip(
     is_current: impl Fn() -> Result<(), String>,
 ) -> Result<Vec<u8>, String> {
     let ExportSource {
-        operation_id,
+        operation_id: _,
         snapshot,
         store,
     } = source;
@@ -47,31 +45,22 @@ pub async fn build_zip(
         .map(|definition| definition.id.clone())
         .collect::<Vec<_>>();
     let target = ExportTarget::StandaloneFootprints { definition_ids };
-    let request_id = format!("footprints-{}", operation_id.0);
-    let request = ArtifactRequest::ExportPcb {
-        id: request_id.clone(),
-        request: PrepareExportRequest {
-            snapshot_token: snapshot.token.0.to_string(),
-            expected_revision: snapshot.document.revision,
-            document: document.clone(),
-            target,
-            contours: vec![],
-            model_paths,
-        },
-    };
     is_current()?;
-    let reply = crate::physical_pcb::artifact_reply(&request)?;
+    let exported = boardstudio_core::artifact::export_pcb(PrepareExportRequest {
+        snapshot_token: snapshot.token.0.to_string(),
+        expected_revision: snapshot.document.revision,
+        document: document.clone(),
+        target,
+        contours: vec![],
+        model_paths,
+    })
+    .map_err(|error| {
+        format!(
+            "Core rejected footprint export: {}",
+            error.format_with_diagnostics()
+        )
+    })?;
     is_current()?;
-    let exported = match reply {
-        ArtifactReply::ExportPcb { id, result } if id == request_id => result,
-        ArtifactReply::Error { id, error } if id == request_id => {
-            return Err(format!("Core rejected footprint export: {}", error.message));
-        }
-        ArtifactReply::ExportPcb { .. } | ArtifactReply::Error { .. } => {
-            return Err("Core returned footprint files for another request.".into());
-        }
-        _ => return Err("Core returned an unexpected footprint export reply.".into()),
-    };
     if exported.snapshot_token != snapshot.token.0.to_string()
         || exported.revision != snapshot.document.revision
     {

@@ -299,16 +299,6 @@ pub enum CoreReply {
         id: String,
         plan: crate::electrical::ElectricalPlan,
     },
-    ElectricalApplied {
-        id: String,
-        revision: u64,
-        document: ProjectDoc,
-    },
-    ElectricalHandoffProtected {
-        id: String,
-        revision: u64,
-        document: ProjectDoc,
-    },
     #[serde(rename = "mechanical-profile")]
     MechanicalProfile {
         id: String,
@@ -458,6 +448,15 @@ impl ArtifactError {
             diagnostics: Vec::new(),
         }
     }
+
+    pub fn format_with_diagnostics(&self) -> String {
+        let mut message = self.message.clone();
+        for diagnostic in &self.diagnostics {
+            message.push(' ');
+            message.push_str(&diagnostic.message);
+        }
+        message
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -582,10 +581,13 @@ pub struct OutlineExportRequest {
     pub format: OutlineExportFormat,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(tag = "kind", rename_all = "kebab-case"))]
-#[cfg_attr(feature = "wire-json", serde(rename_all_fields = "camelCase"))]
+#[cfg(feature = "wire-json")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ArtifactRequest {
     ReadBoardSource {
         id: String,
@@ -595,17 +597,14 @@ pub enum ArtifactRequest {
     },
     ImportModuleBoard {
         id: String,
-        #[cfg_attr(feature = "wire-json", serde(rename = "definitionId"))]
+        #[serde(rename = "definitionId")]
         definition_id: String,
         name: String,
         source: String,
         provenance: HardwareSource,
         family: String,
         variant: String,
-        #[cfg_attr(
-            feature = "wire-json",
-            serde(default, skip_serializing_if = "Option::is_none")
-        )]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         repair: Option<ModuleCircuitRepair>,
     },
     ExportMechanicalPlate {
@@ -649,10 +648,13 @@ pub enum ArtifactRequest {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "wire-json", serde(tag = "kind", rename_all = "kebab-case"))]
-#[cfg_attr(feature = "wire-json", serde(rename_all_fields = "camelCase"))]
+#[cfg(feature = "wire-json")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ArtifactReply {
     ReadBoardSource {
         id: String,
@@ -1447,4 +1449,34 @@ pub enum KeycapKeyChange {
     Color { value: Option<String> },
     Row { value: Option<u8> },
     Units { value: Option<Vec2> },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifact_error_format_with_diagnostics_appends_messages() {
+        let mut error = ArtifactError::new(ArtifactErrorCode::Validation, "Primary error.");
+        assert_eq!(error.format_with_diagnostics(), "Primary error.");
+
+        error.diagnostics.push(ArtifactDiagnostic {
+            kind: ArtifactDiagnosticKind::ParseError,
+            message: "First detail.".into(),
+            target_id: None,
+            source_start: None,
+            source_end: None,
+        });
+        error.diagnostics.push(ArtifactDiagnostic {
+            kind: ArtifactDiagnosticKind::ExportUnsupported,
+            message: "Second detail.".into(),
+            target_id: Some("part-1".into()),
+            source_start: None,
+            source_end: None,
+        });
+        assert_eq!(
+            error.format_with_diagnostics(),
+            "Primary error. First detail. Second detail."
+        );
+    }
 }
