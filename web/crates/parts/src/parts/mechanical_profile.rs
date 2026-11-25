@@ -140,9 +140,11 @@ pub(crate) mod ui {
     use boardstudio_model::model::{
         MechanicalGeometry, MechanicalPurpose, MechanicalPurposeMapping, Vec2,
     };
+    use boardstudio_web_ui_model::ScopedOwner;
     use boardstudio_web_ui_shared::inspector_fields::{
         InspectorSection, NumericField, SelectField,
     };
+    use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
     use boardstudio_web_ui_shared::ui::{
         alert::{Alert, AlertVariant},
         button::Button,
@@ -218,6 +220,12 @@ pub(crate) mod ui {
         let capture = PartsOwnerGuard::capture(&snapshot, scope, &definition.id)
             .require_scope()
             .generations(Some(selection_generation()), Some(scope_generation()));
+        // ADR-0005 document-scoped commit owner: token/revision are placeholders —
+        // the commit checks session + document + scope lineage only.
+        let save_scoped: ScopedOwner =
+            capture.scoped_owner(snapshot.token, snapshot.document.revision);
+        let commit: ScopedCommit = use_scoped_commit(runtime.clone());
+        let save_commit = commit.clone();
         let current = {
             let runtime = runtime.clone();
             move || {
@@ -390,13 +398,23 @@ pub(crate) mod ui {
                 {contours(draft, false)}
                 {contours(draft, true)}
                 if busy() { div { role: "status", Spinner {} "Loading fit geometry…" } }
-                if let Some(message) = error() { Alert { variant: AlertVariant::Destructive, "{message}" } }
+                if let Some(message) = error().or_else(|| commit.error()) { Alert { variant: AlertVariant::Destructive, "{message}" } }
                 Button { disabled: busy(), onclick: move |_| {
                     if current() {
                         let resolver = mechanical_profile_resolver(source, save_id.clone(), definition.clone(), draft());
-                        match runtime.commit("parts-mechanical-profile", resolver) {
-                            Ok(_) => on_close.call(()),
-                            Err(message) => error.set(Some(message)),
+                        // ADR-0005: the profile save resolves against whatever document is
+                        // accepted when it runs, surviving revision advances.
+                        let outcome = save_commit.commit_for_document_owner(
+                            &save_scoped,
+                            runtime.scope().as_ref(),
+                            Some(scope_generation()),
+                            Some(workspace()),
+                            "parts-mechanical-profile",
+                            None,
+                            || resolver,
+                        );
+                        if outcome.is_some_and(|result| result.is_ok()) {
+                            on_close.call(());
                         }
                     }
                 }, "Save fit profile" }

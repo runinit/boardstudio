@@ -14,8 +14,9 @@ use crate::{
 };
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
 use boardstudio_model::model::{PartDefinition, PartModel};
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{FilePickerButton, InspectorSection, TOUCH_CLS};
+use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -46,17 +47,28 @@ fn current_snapshot(
     scope_generation: u64,
     workspace: &Signal<Workspace>,
 ) -> Option<AcceptedSnapshot> {
-    let snapshot = runtime.model().accepted?;
-    owner
-        .is_current(
-            &snapshot,
-            runtime.scope(),
-            selected(),
-            Some(selection_generation),
+    let live = runtime.model().accepted?;
+    if selected() != owner.selection {
+        return None;
+    }
+    if owner
+        .selection_generation
+        .is_some_and(|generation| generation != selection_generation)
+    {
+        return None;
+    }
+    // ADR-0005: session + document + scope lineage via ScopedOwner, never the
+    // snapshot token or revision, so queued model edits resolve against
+    // whatever document is accepted when they run.
+    let scoped: ScopedOwner = owner.scoped_owner(live.token, live.document.revision);
+    scoped
+        .is_document_current(
+            runtime.scope().as_ref(),
+            Some(&live),
             Some(scope_generation),
             Some(workspace()),
         )
-        .then_some(snapshot)
+        .then_some(live)
 }
 
 fn model_resolver(
@@ -137,19 +149,6 @@ fn submit_model_transform(
     Ok(resolver)
 }
 
-/// Commit one model resolver and settle a commit-time failure onto the
-/// owner-gated error, shared by the upload, transform and remove paths.
-fn settle_model_commit(
-    runtime: &Rc<Runtime>,
-    owner: PartsOwnerGuard,
-    mut error: Signal<Option<ModelEditorMessage>>,
-    resolver: EditResolver,
-) {
-    if let Err(text) = runtime.commit("parts-component-model", resolver) {
-        error.set(Some(ModelEditorMessage { owner, text }));
-    }
-}
-
 fn submit_remove_model(
     live: bool,
     original: &PartDefinition,
@@ -210,6 +209,10 @@ pub fn ComponentModelEditor(
     let mut error = use_signal(|| None::<ModelEditorMessage>);
     let mut notice = use_signal(|| None::<ModelEditorMessage>);
     let mut uploading = use_signal(|| false);
+    // ADR-0005 model commits resolve against whatever document is accepted when
+    // they run: session + document + scope lineage, never token or revision.
+    let commit: ScopedCommit = use_scoped_commit(runtime.clone());
+    let scoped: ScopedOwner = owner.scoped_owner(snapshot.token, snapshot.document.revision);
     let alive = use_hook(|| Rc::new(Cell::new(true)));
     let request_generation = use_hook(|| Rc::new(Cell::new(0_u64)));
     use_drop({
@@ -224,11 +227,13 @@ pub fn ComponentModelEditor(
         let mut synced_binding = synced_binding;
         let mut error = error;
         let mut notice = notice;
+        let commit = commit.clone();
         move |(next,)| {
             if synced_binding() != next {
                 synced_binding.set(next);
                 error.set(None);
                 notice.set(None);
+                commit.clear_error();
             }
         }
     }));
@@ -242,7 +247,8 @@ pub fn ComponentModelEditor(
     );
     let visible_error = error()
         .filter(|message| message.owner == owner && current_owner.is_some())
-        .map(|message| message.text);
+        .map(|message| message.text)
+        .or_else(|| current_owner.as_ref().and_then(|_| commit.error()));
     let visible_notice = notice()
         .filter(|message| message.owner == owner && current_owner.is_some())
         .map(|message| message.text);
@@ -250,6 +256,8 @@ pub fn ComponentModelEditor(
     let selected_for_upload = selected;
     let runtime_for_upload = runtime.clone();
     let owner_for_upload = owner.clone();
+    let upload_commit = commit.clone();
+    let upload_scoped = scoped.clone();
     let upload_generation = request_generation.clone();
     let mut upload_model = move |file: web_sys::File| {
         if uploading()
@@ -283,6 +291,8 @@ pub fn ComponentModelEditor(
         let mut uploading = uploading;
         let mut error = error;
         let mut notice = notice;
+        let commit = upload_commit.clone();
+        let scoped = upload_scoped.clone();
         spawn_local(async move {
             let is_current = {
                 let runtime = runtime.clone();
@@ -366,7 +376,15 @@ pub fn ComponentModelEditor(
             uploading.set(false);
             error.set(None);
             notice.set(None);
-            settle_model_commit(&runtime, owner, error, resolver);
+            commit.commit_for_document_owner(
+                &scoped,
+                runtime.scope().as_ref(),
+                Some(scope_generation()),
+                Some(workspace()),
+                "parts-component-model",
+                None,
+                || resolver,
+            );
         });
     };
 
@@ -384,6 +402,8 @@ pub fn ComponentModelEditor(
     let submit_model_edit = use_callback({
         let runtime = runtime.clone();
         let owner = owner.clone();
+        let commit = commit.clone();
+        let scoped = scoped.clone();
         let original = definition.clone();
         let selected = selected;
         let asset_id = binding.as_ref().map(|model| model.asset_id.clone());
@@ -420,7 +440,15 @@ pub fn ComponentModelEditor(
                 Ok(resolver) => {
                     error.set(None);
                     notice.set(None);
-                    settle_model_commit(&runtime, owner.clone(), error, resolver);
+                    commit.commit_for_document_owner(
+                        &scoped,
+                        runtime.scope().as_ref(),
+                        Some(scope_generation()),
+                        Some(workspace()),
+                        "parts-component-model",
+                        None,
+                        || resolver,
+                    );
                 }
                 Err(message) => error.set(Some(ModelEditorMessage {
                     owner: owner.clone(),

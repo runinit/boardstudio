@@ -107,9 +107,12 @@ pub(super) fn handle_case_gesture(
         && scene.prepared.revision == scene.snapshot.document.revision;
     let settings = settings.filter(|settings| {
         settings.editable
-            && settings.identity.scope == identity.scope
-            && settings.identity.snapshot_token == identity.snapshot_token
-            && settings.identity.revision == scene.snapshot.document.revision
+            && settings.identity.scoped_owner().is_current(
+                Some(&identity.scope),
+                Some(&scene.snapshot),
+                None,
+                None,
+            )
             && identity_current
     });
     match phase {
