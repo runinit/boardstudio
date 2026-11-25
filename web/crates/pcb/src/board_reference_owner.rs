@@ -1,9 +1,7 @@
 //! Owner checks and document edits for routed-board references, shared by the Layout and
 //! Case reference panels.
 use super::pcb_board_reference;
-use super::{
-    LayoutOwnerIdentity, SelectionAdapter, active_board_scope_matches, current_layout_owner,
-};
+use super::{LayoutOwnerIdentity, SelectionAdapter, active_board_scope_matches};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_model::model::EditOperation;
@@ -17,23 +15,19 @@ pub fn board_reference_owner_is_current(
     adapter: &SelectionAdapter,
     owner: &LayoutOwnerIdentity,
 ) -> bool {
-    if !matches!(owner.workspace, Workspace::Layout | Workspace::Case)
-        || current_layout_owner(runtime, workspace, adapter) != *owner
-    {
+    if !matches!(owner.workspace, Workspace::Layout | Workspace::Case) {
         return false;
     }
-    let model = runtime.model();
-    let Some(scope) = owner.scope.as_ref() else {
+    let Some(scoped) = owner.scoped_owner() else {
         return false;
     };
-    let (Some(token), Some(revision)) = (owner.token, owner.revision) else {
-        return false;
-    };
-    if !active_board_scope_matches(&model, scope) {
-        return false;
-    }
-    crate::pcb_wiring::ready_snapshot(runtime)
-        .is_some_and(|accepted| accepted.token == token && accepted.document.revision == revision)
+    scoped.matches_model(
+        &runtime.model(),
+        runtime.scope().as_ref(),
+        Some((adapter.generation)()),
+        Some(workspace()),
+    ) && crate::pcb_wiring::ready_snapshot(runtime)
+        .is_some_and(|snapshot| scoped.matches_snapshot(&snapshot))
 }
 
 pub fn board_reference_owner_lineage_is_current(
@@ -42,18 +36,26 @@ pub fn board_reference_owner_lineage_is_current(
     adapter: &SelectionAdapter,
     owner: &LayoutOwnerIdentity,
 ) -> bool {
-    if !matches!(owner.workspace, Workspace::Layout | Workspace::Case)
-        || workspace() != owner.workspace
-        || (adapter.generation)() != owner.generation
-        || runtime.scope() != owner.scope
-    {
+    if !matches!(owner.workspace, Workspace::Layout | Workspace::Case) {
         return false;
     }
     let model = runtime.model();
-    owner
-        .scope
-        .as_ref()
-        .is_some_and(|scope| active_board_scope_matches(&model, scope))
+    owner.scope.as_ref().is_some_and(|scope| {
+        let scoped = boardstudio_web_ui_model::ScopedOwner::new(
+            scope.clone(),
+            owner
+                .token
+                .unwrap_or(boardstudio_application::SnapshotToken(0)),
+            owner.revision.unwrap_or(0),
+        )
+        .with_scope_generation(owner.generation)
+        .with_workspace(owner.workspace);
+        scoped.matches_lineage(
+            runtime.scope().as_ref(),
+            Some((adapter.generation)()),
+            Some(workspace()),
+        ) && active_board_scope_matches(&model, scope)
+    })
 }
 
 pub(crate) fn submit_board_reference_document(

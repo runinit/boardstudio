@@ -1,5 +1,5 @@
 use super::demo_projects::DEMO_PROJECTS;
-use crate::project_name::{ProjectNameOwner, ProjectNameRejection, project_name_resolver};
+use crate::project_name::{ProjectNameRejection, project_name_resolver};
 use crate::runtime::Runtime;
 use boardstudio_model::model::{PartKind, ProjectDoc};
 use boardstudio_web_host::host::UnreadableProject;
@@ -381,7 +381,9 @@ pub fn Library(
     let current_snapshot = runtime.model().accepted;
     let current = current_snapshot.as_ref().map(|s| s.document.clone());
     let current_id = current.as_ref().map(|d| d.id.clone());
-    let name_owner = current_snapshot.as_ref().map(ProjectNameOwner::from);
+    let name_owner = current_snapshot
+        .as_ref()
+        .map(boardstudio_web_ui_model::ScopedOwner::from_document);
     let tool_request = try_use_context::<ProjectToolRequest>();
     use_effect({
         let (current, rt) = (current.clone(), runtime.clone());

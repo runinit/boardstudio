@@ -141,7 +141,8 @@ pub struct PcbWiringInspectorProps {
 pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
     let editor = use_context::<EditorContext>();
     let wiring = use_context::<SharedPcbWiring>();
-    let board_failure = use_signal(|| None::<String>);
+    let board_failure =
+        boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(editor.runtime());
     let mut firmware_feedback = use_signal(|| None::<FirmwarePositionFeedback>);
     let remap_feedback = use_signal(|| None::<(String, Result<(), String>)>);
 
@@ -219,7 +220,7 @@ pub fn PcbWiringInspector(props: PcbWiringInspectorProps) -> Element {
             props,
             editor,
             wiring.on_resolve,
-            board_failure,
+            board_failure.clone(),
             remap_feedback,
             firmware_panel(props, editor, firmware_feedback, on_firmware_edit),
         )
@@ -283,7 +284,7 @@ fn board_wiring(
     props: &PcbWiringInspectorProps,
     editor: EditorContext,
     on_resolve: Callback<()>,
-    board_failure: Signal<Option<String>>,
+    board_failure: boardstudio_web_ui_shared::scoped_commit::ScopedCommit,
     mut remap_feedback: Signal<Option<(String, Result<(), String>)>>,
     firmware_controls: Element,
 ) -> Element {
@@ -349,14 +350,18 @@ fn board_wiring(
     let apply_enabled = mode::apply_plan(&props.source, &props.resolution, false).is_some();
     let commit = {
         let source = source.clone();
+        let board_failure = board_failure.clone();
         move |label: &'static str, resolver: EditResolver| {
             let runtime = editor.runtime();
-            if guard_current(editor, &runtime)
-                && current_snapshot(editor, &runtime, &source).is_some()
-            {
-                let mut board_failure = board_failure;
-                board_failure.set(runtime.commit(label, resolver).err());
-            }
+            board_failure.commit_if(
+                label,
+                None,
+                || {
+                    guard_current(editor, &runtime)
+                        && current_snapshot(editor, &runtime, &source).is_some()
+                },
+                || resolver,
+            );
         }
     };
     let on_pin = EventHandler::new({
@@ -381,7 +386,7 @@ fn board_wiring(
         }
     });
     let on_choose_controller = props.on_choose_controller;
-    let board_failure_message = board_failure();
+    let board_failure_message = board_failure.error();
     let remap = remap_feedback().filter(|(id, _)| *id == board_id);
     rsx! {
         section { class: "{WIRING_SECTION_CLS} gap-4", aria_label: "Electrical wiring",
