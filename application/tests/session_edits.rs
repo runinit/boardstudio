@@ -329,8 +329,19 @@ fn open_after_save_failure_stale_resolver_refusal_and_generation_cancel() {
         .expect("generation starts");
 
     let cancelled = rename(&mut session, "CancelledGen");
-    assert_no_settled(&cancelled);
     assert!(cancelled.effects.contains(&Effect::CancelJob { job_id }));
+    assert_eq!(
+        cancelled
+            .effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Settled { .. }))
+            .collect::<Vec<_>>(),
+        vec![&Effect::Settled {
+            operation_id: OperationId(7),
+            outcome: TerminalOutcome::Cancelled,
+        }],
+        "rename settles only the cancelled async generation job"
+    );
     assert_eq!(
         cancelled.dirty,
         COMMIT_DIRTY.union(DirtySlices::INTERACTION)
@@ -501,4 +512,65 @@ fn sync_commands_report_exact_dirty_slices() {
             .intersects(DirtySlices::DOCUMENT | DirtySlices::SCENE),
         "persisting an already-published edit never redirties document or scene"
     );
+}
+
+#[test]
+fn sync_commands_settle_cancelled_async_jobs_and_exports() {
+    let mut session = Session::new();
+    open(&mut session, 1, board_doc());
+    let scope = session.scope().unwrap();
+
+    // Explicit cancel_generation cancels and settles the active async generation op.
+    let started = session.start_generation(OperationId(10), scope.clone());
+    assert!(
+        started
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::RunGeneration { .. }))
+    );
+    let cancelled = session.cancel_generation();
+    assert_eq!(cancelled.result, Ok(()));
+    assert!(cancelled.dirty.contains(DirtySlices::INTERACTION));
+    assert!(
+        cancelled
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::CancelJob { .. }))
+    );
+    assert!(cancelled.effects.contains(&Effect::Settled {
+        operation_id: OperationId(10),
+        outcome: TerminalOutcome::Cancelled,
+    }));
+
+    // Navigate cancels and settles an in-flight async export.
+    let exporting = session.start_export(OperationId(20), scope);
+    assert!(exporting.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::RunExport {
+            operation_id: OperationId(20),
+            ..
+        }
+    )));
+    let navigated = session.navigate("alt".into(), None);
+    assert_eq!(navigated.result, Ok(()));
+    assert!(navigated.effects.contains(&Effect::CancelExport {
+        operation_id: OperationId(20),
+    }));
+    assert!(navigated.effects.contains(&Effect::Settled {
+        operation_id: OperationId(20),
+        outcome: TerminalOutcome::Cancelled,
+    }));
+
+    // Commit cancels and settles an in-flight async export.
+    let alt_scope = session.scope().unwrap();
+    let _ = session.start_export(OperationId(21), alt_scope);
+    let committed_edit = rename(&mut session, "Interrupts Export");
+    assert!(committed_edit.result.is_ok());
+    assert!(committed_edit.effects.contains(&Effect::CancelExport {
+        operation_id: OperationId(21),
+    }));
+    assert!(committed_edit.effects.contains(&Effect::Settled {
+        operation_id: OperationId(21),
+        outcome: TerminalOutcome::Cancelled,
+    }));
 }

@@ -139,11 +139,11 @@ enum MutateResult {
 /// scenes compare by `Arc` identity plus revision (commits always install a new
 /// `Arc`); small owned fields compare by value.
 struct DirtyProbe {
-    doc: Option<(usize, u64)>,
+    doc: Option<(Arc<ProjectDoc>, u64)>,
     lifecycle: Lifecycle,
     last_error: Option<String>,
-    scene: Option<usize>,
-    preview: Option<usize>,
+    scene: Option<Arc<boardstudio_model::model::SceneDelta>>,
+    preview: Option<Arc<boardstudio_model::model::SceneDelta>>,
     snap_guide: Option<SnapGuide>,
     selection: Vec<String>,
     anchor: Option<String>,
@@ -157,6 +157,14 @@ struct DirtyProbe {
     generation: GenerationStatus,
 }
 
+fn opt_arc_eq<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl DirtyProbe {
     fn scope_changed(&self, before: &DirtyProbe) -> bool {
         self.board != before.board
@@ -168,24 +176,19 @@ impl DirtyProbe {
 impl Session {
     fn dirty_probe(&self) -> DirtyProbe {
         DirtyProbe {
-            doc: self.model.accepted.as_ref().map(|snapshot| {
-                (
-                    Arc::as_ptr(&snapshot.document) as usize,
-                    snapshot.document.revision,
-                )
-            }),
+            doc: self
+                .model
+                .accepted
+                .as_ref()
+                .map(|snapshot| (snapshot.document.clone(), snapshot.document.revision)),
             lifecycle: self.model.lifecycle.clone(),
             last_error: self.model.last_error.clone(),
             scene: self
                 .model
                 .accepted
                 .as_ref()
-                .map(|snapshot| Arc::as_ptr(&snapshot.scene) as usize),
-            preview: self
-                .model
-                .display_preview
-                .as_ref()
-                .map(|preview| Arc::as_ptr(preview) as usize),
+                .map(|snapshot| snapshot.scene.clone()),
+            preview: self.model.display_preview.clone(),
             snap_guide: self.model.snap_guide.clone(),
             selection: self.model.selected_part_ids.clone(),
             anchor: self.model.selection_anchor_id.clone(),
@@ -206,14 +209,17 @@ impl Session {
 
     fn dirty_diff(before: &DirtyProbe, after: &DirtyProbe) -> DirtySlices {
         let mut dirty = DirtySlices::NONE;
-        if after.doc != before.doc
-            || after.lifecycle != before.lifecycle
-            || after.last_error != before.last_error
+        let doc_same = match (&before.doc, &after.doc) {
+            (Some((a, rev_a)), Some((b, rev_b))) => Arc::ptr_eq(a, b) && rev_a == rev_b,
+            (None, None) => true,
+            _ => false,
+        };
+        if !doc_same || after.lifecycle != before.lifecycle || after.last_error != before.last_error
         {
             dirty.insert(DirtySlices::DOCUMENT);
         }
-        if after.scene != before.scene
-            || after.preview != before.preview
+        if !opt_arc_eq(&before.scene, &after.scene)
+            || !opt_arc_eq(&before.preview, &after.preview)
             || after.snap_guide != before.snap_guide
         {
             dirty.insert(DirtySlices::SCENE);
@@ -524,8 +530,8 @@ impl Session {
                 self.model.active_board_id = board_id;
                 self.model.active_instance_id = instance_id;
                 self.invalidate_gesture(effects);
-                self.cancel_job_silent(effects);
-                self.retain_export_silent(None, effects);
+                self.cancel_job(effects);
+                self.retain_export(None, effects);
                 Ok(())
             } else {
                 Err("board or instance is not in the accepted document".into())
@@ -605,8 +611,8 @@ impl Session {
             }
             Ok(EditOutcome::Committed(CommittedScene { scene, document })) => {
                 let epoch = self.epoch();
-                self.cancel_job_silent(effects);
-                self.retain_export_silent(export_owner, effects);
+                self.cancel_job(effects);
+                self.retain_export(export_owner, effects);
                 let token = SnapshotToken(self.next_token);
                 self.next_token += 1;
                 let snapshot = AcceptedSnapshot {

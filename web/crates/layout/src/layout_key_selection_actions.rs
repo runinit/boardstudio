@@ -11,7 +11,11 @@ use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 
 use dioxus::prelude::*;
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
 
 type Cells = BTreeMap<String, Vec<(u32, u32)>>;
 
@@ -157,15 +161,28 @@ pub fn SelectedKeysActions() -> Element {
     let workspace = use_context::<WorkspaceState>().0;
     let version = use_context::<Signal<u64>>();
     let _ = version();
-    let retained = use_hook(|| Rc::new(RefCell::new(None::<(Owner, Targets)>)));
+    let retained = use_hook(|| Rc::new(RefCell::new(None::<(Owner, Targets, u64)>)));
     let commit = use_scoped_commit(runtime.clone());
+    // Track every explicit `selected_context.set(...)` (including same-context ghost
+    // re-selection) synchronously during render so `retained` is evicted before paint
+    // without depending on a post-render `use_effect` microtask.
+    let context_epoch = use_hook(|| Rc::new(Cell::new(0u64)));
+    let selection_write = use_memo({
+        let selected_context = adapter.selected_context;
+        let context_epoch = context_epoch.clone();
+        move || {
+            let _selection = selected_context.read();
+            let next = context_epoch.get().wrapping_add(1);
+            context_epoch.set(next);
+            next
+        }
+    });
+    let current_write = selection_write();
     use_effect({
-        let retained = retained.clone();
         let selected_context = adapter.selected_context;
         let commit = commit.clone();
         move || {
             let _selection = selected_context.read();
-            retained.borrow_mut().take();
             commit.clear_error();
         }
     });
@@ -174,8 +191,10 @@ pub fn SelectedKeysActions() -> Element {
     if retained
         .borrow()
         .as_ref()
-        .is_some_and(|(held_owner, captured)| {
-            current_owner.as_ref() != Some(held_owner) || !retained_is_current(&model, captured)
+        .is_some_and(|(held_owner, captured, held_write)| {
+            *held_write != current_write
+                || current_owner.as_ref() != Some(held_owner)
+                || !retained_is_current(&model, captured)
         })
     {
         retained.borrow_mut().take();
@@ -184,7 +203,8 @@ pub fn SelectedKeysActions() -> Element {
         .as_ref()
         .and_then(|current| {
             let held = retained.borrow();
-            if let Some((held_owner, held_targets)) = held.as_ref()
+            if let Some((held_owner, held_targets, held_write)) = held.as_ref()
+                && *held_write == current_write
                 && held_owner == current
                 && retained_is_current(&model, held_targets)
             {
@@ -209,17 +229,19 @@ pub fn SelectedKeysActions() -> Element {
             let current_targets = retained
                 .borrow()
                 .as_ref()
-                .filter(|(held_owner, held)| {
-                    held_owner == &current_owner && retained_is_current(&model, held)
+                .filter(|(held_owner, held, held_write)| {
+                    *held_write == current_write
+                        && held_owner == &current_owner
+                        && retained_is_current(&model, held)
                 })
-                .map(|(_, held)| held.clone())
+                .map(|(_, held, _)| held.clone())
                 .or_else(|| targets(&model, &model.selected_part_ids));
             if !topology_is_current(&model, &captured)
                 || current_targets.is_none_or(|current| current.cells != captured.cells)
             {
                 return;
             }
-            *retained.borrow_mut() = Some((current_owner.clone(), captured.clone()));
+            *retained.borrow_mut() = Some((current_owner.clone(), captured.clone(), current_write));
             let selected_ids = captured.ids.clone();
             let board_id = current_owner.scope.board_id.clone();
             let resolver = EditResolver::new("selected-keys-action", move |accepted| {

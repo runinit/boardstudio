@@ -49,8 +49,9 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
         }
     });
     let reconciling = use_hook(|| Rc::new(Cell::new(false)));
+    let last_durability_failed = use_hook(|| Rc::new(Cell::new(false)));
     use_hook({
-        let (rt, act, weak, ad, ret, mem, os, rec) = (
+        let (rt, act, weak, ad, ret, mem, os, rec, last_failed) = (
             runtime.clone(),
             active.clone(),
             Rc::downgrade(&runtime),
@@ -59,6 +60,7 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
             membership_cache.clone(),
             obs_scope.clone(),
             reconciling.clone(),
+            last_durability_failed.clone(),
         );
         move || {
             rt.subscribe(Rc::new(move |dirty: DirtySlices| {
@@ -68,14 +70,17 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
                 if dirty.contains(DirtySlices::DURABILITY) {
                     let mut dv = durability_version;
                     dv += 1;
+                    let Some(rt) = weak.upgrade() else {
+                        return;
+                    };
+                    let is_failed =
+                        rt.with_model(|m| matches!(m.durability, Durability::Failed { .. }));
+                    let was_failed = last_failed.replace(is_failed);
                     if dirty
                         .without(DirtySlices::DURABILITY | DirtySlices::STATUS)
                         .is_empty()
                     {
-                        let Some(rt) = weak.upgrade() else {
-                            return;
-                        };
-                        if rt.with_model(|m| !matches!(m.durability, Durability::Failed { .. })) {
+                        if !is_failed && !was_failed {
                             return;
                         }
                         let mut v = version;

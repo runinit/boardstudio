@@ -30,20 +30,6 @@ impl Session {
         retained: Option<OperationId>,
         effects: &mut Vec<Effect>,
     ) {
-        for operation_id in self.retain_export_silent(retained, effects) {
-            self.settle(operation_id, TerminalOutcome::Cancelled, effects);
-        }
-    }
-
-    /// Retire every export except `retained`, returning the cancelled owners
-    /// without settling them. Sync commands use this; the Wave 1–3 `submit`
-    /// shim re-emits the legacy `Cancelled` settlements.
-    pub(super) fn retain_export_silent(
-        &mut self,
-        retained: Option<OperationId>,
-        effects: &mut Vec<Effect>,
-    ) -> Vec<OperationId> {
-        let mut cancelled = Vec::new();
         for export in std::mem::take(&mut self.exports) {
             if Some(export.0) == retained {
                 self.exports.push(export);
@@ -51,23 +37,17 @@ impl Session {
                 effects.push(Effect::CancelExport {
                     operation_id: export.0,
                 });
-                cancelled.push(export.0);
+                self.settle(export.0, TerminalOutcome::Cancelled, effects);
             }
-        }
-        cancelled
-    }
-    pub(super) fn cancel_job(&mut self, effects: &mut Vec<Effect>) {
-        if let Some(operation_id) = self.cancel_job_silent(effects) {
-            self.settle(operation_id, TerminalOutcome::Cancelled, effects);
         }
     }
 
-    /// Cancel the active generation job without settling its owner.
-    pub(super) fn cancel_job_silent(&mut self, effects: &mut Vec<Effect>) -> Option<OperationId> {
-        let (job_id, operation_id, _) = self.active_job.take()?;
-        effects.push(Effect::CancelJob { job_id });
-        self.model.generation = GenerationStatus::Cancelled { job_id };
-        Some(operation_id)
+    pub(super) fn cancel_job(&mut self, effects: &mut Vec<Effect>) {
+        if let Some((job_id, operation_id, _)) = self.active_job.take() {
+            effects.push(Effect::CancelJob { job_id });
+            self.model.generation = GenerationStatus::Cancelled { job_id };
+            self.settle(operation_id, TerminalOutcome::Cancelled, effects);
+        }
     }
 
     pub fn cancel_generation(&mut self) -> CommandOutcome<()> {
@@ -76,7 +56,7 @@ impl Session {
             return self.finish_command(&before, Err("session is closed".into()), Vec::new());
         }
         let mut effects = Vec::new();
-        self.cancel_job_silent(&mut effects);
+        self.cancel_job(&mut effects);
         self.finish_command(&before, Ok(()), effects)
     }
 

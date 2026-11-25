@@ -391,7 +391,6 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
     assert!(session.read_model().gesture.is_some());
 
     let ended = session.gesture_end(1, positions(5.0), None, false);
-    assert_no_settled(&ended);
     assert!(matches!(ended.result, Ok(GestureEndOutcome::Committed(_))));
     assert!(
         ended
@@ -401,6 +400,19 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
     assert!(ended.effects.contains(&Effect::CancelExport {
         operation_id: export
     }));
+    let settled: Vec<_> = ended
+        .effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Settled { .. }))
+        .collect();
+    assert_eq!(
+        settled,
+        vec![&Effect::Settled {
+            operation_id: export,
+            outcome: boardstudio_application::TerminalOutcome::Cancelled,
+        }],
+        "drag commit settles only the interrupted async export"
+    );
     assert_eq!(
         ended.dirty,
         DirtySlices::DOCUMENT
