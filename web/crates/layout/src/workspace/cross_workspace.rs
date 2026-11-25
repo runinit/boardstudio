@@ -359,7 +359,7 @@ pub fn GuideControllerPickerPanel(#[props(default)] error: Option<String>) -> El
                 scope: current_scope,
                 selected,
                 on_place: bundle.part_placement.on_place_controller,
-                enabled: bundle.can_choose_controller,
+                enabled: bundle.part_placement.controller_placement_enabled,
                 busy: (bundle.placement_bridge.busy)(),
                 error: error.or_else(|| bundle.placement_error()),
             }

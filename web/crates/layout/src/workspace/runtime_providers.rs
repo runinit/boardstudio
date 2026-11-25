@@ -7,9 +7,7 @@ use crate::objects::{
     MirroredPairSession, ScopedTreeContext, TreeContext,
 };
 use crate::outline::{self, OutlineInspectorData, OutlineUiState};
-use crate::part_placement::{
-    self, ComponentPlacementAction, PartPlacementHost, PartPlacementSession, canvas_world_center,
-};
+use crate::part_placement::{self, PartPlacementHost, PartPlacementSession, canvas_world_center};
 use crate::workspace::canvas_adapter::{AnchorRef, make_canvas_gesture_host};
 use crate::workspace::input::{LayoutInput, focus_workbench_if_body};
 use boardstudio_application::{Durability, Lifecycle, ReadModel, Scope, SelectionMode};
@@ -32,7 +30,6 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     canvas_navigation::{CanvasNavigationState, use_canvas_navigation_state},
-    canvas_surface::CanvasGestureHost,
     panels::{WorkspacePanelSettings, pin_inspector_on_desktop},
 };
 use dioxus::prelude::*;
@@ -64,9 +61,7 @@ pub struct LayoutRuntimeBundle {
     pub outline_inspector: Option<OutlineInspectorData>,
     pub layout_target: Signal<Option<String>>,
     pub placement_bridge: LayoutPlacementBridge,
-    pub gesture_host: CanvasGestureHost,
     pub matrix_count: usize,
-    pub can_choose_controller: bool,
 }
 
 impl LayoutRuntimeBundle {
@@ -191,22 +186,22 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
                     .document
                     .matrices
                     .iter()
-                    .any(|matrix| matrix.id == created.left_matrix_id)
+                    .any(|m| m.id == created.left_matrix_id)
                 || !snapshot
                     .document
                     .matrices
                     .iter()
-                    .any(|matrix| matrix.id == created.right_matrix_id)
+                    .any(|m| m.id == created.right_matrix_id)
                 || !snapshot
                     .document
                     .layouts
                     .iter()
-                    .any(|layout| layout.id == created.left_layout_id)
+                    .any(|l| l.id == created.left_layout_id)
                 || !snapshot
                     .document
                     .layouts
                     .iter()
-                    .any(|layout| layout.id == created.right_layout_id)
+                    .any(|l| l.id == created.right_layout_id)
             {
                 return;
             }
@@ -442,15 +437,9 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         controller_placement_enabled: controller_enabled,
         controller_back,
         layout_target,
-        on_place_component: use_callback(move |action: ComponentPlacementAction| {
-            part_placement.on_place_component.call(action);
-        }),
-        on_place_controller: use_callback(move |id: String| {
-            part_placement.on_place_controller.call(id);
-        }),
-        on_choose_controller: use_callback(move |()| {
-            part_placement.on_choose_controller.call(());
-        }),
+        on_place_component: part_placement.on_place_component,
+        on_place_controller: part_placement.on_place_controller,
+        on_choose_controller: part_placement.on_choose_controller,
         on_place_assembly: on_place_matrix_assembly,
         on_board_placed: use_callback(move |()| {
             layout_state
@@ -460,7 +449,6 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
     };
     use_context_provider(|| placement_bridge);
 
-    let can_choose_controller = part_placement.controller_placement_enabled;
     let bundle = LayoutRuntimeBundle {
         input,
         layout_state,
@@ -476,9 +464,7 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         outline_inspector,
         layout_target,
         placement_bridge,
-        gesture_host,
         matrix_count,
-        can_choose_controller,
     };
     let handle =
         use_context_provider(|| LayoutRuntimeHandle(Rc::new(RefCell::new(bundle.clone()))));
@@ -553,18 +539,4 @@ fn use_layout_transient_highlights(
             FieldPreview(field_preview).clear();
         }
     }));
-}
-
-pub(crate) fn add_matrix_surface(
-    matrix_setup: MatrixSetupController,
-    mirrored_pair: MirroredPairSession,
-    guide_covering_single: bool,
-) -> Element {
-    rsx! {
-        objects::AddMatrixSurface {
-            matrix_setup,
-            mirrored_pair,
-            guide_covering_single,
-        }
-    }
 }

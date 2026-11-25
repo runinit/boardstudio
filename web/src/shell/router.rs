@@ -153,7 +153,8 @@ fn WorkspaceRouter() -> Element {
         full_case_settings_panel: Some(rsx! { CaseGuideFullSettingsPanel {} }),
         controller_picker: Some(rsx! { GuideControllerPickerPanel {} }),
         on_choose_controller: layout_bundle
-            .can_choose_controller
+            .part_placement
+            .controller_placement_enabled
             .then_some(layout_bundle.part_placement.on_choose_controller),
         hardware_split: physical_projection.topology == HardwareTopology::Split,
         hardware_wired: physical_projection.transport == HardwareTransport::Wired,

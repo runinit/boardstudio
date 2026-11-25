@@ -5,7 +5,9 @@
 //! `canvas`, `layers`, `status`, plus optional header/overlay slots).
 use crate::findings_inspector::{FindingNavigator, LayoutFindingsInspector};
 use crate::layer_dock::LayerDockOutlet;
-use crate::panels::{DockLayout, InspectorPanel, ObjectsPanel, WorkspacePanelSettings};
+use crate::panels::{
+    DockLayout, InspectorPanel, ObjectsPanel, WorkspacePanelSettings, is_compact_viewport,
+};
 use crate::ui::toolbar::{Toolbar, ToolbarButton};
 use boardstudio_web_ui_model::{
     Workspace,
@@ -30,10 +32,7 @@ fn canvas_focus_handler(
     workspace: Signal<Workspace>,
 ) -> impl FnMut(FocusEvent) + Clone + 'static {
     move |_| {
-        let compact = web_sys::window()
-            .and_then(|window| window.match_media("(max-width: 760px)").ok().flatten())
-            .is_some_and(|query| query.matches());
-        if workspace() == Workspace::Case && compact {
+        if workspace() == Workspace::Case && is_compact_viewport() {
             if objects_open() {
                 objects_open.set(false);
             }
@@ -88,7 +87,7 @@ pub fn WorkspaceChrome(
 
     let inspector_panel = if has_inspector && guide_none {
         let findings_override = navigator.as_ref().and_then(|nav| {
-            if !nav.findings_open() {
+            if !(nav.findings_open)() {
                 return None;
             }
             let scope = store.scope.read().clone()?;

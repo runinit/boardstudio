@@ -6,7 +6,7 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     inspector_fields::TextField,
     keyboard::stop_space_pan,
-    panels::{PanelMode, PanelSettings},
+    panels::{PanelMode, PanelSettings, is_compact_viewport},
     ui::{
         accordion::{Accordion, AccordionItem, AccordionTrigger},
         button::{Button, ButtonVariant},
@@ -258,18 +258,13 @@ pub fn ProjectSetupGuide(
                 } else {
                     span {}
                 }
-                if let Some(next) = next_stage {
-                    Button {
-                        variant: ButtonVariant::Default,
-                        onclick: move |_| on_stage_change.call(next),
-                        "{footer}"
-                    }
-                } else {
-                    Button {
-                        variant: ButtonVariant::Default,
-                        onclick: move |_| on_finish.call(()),
-                        "{footer}"
-                    }
+                Button {
+                    variant: ButtonVariant::Default,
+                    onclick: move |_| match next_stage {
+                        Some(next) => on_stage_change.call(next),
+                        None => on_finish.call(()),
+                    },
+                    "{footer}"
                 }
             }
         }
@@ -351,9 +346,7 @@ pub fn reveal_panels(
     mut objects_settings: Signal<PanelSettings>,
     mut inspector_settings: Signal<PanelSettings>,
 ) {
-    let compact = web_sys::window()
-        .and_then(|window| window.match_media("(max-width: 760px)").ok().flatten())
-        .is_some_and(|query| query.matches());
+    let compact = is_compact_viewport();
     let reveal = panel_reveal(intent, compact);
     if *objects_open.peek() != reveal.objects_open {
         objects_open.set(reveal.objects_open);

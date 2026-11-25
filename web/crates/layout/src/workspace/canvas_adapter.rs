@@ -553,37 +553,15 @@ impl CanvasSurface {
             && sm == SelectionMode::Replace
         {
             let cur = self.runtime.model();
-            if let Some(snap) = cur
-                .accepted
-                .filter(|_| cur.selected_part_ids.contains(&r.part_id))
-            {
-                let positions: Vec<_> = snap
-                    .document
-                    .parts
-                    .iter()
-                    .filter(|p| cur.selected_part_ids.contains(&p.id))
-                    .map(|p| Position {
-                        id: p.id.clone(),
-                        at: p.pose.at,
-                    })
-                    .collect();
-                if !positions.is_empty() {
-                    let seed = GestureSeed::PartDrag {
-                        scope: self.scope.clone(),
-                        generation: self.scope.scope_epoch,
-                        origin_mm,
-                        positions,
-                    };
-                    capture_canvas_drag(
-                        self.interaction,
-                        ptr.pointer_id(),
-                        client_point(&ptr),
-                        ptr.ctrl_key(),
-                        seed,
-                        &self.runtime,
-                        &self.svg,
-                    );
-                }
+            if cur.selected_part_ids.contains(&r.part_id) {
+                capture_selected_part_drag(
+                    self.interaction,
+                    &ptr,
+                    &self.scope,
+                    origin_mm,
+                    &self.runtime,
+                    &self.svg,
+                );
             }
         }
     }
@@ -889,6 +867,44 @@ pub(crate) fn matrix_snap_parameters(
         .iter()
         .find(|m| m.id == *matrix_id)
         .map_or((None, None), |m| (Some(m.pitch), m.edge_gap.map(|g| g.x)))
+}
+
+pub(crate) fn capture_selected_part_drag(
+    interaction: LayoutInteraction,
+    ptr: &web_sys::PointerEvent,
+    scope: &Scope,
+    origin_mm: Vec2,
+    runtime: &Rc<Runtime>,
+    svg: &SvgRef,
+) {
+    let cur = runtime.model();
+    let Some(snap) = cur.accepted else { return };
+    let positions: Vec<_> = snap
+        .document
+        .parts
+        .iter()
+        .filter(|p| cur.selected_part_ids.contains(&p.id))
+        .map(|p| Position {
+            id: p.id.clone(),
+            at: p.pose.at,
+        })
+        .collect();
+    if !positions.is_empty() {
+        capture_canvas_drag(
+            interaction,
+            ptr.pointer_id(),
+            client_point(ptr),
+            ptr.ctrl_key(),
+            GestureSeed::PartDrag {
+                scope: scope.clone(),
+                generation: scope.scope_epoch,
+                origin_mm,
+                positions,
+            },
+            runtime,
+            svg,
+        );
+    }
 }
 
 pub(crate) fn capture_canvas_drag(

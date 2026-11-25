@@ -65,9 +65,7 @@ pub(crate) fn use_clearance_assessment(
     let runtime = store.runtime();
     let navigation = try_use_context::<FindingNavigator>();
     let fallback_fit = use_signal(|| None::<KeycapsFitState>);
-    let fit_signal = navigation
-        .as_ref()
-        .map_or(fallback_fit, |nav| nav.keycaps_fit());
+    let fit_signal = navigation.as_ref().map_or(fallback_fit, |nav| nav.fit);
     let cad_scene = store.previews.cad_scene.read().clone();
     let keycaps_fit_source = current_scope
         .filter(|scope| active_board_scope_matches(model, scope))
@@ -379,7 +377,7 @@ fn navigate_keycaps_finding(
         return;
     };
     let live_mechanical_layers = current_case_layer_ids(&runtime, &scope, snapshot);
-    let fit_signal = navigator.keycaps_fit();
+    let fit_signal = navigator.fit;
     let Some(state) = fit_signal.peek().as_ref().cloned() else {
         return;
     };
@@ -418,7 +416,7 @@ fn navigate_keycaps_finding(
     let effects = admitted.effects;
     let navigation_owner = admitted.owner;
     let source_basis = if (store.workspace)() == Workspace::Keycaps {
-        navigator.svg().borrow().as_ref().and_then(|surface| {
+        navigator.svg.borrow().as_ref().and_then(|surface| {
             let rect = surface.get_bounding_client_rect();
             layout_camera_basis(
                 &snapshot.document,
@@ -430,14 +428,16 @@ fn navigate_keycaps_finding(
     } else {
         None
     };
-    navigator.set_focused_finding(focused);
-    navigator.queue_pending_layout_fit(None);
+    let mut focused_sig = navigator.focused_finding;
+    let mut pending_fit_sig = navigator.pending_layout_fit;
+    focused_sig.set(focused);
+    pending_fit_sig.set(None);
     let mut workspace = store.workspace;
-    let select_tree = navigator.routing().select_tree;
-    let case_selection = navigator.case_selection();
+    let select_tree = navigator.routing.select_tree;
+    let case_selection = navigator.case_selection;
     let mut objects_open = store.panels.objects_open;
     let mut inspect_open = store.panels.inspector_open;
-    let inspector_settings = navigator.inspector_settings();
+    let inspector_settings = navigator.inspector_settings;
     dispatch_route_with_camera_basis(effects, &request, source_basis, |effect| match effect {
         RouteAction::SetWorkspace(name) => {
             workspace.set(name);
@@ -468,7 +468,7 @@ fn navigate_keycaps_finding(
             pin_inspector_on_desktop(inspector_settings);
         }
         RouteAction::QueueLayoutFit(pending) => {
-            navigator.queue_pending_layout_fit(Some(*pending));
+            pending_fit_sig.set(Some(*pending));
         }
         RouteAction::Report(message) => {
             runtime.report(message);

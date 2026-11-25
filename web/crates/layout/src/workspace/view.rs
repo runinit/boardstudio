@@ -29,11 +29,10 @@ use crate::workspace::context_summary::{self, ContextSummary};
 use crate::workspace::cross_workspace::ExportObjects;
 use crate::workspace::input::LayoutInput;
 use crate::workspace::runtime_providers::{
-    LayoutRuntimeBundle, LayoutRuntimeHandle, add_matrix_surface, board_visible_parts,
+    LayoutRuntimeBundle, LayoutRuntimeHandle, board_visible_parts,
 };
 use crate::workspace::scene::{
-    LayoutCanvasExtras, render_layout_canvas, selected_bridge, selection_geometry_anchor,
-    split_focused_half, use_canvas_selection_state, use_outline_overlay,
+    render_layout_canvas, use_canvas_selection_state, use_outline_overlay,
 };
 use crate::workspace::selection_handlers::{
     layout_owner_is_current, tree_select_to_ui, use_command_toolbar_setup,
@@ -278,22 +277,6 @@ fn LayoutWorkspaceBody(
         canvas_out.surface_size,
         bundle.outline_inspector.as_ref(),
     );
-    let bridge = selected_bridge(&snapshot, ctx.selection.selected_tree_context.as_ref());
-    let focused_half = split_focused_half(&document, layout_state.split_focus());
-    let anchor = (!layout_state.assembly_3d()())
-        .then(|| {
-            selection_geometry_anchor(
-                &visible,
-                &scene,
-                &model.selected_part_ids,
-                canvas_out.svg.borrow().is_some(),
-                canvas_out.surface_size,
-                canvas_out.scene_bounds.width,
-                canvas_out.scene_bounds.height,
-                canvas_out.scene_bounds.view_x,
-            )
-        })
-        .flatten();
     let canvas_element = render_layout_canvas(crate::workspace::scene::LayoutCanvasInputs {
         store,
         layout_state,
@@ -306,20 +289,12 @@ fn LayoutWorkspaceBody(
         zoom_surface_size: canvas_out.surface_size,
         handlers: &handlers,
         pointer: &pointer,
-        matrix_transform_inspector: &bundle.matrix_transform_inspector,
-        matrix_placement: &bundle.matrix_placement,
-        mirrored_pair: &bundle.mirrored_pair,
-        part_placement: &bundle.part_placement,
-        outline_inspector: bundle.outline_inspector.as_ref(),
+        bundle: &bundle,
         overlay: &overlay,
         selection: &ctx.selection,
         transform_actions: &ctx.transform,
         canvas_aria_label: ctx.canvas_aria_label,
-        extras: LayoutCanvasExtras {
-            bridge,
-            focused_half,
-            anchor,
-        },
+        visible: &visible,
     });
     let pills = canvas_status_pills(
         &document,
@@ -359,11 +334,13 @@ fn LayoutWorkspaceBody(
     let objects_header_action = add_object_header_action(layout_state.add_object_menu_open());
     let layers = (!assembly_3d).then(canvas_layers);
     let objects_footer = (!assembly_3d).then(|| snap_dock(layout_state, on_snap_intent));
-    let canvas_overlay = add_matrix_surface(
-        bundle.matrix_setup.clone(),
-        bundle.mirrored_pair.clone(),
-        guide.active,
-    );
+    let canvas_overlay = rsx! {
+        objects::AddMatrixSurface {
+            matrix_setup: bundle.matrix_setup.clone(),
+            mirrored_pair: bundle.mirrored_pair.clone(),
+            guide_covering_single: guide.active,
+        }
+    };
 
     rsx! {
         WorkspaceChrome {
@@ -652,7 +629,7 @@ fn LayoutInspector(data: LayoutInspectorData) -> Element {
     let matrix_relations: Option<MatrixRelations> =
         matrix_context_relations(&model, selected_tree_context.as_ref());
     let findings_return_available = findings_nav.as_ref().is_some_and(|nav| {
-        nav.return_target()().as_ref().is_some_and(|target| {
+        (nav.return_target)().as_ref().is_some_and(|target| {
             layout_finding_return_is_current(&model, &owner, selected_tree_context.as_ref(), target)
         })
     });

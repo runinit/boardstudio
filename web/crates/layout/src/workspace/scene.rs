@@ -1,6 +1,6 @@
 //! Layout 2D SVG scene composition, rails, outline overlays, spacing ghost, and 3D toggle.
 
-use crate::canvas_interaction::{GestureSeed, LayoutInteraction, client_point};
+use crate::canvas_interaction::LayoutInteraction;
 use crate::mirrored_pair_geometry;
 use crate::objects::{
     self, LayoutSnapSettings, LayoutTransformActions, LayoutWorkspaceState, MatrixPlacementSession,
@@ -16,19 +16,20 @@ use crate::screen_scale::px_to_world;
 use crate::workspace::canvas::{
     LayoutCanvasScene, SceneHighlights, SceneLayers, SceneViewport, SpacingGhost, snap_origins,
 };
-use crate::workspace::canvas_adapter::{LayoutPointer, matrix_snap_parameters};
+use crate::workspace::canvas_adapter::{
+    LayoutPointer, capture_selected_part_drag, matrix_snap_parameters,
+};
 use crate::workspace::selection_handlers::layout_owner_is_current;
 use crate::{anchor_badge, part_rail};
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
 use boardstudio_model::model::{
-    Matrix, MatrixScene, OutlineBridge, Part, Position, ProjectDoc, SceneDelta, Vec2,
+    Matrix, MatrixScene, OutlineBridge, Part, ProjectDoc, SceneDelta, Vec2,
 };
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     finding_navigation::FocusedFinding,
     selection::{SelectionAdapter, current_tree_context},
-    spacing_ghost,
-    split_focus::{self, SplitHalf},
+    spacing_ghost, split_focus,
     state::{LayerVisibility, LayoutOwnerIdentity},
     svg_coordinates::coordinates,
     tree::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner},
@@ -54,12 +55,6 @@ pub(crate) fn polygon_points(points: &[Vec2]) -> String {
         .join(" ")
 }
 
-pub(crate) struct LayoutCanvasExtras {
-    pub bridge: Option<OutlineBridge>,
-    pub focused_half: Option<SplitHalf>,
-    pub anchor: Option<(f64, f64, f64)>,
-}
-
 pub(crate) struct LayoutCanvasInputs<'a> {
     pub store: AppStore,
     pub layout_state: LayoutWorkspaceState,
@@ -72,16 +67,12 @@ pub(crate) struct LayoutCanvasInputs<'a> {
     pub zoom_surface_size: Signal<(f64, f64)>,
     pub handlers: &'a CanvasEventHandlers,
     pub pointer: &'a LayoutPointer,
-    pub matrix_transform_inspector: &'a MatrixTransformController,
-    pub matrix_placement: &'a MatrixPlacementSession,
-    pub mirrored_pair: &'a MirroredPairSession,
-    pub part_placement: &'a PartPlacementSession,
-    pub outline_inspector: Option<&'a OutlineInspectorData>,
+    pub bundle: &'a crate::workspace::runtime_providers::LayoutRuntimeBundle,
     pub overlay: &'a OutlineOverlay,
     pub selection: &'a CanvasSelectionState,
     pub transform_actions: &'a LayoutTransformActions,
     pub canvas_aria_label: &'a str,
-    pub extras: LayoutCanvasExtras,
+    pub visible: &'a [&'a Part],
 }
 
 pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
@@ -99,13 +90,37 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
         };
     }
 
-    let LayoutCanvasExtras {
-        bridge,
-        focused_half,
-        anchor,
-    } = input.extras;
+    let bundle = input.bundle;
+    let camera = input.camera;
+    let bridge = match input
+        .selection
+        .selected_tree_context
+        .as_ref()
+        .map(|s| &s.context)
+    {
+        Some(TreeContext::Bridge {
+            board_id,
+            bridge_id,
+        }) => input
+            .snapshot
+            .scene
+            .board_outline_scenes
+            .iter()
+            .find(|scene| scene.board_id == *board_id)
+            .and_then(|scene| scene.bridges.iter().find(|b| b.id == *bridge_id)),
+        _ => None,
+    };
+    let focused_half = split_focus::has_split(&camera.canvas_source.document)
+        .then(|| (input.layout_state.split_focus())());
+    let anchor = selection_geometry_anchor(
+        input.visible,
+        &camera.canvas_source.scene,
+        &input.model.selected_part_ids,
+        input.svg.borrow().is_some(),
+        input.zoom_surface_size,
+        camera,
+    );
     let canvas_grid = &input.overlay.canvas_grid;
-    let selected_bridge = bridge.as_ref();
     let CanvasEventHandlers {
         mount,
         start_pan,
@@ -116,28 +131,28 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
         wheel,
         ..
     } = *input.handlers;
-    let camera = input.camera;
     let view_box = &camera.view_box;
     let (view_x, view_y, width, height) =
         (camera.view_x, camera.view_y, camera.width, camera.height);
     let layer_visibility = &input.store.layers;
     let runtime = input.store.runtime();
     let canvas_source = camera.canvas_source.clone();
+    let outline_inspector = bundle.outline_inspector.as_ref();
     let scene_boards = render_scene_boards(
         &runtime,
         layer_visibility,
         input.model,
         &input.snapshot.scene,
-        input.outline_inspector,
+        outline_inspector,
         input.overlay,
         input.svg,
         camera,
-        selected_bridge,
+        bridge,
     );
     let scene_previews = scene_placement_previews(
         layer_visibility,
-        input.matrix_placement,
-        input.mirrored_pair,
+        &bundle.matrix_placement,
+        &bundle.mirrored_pair,
     );
     let sel_anchor = selection_anchor(
         &runtime,
@@ -145,9 +160,8 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
         input.owner,
         input.scope,
         input.svg,
-        input.zoom_surface_size,
         camera,
-        input.matrix_transform_inspector,
+        &bundle.matrix_transform_inspector,
         input.selection,
         anchor,
         input.transform_actions,
@@ -170,14 +184,14 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
         camera,
         input.selection,
     );
-    let place_preview = placement_preview(input.part_placement, width, input.zoom_surface_size);
+    let place_preview = placement_preview(&bundle.part_placement, width, input.zoom_surface_size);
     let markers_draft = finding_marker_draft(
         &runtime,
         focused_keycaps_finding,
         input.scope,
         input.snapshot,
         input.model,
-        input.outline_inspector,
+        outline_inspector,
         input.overlay,
         input.svg,
         camera,
@@ -299,6 +313,19 @@ fn render_scene_boards(
     }
 }
 
+fn preview_cell_rects(
+    prefix: &str,
+    cells: Vec<mirrored_pair_geometry::PairPreviewCell>,
+) -> Element {
+    rsx! {
+        for cell in cells {
+            g { key: "{prefix}{cell.row}-{cell.column}", transform: "translate({cell.center.x} {cell.center.y}) rotate({cell.rotation})",
+                rect { class: "fill-primary/20 stroke-primary stroke-[0.35]", x: "{-cell.size.x / 2.0}", y: "{-cell.size.y / 2.0}", width: "{cell.size.x}", height: "{cell.size.y}", rx: "1" }
+            }
+        }
+    }
+}
+
 pub(crate) fn scene_placement_previews(
     layer_visibility: &LayerVisibility,
     matrix_placement: &MatrixPlacementSession,
@@ -307,41 +334,22 @@ pub(crate) fn scene_placement_previews(
     rsx! {
         if !(layer_visibility.hidden)().contains("Keys") {
             if let Some(active) = matrix_placement.placement.as_ref() {
-                {
-                    let cells = mirrored_pair_geometry::preview_cells(&active.scene, &active.matrix);
-                    rsx! {
-                        g {
-                            class: "pointer-events-none",
-                            "aria-label": "Matrix placement preview",
-                            transform: "translate({active.matrix.origin.x} {active.matrix.origin.y})",
-                            for cell in cells {
-                                g { key: "{cell.row}-{cell.column}", transform: "translate({cell.center.x} {cell.center.y}) rotate({cell.rotation})",
-                                    rect { class: "fill-primary/20 stroke-primary stroke-[0.35]", x: "{-cell.size.x / 2.0}", y: "{-cell.size.y / 2.0}", width: "{cell.size.x}", height: "{cell.size.y}", rx: "1" }
-                                }
-                            }
-                        }
-                    }
+                g {
+                    class: "pointer-events-none",
+                    "aria-label": "Matrix placement preview",
+                    transform: "translate({active.matrix.origin.x} {active.matrix.origin.y})",
+                    {preview_cell_rects("", mirrored_pair_geometry::preview_cells(&active.scene, &active.matrix))}
                 }
             }
             if let Some(active_pair) = mirrored_pair.placement.as_ref() {
                 {
                     let pair = &active_pair.pair;
-                    let left_cells = mirrored_pair_geometry::preview_cells(&active_pair.left_scene, &pair.matrix);
-                    let right_cells = mirrored_pair_geometry::preview_cells(&active_pair.right_scene, &pair.right_preview);
                     let line_half_height = f64::from(pair.matrix.rows) * pair.matrix.pitch.y / 2.0 + 16.0;
                     rsx! {
                         g { class: "pointer-events-none", "aria-label": "Mirrored pair placement preview", transform: "translate({pair.center.x} {pair.center.y})",
                             line { class: "stroke-primary stroke-[0.35] [stroke-dasharray:2_2]", x1: "0", x2: "0", y1: "{-line_half_height}", y2: "{line_half_height}" }
-                            for cell in left_cells {
-                                g { key: "left-{cell.row}-{cell.column}", transform: "translate({cell.center.x} {cell.center.y}) rotate({cell.rotation})",
-                                    rect { class: "fill-primary/20 stroke-primary stroke-[0.35]", x: "{-cell.size.x / 2.0}", y: "{-cell.size.y / 2.0}", width: "{cell.size.x}", height: "{cell.size.y}", rx: "1" }
-                                }
-                            }
-                            for cell in right_cells {
-                                g { key: "right-{cell.row}-{cell.column}", transform: "translate({cell.center.x} {cell.center.y}) rotate({cell.rotation})",
-                                    rect { class: "fill-primary/20 stroke-primary stroke-[0.35]", x: "{-cell.size.x / 2.0}", y: "{-cell.size.y / 2.0}", width: "{cell.size.x}", height: "{cell.size.y}", rx: "1" }
-                                }
-                            }
+                            {preview_cell_rects("left-", mirrored_pair_geometry::preview_cells(&active_pair.left_scene, &pair.matrix))}
+                            {preview_cell_rects("right-", mirrored_pair_geometry::preview_cells(&active_pair.right_scene, &pair.right_preview))}
                         }
                     }
                 }
@@ -357,7 +365,6 @@ fn selection_anchor(
     owner: &LayoutOwnerIdentity,
     scope: &Scope,
     svg: &SvgRef,
-    _zoom_surface_size: Signal<(f64, f64)>,
     camera: &SceneBounds,
     matrix_transform_inspector: &MatrixTransformController,
     selection: &CanvasSelectionState,
@@ -416,33 +423,9 @@ fn selection_anchor(
                                     }
                                     pointer.prevent_default();
                                     pointer.stop_propagation();
-                                    let Some(origin) = coordinates(&svg, &pointer, view_x, view_y, width, height) else { return; };
-                                    let current = runtime.model();
-                                    let Some(snapshot) = current.accepted else { return; };
-                                    let positions: Vec<_> = snapshot
-                                        .document
-                                        .parts
-                                        .iter()
-                                        .filter(|p| current.selected_part_ids.contains(&p.id))
-                                        .map(|p| Position { id: p.id.clone(), at: p.pose.at })
-                                        .collect();
-                                    if positions.is_empty() {
-                                        return;
+                                    if let Some(origin) = coordinates(&svg, &pointer, view_x, view_y, width, height) {
+                                        capture_selected_part_drag(arbiter, &pointer, &scope, origin, &runtime, &svg);
                                     }
-                                    crate::workspace::canvas_adapter::capture_canvas_drag(
-                                        arbiter,
-                                        pointer.pointer_id(),
-                                        client_point(&pointer),
-                                        pointer.ctrl_key(),
-                                        GestureSeed::PartDrag {
-                                            scope: scope.clone(),
-                                            generation: scope.scope_epoch,
-                                            origin_mm: origin,
-                                            positions,
-                                        },
-                                        &runtime,
-                                        &svg,
-                                    );
                                 },
                                 circle { r: "5" }
                                 path { d: "M0 -3.2v6.4M-3.2 0h6.4M-1.4 -1.8 0 -3.2l1.4 1.4M-1.4 1.8 0 3.2l1.4 -1.4M-1.8 -1.4-3.2 0l1.4 1.4M1.8 -1.4 3.2 0l-1.4 1.4" }
@@ -895,37 +878,6 @@ pub(crate) fn use_canvas_selection_state(
     }
 }
 
-pub(crate) fn split_focused_half(
-    document: &ProjectDoc,
-    split_focus: Signal<SplitHalf>,
-) -> Option<SplitHalf> {
-    if split_focus::has_split(document) {
-        Some(split_focus())
-    } else {
-        None
-    }
-}
-
-pub(crate) fn selected_bridge(
-    snapshot: &AcceptedSnapshot,
-    selected: Option<&ScopedTreeContext>,
-) -> Option<OutlineBridge> {
-    let TreeContext::Bridge {
-        board_id,
-        bridge_id,
-    } = &selected?.context
-    else {
-        return None;
-    };
-    snapshot
-        .scene
-        .board_outline_scenes
-        .iter()
-        .find(|scene| scene.board_id == *board_id)
-        .and_then(|scene| scene.bridges.iter().find(|bridge| bridge.id == *bridge_id))
-        .cloned()
-}
-
 pub(crate) struct OutlineOverlay {
     pub outline_pitch: Vec2,
     pub outline_snap_origins: Rc<Vec<outline_snapping::Origin>>,
@@ -984,16 +936,13 @@ pub(crate) fn use_outline_overlay(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn selection_geometry_anchor(
+fn selection_geometry_anchor(
     visible: &[&Part],
     scene: &SceneDelta,
     selected_ids: &[String],
     svg_mounted: bool,
     zoom_surface_size: Signal<(f64, f64)>,
-    width: f64,
-    height: f64,
-    view_x: f64,
+    camera: &SceneBounds,
 ) -> Option<(f64, f64, f64)> {
     let points: Vec<_> = visible
         .iter()
@@ -1009,6 +958,7 @@ pub(crate) fn selection_geometry_anchor(
     if points.is_empty() {
         return None;
     }
+    let (width, height, view_x) = (camera.width, camera.height, camera.view_x);
     let scale = if svg_mounted {
         let (surface_width, surface_height) = zoom_surface_size();
         (width / surface_width.max(1.0)).max(height / surface_height.max(1.0))

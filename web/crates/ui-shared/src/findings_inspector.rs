@@ -61,21 +61,21 @@ pub fn current_case_layer_ids(
 pub struct FindingNavigator {
     runtime: Rc<Runtime>,
     adapter: SelectionAdapter,
-    findings_open: Signal<bool>,
-    return_target: Signal<Option<LayoutFindingReturnTarget>>,
+    pub findings_open: Signal<bool>,
+    pub return_target: Signal<Option<LayoutFindingReturnTarget>>,
     return_focus: Signal<bool>,
     pending: Signal<Option<LayoutFindingRequest>>,
     workspace: Signal<Workspace>,
-    routing: WorkbenchActions,
+    pub routing: WorkbenchActions,
     objects_open: Signal<bool>,
     inspect_open: Signal<bool>,
-    inspector_settings: Signal<PanelSettings>,
-    case_selection: CaseTargetSelection,
-    svg: Rc<std::cell::RefCell<Option<SvgElement>>>,
+    pub inspector_settings: Signal<PanelSettings>,
+    pub case_selection: CaseTargetSelection,
+    pub svg: Rc<std::cell::RefCell<Option<SvgElement>>>,
     alive: Rc<Cell<bool>>,
-    focused_finding: Signal<Option<FocusedFinding>>,
-    fit: Signal<Option<KeycapsFitState>>,
-    pending_layout_fit: Signal<Option<PendingLayoutFit>>,
+    pub focused_finding: Signal<Option<FocusedFinding>>,
+    pub fit: Signal<Option<KeycapsFitState>>,
+    pub pending_layout_fit: Signal<Option<PendingLayoutFit>>,
 }
 
 /// Provide the shared [`FindingNavigator`] at project scope.
@@ -114,44 +114,6 @@ pub fn use_finding_navigator(
 impl FindingNavigator {
     pub fn live_owner(&self) -> LayoutOwnerIdentity {
         current_layout_owner(&self.runtime, self.workspace)
-    }
-
-    pub fn findings_open(&self) -> bool {
-        (self.findings_open)()
-    }
-
-    pub fn return_target(&self) -> Signal<Option<LayoutFindingReturnTarget>> {
-        self.return_target
-    }
-
-    pub fn svg(&self) -> Rc<std::cell::RefCell<Option<SvgElement>>> {
-        self.svg.clone()
-    }
-
-    pub fn keycaps_fit(&self) -> Signal<Option<KeycapsFitState>> {
-        self.fit
-    }
-
-    pub fn case_selection(&self) -> CaseTargetSelection {
-        self.case_selection
-    }
-
-    pub fn routing(&self) -> WorkbenchActions {
-        self.routing
-    }
-
-    pub fn inspector_settings(&self) -> Signal<PanelSettings> {
-        self.inspector_settings
-    }
-
-    pub fn set_focused_finding(&self, focused: Option<FocusedFinding>) {
-        let mut sig = self.focused_finding;
-        sig.set(focused);
-    }
-
-    pub fn queue_pending_layout_fit(&self, pending: Option<PendingLayoutFit>) {
-        let mut sig = self.pending_layout_fit;
-        sig.set(pending);
     }
 
     pub fn current_focused_finding(&self) -> Option<FocusedFinding> {
@@ -803,6 +765,8 @@ pub fn fit_selected_bridge(runtime: &Rc<Runtime>, bridge_id: Option<&str>) {
     let Some((x0, x1, y0, y1)) = points_bounds(bridge.points.iter().copied()) else {
         return;
     };
+    let visible =
+        boardstudio_web_ui_model::tree::board_visible_parts(&snap.document, &model.active_board_id);
     let board_bounds = points_bounds(
         snap.scene
             .board_contours
@@ -812,42 +776,16 @@ pub fn fit_selected_bridge(runtime: &Rc<Runtime>, bridge_id: Option<&str>) {
             .flat_map(|c| &c.points)
             .copied(),
     )
-    .or_else(|| {
-        let b = snap
-            .document
-            .boards
-            .iter()
-            .find(|b| b.id == model.active_board_id)?;
-        points_bounds(
-            snap.document
-                .parts
-                .iter()
-                .filter(|p| b.part_ids.contains(&p.id))
-                .map(|p| p.pose.at),
-        )
-    })
+    .or_else(|| boardstudio_web_ui_model::tree::visible_positions(&visible))
     .unwrap_or((x0, x1, y0, y1));
-    let viewport_bounds = snap
-        .document
-        .boards
-        .iter()
-        .find(|b| b.id == model.active_board_id)
-        .and_then(|b| {
-            points_bounds(
-                snap.document
-                    .parts
-                    .iter()
-                    .filter(|p| b.part_ids.contains(&p.id))
-                    .map(|p| {
-                        snap.scene
-                            .transforms
-                            .iter()
-                            .find(|t| t.id == p.id)
-                            .map_or(p.pose.at, |t| t.pose.at)
-                    }),
-            )
-        })
-        .unwrap_or(board_bounds);
+    let viewport_bounds = points_bounds(visible.iter().map(|p| {
+        snap.scene
+            .transforms
+            .iter()
+            .find(|t| t.id == p.id)
+            .map_or(p.pose.at, |t| t.pose.at)
+    }))
+    .unwrap_or(board_bounds);
     let (bw, bh) = (
         (x1 - x0).max(bridge.width).max(1.0),
         (y1 - y0).max(bridge.width).max(1.0),
