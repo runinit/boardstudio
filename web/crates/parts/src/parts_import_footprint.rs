@@ -18,20 +18,8 @@ pub struct ImportCapture {
 struct ImportOwner {
     owner: ScopedOwner,
     selection: Option<(Option<Scope>, String)>,
-    scope: Option<Scope>,
     view_generation: u64,
     workspace: Workspace,
-}
-
-fn import_owner(
-    snapshot: &AcceptedSnapshot,
-    scope: Option<Scope>,
-    scope_generation: u64,
-) -> (ScopedOwner, Option<Scope>) {
-    (
-        parts_document_owner(snapshot, scope.as_ref(), Some(scope_generation)),
-        scope,
-    )
 }
 
 impl ImportOwner {
@@ -43,11 +31,9 @@ impl ImportOwner {
         scope_generation: u64,
         workspace: Workspace,
     ) -> Self {
-        let (owner, scope) = import_owner(current, scope, scope_generation);
         Self {
-            owner,
+            owner: parts_document_owner(current, scope.as_ref(), Some(scope_generation)),
             selection,
-            scope,
             view_generation,
             workspace,
         }
@@ -63,9 +49,8 @@ impl ImportCapture {
         selection: Option<(Option<Scope>, String)>,
         definition_id: String,
     ) -> Self {
-        let (owner, _) = import_owner(snapshot, Some(scope.clone()), scope_generation);
         Self {
-            owner,
+            owner: parts_document_owner(snapshot, Some(&scope), Some(scope_generation)),
             selection,
             scope,
             view_generation,
@@ -143,7 +128,6 @@ mod tests {
         let owner = ImportOwner {
             owner: owner_owner,
             selection: owner_selection,
-            scope: Some(scope.clone()),
             view_generation: 3,
             workspace: Workspace::Parts,
         };
@@ -206,10 +190,9 @@ mod ui {
             let current_owner = current_owner.clone();
             move |file: web_sys::File| {
                 let Some(owner) = current_owner() else { return };
-                let Some(scope) = scope
-                    .clone()
-                    .filter(|scope| owner.scope.as_ref() == Some(scope))
-                else {
+                let Some(scope) = scope.clone().filter(|scope| {
+                    &owner.owner.scope == scope && runtime.scope().as_ref() == Some(scope)
+                }) else {
                     return;
                 };
                 if pending.peek().is_some() || owner.workspace != Workspace::Parts {

@@ -203,7 +203,7 @@ pub fn ComponentModelEditor(
     let owner = captured.owner.clone();
     let binding = initial_model(&definition);
     let synced_binding = use_signal(|| binding.clone());
-    let synced_owner = use_signal(|| owner.clone());
+    let synced_owner = use_signal(|| captured.clone());
     let mut error = use_signal(|| None::<ModelEditorMessage>);
     let mut notice = use_signal(|| None::<ModelEditorMessage>);
     let mut uploading = use_signal(|| false);
@@ -221,7 +221,7 @@ pub fn ComponentModelEditor(
             request_generation.set(request_generation.get().wrapping_add(1));
         }
     });
-    use_effect(use_reactive((&binding, &owner), {
+    use_effect(use_reactive((&binding, &captured), {
         let mut synced_binding = synced_binding;
         let mut synced_owner = synced_owner;
         let mut error = error;

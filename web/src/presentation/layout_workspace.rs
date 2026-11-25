@@ -1209,7 +1209,6 @@ pub(super) fn LayoutWorkspace() -> Element {
     let services = frame.layout_services();
 
     let ctx = use_layout_context(&frame);
-    use_context_provider(|| ctx.clone());
 
     let pointer = super::editor::canvas_adapter::build_canvas_pointer(&frame);
     let overlay = scene::use_outline_overlay(&frame);

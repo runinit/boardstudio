@@ -36,16 +36,12 @@ pub(in crate::presentation) fn CanvasStatusFooter(
 
 #[component]
 pub(super) fn FindingsButton(count: usize) -> Element {
-    let findings = try_use_context::<super::FindingNavigator>();
+    let findings = use_context::<super::FindingNavigator>();
     rsx! {
         Button { id: "m1-layout-findings-trigger", class: "ml-auto", variant: ButtonVariant::Ghost, aria_label: "Layout findings: {count}",
             button_type: "button",
             onkeydown: boardstudio_web_ui_shared::keyboard::stop_space_pan,
-            onclick: move |_| {
-                if let Some(findings) = findings.as_ref() {
-                    findings.toggle_layout_findings();
-                }
-            },
+            onclick: move |_| findings.toggle_layout_findings(),
             "Layout findings: " Badge { variant: BadgeVariant::Warning, "{count}" }
         }
     }
