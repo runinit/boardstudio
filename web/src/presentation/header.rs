@@ -15,39 +15,38 @@ use std::{cell::Cell, rc::Rc};
 
 #[component]
 fn HeaderSaveStatus(on_retry_save: EventHandler<()>) -> Element {
-    let (save_state, save_retryable) = if let Some(store) =
-        boardstudio_web_ui_model::try_use_app_store()
-    {
-        let has_document = store.document.read().is_some();
-        let durability = store.durability.read();
-        let save_state = if !has_document {
-            "ready"
-        } else {
-            super::durability_state(&durability)
-        };
-        let save_retryable = !matches!(
-            &*durability,
-            boardstudio_application::Durability::Failed { reason, .. }
-                if reason == boardstudio_web_host::host::CONFLICT
-        );
-        (save_state, save_retryable)
-    } else if let Some(runtime) = try_use_context::<Rc<crate::runtime::Runtime>>() {
-        runtime.with_model(|model| {
-            let save_state = if model.accepted.is_none() {
+    let (save_state, save_retryable) =
+        if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+            let has_document = store.document.read().is_some();
+            let durability = store.durability.read();
+            let save_state = if !has_document {
                 "ready"
             } else {
-                super::durability_state(&model.durability)
+                super::durability_state(&durability)
             };
             let save_retryable = !matches!(
-                &model.durability,
+                &*durability,
                 boardstudio_application::Durability::Failed { reason, .. }
                     if reason == boardstudio_web_host::host::CONFLICT
             );
             (save_state, save_retryable)
-        })
-    } else {
-        ("ready", true)
-    };
+        } else if let Some(runtime) = try_use_context::<Rc<crate::runtime::Runtime>>() {
+            runtime.with_model(|model| {
+                let save_state = if model.accepted.is_none() {
+                    "ready"
+                } else {
+                    super::durability_state(&model.durability)
+                };
+                let save_retryable = !matches!(
+                    &model.durability,
+                    boardstudio_application::Durability::Failed { reason, .. }
+                        if reason == boardstudio_web_host::host::CONFLICT
+                );
+                (save_state, save_retryable)
+            })
+        } else {
+            ("ready", true)
+        };
     let mut save_open = use_signal(|| false);
     rsx! {
         Popover { is_modal: false, open: save_open(), on_open_change: move |o| save_open.set(o),

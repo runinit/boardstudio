@@ -3,9 +3,7 @@ use super::editor::selection_handlers;
 mod interaction;
 use super::pcb_scene::{PcbPartHit, PcbPartPointerDown, PcbScene};
 use super::workspace_composition::{CanvasEventHandlers, SharedObjectsInput};
-use super::workspace_composition::{
-    WorkspaceInteraction, WorkspaceSurfaces, use_publish_surfaces,
-};
+use super::workspace_composition::{WorkspaceInteraction, WorkspaceSurfaces, use_publish_surfaces};
 use super::*;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_web_ui_model::{AppStore, use_app_store};
@@ -397,7 +395,11 @@ fn pcb_add_layout_owner_is_current(
     let Some(scoped) = owner.scoped_owner() else {
         return false;
     };
-    if !scoped.matches_model(&runtime.model(), runtime.scope().as_ref(), Some(workspace())) {
+    if !scoped.matches_model(
+        &runtime.model(),
+        runtime.scope().as_ref(),
+        Some(workspace()),
+    ) {
         return false;
     }
     let m = runtime.model();

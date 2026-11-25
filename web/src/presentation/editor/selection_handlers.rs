@@ -37,12 +37,7 @@ pub(in crate::presentation) fn on_selection_kind_handler(
         else {
             return;
         };
-        if !selection::workspace_owner_is_current(
-            &runtime,
-            workspace,
-            &owner,
-            expected_workspace,
-        ) {
+        if !selection::workspace_owner_is_current(&runtime, workspace, &owner, expected_workspace) {
             return;
         }
         selection_kind.set(kind);
@@ -85,12 +80,7 @@ pub(in crate::presentation) fn on_selection_kind_handler(
             }
             .into(),
         );
-        if selection::workspace_owner_is_current(
-            &runtime,
-            workspace,
-            &owner,
-            expected_workspace,
-        ) {
+        if selection::workspace_owner_is_current(&runtime, workspace, &owner, expected_workspace) {
             pin_inspector_on_desktop(inspector_panel_settings);
             objects_open.set(false);
             inspect_open.set(true);
@@ -112,12 +102,7 @@ pub(in crate::presentation) fn on_snap_intent_handler(
         else {
             return;
         };
-        if !selection::workspace_owner_is_current(
-            &runtime,
-            workspace,
-            &owner,
-            expected_workspace,
-        ) {
+        if !selection::workspace_owner_is_current(&runtime, workspace, &owner, expected_workspace) {
             return;
         }
         let mut settings = snap_settings.read().clone();

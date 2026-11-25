@@ -219,7 +219,13 @@ impl CapturedPartsOwner {
             && self
                 .selection_generation
                 .is_none_or(|generation| generation == live_selection_generation)
-            && parts_scope_is_current(&self.owner, self.scope.as_ref(), live_scope, live, workspace)
+            && parts_scope_is_current(
+                &self.owner,
+                self.scope.as_ref(),
+                live_scope,
+                live,
+                workspace,
+            )
     }
 }
 

@@ -48,14 +48,8 @@ pub(super) fn use_workspace_wiring(
         matrix_setup.on_open,
     ));
     let on_empty_board_matrix = use_callback(move |_| {
-        let Some((
-            runtime,
-            active_workspace,
-            owner_scope,
-            owner_token,
-            owner_revision,
-            on_open,
-        )) = empty_board_ctx.read().clone()
+        let Some((runtime, active_workspace, owner_scope, owner_token, owner_revision, on_open)) =
+            empty_board_ctx.read().clone()
         else {
             return;
         };

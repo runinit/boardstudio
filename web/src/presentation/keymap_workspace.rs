@@ -210,12 +210,8 @@ pub(super) fn KeymapWorkspace() -> Element {
         workspace,
         current_instance.clone(),
     );
-    let macro_actions = keymap::use_macro_operations(
-        runtime.clone(),
-        layer_source,
-        workspace,
-        current_instance,
-    );
+    let macro_actions =
+        keymap::use_macro_operations(runtime.clone(), layer_source, workspace, current_instance);
     let scope = &session.scope;
     let snapshot = &session.snapshot;
     let on_select_key = design_key_select_handler(

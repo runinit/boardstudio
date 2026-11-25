@@ -200,12 +200,7 @@ fn WorkbenchApp() -> Element {
         on_undo,
         on_redo,
         on_export,
-    } = workbench::use_workbench_header(
-        store,
-        workspace,
-        return_workspace,
-        project_browser,
-    );
+    } = workbench::use_workbench_header(store, workspace, return_workspace, project_browser);
     let layout_input = layout_input::use_layout_input();
     let current_view = (workspace(), project_browser());
     let previous_view = use_hook(|| Rc::new(Cell::new(current_view)));

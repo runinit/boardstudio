@@ -235,8 +235,11 @@ fn firmware_panel(
     on_firmware_edit: EventHandler<FirmwarePositionEditRequest>,
 ) -> Element {
     let projection = firmware_position_projection(&props.source, &props.resolution);
-    let feedback = firmware_feedback()
-        .filter(|feedback| feedback.target.is_visible(&props.source.ui_scope, &projection));
+    let feedback = firmware_feedback().filter(|feedback| {
+        feedback
+            .target
+            .is_visible(&props.source.ui_scope, &projection)
+    });
     let editable = guard_current(store, &store.runtime())
         && projection.identity.is_some()
         && !projection.keys.is_empty();
@@ -681,10 +684,7 @@ impl SharedPcbWiring {
     }
 }
 
-pub fn use_pcb_wiring_shared(
-    runtime: Rc<Runtime>,
-    enabled: bool,
-) -> SharedPcbWiring {
+pub fn use_pcb_wiring_shared(runtime: Rc<Runtime>, enabled: bool) -> SharedPcbWiring {
     let app = boardstudio_web_ui_model::store::use_app_store();
     let identity = enabled
         .then(|| {

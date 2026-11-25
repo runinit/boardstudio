@@ -144,7 +144,10 @@ mod tests {
         }
 
         #[component]
-        fn FindingReader(finding: Signal<Option<FocusedFinding>>, renders: Rc<Cell<usize>>) -> Element {
+        fn FindingReader(
+            finding: Signal<Option<FocusedFinding>>,
+            renders: Rc<Cell<usize>>,
+        ) -> Element {
             let _ = finding.read();
             renders.set(renders.get() + 1);
             rsx! {}
@@ -178,7 +181,12 @@ mod tests {
             finding: Rc::new(RefCell::new(None)),
             finding_renders: Rc::new(Cell::new(0)),
         };
-        let mut dom = VirtualDom::new_with_props(Host, HostProps { probe: probe.clone() });
+        let mut dom = VirtualDom::new_with_props(
+            Host,
+            HostProps {
+                probe: probe.clone(),
+            },
+        );
         dom.rebuild_in_place();
         settle(&mut dom);
         assert_eq!(probe.finding_renders.get(), 1);

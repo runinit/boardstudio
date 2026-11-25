@@ -133,10 +133,7 @@ pub(super) fn use_session_mounts() -> Rc<SessionMounts> {
 /// Provides session-lifetime mounts above both `RoutedWorkspace` and
 /// `DockLayout`/`WorkspaceOutlet` so published surfaces inherit them directly.
 #[component]
-pub(super) fn SessionScope(
-    mounts: ReadSignal<SessionMountsHandle>,
-    children: Element,
-) -> Element {
+pub(super) fn SessionScope(mounts: ReadSignal<SessionMountsHandle>, children: Element) -> Element {
     use_context_provider(|| mounts);
     rsx! { {children} }
 }

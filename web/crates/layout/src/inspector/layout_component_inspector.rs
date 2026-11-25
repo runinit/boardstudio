@@ -30,12 +30,7 @@ use std::{
     rc::Rc,
 };
 
-type InspectorOwnerIdentity = (
-    boardstudio_application::Scope,
-    u64,
-    String,
-    Vec<String>,
-);
+type InspectorOwnerIdentity = (boardstudio_application::Scope, u64, String, Vec<String>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutComponentInspectorOwnerKey {

@@ -79,7 +79,8 @@ pub(super) fn ExportWorkspace(
         .as_ref()
         .map(|s| s.board_id.as_str())
         .unwrap_or_default();
-    let rendered_guard = use_hook(|| Rc::new(RefCell::new(None::<(Option<Scope>, Option<SnapshotMeta>)>)));
+    let rendered_guard =
+        use_hook(|| Rc::new(RefCell::new(None::<(Option<Scope>, Option<SnapshotMeta>)>)));
     *rendered_guard.borrow_mut() = Some((scope.clone(), snap_meta));
 
     let callbacks = ExportCallbacks {
@@ -102,11 +103,7 @@ pub(super) fn ExportWorkspace(
                 .export_board_outline(OutlineExportFormat::Dxf)
         }),
         step: use_guarded_export_callback(store, rendered_guard.clone(), Runtime::export_step),
-        mechanical: use_guarded_export_callback(
-            store,
-            rendered_guard,
-            Runtime::export_mechanical,
-        ),
+        mechanical: use_guarded_export_callback(store, rendered_guard, Runtime::export_mechanical),
     };
 
     let board_name = snap

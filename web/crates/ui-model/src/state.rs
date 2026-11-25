@@ -25,10 +25,7 @@ impl LayoutOwnerIdentity {
     }
 
     pub fn lineage_owner(&self) -> Option<crate::owner::ScopedOwner> {
-        Some(
-            crate::owner::ScopedOwner::lineage(self.scope.clone()?)
-                .with_workspace(self.workspace),
-        )
+        Some(crate::owner::ScopedOwner::lineage(self.scope.clone()?).with_workspace(self.workspace))
     }
 }
 

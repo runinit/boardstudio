@@ -2,15 +2,15 @@
 #[cfg(target_arch = "wasm32")]
 use crate::runtime::Runtime;
 use boardstudio_application::{Scope, SnapshotToken};
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+use boardstudio_web_test_runtime::spawn_local;
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
     future::Future,
     rc::Rc,
 };
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(test)]
-use boardstudio_web_test_runtime::spawn_local;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::spawn_local;
 

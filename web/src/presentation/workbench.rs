@@ -228,7 +228,11 @@ pub(crate) fn use_keyboard_creation(
         };
         let lifecycle = (store.lifecycle)();
         let durability = (store.durability)();
-        let doc_meta = store.document.read().as_ref().map(|d| (d.id.clone(), d.revision));
+        let doc_meta = store
+            .document
+            .read()
+            .as_ref()
+            .map(|d| (d.id.clone(), d.revision));
         let Some(outcome) = pending.outcome.borrow().clone() else {
             return;
         };

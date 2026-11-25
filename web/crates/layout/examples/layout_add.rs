@@ -6,13 +6,13 @@ use dioxus::prelude::*;
 fn fixture() -> Element {
     use boardstudio_model::model::{Board, ProjectDoc};
     use boardstudio_web_test_runtime::project_name_test_support as support;
-    use std::rc::Rc;
     use boardstudio_web_ui_model::{
         AppStore, Workspace,
         selection::SelectionAdapter,
         state::{CompactPanelState, InstanceSelection, LayerVisibility, WorkspaceState},
         store::ShellSignals,
     };
+    use std::rc::Rc;
 
     let runtime = use_hook(support::new_runtime);
     use_context_provider(|| runtime.clone());

@@ -47,52 +47,55 @@ pub fn use_layout_findings_state(
             return_target.set(None);
         }
     }
-    use_effect(use_reactive((&pending(), &owner, &workspace(), &return_focus()), {
-        let mut pending = pending;
-        let mut focus_state = return_focus;
-        move |(request, owner, current_workspace, focus_pending)| {
-            if focus_pending {
-                focus_state.set(false);
-                let _ = focus_layout_finding_return_destination();
-            }
-            let Some(request) = request else {
-                return;
-            };
-            if current_workspace != Workspace::Layout {
-                if current_workspace != request.source.workspace {
-                    pending.set(None);
+    use_effect(use_reactive(
+        (&pending(), &owner, &workspace(), &return_focus()),
+        {
+            let mut pending = pending;
+            let mut focus_state = return_focus;
+            move |(request, owner, current_workspace, focus_pending)| {
+                if focus_pending {
+                    focus_state.set(false);
+                    let _ = focus_layout_finding_return_destination();
                 }
-                return;
-            }
-            if !source_matches_layout_owner(&request.source, &owner, true) {
-                pending.set(None);
-                return;
-            }
-            let Some(scope) = owner.scope.as_ref() else {
-                pending.set(None);
-                return;
-            };
-            let target_board =
-                boardstudio_web_ui_model::finding_navigation::target_board_id(&request.target);
-            if scope.board_id != target_board {
-                if scope.board_id != request.source.scope.board_id {
-                    pending.set(None);
+                let Some(request) = request else {
+                    return;
+                };
+                if current_workspace != Workspace::Layout {
+                    if current_workspace != request.source.workspace {
+                        pending.set(None);
+                    }
+                    return;
                 }
-                return;
-            }
-            if request.source.workspace == Workspace::Layout
-                && scope.board_id == request.source.scope.board_id
-            {
-                return;
-            }
-            if !layout_finding_is_live(&runtime.model(), &request, target_board) {
+                if !source_matches_layout_owner(&request.source, &owner, true) {
+                    pending.set(None);
+                    return;
+                }
+                let Some(scope) = owner.scope.as_ref() else {
+                    pending.set(None);
+                    return;
+                };
+                let target_board =
+                    boardstudio_web_ui_model::finding_navigation::target_board_id(&request.target);
+                if scope.board_id != target_board {
+                    if scope.board_id != request.source.scope.board_id {
+                        pending.set(None);
+                    }
+                    return;
+                }
+                if request.source.workspace == Workspace::Layout
+                    && scope.board_id == request.source.scope.board_id
+                {
+                    return;
+                }
+                if !layout_finding_is_live(&runtime.model(), &request, target_board) {
+                    pending.set(None);
+                    return;
+                }
                 pending.set(None);
-                return;
+                resume.call((request, owner));
             }
-            pending.set(None);
-            resume.call((request, owner));
-        }
-    }));
+        },
+    ));
 
     LayoutFindingsState {
         open,

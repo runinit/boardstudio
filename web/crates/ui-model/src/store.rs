@@ -78,12 +78,12 @@ mod reactive {
         Lifecycle, Scope, SelectionMode, SessionEpoch, SnapshotToken, interactions::SnapGuide,
     };
     use boardstudio_model::model::{ProjectDoc, SceneDelta};
+    use boardstudio_web_runtime::runtime::Runtime;
     #[cfg(target_arch = "wasm32")]
     use boardstudio_web_runtime::{
         case_preview::NativePreviewSnapshot, layout_viewer_source::LayoutPreviewSnapshot,
         runtime::CadScene,
     };
-    use boardstudio_web_runtime::runtime::Runtime;
     use dioxus::prelude::*;
     use std::{borrow::Cow, cell::Cell, collections::BTreeSet, rc::Rc, sync::Arc};
 
@@ -259,10 +259,7 @@ mod reactive {
         }
     }
 
-    fn set_arc_opt<T: ?Sized + 'static>(
-        mut sig: Signal<Option<PtrArc<T>>>,
-        next: Option<Arc<T>>,
-    ) {
+    fn set_arc_opt<T: ?Sized + 'static>(mut sig: Signal<Option<PtrArc<T>>>, next: Option<Arc<T>>) {
         let changed = sig
             .try_peek()
             .is_ok_and(|cur| match (cur.as_ref(), next.as_ref()) {
@@ -341,7 +338,12 @@ mod reactive {
 
             let initial_status = read_status(&runtime);
             #[cfg(target_arch = "wasm32")]
-            let (initial_cad_scene, initial_gesture_msg, initial_native_preview, initial_layout_preview) = (
+            let (
+                initial_cad_scene,
+                initial_gesture_msg,
+                initial_native_preview,
+                initial_layout_preview,
+            ) = (
                 runtime.cad_scene().map(PtrRc),
                 runtime.case_gesture_preview_message(),
                 read_native_case_preview(&runtime),
@@ -353,12 +355,12 @@ mod reactive {
             let snapshot_meta = use_signal(move || initial_meta);
             let document = use_signal(move || initial_doc);
             let resolved_document = use_memo(move || {
-                document.read().as_ref().map(|raw| {
-                    match boardstudio_application::resolved_document(&raw.0) {
+                document.read().as_ref().map(
+                    |raw| match boardstudio_application::resolved_document(&raw.0) {
                         Cow::Borrowed(_) => raw.clone(),
                         Cow::Owned(doc) => PtrArc(Arc::new(doc)),
-                    }
-                })
+                    },
+                )
             });
             let scene = use_signal(move || initial_scene);
             let display_preview = use_signal(move || initial_preview);
@@ -465,7 +467,11 @@ mod reactive {
         }
 
         pub fn toggle_export(self) {
-            let current = self.workspace.try_peek().map(|w| *w).unwrap_or(Workspace::Layout);
+            let current = self
+                .workspace
+                .try_peek()
+                .map(|w| *w)
+                .unwrap_or(Workspace::Layout);
             let next = if current == Workspace::Export {
                 self.return_workspace
                     .try_peek()
@@ -490,7 +496,8 @@ mod reactive {
             // Snapshot dirty Session fields into stack locals first so `Session`'s RefCell
             // borrow is dropped before any `Signal::try_write()`.
             let need_doc = dirty.intersects(DirtySlices::DOCUMENT | DirtySlices::SCOPE);
-            let need_scene = dirty.intersects(DirtySlices::SCENE | DirtySlices::DOCUMENT | DirtySlices::SCOPE);
+            let need_scene =
+                dirty.intersects(DirtySlices::SCENE | DirtySlices::DOCUMENT | DirtySlices::SCOPE);
             let need_selection = dirty.contains(DirtySlices::SELECTION);
             let need_camera = dirty.contains(DirtySlices::CAMERA);
             let need_scope = dirty.contains(DirtySlices::SCOPE);
@@ -530,7 +537,14 @@ mod reactive {
                     let durability = need_durability.then(|| m.durability.clone());
                     let interaction =
                         need_interaction.then(|| (m.gesture.clone(), m.generation.clone()));
-                    (doc_bundle, scene_bundle, selection, camera, durability, interaction)
+                    (
+                        doc_bundle,
+                        scene_bundle,
+                        selection,
+                        camera,
+                        durability,
+                        interaction,
+                    )
                 }))
             } else {
                 None
@@ -805,8 +819,11 @@ mod reactive {
 
             // 4. Held save + edit + release: document changes once; release ONLY updates durability!
             rt.hold_next_save();
-            rt.commit("rename", EditResolver::rename_project("rename", "Renamed".into()))
-                .unwrap();
+            rt.commit(
+                "rename",
+                EditResolver::rename_project("rename", "Renamed".into()),
+            )
+            .unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(counts.doc.get(), 2);
             assert_eq!(counts.resolved.get(), 2);
@@ -901,8 +918,11 @@ mod reactive {
             dom.rebuild_in_place();
             assert_eq!(selected_seen.get(), 0);
 
-            rt.commit("rename", EditResolver::rename_project("rename", "Next".into()))
-                .unwrap();
+            rt.commit(
+                "rename",
+                EditResolver::rename_project("rename", "Next".into()),
+            )
+            .unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(selected_seen.get(), 1);
             rt.unsubscribe();
@@ -981,8 +1001,11 @@ mod reactive {
             dom.rebuild_in_place();
 
             // 1. Rename commit
-            rt.commit("rename", EditResolver::rename_project("rename", "V2".into()))
-                .unwrap();
+            rt.commit(
+                "rename",
+                EditResolver::rename_project("rename", "V2".into()),
+            )
+            .unwrap();
             dom.render_immediate(&mut dioxus_core::NoOpMutations);
             assert_eq!(counts.doc.get(), 2);
             assert_eq!(counts.camera.get(), 1);

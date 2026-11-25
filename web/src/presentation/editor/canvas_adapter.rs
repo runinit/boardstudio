@@ -248,8 +248,9 @@ impl CanvasSurface {
             &self.owner,
             self.owner.workspace,
         ) && self.scope_ok();
-        let ok =
-            |id: i32, s: &Scope, g: u64| id == ptr && s == &self.scope && g == self.scope.scope_epoch;
+        let ok = |id: i32, s: &Scope, g: u64| {
+            id == ptr && s == &self.scope && g == self.scope.scope_epoch
+        };
         if let Some(p) = self
             .interaction
             .pan()

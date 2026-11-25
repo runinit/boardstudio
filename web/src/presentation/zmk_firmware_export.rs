@@ -117,10 +117,9 @@ pub(super) fn ExportWithWiring(
     let store = boardstudio_web_ui_model::use_app_store();
     let runtime = store.runtime();
     let model = runtime.model();
-    let source = model
-        .accepted
-        .as_ref()
-        .and_then(|snapshot| super::pcb_workspace::pcb_source(store, &model, runtime.scope(), snapshot));
+    let source = model.accepted.as_ref().and_then(|snapshot| {
+        super::pcb_workspace::pcb_source(store, &model, runtime.scope(), snapshot)
+    });
     let wiring = use_context::<super::pcb_wiring::SharedPcbWiring>();
     let zmk_firmware = super::use_export_panel_input(
         runtime,

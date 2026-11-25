@@ -23,11 +23,7 @@ impl SetupProjectNameEdit {
             .unwrap_or_else(|| accepted_name.to_owned())
     }
 
-    pub(crate) fn failure_message(
-        &self,
-        epoch: SessionEpoch,
-        project_id: &str,
-    ) -> Option<String> {
+    pub(crate) fn failure_message(&self, epoch: SessionEpoch, project_id: &str) -> Option<String> {
         self.failure
             .read()
             .as_ref()
@@ -56,9 +52,13 @@ pub(crate) fn use_setup_project_name(runtime: Rc<Runtime>) -> SetupProjectNameEd
             return;
         };
         let Some((cur_epoch, cur_id, cur_name)) = runtime.with_model(|m| {
-            m.accepted
-                .as_ref()
-                .map(|a| (a.session_epoch, a.document.id.clone(), a.document.name.clone()))
+            m.accepted.as_ref().map(|a| {
+                (
+                    a.session_epoch,
+                    a.document.id.clone(),
+                    a.document.name.clone(),
+                )
+            })
         }) else {
             draft.set(None);
             return;

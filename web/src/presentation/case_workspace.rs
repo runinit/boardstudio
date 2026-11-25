@@ -485,10 +485,11 @@ fn objects(input: ObjectsInput<'_>) -> Element {
 
 fn validate_owner(owner: &Admission) -> Option<boardstudio_application::AcceptedSnapshot> {
     let model = owner.runtime.model();
-    if !owner
-        .owner
-        .matches_model(&model, owner.runtime.scope().as_ref(), Some(Workspace::Case))
-        || !owner.instance_selection.is_current(&model)
+    if !owner.owner.matches_model(
+        &model,
+        owner.runtime.scope().as_ref(),
+        Some(Workspace::Case),
+    ) || !owner.instance_selection.is_current(&model)
     {
         return None;
     }
@@ -909,9 +910,7 @@ pub(super) struct CaseRouteInput {
 
 #[component]
 pub(super) fn CaseWorkspace(route: super::workspace_composition::CaseRoute) -> Element {
-    use super::workspace_composition::{
-        WorkspaceSurfaces, session_view, use_publish_surfaces,
-    };
+    use super::workspace_composition::{WorkspaceSurfaces, session_view, use_publish_surfaces};
     use boardstudio_web_ui_model::{Workspace, use_app_store};
 
     let store = use_app_store();

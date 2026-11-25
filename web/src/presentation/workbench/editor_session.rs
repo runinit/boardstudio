@@ -15,9 +15,8 @@ pub(in crate::presentation) mod workspace_inputs;
 #[component]
 pub(in crate::presentation) fn Editor() -> Element {
     let store = use_app_store();
-    let has_document = use_memo(move || {
-        store.scope.read().is_some() && store.snapshot_meta.read().is_some()
-    });
+    let has_document =
+        use_memo(move || store.scope.read().is_some() && store.snapshot_meta.read().is_some());
     if !has_document() {
         return rsx! {};
     }
@@ -30,13 +29,13 @@ fn EditorBody() -> Element {
     use_hook(move || {
         if store.instance_selection.0.peek().is_none()
             && let Some(pref) = store.scope.peek().as_ref().and_then(|s| {
-                s.instance_id.clone().map(|explicit_id| {
-                    instance_selection::Preference {
+                s.instance_id
+                    .clone()
+                    .map(|explicit_id| instance_selection::Preference {
                         session_epoch: s.session_epoch,
                         document_id: s.document_id.clone(),
                         explicit_id,
-                    }
-                })
+                    })
             })
         {
             let mut sig = store.instance_selection.0;
@@ -94,10 +93,8 @@ pub(in crate::presentation) fn EditorSession() -> Element {
         .into_iter()
         .flat_map(|board| board.part_ids.iter().map(String::as_str))
         .collect();
-    let visible: Vec<_> = workspace_composition::board_visible_parts(
-        &views.document,
-        &state.model.active_board_id,
-    );
+    let visible: Vec<_> =
+        workspace_composition::board_visible_parts(&views.document, &state.model.active_board_id);
     let matrices = boardstudio_web_ui_model::tree::visible_matrices(
         &views.document,
         &state.model.active_board_id,
@@ -288,8 +285,8 @@ pub(in crate::presentation) fn EditorSession() -> Element {
             }
         }
     });
-    let session_mounts = workspace_composition::SessionMountsHandle::new(
-        workspace_composition::SessionMounts {
+    let session_mounts =
+        workspace_composition::SessionMountsHandle::new(workspace_composition::SessionMounts {
             svg: cam.svg_surface.svg.clone(),
             surface_size: cam.svg_surface.zoom_surface_size,
             handlers,
@@ -304,8 +301,7 @@ pub(in crate::presentation) fn EditorSession() -> Element {
             outline_inspector: state.outline_inspector.clone(),
             layout_target: state.layout_target,
             status,
-        },
-    );
+        });
     rsx! {
         workspace_composition::SessionScope { mounts: session_mounts,
         if workspace != Workspace::Export {

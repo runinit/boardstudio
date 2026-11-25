@@ -257,22 +257,21 @@ pub fn use_matrix_placement(
         )
     });
     use_effect(use_reactive((&source, &(ctx.input.workspace)()), {
-            let c = ctx.clone();
-            move |_| {
-                let act = {
-                    let s = c.ui.peek();
-                    s.preparing
-                        .clone()
-                        .or_else(|| s.placement.as_ref().map(|p| p.owner.clone()))
-                };
-                if let Some(o) = act
-                    && !c.live(&o)
-                {
-                    c.clear();
-                }
+        let c = ctx.clone();
+        move |_| {
+            let act = {
+                let s = c.ui.peek();
+                s.preparing
+                    .clone()
+                    .or_else(|| s.placement.as_ref().map(|p| p.owner.clone()))
+            };
+            if let Some(o) = act
+                && !c.live(&o)
+            {
+                c.clear();
             }
-        },
-    ));
+        }
+    }));
 
     let on_place = use_callback({
         let c = ctx.clone();

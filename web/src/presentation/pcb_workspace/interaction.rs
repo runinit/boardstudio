@@ -14,7 +14,8 @@ pub(super) fn part_hit(
     let token = view.snapshot.token;
     let owner = view.owner.clone();
     let tree_cell_anchor = interaction.tree_cell_anchor.clone();
-    let layout_selection_kind = use_context::<super::layout_workspace::LayoutWorkspaceState>().selection_kind();
+    let layout_selection_kind =
+        use_context::<super::layout_workspace::LayoutWorkspaceState>().selection_kind();
     use_callback(move |request: pcb_scene::PcbPartHit| {
         if workspace() != Workspace::Pcb
             || request.scope != scope
@@ -111,7 +112,8 @@ pub(super) fn part_pointer_down(
         mounts.camera.width,
         mounts.camera.height,
     );
-    let layout_selection_kind = use_context::<super::layout_workspace::LayoutWorkspaceState>().selection_kind();
+    let layout_selection_kind =
+        use_context::<super::layout_workspace::LayoutWorkspaceState>().selection_kind();
     use_callback(move |request: pcb_scene::PcbPartPointerDown| {
         if request.scope != scope
             || request.token != accepted_token

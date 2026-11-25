@@ -111,9 +111,7 @@ impl ScopedCommit {
     fn matches_owner(&self, owner: &ScopedOwner, live: LiveOwner<'_>) -> bool {
         let accepted = self.runtime.model().accepted;
         match live.check {
-            OwnerCheck::Snapshot => {
-                owner.is_current(live.scope, accepted.as_ref(), live.workspace)
-            }
+            OwnerCheck::Snapshot => owner.is_current(live.scope, accepted.as_ref(), live.workspace),
             OwnerCheck::Document => {
                 owner.is_document_current(live.scope, accepted.as_ref(), live.workspace)
             }

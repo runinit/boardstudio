@@ -21,9 +21,9 @@ pub mod spacing_ghost;
 pub mod split_focus;
 pub mod state;
 pub mod store;
-pub use store::{PtrArc, PtrRc};
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 pub use store::{AppStore, try_use_app_store, use_app_store};
+pub use store::{PtrArc, PtrRc};
 pub mod transform_feedback;
 pub mod tree;
 pub mod wiring;

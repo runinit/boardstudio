@@ -21,9 +21,12 @@ pub fn board_reference_owner_is_current(
     let Some(scoped) = owner.scoped_owner() else {
         return false;
     };
-    scoped.matches_model(&runtime.model(), runtime.scope().as_ref(), Some(workspace()))
-        && crate::pcb_wiring::ready_snapshot(runtime)
-            .is_some_and(|snapshot| scoped.matches_snapshot(&snapshot))
+    scoped.matches_model(
+        &runtime.model(),
+        runtime.scope().as_ref(),
+        Some(workspace()),
+    ) && crate::pcb_wiring::ready_snapshot(runtime)
+        .is_some_and(|snapshot| scoped.matches_snapshot(&snapshot))
 }
 
 pub fn board_reference_owner_lineage_is_current(

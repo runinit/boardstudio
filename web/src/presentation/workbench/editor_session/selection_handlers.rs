@@ -36,13 +36,9 @@ pub(super) fn use_select_tree_handler(
         else {
             return;
         };
-        if request
-            .outline_action
-            .as_ref()
-            .is_some_and(|action| {
-                !outline::outline_action_is_current(action, &runtime, request.scope.scope_epoch)
-            })
-            || runtime.scope().as_ref() != Some(&request.scope)
+        if request.outline_action.as_ref().is_some_and(|action| {
+            !outline::outline_action_is_current(action, &runtime, request.scope.scope_epoch)
+        }) || runtime.scope().as_ref() != Some(&request.scope)
             || !selection::context_is_current(&runtime.model(), &request.scope, &request.context)
         {
             return;
