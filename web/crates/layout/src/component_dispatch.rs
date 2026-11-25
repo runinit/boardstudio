@@ -1,7 +1,34 @@
-use super::*;
-use boardstudio_web_ui_model::Workspace;
+use crate::companion_placement::companion_placement_projection;
+use crate::component_inspector::layout_component_edits::{self as edits, ComponentPositionAxis};
+use crate::component_inspector::mirrored_half_projection;
+use crate::inspector::{self, LayoutComponentInspectorAction};
+use crate::objects::{self, ComponentInspectorDrafts};
+use crate::runtime::Runtime;
+use crate::selection::{self, SelectionAdapter};
+use boardstudio_application::ReadModel;
+use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
+use boardstudio_model::model::{CompanionPlacementTarget, PartAnchorValueChange};
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use dioxus::prelude::*;
+use std::rc::Rc;
 
-pub(crate) fn layout_component_inspector_owner_key(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InspectorField {
+    X,
+    Y,
+    Margin,
+    Layout,
+    Constraint,
+    RemoveConstraint,
+    MirroredHalfState,
+    PartMirror,
+    PartAnchorValue,
+    PartAnchorFollow,
+    PartAnchorPick,
+    PartAnchorDetach,
+}
+
+pub fn layout_component_inspector_owner_key(
     model: &ReadModel,
     workspace: Workspace,
     selected: Option<&objects::ScopedTreeContext>,
@@ -34,28 +61,26 @@ pub(crate) fn layout_component_inspector_owner_key(
     })
 }
 
-pub(crate) fn layout_component_inspector_owner_is_current(
+pub fn layout_component_inspector_owner_is_current(
     runtime: &Runtime,
     workspace: Signal<Workspace>,
     adapter: &SelectionAdapter,
-    layout_owner: &LayoutOwnerIdentity,
     lifetime: &inspector::LayoutComponentInspectorLifetime,
     owner: &inspector::LayoutComponentInspectorOwner,
 ) -> bool {
-    if !layout_owner_is_current(runtime, workspace, adapter, layout_owner)
-        || owner.scope_generation != (adapter.generation)()
-        || owner.context_generation != lifetime.current_generation()
-        || layout_owner.scope.as_ref() != Some(&owner.scope)
-        || layout_owner.token != Some(owner.snapshot_token)
-        || layout_owner.revision != Some(owner.revision)
-    {
+    if owner.context_generation != lifetime.current_generation() {
         return false;
     }
     let model = runtime.model();
-    let Some(snap) = model.accepted.as_ref() else {
-        return false;
-    };
-    if snap.token != owner.snapshot_token || snap.document.revision != owner.revision {
+    let scoped = ScopedOwner::new(owner.scope.clone(), owner.snapshot_token, owner.revision)
+        .with_scope_generation(owner.scope_generation)
+        .with_workspace(Workspace::Layout);
+    if !scoped.matches_model(
+        &model,
+        runtime.scope().as_ref(),
+        Some((adapter.generation)()),
+        Some(workspace()),
+    ) {
         return false;
     }
     let selected = adapter.selected_context.read();
@@ -69,7 +94,7 @@ pub(crate) fn layout_component_inspector_owner_is_current(
         && model.selected_part_ids.first() == Some(&owner.part_id)
 }
 
-pub(crate) fn companion_placement_owner_is_current(
+pub fn companion_placement_owner_is_current(
     runtime: &Runtime,
     workspace: Signal<Workspace>,
     adapter: &SelectionAdapter,
@@ -77,17 +102,21 @@ pub(crate) fn companion_placement_owner_is_current(
     pair_id: &str,
     submitted_targets: &[CompanionPlacementTarget],
 ) -> bool {
-    let cur = current_layout_owner(runtime, workspace, adapter);
-    if cur.workspace != Workspace::Layout
-        || cur.scope.as_ref() != Some(&owner.scope)
-        || cur.token != Some(owner.snapshot_token)
-        || cur.revision != Some(owner.revision)
-        || owner.context_generation != (adapter.generation)()
-        || owner.scope_generation != (adapter.generation)()
-    {
+    if owner.context_generation != (adapter.generation)() {
         return false;
     }
     let model = runtime.model();
+    let scoped = ScopedOwner::new(owner.scope.clone(), owner.snapshot_token, owner.revision)
+        .with_scope_generation(owner.scope_generation)
+        .with_workspace(Workspace::Layout);
+    if !scoped.matches_model(
+        &model,
+        runtime.scope().as_ref(),
+        Some((adapter.generation)()),
+        Some(workspace()),
+    ) {
+        return false;
+    }
     let Some(selected) = adapter.selected_context.read().clone() else {
         return false;
     };
@@ -121,28 +150,58 @@ pub(crate) fn companion_placement_owner_is_current(
     expected == submitted
 }
 
-pub(crate) fn sort_companion_targets(targets: &mut Vec<CompanionPlacementTarget>) {
+pub fn sort_companion_targets(targets: &mut Vec<CompanionPlacementTarget>) {
     targets.sort_by_key(|t| serde_json::to_string(t).unwrap_or_default());
     targets.dedup();
 }
 
-pub(super) fn dispatch_layout_component_inspector_action(
+pub fn dispatch_companion_placement_action(
+    runtime: &Rc<Runtime>,
+    workspace: Signal<Workspace>,
+    adapter: &SelectionAdapter,
+    mut companion_placement_error: Signal<Option<String>>,
+    action: inspector::CompanionPlacementAction,
+) {
+    if !companion_placement_owner_is_current(
+        runtime,
+        workspace,
+        adapter,
+        &action.owner,
+        &action.pair_id,
+        &action.targets,
+    ) {
+        companion_placement_error.set(Some(
+            "The selection changed before this edit ran; placement was not changed.".into(),
+        ));
+        return;
+    }
+    let result = runtime.commit(
+        "layout-companion-placement",
+        edits::companion_placement_resolver(
+            action.pair_id,
+            action.targets,
+            action.mode,
+            action.tweak,
+        ),
+    );
+    companion_placement_error.set(result.err());
+}
+
+pub fn dispatch_layout_component_inspector_action(
     runtime: &Rc<Runtime>,
     adapter: &SelectionAdapter,
-    layout_owner: &LayoutOwnerIdentity,
     lifetime: &inspector::LayoutComponentInspectorLifetime,
     (mut workspace, mut inspect_open): (Signal<Workspace>, Signal<bool>),
-    views: layout_component_edits::ComponentEditViews,
-    action: inspector::LayoutComponentInspectorAction,
+    drafts: ComponentInspectorDrafts,
+    action: LayoutComponentInspectorAction,
 ) {
-    use inspector::LayoutComponentInspectorAction as A;
-    use layout_component_edits::{self as edits, InspectorField as F};
+    use InspectorField as F;
+    use LayoutComponentInspectorAction as A;
     let action_owner = action.owner();
     if !layout_component_inspector_owner_is_current(
         runtime,
         workspace,
         adapter,
-        layout_owner,
         lifetime,
         action_owner,
     ) {
@@ -184,18 +243,18 @@ pub(super) fn dispatch_layout_component_inspector_action(
             F::PartAnchorDetach => "layout-part-anchor-detach",
         };
         let res = runtime.commit(label, resolver);
-        let mut error = views.error;
+        let mut error = drafts.error;
         let view = match field {
-            F::X => Some(views.x),
-            F::Y => Some(views.y),
-            F::Margin => Some(views.margin),
+            F::X => Some((drafts.x, drafts.x_failure)),
+            F::Y => Some((drafts.y, drafts.y_failure)),
+            F::Margin => Some((drafts.margin, drafts.margin_failure)),
             _ => None,
         };
         if let Some((mut draft, mut failure)) = view {
             let acc = res.as_ref().unwrap_or(snapshot);
             if let Some(p) = acc.document.parts.iter().find(|p| p.id == part_id) {
                 let pos = if p.anchor.is_some() {
-                    boardstudio_core::evaluated_part_pose(&acc.document, p).at
+                    evaluated_part_pose(&acc.document, p).at
                 } else {
                     p.pose.at
                 };
@@ -224,8 +283,8 @@ pub(super) fn dispatch_layout_component_inspector_action(
             owner, axis, value, ..
         } if value.is_finite() => Some((
             match axis {
-                inspector::ComponentPositionAxis::X => F::X,
-                inspector::ComponentPositionAxis::Y => F::Y,
+                ComponentPositionAxis::X => F::X,
+                ComponentPositionAxis::Y => F::Y,
             },
             edits::position_resolver(
                 owner.part_id,
@@ -336,10 +395,8 @@ pub(super) fn dispatch_layout_component_inspector_action(
     }
 }
 
-pub(crate) fn part_anchor_value_finite(
-    change: &boardstudio_core::model::PartAnchorValueChange,
-) -> bool {
-    use boardstudio_core::model::PartAnchorValueChange as C;
+pub fn part_anchor_value_finite(change: &PartAnchorValueChange) -> bool {
+    use PartAnchorValueChange as C;
     match change {
         C::Spread(v) | C::Stagger(v) | C::Splay(v) | C::Rotation(v) => v.is_finite(),
         C::Offset(o) => o.x.is_finite() && o.y.is_finite(),

@@ -1,12 +1,14 @@
 //! Parts-owned file import and acceptance reconciliation for source-owned KiCad footprints.
 
+use crate::parts_custom_definition::parts_document_owner;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
 use boardstudio_model::model::CompiledFootprint;
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportCapture {
-    guard: crate::parts_custom_definition::PartsOwnerGuard,
+    owner: ScopedOwner,
+    selection: Option<(Option<Scope>, String)>,
     scope: Scope,
     view_generation: u64,
     definition_id: String,
@@ -14,24 +16,10 @@ pub struct ImportCapture {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ImportOwner {
-    guard: crate::parts_custom_definition::PartsOwnerGuard,
+    owner: ScopedOwner,
+    selection: Option<(Option<Scope>, String)>,
     view_generation: u64,
     workspace: Workspace,
-}
-
-fn import_guard(
-    snapshot: &AcceptedSnapshot,
-    scope: Option<Scope>,
-    selection: Option<(Option<Scope>, String)>,
-    scope_generation: u64,
-) -> crate::parts_custom_definition::PartsOwnerGuard {
-    crate::parts_custom_definition::PartsOwnerGuard::document(
-        scope,
-        snapshot.session_epoch,
-        snapshot.document.id.clone(),
-    )
-    .with_selection(selection)
-    .generations(None, Some(scope_generation))
 }
 
 impl ImportOwner {
@@ -44,7 +32,8 @@ impl ImportOwner {
         workspace: Workspace,
     ) -> Self {
         Self {
-            guard: import_guard(current, scope, selection, scope_generation),
+            owner: parts_document_owner(current, scope.as_ref(), Some(scope_generation)),
+            selection,
             view_generation,
             workspace,
         }
@@ -61,7 +50,8 @@ impl ImportCapture {
         definition_id: String,
     ) -> Self {
         Self {
-            guard: import_guard(snapshot, Some(scope.clone()), selection, scope_generation),
+            owner: parts_document_owner(snapshot, Some(&scope), Some(scope_generation)),
+            selection,
             scope,
             view_generation,
             definition_id,
@@ -70,10 +60,9 @@ impl ImportCapture {
 }
 
 fn owner_matches(capture: &ImportCapture, owner: &ImportOwner) -> bool {
-    owner.guard == capture.guard
+    owner.owner == capture.owner
+        && owner.selection == capture.selection
         && owner.view_generation == capture.view_generation
-        && capture.scope.document_id == capture.guard.document_id
-        && capture.scope.session_epoch == capture.guard.session_epoch
         && owner.workspace == Workspace::Parts
 }
 
@@ -81,7 +70,7 @@ fn import_resolver(capture: ImportCapture, imported: CompiledFootprint) -> EditR
     crate::parts_custom_definition::replace_document_resolver(
         "parts-import-footprint",
         move |accepted, replacement| {
-            if !capture.guard.matches_document(accepted) {
+            if !capture.owner.matches_document(accepted) {
                 return Err("The Parts project changed during import.".into());
             }
             if imported.definition.id != capture.definition_id {
@@ -121,30 +110,34 @@ mod tests {
             instance_id: None,
         };
         let guard_for = |id: &str| {
-            crate::parts_custom_definition::PartsOwnerGuard::document(
-                Some(scope.clone()),
-                SessionEpoch(4),
-                "project-1".into(),
+            (
+                boardstudio_web_ui_model::ScopedOwner::lineage(scope.clone())
+                    .with_optional_scope_generation(Some(5)),
+                Some((Some(scope.clone()), id.into())),
             )
-            .with_selection(Some((Some(scope.clone()), id.into())))
-            .generations(None, Some(5))
         };
+        let (capture_owner, capture_selection) = guard_for("existing-footprint");
         let capture = ImportCapture {
-            guard: guard_for("existing-footprint"),
+            owner: capture_owner,
+            selection: capture_selection,
             scope: scope.clone(),
             view_generation: 3,
             definition_id: "imported-1".into(),
         };
+        let (owner_owner, owner_selection) = guard_for("existing-footprint");
         let owner = ImportOwner {
-            guard: guard_for("existing-footprint"),
+            owner: owner_owner,
+            selection: owner_selection,
             view_generation: 3,
             workspace: Workspace::Parts,
         };
         // Persistence may advance the accepted revision before its failure is reported.
         // Feedback still belongs to this selection as long as the project/view owner holds.
         assert!(owner_matches(&capture, &owner));
+        let (replacement_owner, replacement_selection) = guard_for("replacement-footprint");
         let replacement = ImportOwner {
-            guard: guard_for("replacement-footprint"),
+            owner: replacement_owner,
+            selection: replacement_selection,
             ..owner
         };
         assert!(!owner_matches(&capture, &replacement));
@@ -197,10 +190,9 @@ mod ui {
             let current_owner = current_owner.clone();
             move |file: web_sys::File| {
                 let Some(owner) = current_owner() else { return };
-                let Some(scope) = scope
-                    .clone()
-                    .filter(|scope| owner.guard.scope.as_ref() == Some(scope))
-                else {
+                let Some(scope) = scope.clone().filter(|scope| {
+                    &owner.owner.scope == scope && runtime.scope().as_ref() == Some(scope)
+                }) else {
                     return;
                 };
                 if pending.peek().is_some() || owner.workspace != Workspace::Parts {

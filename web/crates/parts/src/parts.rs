@@ -176,7 +176,7 @@ impl AssemblyRecipeRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneratorPreviewDraft {
-    owner: generator_settings::GeneratorOwner,
+    owner: generator_settings::GeneratorEditOwner,
     definition: Option<boardstudio_model::model::PartDefinition>,
     status: generator_settings::GeneratorPreviewStatus,
 }

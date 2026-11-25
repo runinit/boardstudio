@@ -1,9 +1,12 @@
 //! Atomic actions for a primary-key selection spanning several matrices.
-use super::{SelectionAdapter, WorkspaceState, objects};
+use crate::objects;
 use crate::runtime::Runtime;
+use crate::selection::SelectionAdapter;
 use boardstudio_application::{EditResolver, Event, ReadModel, Resolution, Scope, SelectionMode};
-use boardstudio_core::model::EditOperation;
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_model::model::EditOperation;
+use boardstudio_web_ui_model::{Workspace, state::WorkspaceState};
+use boardstudio_web_ui_shared::keyboard::stop_space_pan;
+use boardstudio_web_ui_shared::scoped_commit::use_scoped_commit;
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 
@@ -148,21 +151,22 @@ fn retained_is_current(model: &ReadModel, captured: &Targets) -> bool {
 }
 
 #[component]
-pub(super) fn SelectedKeysActions() -> Element {
+pub fn SelectedKeysActions() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let adapter = use_context::<SelectionAdapter>();
     let workspace = use_context::<WorkspaceState>().0;
     let version = use_context::<Signal<u64>>();
     let _ = version();
     let retained = use_hook(|| Rc::new(RefCell::new(None::<(Owner, Targets)>)));
-    let mut failure = use_signal(|| None::<String>);
+    let commit = use_scoped_commit(runtime.clone());
     use_effect({
         let retained = retained.clone();
         let selected_context = adapter.selected_context;
+        let commit = commit.clone();
         move || {
             let _selection = selected_context.read();
             retained.borrow_mut().take();
-            failure.set(None);
+            commit.clear_error();
         }
     });
     let current_owner = owner(&runtime, &adapter, workspace);
@@ -194,91 +198,89 @@ pub(super) fn SelectedKeysActions() -> Element {
     };
     let count = projected.cells.values().map(Vec::len).sum::<usize>();
     let matrix_count = projected.cells.len();
-    let on_action = EventHandler::new(move |action: Action| {
-        if owner(&runtime, &adapter, workspace).as_ref() != Some(&current_owner) {
-            return;
-        }
-        let captured = projected.clone();
-        let model = runtime.model();
-        let current_targets = retained
-            .borrow()
-            .as_ref()
-            .filter(|(held_owner, held)| {
-                held_owner == &current_owner && retained_is_current(&model, held)
-            })
-            .map(|(_, held)| held.clone())
-            .or_else(|| targets(&model, &model.selected_part_ids));
-        if !topology_is_current(&model, &captured)
-            || current_targets.is_none_or(|current| current.cells != captured.cells)
-        {
-            return;
-        }
-        *retained.borrow_mut() = Some((current_owner.clone(), captured.clone()));
-        let selected_ids = captured.ids.clone();
-        let board_id = current_owner.scope.board_id.clone();
-        let resolver = EditResolver::new("selected-keys-action", move |accepted| {
-            let accepted_model = ReadModel {
-                accepted: Some(accepted.clone()),
-                active_board_id: board_id.clone(),
-                ..ReadModel::default()
-            };
-            if !topology_is_current(&accepted_model, &captured) {
-                return Resolution::Retire(
-                    "The selected matrix structure changed before this edit ran.".into(),
-                );
-            }
-            let operation = match action {
-                Action::Enable | Action::Disable => EditOperation::SetMatrixCellsEnabled {
-                    cells: captured.cells.clone(),
-                    enabled: action == Action::Enable,
-                },
-                Action::Delete => EditOperation::RemoveSelectedMatrixCells {
-                    cells: captured.cells.clone(),
-                },
-            };
-            Resolution::submit(captured.cells.keys().cloned().collect(), operation)
-        });
-        let accepted = match runtime.commit("selected-keys-action", resolver) {
-            Ok(accepted) => accepted,
-            Err(message) => {
-                failure.set(Some(message));
+    let on_action = EventHandler::new({
+        let commit = commit.clone();
+        move |action: Action| {
+            if owner(&runtime, &adapter, workspace).as_ref() != Some(&current_owner) {
                 return;
             }
-        };
-        failure.set(None);
-        let ids = match action {
-            Action::Delete => {
-                retained.borrow_mut().take();
-                let mut selected_context = adapter.selected_context;
-                selected_context.set(None);
-                Vec::new()
-            }
-            Action::Enable | Action::Disable => selected_ids
-                .into_iter()
-                .filter(|id| {
-                    accepted.scene.matrix_scenes.iter().any(|scene| {
-                        scene
-                            .cells
-                            .iter()
-                            .any(|cell| cell.enabled && cell.member_id.as_ref() == Some(id))
-                    })
+            let captured = projected.clone();
+            let model = runtime.model();
+            let current_targets = retained
+                .borrow()
+                .as_ref()
+                .filter(|(held_owner, held)| {
+                    held_owner == &current_owner && retained_is_current(&model, held)
                 })
-                .collect(),
-        };
-        if runtime.model().selected_part_ids != ids {
-            runtime.submit(Event::SelectParts {
-                operation_id: runtime.operation(),
-                part_ids: ids,
-                range_part_ids: vec![],
-                mode: SelectionMode::Replace,
+                .map(|(_, held)| held.clone())
+                .or_else(|| targets(&model, &model.selected_part_ids));
+            if !topology_is_current(&model, &captured)
+                || current_targets.is_none_or(|current| current.cells != captured.cells)
+            {
+                return;
+            }
+            *retained.borrow_mut() = Some((current_owner.clone(), captured.clone()));
+            let selected_ids = captured.ids.clone();
+            let board_id = current_owner.scope.board_id.clone();
+            let resolver = EditResolver::new("selected-keys-action", move |accepted| {
+                let accepted_model = ReadModel {
+                    accepted: Some(accepted.clone()),
+                    active_board_id: board_id.clone(),
+                    ..ReadModel::default()
+                };
+                if !topology_is_current(&accepted_model, &captured) {
+                    return Resolution::Retire(
+                        "The selected matrix structure changed before this edit ran.".into(),
+                    );
+                }
+                let operation = match action {
+                    Action::Enable | Action::Disable => EditOperation::SetMatrixCellsEnabled {
+                        cells: captured.cells.clone(),
+                        enabled: action == Action::Enable,
+                    },
+                    Action::Delete => EditOperation::RemoveSelectedMatrixCells {
+                        cells: captured.cells.clone(),
+                    },
+                };
+                Resolution::submit(captured.cells.keys().cloned().collect(), operation)
             });
+            let Ok(accepted) = commit.commit("selected-keys-action", None, || resolver) else {
+                return;
+            };
+            let ids = match action {
+                Action::Delete => {
+                    retained.borrow_mut().take();
+                    let mut selected_context = adapter.selected_context;
+                    selected_context.set(None);
+                    Vec::new()
+                }
+                Action::Enable | Action::Disable => selected_ids
+                    .into_iter()
+                    .filter(|id| {
+                        accepted.scene.matrix_scenes.iter().any(|scene| {
+                            scene
+                                .cells
+                                .iter()
+                                .any(|cell| cell.enabled && cell.member_id.as_ref() == Some(id))
+                        })
+                    })
+                    .collect(),
+            };
+            if runtime.model().selected_part_ids != ids {
+                runtime.submit(Event::SelectParts {
+                    operation_id: runtime.operation(),
+                    part_ids: ids,
+                    range_part_ids: vec![],
+                    mode: SelectionMode::Replace,
+                });
+            }
         }
     });
     rsx! {
         section {
             class: "grid content-start gap-3 min-w-0 px-4 pt-3 pb-5 text-foreground",
             aria_label: "Selected keys across matrices",
-            onkeydown: super::view_helpers::stop_space_propagation,
+            onkeydown: stop_space_pan,
             h3 { class: "m-0", "{count} keys across {matrix_count} matrices" }
             div {
                 Button {
@@ -303,12 +305,9 @@ pub(super) fn SelectedKeysActions() -> Element {
                     "Delete keys"
                 }
             }
-            if let Some(message) = failure() {
-                Alert { variant: AlertVariant::Destructive,AlertDescription {  "{message}"  } }
+            if let Some(message) = commit.error() {
+                Alert { variant: AlertVariant::Destructive, AlertDescription { "{message}" } }
             }
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

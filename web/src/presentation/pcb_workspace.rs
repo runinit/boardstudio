@@ -326,7 +326,13 @@ pub(super) fn PcbWorkspace() -> Element {
         let adapter = adapter.clone();
         let owner = layout_owner.clone();
         move |_| {
-            if !pcb_owner_is_current(&runtime, workspace, &adapter, &owner) || !properties_available
+            if !selection::workspace_owner_is_current(
+                &runtime,
+                workspace,
+                &adapter,
+                &owner,
+                Workspace::Pcb,
+            ) || !properties_available
             {
                 return;
             }
@@ -394,6 +400,83 @@ pub(super) fn PcbWorkspace() -> Element {
     };
     use_publish_surfaces(Workspace::Pcb, surfaces);
     rsx! {}
+}
+
+fn pcb_add_layout_owner_is_current(
+    runtime: &Runtime,
+    workspace: Signal<Workspace>,
+    adapter: &SelectionAdapter,
+    owner: &LayoutOwnerIdentity,
+) -> bool {
+    let Some(scoped) = owner.scoped_owner() else {
+        return false;
+    };
+    if !scoped.matches_model(
+        &runtime.model(),
+        runtime.scope().as_ref(),
+        Some((adapter.generation)()),
+        Some(workspace()),
+    ) {
+        return false;
+    }
+    let m = runtime.model();
+    let rev = scoped.revision;
+    m.lifecycle == Lifecycle::Ready
+        && matches!(
+            m.durability,
+            Durability::Saved { revision } | Durability::Saving { revision } if revision == rev
+        )
+        && m.display_preview.is_none()
+        && m.gesture.is_none()
+        && m.accepted.as_ref().is_some_and(|s| {
+            s.document
+                .boards
+                .iter()
+                .any(|b| b.id == scoped.scope.board_id)
+        })
+}
+
+fn pcb_add_layout_open_handler(
+    runtime: Rc<Runtime>,
+    mut workspace: Signal<Workspace>,
+    adapter: SelectionAdapter,
+    owner: LayoutOwnerIdentity,
+    mut assembly_3d: Signal<bool>,
+    on_open: EventHandler<()>,
+) -> EventHandler<()> {
+    EventHandler::new(move |_| {
+        if pcb_add_layout_owner_is_current(&runtime, workspace, &adapter, &owner) {
+            workspace.set(Workspace::Layout);
+            assembly_3d.set(false);
+            on_open.call(());
+        }
+    })
+}
+
+fn pcb_add_outline_select_handler(
+    runtime: Rc<Runtime>,
+    mut workspace: Signal<Workspace>,
+    adapter: SelectionAdapter,
+    owner: LayoutOwnerIdentity,
+    mut assembly_3d: Signal<bool>,
+    on_select: EventHandler<objects::TreeSelectRequest>,
+) -> EventHandler<objects::TreeSelectRequest> {
+    EventHandler::new(move |req: objects::TreeSelectRequest| {
+        let objects::TreeContext::Outline { board_id } = &req.context else {
+            on_select.call(req);
+            return;
+        };
+        if owner
+            .scope
+            .as_ref()
+            .is_some_and(|s| board_id == &s.board_id && req.scope == *s)
+            && pcb_add_layout_owner_is_current(&runtime, workspace, &adapter, &owner)
+        {
+            workspace.set(Workspace::Layout);
+            assembly_3d.set(false);
+            on_select.call(req);
+        }
+    })
 }
 
 pub(super) fn on_pcb_wiring_edit_board_handler(

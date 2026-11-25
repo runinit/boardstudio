@@ -18,14 +18,13 @@ pub(in crate::presentation) struct LayoutCanvasExtras {
 struct CanvasContexts {
     editor: boardstudio_web_ui_model::editor::EditorContext,
     layout_state: layout_workspace::LayoutWorkspaceState,
-    keycaps: keycaps_workspace::KeycapsWorkspaceState,
+    findings: finding_navigation::FindingNavigator,
     adapter: SelectionAdapter,
 }
 
 pub(in crate::presentation) fn use_layout_canvas(
     frame: &workspace_composition::WorkspaceFrame,
-    canvas: &super::inspector_wiring::CanvasNamed,
-    transform_menu: &objects::LayoutTransformMenuMount,
+    ctx: &super::LayoutWorkspaceContext,
     pointer: &super::super::editor::canvas_adapter::LayoutPointer,
     overlay: &OutlineOverlay,
     extras: LayoutCanvasExtras,
@@ -33,11 +32,11 @@ pub(in crate::presentation) fn use_layout_canvas(
     let contexts = CanvasContexts {
         editor: use_context::<boardstudio_web_ui_model::editor::EditorContext>(),
         layout_state: use_context::<layout_workspace::LayoutWorkspaceState>(),
-        keycaps: use_context::<keycaps_workspace::KeycapsWorkspaceState>(),
+        findings: use_context::<finding_navigation::FindingNavigator>(),
         adapter: use_context::<SelectionAdapter>(),
     };
     let layout_assembly_3d = contexts.layout_state.assembly_3d();
-    let focused_keycaps_finding = contexts.keycaps.focused_finding();
+    let focused_keycaps_finding = contexts.findings.focused_finding();
     if layout_assembly_3d() {
         return rsx! {
             keycaps_viewer::KeycapsAssemblyViewer {
@@ -52,16 +51,16 @@ pub(in crate::presentation) fn use_layout_canvas(
         focused_half,
         anchor,
     } = extras;
-    let canvas_aria_label = canvas.inspector.canvas_aria_label;
+    let canvas_aria_label = ctx.canvas_aria_label;
     let canvas_grid = &overlay.canvas_grid;
     let selected_bridge = bridge.as_ref();
     let split_focused_half = focused_half;
-    let spacing_ghost_prop = canvas.selection.spacing_ghost_prop.clone();
-    let selected_tree_context = &canvas.selection.selected_tree_context;
-    let canvas_anchor_badge = canvas.selection.canvas_anchor_badge.clone();
+    let spacing_ghost_prop = ctx.selection.spacing_ghost_prop.clone();
+    let selected_tree_context = &ctx.selection.selected_tree_context;
+    let canvas_anchor_badge = ctx.selection.canvas_anchor_badge.clone();
     let matrix_pointer_down = pointer.matrix_pointer_down;
     let part_pointer_down = pointer.part_pointer_down;
-    let canvas_transform_menu = Some(transform_menu.clone());
+    let canvas_transform_menu = Some(ctx.transform.clone());
     let workspace_composition::CanvasEventHandlers {
         mount,
         start_pan,
@@ -116,9 +115,9 @@ pub(in crate::presentation) fn use_layout_canvas(
                 on_matrix_pointer_down: matrix_pointer_down,
                 on_part_pointer_down: part_pointer_down,
             }
-            {selection_anchor(&contexts, frame, &canvas.selection, anchor, canvas_transform_menu)}
-            {transform_overlays(&contexts, frame, &canvas.selection, overlay)}
-            {part_rail(&contexts, frame, &canvas.selection)}
+            {selection_anchor(&contexts, frame, &ctx.selection, anchor, canvas_transform_menu)}
+            {transform_overlays(&contexts, frame, &ctx.selection, overlay)}
+            {part_rail(&contexts, frame, &ctx.selection)}
             {placement_preview(part_placement, width, zoom_surface_size)}
             {finding_marker_draft(&contexts, frame, overlay)}
         }
@@ -492,12 +491,12 @@ fn finding_marker_draft(
     overlay: &OutlineOverlay,
 ) -> Element {
     let editor = &contexts.editor;
-    let keycaps = &contexts.keycaps;
+    let findings = &contexts.findings;
     let active_workspace = Workspace::Layout;
     let render_scope = frame.scope.clone();
     let snapshot = &frame.snapshot;
     let model = frame.model.as_ref();
-    let focused_keycaps_finding = keycaps.focused_finding();
+    let focused_keycaps_finding = findings.focused_finding();
     let outline_inspector = &frame.layout_services().outline_inspector;
     let outline_overlay_key = &overlay.outline_overlay_key;
     let outline_snap_settings = &overlay.outline_snap_settings;

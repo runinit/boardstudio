@@ -11,15 +11,14 @@ pub(crate) use boardstudio_web_case::case_controller;
 pub(crate) use boardstudio_web_case::case_display;
 mod case_workspace;
 mod command_palette;
-mod companion_placement;
-mod component_dispatch;
+pub(crate) use boardstudio_web_layout::component_dispatch;
 pub(crate) use boardstudio_web_layout::component_inspector;
 mod context_summary;
 mod editor;
 mod empty_board_canvas;
 mod export_workspace;
 mod header;
-mod inspector;
+pub(crate) use boardstudio_web_layout::inspector;
 pub(crate) use boardstudio_web_workspaces::keycaps_finding_marker;
 pub(crate) use boardstudio_web_workspaces::keycaps_fit;
 pub(crate) use boardstudio_web_workspaces::keycaps_navigation;
@@ -34,9 +33,11 @@ pub(crate) use boardstudio_web_ui_shared::layout_camera;
 mod layout_anchor_badge_tests;
 mod layout_bounds;
 mod layout_canvas;
-mod layout_component_edits;
+pub(crate) use boardstudio_web_layout::component_inspector::layout_component_edits;
 #[cfg(test)]
 mod layout_field_preview_tests;
+#[cfg(all(test, target_arch = "wasm32"))]
+mod layout_key_selection_actions_tests;
 #[cfg(test)]
 mod layout_layers_tests;
 #[cfg(test)]
@@ -53,6 +54,8 @@ pub(crate) use boardstudio_web_layout::layout_findings_state::{
 // Shared UI vocabulary lives in `boardstudio-web-ui-model`; re-export it here so
 // presentation modules keep addressing it as `super::selection`, `super::InstanceSelection`
 // and so on.
+pub(crate) use boardstudio_web_layout::layout_key_selection_actions;
+pub(crate) use boardstudio_web_layout::layout_matrix_relations;
 pub(crate) use boardstudio_web_ui_model::selection::{
     active_board_scope_matches, current_layout_owner, layout_owner_is_current,
 };
@@ -66,8 +69,6 @@ pub(crate) use boardstudio_web_ui_model::svg_coordinates::{
 };
 pub(crate) use boardstudio_web_ui_model::{instance_selection, selection, spacing_ghost};
 pub(crate) use boardstudio_web_ui_shared::panels::browse_parts_workspace;
-mod layout_key_selection_actions;
-mod layout_matrix_relations;
 mod layout_workspace;
 pub(crate) use boardstudio_web_case::mechanical_settings;
 pub(crate) use boardstudio_web_layout::objects;
@@ -90,7 +91,6 @@ pub(crate) use boardstudio_web_pcb::pcb_module_inspector;
 pub(crate) use boardstudio_web_pcb::pcb_physical_setup;
 pub(crate) use boardstudio_web_pcb::pcb_scene;
 pub(crate) use boardstudio_web_pcb::pcb_wiring;
-mod owner_checks;
 mod pcb_workspace;
 mod pending_picks;
 mod routing;
@@ -112,34 +112,21 @@ use boardstudio_web_layout::canvas_interaction::{
     CanvasEvent, CanvasKey, CanvasMode, GestureSeed, InteractionEffect, LayoutInteraction,
     client_point, focus_svg,
 };
+pub(crate) use boardstudio_web_layout::companion_placement::companion_placement_projection;
 use canvas_layers::CanvasLayers;
-pub(crate) use companion_placement::{
-    companion_placement_projection, matrix_context_relations, relation_target_request,
-};
-pub(in crate::presentation) use component_dispatch::dispatch_layout_component_inspector_action;
-pub(crate) use component_dispatch::{
-    companion_placement_owner_is_current, layout_component_inspector_owner_key,
-};
-pub(crate) use component_inspector::{
-    layout_component_inspector_projection, mirrored_half_projection,
-};
+pub(crate) use component_inspector::layout_component_inspector_projection;
 pub(crate) use finding_navigation::{
-    LayoutFindingNavigationContext, current_keycaps_navigation_owner, findings_owner_is_current,
-    fit_selected_bridge, layout_finding_context, layout_findings_for_display,
-    perform_layout_finding_navigation,
+    FindingNavigator, current_case_layer_ids, fit_selected_bridge, layout_findings_for_display,
 };
 pub(crate) use layout_bounds::{
     accepted_board_contours, keycaps_bounds, keymap_bounds, keymap_toolbar_height, pcb_bounds,
 };
+pub(crate) use layout_matrix_relations::{matrix_context_relations, relation_target_request};
 use library::Library;
 pub(crate) use mechanical_settings::{
     MechanicalSettings, MechanicalSettingsProps, MechanicalSettingsState,
 };
 pub(crate) use notifications::RuntimeReportBanner;
-pub(crate) use owner_checks::{
-    case_setup_context_is_current, current_case_layer_ids, pcb_add_layout_open_handler,
-    pcb_add_layout_owner_is_current, pcb_add_outline_select_handler, pcb_owner_is_current,
-};
 use panels::{
     DockLayout, InspectorPanel, ObjectsPanel, PanelMode, PanelSettings, PanelSide,
     use_panel_settings,
@@ -165,8 +152,7 @@ use boardstudio_application::{
     TerminalOutcome,
 };
 use boardstudio_core::model::{
-    CompanionPlacementTarget, Contour, EditOperation, Finding as LayoutFinding, Part, Position,
-    Vec2,
+    Contour, EditOperation, Finding as LayoutFinding, Part, Position, Vec2,
 };
 use boardstudio_web_ui_shared::footprint_graphics::FootprintGraphics;
 use dioxus::prelude::*;

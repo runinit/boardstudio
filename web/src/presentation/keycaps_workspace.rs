@@ -12,13 +12,11 @@ use super::workspace_composition::{
     use_publish_surfaces,
 };
 use super::*;
-use super::{keycaps_finding_marker, keycaps_navigation};
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_core::model::Contour;
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::finding_navigation::{
-    FindingNavigationRequest, FindingNavigationTarget, KeycapsFitSource, KeycapsFitState,
-    layout_camera_basis,
+    FindingNavigationRequest, KeycapsFitSource, KeycapsFitState,
 };
 use boardstudio_web_ui_shared::inspector_fields::InspectorSection;
 use dioxus::prelude::*;
@@ -44,98 +42,6 @@ pub(super) fn use_projection(
     ))
     .read()
     .clone()
-}
-
-#[derive(Clone)]
-pub(super) struct KeycapsWorkspaceState {
-    focused_finding: Signal<Option<keycaps_finding_marker::FocusedFinding>>,
-    pub fit: Signal<Option<KeycapsFitState>>,
-    pending_layout_fit: Signal<Option<keycaps_navigation::PendingLayoutFit>>,
-    navigation_alive: Rc<std::cell::Cell<bool>>,
-}
-
-pub(super) fn use_keycaps_workspace_state(
-    workspace: Workspace,
-    scope: Option<Scope>,
-    token: Option<SnapshotToken>,
-    revision: Option<u64>,
-    active_board_id: String,
-) -> KeycapsWorkspaceState {
-    let focused_finding = use_signal(|| None);
-    let pending_layout_fit = use_signal(|| None);
-    keycaps_finding_marker::use_retire_stale_finding(
-        focused_finding,
-        workspace,
-        scope,
-        token,
-        revision,
-        active_board_id,
-    );
-    KeycapsWorkspaceState {
-        focused_finding,
-        fit: use_signal(|| None),
-        pending_layout_fit,
-        navigation_alive: keycaps_navigation::use_navigation_lifetime(),
-    }
-}
-
-impl KeycapsWorkspaceState {
-    pub(super) fn focused_finding(&self) -> Signal<Option<keycaps_finding_marker::FocusedFinding>> {
-        self.focused_finding
-    }
-    pub(super) fn navigation_alive(&self) -> Rc<std::cell::Cell<bool>> {
-        self.navigation_alive.clone()
-    }
-    pub(super) fn set_focused_finding(
-        &self,
-        finding: Option<keycaps_finding_marker::FocusedFinding>,
-    ) {
-        let mut s = self.focused_finding;
-        s.set(finding);
-    }
-    pub(super) fn focus_finding(
-        &self,
-        scope: Scope,
-        token: SnapshotToken,
-        revision: u64,
-        finding_id: String,
-    ) {
-        let navigation_id =
-            keycaps_finding_marker::next_navigation_id(self.focused_finding.peek().as_ref());
-        self.set_focused_finding(Some(keycaps_finding_marker::FocusedFinding {
-            scope,
-            token,
-            revision,
-            finding_id,
-            navigation_id,
-        }));
-    }
-    pub(super) fn set_pending_layout_fit(
-        &self,
-        pending: Option<keycaps_navigation::PendingLayoutFit>,
-    ) {
-        let mut s = self.pending_layout_fit;
-        s.set(pending);
-    }
-    pub(super) fn use_pending_layout_fit<T: Clone + PartialEq + 'static>(
-        &self,
-        observed_owner: T,
-        current_owner: impl Fn() -> keycaps_navigation::LiveNavigationOwner + 'static,
-        resolve_geometry: impl Fn(
-            &keycaps_navigation::PendingLayoutFit,
-        ) -> Option<keycaps_navigation::DestinationFitGeometry>
-        + 'static,
-        perform: impl Fn(keycaps_navigation::FitAction, keycaps_navigation::NavigationOwner) + 'static,
-    ) {
-        keycaps_navigation::use_pending_layout_fit(
-            self.pending_layout_fit,
-            observed_owner,
-            self.navigation_alive.clone(),
-            current_owner,
-            resolve_geometry,
-            perform,
-        );
-    }
 }
 
 pub(super) struct CanvasInput {
@@ -256,7 +162,7 @@ pub(super) fn use_clearance_assessment(
     current_scope: Option<&Scope>,
 ) -> keycaps_fit::KeycapsFitActions {
     let runtime = editor.runtime();
-    let navigation = use_context::<KeycapsWorkspaceState>();
+    let navigation = use_context::<FindingNavigator>();
     let keycaps_fit_source = current_scope
         .filter(|scope| active_board_scope_matches(model, scope))
         .and_then(|scope| {
@@ -275,7 +181,7 @@ pub(super) fn use_clearance_assessment(
                 }
             })
         });
-    keycaps_fit::use_keycaps_fit_with_state(runtime, keycaps_fit_source, navigation.fit)
+    keycaps_fit::use_keycaps_fit_with_state(runtime, keycaps_fit_source, navigation.keycaps_fit())
 }
 
 #[component]
@@ -290,27 +196,16 @@ pub(super) fn KeycapsWorkspace() -> Element {
     let model = &runtime.model();
     let current_scope = &frame.owner.scope;
     let fit = use_clearance_assessment(editor, model, current_scope.as_ref());
-    let navigation = use_context::<KeycapsWorkspaceState>();
+    let navigation = use_context::<FindingNavigator>();
     let focused_finding = navigation.focused_finding();
-    let case_selection = use_context::<shared_viewer::CaseSelection>();
-    let on_finding = on_keycaps_finding_handler(OnKeycapsFindingInput {
-        runtime: runtime.clone(),
-        adapter: adapter.clone(),
-        scope: frame.scope.clone(),
-        generation: frame.owner.generation,
-        workspace,
-        objects_open: editor.panels.objects_open,
-        inspect_open: editor.panels.inspector_open,
-        body_selection: case_selection.body,
-        case_selection_for_owner: case_selection,
-        navigation_alive: navigation.navigation_alive(),
-        inspector_settings: interaction.inspector_settings,
-        fit_state: fit.state.clone(),
-        keycaps_state: navigation,
-        source_surface: frame.svg.clone(),
-        select_tree: frame.objects.on_select,
-        case_selection,
-    });
+    let on_finding = {
+        let navigation = navigation.clone();
+        let scope = frame.scope.clone();
+        let generation = frame.owner.generation;
+        EventHandler::new(move |request: FindingNavigationRequest| {
+            navigation.navigate_keycaps_finding(scope.clone(), generation, request);
+        })
+    };
     let document = &frame.document;
     let keycaps_edit_source = current_scope
         .as_ref()
@@ -444,165 +339,4 @@ pub(super) fn KeycapsWorkspace() -> Element {
     };
     use_publish_surfaces(Workspace::Keycaps, surfaces);
     rsx! {}
-}
-
-pub(super) struct OnKeycapsFindingInput {
-    pub runtime: Rc<Runtime>,
-    pub adapter: SelectionAdapter,
-    pub scope: Scope,
-    pub generation: u64,
-    pub workspace: Signal<Workspace>,
-    pub objects_open: Signal<bool>,
-    pub inspect_open: Signal<bool>,
-    pub body_selection: Signal<Option<shared_viewer::BodySelection>>,
-    pub case_selection_for_owner: shared_viewer::CaseSelection,
-    pub navigation_alive: Rc<Cell<bool>>,
-    pub inspector_settings: Signal<PanelSettings>,
-    pub fit_state: Option<KeycapsFitState>,
-    pub keycaps_state: keycaps_workspace::KeycapsWorkspaceState,
-    pub source_surface: Rc<RefCell<Option<SvgElement>>>,
-    pub select_tree: EventHandler<objects::TreeSelectRequest>,
-    pub case_selection: shared_viewer::CaseSelection,
-}
-
-pub(super) fn on_keycaps_finding_handler(
-    input: OnKeycapsFindingInput,
-) -> EventHandler<FindingNavigationRequest> {
-    let OnKeycapsFindingInput {
-        runtime,
-        adapter,
-        scope,
-        generation,
-        mut workspace,
-        mut objects_open,
-        mut inspect_open,
-        mut body_selection,
-        case_selection_for_owner,
-        navigation_alive,
-        inspector_settings,
-        fit_state,
-        keycaps_state,
-        source_surface,
-        select_tree,
-        case_selection,
-    } = input;
-    EventHandler::new(move |request: FindingNavigationRequest| {
-        let owner = keycaps_navigation::OwnerIdentity {
-            scope: &scope,
-            generation,
-        };
-        let model = runtime.model();
-        let Some(snapshot) = model.accepted.as_ref() else {
-            return;
-        };
-        let live_mechanical_layers = current_case_layer_ids(&runtime, &scope, snapshot);
-        let Some(state) = fit_state.as_ref() else {
-            return;
-        };
-        let Some(accepted_scope) = runtime.scope() else {
-            return;
-        };
-        let accepted = keycaps_navigation::AcceptedNavigationSource {
-            scope: accepted_scope,
-            session_epoch: snapshot.session_epoch,
-            token: snapshot.token,
-            revision: snapshot.document.revision,
-            active_board_id: model.active_board_id.clone(),
-        };
-        let Some(admitted) = keycaps_navigation::admit_accepted_request(
-            &request,
-            keycaps_navigation::NavigationAdmission {
-                current_workspace: workspace(),
-                owner,
-                live_scope: runtime.scope().as_ref(),
-                live_generation: (adapter.generation)(),
-                accepted: &accepted,
-                fit_state: state,
-                document: &snapshot.document,
-                live_mechanical_layers: live_mechanical_layers.as_deref(),
-            },
-            |target| match target {
-                FindingNavigationTarget::Part { part_id, .. } => {
-                    objects::component_context_for_finding_part(&model, part_id)
-                }
-                _ => None,
-            },
-        ) else {
-            return;
-        };
-        let focused = keycaps_navigation::focused_finding_for_admitted_route(&request, &admitted);
-        let effects = admitted.effects;
-        let navigation_owner = admitted.owner;
-        let source_basis = if workspace() == Workspace::Keycaps {
-            source_surface.borrow().as_ref().and_then(|surface| {
-                let rect = surface.get_bounding_client_rect();
-                layout_camera_basis(
-                    &snapshot.document,
-                    &snapshot.scene,
-                    &request.source.scope.board_id,
-                    (rect.width(), rect.height()),
-                )
-            })
-        } else {
-            None
-        };
-        keycaps_state.set_focused_finding(focused);
-        let focus_runtime = runtime.clone();
-        let focus_adapter = adapter.clone();
-        let focus_body_selection = body_selection;
-        let focus_case_selection = case_selection_for_owner;
-        let focus_workspace = workspace;
-        keycaps_state.set_pending_layout_fit(None);
-        keycaps_navigation::dispatch_route_with_camera_basis(
-            effects,
-            &request,
-            source_basis,
-            |effect| match effect {
-                keycaps_navigation::RouteAction::SetWorkspace(name) => workspace.set(name),
-                keycaps_navigation::RouteAction::SelectTree { scope, context } => {
-                    select_tree.call(objects::TreeSelectRequest {
-                        scope,
-                        context,
-                        mode: SelectionMode::Replace,
-                        outline_action: None,
-                    });
-                }
-                keycaps_navigation::RouteAction::SelectCaseLayer { scope, layer_id } => {
-                    case_selection.select_layer(scope, layer_id);
-                }
-                keycaps_navigation::RouteAction::SelectCaseBody { scope, body_id } => {
-                    // Dioxus retains body and layer selections independently; clear an older
-                    // layer so the body finding becomes the active, reachable Inspector owner.
-                    case_selection_for_owner.clear_layer_for_scope(&scope);
-                    body_selection.set(Some(shared_viewer::BodySelection { scope, body_id }));
-                }
-                keycaps_navigation::RouteAction::CloseObjects => objects_open.set(false),
-                keycaps_navigation::RouteAction::OpenInspector => inspect_open.set(true),
-                keycaps_navigation::RouteAction::PinInspector => {
-                    pin_inspector_on_desktop(inspector_settings);
-                }
-                keycaps_navigation::RouteAction::QueueLayoutFit(request) => {
-                    keycaps_state.set_pending_layout_fit(Some(*request));
-                }
-                keycaps_navigation::RouteAction::Report(message) => runtime.report(message),
-                keycaps_navigation::RouteAction::FocusInspector => {
-                    let scheduled_runtime = focus_runtime.clone();
-                    let scheduled_adapter = focus_adapter.clone();
-                    focus_first_inspector_control_on_next_frame(
-                        navigation_alive.clone(),
-                        navigation_owner.clone(),
-                        move || {
-                            current_keycaps_navigation_owner(
-                                focus_workspace,
-                                &scheduled_runtime,
-                                &scheduled_adapter,
-                                focus_body_selection,
-                                focus_case_selection,
-                            )
-                        },
-                    );
-                }
-            },
-        );
-    })
 }

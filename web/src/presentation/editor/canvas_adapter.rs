@@ -2,7 +2,6 @@ use super::super::*;
 use crate::presentation::{
     layout_canvas::{MatrixPointerDown, PartPointerDown},
     layout_workspace::LayoutWorkspaceState,
-    owner_checks::canvas_owner_is_current,
     pending_picks::{apply_pending_anchor_pick, apply_pending_splay_origin_pick},
     tree_cell_anchor::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner, update_tree_cell_anchor},
     view_helpers::matrix_snap_parameters,
@@ -249,9 +248,16 @@ impl CanvasSurface {
         apply_pending_anchor_pick(own, &mut pend, ins, cell)
     }
     fn live_gesture(&self, ptr: i32) -> Option<LiveGesture> {
-        let live =
-            canvas_owner_is_current(&self.runtime, self.workspace, &self.adapter, &self.owner)
-                && self.scope_ok();
+        let live = matches!(
+            self.owner.workspace,
+            Workspace::Layout | Workspace::Pcb | Workspace::Keymap | Workspace::Keycaps
+        ) && selection::workspace_owner_is_current(
+            &self.runtime,
+            self.workspace,
+            &self.adapter,
+            &self.owner,
+            self.owner.workspace,
+        ) && self.scope_ok();
         let ok = |id: i32, s: &Scope, g: u64| id == ptr && s == &self.scope && g == self.generation;
         if let Some(p) = self
             .interaction

@@ -43,11 +43,12 @@ pub(super) fn use_physical_setup(
             let generation = adapter.generation;
             let project_setup_active = project_setup_active;
             let adapter = adapter.clone();
-            move |identity: &pcb_physical_setup::OwnerIdentity, strict: bool| {
+            move |identity: &pcb_physical_setup::PhysicalSetupOwner, strict: bool| {
                 let model = runtime.model();
                 let Some(accepted) = model.accepted.as_ref() else {
                     return false;
                 };
+                let owner = &identity.owner;
                 let accepted_transition_current =
                     identity.scope_transition.as_ref().is_none_or(|expected| {
                         identity.context == pcb_physical_setup::OwnerContext::CaseInspector
@@ -62,26 +63,22 @@ pub(super) fn use_physical_setup(
                 let context_current = match identity.context {
                     pcb_physical_setup::OwnerContext::ProjectGuide => {
                         project_setup_active()
-                            && model.active_board_id == identity.board_id
-                            && (!strict || model.active_instance_id == identity.instance_id)
+                            && model.active_board_id == owner.scope.board_id
+                            && (!strict
+                                || model.active_instance_id.as_deref()
+                                    == owner.scope.instance_id.as_deref())
                     }
-                    pcb_physical_setup::OwnerContext::CaseInspector => {
-                        case_setup_context_is_current(
-                            identity,
-                            strict,
-                            workspace(),
-                            runtime.scope().as_ref(),
-                        )
-                    }
+                    pcb_physical_setup::OwnerContext::CaseInspector => identity
+                        .case_context_is_current(workspace(), runtime.scope().as_ref(), strict),
                 };
                 accepted_transition_current
                     && context_current
-                    && generation() == identity.generation
-                    && accepted.session_epoch == identity.session_epoch
-                    && accepted.document.id == identity.document_id
+                    && owner.scope_generation == Some(generation())
+                    && accepted.session_epoch == owner.scope.session_epoch
+                    && accepted.document.id == owner.scope.document_id
                     && (!strict
-                        || (accepted.token == identity.token
-                            && accepted.document.revision == identity.revision
+                        || (accepted.token == owner.token
+                            && accepted.document.revision == owner.revision
                             && (identity.context
                                 != pcb_physical_setup::OwnerContext::CaseInspector
                                 || instance_selection.is_current(&model))))

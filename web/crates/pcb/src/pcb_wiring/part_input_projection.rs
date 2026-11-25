@@ -4,6 +4,7 @@
 //! projection logic runs under `cargo test` without a browser.
 
 use boardstudio_model::model::{Part, PartDefinition, PartKind, PressScanMode, ProjectDoc};
+use boardstudio_web_ui_model::ScopedOwner;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,29 +90,21 @@ pub fn project(
     })
 }
 
-#[allow(clippy::too_many_arguments, dead_code)]
 pub(crate) fn part_edit_matches_live(
-    ui_scope: &boardstudio_application::Scope,
-    board_id: &str,
+    owner: &ScopedOwner,
     part_id: &str,
-    token: boardstudio_application::SnapshotToken,
-    revision: u64,
-    scope_generation: u64,
     live: &super::PcbWiringSource,
     selected_part_ids: &[String],
     current_generation: u64,
 ) -> bool {
-    boardstudio_web_ui_model::ScopedOwner::new(ui_scope.clone(), token, revision)
-        .with_scope_generation(scope_generation)
-        .matches_live_parts(
-            Some(&live.ui_scope),
-            Some(live.identity.token),
-            Some(live.identity.revision),
-            Some(current_generation),
-            None,
-        )
-        && live.scope_generation == current_generation
-        && live.identity.scope.board_id == board_id
+    owner.matches_live_parts(
+        Some(&live.ui_scope),
+        Some(live.identity.token),
+        Some(live.identity.revision),
+        Some(current_generation),
+        None,
+    ) && live.scope_generation == current_generation
+        && live.identity.scope.board_id == owner.scope.board_id
         && live.active_part_id.as_deref() == Some(part_id)
         && selected_part_ids == [part_id]
 }
@@ -347,20 +340,12 @@ mod tests {
                 active_part_id: Some(part_id.into()),
             }
         };
-        let base_scope = scope("left");
+        let base_owner =
+            boardstudio_web_ui_model::ScopedOwner::new(scope("left"), SnapshotToken(7), 12)
+                .with_scope_generation(4);
         let selected = [String::from("left-J2")];
         let matches = |live: &super::super::PcbWiringSource, sel: &[String], cur_gen: u64| {
-            part_edit_matches_live(
-                &base_scope,
-                "left",
-                "left-J2",
-                SnapshotToken(7),
-                12,
-                4,
-                live,
-                sel,
-                cur_gen,
-            )
+            part_edit_matches_live(&base_owner, "left-J2", live, sel, cur_gen)
         };
         assert!(matches(&source("left", "left-J2", 7, 12, 4), &selected, 4));
         for (alt, sel, cur_gen) in [

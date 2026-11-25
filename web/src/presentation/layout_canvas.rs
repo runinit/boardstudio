@@ -1,9 +1,8 @@
 //! Read-only Layout canvas projection and scene rendering.
 use super::{FootprintGraphics, layout_matrix_relations};
-use boardstudio_core::model::{
-    Matrix, MatrixScene, Part, PartDefinition, PartKind, Pose2, ProjectDoc, SceneDelta, Side,
-    Transform, Vec2,
-};
+#[cfg(test)]
+use boardstudio_core::model::Transform;
+use boardstudio_core::model::{MatrixScene, PartKind, Pose2, ProjectDoc, SceneDelta, Side, Vec2};
 use boardstudio_web_layout::screen_scale::px_to_world;
 use boardstudio_web_layout::{
     anchor_badge,
@@ -186,6 +185,8 @@ impl PartialEq for SceneProps {
 
 #[component]
 pub(super) fn Scene(props: SceneProps) -> Element {
+    #[cfg(test)]
+    SCENE_RENDERS.with(|count| count.set(count.get() + 1));
     let document = &props.source.document;
     let scene_data = &props.source.scene;
     let board_part_ids: HashSet<_> = document
@@ -206,13 +207,13 @@ pub(super) fn Scene(props: SceneProps) -> Element {
         .iter()
         .map(|index| &document.parts[*index])
         .collect();
-    let definition_indices = document
+    let definition_indices: BTreeMap<_, _> = document
         .definitions
         .iter()
         .enumerate()
         .map(|(index, definition)| (definition.id.as_str(), index))
         .collect();
-    let definitions = document
+    let definitions: BTreeMap<_, _> = document
         .definitions
         .iter()
         .map(|definition| (definition.id.as_str(), definition))
@@ -233,7 +234,7 @@ pub(super) fn Scene(props: SceneProps) -> Element {
                         || (matrix.part_ids.is_empty() && document.boards.len() <= 1)))
         })
         .collect();
-    let matrix_scenes = scene_data
+    let matrix_scenes: BTreeMap<_, _> = scene_data
         .matrix_scenes
         .iter()
         .map(|matrix| (matrix.matrix_id.as_str(), matrix))
@@ -264,130 +265,37 @@ pub(super) fn Scene(props: SceneProps) -> Element {
             .as_ref()
             .map(|ghost| (ghost.axis_x, ghost.delta_mm))
     };
-    let input = LayoutCanvasInput {
-        document,
-        visible_indices: &visible_indices,
-        definition_indices: &definition_indices,
-        visible: &visible,
-        definitions: &definitions,
-        matrices: &matrices,
-        matrix_scenes: &matrix_scenes,
-        accepted_matrix_scenes: ghost_matrix_scenes.as_ref(),
-        spacing_ghost_note: spacing_note,
-        transforms: &scene_data.transforms,
-        selected_ids: &props.selected_ids,
-        selected_context: props.selected_context.as_ref(),
-        focused_half: props.focused_half,
-        view_width_world: props.view_width_world,
-        surface_width_px: props.surface_width_px,
-        anchor_badge: props.anchor_badge.clone(),
-        // Ticket 02: key hover (prototype variant D) is view-only chrome: the
-        // pointer's part id lives here so entering or leaving a part
-        // re-renders only this scene. Amber previews win ties, so the scene
-        // only marks a part hovered while no preview claims it.
-        hovered_part: use_signal(|| None::<String>),
-        keys_visible: props.keys_visible,
-        components_visible: props.components_visible,
-        keycaps_visible: props.keycaps_visible,
-        footprints_visible: props.footprints_visible,
-        on_matrix_pointer_down: props.on_matrix_pointer_down,
-        on_part_pointer_down: props.on_part_pointer_down,
-    };
-    // The wrapper stays mounted whether or not a preview is up so toggling
-    // the amber mark never rebuilds memoized part graphics.
-    rsx! {
-        g {
-            class: if props.preview_active { "[&_[data-matrix-id]]:stroke-warning [&_[data-geometry=keycap]_rect]:stroke-warning" } else { "" },
-            "data-scene-preview": "{props.preview_active}",
-            {scene(input)}
-        }
-    }
-}
-
-pub(super) struct MatrixPointerDown {
-    pub(super) event: PointerEvent,
-    pub(super) matrix_id: String,
-    pub(super) row: u32,
-    pub(super) column: u32,
-    pub(super) part_id: Option<String>,
-}
-
-pub(super) struct PartPointerDown {
-    pub(super) event: PointerEvent,
-    pub(super) part_id: String,
-}
-
-pub(super) struct LayoutCanvasInput<'a> {
-    document: &'a Arc<ProjectDoc>,
-    visible_indices: &'a [usize],
-    definition_indices: &'a BTreeMap<&'a str, usize>,
-    pub(super) visible: &'a [&'a Part],
-    pub(super) definitions: &'a BTreeMap<&'a str, &'a PartDefinition>,
-    pub(super) matrices: &'a [&'a Matrix],
-    pub(super) matrix_scenes: &'a BTreeMap<&'a str, &'a MatrixScene>,
-    pub(super) accepted_matrix_scenes: Option<&'a BTreeMap<&'a str, &'a MatrixScene>>,
-    /// Ticket 18: `(axis_x, delta_mm)` while the spacing ghost reads.
-    /// `None` on drag previews and settled scenes, where the ghost rects
-    /// above (if any) keep the preview styling.
-    pub(super) spacing_ghost_note: Option<(f64, f64)>,
-    pub(super) transforms: &'a [Transform],
-    pub(super) selected_ids: &'a [String],
-    pub(super) selected_context: Option<&'a super::objects::ScopedTreeContext>,
-    pub(super) focused_half: Option<SplitHalf>,
-    pub(super) view_width_world: f64,
-    pub(super) surface_width_px: f64,
-    pub(super) anchor_badge: Option<anchor_badge::AnchorBadge>,
-    pub(super) hovered_part: Signal<Option<String>>,
-    pub(super) keys_visible: bool,
-    pub(super) components_visible: bool,
-    pub(super) keycaps_visible: bool,
-    pub(super) footprints_visible: bool,
-    pub(super) on_matrix_pointer_down: EventHandler<MatrixPointerDown>,
-    pub(super) on_part_pointer_down: EventHandler<PartPointerDown>,
-}
-
-pub(super) fn scene(input: LayoutCanvasInput<'_>) -> Element {
-    #[cfg(test)]
-    SCENE_RENDERS.with(|count| count.set(count.get() + 1));
-    let projection = project(
-        input.visible,
-        input.matrices,
-        input.matrix_scenes,
-        input.transforms,
-    );
+    let projection = project(&visible, &matrices, &matrix_scenes, &scene_data.transforms);
     // Ticket 02: one screen-pixel length in canvas units for this view.
     // Every fixed-size label and ring below reads this instead of a
     // hard-coded world size, so chrome stays fixed on screen at every zoom.
-    let px = |pixels: f64| px_to_world(pixels, input.view_width_world, input.surface_width_px);
+    let px = |pixels: f64| px_to_world(pixels, props.view_width_world, props.surface_width_px);
     // Ticket 02: the pointer's part id, or `None` while no amber preview
     // claims the part, so the violet hover below never overrides amber.
-    let mut hovered_part = input.hovered_part;
+    let mut hovered_part = use_signal(|| None::<String>);
     let hovered_id = hovered_part().filter(|id| !layout_matrix_relations::field_previews(Some(id)));
     // Ticket 14: the half without editing focus dims. Focus is Layout-only
     // workspace state, so a `None` focus (no split, PCB/Case) draws solid.
-    let dimmed_half = input
+    let dimmed_half = props
         .focused_half
         .map(|focused| focused.other())
-        .filter(|_| split_focus::has_split(input.document));
+        .filter(|_| split_focus::has_split(document));
     // Inline click-to-edit label anchor: the centroid of the dimmed half's
     // enabled cells, drawn a fixed screen gap above its topmost key edge
     // (ticket 02: 10 px, prototype variant D).
     let dim_label_anchor = dimmed_half.and_then(|dimmed| {
         let mut count = 0_u32;
         let (mut sum_x, mut top_y) = (0.0, f64::NEG_INFINITY);
-        for matrix in input.matrices {
-            if split_focus::matrix_half(input.document, &matrix.id) != Some(dimmed) {
+        for matrix in &matrices {
+            if split_focus::matrix_half(document, &matrix.id) != Some(dimmed) {
                 continue;
             }
             let size = resolved_matrix_keycap(
                 None,
-                input
-                    .definitions
-                    .get(matrix.definition_id.as_str())
-                    .copied(),
+                definitions.get(matrix.definition_id.as_str()).copied(),
                 matrix,
             );
-            if let Some(projected) = input.matrix_scenes.get(matrix.id.as_str()) {
+            if let Some(projected) = matrix_scenes.get(matrix.id.as_str()) {
                 for cell in projected.cells.iter().filter(|cell| cell.enabled) {
                     count += 1;
                     sum_x += cell.pose.at.x;
@@ -404,15 +312,15 @@ pub(super) fn scene(input: LayoutCanvasInput<'_>) -> Element {
     let mut ghosts: Vec<(String, u32, u32, Pose2, Vec2)> = Vec::new();
     // Ticket 18: spacing ghosts read grey dashed (prototype variant B), like
     // the dimmed half; drag previews keep the existing ghost styling.
-    let ghost_class = if input.spacing_ghost_note.is_some() {
+    let ghost_class = if spacing_note.is_some() {
         "pointer-events-none fill-none stroke-border-strong stroke-[0.3] [stroke-dasharray:0.8_0.8]"
     } else {
         "pointer-events-none fill-none stroke-foreground stroke-[0.3] [stroke-dasharray:3_2] opacity-60"
     };
-    if let Some(accepted_scenes) = input.accepted_matrix_scenes {
-        for matrix in input.matrices {
+    if let Some(accepted_scenes) = ghost_matrix_scenes.as_ref() {
+        for matrix in &matrices {
             if let (Some(displayed), Some(accepted)) = (
-                input.matrix_scenes.get(matrix.id.as_str()),
+                matrix_scenes.get(matrix.id.as_str()),
                 accepted_scenes.get(matrix.id.as_str()),
             ) {
                 for cell in accepted.cells.iter().filter(|cell| cell.enabled) {
@@ -430,11 +338,8 @@ pub(super) fn scene(input: LayoutCanvasInput<'_>) -> Element {
                         .as_deref()
                         .and_then(|id| projection.visible_by_id.get(id).copied());
                     let definition = match member {
-                        Some(part) => input.definitions.get(part.definition_id.as_str()).copied(),
-                        None => input
-                            .definitions
-                            .get(matrix.definition_id.as_str())
-                            .copied(),
+                        Some(part) => definitions.get(part.definition_id.as_str()).copied(),
+                        None => definitions.get(matrix.definition_id.as_str()).copied(),
                     };
                     ghosts.push((
                         matrix.id.clone(),
@@ -452,7 +357,7 @@ pub(super) fn scene(input: LayoutCanvasInput<'_>) -> Element {
     // placed from, with a violet dashed target and a dashed tie to the
     // selection. It reads the selected half, dimmed or not, and clears with
     // the selection.
-    let badge = input.anchor_badge.clone();
+    let badge = props.anchor_badge.clone();
     let badge_highlight: Vec<String> = badge
         .as_ref()
         .map(|badge| badge.highlight.clone())
@@ -462,18 +367,15 @@ pub(super) fn scene(input: LayoutCanvasInput<'_>) -> Element {
     // Ticket 02 draws the note at a fixed 11 px (prototype variant D) a
     // fixed screen gap above the topmost key edge.
     let spacing_note_anchor: Option<(f64, f64, String)> =
-        input.spacing_ghost_note.and_then(|(axis_x, delta_mm)| {
+        spacing_note.and_then(|(axis_x, delta_mm)| {
             let mut top_y = f64::NEG_INFINITY;
-            for matrix in input.matrices {
+            for matrix in &matrices {
                 let size = resolved_matrix_keycap(
                     None,
-                    input
-                        .definitions
-                        .get(matrix.definition_id.as_str())
-                        .copied(),
+                    definitions.get(matrix.definition_id.as_str()).copied(),
                     matrix,
                 );
-                if let Some(projected) = input.matrix_scenes.get(matrix.id.as_str()) {
+                if let Some(projected) = matrix_scenes.get(matrix.id.as_str()) {
                     for cell in projected.cells.iter().filter(|cell| cell.enabled) {
                         top_y = top_y.max(cell.pose.at.y + size.y / 2.0);
                     }
@@ -491,250 +393,269 @@ pub(super) fn scene(input: LayoutCanvasInput<'_>) -> Element {
     // zoom (prototype variant D), set inline so the size beats the
     // world-unit stylesheet fallback.
     let label_font = px(11.0);
+    // The wrapper stays mounted whether or not a preview is up so toggling
+    // the amber mark never rebuilds memoized part graphics.
     rsx! {
-        if input.keys_visible {
-            for matrix in input.matrices {
-                if let Some(projected) = input.matrix_scenes.get(matrix.id.as_str()) {
-                    for cell in projected.cells.iter().filter(|cell| cell.enabled) {
-                        {
-                            let member = cell
-                                .member_id
-                                .as_deref()
-                                .and_then(|id| projection.visible_by_id.get(id).copied());
-                            let definition = match member {
-                                Some(part) => input.definitions.get(part.definition_id.as_str()).copied(),
-                                None => input.definitions.get(matrix.definition_id.as_str()).copied(),
-                            };
-                            let size = resolved_matrix_keycap(member, definition, matrix);
-                            let selected = cell
-                                .member_id
-                                .as_ref()
-                                .is_some_and(|id| input.selected_ids.contains(id))
-                                || input.selected_context.is_some_and(|selected| {
-                                    matches!(
-                                        &selected.context,
-                                        super::objects::TreeContext::Key { matrix_id, row, column }
-                                            if matrix_id == &matrix.id && *row == cell.row && *column == cell.column
-                                    )
-                                });
-                            // Ticket 17: the badge target keeps the violet
-                            // dashed reference while the selection stands,
-                            // distinct from the transient hover highlight.
-                            let anchor_target = cell
-                                .member_id
-                                .as_ref()
-                                .is_some_and(|id| badge_highlight.contains(id));
-                            let on_pointer_down = input.on_matrix_pointer_down;
-                            let matrix_id = matrix.id.clone();
-                            let row = cell.row;
-                            let column = cell.column;
-                            let part_id = cell.member_id.clone();
-                            let dimmed = dimmed_half.is_some_and(|dimmed| {
-                                split_focus::matrix_half(input.document, &matrix.id) == Some(dimmed)
-                            });
-                            // Ticket 02: key hover (prototype variant D). The
-                            // scene only marks the key while no amber preview
-                            // claims its part, so amber keeps winning ties.
-                            let hovered = cell.member_id.as_ref().is_some_and(|id| {
-                                hovered_id.as_deref() == Some(id.as_str())
-                            });
-                            rsx! {
-                                layout_matrix_relations::RelationMatrixKey {
-                                    key: "{matrix.id}-{cell.row}-{cell.column}",
-                                    part_id: cell.member_id.clone(),
-                                    selected,
-                                    anchor_target,
-                                    dimmed,
-                                    hovered,
-                                    x: -size.x / 2.0,
-                                    y: -size.y / 2.0,
-                                    width: size.x,
-                                    height: size.y,
-                                    transform: format!("translate({} {}) rotate({})", cell.pose.at.x, cell.pose.at.y, cell.pose.rotation),
-                                    matrix_id: matrix.id.clone(),
-                                    row: cell.row,
-                                    column: cell.column,
-                                    on_pointer_down: move |event: PointerEvent| {
-                                        on_pointer_down.call(MatrixPointerDown {
-                                            event,
-                                            matrix_id: matrix_id.clone(),
-                                            row,
-                                            column,
-                                            part_id: part_id.clone(),
+        g {
+            class: if props.preview_active { "[&_[data-matrix-id]]:stroke-warning [&_[data-geometry=keycap]_rect]:stroke-warning" } else { "" },
+            "data-scene-preview": "{props.preview_active}",
+                if props.keys_visible {
+                    for matrix in &matrices {
+                        if let Some(projected) = matrix_scenes.get(matrix.id.as_str()) {
+                            for cell in projected.cells.iter().filter(|cell| cell.enabled) {
+                                {
+                                    let member = cell
+                                        .member_id
+                                        .as_deref()
+                                        .and_then(|id| projection.visible_by_id.get(id).copied());
+                                    let definition = match member {
+                                        Some(part) => definitions.get(part.definition_id.as_str()).copied(),
+                                        None => definitions.get(matrix.definition_id.as_str()).copied(),
+                                    };
+                                    let size = resolved_matrix_keycap(member, definition, matrix);
+                                    let selected = cell
+                                        .member_id
+                                        .as_ref()
+                                        .is_some_and(|id| props.selected_ids.contains(id))
+                                        || props.selected_context.as_ref().is_some_and(|selected| {
+                                            matches!(
+                                                &selected.context,
+                                                super::objects::TreeContext::Key { matrix_id, row, column }
+                                                    if matrix_id == &matrix.id && *row == cell.row && *column == cell.column
+                                            )
                                         });
+                                    // Ticket 17: the badge target keeps the violet
+                                    // dashed reference while the selection stands,
+                                    // distinct from the transient hover highlight.
+                                    let anchor_target = cell
+                                        .member_id
+                                        .as_ref()
+                                        .is_some_and(|id| badge_highlight.contains(id));
+                                    let on_pointer_down = props.on_matrix_pointer_down;
+                                    let matrix_id = matrix.id.clone();
+                                    let row = cell.row;
+                                    let column = cell.column;
+                                    let part_id = cell.member_id.clone();
+                                    let dimmed = dimmed_half.is_some_and(|dimmed| {
+                                        split_focus::matrix_half(document, &matrix.id) == Some(dimmed)
+                                    });
+                                    // Ticket 02: key hover (prototype variant D). The
+                                    // scene only marks the key while no amber preview
+                                    // claims its part, so amber keeps winning ties.
+                                    let hovered = cell.member_id.as_ref().is_some_and(|id| {
+                                        hovered_id.as_deref() == Some(id.as_str())
+                                    });
+                                    rsx! {
+                                        layout_matrix_relations::RelationMatrixKey {
+                                            key: "{matrix.id}-{cell.row}-{cell.column}",
+                                            part_id: cell.member_id.clone(),
+                                            selected,
+                                            anchor_target,
+                                            dimmed,
+                                            hovered,
+                                            x: -size.x / 2.0,
+                                            y: -size.y / 2.0,
+                                            width: size.x,
+                                            height: size.y,
+                                            transform: format!("translate({} {}) rotate({})", cell.pose.at.x, cell.pose.at.y, cell.pose.rotation),
+                                            matrix_id: matrix.id.clone(),
+                                            row: cell.row,
+                                            column: cell.column,
+                                            on_pointer_down: move |event: PointerEvent| {
+                                                on_pointer_down.call(MatrixPointerDown {
+                                                    event,
+                                                    matrix_id: matrix_id.clone(),
+                                                    row,
+                                                    column,
+                                                    part_id: part_id.clone(),
+                                                });
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
-        for (matrix_id, row, column, pose, size) in &ghosts {
-            rect {
-                key: "ghost-{matrix_id}-{row}-{column}",
-                class: "{ghost_class}",
-                "data-ghost": if input.spacing_ghost_note.is_some() { "spacing" } else { "scene" },
-                x: "{-size.x / 2.0}",
-                y: "{-size.y / 2.0}",
-                width: "{size.x}",
-                height: "{size.y}",
-                transform: "translate({pose.at.x} {pose.at.y}) rotate({pose.rotation})",
-            }
-        }
-        if let Some((axis_x, note_y, note)) = spacing_note_anchor {
-            // Short delta note on the axis above the keys, fixed at 11 px
-            // (ticket 02, prototype variant D). The canvas parent flips y, so
-            // the text counter-flips to read upright like the split-focus
-            // label.
-            text {
-                key: "spacing-ghost-note-{axis_x}",
-                transform: "translate({axis_x} {note_y}) scale(1,-1)",
-                text_anchor: "middle",
-                class: "pointer-events-none fill-warning font-mono",
-                "data-ghost-note": "spacing",
-                style: "font-size:{label_font}px",
-                "{note}"
-            }
-        }
-        if let Some((dimmed, label_x, label_top)) = dim_label_anchor {
-            // Inline click-to-edit label, fixed at 11 px (ticket 02,
-            // prototype variant D). The canvas parent flips y, so the text
-            // counter-flips to read upright like part labels.
-            text {
-                key: "{dimmed.label()}-focus-label",
-                transform: "translate({label_x} {label_top + px(10.0)}) scale(1,-1)",
-                text_anchor: "middle",
-                class: "pointer-events-none fill-muted-foreground font-mono",
-                "data-focus-label": "split",
-                style: "font-size:{label_font}px",
-                "data-dimmed-half": "{dimmed.label()}",
-                "{dimmed.dim_label()}"
-            }
-        }
-        for (part_index, part) in input.visible_indices.iter().zip(input.visible) {
-            {
-                let pose = projection
-                    .part_transforms
-                    .get(part.id.as_str())
-                    .copied()
-                    .unwrap_or(part.pose);
-                let definition = input.definitions.get(part.definition_id.as_str()).copied();
-                let selected = input.selected_ids.contains(&part.id);
-                let side_transform = if matches!(part.side, Side::Back) { "scale(-1 1)" } else { "" };
-                let is_matrix_key = projection.matrix_keycaps.contains_key(part.id.as_str());
-                let is_switch = is_matrix_key || definition.is_some_and(|definition| matches!(definition.kind, PartKind::Switch));
-                let layer_visible = if is_switch { input.keys_visible } else { input.components_visible };
-                let is_encoder = definition.is_some_and(|definition| matches!(definition.kind, PartKind::Encoder) || definition.input_profile.as_ref().is_some_and(|profile| profile.rotary.is_some()));
-                let standalone_switch = definition.is_some_and(|definition| matches!(definition.kind, PartKind::Switch));
-                let keycap = if is_encoder { None } else if is_matrix_key || standalone_switch {
-                    part.keycap
-                        .or_else(|| definition.and_then(|definition| definition.keycap))
-                        .or_else(|| projection.matrix_keycaps.get(part.id.as_str()).copied())
-                } else {
-                    None
-                };
-                let show_keycap = keycap.filter(|_| input.keycaps_visible);
-                let footprints_on = input.footprints_visible;
-                let on_pointer_down = input.on_part_pointer_down;
-                let part_id = part.id.clone();
-                let hover_id = part.id.clone();
-                let unhover_id = part.id.clone();
-                let dimmed = dimmed_half.is_some_and(|dimmed| {
-                    split_focus::part_half(input.document, &part.id) == Some(dimmed)
-                });
-                // Ticket 17: badge targets keep the violet dashed reference on
-                // the part outline too, matching the key rect above.
-                let anchor_target = badge_highlight.contains(&part.id);
-                // Ticket 02: key hover (prototype variant D), set while no
-                // amber preview claims the part so amber keeps winning ties.
-                let hovered = hovered_id.as_deref() == Some(part.id.as_str());
-                // Ticket 02: part names sit at the top of the part, clear of
-                // the tie dot: a fixed 12 px screen gap below the courtyard's
-                // top edge, at a fixed 11 px.
-                let label_top = definition
-                    .map(|definition| {
-                        definition
-                            .courtyard
-                            .iter()
-                            .map(|point| point.y)
-                            .fold(f64::NEG_INFINITY, f64::max)
-                    })
-                    .filter(|top| top.is_finite())
-                    .unwrap_or(0.0);
-                let part_label_y = label_top - px(12.0);
-                rsx! {
-                    if layer_visible || show_keycap.is_some() {
-                        g {
-                            key: "{part.id}",
-                            class: "cursor-grab",
-                            transform: "translate({pose.at.x},{pose.at.y}) rotate({pose.rotation}) {side_transform}",
-                            "data-geometry": "scene-part",
-                            "data-part-id": "{part.id}",
-                            onpointerdown: move |event: PointerEvent| {
-                                on_pointer_down.call(PartPointerDown { event, part_id: part_id.clone() });
-                            },
-                            onpointerenter: move |_| {
-                                hovered_part.set(Some(hover_id.clone()));
-                            },
-                            onpointerleave: move |_| {
-                                if hovered_part().as_deref() == Some(unhover_id.as_str()) {
-                                    hovered_part.set(None);
+                for (matrix_id, row, column, pose, size) in &ghosts {
+                    rect {
+                        key: "ghost-{matrix_id}-{row}-{column}",
+                        class: "{ghost_class}",
+                        "data-ghost": if spacing_note.is_some() { "spacing" } else { "scene" },
+                        x: "{-size.x / 2.0}",
+                        y: "{-size.y / 2.0}",
+                        width: "{size.x}",
+                        height: "{size.y}",
+                        transform: "translate({pose.at.x} {pose.at.y}) rotate({pose.rotation})",
+                    }
+                }
+                if let Some((axis_x, note_y, note)) = spacing_note_anchor {
+                    // Short delta note on the axis above the keys, fixed at 11 px
+                    // (ticket 02, prototype variant D). The canvas parent flips y, so
+                    // the text counter-flips to read upright like the split-focus
+                    // label.
+                    text {
+                        key: "spacing-ghost-note-{axis_x}",
+                        transform: "translate({axis_x} {note_y}) scale(1,-1)",
+                        text_anchor: "middle",
+                        class: "pointer-events-none fill-warning font-mono",
+                        "data-ghost-note": "spacing",
+                        style: "font-size:{label_font}px",
+                        "{note}"
+                    }
+                }
+                if let Some((dimmed, label_x, label_top)) = dim_label_anchor {
+                    // Inline click-to-edit label, fixed at 11 px (ticket 02,
+                    // prototype variant D). The canvas parent flips y, so the text
+                    // counter-flips to read upright like part labels.
+                    text {
+                        key: "{dimmed.label()}-focus-label",
+                        transform: "translate({label_x} {label_top + px(10.0)}) scale(1,-1)",
+                        text_anchor: "middle",
+                        class: "pointer-events-none fill-muted-foreground font-mono",
+                        "data-focus-label": "split",
+                        style: "font-size:{label_font}px",
+                        "data-dimmed-half": "{dimmed.label()}",
+                        "{dimmed.dim_label()}"
+                    }
+                }
+                for (part_index, part) in visible_indices.iter().zip(&visible) {
+                    {
+                        let pose = projection
+                            .part_transforms
+                            .get(part.id.as_str())
+                            .copied()
+                            .unwrap_or(part.pose);
+                        let definition = &definitions.get(part.definition_id.as_str()).copied();
+                        let selected = props.selected_ids.contains(&part.id);
+                        let side_transform = if matches!(part.side, Side::Back) { "scale(-1 1)" } else { "" };
+                        let is_matrix_key = projection.matrix_keycaps.contains_key(part.id.as_str());
+                        let is_switch = is_matrix_key || definition.is_some_and(|definition| matches!(definition.kind, PartKind::Switch));
+                        let layer_visible = if is_switch { props.keys_visible } else { props.components_visible };
+                        let is_encoder = definition.is_some_and(|definition| matches!(definition.kind, PartKind::Encoder) || definition.input_profile.as_ref().is_some_and(|profile| profile.rotary.is_some()));
+                        let standalone_switch = definition.is_some_and(|definition| matches!(definition.kind, PartKind::Switch));
+                        let keycap = if is_encoder { None } else if is_matrix_key || standalone_switch {
+                            part.keycap
+                                .or_else(|| definition.and_then(|definition| definition.keycap))
+                                .or_else(|| projection.matrix_keycaps.get(part.id.as_str()).copied())
+                        } else {
+                            None
+                        };
+                        let show_keycap = keycap.filter(|_| props.keycaps_visible);
+                        let footprints_on = props.footprints_visible;
+                        let on_pointer_down = props.on_part_pointer_down;
+                        let part_id = part.id.clone();
+                        let hover_id = part.id.clone();
+                        let unhover_id = part.id.clone();
+                        let dimmed = dimmed_half.is_some_and(|dimmed| {
+                            split_focus::part_half(document, &part.id) == Some(dimmed)
+                        });
+                        // Ticket 17: badge targets keep the violet dashed reference on
+                        // the part outline too, matching the key rect above.
+                        let anchor_target = badge_highlight.contains(&part.id);
+                        // Ticket 02: key hover (prototype variant D), set while no
+                        // amber preview claims the part so amber keeps winning ties.
+                        let hovered = hovered_id.as_deref() == Some(part.id.as_str());
+                        // Ticket 02: part names sit at the top of the part, clear of
+                        // the tie dot: a fixed 12 px screen gap below the courtyard's
+                        // top edge, at a fixed 11 px.
+                        let label_top = definition
+                            .map(|definition| {
+                                definition
+                                    .courtyard
+                                    .iter()
+                                    .map(|point| point.y)
+                                    .fold(f64::NEG_INFINITY, f64::max)
+                            })
+                            .filter(|top| top.is_finite())
+                            .unwrap_or(0.0);
+                        let part_label_y = label_top - px(12.0);
+                        rsx! {
+                            if layer_visible || show_keycap.is_some() {
+                                g {
+                                    key: "{part.id}",
+                                    class: "cursor-grab",
+                                    transform: "translate({pose.at.x},{pose.at.y}) rotate({pose.rotation}) {side_transform}",
+                                    "data-geometry": "scene-part",
+                                    "data-part-id": "{part.id}",
+                                    onpointerdown: move |event: PointerEvent| {
+                                        on_pointer_down.call(PartPointerDown { event, part_id: part_id.clone() });
+                                    },
+                                    onpointerenter: move |_| {
+                                        hovered_part.set(Some(hover_id.clone()));
+                                    },
+                                    onpointerleave: move |_| {
+                                        if hovered_part().as_deref() == Some(unhover_id.as_str()) {
+                                            hovered_part.set(None);
+                                        }
+                                    },
+                                    PartContents {
+                                        source: PartSource {
+                                            document: document.clone(), part_index: *part_index,
+                                            definition_index: definition_indices.get(part.definition_id.as_str()).copied(),
+                                        },
+                                        selected, dimmed, layer_visible, footprints_on, show_keycap, anchor_target,
+                                        hovered, label_font, part_label_y,
+                                    }
                                 }
-                            },
-                            PartContents {
-                                source: PartSource {
-                                    document: input.document.clone(), part_index: *part_index,
-                                    definition_index: input.definition_indices.get(part.definition_id.as_str()).copied(),
-                                },
-                                selected, dimmed, layer_visible, footprints_on, show_keycap, anchor_target,
-                                hovered, label_font, part_label_y,
                             }
                         }
                     }
                 }
-            }
-        }
-        // Ticket 02 anchor badge (prototype variant D): a 7 px violet ring
-        // at the anchor point; the badge label moved out of the canvas into
-        // the "Placed from" readout. A dashed tie still runs to the selection
-        // base. Read-only chrome: it never takes pointer events, so canvas
-        // clicks (including dimmed-half focus) pass through. It paints after
-        // the parts so the ring stays visible when the anchor sits under a
-        // key, matching the prototype's ring-on-top treatment.
-        if let Some(badge) = badge.as_ref() {
-            {
-                let anchor_x = badge.anchor.x;
-                let anchor_y = badge.anchor.y;
-                let selection_x = badge.selection.x;
-                let selection_y = badge.selection.y;
-                let ring_r = px(3.5);
-                let ring_w = px(1.5);
-                rsx! {
-                    if badge.tied {
-                        line {
-                            class: "pointer-events-none stroke-geometry-part stroke-[0.4] [stroke-dasharray:1.2_0.8]",
-                            "data-anchor-chrome": "tie",
-                            x1: "{anchor_x}", y1: "{anchor_y}",
-                            x2: "{selection_x}", y2: "{selection_y}",
+                // Ticket 02 anchor badge (prototype variant D): a 7 px violet ring
+                // at the anchor point; the badge label moved out of the canvas into
+                // the "Placed from" readout. A dashed tie still runs to the selection
+                // base. Read-only chrome: it never takes pointer events, so canvas
+                // clicks (including dimmed-half focus) pass through. It paints after
+                // the parts so the ring stays visible when the anchor sits under a
+                // key, matching the prototype's ring-on-top treatment.
+                if let Some(badge) = badge.as_ref() {
+                    {
+                        let anchor_x = badge.anchor.x;
+                        let anchor_y = badge.anchor.y;
+                        let selection_x = badge.selection.x;
+                        let selection_y = badge.selection.y;
+                        let ring_r = px(3.5);
+                        let ring_w = px(1.5);
+                        rsx! {
+                            if badge.tied {
+                                line {
+                                    class: "pointer-events-none stroke-geometry-part stroke-[0.4] [stroke-dasharray:1.2_0.8]",
+                                    "data-anchor-chrome": "tie",
+                                    x1: "{anchor_x}", y1: "{anchor_y}",
+                                    x2: "{selection_x}", y2: "{selection_y}",
+                                }
+                                circle {
+                                    class: "pointer-events-none fill-geometry-part",
+                                    "data-anchor-chrome": "tie-dot",
+                                    cx: "{selection_x}", cy: "{selection_y}", r: "0.9",
+                                }
+                            }
+                            g {
+                                class: "pointer-events-none",
+                                "data-anchor-chrome": "badge",
+                                transform: "translate({anchor_x} {anchor_y})",
+                                "aria-hidden": "true",
+                                circle { class: "pointer-events-none fill-card stroke-geometry-part", "data-anchor-chrome": "ring", r: "{ring_r}", stroke_width: "{ring_w}" }
+                            }
                         }
-                        circle {
-                            class: "pointer-events-none fill-geometry-part",
-                            "data-anchor-chrome": "tie-dot",
-                            cx: "{selection_x}", cy: "{selection_y}", r: "0.9",
-                        }
-                    }
-                    g {
-                        class: "pointer-events-none",
-                        "data-anchor-chrome": "badge",
-                        transform: "translate({anchor_x} {anchor_y})",
-                        "aria-hidden": "true",
-                        circle { class: "pointer-events-none fill-card stroke-geometry-part", "data-anchor-chrome": "ring", r: "{ring_r}", stroke_width: "{ring_w}" }
                     }
                 }
-            }
         }
     }
+}
+
+pub(super) struct MatrixPointerDown {
+    pub(super) event: PointerEvent,
+    pub(super) matrix_id: String,
+    pub(super) row: u32,
+    pub(super) column: u32,
+    pub(super) part_id: Option<String>,
+}
+
+pub(super) struct PartPointerDown {
+    pub(super) event: PointerEvent,
+    pub(super) part_id: String,
 }
 
 #[derive(Clone)]

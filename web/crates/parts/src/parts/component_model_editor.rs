@@ -6,7 +6,7 @@ use super::model_transform::{
 };
 use super::{PartsSelection, PartsSelectionGeneration};
 use crate::parts_custom_definition::{
-    PartsOwnerGuard, replace_document_resolver, upsert_definition,
+    CapturedPartsOwner, replace_document_resolver, upsert_definition,
 };
 use crate::{
     presentation::{SelectionAdapter, WorkspaceState},
@@ -29,7 +29,7 @@ use wasm_bindgen_futures::spawn_local;
 
 #[derive(Clone)]
 struct ModelEditorMessage {
-    owner: PartsOwnerGuard,
+    owner: CapturedPartsOwner,
     text: String,
 }
 
@@ -41,34 +41,26 @@ enum ModelEditIntent {
 
 fn current_snapshot(
     runtime: &Runtime,
-    owner: &PartsOwnerGuard,
+    captured: &CapturedPartsOwner,
     selected: &PartsSelection,
     selection_generation: u64,
     scope_generation: u64,
     workspace: &Signal<Workspace>,
 ) -> Option<AcceptedSnapshot> {
     let live = runtime.model().accepted?;
-    if selected() != owner.selection {
-        return None;
-    }
-    if owner
-        .selection_generation
-        .is_some_and(|generation| generation != selection_generation)
-    {
-        return None;
-    }
     // ADR-0005: session + document + scope lineage via ScopedOwner, never the
     // snapshot token or revision, so queued model edits resolve against
     // whatever document is accepted when they run.
-    let scoped = owner.document_owner().with_workspace(Workspace::Parts);
-    scoped
-        .is_document_current(
+    (captured.scope.is_some()
+        && captured.is_current(
             runtime.scope().as_ref(),
-            Some(&live),
+            &live,
+            selected(),
+            selection_generation,
             Some(scope_generation),
             Some(workspace()),
-        )
-        .then_some(live)
+        ))
+    .then_some(live)
 }
 
 fn model_resolver(
@@ -201,19 +193,24 @@ pub fn ComponentModelEditor(
     let workspace = use_context::<WorkspaceState>().0;
     let version = use_context::<Signal<u64>>();
     let _ = version();
-    let owner = PartsOwnerGuard::capture(&snapshot, scope.clone(), &definition.id)
-        .require_scope()
-        .generations(Some(selection_generation()), Some(scope_generation()));
+    let captured = CapturedPartsOwner::capture(
+        &snapshot,
+        scope.clone(),
+        Some((scope.clone(), definition.id.clone())),
+        Some(selection_generation()),
+        Some(scope_generation()),
+    );
+    let owner = captured.owner.clone();
     let binding = initial_model(&definition);
     let synced_binding = use_signal(|| binding.clone());
-    let synced_owner = use_signal(|| owner.clone());
+    let synced_owner = use_signal(|| captured.clone());
     let mut error = use_signal(|| None::<ModelEditorMessage>);
     let mut notice = use_signal(|| None::<ModelEditorMessage>);
     let mut uploading = use_signal(|| false);
     // ADR-0005 model commits resolve against whatever document is accepted when
     // they run: session + document + scope lineage, never token or revision.
     let commit: ScopedCommit = use_scoped_commit(runtime.clone());
-    let scoped = owner.document_owner().with_workspace(Workspace::Parts);
+    let scoped = owner.clone().with_workspace(Workspace::Parts);
     let alive = use_hook(|| Rc::new(Cell::new(true)));
     let request_generation = use_hook(|| Rc::new(Cell::new(0_u64)));
     use_drop({
@@ -224,7 +221,7 @@ pub fn ComponentModelEditor(
             request_generation.set(request_generation.get().wrapping_add(1));
         }
     });
-    use_effect(use_reactive((&binding, &owner), {
+    use_effect(use_reactive((&binding, &captured), {
         let mut synced_binding = synced_binding;
         let mut synced_owner = synced_owner;
         let mut error = error;
@@ -240,37 +237,45 @@ pub fn ComponentModelEditor(
             }
         }
     }));
-    let current_owner = current_snapshot(
-        &runtime,
-        &owner,
-        &selected,
-        selection_generation(),
-        scope_generation(),
-        &workspace,
-    );
+    let current_owner = {
+        let runtime = runtime.clone();
+        let captured = captured.clone();
+        let selected = selected;
+        move || {
+            current_snapshot(
+                &runtime,
+                &captured,
+                &selected,
+                selection_generation(),
+                scope_generation(),
+                &workspace,
+            )
+        }
+    };
+    let current_owner_snapshot = current_owner();
     let visible_error = error()
-        .filter(|message| message.owner == owner && current_owner.is_some())
+        .filter(|message| message.owner == captured && current_owner_snapshot.is_some())
         .map(|message| message.text)
         .or_else(|| {
-            current_owner
+            current_owner_snapshot
                 .as_ref()
                 .and_then(|_| commit.error_for(&definition.id))
         });
     let visible_notice = notice()
-        .filter(|message| message.owner == owner && current_owner.is_some())
+        .filter(|message| message.owner == captured && current_owner_snapshot.is_some())
         .map(|message| message.text);
     let base_definition = definition.clone();
     let selected_for_upload = selected;
     let runtime_for_upload = runtime.clone();
-    let owner_for_upload = owner.clone();
     let upload_commit = commit.clone();
     let upload_scoped = scoped.clone();
     let upload_generation = request_generation.clone();
+    let upload_captured = captured.clone();
     let mut upload_model = move |file: web_sys::File| {
         if uploading()
             || current_snapshot(
                 &runtime_for_upload,
-                &owner_for_upload,
+                &upload_captured,
                 &selected_for_upload,
                 selection_generation(),
                 scope_generation(),
@@ -288,7 +293,7 @@ pub fn ComponentModelEditor(
         let request_generation = upload_generation.clone();
         let alive = alive.clone();
         let runtime = runtime_for_upload.clone();
-        let owner = owner_for_upload.clone();
+        let async_captured = upload_captured.clone();
         let selected = selected_for_upload;
         let selection_generation = selection_generation;
         let scope_generation = scope_generation;
@@ -303,11 +308,11 @@ pub fn ComponentModelEditor(
         spawn_local(async move {
             let is_current = {
                 let runtime = runtime.clone();
-                let owner = owner.clone();
+                let async_captured = async_captured.clone();
                 move || {
                     current_snapshot(
                         &runtime,
-                        &owner,
+                        &async_captured,
                         &selected,
                         selection_generation(),
                         scope_generation(),
@@ -318,12 +323,12 @@ pub fn ComponentModelEditor(
             };
             let mut fail = {
                 let is_current = is_current.clone();
-                let owner = owner.clone();
+                let fail_captured = async_captured.clone();
                 move |text: String| {
                     uploading.set(false);
                     if is_current() {
                         error.set(Some(ModelEditorMessage {
-                            owner: owner.clone(),
+                            owner: fail_captured.clone(),
                             text,
                         }));
                     }
@@ -409,7 +414,7 @@ pub fn ComponentModelEditor(
     // the resolver, then commits inline onto the parent owner-gated error.
     let submit_model_edit = use_callback({
         let runtime = runtime.clone();
-        let owner = owner.clone();
+        let submit_captured = captured.clone();
         let commit = commit.clone();
         let scoped = scoped.clone();
         let original = definition.clone();
@@ -423,7 +428,7 @@ pub fn ComponentModelEditor(
             };
             let live = current_snapshot(
                 &runtime,
-                &owner,
+                &submit_captured,
                 &selected,
                 selection_generation(),
                 scope_generation(),
@@ -459,7 +464,7 @@ pub fn ComponentModelEditor(
                     );
                 }
                 Err(message) => error.set(Some(ModelEditorMessage {
-                    owner: owner.clone(),
+                    owner: submit_captured.clone(),
                     text: message,
                 })),
             }
@@ -467,7 +472,7 @@ pub fn ComponentModelEditor(
     });
     let transform_commit = submit_model_edit;
     let remove_model = move |_| submit_model_edit.call(ModelEditIntent::Remove);
-    let current_assets = current_owner
+    let current_assets = current_owner_snapshot
         .as_ref()
         .map(|snapshot| snapshot.document.assets.as_slice())
         .unwrap_or_default();
@@ -507,7 +512,7 @@ pub fn ComponentModelEditor(
                 FilePickerButton {
                     label: "Attach STEP / STL / WRL model",
                     accept: ".step,.stp,.stl,.wrl,model/step,model/stl,model/vrml",
-                    disabled: uploading() || current_owner.is_none(),
+                    disabled: uploading() || current_owner_snapshot.is_none(),
                     on_files: move |files: Vec<web_sys::File>| if let Some(file) = files.into_iter().next() { upload_model(file); },
                 }
                 if uploading() {

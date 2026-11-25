@@ -51,25 +51,12 @@ use wasm_bindgen_futures::spawn_local;
 use crate::runtime::Runtime;
 
 /// The accepted snapshot a request was rendered from; stale requests are refused.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MechanicalSettingsIdentity {
-    pub scope: Scope,
-    pub snapshot_token: SnapshotToken,
-    pub revision: u64,
-}
-
-impl MechanicalSettingsIdentity {
-    /// The [`ScopedOwner`] this identity was captured from: the request scope
-    /// with its snapshot token and revision. Snapshot-exact patches and reviewed
-    /// document-scoped link patches both dispatch via [`ScopedCommit::commit_or_report`].
-    pub fn scoped_owner(&self) -> ScopedOwner {
-        ScopedOwner::new(self.scope.clone(), self.snapshot_token, self.revision)
-    }
-}
-
+/// The request scope with its snapshot token and revision, backed directly by
+/// [`ScopedOwner`]. Snapshot-exact patches and reviewed document-scoped link
+/// patches both dispatch via [`ScopedCommit::commit_or_report`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct MechanicalSettingsRequest {
-    pub identity: MechanicalSettingsIdentity,
+    pub identity: ScopedOwner,
     pub request_id: u64,
     pub field_id: String,
     pub edit: MechanicalSettingsEdit,
@@ -150,7 +137,7 @@ pub(crate) fn is_gasket_layer<T>(layer: &str, supports: &[T], id: impl Fn(&T) ->
 
 #[derive(Props, Clone, PartialEq)]
 pub struct MechanicalSettingsProps {
-    pub identity: MechanicalSettingsIdentity,
+    pub identity: ScopedOwner,
     pub request_sequence: Signal<u64>,
     pub configuration: Option<Rc<MechanicalConfiguration>>,
     /// The suggested stack shown before the board is configured.
@@ -413,7 +400,7 @@ pub fn use_mechanical_settings(
                 let model = runtime.model();
                 let accepted = model.accepted.as_ref().ok_or("No accepted keyboard.")?;
                 let resolver = plan_patch(&request, hole.peek().clone(), accepted)?;
-                let scoped = request.identity.scoped_owner();
+                let scoped = request.identity.clone();
                 let scope = request.identity.scope.clone();
                 let (live, stale) = if is_reviewed_link(&request.edit) {
                     // Reviewed link/mirror actions stay admitted across unrelated
@@ -474,11 +461,7 @@ pub fn use_mechanical_settings(
         let id = request_sequence.peek().saturating_add(1);
         request_sequence.set(id);
         on_request.call(MechanicalSettingsRequest {
-            identity: MechanicalSettingsIdentity {
-                scope: key.scope,
-                snapshot_token: key.token,
-                revision: key.revision,
-            },
+            identity: ScopedOwner::new(key.scope, key.token, key.revision),
             request_id: id,
             field_id: "InitializeClosures".into(),
             edit: MechanicalSettingsEdit::Change(MechanicalSettingsPatch::InitializeClosures),
@@ -525,7 +508,7 @@ pub fn use_mechanical_settings(
         if !selectable {
             selected_layer.clear();
         }
-        let identity = MechanicalSettingsIdentity { scope: scope.clone(), snapshot_token: accepted.token, revision: accepted.document.revision };
+        let identity = ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision);
         let disabled_reason = (!editable).then(|| {
             if !in_case { "Mechanical settings are available in the Case workspace." }
             else if !admitted { "Wait for physical assembly selection before changing mechanical settings." }
@@ -631,7 +614,7 @@ fn plan_patch(
         if review != Some(&current) {
             return Err("The reviewed inputs changed since this pair action was submitted; review it again.".into());
         }
-    } else if !identity.scoped_owner().matches_snapshot(accepted) {
+    } else if !identity.matches_snapshot(accepted) {
         return Err("The keyboard changed; review the settings and try again.".into());
     }
     let (target, owner) = match &identity.scope.instance_id {
@@ -675,7 +658,7 @@ fn plan_patch(
 /// Sends one patch with a fresh request id; `Copy` so every field closure can own it.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Sender {
-    identity: ReadSignal<MechanicalSettingsIdentity>,
+    identity: ReadSignal<ScopedOwner>,
     sequence: Signal<u64>,
     on_request: EventHandler<MechanicalSettingsRequest>,
 }
@@ -729,7 +712,7 @@ pub(crate) fn submit_settings_patch(
 }
 
 fn submit_settings_request(
-    identity: &MechanicalSettingsIdentity,
+    identity: &ScopedOwner,
     mut sequence: Signal<u64>,
     on_request: EventHandler<MechanicalSettingsRequest>,
     field_id: String,
@@ -926,7 +909,7 @@ pub fn MechanicalSettings(props: MechanicalSettingsProps) -> Element {
                 if let Some(features) = props.pair_features.clone().filter(|features| !features.is_empty()) {
                     PairRowControls { features, editable, send }
                 } else if let Some(options) = props.pair_link_options.clone().filter(|options| !options.is_empty()) {
-                    PairLinkControls { options, editable, port: props.pair_projection_port.clone(), snapshot: props.identity.snapshot_token.0, send }
+                    PairLinkControls { options, editable, port: props.pair_projection_port.clone(), snapshot: props.identity.token.0, send }
                 } else {
                     p { class: "text-muted-foreground text-sm", "This half has no mirror pair or link candidates." }
                 }
