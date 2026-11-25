@@ -205,12 +205,7 @@ pub(super) fn on_show_mechanical_finding_handler(
                 .cloned()
                 .collect::<Vec<_>>();
             if !part_ids.is_empty() {
-                runtime.submit(Event::SelectParts {
-                    operation_id: runtime.operation(),
-                    part_ids,
-                    range_part_ids: Vec::new(),
-                    mode: SelectionMode::Replace,
-                });
+                let _ = runtime.select_parts(part_ids, Vec::new(), SelectionMode::Replace);
                 workspace.set(Workspace::Layout);
             }
         }

@@ -327,11 +327,7 @@ pub(in crate::presentation) fn fit_keymap_camera_handler(
         ) else {
             return;
         };
-        camera_runtime.submit(Event::SetCamera {
-            operation_id: camera_runtime.operation(),
-            center: camera.center,
-            zoom: camera.zoom,
-        });
+        let _ = camera_runtime.set_camera(camera.center, camera.zoom);
     })
 }
 

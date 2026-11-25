@@ -308,12 +308,7 @@ pub(in crate::presentation) fn on_module_attached_handler(
                 context,
             }));
         adapter.anchor_scope.set(None);
-        runtime.submit(boardstudio_application::Event::SelectParts {
-            operation_id: runtime.operation(),
-            part_ids: Vec::new(),
-            range_part_ids: Vec::new(),
-            mode: SelectionMode::Replace,
-        });
+        let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
         open_pcb_inspector(workspace, objects_open, inspect_open);
     })
 }

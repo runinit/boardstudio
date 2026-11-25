@@ -1,5 +1,5 @@
 use crate::runtime::{CadScene, test_hooks};
-use boardstudio_application::{Completion, Effect, Event, TerminalOutcome};
+use boardstudio_application::{Completion, Effect, TerminalOutcome};
 use boardstudio_web_host::cad_jobs::{CadResult, prepare_captured_case};
 use boardstudio_web_test_runtime::{
     firmware_export_test_support::take_deliveries, project_name_test_support as support,
@@ -39,10 +39,7 @@ async fn invalid_raw_pcb_source_settles_export_without_delivery() {
             exact: true,
             contours: vec![],
         });
-        runtime.submit(Event::StartGeneration {
-            operation_id: runtime.operation(),
-            scope: scope.clone(),
-        });
+        runtime.start_generation(scope.clone());
         let job_id = support::take_held_effects(&runtime)
             .into_iter()
             .find_map(|effect| {

@@ -1,6 +1,5 @@
 //! Workbench-wide keyboard actions that belong to presentation navigation.
 use crate::runtime::Runtime;
-use boardstudio_application::Event;
 use dioxus::prelude::KeyboardEvent;
 use dioxus_web::WebEventExt;
 use std::rc::Rc;
@@ -42,20 +41,18 @@ pub(crate) fn handle_history_shortcut(runtime: Rc<Runtime>, event: KeyboardEvent
         return;
     }
     let key = raw.key();
-    let operation = match key.to_ascii_lowercase().as_str() {
-        "z" if raw.shift_key() => Event::Redo {
-            operation_id: runtime.operation(),
-        },
-        "z" => Event::Undo {
-            operation_id: runtime.operation(),
-        },
-        "y" => Event::Redo {
-            operation_id: runtime.operation(),
-        },
+    let redo = match key.to_ascii_lowercase().as_str() {
+        "z" if raw.shift_key() => true,
+        "z" => false,
+        "y" => true,
         _ => return,
     };
     event.prevent_default();
-    runtime.submit(operation);
+    if redo {
+        let _ = runtime.redo();
+    } else {
+        let _ = runtime.undo();
+    }
 }
 
 fn is_typing_target(event: &web_sys::KeyboardEvent) -> bool {

@@ -61,109 +61,114 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
             reconciling.clone(),
         );
         move || {
-            let act_d = act.clone();
-            let rt_d = rt.clone();
-            rt.subscribe_durability(Rc::new(move || {
-                if !act_d.get() {
-                    return;
-                }
-                let mut dv = durability_version;
-                dv += 1;
-                if rt_d.with_model(|m| matches!(m.durability, Durability::Failed { .. })) {
-                    let mut v = version;
-                    v += 1;
-                }
-            }));
-            rt.subscribe(Rc::new(move || {
+            rt.subscribe_dirty(Rc::new(move |dirty: DirtySlices| {
                 if !act.get() {
                     return;
+                }
+                if dirty.contains(DirtySlices::DURABILITY) {
+                    let mut dv = durability_version;
+                    dv += 1;
+                    if dirty
+                        .without(DirtySlices::DURABILITY | DirtySlices::STATUS)
+                        .is_empty()
+                    {
+                        let Some(rt) = weak.upgrade() else {
+                            return;
+                        };
+                        if rt.with_model(|m| !matches!(m.durability, Durability::Failed { .. })) {
+                            return;
+                        }
+                        let mut v = version;
+                        v += 1;
+                        return;
+                    }
                 }
                 let Some(rt) = weak.upgrade() else {
                     return;
                 };
-                let Some(_reset) = ReentrancyReset::enter(rec.clone()) else {
-                    return;
-                };
-                let (mut sc, mut anc, mut generation) =
-                    (ad.selected_context, ad.anchor_scope, ad.generation);
-                let next_scope = rt.scope();
-                let next_token = rt.with_model(|m| m.accepted.as_ref().map(|s| s.token));
-                let prev_token = std::mem::replace(&mut *obs_token.borrow_mut(), next_token);
-                let prev_scope = std::mem::replace(&mut *os.borrow_mut(), next_scope.clone());
-                if prev_scope != next_scope {
-                    sc.set(None);
-                    anc.set(None);
-                    let prev_gen = *generation.peek();
-                    generation += 1;
-                    ad.record_scope_transition(selection::ScopeTransition {
-                        previous_scope: prev_scope,
-                        previous_token: prev_token,
-                        next_scope: next_scope.clone(),
-                        next_token,
-                        previous_generation: prev_gen,
-                        next_generation: *generation.peek(),
-                    });
-                    if let Some(cleanup) = ad.cleanup.borrow().as_ref().map(|(_, c)| c.clone()) {
-                        cleanup();
-                    }
-                }
-                let (clear_ctx, submit_sel_ids) = rt.with_model(|model| {
-                    let clear_ctx = ad.selected_context.read().as_ref().is_some_and(|s| {
-                        next_scope.as_ref() != Some(&s.scope)
-                            || !selection::context_is_current(model, &s.scope, &s.context)
-                    });
-                    let m = mem.borrow_mut().project(model, |m| {
-                        crate::matrix_transform_lifecycle::SelectionMembership {
-                            eligible: selection::eligible_live_ids(m),
-                            live: selection::live_board_ids(m),
-                        }
-                    });
-                    let key_ctx = if clear_ctx {
-                        None
-                    } else {
-                        (ad.selected_context)()
-                            .filter(|s| matches!(&s.context, objects::TreeContext::Key { .. }))
+                if dirty
+                    .intersects(DirtySlices::SCOPE | DirtySlices::DOCUMENT | DirtySlices::SELECTION)
+                {
+                    let Some(_reset) = ReentrancyReset::enter(rec.clone()) else {
+                        return;
                     };
-                    let sel_ids = ret.borrow_mut().reconcile(
-                        key_ctx.as_ref(),
-                        &model.selected_part_ids,
-                        &m.eligible,
-                        &m.live,
-                    );
-                    (
-                        clear_ctx,
-                        (sel_ids != model.selected_part_ids).then_some(sel_ids),
-                    )
-                });
-                if clear_ctx {
-                    sc.set(None);
-                    anc.set(None);
-                }
-                if let Some(part_ids) = submit_sel_ids {
-                    anc.set(None);
-                    rt.submit(Event::SelectParts {
-                        operation_id: rt.operation(),
-                        part_ids,
-                        range_part_ids: vec![],
-                        mode: SelectionMode::Replace,
-                    });
-                }
-                if let Some(scope) = next_scope.as_ref() {
-                    let clear_anchor = rt.with_model(|cur| {
-                        let m = mem.borrow_mut().project(cur, |m| {
+                    let (mut sc, mut anc, mut generation) =
+                        (ad.selected_context, ad.anchor_scope, ad.generation);
+                    let next_scope = rt.scope();
+                    let next_token = rt.with_model(|m| m.accepted.as_ref().map(|s| s.token));
+                    let prev_token = std::mem::replace(&mut *obs_token.borrow_mut(), next_token);
+                    let prev_scope = std::mem::replace(&mut *os.borrow_mut(), next_scope.clone());
+                    if prev_scope != next_scope {
+                        sc.set(None);
+                        anc.set(None);
+                        let prev_gen = *generation.peek();
+                        generation += 1;
+                        ad.record_scope_transition(selection::ScopeTransition {
+                            previous_scope: prev_scope,
+                            previous_token: prev_token,
+                            next_scope: next_scope.clone(),
+                            next_token,
+                            previous_generation: prev_gen,
+                            next_generation: *generation.peek(),
+                        });
+                        if let Some(cleanup) = ad.cleanup.borrow().as_ref().map(|(_, c)| c.clone())
+                        {
+                            cleanup();
+                        }
+                    }
+                    let (clear_ctx, submit_sel_ids) = rt.with_model(|model| {
+                        let clear_ctx = ad.selected_context.read().as_ref().is_some_and(|s| {
+                            next_scope.as_ref() != Some(&s.scope)
+                                || !selection::context_is_current(model, &s.scope, &s.context)
+                        });
+                        let m = mem.borrow_mut().project(model, |m| {
                             crate::matrix_transform_lifecycle::SelectionMembership {
                                 eligible: selection::eligible_live_ids(m),
                                 live: selection::live_board_ids(m),
                             }
                         });
-                        (ad.anchor_scope)().as_ref() == Some(scope)
-                            && cur
-                                .selection_anchor_id
-                                .as_ref()
-                                .is_none_or(|a| !m.eligible.contains(a))
+                        let key_ctx = if clear_ctx {
+                            None
+                        } else {
+                            (ad.selected_context)()
+                                .filter(|s| matches!(&s.context, objects::TreeContext::Key { .. }))
+                        };
+                        let sel_ids = ret.borrow_mut().reconcile(
+                            key_ctx.as_ref(),
+                            &model.selected_part_ids,
+                            &m.eligible,
+                            &m.live,
+                        );
+                        (
+                            clear_ctx,
+                            (sel_ids != model.selected_part_ids).then_some(sel_ids),
+                        )
                     });
-                    if clear_anchor {
+                    if clear_ctx {
+                        sc.set(None);
                         anc.set(None);
+                    }
+                    if let Some(part_ids) = submit_sel_ids {
+                        anc.set(None);
+                        let _ = rt.select_parts(part_ids, vec![], SelectionMode::Replace);
+                    }
+                    if let Some(scope) = next_scope.as_ref() {
+                        let clear_anchor = rt.with_model(|cur| {
+                            let m = mem.borrow_mut().project(cur, |m| {
+                                crate::matrix_transform_lifecycle::SelectionMembership {
+                                    eligible: selection::eligible_live_ids(m),
+                                    live: selection::live_board_ids(m),
+                                }
+                            });
+                            (ad.anchor_scope)().as_ref() == Some(scope)
+                                && cur
+                                    .selection_anchor_id
+                                    .as_ref()
+                                    .is_none_or(|a| !m.eligible.contains(a))
+                        });
+                        if clear_anchor {
+                            anc.set(None);
+                        }
                     }
                 }
                 let mut v = version;
@@ -175,11 +180,8 @@ pub(crate) fn use_workbench_runtime(runtime: Rc<Runtime>) -> RuntimeBundle {
         let rt = runtime.clone();
         move || {
             active.set(false);
-            rt.unsubscribe_durability();
-            rt.unsubscribe();
-            rt.submit(Event::Close {
-                operation_id: rt.operation(),
-            });
+            rt.unsubscribe_dirty();
+            rt.close();
         }
     });
     RuntimeBundle {
@@ -395,14 +397,10 @@ pub(crate) fn use_workbench_header(
     library::use_project_tools();
     let (ru, rr) = (runtime.clone(), runtime);
     let on_undo = EventHandler::new(move |()| {
-        ru.submit(Event::Undo {
-            operation_id: ru.operation(),
-        })
+        let _ = ru.undo();
     });
     let on_redo = EventHandler::new(move |()| {
-        rr.submit(Event::Redo {
-            operation_id: rr.operation(),
-        })
+        let _ = rr.redo();
     });
     let on_export = EventHandler::new(move |()| {
         workspace.set(if workspace() == Workspace::Export {

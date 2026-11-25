@@ -6,7 +6,7 @@ use crate::presentation::{
     objects::{ScopedTreeContext, TreeContext},
 };
 use crate::runtime::Runtime;
-use boardstudio_application::{Event, SelectionMode};
+use boardstudio_application::SelectionMode;
 use boardstudio_core::model::*;
 use boardstudio_web_test_runtime::project_name_test_support as support;
 use boardstudio_web_ui_model::Workspace;
@@ -184,12 +184,11 @@ async fn open_cross_matrix_selection() -> Rc<Runtime> {
     doc.matrices.push(other);
     let runtime = support::new_runtime();
     support::open_document(&runtime, doc).await;
-    runtime.submit(Event::SelectParts {
-        operation_id: runtime.operation(),
-        part_ids: vec!["matrix/matrix/r0c0".into(), "matrix/other/r0c0".into()],
-        range_part_ids: vec![],
-        mode: SelectionMode::Replace,
-    });
+    let _ = runtime.select_parts(
+        vec!["matrix/matrix/r0c0".into(), "matrix/other/r0c0".into()],
+        vec![],
+        SelectionMode::Replace,
+    );
     support::run_pending(&runtime).await;
     runtime
 }
@@ -255,16 +254,15 @@ async fn mixed_primary_and_companion_selection_never_filters_into_bulk_keys() {
         .unwrap()
         .id
         .clone();
-    probe.runtime.submit(Event::SelectParts {
-        operation_id: probe.runtime.operation(),
-        part_ids: vec![
+    let _ = probe.runtime.select_parts(
+        vec![
             "matrix/matrix/r0c0".into(),
             "matrix/other/r0c0".into(),
             companion,
         ],
-        range_part_ids: vec![],
-        mode: SelectionMode::Replace,
-    });
+        vec![],
+        SelectionMode::Replace,
+    );
     support::run_pending(&probe.runtime).await;
     refresh(&probe, &root).await;
     assert!(
@@ -306,7 +304,7 @@ fn editor_host() -> Element {
         let runtime = probe.runtime.clone();
         let weak = Rc::downgrade(&runtime);
         move || {
-            runtime.subscribe(Rc::new(move || {
+            runtime.subscribe_dirty(Rc::new(move |_dirty| {
                 if let Some(runtime) = weak.upgrade() {
                     let model = runtime.model();
                     if selected.peek().as_ref().is_some_and(|context| {
@@ -403,7 +401,7 @@ async fn editor_cross_matrix_disable_reenable_survives_context_reconciliation() 
             .iter()
             .all(|matrix| matrix.cells[0].enabled)
     );
-    runtime.unsubscribe();
+    runtime.unsubscribe_dirty();
 }
 
 #[wasm_bindgen_test]

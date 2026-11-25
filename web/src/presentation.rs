@@ -148,7 +148,7 @@ use zmk_firmware_export::use_export_panel_input;
 
 use crate::runtime::Runtime;
 use boardstudio_application::{
-    AcceptedSnapshot, Durability, Event, Lifecycle, ReadModel, Scope, SelectionMode,
+    AcceptedSnapshot, DirtySlices, Durability, Lifecycle, ReadModel, Scope, SelectionMode,
     TerminalOutcome,
 };
 use boardstudio_core::model::{
@@ -291,7 +291,7 @@ fn WorkbenchApp() -> Element {
                 has_project,
                 on_retry_save: {
                     let runtime = runtime.clone();
-                    move |_| runtime.submit(boardstudio_application::Event::RetrySave { operation_id: runtime.operation() })
+                    move |_| runtime.retry_save()
                 },
                 settings_open,
                 palette_open: palette.open,

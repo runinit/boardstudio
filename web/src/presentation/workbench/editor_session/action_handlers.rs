@@ -82,12 +82,7 @@ pub(super) fn on_mounted_module_select_handler(
                 context,
             }));
         adapter.anchor_scope.set(None);
-        runtime.submit(Event::SelectParts {
-            operation_id: runtime.operation(),
-            part_ids: Vec::new(),
-            range_part_ids: Vec::new(),
-            mode: SelectionMode::Replace,
-        });
+        let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
         parts_state.select_mounted_module(scope.clone(), &module_definition_id);
         browse_parts_workspace(
             workspace,
@@ -181,12 +176,7 @@ pub(super) fn nudge_tree_handler(
         }));
         let mut anchor_scope = adapter.anchor_scope;
         anchor_scope.set(None);
-        runtime.submit(Event::SelectParts {
-            operation_id: runtime.operation(),
-            part_ids: moving_ids.clone(),
-            range_part_ids: Vec::new(),
-            mode: SelectionMode::Replace,
-        });
+        let _ = runtime.select_parts(moving_ids.clone(), Vec::new(), SelectionMode::Replace);
         let current = runtime.model();
         if runtime.scope().as_ref() != Some(&request.scope) {
             return;
@@ -202,10 +192,9 @@ pub(super) fn nudge_tree_handler(
         inspect_open.set(true);
         // Each press is a delta intent: it moves each part by one step from the
         // position accepted when it runs, so held-key repeats all land.
-        runtime.submit(Event::ResolveEdit {
-            operation_id: runtime.operation(),
-            label: "layout-nudge".into(),
-            resolver: layout_component_edits::nudge_resolver(
+        let _ = runtime.commit(
+            "layout-nudge",
+            layout_component_edits::nudge_resolver(
                 moving_ids,
                 model.active_board_id.clone(),
                 Vec2 {
@@ -213,7 +202,7 @@ pub(super) fn nudge_tree_handler(
                     y: f64::from(request.dy) * step,
                 },
             ),
-        });
+        );
         let direction = match (request.dx, request.dy) {
             (-1, 0) => "left",
             (1, 0) => "right",

@@ -37,11 +37,7 @@ pub(super) fn navigate_scoped_handler(
         interaction.cancel_scoped(&captured_scope);
         selected_context.set(None);
         anchor_scope.set(None);
-        runtime.submit(Event::Navigate {
-            operation_id: runtime.operation(),
-            board_id,
-            instance_id,
-        });
+        let _ = runtime.navigate(board_id, instance_id);
     }
 }
 

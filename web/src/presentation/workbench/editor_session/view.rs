@@ -329,8 +329,8 @@ pub(super) fn view_footer(
     rsx! {
         footer { class: "shell-footer", hidden: workspace == Workspace::Export, aria_label: "Canvas status",
             boardstudio_web_ui_shared::ui::toolbar::Toolbar { class: "shell-history", aria_label: "Footer edit history",
-                boardstudio_web_ui_shared::ui::toolbar::ToolbarButton { index: 0usize, aria_label: "Undo", on_click: move |_| undo.submit(Event::Undo { operation_id: undo.operation() }), "Undo" }
-                boardstudio_web_ui_shared::ui::toolbar::ToolbarButton { index: 1usize, aria_label: "Redo", on_click: move |_| redo.submit(Event::Redo { operation_id: redo.operation() }), "Redo" }
+                boardstudio_web_ui_shared::ui::toolbar::ToolbarButton { index: 0usize, aria_label: "Undo", on_click: move |_| { let _ = undo.undo(); }, "Undo" }
+                boardstudio_web_ui_shared::ui::toolbar::ToolbarButton { index: 1usize, aria_label: "Redo", on_click: move |_| { let _ = redo.redo(); }, "Redo" }
             }
             if workspace == Workspace::Export {
                 span { "{model.camera.zoom * 100.0:.0}%" }

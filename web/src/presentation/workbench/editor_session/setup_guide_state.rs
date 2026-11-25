@@ -110,26 +110,22 @@ pub(super) fn use_guide_state(input: GuideStateInput<'_>) -> GuideState {
             if proposal == *accepted.document {
                 return;
             }
-            runtime.submit(boardstudio_application::Event::ResolveEdit {
-                operation_id: runtime.operation(),
-                label: "Setup wiring".into(),
-                resolver: boardstudio_application::EditResolver::new(
-                    "setup-wiring",
-                    move |current| {
-                        if current.token != identity.token {
-                            return boardstudio_application::Resolution::Retire(
-                                "The board changed while wiring was being prepared.".into(),
-                            );
-                        }
-                        boardstudio_application::Resolution::submit(
-                            vec![identity.scope.board_id.clone()],
-                            EditOperation::ReplaceDocument {
-                                document: Box::new(proposal.clone()),
-                            },
-                        )
-                    },
-                ),
-            });
+            let _ = runtime.commit(
+                "Setup wiring",
+                boardstudio_application::EditResolver::new("setup-wiring", move |current| {
+                    if current.token != identity.token {
+                        return boardstudio_application::Resolution::Retire(
+                            "The board changed while wiring was being prepared.".into(),
+                        );
+                    }
+                    boardstudio_application::Resolution::submit(
+                        vec![identity.scope.board_id.clone()],
+                        EditOperation::ReplaceDocument {
+                            document: Box::new(proposal.clone()),
+                        },
+                    )
+                }),
+            );
         }
     }));
     GuideState {
@@ -344,12 +340,7 @@ pub(super) fn on_stage_change_handler(input: OnStageChangeArgs) -> EventHandler<
         );
         guide_adapter.selected_context.set(None);
         guide_adapter.anchor_scope.set(None);
-        guide_runtime.submit(Event::SelectParts {
-            operation_id: guide_runtime.operation(),
-            part_ids: Vec::new(),
-            range_part_ids: Vec::new(),
-            mode: SelectionMode::Replace,
-        });
+        let _ = guide_runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
     })
 }
 
@@ -408,12 +399,8 @@ pub(super) fn use_on_open_workspace(
         });
         guide_adapter_for_action.selected_context.set(None);
         guide_adapter_for_action.anchor_scope.set(None);
-        guide_runtime_for_action.submit(Event::SelectParts {
-            operation_id: guide_runtime_for_action.operation(),
-            part_ids: Vec::new(),
-            range_part_ids: Vec::new(),
-            mode: SelectionMode::Replace,
-        });
+        let _ =
+            guide_runtime_for_action.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
     });
     (full_case_settings, on_open_workspace)
 }

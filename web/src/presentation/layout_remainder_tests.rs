@@ -11,9 +11,7 @@ use wasm_bindgen_test::*;
 wasm_bindgen_test_configure!(run_in_browser);
 
 async fn undo(runtime: &Rc<Runtime>) {
-    runtime.submit(boardstudio_application::Event::Undo {
-        operation_id: runtime.operation(),
-    });
+    let _ = runtime.undo();
     support::run_pending(runtime).await;
 }
 
@@ -23,7 +21,7 @@ fn old_inspector_host() -> dioxus::prelude::Element {
     let version = use_signal(|| 0_u64);
     use_context_provider(|| version);
     use_hook(move || {
-        runtime.subscribe(Rc::new(move || {
+        runtime.subscribe_dirty(Rc::new(move |_dirty| {
             let mut version = version;
             version += 1;
         }))
@@ -35,12 +33,11 @@ fn old_inspector_host() -> dioxus::prelude::Element {
 async fn mounted_apply_position_commits_both_axes_as_one_undo_entry() {
     use wasm_bindgen::JsCast;
     let runtime = test_mount_helpers::open_document(position_edit_document()).await;
-    runtime.submit(boardstudio_application::Event::SelectParts {
-        operation_id: runtime.operation(),
-        part_ids: vec!["b".into(), "a".into()],
-        range_part_ids: vec![],
-        mode: boardstudio_application::SelectionMode::Replace,
-    });
+    let _ = runtime.select_parts(
+        vec!["b".into(), "a".into()],
+        vec![],
+        boardstudio_application::SelectionMode::Replace,
+    );
     let dom = dioxus::prelude::VirtualDom::new(old_inspector_host);
     dom.provide_root_context(runtime.clone());
     let root = test_mount_helpers::mount(dom, None);
@@ -78,5 +75,5 @@ async fn mounted_apply_position_commits_both_axes_as_one_undo_entry() {
     undo(&runtime).await;
     assert_eq!(part_position(&runtime, "b"), Some(Vec2 { x: 40.0, y: 0.0 }));
     assert_eq!(part_position(&runtime, "a"), Some(Vec2 { x: 0.0, y: 0.0 }));
-    runtime.unsubscribe();
+    runtime.unsubscribe_dirty();
 }

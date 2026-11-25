@@ -280,12 +280,7 @@ pub(in crate::presentation) fn use_matrix_pair_wiring(
             anchor_scope.set(None);
             objects_open.set(false);
             inspect_open.set(false);
-            runtime.submit(Event::SelectParts {
-                operation_id: runtime.operation(),
-                part_ids: Vec::new(),
-                range_part_ids: Vec::new(),
-                mode: SelectionMode::Replace,
-            });
+            let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
         })
     };
     let pair_created_selection = layout_state.pair_created_selection();
@@ -360,12 +355,7 @@ pub(in crate::presentation) fn use_matrix_pair_wiring(
                     context,
                 }));
             adapter.anchor_scope.set(None);
-            runtime.submit(Event::SelectParts {
-                operation_id: runtime.operation(),
-                part_ids,
-                range_part_ids: Vec::new(),
-                mode: SelectionMode::Replace,
-            });
+            let _ = runtime.select_parts(part_ids, Vec::new(), SelectionMode::Replace);
             pair_created_selection.set(Some(created));
             pin_inspector_on_desktop(inspector_panel_settings);
             objects_open.set(false);

@@ -122,7 +122,7 @@ pub(super) fn ExportWorkspace(
                     sc.set(None); an.set(None);
                     let m = rt_w.model();
                     if !m.selected_part_ids.is_empty() || m.selection_anchor_id.is_some() {
-                        rt_w.submit(boardstudio_application::Event::SelectParts { operation_id: rt_w.operation(), part_ids: vec![], range_part_ids: vec![], mode: SelectionMode::Replace });
+                        let _ = rt_w.select_parts(vec![], vec![], SelectionMode::Replace);
                     }
                     pin_inspector_on_desktop(inspector_settings); inspect_open.set(true); workspace.set(Workspace::Pcb);
                 }, "Review wiring" }

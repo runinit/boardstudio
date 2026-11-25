@@ -444,11 +444,7 @@ impl FindingNavigator {
                     tb,
                     sz,
                 ) {
-                    self.runtime.submit(Event::SetCamera {
-                        operation_id: self.runtime.operation(),
-                        center: cam.center,
-                        zoom: cam.zoom,
-                    });
+                    let _ = self.runtime.set_camera(cam.center, cam.zoom);
                 }
             }
         }
@@ -696,11 +692,9 @@ impl FindingNavigator {
             },
             move |action, expected| match action {
                 finding_navigation::FitAction::SetCamera(camera_fit) => {
-                    action_navigator.runtime.submit(Event::SetCamera {
-                        operation_id: action_navigator.runtime.operation(),
-                        center: camera_fit.center,
-                        zoom: camera_fit.zoom,
-                    });
+                    let _ = action_navigator
+                        .runtime
+                        .set_camera(camera_fit.center, camera_fit.zoom);
                 }
                 finding_navigation::FitAction::FocusInspector => {
                     let focus_navigator = action_navigator.clone();
@@ -800,9 +794,8 @@ pub(crate) fn fit_selected_bridge(runtime: &Rc<Runtime>, bridge_id: Option<&str>
         (board_bounds.3 - board_bounds.2).max(50.0) + 40.0,
     );
     let zoom = (0.72 * (ow / bw).min(oh / bh)).clamp(0.15, 8.0);
-    runtime.submit(Event::SetCamera {
-        operation_id: runtime.operation(),
-        center: layout_camera::bridge_camera_offset(
+    let _ = runtime.set_camera(
+        layout_camera::bridge_camera_offset(
             viewport_bounds,
             Vec2 {
                 x: (x0 + x1) * 0.5,
@@ -810,5 +803,5 @@ pub(crate) fn fit_selected_bridge(runtime: &Rc<Runtime>, bridge_id: Option<&str>
             },
         ),
         zoom,
-    });
+    );
 }

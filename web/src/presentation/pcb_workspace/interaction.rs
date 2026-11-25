@@ -333,11 +333,6 @@ pub(super) fn empty_hit(
         selected_context.set(None);
         let mut anchor_scope = adapter.anchor_scope;
         anchor_scope.set(None);
-        runtime.submit(boardstudio_application::Event::SelectParts {
-            operation_id: runtime.operation(),
-            part_ids: Vec::new(),
-            range_part_ids: Vec::new(),
-            mode: SelectionMode::Replace,
-        });
+        let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
     })
 }

@@ -1,6 +1,6 @@
 use crate::runtime::Runtime;
+use boardstudio_application::Durability;
 use boardstudio_application::EditResolver;
-use boardstudio_application::{Durability, Event};
 use boardstudio_core::model::ProjectDoc;
 use boardstudio_web_runtime::runtime::test_hooks;
 use gloo_timers::future::TimeoutFuture;
@@ -22,10 +22,7 @@ async fn commits_publish_before_the_latest_revision_is_durable() {
     let runtime = test_hooks::new_runtime().unwrap();
     let store = test_hooks::store(&runtime);
     let id = "coalesced-rename";
-    runtime.submit(Event::Open {
-        operation_id: runtime.operation(),
-        document: ProjectDoc::empty(id, "Original"),
-    });
+    let _ = runtime.open_project(ProjectDoc::empty(id, "Original"));
     wait_for_save(&runtime, 0).await;
 
     for (revision, name) in [(1, "First"), (2, "Second"), (3, "Latest")] {

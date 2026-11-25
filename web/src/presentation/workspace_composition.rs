@@ -105,12 +105,11 @@ pub(super) fn clear_selection(runtime: &Rc<Runtime>, adapter: &SelectionAdapter)
     selected_context.set(None);
     let mut anchor_scope = adapter.anchor_scope;
     anchor_scope.set(None);
-    runtime.submit(boardstudio_application::Event::SelectParts {
-        operation_id: runtime.operation(),
-        part_ids: Vec::new(),
-        range_part_ids: Vec::new(),
-        mode: boardstudio_application::SelectionMode::Replace,
-    });
+    let _ = runtime.select_parts(
+        Vec::new(),
+        Vec::new(),
+        boardstudio_application::SelectionMode::Replace,
+    );
 }
 
 /// The live tree selection for a workspace scope, dropping contexts the
