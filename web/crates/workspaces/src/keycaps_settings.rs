@@ -6,10 +6,11 @@ use boardstudio_model::model::{
     EditOperation, KeycapBoardChange, KeycapBoardSettings, KeycapKeyChange, KeycapKeySettings,
     KeycapMatrixChange, KeycapMatrixSettings, KeycapMount, KeycapProfile, ProjectDoc, Vec2,
 };
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, TextCommitField, TextField,
 };
+use boardstudio_web_ui_shared::scoped_commit::{ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -45,21 +46,25 @@ pub struct KeycapsEditSource {
 #[derive(Clone)]
 pub struct KeycapsSettingsActions {
     runtime: Rc<Runtime>,
-    scope: Scope,
-    error: Signal<Option<String>>,
+    owner: ScopedOwner,
+    workspace: Signal<Workspace>,
+    scope_generation: Signal<u64>,
+    commit: ScopedCommit,
 }
 
 impl PartialEq for KeycapsSettingsActions {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.runtime, &other.runtime)
-            && self.scope == other.scope
-            && self.error == other.error
+            && self.owner == other.owner
+            && self.workspace == other.workspace
+            && self.scope_generation == other.scope_generation
+            && self.commit == other.commit
     }
 }
 
 impl KeycapsSettingsActions {
     fn commit(&self, target_id: String, op: EditOperation) {
-        let scope = self.scope.clone();
+        let scope = self.owner.scope.clone();
         let resolver = EditResolver::new("keycaps", move |accepted: &AcceptedSnapshot| {
             if accepted.session_epoch != scope.session_epoch
                 || accepted.document.id != scope.document_id
@@ -68,8 +73,15 @@ impl KeycapsSettingsActions {
             }
             Resolution::submit(vec![target_id.clone()], op.clone())
         });
-        let mut err = self.error;
-        err.set(self.runtime.commit("keycaps", resolver).err());
+        self.commit.commit_for_owner(
+            &self.owner,
+            self.runtime.scope().as_ref(),
+            Some((self.scope_generation)()),
+            Some((self.workspace)()),
+            "keycaps",
+            None,
+            || resolver,
+        );
     }
 }
 
@@ -77,17 +89,21 @@ pub fn use_keycaps_settings_actions(
     runtime: Rc<Runtime>,
     source: Option<KeycapsEditSource>,
     workspace: Signal<Workspace>,
-    _scope_generation: Signal<u64>,
+    scope_generation: Signal<u64>,
 ) -> Option<KeycapsSettingsActions> {
-    let error = use_signal(|| None::<String>);
+    let commit = use_scoped_commit(runtime.clone());
     let current_scope = runtime.scope();
     let source = source.filter(|s| {
         workspace() == Workspace::Keycaps && current_scope.as_ref() == Some(&s.scope)
     })?;
     Some(KeycapsSettingsActions {
         runtime,
-        scope: source.scope,
-        error,
+        owner: ScopedOwner::new(source.scope, source.token, source.revision)
+            .with_scope_generation(scope_generation())
+            .with_workspace(Workspace::Keycaps),
+        workspace,
+        scope_generation,
+        commit,
     })
 }
 
@@ -192,7 +208,7 @@ pub struct KeycapsBoardSettingsEditorProps {
 #[component]
 pub fn KeycapsBoardSettingsEditor(props: KeycapsBoardSettingsEditorProps) -> Element {
     let (settings, actions) = (props.settings, props.actions);
-    let board_id = actions.scope.board_id.clone();
+    let board_id = actions.owner.scope.board_id.clone();
     let (a1, a2, a3) = (actions.clone(), actions.clone(), actions.clone());
     let (b1, b2, b3) = (board_id.clone(), board_id.clone(), board_id);
     rsx! {
@@ -207,7 +223,7 @@ pub fn KeycapsBoardSettingsEditor(props: KeycapsBoardSettingsEditorProps) -> Ele
                 NumericField { label: "Minimum clearance".to_owned(), unit: "mm", aria_label: "Keycap clearance", value: settings.clearance, min: Some(0.0), max: Some(5.0), step: Some(0.1),
                     on_commit: move |v: f64| a3.commit(b3.clone(), EditOperation::SetKeycapBoard { board_id: b3.clone(), change: KeycapBoardChange::Clearance { value: v } })
                 }
-                if let Some(msg) = (actions.error)() { Alert { variant: AlertVariant::Destructive, "{msg}" } }
+                if let Some(msg) = actions.commit.error() { Alert { variant: AlertVariant::Destructive, "{msg}" } }
             }
         }
     }
@@ -356,7 +372,7 @@ pub fn KeycapsSettingsEditor(props: KeycapsSettingsEditorProps) -> Element {
                     Button { variant: ButtonVariant::Secondary, onclick: move |_| c_u_rst(KeycapKeyChange::Units { value: None }), "Use envelope size" }
                 }
             }
-            if let Some(msg) = (actions.error)() { Alert { variant: AlertVariant::Destructive, "{msg}" } }
+            if let Some(msg) = actions.commit.error() { Alert { variant: AlertVariant::Destructive, "{msg}" } }
         }
     }
 }

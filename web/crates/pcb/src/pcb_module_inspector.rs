@@ -126,18 +126,24 @@ fn PcbMountedModuleInspector(
         let scope = input.scope.clone();
         let id = input.module_id.clone();
         let selected = input.selected_context;
-        let token = input.snapshot.token;
-        let revision = input.snapshot.document.revision;
-        move || mounted_owner_current(&runtime, selected, &scope, &id, token, revision)
+        let owner = boardstudio_web_ui_model::ScopedOwner::capture(&input.snapshot, scope);
+        move || mounted_owner_current(&runtime, selected, &owner, &id)
     };
+    let scoped_commit =
+        boardstudio_web_ui_shared::scoped_commit::use_scoped_commit(input.runtime.clone());
     let submit = {
-        let runtime = input.runtime.clone();
         let scope = input.scope.clone();
         let id = input.module_id.clone();
         let current = current.clone();
         move |label: &str, operation: EditOperation| {
-            current().ok_or("The selected module or accepted project changed.")?;
-            runtime.commit(label, module_resolver(scope.clone(), id.clone(), operation))
+            scoped_commit
+                .commit_if(
+                    label,
+                    None,
+                    || current().is_some(),
+                    || module_resolver(scope.clone(), id.clone(), operation),
+                )
+                .ok_or_else(|| "The selected module or accepted project changed.".to_owned())?
         }
     };
     let save = {
@@ -788,20 +794,14 @@ use crate::connector_admission::{
 fn mounted_owner_current(
     runtime: &Rc<Runtime>,
     selected_context: Signal<Option<ScopedTreeContext>>,
-    scope: &Scope,
+    owner: &boardstudio_web_ui_model::ScopedOwner,
     module_id: &str,
-    token: boardstudio_application::SnapshotToken,
-    revision: u64,
 ) -> Option<AcceptedSnapshot> {
-    if !mounted_selection_current(runtime, selected_context, scope, module_id) {
+    if !mounted_selection_current(runtime, selected_context, &owner.scope, module_id) {
         return None;
     }
     let snapshot = crate::pcb_wiring::ready_snapshot(runtime)?;
-    (snapshot.token == token
-        && snapshot.document.revision == revision
-        && snapshot.document.id == scope.document_id
-        && snapshot.session_epoch == scope.session_epoch)
-        .then_some(snapshot)
+    owner.matches_snapshot(&snapshot).then_some(snapshot)
 }
 
 fn mounted_selection_current(

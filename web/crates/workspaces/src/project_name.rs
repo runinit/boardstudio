@@ -2,25 +2,10 @@
 //! drive the real Session and Core through the native Runtime; the Library panel binds
 //! the resulting resolver to its name field.
 
-use boardstudio_application::{AcceptedSnapshot, EditResolver, SessionEpoch};
+use boardstudio_application::EditResolver;
 use boardstudio_web_runtime::runtime::Runtime;
+use boardstudio_web_ui_model::ScopedOwner;
 use std::cell::Cell;
-
-/// The accepted project a rename was drafted against.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProjectNameOwner {
-    session_epoch: SessionEpoch,
-    document_id: String,
-}
-
-impl From<&AcceptedSnapshot> for ProjectNameOwner {
-    fn from(snapshot: &AcceptedSnapshot) -> Self {
-        Self {
-            session_epoch: snapshot.session_epoch,
-            document_id: snapshot.document.id.clone(),
-        }
-    }
-}
 
 /// Why a rename commit was not admitted.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,7 +24,7 @@ pub(crate) enum ProjectNameRejection {
 /// document is accepted when the edit runs.
 pub(crate) fn project_name_resolver(
     runtime: &Runtime,
-    owner: &ProjectNameOwner,
+    owner: &ScopedOwner,
     mounted: &Cell<bool>,
     value: &str,
 ) -> Result<EditResolver, ProjectNameRejection> {
@@ -50,7 +35,7 @@ pub(crate) fn project_name_resolver(
         .model()
         .accepted
         .ok_or(ProjectNameRejection::NoProject)?;
-    if *owner != ProjectNameOwner::from(&snapshot) {
+    if !owner.matches_document(&snapshot) {
         return Err(ProjectNameRejection::OwnerChanged);
     }
     let name = value.trim().to_owned();
@@ -76,8 +61,8 @@ mod tests {
         runtime
     }
 
-    fn owner(runtime: &Runtime) -> ProjectNameOwner {
-        ProjectNameOwner::from(&runtime.model().accepted.expect("accepted project"))
+    fn owner(runtime: &Runtime) -> ScopedOwner {
+        ScopedOwner::from_document(&runtime.model().accepted.expect("accepted project"))
     }
 
     #[test]
@@ -121,5 +106,11 @@ mod tests {
         let accepted = runtime.model().accepted.unwrap();
         assert_eq!(accepted.document.name, "Renamed");
         assert_eq!(accepted.document.revision, 1);
+        let resolver = project_name_resolver(&runtime, &current, &Cell::new(true), "Again")
+            .expect("document owner survives a revision advance");
+        runtime
+            .commit("project-name", resolver)
+            .expect("rename lands");
+        assert_eq!(runtime.model().accepted.unwrap().document.name, "Again");
     }
 }

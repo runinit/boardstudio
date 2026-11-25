@@ -101,12 +101,17 @@ pub(crate) fn part_edit_matches_live(
     selected_part_ids: &[String],
     current_generation: u64,
 ) -> bool {
-    scope_generation == current_generation
+    boardstudio_web_ui_model::ScopedOwner::new(ui_scope.clone(), token, revision)
+        .with_scope_generation(scope_generation)
+        .matches_live_parts(
+            Some(&live.ui_scope),
+            Some(live.identity.token),
+            Some(live.identity.revision),
+            Some(current_generation),
+            None,
+        )
         && live.scope_generation == current_generation
-        && live.ui_scope == *ui_scope
         && live.identity.scope.board_id == board_id
-        && live.identity.token == token
-        && live.identity.revision == revision
         && live.active_part_id.as_deref() == Some(part_id)
         && selected_part_ids == [part_id]
 }

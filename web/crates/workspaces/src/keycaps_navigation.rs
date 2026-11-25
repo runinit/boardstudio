@@ -8,7 +8,7 @@ pub use boardstudio_web_ui_model::finding_navigation::{
     finish_destination_fit, navigation_owner_is_current, owner_for_request, queue_owner_focus,
     use_navigation_lifetime, use_pending_layout_fit,
 };
-use boardstudio_web_ui_model::{Workspace, tree::TreeContext};
+use boardstudio_web_ui_model::{ScopedOwner, Workspace, tree::TreeContext};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RouteEffects {
@@ -92,9 +92,10 @@ pub fn request_owner_is_current(
     live_generation: u64,
     request_scope: &Scope,
 ) -> bool {
-    workspace == Workspace::Keycaps
-        && live_scope == Some(owner.scope)
-        && live_generation == owner.generation
+    ScopedOwner::new(owner.scope.clone(), SnapshotToken(0), 0)
+        .with_scope_generation(owner.generation)
+        .with_workspace(Workspace::Keycaps)
+        .matches_lineage(live_scope, Some(live_generation), Some(workspace))
         && request_scope == owner.scope
 }
 
@@ -155,10 +156,18 @@ pub fn admit_accepted_request(
         a.live_scope,
         a.live_generation,
         &request.source.scope,
-    ) || request.source.scope != a.accepted.scope
-        || request.source.scope.session_epoch != a.accepted.session_epoch
-        || request.source.token != a.accepted.token
-        || request.source.revision != a.accepted.revision
+    ) || !ScopedOwner::new(
+        request.source.scope.clone(),
+        request.source.token,
+        request.source.revision,
+    )
+    .matches_live_parts(
+        Some(&a.accepted.scope),
+        Some(a.accepted.token),
+        Some(a.accepted.revision),
+        None,
+        None,
+    ) || request.source.scope.session_epoch != a.accepted.session_epoch
         || request.source.scope.document_id != a.document.id
         || request.source.scope.board_id != a.accepted.active_board_id
     {
