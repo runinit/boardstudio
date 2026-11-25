@@ -20,21 +20,19 @@ pub fn ProjectHeaderMenu(
     on_export: EventHandler<()>,
     on_settings: EventHandler<()>,
 ) -> Element {
-    let runtime = use_context::<Rc<Runtime>>();
+    let store = boardstudio_web_ui_model::use_app_store();
+    let import = store.runtime();
     let mut browser = use_context::<ProjectBrowserState>().0;
     let pending_new = use_context::<Signal<Option<PendingNewKeyboard>>>();
     let new_error = use_context::<Signal<String>>();
     let mut guide = use_context::<Signal<Option<SetupGuideRequest>>>();
     let mut guide_counter = use_signal(|| 0_u64);
     let mut file_input = use_signal(|| None::<HtmlInputElement>);
-    let _ = use_context::<Signal<u64>>()();
-    let project_id = runtime.model().accepted.map(|s| s.document.id.clone());
-    let has_current = project_id.is_some();
+    let has_current = store.document.read().is_some();
     let tool_request = try_use_context::<ProjectToolRequest>();
-    let (create, copy, import) = (runtime.clone(), runtime.clone(), runtime.clone());
     let new_project = use_callback(move |()| {
         start_new_keyboard(
-            create.clone(),
+            store.runtime(),
             Some(ProjectBrowserState(browser)),
             pending_new,
             new_error,
@@ -45,30 +43,31 @@ pub fn ProjectHeaderMenu(
             input.click();
         }
     });
-    let save_copy = use_callback(move |()| copy.export_project_copy());
-    let setup_id = project_id.clone();
+    let save_copy = use_callback(move |()| store.runtime().export_project_copy());
     let setup = use_callback(move |()| {
-        if let Some(id) = &setup_id {
-            guide_counter += 1;
-            guide.set(Some(SetupGuideRequest {
-                project_id: id.clone(),
-                request_id: format!("{id}-guide-{}", guide_counter()),
-                start_at_project: false,
-            }));
-            browser.set(false);
-        }
+        let Some(id) = store.document.peek().as_ref().map(|d| d.id.clone()) else {
+            return;
+        };
+        guide_counter += 1;
+        guide.set(Some(SetupGuideRequest {
+            project_id: id.clone(),
+            request_id: format!("{id}-guide-{}", guide_counter()),
+            start_at_project: false,
+        }));
+        browser.set(false);
     });
-    let rename_rt = runtime.clone();
-    let rename_id = project_id.clone();
-    let rename_project = EventHandler::new(move |()| {
-        if let (Some(mut req), Some(id)) = (tool_request, &rename_id)
-            && rename_rt
-                .model()
-                .accepted
-                .as_ref()
-                .is_some_and(|s| s.document.id == *id)
+    let rename_project = use_callback(move |()| {
+        let Some(mut req) = tool_request else {
+            return;
+        };
+        let Some(id) = store.document.peek().as_ref().map(|d| d.id.clone()) else {
+            return;
+        };
+        if store
+            .runtime()
+            .with_model(|m| m.accepted.as_ref().is_some_and(|s| s.document.id == id))
         {
-            req.0.set(Some(ProjectTool::Rename(id.clone())));
+            req.0.set(Some(ProjectTool::Rename(id)));
             browser.set(true);
         }
     });

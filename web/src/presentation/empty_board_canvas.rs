@@ -13,15 +13,25 @@ pub(super) fn EmptyBoardCanvas(
     on_matrix: EventHandler<()>,
     on_parts: EventHandler<()>,
 ) -> Element {
-    let runtime = use_context::<Rc<crate::runtime::Runtime>>();
-    let _ = try_use_context::<Signal<u64>>().map(|v| v());
-    let _ = try_use_context::<boardstudio_web_ui_shared::DurabilityVersion>().map(|d| d.0());
-    let editable = runtime.with_model(|model| {
-        model.lifecycle == Lifecycle::Ready
-            && matches!(model.durability, Durability::Saved { revision: saved } | Durability::Saving { revision: saved } if saved == revision)
-            && model.gesture.is_none()
-            && model.display_preview.is_none()
-    });
+    let editable = if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        *store.lifecycle.read() == Lifecycle::Ready
+            && matches!(
+                *store.durability.read(),
+                Durability::Saved { revision: saved } | Durability::Saving { revision: saved }
+                    if saved == revision
+            )
+            && store.gesture.read().is_none()
+            && store.display_preview.read().is_none()
+    } else if let Some(runtime) = try_use_context::<Rc<crate::runtime::Runtime>>() {
+        runtime.with_model(|model| {
+            model.lifecycle == Lifecycle::Ready
+                && matches!(model.durability, Durability::Saved { revision: saved } | Durability::Saving { revision: saved } if saved == revision)
+                && model.gesture.is_none()
+                && model.display_preview.is_none()
+        })
+    } else {
+        false
+    };
     rsx! {
         Empty { class: "shell-empty",
             EmptyHeader {
