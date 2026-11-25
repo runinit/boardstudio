@@ -99,7 +99,7 @@ fn keyboard_handler(
 }
 
 pub(super) fn build_keyboard_handlers(
-    state: &super::session_state::SessionState,
+    state: &super::session_state::EditorHooks,
     cam: &super::camera::CamNamed,
 ) -> (
     impl FnMut(KeyboardEvent) + Clone + 'static,

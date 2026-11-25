@@ -177,16 +177,15 @@ pub(super) fn use_selection_cleanup(adapter: SelectionAdapter) {
     });
 }
 
-pub(super) type NavigateFn = Box<dyn FnMut((Scope, String, Option<String>))>;
-
 pub(super) fn use_navigation_bundle(
-    state: &super::session_state::SessionState,
+    state: &super::session_state::EditorHooks,
     physical_setup_mount: &pcb_physical_setup::PhysicalSetupMount,
     cam: &super::camera::CamNamed,
     snapshot: &AcceptedSnapshot,
     render_scope: &Scope,
-    workspace_routing: WorkspaceRoutingSlots,
-) -> (EventHandler<String>, NavigateFn, bool) {
+    select_tree: EventHandler<objects::TreeSelectRequest>,
+    sel: &super::selection_handlers::SelHandlers,
+) -> (EventHandler<String>, WorkbenchActions, bool) {
     let store = boardstudio_web_ui_model::use_app_store();
     let runtime = &store.runtime();
     let adapter = &state.adapter;
@@ -194,16 +193,36 @@ pub(super) fn use_navigation_bundle(
     let interaction = use_context::<LayoutInteraction>();
     let instance_preference = store.instance_selection.0;
     let case_selection = state.case_selection;
-    let layout_owner = &state.view.layout_owner;
+    let layout_owner = &state.layout_owner;
     let observed_interaction_version = cam.placement.observed_interaction_version;
     let instance_selection = store.instance_selection;
-    let model = &state.view.model;
+    let model = &state.model;
     let navigate_scoped = navigate_scoped_handler(runtime.clone(), adapter.clone(), interaction);
     let navigate = navigate_handler(runtime.clone(), navigate_scoped.clone(), instance_selection);
+    let navigate_cb = use_callback(navigate.clone());
+    let panels = store.panels;
+    let workspace = store.workspace;
+    let objects_panel_settings = state.objects_panel_settings;
+    let browse_parts = use_callback(move |_| {
+        browse_parts_workspace(
+            workspace,
+            panels.objects_open,
+            objects_panel_settings,
+            is_compact_viewport(),
+        );
+    });
+    let actions = WorkbenchActions {
+        select_tree,
+        navigate: navigate_cb,
+        nudge_tree: sel.nudge_tree,
+        browse_parts,
+        select_module: sel.on_mounted_module_select,
+    };
+    use_context_provider(|| actions);
     super::super::finding_navigation::use_finding_navigator(
         adapter.clone(),
         layout_owner.clone(),
-        workspace_routing,
+        actions,
         case_selection,
         svg.clone(),
         model.active_board_id.clone(),
@@ -224,13 +243,9 @@ pub(super) fn use_navigation_bundle(
     let instance_scope_pending = !instance_selection.is_current(model);
     let on_show_configured_board =
         crate::presentation::case_workspace::on_show_configured_board_handler(
-            navigate.clone(),
+            navigate,
             render_scope.clone(),
         );
     use_selection_cleanup(adapter.clone());
-    (
-        on_show_configured_board,
-        Box::new(navigate.clone()),
-        instance_scope_pending,
-    )
+    (on_show_configured_board, actions, instance_scope_pending)
 }

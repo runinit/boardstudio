@@ -3,23 +3,23 @@ use crate::presentation::editor::camera::camera_commands;
 use boardstudio_web_ui_model::Workspace;
 
 pub(super) fn use_view_commands(
-    state: &super::session_state::SessionState,
+    state: &super::session_state::EditorHooks,
     cam: &super::camera::CamNamed,
     guide: Option<setup_guide::SetupGuidePreferences>,
-    workspace_routing: WorkspaceRoutingSlots,
+    actions: WorkbenchActions,
 ) {
     let snapshot = state.snapshot;
     let render_scope = state.render_scope.clone();
     let store = boardstudio_web_ui_model::use_app_store();
     let accepted_canvas_source = cam.scene_bounds.accepted_canvas_source.clone();
     let active_workspace = state.active_workspace;
-    let model = &state.view.model;
+    let model = &state.model;
     let layout_assembly_3d = state.layout_state.assembly_3d();
     let objects_open = store.panels.objects_open;
     let inspect_open = store.panels.inspector_open;
     let objects_panel_settings = state.objects_panel_settings;
     let inspector_panel_settings = state.inspector_panel_settings;
-    let has_inspector = state.view.has_inspector;
+    let has_inspector = state.has_inspector;
     let camera = cam.actions;
     let object_commands = use_memo(use_reactive(
         (
@@ -30,7 +30,7 @@ pub(super) fn use_view_commands(
         ),
         {
             let model = model.clone();
-            let on_select = workspace_routing.select_tree;
+            let on_select = actions.select_tree;
             move |(_, _, scope, workspace)| {
                 let generation = scope.scope_epoch;
                 command_palette::editor_commands(&model, workspace, &scope, generation, on_select)

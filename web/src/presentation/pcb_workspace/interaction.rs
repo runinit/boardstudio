@@ -1,20 +1,20 @@
 use super::*;
-use crate::presentation::workspace_composition::WorkspaceFrame;
+use crate::presentation::workspace_composition::{SessionMounts, SessionView};
 
 pub(super) fn part_hit(
     store: AppStore,
     adapter: SelectionAdapter,
-    frame: &WorkspaceFrame,
+    view: &SessionView,
     interaction: &WorkspaceInteraction,
 ) -> EventHandler<PcbPartHit> {
     let runtime = store.runtime();
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
-    let scope = frame.scope.clone();
-    let token = frame.snapshot.token;
-    let owner = frame.owner.clone();
+    let scope = view.scope.clone();
+    let token = view.snapshot.token;
+    let owner = view.owner.clone();
     let tree_cell_anchor = interaction.tree_cell_anchor.clone();
-    let layout_selection_kind = frame.status.layout.selection_kind();
+    let layout_selection_kind = use_context::<super::layout_workspace::LayoutWorkspaceState>().selection_kind();
     use_callback(move |request: pcb_scene::PcbPartHit| {
         if workspace() != Workspace::Pcb
             || request.scope != scope
@@ -90,27 +90,28 @@ pub(super) fn part_hit(
 pub(super) fn part_pointer_down(
     store: AppStore,
     adapter: SelectionAdapter,
-    frame: &WorkspaceFrame,
+    view: &SessionView,
+    mounts: &SessionMounts,
     interaction: &WorkspaceInteraction,
 ) -> EventHandler<PcbPartPointerDown> {
     let runtime = store.runtime();
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
-    let scope = frame.scope.clone();
+    let scope = view.scope.clone();
     let generation = scope.scope_epoch;
-    let svg = frame.svg.clone();
-    let owner = frame.owner.clone();
-    let accepted_token = frame.snapshot.token;
-    let accepted_revision = frame.snapshot.document.revision;
+    let svg = mounts.svg.clone();
+    let owner = view.owner.clone();
+    let accepted_token = view.snapshot.token;
+    let accepted_revision = view.snapshot.document.revision;
     let tree_cell_anchor = interaction.tree_cell_anchor.clone();
     let canvas_interaction = use_context::<LayoutInteraction>();
     let (view_x, view_y, width, height) = (
-        frame.camera.view_x,
-        frame.camera.view_y,
-        frame.camera.width,
-        frame.camera.height,
+        mounts.camera.view_x,
+        mounts.camera.view_y,
+        mounts.camera.width,
+        mounts.camera.height,
     );
-    let layout_selection_kind = frame.status.layout.selection_kind();
+    let layout_selection_kind = use_context::<super::layout_workspace::LayoutWorkspaceState>().selection_kind();
     use_callback(move |request: pcb_scene::PcbPartPointerDown| {
         if request.scope != scope
             || request.token != accepted_token
@@ -277,13 +278,13 @@ pub(super) fn part_pointer_down(
 pub(super) fn empty_hit(
     store: AppStore,
     adapter: SelectionAdapter,
-    frame: &WorkspaceFrame,
+    view: &SessionView,
 ) -> EventHandler<PointerEvent> {
     let runtime = store.runtime();
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
-    let scope = frame.scope.clone();
-    let token = frame.snapshot.token;
+    let scope = view.scope.clone();
+    let token = view.snapshot.token;
     let canvas_interaction = use_context::<LayoutInteraction>();
     use_callback(move |event: PointerEvent| {
         let Some(pointer) = event.data().try_as_web_event() else {

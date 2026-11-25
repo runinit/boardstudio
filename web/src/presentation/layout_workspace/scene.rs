@@ -22,8 +22,9 @@ struct CanvasContexts {
 }
 
 pub(in crate::presentation) fn use_layout_canvas(
-    frame: &workspace_composition::WorkspaceFrame,
-    ctx: &super::LayoutWorkspaceContext,
+    view: &workspace_composition::SessionView,
+    mounts: &workspace_composition::SessionMounts,
+    ctx: &super::LayoutView,
     pointer: &super::super::editor::canvas_adapter::LayoutPointer,
     overlay: &OutlineOverlay,
     extras: LayoutCanvasExtras,
@@ -33,17 +34,17 @@ pub(in crate::presentation) fn use_layout_canvas(
         layout_state: use_context::<layout_workspace::LayoutWorkspaceState>(),
         findings: use_context::<finding_navigation::FindingNavigator>(),
     };
+    let actions = use_context::<WorkbenchActions>();
     let layout_assembly_3d = contexts.layout_state.assembly_3d();
     let focused_keycaps_finding = contexts.findings.current_focused_finding();
     if layout_assembly_3d() {
         return rsx! {
             keycaps_viewer::KeycapsAssemblyViewer {
-                on_mounted_module_pick: Some(frame.select_module),
+                on_mounted_module_pick: Some(actions.select_module),
                 focused_finding: focused_keycaps_finding,
             }
         };
     }
-    let services = frame.layout_services();
     let LayoutCanvasExtras {
         bridge,
         focused_half,
@@ -68,17 +69,17 @@ pub(in crate::presentation) fn use_layout_canvas(
         lost_capture,
         wheel,
         ..
-    } = frame.handlers;
-    let camera = &frame.camera;
+    } = mounts.handlers;
+    let camera = &mounts.camera;
     let view_box = &camera.view_box;
     let (view_x, view_y, width, height) =
         (camera.view_x, camera.view_y, camera.width, camera.height);
     let layer_visibility = &contexts.store.layers;
-    let model = frame.model.as_ref();
+    let model = view.model.as_ref();
     let canvas_source = camera.canvas_source.clone();
-    let zoom_surface_size = frame.surface_size;
-    let part_placement = &frame.part_placement;
-    let snapshot = &frame.snapshot;
+    let zoom_surface_size = mounts.surface_size;
+    let part_placement = &mounts.part_placement;
+    let snapshot = &view.snapshot;
     rsx! {
         svg { class: "mt-[76px] block h-[calc(100%-120px)] min-h-0 w-full touch-none bg-canvas max-[760px]:mt-0 max-[760px]:h-full", view_box: "{view_box}", preserve_aspect_ratio: "xMidYMid meet", tabindex: "0", role: "group", "aria-label": "{canvas_aria_label}", onmounted: mount,
         onpointerdown: start_pan, onpointermove: move_pointer, onpointerup: end_pointer, onpointercancel: cancel_pointer, onlostpointercapture: lost_capture, onwheel: wheel,
@@ -89,8 +90,8 @@ pub(in crate::presentation) fn use_layout_canvas(
         }
         rect { x: "{view_x}", y: "{view_y}", width: "{width}", height: "{height}", fill: "url(#m1-layout-grid-small)" }
         g { transform: "scale(1,-1)",
-            {scene_boards(&contexts, frame, overlay, selected_bridge)}
-            {scene_placement_previews(layer_visibility, &services.matrix_placement, &services.mirrored_pair)}
+            {scene_boards(&contexts, view, mounts, overlay, selected_bridge)}
+            {scene_placement_previews(layer_visibility, &mounts.matrix_placement, &mounts.mirrored_pair)}
             layout_canvas::Scene {
                 source: canvas_source,
                 focused_half: split_focused_half,
@@ -113,11 +114,11 @@ pub(in crate::presentation) fn use_layout_canvas(
                 on_matrix_pointer_down: matrix_pointer_down,
                 on_part_pointer_down: part_pointer_down,
             }
-            {selection_anchor(&contexts, frame, &ctx.selection, anchor, canvas_transform_menu)}
-            {transform_overlays(&contexts, frame, &ctx.selection, overlay)}
-            {part_rail(&contexts, frame, &ctx.selection)}
+            {selection_anchor(&contexts, view, mounts, &ctx.selection, anchor, canvas_transform_menu)}
+            {transform_overlays(&contexts, mounts, &ctx.selection, overlay)}
+            {part_rail(&contexts, view, mounts, &ctx.selection)}
             {placement_preview(part_placement, width, zoom_surface_size)}
-            {finding_marker_draft(&contexts, frame, overlay)}
+            {finding_marker_draft(&contexts, view, mounts, overlay)}
         }
         }
     }
@@ -125,22 +126,23 @@ pub(in crate::presentation) fn use_layout_canvas(
 
 fn scene_boards(
     contexts: &CanvasContexts,
-    frame: &workspace_composition::WorkspaceFrame,
+    view: &workspace_composition::SessionView,
+    mounts: &workspace_composition::SessionMounts,
     overlay: &OutlineOverlay,
     selected_bridge: Option<&boardstudio_core::model::OutlineBridge>,
 ) -> Element {
     let editor = &contexts.store;
     let layer_visibility = &editor.layers;
-    let scene = frame.scene.as_ref();
-    let model = frame.model.as_ref();
-    let outline_inspector = &frame.layout_services().outline_inspector;
+    let scene = view.scene.as_ref();
+    let model = view.model.as_ref();
+    let outline_inspector = &mounts.outline_inspector;
     let outline_overlay_key = &overlay.outline_overlay_key;
     let outline_snap_settings = &overlay.outline_snap_settings;
     let outline_pitch = overlay.outline_pitch;
     let outline_snap_origins = &overlay.outline_snap_origins;
     let runtime = editor.runtime();
-    let svg = frame.svg.clone();
-    let camera = &frame.camera;
+    let svg = mounts.svg.clone();
+    let camera = &mounts.camera;
     let (view_x, view_y, width, height) =
         (camera.view_x, camera.view_y, camera.width, camera.height);
     rsx! {
@@ -225,20 +227,21 @@ pub(in crate::presentation) fn scene_placement_previews(
 
 fn selection_anchor(
     contexts: &CanvasContexts,
-    frame: &workspace_composition::WorkspaceFrame,
+    view: &workspace_composition::SessionView,
+    mounts: &workspace_composition::SessionMounts,
     selection: &CanvasSelectionState,
     selection_geometry_anchor: Option<(f64, f64, f64)>,
     canvas_transform_menu: Option<objects::LayoutTransformMenuMount>,
 ) -> Element {
     let editor = &contexts.store;
-    let matrix_transform_inspector = frame.layout_services().matrix_transform_inspector.clone();
+    let matrix_transform_inspector = mounts.matrix_transform_inspector.clone();
     let selected_tree_context = &selection.selected_tree_context;
     let runtime = editor.runtime();
-    let svg = frame.svg.clone();
-    let layout_owner = frame.owner.clone();
-    let render_scope = frame.scope.clone();
+    let svg = mounts.svg.clone();
+    let layout_owner = view.owner.clone();
+    let render_scope = view.scope.clone();
     let workspace = editor.workspace;
-    let camera = &frame.camera;
+    let camera = &mounts.camera;
     let (view_x, view_y, width, height) =
         (camera.view_x, camera.view_y, camera.width, camera.height);
     rsx! {
@@ -309,7 +312,7 @@ fn selection_anchor(
 /// render while the resolved tools contain Anchor.
 fn render_rail_with_anchor_pick(
     contexts: &CanvasContexts,
-    frame: &workspace_composition::WorkspaceFrame,
+    mounts: &workspace_composition::SessionMounts,
     target: objects::RailTarget,
     pick_owner: objects::AnchorPickOwner,
     tools: Vec<objects::LayoutTransformTool>,
@@ -320,17 +323,17 @@ fn render_rail_with_anchor_pick(
     let splay_affect = contexts.layout_state.splay_affect();
     let anchored = tools.contains(&objects::LayoutTransformTool::Anchor);
     let slots = tools.len();
-    let camera = &frame.camera;
+    let camera = &mounts.camera;
     rsx! {
         objects::LayoutRailOverlay {
             runtime: objects::LayoutTransformRuntime(runtime.clone()),
-            surface: frame.svg.clone(),
+            surface: mounts.svg.clone(),
             target,
             tools,
             snap_settings,
             snap_origins: snap_origins.clone(),
             splay_affect,
-            surface_size: Some(frame.surface_size),
+            surface_size: Some(mounts.surface_size),
             view_x: camera.view_x,
             view_y: camera.view_y,
             width: camera.width,
@@ -339,10 +342,10 @@ fn render_rail_with_anchor_pick(
         if anchored {
             objects::LayoutAnchorPickOverlay {
                 runtime: objects::LayoutTransformRuntime(runtime),
-                surface: frame.svg.clone(),
+                surface: mounts.svg.clone(),
                 pick_owner,
                 rail_slots: slots,
-                surface_size: Some(frame.surface_size),
+                surface_size: Some(mounts.surface_size),
                 view_x: camera.view_x,
                 view_y: camera.view_y,
                 width: camera.width,
@@ -354,7 +357,7 @@ fn render_rail_with_anchor_pick(
 
 fn transform_overlays(
     contexts: &CanvasContexts,
-    frame: &workspace_composition::WorkspaceFrame,
+    mounts: &workspace_composition::SessionMounts,
     selection: &CanvasSelectionState,
     overlay: &OutlineOverlay,
 ) -> Element {
@@ -376,7 +379,7 @@ fn transform_overlays(
                     .collect();
                 render_rail_with_anchor_pick(
                     contexts,
-                    frame,
+                    mounts,
                     objects::RailTarget::Matrix { matrix: matrix.clone(), projection: projection.clone(), context: context.clone() },
                     objects::AnchorPickOwner::Matrix { matrix, projection, context },
                     tools,
@@ -390,7 +393,8 @@ fn transform_overlays(
 
 fn part_rail(
     contexts: &CanvasContexts,
-    frame: &workspace_composition::WorkspaceFrame,
+    view: &workspace_composition::SessionView,
+    mounts: &workspace_composition::SessionMounts,
     selection: &CanvasSelectionState,
 ) -> Element {
     let layout_state = &contexts.layout_state;
@@ -399,7 +403,7 @@ fn part_rail(
     let selected_tree_context = &selection.selected_tree_context;
     let part_rail_snap = selection.part_rail_snap;
     let layout_transform_tool = layout_state.transform_tool();
-    let document = frame.document.clone();
+    let document = view.document.clone();
     let split_focus = layout_state.split_focus();
     rsx! {
         // The independent part's own rail: Move and Rotate edit the local Offset and Rotation (or
@@ -426,7 +430,7 @@ fn part_rail(
                 };
                 render_rail_with_anchor_pick(
                     contexts,
-                    frame,
+                    mounts,
                     objects::RailTarget::Part { part_id: part_id.clone(), snap: part_snap, on_focus_half },
                     objects::AnchorPickOwner::Part { part_id },
                     tools,
@@ -484,24 +488,25 @@ fn placement_preview(
 
 fn finding_marker_draft(
     contexts: &CanvasContexts,
-    frame: &workspace_composition::WorkspaceFrame,
+    view: &workspace_composition::SessionView,
+    mounts: &workspace_composition::SessionMounts,
     overlay: &OutlineOverlay,
 ) -> Element {
     let editor = &contexts.store;
     let findings = &contexts.findings;
     let active_workspace = Workspace::Layout;
-    let render_scope = frame.scope.clone();
-    let snapshot = &frame.snapshot;
-    let model = frame.model.as_ref();
+    let render_scope = view.scope.clone();
+    let snapshot = &view.snapshot;
+    let model = view.model.as_ref();
     let focused_keycaps_finding = findings.current_focused_finding();
-    let outline_inspector = &frame.layout_services().outline_inspector;
+    let outline_inspector = &mounts.outline_inspector;
     let outline_overlay_key = &overlay.outline_overlay_key;
     let outline_snap_settings = &overlay.outline_snap_settings;
     let outline_pitch = overlay.outline_pitch;
     let outline_snap_origins = &overlay.outline_snap_origins;
     let runtime = editor.runtime();
-    let svg = frame.svg.clone();
-    let camera = &frame.camera;
+    let svg = mounts.svg.clone();
+    let camera = &mounts.camera;
     let (view_x, view_y, width, height) =
         (camera.view_x, camera.view_y, camera.width, camera.height);
     rsx! {
@@ -548,7 +553,8 @@ pub(in crate::presentation) struct CanvasSelectionState {
 }
 
 pub(in crate::presentation) fn use_canvas_selection_state(
-    frame: &workspace_composition::WorkspaceFrame,
+    view: &workspace_composition::SessionView,
+    mounts: &workspace_composition::SessionMounts,
 ) -> CanvasSelectionState {
     let store = boardstudio_web_ui_model::use_app_store();
     let adapter = use_context::<SelectionAdapter>();
@@ -598,16 +604,16 @@ pub(in crate::presentation) fn use_canvas_selection_state(
             }
         }
     });
-    let render_scope = frame.scope.clone();
-    let model = &frame.model;
-    let snapshot = &frame.snapshot;
+    let render_scope = view.scope.clone();
+    let model = &view.model;
+    let snapshot = &view.snapshot;
     let layer_visibility = store.layers;
-    let canvas_source = frame.camera.canvas_source.clone();
-    let accepted_canvas_source = frame.camera.accepted_canvas_source.clone();
-    let document = frame.document.clone();
+    let canvas_source = mounts.camera.canvas_source.clone();
+    let accepted_canvas_source = mounts.camera.accepted_canvas_source.clone();
+    let document = view.document.clone();
     let active_workspace = Workspace::Layout;
     let layout_snap_settings = layout_state.snap_settings();
-    let layout_owner = frame.owner.clone();
+    let layout_owner = view.owner.clone();
     let layout_assembly_3d = layout_state.assembly_3d();
     let selected_tree_context =
         workspace_composition::current_tree_context(&adapter, model, &render_scope);
@@ -800,20 +806,21 @@ pub(in crate::presentation) struct OutlineOverlay {
 }
 
 pub(in crate::presentation) fn use_outline_overlay(
-    frame: &workspace_composition::WorkspaceFrame,
+    view: &workspace_composition::SessionView,
+    mounts: &workspace_composition::SessionMounts,
 ) -> OutlineOverlay {
     let adapter = use_context::<SelectionAdapter>();
     let interaction = use_context::<workspace_composition::WorkspaceInteraction>();
     let layout_state = use_context::<layout_workspace::LayoutWorkspaceState>();
-    let model = frame.model.as_ref();
-    let render_scope = &frame.scope;
+    let model = view.model.as_ref();
+    let render_scope = &view.scope;
     let tree_cell_anchor = &interaction.tree_cell_anchor;
-    let layout_owner = &frame.owner;
-    let accepted_canvas_source = frame.camera.accepted_canvas_source.clone();
+    let layout_owner = &view.owner;
+    let accepted_canvas_source = mounts.camera.accepted_canvas_source.clone();
     let layout_snap_settings = layout_state.snap_settings();
-    let outline_inspector = &frame.layout_services().outline_inspector;
-    let width = frame.camera.width;
-    let zoom_surface_size = frame.surface_size;
+    let outline_inspector = &mounts.outline_inspector;
+    let width = mounts.camera.width;
+    let zoom_surface_size = mounts.surface_size;
     let outline_pitch = {
         let retained = tree_cell_anchor_for_owner(tree_cell_anchor, layout_owner);
         matrix_snap_parameters(model, render_scope, &adapter, retained.as_ref())

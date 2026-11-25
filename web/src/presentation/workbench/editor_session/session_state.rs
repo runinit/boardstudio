@@ -1,7 +1,7 @@
 use super::super::*;
 use boardstudio_web_ui_model::{AppStore, Workspace, use_app_store};
 
-pub(in crate::presentation) struct SessionState<'a> {
+pub(in crate::presentation) struct EditorHooks<'a> {
     pub snapshot: &'a AcceptedSnapshot,
     pub render_scope: &'a Scope,
     pub views: super::setup_workspaces::Views,
@@ -20,24 +20,25 @@ pub(in crate::presentation) struct SessionState<'a> {
     pub matrix_transform_inspector: objects::MatrixTransformInspectorMount,
     pub parts_state: parts_workspace::PartsWorkspaceState,
     pub matrix_pair: MatrixPairWiring,
-    pub view: EditorContexts,
+    pub outline_inspector: Option<outline::OutlineInspectorProjection>,
+    pub outline_ui: outline::OutlineUiState,
+    pub parts_query: parts::PartsQuery,
+    pub parts_selection: parts::PartsSelection,
+    pub parts_selection_generation: Signal<u64>,
+    pub layout_target: Signal<Option<String>>,
+    pub has_inspector: bool,
+    pub model: Rc<ReadModel>,
+    pub current_scope: Option<Scope>,
+    pub layout_owner: LayoutOwnerIdentity,
 }
 
-pub(in crate::presentation) fn use_session_state<'a>(
+pub(in crate::presentation) fn use_editor_hooks<'a>(
     snapshot: &'a AcceptedSnapshot,
     render_scope: &'a Scope,
-) -> (
-    SessionState<'a>,
-    WorkspaceRoutingSlots,
-    objects::MatrixSetupMount,
-) {
+) -> (EditorHooks<'a>, objects::MatrixSetupMount) {
     let store = use_app_store();
     boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
     parts::use_assembly_action_provider();
-    let workspace_routing = use_hook(|| WorkspaceRoutingSlots {
-        select_tree: EventHandler::new(|_: objects::TreeSelectRequest| {}),
-        navigate: EventHandler::new(|_: (Scope, String, Option<String>)| {}),
-    });
     let runtime = store.runtime();
     let CompactPanelState {
         objects_open,
@@ -67,30 +68,6 @@ pub(in crate::presentation) fn use_session_state<'a>(
         use_context::<layout_input::LayoutInput>().menu,
     );
     use_context_provider(|| layout_state);
-    let interaction = use_context::<LayoutInteraction>();
-    let selected_context = adapter.selected_context;
-    use_effect(move || {
-        let selected = selected_context.read();
-        for (mode, pending) in [
-            (
-                CanvasMode::PickingSplayOrigin,
-                layout_state.pending_splay_origin_pick(),
-            ),
-            (
-                CanvasMode::PickingMatrixAnchor,
-                layout_state.pending_anchor_pick(),
-            ),
-        ] {
-            let stale = pending.read().as_ref().is_none_or(|owner| {
-                selected.as_ref().is_none_or(|selected| {
-                    selected.scope != owner.scope || selected.context != owner.context
-                })
-            });
-            if stale && interaction.current() == Some(mode) {
-                interaction.handle(CanvasEvent::ScopeChanged);
-            }
-        }
-    });
     let canvas_navigation = use_canvas_navigation_state();
     let active_workspace = workspace();
     let fallback_requested_panel = use_signal(|| None::<Workspace>);
@@ -105,6 +82,11 @@ pub(in crate::presentation) fn use_session_state<'a>(
         parts_state,
         parts_assembly_orientation,
     } = layout_workspace::use_layout_view_state(store, &adapter, layout_state);
+    use_context_provider(|| workspace_composition::WorkspaceInteraction {
+        tree_cell_anchor: tree_cell_anchor.clone(),
+        objects_settings: objects_panel_settings,
+        inspector_settings: inspector_panel_settings,
+    });
     let matrix_pair = use_matrix_pair_wiring(MatrixPairWiringInput {
         store,
         adapter: adapter.clone(),
@@ -114,22 +96,51 @@ pub(in crate::presentation) fn use_session_state<'a>(
         parts_assembly_orientation,
         matrix_setup: &mut matrix_setup,
     });
-    let view = use_editor_contexts(
-        store,
+    let outline_ui = outline::use_outline_state(&runtime, adapter.selected_context, workspace);
+    let outline_inspector = outline::project_outline_inspector(
+        &runtime,
+        outline_ui,
+        adapter.selected_context,
+        workspace,
+    );
+    let parts_query: PartsQuery = parts_state.query();
+    let parts_selection: PartsSelection = parts_state.selected();
+    let parts_selection_generation = parts_state.selection_generation();
+    let layout_target: Signal<Option<String>> = use_signal(|| None);
+    let has_inspector = active_workspace != Workspace::Export;
+    let model = Rc::new(runtime.model());
+    let resolved_document = store
+        .resolved_document
+        .read()
+        .as_ref()
+        .map(|doc| doc.0.clone());
+    let current_scope = runtime.scope();
+    let accepted_token = model.accepted.as_ref().map(|snapshot| snapshot.token);
+    let layout_owner = LayoutOwnerIdentity {
+        scope: current_scope.clone(),
+        token: accepted_token,
+        revision: model
+            .accepted
+            .as_ref()
+            .map(|snapshot| snapshot.document.revision),
+        workspace: active_workspace,
+    };
+    // Provides the RelationHighlight and FieldPreview contexts; Layout reads
+    // the field preview through its context inside its canvas surface.
+    layout_workspace::use_layout_transient_highlights(
         &adapter,
-        parts_state,
-        &tree_cell_anchor,
+        layout_state,
+        &model,
         active_workspace,
+        resolved_document.clone(),
     );
     let views = super::setup_workspaces::derive_views(
-        &view.model,
+        &model,
         snapshot,
-        view.resolved_document
-            .clone()
-            .unwrap_or_else(|| snapshot.document.clone()),
+        resolved_document.unwrap_or_else(|| snapshot.document.clone()),
     );
     (
-        SessionState {
+        EditorHooks {
             snapshot,
             render_scope,
             views,
@@ -148,15 +159,23 @@ pub(in crate::presentation) fn use_session_state<'a>(
             matrix_transform_inspector,
             parts_state,
             matrix_pair,
-            view,
+            outline_inspector,
+            outline_ui,
+            parts_query,
+            parts_selection,
+            parts_selection_generation,
+            layout_target,
+            has_inspector,
+            model,
+            current_scope,
+            layout_owner,
         },
-        workspace_routing,
         matrix_setup,
     )
 }
 
 pub(in crate::presentation) fn use_case_and_project_setup(
-    state: &SessionState,
+    state: &EditorHooks,
 ) -> (
     pcb_physical_setup::PhysicalSetupMount,
     mechanical_settings::MechanicalSettingsState,
@@ -169,8 +188,8 @@ pub(in crate::presentation) fn use_case_and_project_setup(
     let guide_preferences = state.setup_state.guide_preferences();
     let inspect_open = store.panels.inspector_open;
     let case_selection = state.case_selection;
-    let model = &state.view.model;
-    let current_scope = &state.view.current_scope;
+    let model = &state.model;
+    let current_scope = &state.current_scope;
     let physical_setup_mount = super::setup_workspaces::use_physical_setup(
         runtime.clone(),
         guide_preferences,
@@ -357,81 +376,5 @@ pub(in crate::presentation) fn use_matrix_pair_wiring(
         on_place_matrix_assembly,
         pair_created_selection,
         mirrored_pair,
-    }
-}
-
-pub(in crate::presentation) struct EditorContexts {
-    pub outline_inspector: Option<outline::OutlineInspectorProjection>,
-    pub outline_ui: outline::OutlineUiState,
-    pub parts_query: parts::PartsQuery,
-    pub parts_selection: parts::PartsSelection,
-    pub parts_selection_generation: Signal<u64>,
-    pub layout_target: Signal<Option<String>>,
-    pub has_inspector: bool,
-    pub model: Rc<ReadModel>,
-    pub current_scope: Option<Scope>,
-    pub layout_owner: LayoutOwnerIdentity,
-    pub resolved_document: Option<std::sync::Arc<boardstudio_core::model::ProjectDoc>>,
-}
-
-pub(in crate::presentation) fn use_editor_contexts(
-    store: AppStore,
-    adapter: &SelectionAdapter,
-    parts_state: parts_workspace::PartsWorkspaceState,
-    tree_cell_anchor: &Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
-    active_workspace: Workspace,
-) -> EditorContexts {
-    let runtime = store.runtime();
-    let workspace = store.workspace;
-    let outline_ui = outline::use_outline_state(&runtime, adapter.selected_context, workspace);
-    let outline_inspector = outline::project_outline_inspector(
-        &runtime,
-        outline_ui,
-        adapter.selected_context,
-        workspace,
-    );
-    let parts_query: PartsQuery = parts_state.query();
-    let parts_selection: PartsSelection = parts_state.selected();
-    let parts_selection_generation = parts_state.selection_generation();
-    let layout_target: Signal<Option<String>> = use_signal(|| None);
-    let has_inspector = active_workspace != Workspace::Export;
-    let model = Rc::new(runtime.model());
-    let resolved_document = store
-        .resolved_document
-        .read()
-        .as_ref()
-        .map(|doc| doc.0.clone());
-    let current_scope = runtime.scope();
-    let accepted_token = model.accepted.as_ref().map(|snapshot| snapshot.token);
-    let layout_owner = LayoutOwnerIdentity {
-        scope: current_scope.clone(),
-        token: accepted_token,
-        revision: model
-            .accepted
-            .as_ref()
-            .map(|snapshot| snapshot.document.revision),
-        workspace: active_workspace,
-    };
-    let _ = tree_cell_anchor;
-    // Provides the RelationHighlight and FieldPreview contexts; Layout reads
-    // the field preview through its context inside its canvas surface.
-    layout_workspace::use_layout_transient_highlights(
-        adapter,
-        &model,
-        active_workspace,
-        resolved_document.clone(),
-    );
-    EditorContexts {
-        outline_inspector,
-        outline_ui,
-        parts_query,
-        parts_selection,
-        parts_selection_generation,
-        layout_target,
-        has_inspector,
-        model,
-        current_scope,
-        layout_owner,
-        resolved_document,
     }
 }

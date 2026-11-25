@@ -1,6 +1,7 @@
 use super::super::*;
 use boardstudio_web_ui_model::Workspace;
 
+#[derive(Clone)]
 pub(in crate::presentation) struct SelectionKindInput {
     pub runtime: Rc<Runtime>,
     pub adapter: SelectionAdapter,
@@ -17,18 +18,25 @@ pub(in crate::presentation) fn on_selection_kind_handler(
     input: SelectionKindInput,
     expected_workspace: Workspace,
 ) -> EventHandler<objects::LayoutSelectionKind> {
-    let SelectionKindInput {
-        runtime,
-        adapter,
-        owner,
-        tree_cell_anchor,
-        mut objects_open,
-        mut inspect_open,
-        mut selection_kind,
-        workspace,
-        inspector_panel_settings,
-    } = input;
-    EventHandler::new(move |kind: objects::LayoutSelectionKind| {
+    let latest = use_latest((input, expected_workspace));
+    use_callback(move |kind: objects::LayoutSelectionKind| {
+        let Some((
+            SelectionKindInput {
+                runtime,
+                adapter,
+                owner,
+                tree_cell_anchor,
+                mut objects_open,
+                mut inspect_open,
+                mut selection_kind,
+                workspace,
+                inspector_panel_settings,
+            },
+            expected_workspace,
+        )) = latest.read().clone()
+        else {
+            return;
+        };
         if !selection::workspace_owner_is_current(
             &runtime,
             workspace,
@@ -93,11 +101,17 @@ pub(in crate::presentation) fn on_selection_kind_handler(
 pub(in crate::presentation) fn on_snap_intent_handler(
     runtime: Rc<Runtime>,
     owner: LayoutOwnerIdentity,
-    mut snap_settings: Signal<objects::LayoutSnapSettings>,
+    snap_settings: Signal<objects::LayoutSnapSettings>,
     workspace: Signal<Workspace>,
     expected_workspace: Workspace,
 ) -> EventHandler<objects::LayoutSnapIntent> {
-    EventHandler::new(move |intent: objects::LayoutSnapIntent| {
+    let latest = use_latest((runtime, owner, snap_settings, workspace, expected_workspace));
+    use_callback(move |intent: objects::LayoutSnapIntent| {
+        let Some((runtime, owner, mut snap_settings, workspace, expected_workspace)) =
+            latest.read().clone()
+        else {
+            return;
+        };
         if !selection::workspace_owner_is_current(
             &runtime,
             workspace,

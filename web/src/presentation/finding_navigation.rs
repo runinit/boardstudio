@@ -69,7 +69,7 @@ pub(crate) struct FindingNavigator {
     rendered_owner: Rc<RefCell<LayoutOwnerIdentity>>,
     layout_findings: boardstudio_web_layout::layout_findings_state::LayoutFindingsState,
     workspace: Signal<Workspace>,
-    routing: WorkspaceRoutingSlots,
+    routing: WorkbenchActions,
     objects_open: Signal<bool>,
     inspect_open: Signal<bool>,
     inspector_settings: Signal<PanelSettings>,
@@ -85,7 +85,7 @@ pub(crate) struct FindingNavigator {
 pub(crate) fn use_finding_navigator(
     adapter: SelectionAdapter,
     layout_owner: LayoutOwnerIdentity,
-    routing: WorkspaceRoutingSlots,
+    routing: WorkbenchActions,
     case_selection: shared_viewer::CaseSelection,
     svg: Rc<RefCell<Option<SvgElement>>>,
     active_board_id: String,

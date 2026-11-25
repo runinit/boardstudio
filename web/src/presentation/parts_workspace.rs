@@ -59,7 +59,7 @@ impl PartsWorkspaceState {
     }
 }
 
-pub(super) struct PartsFrame {
+pub(super) struct PartsRouteInput {
     pub(crate) matrix_placement_busy: bool,
     pub(crate) on_place_assembly: EventHandler<super::objects::MatrixPlacementSource>,
     pub(crate) on_open_module_placement: EventHandler<String>,
@@ -67,22 +67,24 @@ pub(super) struct PartsFrame {
 }
 
 #[component]
-pub(super) fn PartsWorkspace() -> Element {
+pub(super) fn PartsWorkspace(route: super::workspace_composition::PartsRoute) -> Element {
     use super::workspace_composition::{
-        WorkspacePayload, WorkspaceSurfaces, use_frame, use_publish_surfaces,
+        WorkspaceSurfaces, session_view, use_publish_surfaces, use_session_mounts,
     };
     use boardstudio_web_ui_model::use_app_store;
 
-    let frame = use_frame();
-    let WorkspacePayload::Parts(parts) = &frame.payload else {
+    let store = use_app_store();
+    let Some(view) = session_view(store) else {
         return rsx! {};
     };
-    let store = use_app_store();
+    let mounts = use_session_mounts();
+    let parts = &route.0;
+    let adapter = use_context::<SelectionAdapter>();
     let state = use_context::<PartsWorkspaceState>();
-    let layout = frame.status.layout;
-    let placement = &frame.part_placement;
-    let scope = frame.owner.scope.clone();
-    let snapshot = &frame.snapshot;
+    let layout = use_context::<super::layout_workspace::LayoutWorkspaceState>();
+    let placement = &mounts.part_placement;
+    let scope = view.owner.scope.clone();
+    let snapshot = &view.snapshot;
     let objects = rsx! {
         PartsLibraryPanel {
             snapshot: snapshot.clone(),
@@ -103,13 +105,13 @@ pub(super) fn PartsWorkspace() -> Element {
             scope: scope.clone(),
             query: state.query(),
             selected: state.selected(),
-            selected_context: frame.objects.selected_context,
+            selected_context: adapter.selected_context,
             on_place_controller: placement.on_place_controller,
             on_place_component: placement.on_place_component,
             controller_placement_enabled: placement.controller_placement_enabled,
             placement_busy: placement.busy || parts.matrix_placement_busy,
-            placement_error: frame.placement_error.clone(),
-            layout_target: frame.layout_target,
+            placement_error: mounts.placement_error(),
+            layout_target: mounts.layout_target,
             on_place_assembly: parts.on_place_assembly,
             on_board_placed: move |_| layout.selection_kind().set(super::objects::LayoutSelectionKind::Part),
             on_open_module_placement: parts.on_open_module_placement,

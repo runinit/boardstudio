@@ -25,76 +25,120 @@ pub(super) struct CanvasEventHandlers {
     pub(super) wheel: EventHandler<WheelEvent>,
 }
 
-// The editor owns the frame and the resources that survive workspace changes.
+// The editor owns the session resources that survive workspace changes.
 // The active workspace supplies its surfaces under the existing dock and canvas shells.
 #[derive(Clone)]
 pub(super) struct WorkspaceInteraction {
     pub tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
+    pub objects_settings: Signal<PanelSettings>,
     pub inspector_settings: Signal<PanelSettings>,
 }
 
-/// Session-owned services the Layout workspace consumes. Unlike the deleted
-/// `WorkspacePayload::Layout` prop bag, these are raw shared mounts — Layout
-/// assembles its own Objects/Inspector/toolbar/canvas inputs inside
-/// `LayoutWorkspace` instead of receiving them prebuilt from the session.
-#[derive(Clone)]
-pub(super) struct LayoutSessionServices {
-    pub matrix_inspector: objects::MatrixInspectorMount,
-    pub matrix_transform_inspector: objects::MatrixTransformInspectorMount,
-    pub matrix_placement: objects::MatrixPlacementSession,
-    pub mirrored_pair: objects::MirroredPairSession,
-    pub outline_inspector: Option<outline::OutlineInspectorProjection>,
-    pub visible_ids: Rc<Vec<String>>,
-    pub objects_panel_settings: Signal<PanelSettings>,
-}
-
-pub(super) struct WorkspaceFrame {
+/// Snapshot & model view derived directly from `AppStore` by each workspace.
+pub(super) struct SessionView {
     pub scope: Scope,
     pub snapshot: AcceptedSnapshot,
     pub document: std::sync::Arc<boardstudio_core::model::ProjectDoc>,
     pub scene: std::sync::Arc<boardstudio_core::model::SceneDelta>,
     pub model: Rc<ReadModel>,
-    pub visible_positions: Option<(f64, f64, f64, f64)>,
     pub owner: LayoutOwnerIdentity,
-    pub objects: SharedObjectsInput,
-    pub handlers: CanvasEventHandlers,
+    pub visible_positions: Option<(f64, f64, f64, f64)>,
+}
+
+pub(super) fn session_view(store: AppStore) -> Option<SessionView> {
+    let scope = store.scope.read().clone()?;
+    let snapshot = store.accepted_snapshot()?;
+    let runtime = store.runtime();
+    let model = Rc::new(runtime.model());
+    let document = store
+        .resolved_document
+        .read()
+        .as_ref()
+        .map(|doc| doc.0.clone())
+        .unwrap_or_else(|| snapshot.document.clone());
+    let scene = model
+        .display_preview
+        .clone()
+        .unwrap_or_else(|| snapshot.scene.clone());
+    let workspace = (store.workspace)();
+    let owner = LayoutOwnerIdentity {
+        scope: Some(scope.clone()),
+        token: Some(snapshot.token),
+        revision: Some(snapshot.document.revision),
+        workspace,
+    };
+    let visible = board_visible_parts(&document, &model.active_board_id);
+    let visible_positions = super::workbench::editor_session::camera::visible_positions(&visible);
+    Some(SessionView {
+        scope,
+        snapshot,
+        document,
+        scene,
+        model,
+        owner,
+        visible_positions,
+    })
+}
+
+/// Session-lifetime mounts shared across workspaces and published dock surfaces.
+#[derive(Clone)]
+pub(super) struct SessionMounts {
     pub svg: Rc<RefCell<Option<SvgElement>>>,
     pub surface_size: Signal<(f64, f64)>,
+    pub handlers: CanvasEventHandlers,
+    pub camera: camera::SceneBounds,
+    pub board_setup: objects::BoardSetupMount,
     pub matrix_setup: objects::MatrixSetupMount,
     pub part_placement: part_placement::PartPlacementSession,
-    pub placement_error: Option<String>,
+    pub matrix_placement: objects::MatrixPlacementSession,
+    pub mirrored_pair: objects::MirroredPairSession,
+    pub matrix_inspector: objects::MatrixInspectorMount,
+    pub matrix_transform_inspector: objects::MatrixTransformInspectorMount,
+    pub outline_inspector: Option<outline::OutlineInspectorProjection>,
     pub layout_target: Signal<Option<String>>,
-    pub parts_query: parts::PartsQuery,
-    pub browse_parts: EventHandler<()>,
-    pub select_module: EventHandler<String>,
-    pub show_position_inspector: bool,
-    pub camera: camera::SceneBounds,
     pub status: StatusFooter,
-    pub payload: WorkspacePayload,
 }
 
-/// The per-workspace inputs that only one workspace surface consumes. Typed
-/// by workspace so a surface can never observe another workspace's frame.
-pub(super) enum WorkspacePayload {
-    Case(case_workspace::CaseFrame),
-    Parts(parts_workspace::PartsFrame),
-    Layout(LayoutSessionServices),
-    Pcb,
-    Keymap,
-    Keycaps,
-    Export,
-}
-
-impl WorkspaceFrame {
-    /// Session-owned services the Layout workspace consumes. The payload is
-    /// `Layout` whenever `LayoutWorkspace` renders, so this never observes
-    /// another workspace's frame.
-    pub(super) fn layout_services(&self) -> &LayoutSessionServices {
-        let WorkspacePayload::Layout(services) = &self.payload else {
-            panic!("layout services require the Layout workspace payload");
-        };
-        services
+impl SessionMounts {
+    pub(super) fn placement_error(&self) -> Option<String> {
+        self.matrix_placement
+            .error
+            .clone()
+            .or_else(|| self.part_placement.error.clone())
     }
+}
+
+#[derive(Clone)]
+pub(super) struct SessionMountsHandle(Rc<SessionMounts>);
+
+impl SessionMountsHandle {
+    pub(super) fn new(mounts: SessionMounts) -> Self {
+        Self(Rc::new(mounts))
+    }
+}
+
+impl PartialEq for SessionMountsHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+pub(super) fn use_session_mounts() -> Rc<SessionMounts> {
+    use_context::<ReadSignal<SessionMountsHandle>>()
+        .read()
+        .0
+        .clone()
+}
+
+/// Provides session-lifetime mounts above both `RoutedWorkspace` and
+/// `DockLayout`/`WorkspaceOutlet` so published surfaces inherit them directly.
+#[component]
+pub(super) fn SessionScope(
+    mounts: ReadSignal<SessionMountsHandle>,
+    children: Element,
+) -> Element {
+    use_context_provider(|| mounts);
+    rsx! { {children} }
 }
 
 /// Clear the tree selection and submit the empty part selection. Shared by the
@@ -155,36 +199,50 @@ pub(super) fn board_visible_parts<'a>(
 }
 
 #[derive(Clone)]
-pub(super) struct Frame(Rc<WorkspaceFrame>);
+pub(super) struct CaseRoute(pub Rc<case_workspace::CaseRouteInput>);
 
-impl Frame {
-    pub(super) fn new(frame: WorkspaceFrame) -> Self {
-        Self(Rc::new(frame))
+impl PartialEq for CaseRoute {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
-impl PartialEq for Frame {
+#[derive(Clone)]
+pub(super) struct PartsRoute(pub Rc<parts_workspace::PartsRouteInput>);
+
+impl PartialEq for PartsRoute {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
 #[component]
-pub(super) fn RoutedWorkspace(workspace: Workspace, frame: ReadSignal<Frame>) -> Element {
-    use_context_provider(|| frame);
+pub(super) fn RoutedWorkspace(
+    workspace: Workspace,
+    case: Option<CaseRoute>,
+    parts: Option<PartsRoute>,
+) -> Element {
     match workspace {
-        Workspace::Case => rsx! { case_workspace::CaseWorkspace {} },
-        Workspace::Parts => rsx! { parts_workspace::PartsWorkspace {} },
+        Workspace::Case => {
+            if let Some(route) = case {
+                rsx! { case_workspace::CaseWorkspace { route } }
+            } else {
+                rsx! {}
+            }
+        }
+        Workspace::Parts => {
+            if let Some(route) = parts {
+                rsx! { parts_workspace::PartsWorkspace { route } }
+            } else {
+                rsx! {}
+            }
+        }
         Workspace::Layout => rsx! { layout_workspace::LayoutWorkspace {} },
         Workspace::Pcb => rsx! { pcb_workspace::PcbWorkspace {} },
         Workspace::Keymap => rsx! { keymap_workspace::KeymapWorkspace {} },
         Workspace::Keycaps => rsx! { keycaps_workspace::KeycapsWorkspace {} },
         Workspace::Export => rsx! {},
     }
-}
-
-pub(super) fn use_frame() -> Rc<WorkspaceFrame> {
-    use_context::<ReadSignal<Frame>>().read().0.clone()
 }
 
 #[derive(Clone, PartialEq)]
@@ -336,20 +394,24 @@ pub(super) fn use_toolbar_selection_availability(
 pub(super) fn design_key_select_handler(
     store: AppStore,
     adapter: SelectionAdapter,
-    frame: &WorkspaceFrame,
+    scope: Scope,
     expected_workspace: Workspace,
     require_snapshot_before_clear: bool,
-    is_current: impl Fn(&ReadModel, &Scope) -> bool + 'static,
-    key_exists: impl Fn(&ReadModel, &Scope, &str) -> bool + 'static,
+    is_current: impl Fn(&ReadModel, &Scope) -> bool + Clone + 'static,
+    key_exists: impl Fn(&ReadModel, &Scope, &str) -> bool + Clone + 'static,
 ) -> EventHandler<String> {
     let runtime = store.runtime();
     let workspace = store.workspace;
-    let scope = frame.scope.clone();
     let CompactPanelState {
-        mut objects_open,
-        inspector_open: mut inspect_open,
+        objects_open,
+        inspector_open: inspect_open,
     } = store.panels;
-    EventHandler::new(move |key_id: String| {
+    let latest = use_latest((scope, is_current, key_exists));
+    use_callback(move |key_id: String| {
+        let Some((scope, is_current, key_exists)) = latest.read().clone() else {
+            return;
+        };
+        let (mut objects_open, mut inspect_open) = (objects_open, inspect_open);
         if workspace() != expected_workspace || runtime.scope().as_ref() != Some(&scope) {
             return;
         }
@@ -399,122 +461,138 @@ pub(super) fn design_key_select_handler(
 
 pub(super) fn toggle_footprints(layers: LayerVisibility) -> EventHandler<()> {
     let mut footprints = layers.footprints;
-    EventHandler::new(move |()| footprints.set(!footprints()))
+    use_callback(move |()| footprints.set(!footprints()))
 }
 
 pub(super) fn design_toolbar(
-    frame: &WorkspaceFrame,
+    view: &SessionView,
+    layout_state: layout_workspace::LayoutWorkspaceState,
     store: AppStore,
     adapter: &SelectionAdapter,
     detail: &str,
     contextual_tools: Element,
 ) -> Element {
-    let assembly = frame.status.layout.assembly_3d();
+    let assembly = layout_state.assembly_3d();
     let layers = store.layers;
+    let on_view_mode = design_consumer_view_mode_handler(
+        store.runtime(),
+        store.workspace,
+        adapter.clone(),
+        view.owner.clone(),
+        layout_state,
+    );
+    let on_toggle_footprints = toggle_footprints(layers);
     rsx! {
         boardstudio_web_ui_shared::design_view_toolbar::DesignViewToolbar {
             contextual_tools: Some(contextual_tools),
-            workspace: frame.owner.workspace,
+            workspace: view.owner.workspace,
             detail: detail.to_owned(),
             assembly_3d: assembly(),
             footprints_visible: (layers.footprints)() && !(layers.hidden)().contains("Footprints"),
-            on_view_mode: design_consumer_view_mode_handler(store.runtime(), store.workspace, adapter.clone(), frame.owner.clone(), frame.status.layout),
-            on_toggle_footprints: toggle_footprints(layers),
+            on_view_mode,
+            on_toggle_footprints,
         }
     }
 }
 
-impl WorkspaceFrame {
-    pub(super) fn use_design_canvas(
-        &self,
-        store: AppStore,
-        model: &ReadModel,
-        workspace_bounds: Option<(f64, f64, f64, f64)>,
-        selection_bounds: Option<(f64, f64, f64, f64)>,
-    ) -> (String, CanvasEventHandlers, Element) {
-        let workspace = self.owner.workspace;
-        let assembly = self.status.layout.assembly_3d();
-        let bounds = camera::use_scene_bounds(camera::SceneBoundsInput {
-            enabled: true,
+pub(super) fn use_design_canvas(
+    view: &SessionView,
+    mounts: &SessionMounts,
+    store: AppStore,
+    model: &ReadModel,
+    workspace_bounds: Option<(f64, f64, f64, f64)>,
+    selection_bounds: Option<(f64, f64, f64, f64)>,
+) -> (String, CanvasEventHandlers, Element) {
+    let workspace = view.owner.workspace;
+    let layout_state = use_context::<layout_workspace::LayoutWorkspaceState>();
+    let assembly = layout_state.assembly_3d();
+    let bounds = camera::use_scene_bounds(camera::SceneBoundsInput {
+        enabled: true,
+        model,
+        snapshot: &view.snapshot,
+        document: view.document.clone(),
+        scene: view.scene.clone(),
+        render_scope: view.scope.clone(),
+        active_workspace: workspace,
+        workspace_bounds,
+        visible_positions: view.visible_positions,
+        layout_assembly_3d: assembly,
+        svg: mounts.svg.clone(),
+        zoom_surface_size: mounts.surface_size,
+    });
+    let footer = camera::footer_bounds(camera::FooterBoundsInput {
+        min_x: bounds.min_x,
+        max_x: bounds.max_x,
+        min_y: bounds.min_y,
+        max_y: bounds.max_y,
+        workspace_rect_bounds: bounds.workspace_rect_bounds,
+        displayed_layout_bounds: bounds.displayed_layout_bounds,
+        active_workspace: workspace,
+        selection_bounds,
+        document: view.document.clone(),
+        scene: view.scene.clone(),
+        board_id: view.scope.board_id.clone(),
+        model,
+    });
+    let actions = camera::camera_actions(camera::CameraActionsInput {
+        store,
+        layout_owner: &view.owner,
+        render_scope: &view.scope,
+        snapshot: &view.snapshot,
+        svg: &mounts.svg,
+        footer: &footer,
+        bounds: &bounds,
+        selection_ids: &model.selected_part_ids,
+    });
+    boardstudio_web_ui_shared::ui::command::use_commands(if assembly() {
+        Vec::new()
+    } else {
+        camera_commands(actions).collect()
+    });
+    let status = if assembly() {
+        mounts.status.summary(model.camera.zoom)
+    } else {
+        mounts.status.controls(
+            footer.footer_selection_available,
+            bounds.zoom_percent,
             model,
-            snapshot: &self.snapshot,
-            document: self.document.clone(),
-            scene: self.scene.clone(),
-            render_scope: self.scope.clone(),
-            active_workspace: workspace,
-            workspace_bounds,
-            visible_positions: self.visible_positions,
-            layout_assembly_3d: assembly,
-            svg: self.svg.clone(),
-            zoom_surface_size: self.surface_size,
-        });
-        let footer = camera::footer_bounds(camera::FooterBoundsInput {
-            min_x: bounds.min_x,
-            max_x: bounds.max_x,
-            min_y: bounds.min_y,
-            max_y: bounds.max_y,
-            workspace_rect_bounds: bounds.workspace_rect_bounds,
-            displayed_layout_bounds: bounds.displayed_layout_bounds,
-            active_workspace: workspace,
-            selection_bounds,
-            document: self.document.clone(),
-            scene: self.scene.clone(),
-            board_id: self.scope.board_id.clone(),
-            model,
-        });
-        let actions = camera::camera_actions(camera::CameraActionsInput {
-            store,
-            layout_owner: &self.owner,
-            render_scope: &self.scope,
-            snapshot: &self.snapshot,
-            svg: &self.svg,
-            footer: &footer,
-            bounds: &bounds,
-            selection_ids: &model.selected_part_ids,
-        });
-        boardstudio_web_ui_shared::ui::command::use_commands(if assembly() {
-            Vec::new()
-        } else {
-            camera_commands(actions).collect()
-        });
-        let status = if assembly() {
-            self.status.summary(model.camera.zoom)
-        } else {
-            self.status.controls(
-                footer.footer_selection_available,
-                bounds.zoom_percent,
-                model,
-                actions,
-            )
-        };
-        let handlers = CanvasEventHandlers {
-            wheel: EventHandler::new(super::editor::canvas_adapter::wheel_handler(
-                store.runtime(),
-                self.svg.clone(),
-                self.scope.clone(),
-                bounds.canvas_bounds(),
-            )),
-            ..self.handlers.clone()
-        };
-        (bounds.view_box, handlers, status)
-    }
-
-    pub(super) fn design_canvas(
-        &self,
-        keycaps_fit: Option<finding_navigation::KeycapsFitState>,
-        canvas: Element,
-    ) -> Element {
-        if (self.status.layout.assembly_3d())() {
-            rsx! { keycaps_viewer::KeycapsAssemblyViewer { keycaps_fit } }
-        } else {
-            canvas
+            actions,
+        )
+    };
+    let latest_wheel = use_latest(super::editor::canvas_adapter::wheel_handler(
+        store.runtime(),
+        mounts.svg.clone(),
+        view.scope.clone(),
+        bounds.canvas_bounds(),
+    ));
+    let wheel = use_callback(move |event: WheelEvent| {
+        let handler = latest_wheel.read().clone();
+        if let Some(mut handler) = handler {
+            handler(event);
         }
+    });
+    let handlers = CanvasEventHandlers {
+        wheel,
+        ..mounts.handlers.clone()
+    };
+    (bounds.view_box, handlers, status)
+}
+
+pub(super) fn design_canvas(
+    layout_state: layout_workspace::LayoutWorkspaceState,
+    keycaps_fit: Option<finding_navigation::KeycapsFitState>,
+    canvas: Element,
+) -> Element {
+    if (layout_state.assembly_3d())() {
+        rsx! { keycaps_viewer::KeycapsAssemblyViewer { keycaps_fit } }
+    } else {
+        canvas
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct StatusFooter {
     pub count: usize,
-    pub layout: layout_workspace::LayoutWorkspaceState,
     pub part_position: Option<Vec2>,
 }
 

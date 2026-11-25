@@ -246,6 +246,7 @@ pub(in crate::presentation) fn footer_bounds(input: FooterBoundsInput<'_>) -> Fo
 
 /// Which target a Fit camera action frames: the whole board (falling back to
 /// the default board bounds) or the current selection (skipped when gone).
+#[derive(Clone)]
 pub(in crate::presentation) enum FitKeymapTarget {
     Board {
         board_bounds: Option<(f64, f64, f64, f64)>,
@@ -256,6 +257,7 @@ pub(in crate::presentation) enum FitKeymapTarget {
     },
 }
 
+#[derive(Clone)]
 pub(in crate::presentation) struct FitKeymapCameraInput {
     pub layout_owner: LayoutOwnerIdentity,
     pub runtime: Rc<Runtime>,
@@ -271,17 +273,19 @@ pub(in crate::presentation) struct FitKeymapCameraInput {
 pub(in crate::presentation) fn fit_keymap_camera_handler(
     input: FitKeymapCameraInput,
 ) -> EventHandler<()> {
-    let FitKeymapCameraInput {
-        layout_owner,
-        runtime,
-        workspace,
-        svg,
-        canvas_bounds,
-        target,
-    } = input;
-    let owner = layout_owner.clone();
-    let camera_runtime = runtime.clone();
-    EventHandler::new(move |_| {
+    let latest = use_latest(input);
+    use_callback(move |_| {
+        let Some(FitKeymapCameraInput {
+            layout_owner: owner,
+            runtime: camera_runtime,
+            workspace,
+            svg,
+            canvas_bounds,
+            target,
+        }) = latest.read().clone()
+        else {
+            return;
+        };
         if current_layout_owner(&camera_runtime, workspace) != owner {
             return;
         }
@@ -425,17 +429,6 @@ pub(in crate::presentation) struct CameraActions {
     pub zoom_in: EventHandler<()>,
 }
 
-impl CameraActions {
-    pub(in crate::presentation) fn noop() -> Self {
-        Self {
-            fit_board: EventHandler::new(|_| {}),
-            fit_selection: EventHandler::new(|_| {}),
-            zoom_out: EventHandler::new(|_| {}),
-            zoom_in: EventHandler::new(|_| {}),
-        }
-    }
-}
-
 /// Compact inputs for the shared Fit/zoom camera actions on every 2D canvas.
 pub(in crate::presentation) struct CameraActionsInput<'a> {
     pub store: AppStore,
@@ -488,7 +481,7 @@ pub(in crate::presentation) fn camera_actions(input: CameraActionsInput<'_>) -> 
             selection_bounds: footer_selection_bounds,
         },
     });
-    let mut zoom_keymap = zoom_keymap_handler(ZoomKeymapInput {
+    let zoom_keymap = zoom_keymap_handler(ZoomKeymapInput {
         zoom_runtime: runtime.clone(),
         zoom_workspace: workspace,
         zoom_scope: render_scope.clone(),
@@ -500,9 +493,19 @@ pub(in crate::presentation) fn camera_actions(input: CameraActionsInput<'_>) -> 
         zoom_bounds: bounds.bounds,
         zoom_view: (bounds.view_x, bounds.view_y, bounds.width, bounds.height),
     });
-    let mut zoom_out = zoom_keymap.clone();
-    let on_zoom_keymap_out = EventHandler::new(move |_| zoom_out(-1.0));
-    let on_zoom_keymap_in = EventHandler::new(move |_| zoom_keymap(1.0));
+    let latest_zoom = use_latest(zoom_keymap);
+    let on_zoom_keymap_out = use_callback(move |_| {
+        let zoom = latest_zoom.read().clone();
+        if let Some(mut zoom) = zoom {
+            zoom(-1.0);
+        }
+    });
+    let on_zoom_keymap_in = use_callback(move |_| {
+        let zoom = latest_zoom.read().clone();
+        if let Some(mut zoom) = zoom {
+            zoom(1.0);
+        }
+    });
     CameraActions {
         fit_board: on_fit_keymap_board,
         fit_selection: on_fit_keymap_selection,

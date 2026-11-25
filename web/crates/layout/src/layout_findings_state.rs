@@ -47,19 +47,14 @@ pub fn use_layout_findings_state(
             return_target.set(None);
         }
     }
-    use_effect(use_reactive((&return_focus(),), {
-        let mut focus_state = return_focus;
-        move |(pending,)| {
-            if !pending {
-                return;
-            }
-            focus_state.set(false);
-            let _ = focus_layout_finding_return_destination();
-        }
-    }));
-    use_effect(use_reactive((&pending(), &owner, &workspace()), {
+    use_effect(use_reactive((&pending(), &owner, &workspace(), &return_focus()), {
         let mut pending = pending;
-        move |(request, owner, current_workspace)| {
+        let mut focus_state = return_focus;
+        move |(request, owner, current_workspace, focus_pending)| {
+            if focus_pending {
+                focus_state.set(false);
+                let _ = focus_layout_finding_return_destination();
+            }
             let Some(request) = request else {
                 return;
             };

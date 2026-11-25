@@ -4,7 +4,7 @@ mod interaction;
 use super::pcb_scene::{PcbPartHit, PcbPartPointerDown, PcbScene};
 use super::workspace_composition::{CanvasEventHandlers, SharedObjectsInput};
 use super::workspace_composition::{
-    WorkspaceInteraction, WorkspaceSurfaces, use_frame, use_publish_surfaces,
+    WorkspaceInteraction, WorkspaceSurfaces, use_publish_surfaces,
 };
 use super::*;
 use boardstudio_application::{AcceptedSnapshot, Scope};
@@ -152,8 +152,14 @@ pub(super) fn pcb_source(
 #[component]
 pub(super) fn PcbWorkspace() -> Element {
     let store = use_app_store();
+    let Some(view) = workspace_composition::session_view(store) else {
+        return rsx! {};
+    };
+    let mounts = workspace_composition::use_session_mounts();
     let adapter = use_context::<SelectionAdapter>();
-    let frame = use_frame();
+    let actions = use_context::<WorkbenchActions>();
+    let layout_state = use_context::<layout_workspace::LayoutWorkspaceState>();
+    let parts_state = use_context::<parts_workspace::PartsWorkspaceState>();
     let interaction = use_context::<WorkspaceInteraction>();
     let runtime = store.runtime();
     let workspace = store.workspace;
@@ -162,16 +168,16 @@ pub(super) fn PcbWorkspace() -> Element {
         mut objects_open,
         inspector_open: mut inspect_open,
     } = store.panels;
-    let model = runtime.model();
-    let snapshot = &frame.snapshot;
-    let render_scope = &frame.scope;
+    let model = view.model.as_ref();
+    let snapshot = &view.snapshot;
+    let render_scope = &view.scope;
     let inspector_panel_settings = interaction.inspector_settings;
-    let layout_owner = &frame.owner;
-    let layout_selection_kind = frame.status.layout.selection_kind();
-    let layout_snap_settings = frame.status.layout.snap_settings();
-    let layout_assembly_3d = frame.status.layout.assembly_3d();
-    let part_placement = &frame.part_placement;
-    let pcb_wiring_source = pcb_source(store, &model, layout_owner.scope.clone(), snapshot);
+    let layout_owner = &view.owner;
+    let layout_selection_kind = layout_state.selection_kind();
+    let layout_snap_settings = layout_state.snap_settings();
+    let layout_assembly_3d = layout_state.assembly_3d();
+    let part_placement = &mounts.part_placement;
+    let pcb_wiring_source = pcb_source(store, model, layout_owner.scope.clone(), snapshot);
     let wiring = use_context::<pcb_wiring::SharedPcbWiring>();
     let resolution = wiring.current_resolution(&runtime, true);
     let pcb_wiring_edit_board = on_pcb_wiring_edit_board_handler(
@@ -183,7 +189,7 @@ pub(super) fn PcbWorkspace() -> Element {
         instance_selection,
     );
     let selected_tree_context =
-        workspace_composition::current_tree_context(&adapter, &model, render_scope);
+        workspace_composition::current_tree_context(&adapter, model, render_scope);
     let selected_module = selected_tree_context.as_ref().and_then(|selected| {
         if &selected.scope != render_scope {
             return None;
@@ -219,7 +225,13 @@ pub(super) fn PcbWorkspace() -> Element {
         rsx! {}
     };
 
-    let mut shared = frame.objects.clone();
+    let mut shared = SharedObjectsInput {
+        selected_context: adapter.selected_context,
+        on_select: actions.select_tree,
+        on_navigate: actions.navigate,
+        on_nudge: actions.nudge_tree,
+        board_setup: mounts.board_setup.clone(),
+    };
     let add_owner = LayoutOwnerIdentity {
         scope: Some(render_scope.clone()),
         token: Some(snapshot.token),
@@ -234,7 +246,7 @@ pub(super) fn PcbWorkspace() -> Element {
         layout_assembly_3d,
         shared.on_select,
     );
-    let mut matrix_setup = frame.matrix_setup.clone();
+    let mut matrix_setup = mounts.matrix_setup.clone();
     matrix_setup.can_open = add_is_current
         && matrix_setup.projection.is_none()
         && consume_context::<LayoutInteraction>().current().is_none();
@@ -279,14 +291,16 @@ pub(super) fn PcbWorkspace() -> Element {
             layout_owner.clone(),
             layout_canvas::SceneSource {
                 document: snapshot.document.clone(),
-                ..frame.camera.accepted_canvas_source.clone()
+                ..mounts.camera.accepted_canvas_source.clone()
             },
             snapshot,
-            &model,
+            model,
             selected_tree_context.clone(),
             Some(Workspace::Pcb),
         );
-    let show_position_inspector = frame.show_position_inspector;
+    let show_position_inspector = selected_tree_context.as_ref().is_none_or(|selected| {
+        workspace_composition::selection_is_single_component(model, &selected.context)
+    });
     let properties_available = selected_tree_context.as_ref().is_some_and(|selected| {
         matches!(
             &selected.context,
@@ -326,26 +340,26 @@ pub(super) fn PcbWorkspace() -> Element {
         on_show_properties: use_callback(on_show_properties),
         on_transform_tool: use_callback(|_| {}),
     };
-    let bounds = &frame.camera;
-    let on_part_hit = interaction::part_hit(store, adapter.clone(), &frame, &interaction);
+    let bounds = &mounts.camera;
+    let on_part_hit = interaction::part_hit(store, adapter.clone(), &view, &interaction);
     let on_part_pointer_down =
-        interaction::part_pointer_down(store, adapter.clone(), &frame, &interaction);
-    let on_empty_hit = interaction::empty_hit(store, adapter, &frame);
+        interaction::part_pointer_down(store, adapter.clone(), &view, &mounts, &interaction);
+    let on_empty_hit = interaction::empty_hit(store, adapter, &view);
     let surfaces = WorkspaceSurfaces {
         objects: objects(ObjectsInput {
             shared,
             matrix_setup,
             on_place_component: part_placement.on_place_component,
-            layout_target: frame.layout_target,
-            parts_query: frame.parts_query,
-            on_browse_parts: frame.browse_parts,
-            placement_error: frame.placement_error.clone(),
+            layout_target: mounts.layout_target,
+            parts_query: parts_state.query(),
+            on_browse_parts: actions.browse_parts,
+            placement_error: mounts.placement_error(),
         }),
         inspector,
         toolbar: toolbar(ToolbarInput {
             command_label: "PCB commands".to_owned(),
             menu_owner_key: format!("{layout_owner:?}"),
-            open_menu: frame.status.layout.command_menu(),
+            open_menu: layout_state.command_menu(),
             selection_kind: layout_selection_kind(),
             snap_settings: layout_snap_settings.read().clone(),
             transform,
@@ -360,13 +374,13 @@ pub(super) fn PcbWorkspace() -> Element {
             snapshot: snapshot.clone(),
             scope: render_scope.clone(),
             view_box: bounds.view_box.clone(),
-            selected_ids: model.selected_part_ids,
+            selected_ids: model.selected_part_ids.clone(),
             generation: render_scope.scope_epoch,
-            handlers: frame.handlers.clone(),
+            handlers: mounts.handlers.clone(),
             on_empty_hit,
             on_part_hit,
             on_part_pointer_down,
-            on_module_select: frame.select_module,
+            on_module_select: actions.select_module,
         }),
         status: rsx! {},
         layers: rsx! { pcb_layers::PcbLayerControls { initially_open: false, snapshot: snapshot.clone(), scope: render_scope.clone() } },

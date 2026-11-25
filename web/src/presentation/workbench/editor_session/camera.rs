@@ -71,16 +71,26 @@ pub(in crate::presentation) fn use_session_canvas_mount(
     matrix_placement: &objects::MatrixPlacementSession,
     mirrored_pair: &objects::MirroredPairSession,
 ) -> EventHandler<MountedEvent> {
-    let mut inner = CanvasNavigationState::mount_handler(
-        svg_surface.zoom_surface_size,
-        runtime,
-        svg_surface.svg.clone(),
-        part_placement.projection.is_some(),
-    );
     let svg = svg_surface.svg.clone();
     let observer = svg_surface.geometry_observer.clone();
     let size = svg_surface.zoom_surface_size;
-    let mount = EventHandler::new(move |event: MountedEvent| {
+    let latest_mount = use_latest((
+        runtime,
+        svg,
+        observer,
+        size,
+        part_placement.projection.is_some(),
+    ));
+    let mount = use_callback(move |event: MountedEvent| {
+        let Some((runtime, svg, observer, size, placing_part)) = latest_mount.read().clone() else {
+            return;
+        };
+        let mut inner = CanvasNavigationState::mount_handler(
+            size,
+            runtime,
+            svg.clone(),
+            placing_part,
+        );
         inner(event);
         if let Some(surface) = svg.borrow().as_ref() {
             attach_geometry_observer(&observer, surface, size);
@@ -108,22 +118,6 @@ pub(in crate::presentation) fn use_session_canvas_mount(
         }
     }));
     mount
-}
-
-/// The session-level position-inspector flag carried on the frame for PCB.
-/// Layout computes the full version inside `LayoutWorkspace`; the board and
-/// component projections it also consults only ever project while Layout is
-/// active, so the selection check alone is exact for every other workspace.
-pub(in crate::presentation) fn session_show_position_inspector(
-    model: &ReadModel,
-    selected_tree_context: Option<&objects::ScopedTreeContext>,
-) -> bool {
-    selected_tree_context.is_none_or(|selected| {
-        super::super::super::workspace_composition::selection_is_single_component(
-            model,
-            &selected.context,
-        )
-    })
 }
 
 pub(in crate::presentation) struct PlacementBindingsInput<'a> {
@@ -240,7 +234,7 @@ pub(in crate::presentation) struct CamNamed {
 }
 
 pub(in crate::presentation) fn use_camera_bundle(
-    state: &super::session_state::SessionState,
+    state: &super::session_state::EditorHooks,
     views: &super::setup_workspaces::Views,
     snapshot: &AcceptedSnapshot,
     render_scope: &Scope,
@@ -251,18 +245,18 @@ pub(in crate::presentation) fn use_camera_bundle(
     let runtime = &store.runtime();
     let adapter = &state.adapter;
     let workspace = store.workspace;
-    let layout_owner = &state.view.layout_owner;
-    let model = &state.view.model;
+    let layout_owner = &state.layout_owner;
+    let model = &state.model;
     let document = &views.document;
     let scene = &views.scene;
     let active_workspace = state.active_workspace;
     let layout_assembly_3d = state.layout_state.assembly_3d();
     let layout_selection_kind = state.layout_state.selection_kind();
     let guide_preferences = state.setup_state.guide_preferences();
-    let parts_query = state.view.parts_query;
-    let parts_selection = state.view.parts_selection;
+    let parts_query = state.parts_query;
+    let parts_selection = state.parts_selection;
     let layout_snap_settings = state.layout_state.snap_settings();
-    let layout_target = state.view.layout_target;
+    let layout_target = state.layout_target;
     let objects_open = store.panels.objects_open;
     let inspect_open = store.panels.inspector_open;
     let mirrored_pair = &state.matrix_pair.mirrored_pair;
@@ -315,20 +309,17 @@ pub(in crate::presentation) fn use_camera_bundle(
             model,
         })
     };
-    let actions = if design_canvas_workspace {
-        CameraActions::noop()
-    } else {
-        camera_actions(CameraActionsInput {
-            store,
-            layout_owner,
-            render_scope,
-            snapshot,
-            svg: &svg,
-            footer: &footer,
-            bounds: &scene_bounds,
-            selection_ids: &model.selected_part_ids,
-        })
-    };
+    let actions = camera_actions(CameraActionsInput {
+        store,
+        layout_owner,
+        render_scope,
+        snapshot,
+        svg: &svg,
+        footer: &footer,
+        bounds: &scene_bounds,
+        selection_ids: &model.selected_part_ids,
+    });
+    let _ = design_canvas_workspace;
     let PlacementBindings {
         part_placement,
         interaction_version,

@@ -5,7 +5,9 @@ use crate::presentation::{
     pending_picks::{apply_pending_anchor_pick, apply_pending_splay_origin_pick},
     tree_cell_anchor::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner, update_tree_cell_anchor},
     view_helpers::matrix_snap_parameters,
-    workspace_composition::{CanvasEventHandlers, WorkspaceFrame, WorkspaceInteraction},
+    workspace_composition::{
+        CanvasEventHandlers, SessionMounts, SessionView, WorkspaceInteraction, board_visible_parts,
+    },
 };
 use CanvasMode as Mode;
 use boardstudio_application::resolved_document;
@@ -54,7 +56,6 @@ pub(in crate::presentation) struct CanvasAdapter {
     pub matrix_placement: objects::MatrixPlacementSession,
     pub mirrored_pair: objects::MirroredPairSession,
     pub interaction_version: Signal<u64>,
-    pub active_workspace: Workspace,
 }
 
 pub(in crate::presentation) struct LayoutPointer {
@@ -77,15 +78,7 @@ pub(in crate::presentation) fn use_canvas_surface(
     keyboard: impl FnMut(KeyboardEvent) + Clone + 'static,
     key_up: impl FnMut(KeyboardEvent) + Clone + 'static,
 ) -> CanvasEventHandlers {
-    let ws = ctx.active_workspace;
-    let prev = use_hook(move || Rc::new(Cell::new(ws)));
     let (s, ver) = (&ctx.surface, ctx.interaction_version);
-    let (sc, inter) = (s.scope.clone(), s.interaction);
-    use_effect(use_reactive((&ws,), move |(c,)| {
-        if prev.replace(c) == Workspace::Pcb && c != Workspace::Pcb {
-            inter.cancel_scoped(&sc);
-        }
-    }));
     let wh = wheel_handler(s.runtime.clone(), s.svg.clone(), s.scope.clone(), s.bounds);
     let inp = use_context::<layout_input::LayoutInput>();
     let cancel_pointer = use_cancel_callback(inp, ver, false);
@@ -129,23 +122,31 @@ fn use_cancel_callback(
     })
 }
 
-pub(in crate::presentation) fn build_canvas_pointer(f: &WorkspaceFrame) -> LayoutPointer {
+pub(in crate::presentation) fn build_canvas_pointer(
+    view: &SessionView,
+    mounts: &SessionMounts,
+) -> LayoutPointer {
     let store = boardstudio_web_ui_model::use_app_store();
-    let svc = f.layout_services();
     let wi = use_context::<WorkspaceInteraction>();
+    let range_ids: Rc<Vec<String>> = Rc::new(
+        board_visible_parts(&view.document, &view.model.active_board_id)
+            .into_iter()
+            .map(|part| part.id.clone())
+            .collect(),
+    );
     let s = Rc::new(CanvasSurface {
         runtime: store.runtime(),
-        svg: f.svg.clone(),
+        svg: mounts.svg.clone(),
         adapter: use_context(),
         interaction: use_context(),
-        scope: f.scope.clone(),
-        owner: f.owner.clone(),
+        scope: view.scope.clone(),
+        owner: view.owner.clone(),
         workspace: store.workspace,
-        bounds: f.camera.canvas_bounds(),
+        bounds: mounts.camera.canvas_bounds(),
         tree_cell_anchor: wi.tree_cell_anchor,
         layout_state: use_context(),
-        transform_inspector: svc.matrix_transform_inspector.clone(),
-        range_ids: svc.visible_ids.clone(),
+        transform_inspector: mounts.matrix_transform_inspector.clone(),
+        range_ids,
     });
     let m = s.clone();
     LayoutPointer {

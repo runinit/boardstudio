@@ -5,13 +5,47 @@ use boardstudio_application::{Scope, SnapshotToken};
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
+    future::Future,
     rc::Rc,
 };
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+use boardstudio_web_test_runtime::spawn_local;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::spawn_local;
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) trait CasePreviewPort {
+    fn cancel_native_case_preview(&self);
+    fn prepare_native_case_preview(
+        self: &Rc<Self>,
+        scope: Scope,
+        token: SnapshotToken,
+        revision: u64,
+    ) -> impl Future<Output = Result<(), String>>;
+}
+
 #[cfg(target_arch = "wasm32")]
-pub fn use_native_case_preview(runtime: Rc<Runtime>, source: Option<(Scope, SnapshotToken, u64)>) {
+impl CasePreviewPort for Runtime {
+    fn cancel_native_case_preview(&self) {
+        Runtime::cancel_native_case_preview(self);
+    }
+
+    fn prepare_native_case_preview(
+        self: &Rc<Self>,
+        scope: Scope,
+        token: SnapshotToken,
+        revision: u64,
+    ) -> impl Future<Output = Result<(), String>> {
+        Runtime::prepare_native_case_preview(self, scope, token, revision)
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn use_native_case_preview_port<R: CasePreviewPort + 'static>(
+    runtime: Rc<R>,
+    source: Option<(Scope, SnapshotToken, u64)>,
+) {
     let request_lifetime = use_hook(|| Rc::new(RefCell::new(None::<Rc<Cell<bool>>>)));
     let dropping = request_lifetime.clone();
     let cancelling = runtime.clone();
@@ -44,6 +78,11 @@ pub fn use_native_case_preview(runtime: Rc<Runtime>, source: Option<(Scope, Snap
     }));
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn use_native_case_preview(runtime: Rc<Runtime>, source: Option<(Scope, SnapshotToken, u64)>) {
+    use_native_case_preview_port(runtime, source);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod native_tests {
@@ -51,58 +90,14 @@ mod native_tests {
     //! detached queue instead of the browser microtask queue.
     use super::*;
     use boardstudio_application::SessionEpoch;
-    use boardstudio_web_test_runtime::{pending_detached, poll_detached, spawn_local};
-    use std::{
-        future::Future,
-        task::{Context, Poll},
-    };
-
-    /// Minimal port the preview hook needs: cancel a pending request and start a detached one.
-    /// The browser Runtime implements this against its worker jobs; native tests use a fake.
-    pub trait CasePreviewPort {
-        fn cancel_native_case_preview(&self);
-        fn prepare_native_case_preview(
-            &self,
-            scope: Scope,
-            token: SnapshotToken,
-            revision: u64,
-        ) -> impl Future<Output = Result<(), String>>;
-    }
+    use boardstudio_web_test_runtime::{pending_detached, poll_detached};
+    use std::task::{Context, Poll};
 
     pub fn use_native_case_preview<R: CasePreviewPort + 'static>(
         runtime: Rc<R>,
         source: Option<(Scope, SnapshotToken, u64)>,
     ) {
-        let request_lifetime = use_hook(|| Rc::new(RefCell::new(None::<Rc<Cell<bool>>>)));
-        let dropping = request_lifetime.clone();
-        let cancelling = runtime.clone();
-        use_drop(move || {
-            if let Some(active) = dropping.borrow_mut().take() {
-                active.set(false);
-            }
-            cancelling.cancel_native_case_preview();
-        });
-        use_effect(use_reactive((&source,), move |(source,)| {
-            if let Some(active) = request_lifetime.borrow_mut().take() {
-                active.set(false);
-            }
-            runtime.cancel_native_case_preview();
-            if let Some((scope, token, revision)) = source {
-                let active = Rc::new(Cell::new(true));
-                *request_lifetime.borrow_mut() = Some(active.clone());
-                let runtime = runtime.clone();
-                spawn_local(async move {
-                    // Detached browser futures may first poll after the owner unmounted
-                    // or its source was replaced. Such work must not acquire a new lease.
-                    if !active.get() {
-                        return;
-                    }
-                    let _ = runtime
-                        .prepare_native_case_preview(scope, token, revision)
-                        .await;
-                });
-            }
-        }));
+        use_native_case_preview_port(runtime, source);
     }
 
     #[derive(Default)]
@@ -120,7 +115,7 @@ mod native_tests {
         }
 
         async fn prepare_native_case_preview(
-            &self,
+            self: &Rc<Self>,
             _: Scope,
             _: SnapshotToken,
             _: u64,

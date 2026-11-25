@@ -1,6 +1,7 @@
 use super::super::*;
 use boardstudio_web_ui_model::Workspace;
 
+#[derive(Clone)]
 pub(super) struct OnMountedModuleSelectInput {
     pub runtime: Rc<Runtime>,
     pub adapter: SelectionAdapter,
@@ -18,20 +19,24 @@ pub(super) struct OnMountedModuleSelectInput {
 pub(super) fn on_mounted_module_select_handler(
     input: OnMountedModuleSelectInput,
 ) -> EventHandler<String> {
-    let OnMountedModuleSelectInput {
-        runtime,
-        mut adapter,
-        scope,
-        token,
-        revision,
-        mut inspect_open,
-        workspace,
-        instance_selection,
-        parts_state,
-        objects_open,
-        objects_panel_settings,
-    } = input;
-    EventHandler::new(move |module_id: String| {
+    let latest = use_latest(input);
+    use_callback(move |module_id: String| {
+        let Some(OnMountedModuleSelectInput {
+            runtime,
+            mut adapter,
+            scope,
+            token,
+            revision,
+            mut inspect_open,
+            workspace,
+            instance_selection,
+            parts_state,
+            objects_open,
+            objects_panel_settings,
+        }) = latest.read().clone()
+        else {
+            return;
+        };
         if !matches!(workspace(), Workspace::Pcb | Workspace::Layout)
             || runtime.scope().as_ref() != Some(&scope)
         {
@@ -96,7 +101,7 @@ pub(super) fn nudge_tree_handler(
     adapter: SelectionAdapter,
     mut inspect_open: Signal<bool>,
 ) -> EventHandler<objects::TreeNudgeRequest> {
-    EventHandler::new(move |request: objects::TreeNudgeRequest| {
+    use_callback(move |request: objects::TreeNudgeRequest| {
         if runtime.scope().as_ref() != Some(&request.scope)
             || !((request.dx == 0 && request.dy.abs() == 1)
                 || (request.dy == 0 && request.dx.abs() == 1))

@@ -132,7 +132,7 @@ use panels::{
     use_panel_settings,
 };
 use parts::{PartsQuery, PartsSelection};
-pub(crate) use routing::WorkspaceRoutingSlots;
+pub(crate) use routing::WorkbenchActions;
 use selection::{ReentrancyReset, SelectionAdapter};
 use setup_guide::{PendingNewKeyboard, SetupGuideRequest, SetupGuideStage};
 pub(crate) use setup_project_name::{SetupProjectNameEdit, use_setup_project_name};
@@ -141,7 +141,7 @@ pub(crate) use tree_cell_anchor::{
 };
 pub(crate) use view_helpers::{
     design_consumer_view_mode_handler, focus_first_inspector_control_on_next_frame,
-    is_compact_viewport, matrix_snap_parameters, pin_inspector_on_desktop,
+    is_compact_viewport, matrix_snap_parameters, pin_inspector_on_desktop, use_latest,
 };
 use workbench::Editor;
 use zmk_firmware_export::use_export_panel_input;
@@ -214,42 +214,51 @@ fn WorkbenchApp() -> Element {
     let mut ret_ws = return_workspace;
     let mut obj_open = store.panels.objects_open;
     let mut insp_open = store.panels.inspector_open;
-    use_effect(use_reactive((&current_view,), move |(current,)| {
-        let previous = previous_view.replace(current);
-        let active = current.0;
-        if active != Workspace::Export {
-            if *ret_ws.peek() != active {
-                ret_ws.set(active);
+    use_effect(use_reactive((&current_view,), {
+        let runtime = runtime.clone();
+        move |(current,)| {
+            let previous = previous_view.replace(current);
+            let active = current.0;
+            if previous.0 == Workspace::Pcb
+                && active != Workspace::Pcb
+                && let Some(scope) = runtime.scope()
+            {
+                interaction.cancel_scoped(&scope);
             }
-            if previous.0 != active {
-                panels::apply_workspace_panel_defaults(
-                    active,
-                    requested_workspace_panel,
-                    obj_open,
-                    insp_open,
-                );
+            if active != Workspace::Export {
+                if *ret_ws.peek() != active {
+                    ret_ws.set(active);
+                }
+                if previous.0 != active {
+                    panels::apply_workspace_panel_defaults(
+                        active,
+                        requested_workspace_panel,
+                        obj_open,
+                        insp_open,
+                    );
+                }
+            } else {
+                if *obj_open.peek() {
+                    obj_open.set(false);
+                }
+                if *insp_open.peek() {
+                    insp_open.set(false);
+                }
             }
-        } else {
-            if *obj_open.peek() {
-                obj_open.set(false);
+            // Catalogue and PCB placement can hand an already armed tool into Layout.
+            if previous != current
+                && !(current == (Workspace::Layout, false)
+                    && matches!(
+                        interaction.current(),
+                        Some(
+                            CanvasMode::PlacingPart
+                                | CanvasMode::PlacingMatrix
+                                | CanvasMode::PlacingMirroredPair
+                        )
+                    ))
+            {
+                layout_input.dispatch(CanvasEvent::WorkspaceChanged);
             }
-            if *insp_open.peek() {
-                insp_open.set(false);
-            }
-        }
-        // Catalogue and PCB placement can hand an already armed tool into Layout.
-        if previous != current
-            && !(current == (Workspace::Layout, false)
-                && matches!(
-                    interaction.current(),
-                    Some(
-                        CanvasMode::PlacingPart
-                            | CanvasMode::PlacingMatrix
-                            | CanvasMode::PlacingMirroredPair
-                    )
-                ))
-        {
-            layout_input.dispatch(CanvasEvent::WorkspaceChanged);
         }
     }));
     let has_project = store.document.read().is_some();

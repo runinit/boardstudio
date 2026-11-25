@@ -102,9 +102,9 @@ pub(super) fn on_show_mechanical_finding_handler(
         runtime,
         current_scope,
         model,
-        mut workspace,
-        mut inspect_open,
-        mut case_selection,
+        workspace,
+        inspect_open,
+        case_selection,
         instance_selection,
     } = input;
     let captured_scope = current_scope.clone();
@@ -113,7 +113,30 @@ pub(super) fn on_show_mechanical_finding_handler(
         .accepted
         .as_ref()
         .map(|snapshot| snapshot.document.revision);
-    EventHandler::new(move |finding_id: String| {
+    let latest = use_latest((
+        runtime,
+        captured_scope,
+        captured_token,
+        captured_revision,
+        workspace,
+        inspect_open,
+        case_selection,
+        instance_selection,
+    ));
+    use_callback(move |finding_id: String| {
+        let Some((
+            runtime,
+            captured_scope,
+            captured_token,
+            captured_revision,
+            mut workspace,
+            mut inspect_open,
+            mut case_selection,
+            instance_selection,
+        )) = latest.read().clone()
+        else {
+            return;
+        };
         let Some(scope) = captured_scope.as_ref() else {
             return;
         };
@@ -208,7 +231,6 @@ pub(in crate::presentation) struct Views {
     pub document: std::sync::Arc<boardstudio_core::model::ProjectDoc>,
     pub scene: std::sync::Arc<boardstudio_core::model::SceneDelta>,
     pub findings: Vec<LayoutFinding>,
-    pub visible_ids: Rc<Vec<String>>,
 }
 
 pub(super) fn derive_views(
@@ -227,25 +249,9 @@ pub(super) fn derive_views(
             .as_ref()
             .map(|preview| preview.findings.as_slice()),
     );
-    let board = document
-        .boards
-        .iter()
-        .find(|b| b.id == model.active_board_id);
-    let board_part_ids: HashSet<_> = board
-        .into_iter()
-        .flat_map(|board| board.part_ids.iter().map(String::as_str))
-        .collect();
-    let visible: Vec<_> = document
-        .parts
-        .iter()
-        .filter(|part| board_part_ids.contains(part.id.as_str()))
-        .collect();
-    let visible_ids: Rc<Vec<String>> =
-        Rc::new(visible.iter().map(|part| part.id.clone()).collect());
     Views {
         document,
         scene,
         findings,
-        visible_ids,
     }
 }

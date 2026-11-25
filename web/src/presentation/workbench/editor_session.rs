@@ -1,7 +1,7 @@
 use super::*;
 use boardstudio_web_ui_model::{AppStore, finding_navigation, use_app_store};
 pub(in crate::presentation) mod action_handlers;
-mod camera;
+pub(in crate::presentation) mod camera;
 mod commands;
 pub(in crate::presentation) mod findings_navigation;
 pub(in crate::presentation) mod keyboard;
@@ -51,8 +51,8 @@ pub(in crate::presentation) fn EditorSession() -> Element {
     let store: AppStore = use_app_store();
     let render_scope = store.scope.read().clone();
     let snapshot = store.accepted_snapshot();
-    // Subscribe EditorSession to session slices still rendered through WorkspaceFrame
-    // until P7-3 removes the RoutedWorkspace/WorkspaceFrame bridge.
+    // Subscribe EditorSession to session slices still rendered through session mounts
+    // until P7-3 removes the RoutedWorkspace/WorkspaceOutlet bridge.
     let _ = store.selection.read();
     let _ = store.camera.read();
     let _ = store.display_preview.read();
@@ -63,8 +63,7 @@ pub(in crate::presentation) fn EditorSession() -> Element {
         return rsx! {};
     };
     let snapshot = &snapshot;
-    let (state, workspace_routing, mut matrix_setup) =
-        session_state::use_session_state(snapshot, &render_scope);
+    let (state, mut matrix_setup) = session_state::use_editor_hooks(snapshot, &render_scope);
     let (physical_setup, mechanical_settings) = session_state::use_case_and_project_setup(&state);
     let outputs = workspace_composition::use_workspace_outputs();
     use_context_provider(|| outputs);
@@ -83,11 +82,6 @@ pub(in crate::presentation) fn EditorSession() -> Element {
             ),
     );
     use_context_provider(|| shared_wiring);
-    use_context_provider(|| workspace_composition::WorkspaceInteraction {
-        tree_cell_anchor: state.tree_cell_anchor.clone(),
-        inspector_settings: state.inspector_panel_settings,
-    });
-    let model = &state.view.model;
     let keymap_layer = use_signal(|| "base".to_owned());
     use_context_provider(|| keymap_workspace::ActiveLayer(keymap_layer));
     let views = &state.views;
@@ -95,18 +89,18 @@ pub(in crate::presentation) fn EditorSession() -> Element {
         .document
         .boards
         .iter()
-        .find(|b| b.id == state.view.model.active_board_id);
+        .find(|b| b.id == state.model.active_board_id);
     let board_part_ids: HashSet<_> = board
         .into_iter()
         .flat_map(|board| board.part_ids.iter().map(String::as_str))
         .collect();
     let visible: Vec<_> = workspace_composition::board_visible_parts(
         &views.document,
-        &state.view.model.active_board_id,
+        &state.model.active_board_id,
     );
     let matrices = boardstudio_web_ui_model::tree::visible_matrices(
         &views.document,
-        &state.view.model.active_board_id,
+        &state.model.active_board_id,
         &board_part_ids,
     );
     let (h_sel, select_tree) =
@@ -120,14 +114,15 @@ pub(in crate::presentation) fn EditorSession() -> Element {
         visible_positions,
         &mut matrix_setup,
     );
-    let (show_configured_board, navigate_box, instance_scope_pending) =
+    let (show_configured_board, actions, instance_scope_pending) =
         findings_navigation::use_navigation_bundle(
             &state,
             &physical_setup,
             &cam,
             snapshot,
             &render_scope,
-            workspace_routing,
+            select_tree,
+            &h_sel,
         );
     let mount = camera::use_session_canvas_mount(
         &cam.svg_surface,
@@ -136,10 +131,6 @@ pub(in crate::presentation) fn EditorSession() -> Element {
         &state.matrix_pair.matrix_placement,
         &state.matrix_pair.mirrored_pair,
     );
-    let session_selected_tree_context =
-        workspace_composition::current_tree_context(&state.adapter, model, &render_scope);
-    let show_position_inspector =
-        camera::session_show_position_inspector(model, session_selected_tree_context.as_ref());
     let (keyboard, key_up) = keyboard::build_keyboard_handlers(&state, &cam);
     let interaction = consume_context::<LayoutInteraction>();
     let handlers = super::super::editor::canvas_adapter::use_canvas_surface(
@@ -150,7 +141,7 @@ pub(in crate::presentation) fn EditorSession() -> Element {
                 adapter: state.adapter.clone(),
                 interaction,
                 scope: render_scope.clone(),
-                owner: state.view.layout_owner.clone(),
+                owner: state.layout_owner.clone(),
                 workspace: store.workspace,
                 bounds: cam.scene_bounds.canvas_bounds(),
                 tree_cell_anchor: state.tree_cell_anchor.clone(),
@@ -163,7 +154,6 @@ pub(in crate::presentation) fn EditorSession() -> Element {
             matrix_placement: state.matrix_pair.matrix_placement.clone(),
             mirrored_pair: state.matrix_pair.mirrored_pair.clone(),
             interaction_version: cam.placement.interaction_version,
-            active_workspace: state.active_workspace,
         },
         mount,
         keyboard,
@@ -211,14 +201,7 @@ pub(in crate::presentation) fn EditorSession() -> Element {
             layout_input.cancel_placement.set(None);
         }
     });
-    let wir = workspace_inputs::use_workspace_wiring(
-        &state,
-        &matrix_setup,
-        workspace_routing,
-        h_sel,
-        select_tree,
-        navigate_box,
-    );
+    let wir = workspace_inputs::use_workspace_wiring(&state, &matrix_setup, actions, h_sel);
     let guide = setup_guide_state::use_setup_guide(
         shared_wiring,
         &state,
@@ -229,13 +212,27 @@ pub(in crate::presentation) fn EditorSession() -> Element {
     );
     // Layout owns its canvas bundle, toolbar, pointer handlers and palette
     // commands inside `LayoutWorkspace`; the session only routes by workspace.
-    commands::use_view_commands(&state, &cam, guide.state.guide.clone(), workspace_routing);
+    commands::use_view_commands(&state, &cam, guide.state.guide.clone(), actions);
+    let on_dismiss_guide = use_callback({
+        let dismiss = guide.on_dismiss_guide;
+        move |_| {
+            if let Some(main) = web_sys::window()
+                .and_then(|window| window.document())
+                .and_then(|document| document.get_element_by_id("m1-workbench"))
+                .and_then(|element| element.dyn_into::<HtmlElement>().ok())
+            {
+                let options = web_sys::FocusOptions::new();
+                options.set_prevent_scroll(true);
+                let _ = main.focus_with_options(&options);
+            }
+            dismiss.call(());
+        }
+    });
     let guide_state = &guide.state;
-    let model = &state.view.model;
+    let model = &state.model;
     let workspace = state.active_workspace;
     let status = workspace_composition::StatusFooter {
         count: finding_navigation::presented_findings(&views.findings, &snapshot.document).len(),
-        layout: state.layout_state,
         part_position: guide_state.active_part_position,
     };
     let footer = view::view_footer(
@@ -247,39 +244,22 @@ pub(in crate::presentation) fn EditorSession() -> Element {
         &cam,
     );
 
-    let payload = match workspace {
-        Workspace::Case => {
-            workspace_composition::WorkspacePayload::Case(case_workspace::CaseFrame {
-                instance_scope_pending,
-                mechanical_settings: mechanical_settings.clone(),
-                physical_setup: physical_setup.clone(),
-                on_show_configured_board: show_configured_board,
-            })
-        }
-        Workspace::Parts => {
-            workspace_composition::WorkspacePayload::Parts(parts_workspace::PartsFrame {
-                matrix_placement_busy: state.matrix_pair.matrix_placement.busy,
-                on_place_assembly: state.matrix_pair.on_place_matrix_assembly,
-                on_open_module_placement: wir.on_open_module_placement,
-                on_module_attached: wir.on_module_attached,
-            })
-        }
-        Workspace::Layout => workspace_composition::WorkspacePayload::Layout(
-            workspace_composition::LayoutSessionServices {
-                matrix_inspector: state.matrix_inspector.clone(),
-                matrix_transform_inspector: state.matrix_transform_inspector.clone(),
-                matrix_placement: state.matrix_pair.matrix_placement.clone(),
-                mirrored_pair: state.matrix_pair.mirrored_pair.clone(),
-                outline_inspector: state.view.outline_inspector.clone(),
-                visible_ids: views.visible_ids.clone(),
-                objects_panel_settings: state.objects_panel_settings,
-            },
-        ),
-        Workspace::Pcb => workspace_composition::WorkspacePayload::Pcb,
-        Workspace::Keymap => workspace_composition::WorkspacePayload::Keymap,
-        Workspace::Keycaps => workspace_composition::WorkspacePayload::Keycaps,
-        Workspace::Export => workspace_composition::WorkspacePayload::Export,
-    };
+    let case_route = (workspace == Workspace::Case).then(|| {
+        workspace_composition::CaseRoute(Rc::new(case_workspace::CaseRouteInput {
+            instance_scope_pending,
+            mechanical_settings: mechanical_settings.clone(),
+            physical_setup: physical_setup.clone(),
+            on_show_configured_board: show_configured_board,
+        }))
+    });
+    let parts_route = (workspace == Workspace::Parts).then(|| {
+        workspace_composition::PartsRoute(Rc::new(parts_workspace::PartsRouteInput {
+            matrix_placement_busy: state.matrix_pair.matrix_placement.busy,
+            on_place_assembly: state.matrix_pair.on_place_matrix_assembly,
+            on_open_module_placement: wir.on_open_module_placement,
+            on_module_attached: wir.on_module_attached,
+        }))
+    });
     let export_objects = (workspace == Workspace::Export).then(|| {
         let shared = &wir.shared_objects;
         rsx! {
@@ -294,8 +274,8 @@ pub(in crate::presentation) fn EditorSession() -> Element {
                     matrix_inspector: Some(state.matrix_inspector.clone()),
                     pair_created: Some(state.matrix_pair.pair_created_selection),
                     on_place_component: Some(cam.placement.part_placement.on_place_component),
-                    layout_target: Some(state.view.layout_target),
-                    parts_query: Some(state.view.parts_query),
+                    layout_target: Some(state.layout_target),
+                    parts_query: Some(state.parts_query),
                     on_browse_parts: Some(wir.on_browse_parts),
                     placement_error: state
                         .matrix_pair
@@ -308,40 +288,28 @@ pub(in crate::presentation) fn EditorSession() -> Element {
             }
         }
     });
-    let frame = (workspace != Workspace::Export).then(|| {
-        workspace_composition::Frame::new(workspace_composition::WorkspaceFrame {
-            scope: render_scope.clone(),
-            snapshot: snapshot.clone(),
-            document: views.document.clone(),
-            scene: views.scene.clone(),
-            model: model.clone(),
-            visible_positions,
-            owner: state.view.layout_owner.clone(),
-            objects: wir.shared_objects.clone(),
-            handlers,
+    let session_mounts = workspace_composition::SessionMountsHandle::new(
+        workspace_composition::SessionMounts {
             svg: cam.svg_surface.svg.clone(),
             surface_size: cam.svg_surface.zoom_surface_size,
+            handlers,
+            camera: cam.scene_bounds.clone(),
+            board_setup: wir.shared_objects.board_setup.clone(),
             matrix_setup: matrix_setup.clone(),
             part_placement: cam.placement.part_placement.clone(),
-            placement_error: state
-                .matrix_pair
-                .matrix_placement
-                .error
-                .clone()
-                .or_else(|| cam.placement.part_placement.error.clone()),
-            layout_target: state.view.layout_target,
-            parts_query: state.view.parts_query,
-            browse_parts: wir.on_browse_parts,
-            select_module: wir.mounted_module_select,
-            show_position_inspector,
-            camera: cam.scene_bounds.clone(),
+            matrix_placement: state.matrix_pair.matrix_placement.clone(),
+            mirrored_pair: state.matrix_pair.mirrored_pair.clone(),
+            matrix_inspector: state.matrix_inspector.clone(),
+            matrix_transform_inspector: state.matrix_transform_inspector.clone(),
+            outline_inspector: state.outline_inspector.clone(),
+            layout_target: state.layout_target,
             status,
-            payload,
-        })
-    });
+        },
+    );
     rsx! {
-        if let Some(frame) = frame {
-            workspace_composition::RoutedWorkspace { workspace, frame }
+        workspace_composition::SessionScope { mounts: session_mounts,
+        if workspace != Workspace::Export {
+            workspace_composition::RoutedWorkspace { workspace, case: case_route, parts: parts_route }
         }
         section { class: "flex min-h-0 flex-1 flex-col", "aria-label": "Keyboard editor",
             div { class: if state.active_workspace == Workspace::Export { "dock-desk relative flex min-h-0 flex-1 flex-row gap-2 overflow-hidden bg-background p-2 [&_[id=workspace-panel-sheet]]:hidden!" } else { "dock-desk relative flex min-h-0 flex-1 flex-row gap-2 overflow-hidden bg-background p-2" },
@@ -357,7 +325,7 @@ pub(in crate::presentation) fn EditorSession() -> Element {
                     }),
                     inspector: view::inspector_panel(view::InspectorPanelInput {
                         guide_none: guide_state.guide.is_none(),
-                        has_inspector: state.view.has_inspector,
+                        has_inspector: state.has_inspector,
                         inspect_open: store.panels.inspector_open,
                         inspector_panel_settings: state.inspector_panel_settings,
                         active_workspace: state.active_workspace,
@@ -391,20 +359,7 @@ pub(in crate::presentation) fn EditorSession() -> Element {
                     },
                     guide.on_stage_change,
                     guide.on_open_workspace,
-                    EventHandler::new({
-                        let dismiss = guide.on_dismiss_guide;
-                        move |_| {
-                            if let Some(main) = web_sys::window().and_then(|window| window.document())
-                                .and_then(|document| document.get_element_by_id("m1-workbench"))
-                                .and_then(|element| element.dyn_into::<HtmlElement>().ok())
-                            {
-                                let options = web_sys::FocusOptions::new();
-                                options.set_prevent_scroll(true);
-                                let _ = main.focus_with_options(&options);
-                            }
-                            dismiss.call(());
-                        }
-                    }),
+                    on_dismiss_guide,
                     guide.on_finish_guide,
                 )}
                 {view::canvas_section(
@@ -434,6 +389,7 @@ pub(in crate::presentation) fn EditorSession() -> Element {
                 )}
             }
             {footer}
+        }
         }
     }
 }

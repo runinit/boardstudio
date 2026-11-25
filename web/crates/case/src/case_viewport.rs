@@ -330,24 +330,23 @@ pub(crate) fn CaseViewport(
     let edit_mode = use_signal(|| None::<usize>);
     let mut gesture_field = use_signal(|| None::<String>);
     let mut gesture_message = use_signal(|| None::<String>);
-    use_effect(use_reactive(
-        (scope, &token, &revision, &scene.as_ref().map(Rc::as_ptr)),
-        {
-            let gesture = gesture.clone();
-            let runtime = runtime.clone();
-            move |_| {
+    let drag_key = (scope.clone(), token, revision, scene.as_ref().map(Rc::as_ptr));
+    let last_drag_key = use_hook(|| Rc::new(RefCell::new(drag_key.clone())));
+    use_effect(use_reactive((&drag_key, &live_preview), {
+        let gesture = gesture.clone();
+        let runtime = runtime.clone();
+        let last_drag_key = last_drag_key.clone();
+        move |(next_key, live_preview)| {
+            let mut prev = last_drag_key.borrow_mut();
+            if *prev != next_key {
+                *prev = next_key;
                 retire_drag(&runtime, &gesture);
                 handle_preview.set(None);
                 gesture_field.set(None);
                 gesture_message.set(None);
-            }
-        },
-    ));
-    use_effect(use_reactive((&live_preview,), {
-        let gesture = gesture.clone();
-        let runtime = runtime.clone();
-        move |(live_preview,)| {
-            if !live_preview && let Some(owner) = gesture.borrow_mut().preview.take() {
+            } else if !live_preview
+                && let Some(owner) = gesture.borrow_mut().preview.take()
+            {
                 runtime.cancel_case_gesture_preview(&owner);
             }
         }

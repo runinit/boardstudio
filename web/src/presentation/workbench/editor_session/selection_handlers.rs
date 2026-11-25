@@ -2,6 +2,7 @@ use super::super::*;
 use crate::presentation::editor::selection_handlers::on_snap_intent_handler;
 use boardstudio_web_ui_model::Workspace;
 
+#[derive(Clone)]
 pub(super) struct SelectTreeInput {
     pub runtime: Rc<Runtime>,
     pub adapter: SelectionAdapter,
@@ -15,22 +16,26 @@ pub(super) struct SelectTreeInput {
     pub outline_ui: outline::OutlineUiState,
 }
 
-pub(super) fn select_tree_handler(
+pub(super) fn use_select_tree_handler(
     input: SelectTreeInput,
-) -> impl FnMut(objects::TreeSelectRequest) + 'static {
-    let SelectTreeInput {
-        runtime,
-        adapter,
-        owner,
-        tree_cell_anchor,
-        mut workspace,
-        inspector_settings,
-        mut objects_open,
-        mut inspect_open,
-        layout_state,
-        outline_ui,
-    } = input;
-    move |request: objects::TreeSelectRequest| {
+) -> EventHandler<objects::TreeSelectRequest> {
+    let latest = use_latest(input);
+    use_callback(move |request: objects::TreeSelectRequest| {
+        let Some(SelectTreeInput {
+            runtime,
+            adapter,
+            owner,
+            tree_cell_anchor,
+            mut workspace,
+            inspector_settings,
+            mut objects_open,
+            mut inspect_open,
+            layout_state,
+            outline_ui,
+        }) = latest.read().clone()
+        else {
+            return;
+        };
         if request
             .outline_action
             .as_ref()
@@ -99,7 +104,7 @@ pub(super) fn select_tree_handler(
         if open_inspect {
             inspect_open.set(true);
         }
-    }
+    })
 }
 
 pub(super) struct SelHandlers {
@@ -111,13 +116,10 @@ pub(super) struct SelHandlers {
 }
 
 pub(super) fn build_selection_handlers(
-    state: &super::session_state::SessionState,
+    state: &super::session_state::EditorHooks,
     snapshot: &AcceptedSnapshot,
     render_scope: &Scope,
-) -> (
-    SelHandlers,
-    impl FnMut(objects::TreeSelectRequest) + 'static,
-) {
+) -> (SelHandlers, EventHandler<objects::TreeSelectRequest>) {
     let store = boardstudio_web_ui_model::use_app_store();
     let runtime = &store.runtime();
     let adapter = &state.adapter;
@@ -126,16 +128,16 @@ pub(super) fn build_selection_handlers(
     let tree_cell_anchor = &state.tree_cell_anchor;
     let objects_open = store.panels.objects_open;
     let instance_selection = store.instance_selection;
-    let layout_owner = &state.view.layout_owner;
+    let layout_owner = &state.layout_owner;
     let inspector_panel_settings = state.inspector_panel_settings;
-    let parts_selection = state.view.parts_selection;
+    let parts_selection = state.parts_selection;
     let layout_state = state.layout_state;
-    let outline_ui = state.view.outline_ui;
+    let outline_ui = state.outline_ui;
     let layout_snap_settings = state.layout_state.snap_settings();
     let objects_panel_settings = state.objects_panel_settings;
-    let parts_selection_generation = state.view.parts_selection_generation;
+    let parts_selection_generation = state.parts_selection_generation;
     let parts_state = state.parts_state;
-    let select_tree = select_tree_handler(SelectTreeInput {
+    let select_tree = use_select_tree_handler(SelectTreeInput {
         runtime: runtime.clone(),
         adapter: adapter.clone(),
         owner: layout_owner.clone(),

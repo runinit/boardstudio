@@ -8,7 +8,7 @@ use super::keycaps_settings::{
 use super::objects;
 use super::workspace_composition::{CanvasEventHandlers, SharedObjectsInput};
 use super::workspace_composition::{
-    WorkspaceInteraction, WorkspaceSurfaces, design_key_select_handler, design_toolbar, use_frame,
+    WorkspaceInteraction, WorkspaceSurfaces, design_key_select_handler, design_toolbar,
     use_publish_surfaces,
 };
 use super::*;
@@ -188,19 +188,24 @@ pub(super) fn use_clearance_assessment(
 #[component]
 pub(super) fn KeycapsWorkspace() -> Element {
     let store = use_app_store();
+    let Some(session) = workspace_composition::session_view(store) else {
+        return rsx! {};
+    };
+    let mounts = workspace_composition::use_session_mounts();
     let adapter = use_context::<SelectionAdapter>();
-    let frame = use_frame();
+    let actions = use_context::<WorkbenchActions>();
+    let layout_state = use_context::<layout_workspace::LayoutWorkspaceState>();
     let interaction = use_context::<WorkspaceInteraction>();
     let runtime = store.runtime();
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
-    let model = &runtime.model();
-    let current_scope = &frame.owner.scope;
+    let model = session.model.as_ref();
+    let current_scope = &session.owner.scope;
     let fit = use_clearance_assessment(model, current_scope.as_ref());
     let navigation = use_context::<FindingNavigator>();
     let focused_finding = navigation.current_focused_finding();
-    let rendered_nav = use_hook(|| Rc::new(RefCell::new(frame.scope.clone())));
-    *rendered_nav.borrow_mut() = frame.scope.clone();
+    let rendered_nav = use_hook(|| Rc::new(RefCell::new(session.scope.clone())));
+    *rendered_nav.borrow_mut() = session.scope.clone();
     let on_finding = use_callback({
         let navigation = navigation.clone();
         move |request: FindingNavigationRequest| {
@@ -211,7 +216,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
             navigation.navigate_keycaps_finding(scope, request);
         }
     });
-    let document = &frame.document;
+    let document = &session.document;
     let keycaps_edit_source = current_scope
         .as_ref()
         .filter(|scope| {
@@ -234,7 +239,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
     );
     let projection = use_projection(
         runtime.clone(),
-        frame.owner.token,
+        session.owner.token,
         current_scope.clone(),
         model.active_board_id.clone(),
     );
@@ -245,7 +250,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
     let on_select_key = design_key_select_handler(
         store,
         adapter.clone(),
-        &frame,
+        session.scope.clone(),
         Workspace::Keycaps,
         false,
         move |model, scope| {
@@ -261,7 +266,9 @@ pub(super) fn KeycapsWorkspace() -> Element {
                 .is_some_and(|view| view.keys.iter().any(|key| key.id.as_ref() == key_id))
         },
     );
-    let (view_box, handlers, status) = frame.use_design_canvas(
+    let (view_box, handlers, status) = workspace_composition::use_design_canvas(
+        &session,
+        &mounts,
         store,
         model,
         keycaps_view
@@ -271,7 +278,8 @@ pub(super) fn KeycapsWorkspace() -> Element {
     );
     let selected_part_ids = store.selection.read().part_ids.clone();
     let toolbar = design_toolbar(
-        &frame,
+        &session,
+        layout_state,
         store,
         &adapter,
         "Profiles, legends & fit",
@@ -296,9 +304,16 @@ pub(super) fn KeycapsWorkspace() -> Element {
             .clone()
             .map(|actions| (selected, actions))
     });
+    let shared = SharedObjectsInput {
+        selected_context: adapter.selected_context,
+        on_select: actions.select_tree,
+        on_navigate: actions.navigate,
+        on_nudge: actions.nudge_tree,
+        board_setup: mounts.board_setup.clone(),
+    };
     let surfaces = WorkspaceSurfaces {
         objects: objects(NavigationInput {
-            shared: frame.objects.clone(),
+            shared,
             view: keycaps_view.clone(),
             settings_actions: keycaps_settings_actions.clone(),
         }),
@@ -315,7 +330,7 @@ pub(super) fn KeycapsWorkspace() -> Element {
             fit_navigate: on_finding,
         }),
         toolbar,
-        canvas: if (frame.status.layout.assembly_3d())() {
+        canvas: if (layout_state.assembly_3d())() {
             // Keycaps 3D mounts the shared <Viewport3D /> host through the
             // Keycaps crate viewer, with the focused finding wired to its
             // camera focus (the generic design-canvas 3D path drops it).
@@ -326,7 +341,8 @@ pub(super) fn KeycapsWorkspace() -> Element {
                 }
             }
         } else {
-            frame.design_canvas(
+            workspace_composition::design_canvas(
+                layout_state,
                 fit.state,
                 canvas(CanvasInput {
                     view: keycaps_view,

@@ -1,7 +1,7 @@
 //! Keymap-owned canvas and Inspector composition.
 use super::workspace_composition::CanvasEventHandlers;
 use super::workspace_composition::{
-    WorkspaceInteraction, WorkspaceSurfaces, design_key_select_handler, design_toolbar, use_frame,
+    WorkspaceInteraction, WorkspaceSurfaces, design_key_select_handler, design_toolbar,
     use_publish_surfaces,
 };
 use super::*;
@@ -147,8 +147,12 @@ pub(super) struct ActiveLayer(pub Signal<String>);
 #[component]
 pub(super) fn KeymapWorkspace() -> Element {
     let store = use_app_store();
+    let Some(session) = workspace_composition::session_view(store) else {
+        return rsx! {};
+    };
+    let mounts = workspace_composition::use_session_mounts();
     let adapter = use_context::<SelectionAdapter>();
-    let frame = use_frame();
+    let layout_state = use_context::<layout_workspace::LayoutWorkspaceState>();
     let interaction = use_context::<WorkspaceInteraction>();
     let ActiveLayer(layer_id) = use_context::<ActiveLayer>();
     let runtime = store.runtime();
@@ -158,9 +162,9 @@ pub(super) fn KeymapWorkspace() -> Element {
         let runtime = runtime.clone();
         move || instance_selection.is_current(&runtime.model())
     });
-    let model = runtime.model();
-    let current_scope = frame.owner.scope.clone();
-    let fit = keycaps_workspace::use_clearance_assessment(&model, current_scope.as_ref());
+    let model = session.model.as_ref();
+    let current_scope = session.owner.scope.clone();
+    let fit = keycaps_workspace::use_clearance_assessment(model, current_scope.as_ref());
     let layer_source =
         current_scope
             .clone()
@@ -179,7 +183,7 @@ pub(super) fn KeymapWorkspace() -> Element {
     );
     let projection = use_projection(
         runtime.clone(),
-        frame.owner.token,
+        session.owner.token,
         current_scope,
         model.active_board_id.clone(),
         layer_id(),
@@ -212,12 +216,12 @@ pub(super) fn KeymapWorkspace() -> Element {
         workspace,
         current_instance,
     );
-    let scope = &frame.scope;
-    let snapshot = &frame.snapshot;
+    let scope = &session.scope;
+    let snapshot = &session.snapshot;
     let on_select_key = design_key_select_handler(
         store,
         adapter.clone(),
-        &frame,
+        scope.clone(),
         Workspace::Keymap,
         true,
         active_board_scope_matches,
@@ -242,16 +246,19 @@ pub(super) fn KeymapWorkspace() -> Element {
     let selected_part_ids = store.selection.read().part_ids.clone();
     let selected_ids: BTreeSet<String> = selected_part_ids.iter().cloned().collect();
     let selected_key_id = selected_part_ids.first().cloned();
-    let (view_box, handlers, status) = frame.use_design_canvas(
+    let (view_box, handlers, status) = workspace_composition::use_design_canvas(
+        &session,
+        &mounts,
         store,
-        &model,
+        model,
         view.as_deref()
             .and_then(|view| keymap_bounds(view, &contours)),
         view.as_deref()
             .and_then(|view| keymap::selected_bounds(view, &selected_ids)),
     );
     let toolbar = design_toolbar(
-        &frame,
+        &session,
+        layout_state,
         store,
         &adapter,
         "Layers & key behaviors",
@@ -288,7 +295,8 @@ pub(super) fn KeymapWorkspace() -> Element {
             macro_actions,
         }),
         toolbar,
-        canvas: frame.design_canvas(
+        canvas: workspace_composition::design_canvas(
+            layout_state,
             fit.state,
             canvas(CanvasInput {
                 view,

@@ -900,7 +900,7 @@ fn toggle_tree(mut expanded: Signal<BTreeSet<String>>, id: &str) {
     }
 }
 
-pub(super) struct CaseFrame {
+pub(super) struct CaseRouteInput {
     pub(crate) instance_scope_pending: bool,
     pub(crate) mechanical_settings: MechanicalSettingsState,
     pub(crate) physical_setup: super::pcb_physical_setup::PhysicalSetupMount,
@@ -908,36 +908,37 @@ pub(super) struct CaseFrame {
 }
 
 #[component]
-pub(super) fn CaseWorkspace() -> Element {
+pub(super) fn CaseWorkspace(route: super::workspace_composition::CaseRoute) -> Element {
     use super::workspace_composition::{
-        WorkspacePayload, WorkspaceSurfaces, use_frame, use_publish_surfaces,
+        WorkspaceSurfaces, session_view, use_publish_surfaces,
     };
     use boardstudio_web_ui_model::{Workspace, use_app_store};
 
-    let frame = use_frame();
-    let WorkspacePayload::Case(case) = &frame.payload else {
+    let store = use_app_store();
+    let Some(view) = session_view(store) else {
         return rsx! {};
     };
-    let store = use_app_store();
+    let case = &route.0;
     let adapter = use_context::<SelectionAdapter>();
+    let actions = use_context::<super::WorkbenchActions>();
     let case_state = use_context::<CaseWorkspaceState>();
     let selection = case_state.selection();
     let runtime = store.runtime();
-    let model = frame.model.as_ref();
-    let scope = frame.owner.scope.clone();
-    let scene = workspace_display_scene(runtime.cad_scene(), &frame.scope);
+    let model = view.model.as_ref();
+    let scope = view.owner.scope.clone();
+    let scene = workspace_display_scene(runtime.cad_scene(), &view.scope);
     let body = selection
         .body
         .read()
         .as_ref()
-        .filter(|selection| selection.scope == frame.scope)
+        .filter(|selection| selection.scope == view.scope)
         .map(|selection| selection.body_id.clone());
-    let layer = selection.layer_id(&frame.scope);
+    let layer = selection.layer_id(&view.scope);
     let context = adapter
         .selected_context
         .read()
         .clone()
-        .filter(|selected| selected.scope == frame.scope);
+        .filter(|selected| selected.scope == view.scope);
     let selected_part = context
         .as_ref()
         .filter(|selected| {
@@ -945,10 +946,7 @@ pub(super) fn CaseWorkspace() -> Element {
         })
         .and_then(|selected| selected_part_summary(model, Some(selected)));
     let workspace = store.workspace;
-    // `frame.objects.on_navigate` is the session's stable routing slot (its inner
-    // closure is replaced every render), so capturing it in a stable callback
-    // still dispatches to the latest navigation handler.
-    let navigate = frame.objects.on_navigate;
+    let navigate = actions.navigate;
     // Stable across renders; the admission owner is rebuilt from live state per
     // call so actions validate against the current snapshot.
     let action_runtime = runtime.clone();
@@ -999,7 +997,7 @@ pub(super) fn CaseWorkspace() -> Element {
                 case_selection: selection,
                 expanded: case_state.tree_expanded(),
                 on_action,
-                on_select: frame.objects.on_select,
+                on_select: actions.select_tree,
                 on_display,
             }),
             inspector: inspector(InspectorInput {
