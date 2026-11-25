@@ -1,4 +1,6 @@
-use boardstudio_core::model::{
+pub use crate::inspector_types::{CompanionPlacementOwner, CompanionPlacementProjection};
+use crate::objects::LayoutWorkspaceState;
+use boardstudio_model::model::{
     CompanionPlacementTarget, MirroredCompanionMode, MirroredCompanionTweak,
 };
 use boardstudio_web_ui_shared::inspector_fields::{
@@ -10,10 +12,6 @@ use boardstudio_web_ui_shared::ui::{
     callout::{Callout, CalloutVariant},
 };
 use dioxus::prelude::*;
-
-pub use boardstudio_web_layout::inspector_types::{
-    CompanionPlacementOwner, CompanionPlacementProjection,
-};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompanionPlacementAction {
@@ -27,12 +25,13 @@ pub struct CompanionPlacementAction {
 #[derive(Props, Clone, PartialEq)]
 pub struct CompanionPlacementInspectorProps {
     pub projection: CompanionPlacementProjection,
-    pub error: Signal<Option<String>>,
     pub on_apply: EventHandler<CompanionPlacementAction>,
 }
 
 #[component]
-pub fn CompanionPlacementInspector(mut props: CompanionPlacementInspectorProps) -> Element {
+pub fn CompanionPlacementInspector(props: CompanionPlacementInspectorProps) -> Element {
+    let layout_state = use_context::<LayoutWorkspaceState>();
+    let mut error = layout_state.companion_placement_error();
     let mut mode = use_signal(|| {
         if props.projection.mixed_mode {
             String::new()
@@ -88,7 +87,7 @@ pub fn CompanionPlacementInspector(mut props: CompanionPlacementInspectorProps) 
             } else {
                 obs.tweak.map_or(0.0, |t| t.rotation)
             });
-            props.error.set(None);
+            error.set(None);
         }
     }));
 
@@ -146,7 +145,7 @@ pub fn CompanionPlacementInspector(mut props: CompanionPlacementInspectorProps) 
                     div { role: "status", Callout { variant: CalloutVariant::Info, "Pair defaults cannot carry a position tweak." } }
                 }
             }
-            if let Some(msg) = (props.error)() { Alert { variant: AlertVariant::Destructive, AlertDescription { "{msg}" } } }
+            if let Some(msg) = error() { Alert { variant: AlertVariant::Destructive, AlertDescription { "{msg}" } } }
             if disabled_reason.is_none() {
                 Button {
                     variant: ButtonVariant::Secondary, button_type: "button", disabled: !can_apply,

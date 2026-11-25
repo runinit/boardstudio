@@ -1,19 +1,24 @@
 //! Contextual Properties and Relationships for one accepted standalone Layout part.
-use crate::presentation::layout_workspace::LayoutInspectorTab;
-use boardstudio_application::Scope;
-use boardstudio_core::model::{
-    Constraint, ConstraintRelation, Follow, HalfExceptionState, MirrorAxis, OffsetAxes,
-    PartAnchorValueChange, PartOutline, Vec2,
-};
-pub(crate) use boardstudio_web_layout::component_offset::LayoutConstraintValues;
-use boardstudio_web_layout::component_offset::{
+pub use crate::component_inspector::layout_component_edits::ComponentPositionAxis;
+pub use crate::component_offset::LayoutConstraintValues;
+use crate::component_offset::{
     default_axes_for_source, offset_axes_from_value, offset_axes_value, offset_drafts,
     offset_values,
+};
+pub use crate::inspector_types::{
+    LayoutComponentInspectorOwner, LayoutComponentInspectorProjection,
+};
+use crate::objects::{LayoutInspectorTab, LayoutWorkspaceState};
+use boardstudio_application::Scope;
+use boardstudio_model::model::{
+    Constraint, ConstraintRelation, Follow, HalfExceptionState, MirrorAxis, OffsetAxes,
+    PartAnchorValueChange, PartOutline, Vec2,
 };
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{
     CheckboxField, InspectorSection, NumericField, SelectField,
 };
+use boardstudio_web_ui_shared::keyboard::stop_space_pan;
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};
 use boardstudio_web_ui_shared::ui::checkbox::CheckboxState;
@@ -61,12 +66,6 @@ impl LayoutComponentInspectorLifetime {
         self.current.get()
     }
 }
-
-pub use boardstudio_web_layout::inspector_types::{
-    LayoutComponentInspectorOwner, LayoutComponentInspectorProjection,
-};
-
-pub use boardstudio_web_layout::component_inspector::layout_component_edits::ComponentPositionAxis;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LayoutComponentInspectorAction {
@@ -165,14 +164,6 @@ impl LayoutComponentInspectorAction {
 #[derive(Props, Clone, PartialEq)]
 pub struct LayoutComponentInspectorProps {
     pub projection: LayoutComponentInspectorProjection,
-    pub inspector_tab: Signal<LayoutInspectorTab>,
-    pub(in crate::presentation) x: Signal<String>,
-    pub(in crate::presentation) y: Signal<String>,
-    pub(in crate::presentation) margin: Signal<String>,
-    pub(in crate::presentation) x_failure: Signal<Option<String>>,
-    pub(in crate::presentation) y_failure: Signal<Option<String>>,
-    pub(in crate::presentation) margin_failure: Signal<Option<String>>,
-    pub(in crate::presentation) error: Signal<Option<String>>,
     pub on_action: EventHandler<LayoutComponentInspectorAction>,
 }
 
@@ -197,6 +188,7 @@ mod properties;
 
 #[component]
 pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element {
+    let layout_state = use_context::<LayoutWorkspaceState>();
     let mirror_section_open = use_signal(|| false);
     let outline_section_open = use_signal(|| false);
 
@@ -218,17 +210,18 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
         let owner = owner.clone();
         move |_| latest_capture.set(owner.clone())
     }));
-    let mut tab = props.inspector_tab;
-    let mut x = props.x;
-    let mut y = props.y;
-    let mut margin = props.margin;
-    let x_failure = props.x_failure;
-    let y_failure = props.y_failure;
-    let margin_failure = props.margin_failure;
+    let mut tab = layout_state.inspector_tab();
+    let drafts = layout_state.component_inspector();
+    let mut x = drafts.x;
+    let mut y = drafts.y;
+    let mut margin = drafts.margin;
+    let x_failure = drafts.x_failure;
+    let y_failure = drafts.y_failure;
+    let margin_failure = drafts.margin_failure;
     let layout_choice = use_memo(use_reactive((&projection.layout_id,), |(layout,)| {
         Some(layout.unwrap_or_default())
     }));
-    let error = props.error;
+    let error = drafts.error;
     let initial_position = projection.position;
     let initial_outline = projection.outline.clone();
     let mut previous_x = use_signal(|| None::<(InspectorOwnerIdentity, f64)>);
@@ -329,7 +322,7 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
         section {
             class: "grid min-w-0 content-start gap-3 px-4 pt-3 pb-5 text-foreground [&_h2]:m-0 [&_h3]:m-0 [&_p]:m-0 [&_fieldset_small]:text-[11px] [&_fieldset_small]:leading-[1.45] [&_fieldset_small]:text-muted-foreground",
             aria_label: "Component inspector",
-            onkeydown: crate::presentation::view_helpers::stop_space_propagation,
+            onkeydown: stop_space_pan,
             header { class: "flex items-start justify-between gap-2 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:[overflow-wrap:anywhere]",
                 h2 { "{projection.reference}" }
                 if projection.locked {

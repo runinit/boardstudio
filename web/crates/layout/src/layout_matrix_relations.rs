@@ -1,12 +1,15 @@
 //! The matrix-context Relationships section: Structure, Local adjustments and
 //! Authored constraints, rendered from the pure `matrix_relations` projection.
-use super::RelationHighlight;
-use super::objects;
-use boardstudio_web_layout::matrix_relations::{
+use crate::matrix_relations::{
     ConstraintItem, ConstraintKind, Departure, DepartureAction, MatrixRelations, PartReference,
-    RelationItem,
+    RelationItem, cross_matrix_note, matrix_relations,
 };
-use boardstudio_web_ui_model::state::LayerVisibility;
+use crate::objects;
+use crate::runtime::Runtime;
+use crate::selection;
+use boardstudio_application::ReadModel;
+use boardstudio_web_ui_model::state::{FieldPreview, LayerVisibility, RelationHighlight};
+use boardstudio_web_ui_shared::keyboard::stop_space_pan;
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant};
 use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonVariant},
@@ -14,8 +17,85 @@ use boardstudio_web_ui_shared::ui::{
 };
 use dioxus::prelude::*;
 
+pub fn relation_target_request(
+    runtime: &Runtime,
+    mut req: objects::TreeSelectRequest,
+) -> Option<objects::TreeSelectRequest> {
+    if runtime.scope().as_ref() != Some(&req.scope) {
+        return None;
+    }
+    let model = runtime.model();
+    if let objects::TreeContext::Component {
+        part_id: Some(pid), ..
+    } = &req.context
+    {
+        req.context = objects::component_context_for_finding_part(&model, pid)?;
+    }
+    if !selection::context_is_current(&model, &req.scope, &req.context) {
+        return None;
+    }
+    if let objects::TreeContext::Key {
+        matrix_id,
+        row,
+        column,
+    } = &req.context
+    {
+        let doc = &model.accepted.as_ref()?.document;
+        if doc
+            .matrices
+            .iter()
+            .find(|m| m.id == *matrix_id)?
+            .cells
+            .iter()
+            .any(|c| c.row == *row && c.column == *column && c.deleted)
+        {
+            return None;
+        }
+    }
+    Some(req)
+}
+
+pub fn matrix_context_relations(
+    model: &ReadModel,
+    selected: Option<&objects::ScopedTreeContext>,
+) -> Option<MatrixRelations> {
+    let selected = selected?;
+    if !selection::context_is_current(model, &selected.scope, &selected.context) {
+        return None;
+    }
+    let matrix_id = match &selected.context {
+        objects::TreeContext::Matrix { matrix_id }
+        | objects::TreeContext::Row { matrix_id, .. }
+        | objects::TreeContext::Column { matrix_id, .. }
+        | objects::TreeContext::Key { matrix_id, .. }
+        | objects::TreeContext::Component {
+            matrix_id: Some(matrix_id),
+            ..
+        } => matrix_id,
+        _ => return None,
+    };
+    let snap = model.accepted.as_ref()?;
+    let scene = snap
+        .scene
+        .matrix_scenes
+        .iter()
+        .find(|s| s.matrix_id == *matrix_id)?;
+    let mut rels = matrix_relations(
+        &snap.document,
+        scene,
+        &selected.context,
+        &snap.scene.matrix_scenes,
+    )?;
+    rels.selection_note = cross_matrix_note(
+        &snap.scene.matrix_scenes,
+        &selected.context,
+        &model.selected_part_ids,
+    );
+    Some(rels)
+}
+
 #[derive(Props, Clone, PartialEq)]
-pub(super) struct MatrixRelationsPanelProps {
+pub struct MatrixRelationsPanelProps {
     pub relations: Option<MatrixRelations>,
     pub mount: objects::MatrixTransformInspectorMount,
     /// Select the referenced object. The owner guards currency and Escape return.
@@ -25,7 +105,7 @@ pub(super) struct MatrixRelationsPanelProps {
 }
 
 #[component]
-pub(super) fn MatrixRelationsPanel(props: MatrixRelationsPanelProps) -> Element {
+pub fn MatrixRelationsPanel(props: MatrixRelationsPanelProps) -> Element {
     let on_navigate = props.on_navigate;
     let Some(relations) = props.relations.as_ref() else {
         return rsx! {
@@ -42,7 +122,7 @@ pub(super) fn MatrixRelationsPanel(props: MatrixRelationsPanelProps) -> Element 
     rsx! {
         section {
             class: "grid min-w-0 content-start gap-3 px-4 pt-3 pb-5 text-foreground [&_h2]:m-0 [&_h3]:m-0 [&_p]:m-0",
-            onkeydown: super::view_helpers::stop_space_propagation,
+            onkeydown: stop_space_pan,
             aria_labelledby: "m1-relations-heading",
             h2 { id: "m1-relations-heading", "Relationships" }
             if let Some(note) = relations.selection_note.as_ref() {
@@ -179,34 +259,36 @@ fn DepartureActionButton(
     );
     let described_by = control.reason.is_some().then(|| reason_id.clone());
     rsx! {
-            div { "data-relation-action": "{kind}",
-                Button {
-                    variant: ButtonVariant::Secondary,
-                    button_type: "button",
-                    disabled: control.disabled,
-                    aria_label: "{label}: {parameter}",
-                    aria_describedby: described_by,
-                    onclick: move |_| {
-                        if let Some(result) = mount.run_departure(action) {
-                            error.set(result.err());
-                        }
-                    },
+        div { "data-relation-action": "{kind}",
+            Button {
+                variant: ButtonVariant::Secondary,
+                button_type: "button",
+                disabled: control.disabled,
+                aria_label: "{label}: {parameter}",
+                aria_describedby: described_by,
+                onclick: move |_| {
+                    if let Some(result) = mount.run_departure(action) {
+                        error.set(result.err());
+                    }
+                },
 
-                    "{label}"
+                "{label}"
 
-                }
-            }
-            if let Some(reason) = control.reason.as_deref() {
-                small {
-                    id: "{reason_id}",
-                    "{reason}"
-                }
-            }
-            if let Some(message) = error().as_deref() {
-                Alert {
-    variant: AlertVariant::Destructive,AlertDescription {  "{message}"  } }
             }
         }
+        if let Some(reason) = control.reason.as_deref() {
+            small {
+                id: "{reason_id}",
+                "{reason}"
+            }
+        }
+        if let Some(message) = error().as_deref() {
+            Alert {
+                variant: AlertVariant::Destructive,
+                AlertDescription { "{message}" }
+            }
+        }
+    }
 }
 
 #[component]
@@ -296,7 +378,7 @@ fn anchor_reference_label(label: &str) -> bool {
 }
 
 #[derive(Props, Clone, PartialEq)]
-pub(super) struct PlacementBreadcrumbProps {
+pub struct PlacementBreadcrumbProps {
     pub relations: MatrixRelations,
     pub on_navigate: EventHandler<objects::TreeContext>,
     pub on_open_owner: EventHandler<objects::TreeContext>,
@@ -308,7 +390,7 @@ pub(super) struct PlacementBreadcrumbProps {
 /// (Replace selection, never a document write) and hover with the same violet
 /// reference highlight.
 #[component]
-pub(super) fn PlacementBreadcrumb(props: PlacementBreadcrumbProps) -> Element {
+pub fn PlacementBreadcrumb(props: PlacementBreadcrumbProps) -> Element {
     rsx! {
         nav { class: "flex flex-wrap items-center gap-1 border-b border-border bg-field px-4 py-2.5", aria_label: "How it is placed",
             span { class: "w-full text-xs font-semibold text-muted-foreground", "How it is placed" }
@@ -373,8 +455,7 @@ fn BreadcrumbChip(
 /// `part_id`. Distinct from the violet dashed Relations reference: the
 /// preview names the keys one Inspector number field would move, and it
 /// wins ties so the hovered field reads through a reference.
-pub(super) fn field_previews(part_id: Option<&String>) -> bool {
-    use super::FieldPreview;
+pub fn field_previews(part_id: Option<&String>) -> bool {
     let preview = try_use_context::<FieldPreview>();
     part_id.is_some_and(|id| {
         preview.is_some_and(|target| {
@@ -467,7 +548,7 @@ fn RelationReference(props: RelationReferenceProps) -> Element {
 }
 
 #[component]
-pub(super) fn RelationMatrixKey(
+pub fn RelationMatrixKey(
     part_id: Option<String>,
     selected: bool,
     #[props(default)] dimmed: bool,
@@ -540,7 +621,7 @@ pub(super) fn RelationMatrixKey(
 }
 
 #[component]
-pub(super) fn RelationPartOutline(
+pub fn RelationPartOutline(
     part_id: String,
     selected: bool,
     points: String,

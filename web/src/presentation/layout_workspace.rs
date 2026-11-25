@@ -1,7 +1,21 @@
 //! Layout-owned Objects, toolbar and Inspector composition.
+use super::editor::selection_handlers;
 use super::objects;
-use super::workspace_composition::SharedObjectsInput;
-use boardstudio_web_ui_model::Workspace;
+use super::workspace_composition::{
+    Frame, SharedObjectsInput, WorkspaceFrame, WorkspaceInteraction, WorkspaceSurfaces,
+    toggle_footprints, use_frame, use_publish_surfaces, use_toolbar_selection_availability,
+};
+use super::{
+    LayoutInteraction, SelectionAdapter, board_inspector, companion_placement_projection,
+    component_dispatch, context_summary, inspector, layout_canvas,
+    layout_finding_return_is_current, layout_findings, layout_findings_for_display, layout_input,
+    layout_key_selection_actions, layout_matrix_relations, matrix_context_relations, outline,
+    pin_inspector_on_desktop, relation_target_request, selection,
+};
+use boardstudio_web_layout::canvas_interaction::{CanvasEvent, CanvasMode};
+use boardstudio_web_ui_model::{
+    Workspace, editor::EditorContext, selection::layout_owner_is_current,
+};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::collapsible::{
     Collapsible, CollapsibleContent, CollapsibleTrigger,
@@ -14,12 +28,14 @@ use boardstudio_web_ui_shared::ui::{
 };
 use dioxus::prelude::*;
 pub(super) use objects::{LayoutInspectorTab, LayoutWorkspaceState, use_layout_workspace_state};
-use std::rc::Rc;
+use std::{
+    collections::{BTreeSet, HashSet},
+    rc::Rc,
+};
 
-pub(in crate::presentation) mod inspector_wiring;
 pub(in crate::presentation) mod scene;
-pub(in crate::presentation) mod toolbar_wiring;
 
+// Phase B: remove once Export stops calling layout_objects_input
 #[derive(Clone)]
 pub(super) struct ObjectsInput {
     pub(super) shared: SharedObjectsInput,
@@ -34,71 +50,7 @@ pub(super) struct ObjectsInput {
     pub(super) add_object_menu_open: Signal<bool>,
 }
 
-#[derive(Clone)]
-pub(super) struct ToolbarInput {
-    pub(super) footprints_pressed: bool,
-    pub(super) on_toggle_footprints: EventHandler<()>,
-    pub(super) assembly_3d: bool,
-    pub(super) on_view_mode: EventHandler<bool>,
-    pub(super) selection_kind: objects::LayoutSelectionKind,
-    pub(super) snap_settings: objects::LayoutSnapSettings,
-    pub(super) command_label: String,
-    pub(super) align: objects::LayoutAlignMount,
-    pub(super) transform: objects::LayoutTransformMenuMount,
-    pub(super) menu_owner_key: String,
-    pub(super) open_menu: Signal<Option<objects::LayoutCommandMenu>>,
-    pub(super) on_selection_kind: EventHandler<objects::LayoutSelectionKind>,
-    pub(super) on_snap_intent: EventHandler<objects::LayoutSnapIntent>,
-    pub(super) has_selection_context: bool,
-    pub(super) show_relationships: bool,
-    pub(super) on_show_relationships: EventHandler<()>,
-}
-
-#[derive(Clone)]
-pub(super) struct InspectorInput {
-    pub(super) context_title: Option<String>,
-    pub(super) context_detail: Option<String>,
-    pub(super) show_position_inspector: bool,
-    pub(super) component_inspector: Option<super::inspector::LayoutComponentInspectorProjection>,
-    pub(super) component_inspector_x: Signal<String>,
-    pub(super) component_inspector_y: Signal<String>,
-    pub(super) component_inspector_margin: Signal<String>,
-    pub(super) component_inspector_error: Signal<Option<String>>,
-    pub(super) component_inspector_x_failure: Signal<Option<String>>,
-    pub(super) component_inspector_y_failure: Signal<Option<String>>,
-    pub(super) component_inspector_margin_failure: Signal<Option<String>>,
-    pub(super) companion_placement: Option<super::inspector::CompanionPlacementProjection>,
-    pub(super) companion_placement_error: Signal<Option<String>>,
-    pub(super) on_companion_placement_action:
-        EventHandler<super::inspector::CompanionPlacementAction>,
-    pub(super) on_component_inspector_action:
-        EventHandler<super::inspector::LayoutComponentInspectorAction>,
-    pub(super) matrix_inspector: objects::MatrixInspectorMount,
-    pub(super) key_size: objects::KeySizeMount,
-    pub(super) matrix_transform_inspector: objects::MatrixTransformInspectorMount,
-    pub(super) on_pick_splay_origin: EventHandler<()>,
-    pub(super) on_pick_anchor: EventHandler<()>,
-    pub(super) anchor_pick_pending: bool,
-    pub(super) on_cancel_anchor_pick: EventHandler<()>,
-    /// Select an aggregate anchor part's key without writing.
-    pub(super) on_navigate_anchor_part: EventHandler<objects::TreeContext>,
-    pub(super) inspector_tab: Signal<LayoutInspectorTab>,
-    pub(super) matrix_relations: Option<boardstudio_web_layout::matrix_relations::MatrixRelations>,
-    /// Resolves a Relations reference against the live accepted document at click time:
-    /// the request to submit (a component opens its Inspector context), or `None` when the
-    /// target has gone.
-    pub(super) relation_target:
-        Rc<dyn Fn(objects::TreeSelectRequest) -> Option<objects::TreeSelectRequest>>,
-    /// The scope of the selected tree context, which Relations navigation requests carry.
-    pub(super) relation_scope: Option<boardstudio_application::Scope>,
-    pub(super) on_select_context: EventHandler<objects::TreeSelectRequest>,
-    pub(super) outline_inspector: Option<Box<super::outline::OutlineInspectorProjection>>,
-    pub(super) findings_return_available: bool,
-    pub(super) on_findings_return: EventHandler<()>,
-    pub(super) board_inspector_mount: super::board_inspector::BoardInspectorMount,
-    pub(super) findings_page: Option<super::layout_findings::InspectorMount>,
-}
-
+// Phase B: remove once Export stops calling layout_objects_input
 pub(super) fn objects(input: ObjectsInput) -> Element {
     rsx! {
         div { class: "block h-auto overflow-visible",
@@ -117,6 +69,90 @@ pub(super) fn objects(input: ObjectsInput) -> Element {
                 on_browse_parts: Some(input.on_browse_parts),
                 placement_error: input.placement_error,
                 add_object_menu_open: Some(input.add_object_menu_open),
+            }
+        }
+    }
+}
+
+/// Per-render Layout mounts, projections, and handlers shared across Layout
+/// surfaces (`LayoutObjects`, `LayoutToolbar`, `LayoutInspector`, and `scene`).
+pub(in crate::presentation) struct LayoutWorkspaceContextInner {
+    pub board_inspector: board_inspector::BoardInspectorMount,
+    pub key_size: objects::KeySizeMount,
+    pub layout_align: objects::LayoutAlignMount,
+    pub selection: scene::CanvasSelectionState,
+    pub component_inspector: Option<inspector::LayoutComponentInspectorProjection>,
+    pub companion_placement: Option<inspector::CompanionPlacementProjection>,
+    pub board_inspector_projection: Option<board_inspector::BoardInspectorProjection>,
+    pub show_position_inspector: bool,
+    pub context_summary: Option<context_summary::ContextSummary>,
+    pub canvas_aria_label: &'static str,
+    pub transform: objects::LayoutTransformMenuMount,
+    pub on_view_mode: EventHandler<bool>,
+    pub on_toggle_footprints: EventHandler<()>,
+    pub on_selection_kind: EventHandler<objects::LayoutSelectionKind>,
+    pub on_snap_intent: EventHandler<objects::LayoutSnapIntent>,
+    pub on_component_inspector_action: EventHandler<inspector::LayoutComponentInspectorAction>,
+    pub on_companion_placement_action: EventHandler<inspector::CompanionPlacementAction>,
+}
+
+#[derive(Clone)]
+pub(in crate::presentation) struct LayoutWorkspaceContext(Rc<LayoutWorkspaceContextInner>);
+
+impl PartialEq for LayoutWorkspaceContext {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::ops::Deref for LayoutWorkspaceContext {
+    type Target = LayoutWorkspaceContextInner;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+fn use_layout_workspace_context_value() -> LayoutWorkspaceContext {
+    use_context::<ReadSignal<LayoutWorkspaceContext>>()
+        .read()
+        .clone()
+}
+
+/// Bridges `Frame` and `LayoutWorkspaceContext` into surface subtrees mounted
+/// inside `WorkspaceOutlet` (which sits outside `RoutedWorkspace` in the DOM/scope tree).
+#[component]
+fn LayoutSurfaceScope(
+    frame: ReadSignal<Frame>,
+    context: ReadSignal<LayoutWorkspaceContext>,
+    children: Element,
+) -> Element {
+    use_context_provider(|| frame);
+    use_context_provider(|| context);
+    rsx! { {children} }
+}
+
+#[component]
+pub(super) fn LayoutObjects() -> Element {
+    let frame = use_frame();
+    let layout_state = use_context::<LayoutWorkspaceState>();
+    let services = frame.layout_services();
+    rsx! {
+        div { class: "block h-auto overflow-visible",
+            objects::Objects {
+                selected_context: frame.objects.selected_context,
+                on_select: frame.objects.on_select,
+                on_navigate: frame.objects.on_navigate,
+                on_nudge: frame.objects.on_nudge,
+                board_setup: Some(frame.objects.board_setup.clone()),
+                matrix_setup: Some(frame.matrix_setup.clone()),
+                matrix_inspector: Some(services.matrix_inspector.clone()),
+                pair_created: Some(layout_state.pair_created_selection()),
+                on_place_component: Some(frame.part_placement.on_place_component),
+                layout_target: Some(frame.layout_target),
+                parts_query: Some(frame.parts_query),
+                on_browse_parts: Some(frame.browse_parts),
+                placement_error: frame.placement_error.clone(),
+                add_object_menu_open: Some(layout_state.add_object_menu_open()),
             }
         }
     }
@@ -149,25 +185,41 @@ pub(super) fn add_object_header_action(mut menu_open: Signal<bool>) -> Element {
     }
 }
 
-pub(super) fn toolbar(input: ToolbarInput) -> Element {
+#[component]
+pub(super) fn LayoutToolbar() -> Element {
+    let frame = use_frame();
+    let ctx = use_layout_workspace_context_value();
+    let layout_state = use_context::<LayoutWorkspaceState>();
+    let editor = use_context::<EditorContext>();
+    let services = frame.layout_services();
+    let assembly_3d = layout_state.assembly_3d()();
+    let footprints_pressed =
+        (editor.layers.footprints)() && !(editor.layers.hidden)().contains("Footprints");
+    let mut inspect_open = editor.panels.inspector_open;
+    let on_view_mode = ctx.on_view_mode;
+    let on_toggle_footprints = ctx.on_toggle_footprints;
+    let has_selection_context =
+        services.matrix_transform_inspector.is_active() || ctx.component_inspector.is_some();
     rsx! {
         div { class: "pointer-events-none absolute inset-0 z-[12] [container:layout-toolbar/inline-size] [&>*]:pointer-events-auto", "data-workspace-toolbar": "layout",
         onkeydown: super::view_helpers::stop_space_propagation,
             div { class: "pointer-events-none! absolute inset-x-3 top-3 max-[760px]:inset-x-2 max-[760px]:top-2",
-                if !input.assembly_3d {
+                if !assembly_3d {
                     objects::LayoutCommandPill {
-                        command_label: input.command_label,
-                        menu_owner_key: input.menu_owner_key,
-                        open_menu: input.open_menu,
-                        transform: input.transform,
-                        align: input.align,
-                        selection_kind: input.selection_kind,
-                        snap_settings: input.snap_settings,
-                        on_selection_kind: input.on_selection_kind,
-                        on_snap_intent: input.on_snap_intent,
-                        has_selection_context: input.has_selection_context,
-                        show_relationships: input.show_relationships,
-                        on_show_relationships: input.on_show_relationships,
+                        command_label: "Layout commands".to_owned(),
+                        menu_owner_key: format!("{:?}", frame.owner),
+                        open_menu: layout_state.command_menu(),
+                        transform: ctx.transform.clone(),
+                        align: ctx.layout_align.clone(),
+                        selection_kind: layout_state.selection_kind()(),
+                        snap_settings: layout_state.snap_settings().read().clone(),
+                        on_selection_kind: ctx.on_selection_kind,
+                        on_snap_intent: ctx.on_snap_intent,
+                        has_selection_context,
+                        show_relationships: true,
+                        on_show_relationships: EventHandler::new(move |()| {
+                            inspect_open.set(true);
+                        }),
                         snap_in_dock: true,
                     }
                 }
@@ -178,14 +230,14 @@ pub(super) fn toolbar(input: ToolbarInput) -> Element {
                     horizontal: true,
                     pressed: Some(
                         std::collections::HashSet::from([
-                            if input.assembly_3d { 1usize } else { 0usize },
+                            if assembly_3d { 1usize } else { 0usize },
                         ]),
                     ),
                     on_pressed_change: move |next: std::collections::HashSet<usize>| {
                         if next.contains(&0) {
-                            input.on_view_mode.call(false);
+                            on_view_mode.call(false);
                         } else if next.contains(&1) {
-                            input.on_view_mode.call(true);
+                            on_view_mode.call(true);
                         }
                     },
                     Tooltip {
@@ -230,17 +282,17 @@ pub(super) fn toolbar(input: ToolbarInput) -> Element {
                         TooltipContent { "3D assembly" }
                     }
                 }
-                if !input.assembly_3d {
+                if !assembly_3d {
                     ToggleGroup {
                         aria_label: "Footprints visibility",
                         pressed: Some(
-                            if input.footprints_pressed {
+                            if footprints_pressed {
                                 std::collections::HashSet::from([0usize])
                             } else {
                                 std::collections::HashSet::new()
                             },
                         ),
-                        on_pressed_change: move |_| input.on_toggle_footprints.call(()),
+                        on_pressed_change: move |_| on_toggle_footprints.call(()),
                         Tooltip {
                             TooltipTrigger {
                                 r#as: move |attributes: Vec<Attribute>| rsx! {
@@ -273,15 +325,19 @@ pub(super) fn toolbar(input: ToolbarInput) -> Element {
 }
 
 #[component]
-pub(super) fn LayoutInspector(input: ReadSignal<InspectorInput>) -> Element {
-    let mut input = input();
+pub(super) fn LayoutInspector() -> Element {
+    let frame = use_frame();
+    let ctx = use_layout_workspace_context_value();
+    let layout_state = use_context::<LayoutWorkspaceState>();
+    let editor = use_context::<EditorContext>();
+    let interaction = use_context::<LayoutInteraction>();
     let mut key_size_open = use_signal(|| true);
     let mut matrix_relationship_escape_target = use_signal(|| None::<objects::TreeSelectRequest>);
-    let component_owner = input
+    let component_owner = ctx
         .component_inspector
         .as_ref()
         .map(|projection| projection.owner.clone());
-    let board_inspector_visible = input.board_inspector_mount.projection.is_some();
+    let board_inspector_visible = ctx.board_inspector.projection.is_some();
     let observed_relationship_target = matrix_relationship_escape_target();
     let observed_component_owner = component_owner.clone();
     let observed_board_visible = board_inspector_visible;
@@ -299,110 +355,238 @@ pub(super) fn LayoutInspector(input: ReadSignal<InspectorInput>) -> Element {
             }
         }
     ));
-    let mut inspector_tab = input.inspector_tab;
+
+    let services = frame.layout_services();
+    let layout_findings = services.layout_findings;
+    if (layout_findings.open)() {
+        return rsx! {
+            layout_findings::LayoutFindingsInspector {
+                open: true,
+                document: Rc::new(frame.document.as_ref().clone()),
+                findings: layout_findings_for_display(
+                    &frame.snapshot.scene.findings,
+                    frame
+                        .model
+                        .display_preview
+                        .as_ref()
+                        .map(|preview| preview.findings.as_slice()),
+                ),
+                source: layout_findings::Source {
+                    workspace: Workspace::Layout,
+                    scope: frame.scope.clone(),
+                    token: frame.snapshot.token,
+                    revision: frame.snapshot.document.revision,
+                    generation: frame.owner.generation,
+                },
+                on_close: services.on_close_layout_findings,
+                on_navigate: services.on_layout_finding,
+            }
+        };
+    }
+
+    let runtime = editor.runtime();
+    let selected_tree_context = &ctx.selection.selected_tree_context;
+    let relation_scope = selected_tree_context
+        .as_ref()
+        .map(|selected| selected.scope.clone());
+    let relation_target: Rc<
+        dyn Fn(objects::TreeSelectRequest) -> Option<objects::TreeSelectRequest>,
+    > = {
+        let runtime = runtime.clone();
+        Rc::new(move |request| relation_target_request(&runtime, request))
+    };
+    let on_select_context = frame.objects.on_select;
+    let mut inspector_tab = layout_state.inspector_tab();
     let mut return_target = matrix_relationship_escape_target;
     let on_matrix_relationship_escape =
         EventHandler::new(move |request: objects::TreeSelectRequest| {
             return_target.set(None);
             inspector_tab.set(LayoutInspectorTab::Properties);
-            input.on_select_context.call(request);
+            on_select_context.call(request);
         });
-    let relation_scope = input.relation_scope.clone();
-    let relation_target = input.relation_target.clone();
-    let relation_select = input.on_select_context;
-    let mut relation_escape_target = matrix_relationship_escape_target;
-    let mut relation_tab = input.inspector_tab;
-    let on_navigate_relation = EventHandler::new(move |context: objects::TreeContext| {
-        let Some(scope) = relation_scope.clone() else {
-            return;
-        };
-        let request = objects::TreeSelectRequest {
-            scope,
-            context,
-            mode: boardstudio_application::SelectionMode::Replace,
-            outline_action: None,
-        };
-        // A target removed since the row was projected: do nothing; the next accepted
-        // revision re-projects without it.
-        let Some(request) = relation_target(request) else {
-            return;
-        };
-        if matches!(request.context, objects::TreeContext::Component { .. }) {
-            relation_escape_target.set(Some(request.clone()));
-            relation_tab.set(LayoutInspectorTab::Properties);
-        }
-        relation_select.call(request);
-    });
+    let on_navigate_relation = {
+        let scope = relation_scope.clone();
+        let relation_target = relation_target.clone();
+        let mut relation_escape_target = matrix_relationship_escape_target;
+        let mut relation_tab = layout_state.inspector_tab();
+        EventHandler::new(move |context: objects::TreeContext| {
+            let Some(scope) = scope.clone() else {
+                return;
+            };
+            let request = objects::TreeSelectRequest {
+                scope,
+                context,
+                mode: boardstudio_application::SelectionMode::Replace,
+                outline_action: None,
+            };
+            // A target removed since the row was projected: do nothing; the next accepted
+            // revision re-projects without it.
+            let Some(request) = relation_target(request) else {
+                return;
+            };
+            if matches!(request.context, objects::TreeContext::Component { .. }) {
+                relation_escape_target.set(Some(request.clone()));
+                relation_tab.set(LayoutInspectorTab::Properties);
+            }
+            on_select_context.call(request);
+        })
+    };
     // Parameter entries select their owner and open the matching tool/editor
     // beside the selection. The same currency guard applies: a target removed
     // since the row was projected does nothing.
-    let open_scope = input.relation_scope.clone();
-    let open_target = input.relation_target.clone();
-    let open_select = input.on_select_context;
-    let on_open_owner_relation = EventHandler::new(move |context: objects::TreeContext| {
-        let Some(scope) = open_scope.clone() else {
-            return;
-        };
-        let request = objects::TreeSelectRequest {
-            scope,
-            context,
-            mode: boardstudio_application::SelectionMode::Replace,
-            outline_action: None,
-        };
-        let Some(request) = open_target(request) else {
-            return;
-        };
-        open_select.call(request);
-    });
-    if let Some(page) = input.findings_page.filter(|page| page.open) {
-        return rsx! {
-            super::layout_findings::LayoutFindingsInspector {
-                open: page.open,
-                document: page.document,
-                findings: page.findings,
-                source: page.source,
-                on_close: page.on_close,
-                on_navigate: page.on_navigate,
+    let on_open_owner_relation = {
+        let scope = relation_scope.clone();
+        let relation_target = relation_target.clone();
+        EventHandler::new(move |context: objects::TreeContext| {
+            let Some(scope) = scope.clone() else {
+                return;
+            };
+            let request = objects::TreeSelectRequest {
+                scope,
+                context,
+                mode: boardstudio_application::SelectionMode::Replace,
+                outline_action: None,
+            };
+            let Some(request) = relation_target(request) else {
+                return;
+            };
+            on_select_context.call(request);
+        })
+    };
+    let on_navigate_anchor_part = {
+        let scope = relation_scope;
+        EventHandler::new(move |context: objects::TreeContext| {
+            let Some(scope) = scope.clone() else {
+                return;
+            };
+            let request = objects::TreeSelectRequest {
+                scope,
+                context,
+                mode: boardstudio_application::SelectionMode::Replace,
+                outline_action: None,
+            };
+            // A part key removed since the section was projected:
+            // do nothing; the next accepted revision re-projects.
+            let Some(request) = relation_target(request) else {
+                return;
+            };
+            on_select_context.call(request);
+        })
+    };
+    let matrix_transform_inspector = &services.matrix_transform_inspector;
+    let on_pick_splay_origin = {
+        let mount = matrix_transform_inspector.clone();
+        let mut pending = layout_state.pending_splay_origin_pick();
+        EventHandler::new(move |()| {
+            let Some(projection) = mount.projection() else {
+                return;
+            };
+            if matches!(
+                &projection.owner.context,
+                objects::TreeContext::Column { .. }
+            ) && mount.editable()
+                && interaction.switch_pick(CanvasMode::PickingSplayOrigin)
+            {
+                pending.set(Some(projection.owner.clone()));
+                interaction.on_cancel(move || {
+                    let mut pending = pending;
+                    pending.set(None);
+                });
             }
-        };
-    }
-    let board_context_header = input.board_inspector_mount.projection.is_some();
+        })
+    };
+    let on_pick_anchor = {
+        let mount = matrix_transform_inspector.clone();
+        let mut pending = layout_state.pending_anchor_pick();
+        EventHandler::new(move |()| {
+            let Some(projection) = mount.projection() else {
+                return;
+            };
+            if matches!(
+                &projection.owner.context,
+                objects::TreeContext::Matrix { .. }
+            ) && mount.editable()
+                && interaction.switch_pick(CanvasMode::PickingMatrixAnchor)
+            {
+                mount.clear_aggregate_pick();
+                pending.set(Some(projection.owner.clone()));
+                let mount = mount.clone();
+                interaction.on_cancel(move || {
+                    let mut pending = pending;
+                    mount.clear_aggregate_pick();
+                    pending.set(None);
+                });
+            }
+        })
+    };
+    let anchor_pick_pending = layout_state.pending_anchor_pick()().is_some();
+    let on_cancel_anchor_pick = {
+        let mount = matrix_transform_inspector.clone();
+        let mut pending = layout_state.pending_anchor_pick();
+        EventHandler::new(move |()| {
+            interaction.end(CanvasMode::PickingMatrixAnchor);
+            mount.clear_aggregate_pick();
+            pending.set(None);
+        })
+    };
+    let matrix_relations = matrix_context_relations(&frame.model, selected_tree_context.as_ref());
+    let findings_return_available =
+        (layout_findings.return_target)()
+            .as_ref()
+            .is_some_and(|target| {
+                layout_finding_return_is_current(
+                    &frame.model,
+                    &frame.owner,
+                    selected_tree_context.as_ref(),
+                    target,
+                )
+            });
+    let context_title = ctx
+        .context_summary
+        .as_ref()
+        .map(|summary| summary.title.clone())
+        .or_else(|| {
+            ctx.board_inspector_projection
+                .as_ref()
+                .map(|board| board.board_name.clone())
+        });
+    let context_detail = ctx
+        .context_summary
+        .as_ref()
+        .and_then(|summary| summary.detail.clone())
+        .or_else(|| {
+            ctx.board_inspector_projection
+                .as_ref()
+                .map(|_| "Layout".to_owned())
+        });
+    let board_context_header = ctx.board_inspector.projection.is_some();
     let show_context_header =
-        input.outline_inspector.is_none() && input.component_inspector.is_none();
-    let matrix_context_tabs = input.component_inspector.is_none()
-        && input.outline_inspector.is_none()
-        && input.board_inspector_mount.projection.is_none()
-        && input.matrix_transform_inspector.is_active();
+        services.outline_inspector.is_none() && ctx.component_inspector.is_none();
+    let matrix_context_tabs = ctx.component_inspector.is_none()
+        && services.outline_inspector.is_none()
+        && ctx.board_inspector.projection.is_none()
+        && matrix_transform_inspector.is_active();
     let properties = rsx! {
-        if input.outline_inspector.is_none() {
-            if let Some(projection) = input.component_inspector {
-                super::inspector::LayoutComponentInspector {
+        if services.outline_inspector.is_none() {
+            if let Some(projection) = ctx.component_inspector.clone() {
+                inspector::LayoutComponentInspector {
                     projection,
-                    inspector_tab: input.inspector_tab,
-                    x: input.component_inspector_x,
-                    y: input.component_inspector_y,
-                    margin: input.component_inspector_margin,
-                    error: input.component_inspector_error,
-                    x_failure: input.component_inspector_x_failure,
-                    y_failure: input.component_inspector_y_failure,
-                    margin_failure: input.component_inspector_margin_failure,
-                    on_action: input.on_component_inspector_action,
+                    on_action: ctx.on_component_inspector_action,
                 }
-            } else if input.show_position_inspector {
-                super::inspector::Inspector {}
+            } else if ctx.show_position_inspector {
+                inspector::Inspector {}
             }
         }
-        if let Some(projection) = input.companion_placement {
-            super::inspector::CompanionPlacementInspector {
+        if let Some(projection) = ctx.companion_placement.clone() {
+            inspector::CompanionPlacementInspector {
                 projection,
-                error: input.companion_placement_error,
-                on_apply: input.on_companion_placement_action,
+                on_apply: ctx.on_companion_placement_action,
             }
         }
-        if input.matrix_inspector.is_active() {
-            objects::MatrixInspector { mount: input.matrix_inspector.clone() }
+        if services.matrix_inspector.is_active() {
+            objects::MatrixInspector { mount: services.matrix_inspector.clone() }
         }
-        if input.key_size.projection.is_some() {
+        if ctx.key_size.projection.is_some() {
             Collapsible {
                 class: "mx-4 mb-4 border-0",
                 keep_mounted: true,
@@ -416,107 +600,109 @@ pub(super) fn LayoutInspector(input: ReadSignal<InspectorInput>) -> Element {
                     class: "data-[open=true]:overflow-visible",
                     hidden: !key_size_open(),
                     inert: (!key_size_open()).then_some(""),
-                    objects::KeySizeControls { mount: input.key_size }
+                    objects::KeySizeControls { mount: ctx.key_size.clone() }
                 }
             }
         }
-        if input.matrix_transform_inspector.is_active() {
+        if matrix_transform_inspector.is_active() {
             objects::MatrixTransformInspector {
-                mount: input.matrix_transform_inspector.clone(),
-                on_pick_splay_origin: input.on_pick_splay_origin,
-                on_pick_anchor: input.on_pick_anchor,
-                anchor_pick_pending: input.anchor_pick_pending,
-                on_cancel_anchor_pick: input.on_cancel_anchor_pick,
-                on_navigate_anchor_part: input.on_navigate_anchor_part,
+                mount: matrix_transform_inspector.clone(),
+                on_pick_splay_origin,
+                on_pick_anchor,
+                anchor_pick_pending,
+                on_cancel_anchor_pick,
+                on_navigate_anchor_part,
             }
         }
-        if let Some(projection) = input.outline_inspector {
-            super::outline::OutlineVersionInspector { projection: *projection }
+        if let Some(projection) = services.outline_inspector.clone() {
+            outline::OutlineVersionInspector { projection }
         }
-        if input.board_inspector_mount.projection.is_some() {
-            super::board_inspector::BoardInspector { mount: input.board_inspector_mount }
+        if ctx.board_inspector.projection.is_some() {
+            board_inspector::BoardInspector { mount: ctx.board_inspector.clone() }
         }
     };
+    let mut tab = layout_state.inspector_tab();
+    let on_return_from_layout_finding = services.on_return_from_layout_finding;
     rsx! {
-            super::layout_key_selection_actions::SelectedKeysActions {}
-            MatrixRelationshipEscape {
-                target: matrix_relationship_escape_target(),
-                component_owner,
-                on_escape: on_matrix_relationship_escape,
-            }
-            if input.findings_return_available {
-                div { class: "flex items-center gap-2 text-sm text-muted-foreground",
-                onkeydown: super::view_helpers::stop_space_propagation,
-                    Button {
-                        variant: ButtonVariant::Secondary,
-                        class: "max-[760px]:min-h-control-touch",
-                        id: "m1-layout-findings-back-to-selection",
-                        button_type: "button",
-                        onclick: move |_| input.on_findings_return.call(()),
+        layout_key_selection_actions::SelectedKeysActions {}
+        MatrixRelationshipEscape {
+            target: matrix_relationship_escape_target(),
+            component_owner,
+            on_escape: on_matrix_relationship_escape,
+        }
+        if findings_return_available {
+            div { class: "flex items-center gap-2 text-sm text-muted-foreground",
+            onkeydown: super::view_helpers::stop_space_propagation,
+                Button {
+                    variant: ButtonVariant::Secondary,
+                    class: "max-[760px]:min-h-control-touch",
+                    id: "m1-layout-findings-back-to-selection",
+                    button_type: "button",
+                    onclick: move |_| on_return_from_layout_finding.call(()),
 
-                        "Back to selection"
+                    "Back to selection"
 
-                    }
                 }
-            }
-            if show_context_header {
-                if let Some(title) = input.context_title.as_ref() {
-                    section {
-                        class: if board_context_header { "border-b border-border bg-card px-4 pt-6 pb-4 [&_h2]:m-0 [&_h2]:text-2xl [&_h2]:leading-tight [&_p]:mt-1.5 [&_p]:text-muted-foreground" } else { "border-b border-border bg-card px-4 pt-6 pb-4 [&_h2]:m-0 [&_h2]:text-xl [&_h2]:leading-tight [&_p]:mt-1.5 [&_p]:text-muted-foreground" },
-                        "aria-label": "Selected context",
-                        h2 { "{title}" }
-                        if let Some(detail) = input.context_detail.as_ref() {
-                            p { "{detail}" }
-                        }
-                    }
-                }
-            }
-
-            if matrix_context_tabs {
-                if let Some(relations) = input.matrix_relations.clone() {
-                    super::layout_matrix_relations::PlacementBreadcrumb {
-                        relations, on_navigate: on_navigate_relation, on_open_owner: on_open_owner_relation,
-                    }
-                }
-                Tabs { horizontal: true,
-                attributes: vec![dioxus::events::onkeydown(super::view_helpers::stop_space_propagation)],
-    value: Some(
-                        if (input.inspector_tab)() == LayoutInspectorTab::Properties {
-                            "properties".to_owned()
-                        } else {
-                            "relations".to_owned()
-                        },
-                    ),
-    on_value_change: move |value: String| input.inspector_tab.set(if value == "relations" { LayoutInspectorTab::Relations } else { LayoutInspectorTab::Properties }),
-                    TabsList {
-                        aria_label: "Inspector details",
-                        class: "layout-inspector-tabs",
-                        TabsTrigger { index: 0usize, value: "properties", "Properties" }
-                        TabsTrigger { index: 1usize, value: "relations", "Relations" }
-                    }
-                    TabsContent { index: 0usize, value: "properties", {properties.clone()} }
-                    TabsContent { index: 1usize, value: "relations",
-                        super::layout_matrix_relations::MatrixRelationsPanel {
-                            relations: input.matrix_relations.clone(),
-                            mount: input.matrix_transform_inspector.clone(),
-                            on_navigate: on_navigate_relation,
-                            on_open_owner: on_open_owner_relation,
-                        }
-                    }
-                 }
-            } else {
-                {properties}
             }
         }
+        if show_context_header {
+            if let Some(title) = context_title.as_ref() {
+                section {
+                    class: if board_context_header { "border-b border-border bg-card px-4 pt-6 pb-4 [&_h2]:m-0 [&_h2]:text-2xl [&_h2]:leading-tight [&_p]:mt-1.5 [&_p]:text-muted-foreground" } else { "border-b border-border bg-card px-4 pt-6 pb-4 [&_h2]:m-0 [&_h2]:text-xl [&_h2]:leading-tight [&_p]:mt-1.5 [&_p]:text-muted-foreground" },
+                    "aria-label": "Selected context",
+                    h2 { "{title}" }
+                    if let Some(detail) = context_detail.as_ref() {
+                        p { "{detail}" }
+                    }
+                }
+            }
+        }
+
+        if matrix_context_tabs {
+            if let Some(relations) = matrix_relations.clone() {
+                layout_matrix_relations::PlacementBreadcrumb {
+                    relations, on_navigate: on_navigate_relation, on_open_owner: on_open_owner_relation,
+                }
+            }
+            Tabs { horizontal: true,
+                attributes: vec![dioxus::events::onkeydown(super::view_helpers::stop_space_propagation)],
+                value: Some(
+                    if tab() == LayoutInspectorTab::Properties {
+                        "properties".to_owned()
+                    } else {
+                        "relations".to_owned()
+                    },
+                ),
+                on_value_change: move |value: String| tab.set(if value == "relations" { LayoutInspectorTab::Relations } else { LayoutInspectorTab::Properties }),
+                TabsList {
+                    aria_label: "Inspector details",
+                    class: "layout-inspector-tabs",
+                    TabsTrigger { index: 0usize, value: "properties", "Properties" }
+                    TabsTrigger { index: 1usize, value: "relations", "Relations" }
+                }
+                TabsContent { index: 0usize, value: "properties", {properties.clone()} }
+                TabsContent { index: 1usize, value: "relations",
+                    layout_matrix_relations::MatrixRelationsPanel {
+                        relations: matrix_relations,
+                        mount: matrix_transform_inspector.clone(),
+                        on_navigate: on_navigate_relation,
+                        on_open_owner: on_open_owner_relation,
+                    }
+                }
+            }
+        } else {
+            {properties}
+        }
+    }
 }
 
 #[component]
 fn MatrixRelationshipEscape(
     target: Option<objects::TreeSelectRequest>,
-    component_owner: Option<super::inspector::LayoutComponentInspectorOwner>,
+    component_owner: Option<inspector::LayoutComponentInspectorOwner>,
     on_escape: EventHandler<objects::TreeSelectRequest>,
 ) -> Element {
-    let mut input = use_context::<super::layout_input::LayoutInput>();
+    let mut input = use_context::<layout_input::LayoutInput>();
     let request = target
         .as_ref()
         .filter(|target| {
@@ -551,7 +737,7 @@ fn MatrixRelationshipEscape(
 
 fn matrix_relationship_escape_target_is_current(
     target: &objects::TreeSelectRequest,
-    component_owner: &super::inspector::LayoutComponentInspectorOwner,
+    component_owner: &inspector::LayoutComponentInspectorOwner,
 ) -> bool {
     target.scope == component_owner.scope
         && matches!(
@@ -765,23 +951,18 @@ mod relation_escape_regression_tests {
     }
 }
 
-/// Layout-only mounts. Created inside `LayoutWorkspace` so the session never
-/// hoards them; the Align reference persists on `LayoutWorkspaceState` across
-/// workspace switches while feedback and projection stay per-mount.
-pub(in crate::presentation) struct LayoutMounts {
-    pub board_inspector: super::board_inspector::BoardInspectorMount,
-    pub key_size: objects::KeySizeMount,
-    pub layout_align: objects::LayoutAlignMount,
-}
-
-pub(in crate::presentation) fn use_layout_mounts() -> LayoutMounts {
-    let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
-    let adapter = use_context::<super::SelectionAdapter>();
+fn use_layout_context(frame: &WorkspaceFrame) -> LayoutWorkspaceContext {
+    let editor = use_context::<EditorContext>();
+    let adapter = use_context::<SelectionAdapter>();
+    let interaction = use_context::<WorkspaceInteraction>();
+    let layout_state = use_context::<LayoutWorkspaceState>();
+    let input = use_context::<layout_input::LayoutInput>();
     let runtime = editor.runtime();
-    let boardstudio_web_ui_model::editor::EditorContext {
-        version, workspace, ..
-    } = editor;
-    let board_inspector = super::board_inspector::use_board_inspector(
+    let workspace = editor.workspace;
+    let version = editor.version;
+    let services = frame.layout_services();
+
+    let board_inspector = board_inspector::use_board_inspector(
         runtime.clone(),
         adapter.selected_context,
         workspace,
@@ -802,81 +983,350 @@ pub(in crate::presentation) fn use_layout_mounts() -> LayoutMounts {
         adapter.generation,
         Workspace::Layout,
     );
-    LayoutMounts {
+    let lifetime = use_hook(|| Rc::new(inspector::LayoutComponentInspectorLifetime::default()));
+    let selection_state = scene::use_canvas_selection_state(frame);
+
+    let model = &frame.model;
+    let selected_tree_context = &selection_state.selected_tree_context;
+    let component_inspector_key = component_dispatch::layout_component_inspector_owner_key(
+        model,
+        Workspace::Layout,
+        selected_tree_context.as_ref(),
+    );
+    let component_inspector_generation = lifetime.update(component_inspector_key);
+    let component_inspector_scope_generation = (adapter.generation)();
+    let component_inspector_identity = (
+        frame.owner.token,
+        frame.owner.scope.clone(),
+        model.active_board_id.clone(),
+        model.active_instance_id.clone(),
+        model.selected_part_ids.clone(),
+        selected_tree_context.clone(),
+        component_inspector_generation,
+        component_inspector_scope_generation,
+        Workspace::Layout,
+    );
+    let component_inspector = use_memo(use_reactive((&component_inspector_identity,), {
+        let runtime = runtime.clone();
+        move |(identity,)| {
+            let (
+                token,
+                _scope,
+                active_board_id,
+                active_instance_id,
+                selected_part_ids,
+                selected,
+                context_generation,
+                scope_generation,
+                workspace,
+            ) = identity;
+            if workspace != Workspace::Layout {
+                return None;
+            }
+            let model = runtime.model();
+            if model.accepted.as_ref().map(|snapshot| snapshot.token) != token
+                || model.active_board_id != active_board_id
+                || model.active_instance_id != active_instance_id
+                || model.selected_part_ids != selected_part_ids
+            {
+                return None;
+            }
+            super::layout_component_inspector_projection(
+                &model,
+                selected.as_ref(),
+                context_generation,
+                scope_generation,
+            )
+        }
+    }))
+    .read()
+    .clone();
+    let companion_placement = companion_placement_projection(
+        model,
+        selected_tree_context.as_ref(),
+        frame.owner.generation,
+        frame.owner.generation,
+    );
+    let board_inspector_projection = board_inspector.projection.clone().filter(|_| {
+        component_inspector.is_none()
+            && !services.matrix_inspector.is_active()
+            && key_size.projection.is_none()
+            && !services.matrix_transform_inspector.is_active()
+            && services.outline_inspector.is_none()
+    });
+    let show_position_inspector = board_inspector_projection.is_none()
+        && component_inspector.is_none()
+        && selected_tree_context.as_ref().is_none_or(|selected| {
+            super::workspace_composition::selection_is_single_component(model, &selected.context)
+        });
+    let context_summary = selected_tree_context
+        .as_ref()
+        .and_then(|selected| context_summary::summarize(model, &selected.context));
+    let canvas_aria_label = if services.matrix_placement.placement.is_some()
+        || services.matrix_placement.busy
+    {
+        "Matrix placement canvas. Move the pointer or use arrow keys; click or press Enter to place, Escape to cancel."
+    } else {
+        "Keyboard layout; drag components, hold Shift for range selection, hold Space and drag to pan, or use position controls"
+    };
+
+    let layout_owner = frame.owner.clone();
+    let layout_assembly_3d = layout_state.assembly_3d();
+    let layout_snap_settings = layout_state.snap_settings();
+    let layout_selection_kind = layout_state.selection_kind();
+    let layout_transform_tool = layout_state.transform_tool();
+    let objects_open = editor.panels.objects_open;
+    let inspect_open = editor.panels.inspector_open;
+    let on_selection_kind = selection_handlers::on_selection_kind_handler(
+        selection_handlers::SelectionKindInput {
+            runtime: runtime.clone(),
+            adapter: adapter.clone(),
+            owner: layout_owner.clone(),
+            tree_cell_anchor: interaction.tree_cell_anchor.clone(),
+            objects_open,
+            inspect_open,
+            selection_kind: layout_selection_kind,
+            workspace,
+            inspector_panel_settings: interaction.inspector_settings,
+        },
+        Workspace::Layout,
+    );
+    let on_snap_intent = selection_handlers::on_snap_intent_handler(
+        runtime.clone(),
+        adapter.clone(),
+        layout_owner.clone(),
+        layout_snap_settings,
+        workspace,
+        Workspace::Layout,
+    );
+    let on_toggle_footprints = toggle_footprints(editor.layers);
+    let on_view_mode = {
+        let runtime = runtime.clone();
+        let adapter = adapter.clone();
+        let owner = layout_owner.clone();
+        let matrix_setup = frame.matrix_setup.clone();
+        EventHandler::new(move |assembly_3d| {
+            if !layout_owner_is_current(&runtime, workspace, &adapter, &owner) {
+                return;
+            }
+            if assembly_3d && !layout_assembly_3d() {
+                input.dispatch(CanvasEvent::ScopeChanged);
+                if let Some(projection) = matrix_setup.projection.as_ref() {
+                    matrix_setup.on_cancel.call(projection.owner.clone());
+                }
+            }
+            layout_state.set_assembly_3d(assembly_3d);
+        })
+    };
+    let toolbar_selection_availability = use_toolbar_selection_availability(
+        interaction.tree_cell_anchor.clone(),
+        layout_owner.clone(),
+        layout_canvas::SceneSource {
+            document: frame.snapshot.document.clone(),
+            ..frame.camera.accepted_canvas_source.clone()
+        },
+        &frame.snapshot,
+        model,
+        selected_tree_context.clone(),
+        Some(Workspace::Layout),
+    );
+    let board = frame
+        .document
+        .boards
+        .iter()
+        .find(|board| board.id == model.active_board_id);
+    let board_part_ids: HashSet<_> = board
+        .into_iter()
+        .flat_map(|board| board.part_ids.iter().map(String::as_str))
+        .collect();
+    let matrices = boardstudio_web_ui_model::tree::visible_matrices(
+        &frame.document,
+        &model.active_board_id,
+        &board_part_ids,
+    );
+    let properties_available = selected_tree_context.as_ref().is_some_and(|selected| {
+        matches!(
+            &selected.context,
+            objects::TreeContext::Matrix { .. }
+                | objects::TreeContext::Row { .. }
+                | objects::TreeContext::Column { .. }
+                | objects::TreeContext::Key { .. }
+                | objects::TreeContext::Component { .. }
+        )
+    }) && (show_position_inspector
+        || services.matrix_transform_inspector.is_active());
+    let on_show_properties = {
+        let runtime = runtime.clone();
+        let adapter = adapter.clone();
+        let owner = layout_owner.clone();
+        let inspector_panel_settings = interaction.inspector_settings;
+        let mut objects_open = objects_open;
+        let mut inspect_open = inspect_open;
+        EventHandler::new(move |_| {
+            if !layout_owner_is_current(&runtime, workspace, &adapter, &owner) {
+                return;
+            }
+            pin_inspector_on_desktop(inspector_panel_settings);
+            objects_open.set(false);
+            inspect_open.set(true);
+        })
+    };
+    let on_transform_tool = {
+        let runtime = runtime.clone();
+        let adapter = adapter.clone();
+        let owner = layout_owner;
+        let mut active_tool = layout_transform_tool;
+        let matrix_ids: BTreeSet<_> = matrices.iter().map(|matrix| matrix.id.clone()).collect();
+        EventHandler::new(move |tool| {
+            if !layout_owner_is_current(&runtime, workspace, &adapter, &owner) {
+                return;
+            }
+            let Some(selected) = adapter.selected_context.read().clone().filter(|selected| {
+                owner.scope.as_ref() == Some(&selected.scope)
+                    && selection::context_is_current(
+                        &runtime.model(),
+                        &selected.scope,
+                        &selected.context,
+                    )
+            }) else {
+                return;
+            };
+            let matrix_id = match &selected.context {
+                objects::TreeContext::Matrix { matrix_id }
+                | objects::TreeContext::Row { matrix_id, .. }
+                | objects::TreeContext::Column { matrix_id, .. }
+                | objects::TreeContext::Key { matrix_id, .. } => matrix_id.as_str(),
+                objects::TreeContext::Component {
+                    matrix_id: Some(matrix_id),
+                    ..
+                } => matrix_id.as_str(),
+                _ => return,
+            };
+            if !matrix_ids.contains(matrix_id) {
+                active_tool.set(None);
+                return;
+            }
+            let activation =
+                objects::activate_transform_tool(active_tool(), tool, &selected.context);
+            active_tool.set(activation.active);
+            if let Some(kind) = activation.selection_kind {
+                on_selection_kind.call(kind);
+            }
+        })
+    };
+    let matrix_rotate_followed =
+        services
+            .matrix_transform_inspector
+            .projection()
+            .and_then(|projection| {
+                match projection.fields {
+            boardstudio_web_layout::matrix_transform_operation::MatrixTransformFields::Matrix {
+                rotation_followed,
+                ..
+            } => Some(rotation_followed),
+            _ => None,
+        }
+            });
+    let transform = objects::LayoutTransformMenuMount {
+        properties_available,
+        column_available: toolbar_selection_availability.0,
+        row_available: toolbar_selection_availability.1,
+        pointer_tools_visible: true,
+        pointer_tools_available: selection_state.layout_transform_target.is_some(),
+        active_tool: layout_transform_tool(),
+        matrix_rotate_followed,
+        on_selection_kind,
+        on_show_properties,
+        on_transform_tool,
+    };
+
+    let on_component_inspector_action = {
+        let runtime = runtime.clone();
+        let adapter = adapter.clone();
+        let drafts = layout_state.component_inspector();
+        EventHandler::new(move |action: inspector::LayoutComponentInspectorAction| {
+            component_dispatch::dispatch_layout_component_inspector_action(
+                &runtime,
+                &adapter,
+                &lifetime,
+                (workspace, inspect_open),
+                drafts,
+                action,
+            );
+        })
+    };
+    let on_companion_placement_action = {
+        let companion_placement_error = layout_state.companion_placement_error();
+        EventHandler::new(move |action: inspector::CompanionPlacementAction| {
+            component_dispatch::dispatch_companion_placement_action(
+                &runtime,
+                workspace,
+                &adapter,
+                companion_placement_error,
+                action,
+            );
+        })
+    };
+
+    LayoutWorkspaceContext(Rc::new(LayoutWorkspaceContextInner {
         board_inspector,
         key_size,
         layout_align,
-    }
+        selection: selection_state,
+        component_inspector,
+        companion_placement,
+        board_inspector_projection,
+        show_position_inspector,
+        context_summary,
+        canvas_aria_label,
+        transform,
+        on_view_mode,
+        on_toggle_footprints,
+        on_selection_kind,
+        on_snap_intent,
+        on_component_inspector_action,
+        on_companion_placement_action,
+    }))
 }
 
-pub(in crate::presentation) struct LayoutBundle {
-    pub objects: ObjectsInput,
-    pub inspector: InspectorInput,
-    pub toolbar: ToolbarInput,
-    pub canvas: Element,
-    pub commands: Vec<boardstudio_web_ui_shared::ui::command::Command>,
-}
-
-/// Assemble every Layout surface from the frame and contexts. All Layout-only
-/// hooks (`use_canvas_bundle`, `use_layout_toolbar`, the pointer builders, the
-/// outline overlay, the selection anchor) run here at Layout lifetime; the
-/// session only supplies shared services through the frame.
-pub(in crate::presentation) fn use_layout_bundle(
-    frame: &super::workspace_composition::WorkspaceFrame,
-) -> LayoutBundle {
-    let editor = use_context::<boardstudio_web_ui_model::editor::EditorContext>();
+#[component]
+pub(super) fn LayoutWorkspace() -> Element {
+    let frame_signal = use_context::<ReadSignal<Frame>>();
+    let frame_value = frame_signal.read().clone();
+    let frame = use_frame();
+    let editor = use_context::<EditorContext>();
     let layout_state = use_context::<LayoutWorkspaceState>();
     let services = frame.layout_services();
-    let mounts = use_layout_mounts();
-    let lifetime =
-        use_hook(|| Rc::new(super::inspector::LayoutComponentInspectorLifetime::default()));
-    let canvas = inspector_wiring::use_canvas_bundle(frame, &mounts, lifetime.clone());
-    let toolbar_wiring = toolbar_wiring::use_layout_toolbar(frame, &canvas, &mounts, lifetime);
-    let pointer = super::editor::canvas_adapter::build_canvas_pointer(frame);
-    let overlay = scene::use_outline_overlay(frame);
-    let selected_tree_context = canvas.selection.selected_tree_context.clone();
+
+    let ctx = use_layout_context(&frame);
+    use_context_provider(|| ctx.clone());
+
+    let pointer = super::editor::canvas_adapter::build_canvas_pointer(&frame);
+    let overlay = scene::use_outline_overlay(&frame);
+    let selected_tree_context = &ctx.selection.selected_tree_context;
     let bridge = scene::selected_bridge(&frame.snapshot, selected_tree_context.as_ref());
     let focused_half = scene::split_focused_half(&frame.document, layout_state.split_focus());
     let visible: Vec<_> = super::workspace_composition::board_visible_parts(
         &frame.document,
         &frame.model.active_board_id,
     );
-    let anchor = (!layout_state.assembly_3d()()).then(|| {
-        scene::selection_geometry_anchor(
-            &visible,
-            &frame.scene,
-            &frame.model.selected_part_ids,
-            frame.svg.borrow().is_some(),
-            frame.surface_size,
-            frame.camera.width,
-            frame.camera.height,
-            frame.camera.view_x,
-        )
-    });
-    let anchor = anchor.flatten();
-    let objects_input = ObjectsInput {
-        shared: frame.objects.clone(),
-        matrix_setup: frame.matrix_setup.clone(),
-        matrix_inspector: services.matrix_inspector.clone(),
-        pair_created: layout_state.pair_created_selection(),
-        on_place_component: frame.part_placement.on_place_component,
-        layout_target: frame.layout_target,
-        parts_query: frame.parts_query,
-        on_browse_parts: frame.browse_parts,
-        placement_error: frame.placement_error.clone(),
-        add_object_menu_open: layout_state.add_object_menu_open(),
-    };
-    let inspector_input = inspector_wiring::layout_inspector_input(
-        frame,
-        &canvas,
-        &mounts,
-        &toolbar_wiring,
-        editor.runtime(),
-    );
+    let anchor = (!layout_state.assembly_3d()())
+        .then(|| {
+            scene::selection_geometry_anchor(
+                &visible,
+                &frame.scene,
+                &frame.model.selected_part_ids,
+                frame.svg.borrow().is_some(),
+                frame.surface_size,
+                frame.camera.width,
+                frame.camera.height,
+                frame.camera.view_x,
+            )
+        })
+        .flatten();
     let canvas_element = scene::use_layout_canvas(
-        frame,
-        &canvas,
-        &toolbar_wiring.toolbar_input.transform,
+        &frame,
+        &ctx,
         &pointer,
         &overlay,
         scene::LayoutCanvasExtras {
@@ -893,44 +1343,34 @@ pub(in crate::presentation) fn use_layout_bundle(
         pending_anchor_pick: layout_state.pending_anchor_pick(),
         field_preview: use_context::<super::FieldPreview>().0,
         layout_assembly_3d: layout_state.assembly_3d(),
-        canvas_anchor_badge: &canvas.selection.canvas_anchor_badge,
+        canvas_anchor_badge: &ctx.selection.canvas_anchor_badge,
     });
     let commands = view_commands(
-        toolbar_wiring.on_layout_view_mode,
-        toolbar_wiring.toolbar_input.on_toggle_footprints,
+        ctx.on_view_mode,
+        ctx.on_toggle_footprints,
         layout_state,
         editor.panels.objects_open,
         editor.panels.inspector_open,
         services.objects_panel_settings,
     );
-    LayoutBundle {
-        objects: objects_input,
-        inspector: inspector_input,
-        toolbar: toolbar_wiring.toolbar_input.clone(),
+    let surfaces = WorkspaceSurfaces {
+        objects: rsx! {
+            LayoutSurfaceScope { frame: frame_value.clone(), context: ctx.clone(), LayoutObjects {} }
+        },
+        inspector: rsx! {
+            LayoutSurfaceScope { frame: frame_value.clone(), context: ctx.clone(), LayoutInspector {} }
+        },
+        toolbar: rsx! {
+            LayoutSurfaceScope { frame: frame_value, context: ctx, LayoutToolbar {} }
+        },
         canvas: rsx! {
             {canvas_element}
             {pills}
         },
-        commands,
-    }
-}
-
-#[component]
-pub(super) fn LayoutWorkspace() -> Element {
-    use super::workspace_composition::{WorkspaceSurfaces, use_frame, use_publish_surfaces};
-
-    let frame = use_frame();
-    let bundle = use_layout_bundle(&frame);
-    let input = bundle.inspector.clone();
-    let surfaces = WorkspaceSurfaces {
-        objects: objects(bundle.objects.clone()),
-        inspector: rsx! { LayoutInspector { input } },
-        toolbar: toolbar(bundle.toolbar.clone()),
-        canvas: bundle.canvas.clone(),
         status: rsx! {},
         layers: rsx! {},
     };
-    boardstudio_web_ui_shared::ui::command::use_commands(bundle.commands.clone());
+    boardstudio_web_ui_shared::ui::command::use_commands(commands);
     use_publish_surfaces(Workspace::Layout, surfaces);
     rsx! {}
 }
@@ -941,7 +1381,7 @@ pub(super) fn LayoutWorkspace() -> Element {
 // reads `matrix_inspector`, session keyboard clears the aggregate pick on
 // `matrix_transform_inspector`, and Parts/PCB share `matrix_setup`. Everything
 // Layout-only (spacing ghost, board/key-size inspectors, align) runs inside
-// `LayoutWorkspace` via `use_layout_mounts` and the canvas bundle.
+// `LayoutWorkspace` via `use_layout_context`.
 
 pub(in crate::presentation) struct LayoutViewState {
     pub tree_cell_anchor: Rc<std::cell::RefCell<Option<super::OwnedTreeCellAnchor>>>,

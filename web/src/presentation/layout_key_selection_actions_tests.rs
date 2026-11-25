@@ -1,5 +1,5 @@
-use super::*;
-use crate::presentation::test_mount_helpers::{self, MountedRoot};
+use super::layout_key_selection_actions::SelectedKeysActions;
+use super::test_mount_helpers::{self, MountedRoot};
 use crate::presentation::*;
 use crate::presentation::{
     SelectionAdapter, WorkspaceState,

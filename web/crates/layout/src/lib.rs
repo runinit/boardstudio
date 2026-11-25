@@ -1,7 +1,7 @@
 //! The Layout workspace's features: the objects tree and its matrix, mirrored-pair, keycap
 //! and alignment tools, outline versions and snapping, part placement, the layout viewer and
-//! findings, the board inspector and the new-keyboard setup guide. The Layout workspace
-//! container and the component inspector stay in the page shell.
+//! findings, the board and component inspectors, matrix relations, and the new-keyboard setup
+//! guide. The Layout workspace container stays in the page shell.
 //!
 //! Browser-only modules are `wasm32`-only; transform, mirrored-pair, outline-setting and
 //! setup-guide state logic also compiles natively so its unit tests run under `cargo test`.
@@ -50,9 +50,17 @@ pub mod outline;
 #[cfg(target_arch = "wasm32")]
 pub mod board_inspector;
 #[cfg(target_arch = "wasm32")]
+pub mod component_dispatch;
+#[cfg(target_arch = "wasm32")]
+pub mod inspector;
+#[cfg(target_arch = "wasm32")]
 pub mod layout_findings;
 #[cfg(target_arch = "wasm32")]
 pub mod layout_findings_state;
+#[cfg(target_arch = "wasm32")]
+pub mod layout_key_selection_actions;
+#[cfg(target_arch = "wasm32")]
+pub mod layout_matrix_relations;
 pub mod objects;
 #[cfg(target_arch = "wasm32")]
 pub use boardstudio_web_layout_core::outline_snapping;
