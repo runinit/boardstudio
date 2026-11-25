@@ -26,7 +26,7 @@ use boardstudio_web_ui_shared::ui::{
     toggle_group::{ToggleGroup, ToggleItem},
 };
 use dioxus::prelude::*;
-use std::{collections::BTreeSet, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub(super) struct CaseWorkspaceState {
@@ -509,6 +509,51 @@ fn root_exists(doc: &ProjectDoc, board_id: &str, instance_id: Option<&str>) -> b
     }
 }
 
+/// Build the tree/inspector admission owner from live state at call time so the
+/// stable `use_callback` handlers never pin a stale snapshot. The per-action
+/// checks in `apply_tree_action`/`apply_display_request` still validate the
+/// action against the live document.
+fn live_owner(
+    store: Option<boardstudio_web_ui_model::AppStore>,
+    runtime: &Rc<Runtime>,
+    generation: u64,
+) -> Option<ScopedOwner> {
+    if let Some(store) = store
+        && let Some(snapshot) = store.peek_accepted_snapshot()
+        && let Some(scope) = (*store.scope.peek()).clone()
+    {
+        return Some(
+            ScopedOwner::capture(&snapshot, scope)
+                .with_scope_generation(generation)
+                .with_workspace(Workspace::Case),
+        );
+    }
+    let model = runtime.model();
+    let snapshot = model.accepted.as_ref()?;
+    let scope = runtime.scope()?;
+    Some(
+        ScopedOwner::capture(snapshot, scope)
+            .with_scope_generation(generation)
+            .with_workspace(Workspace::Case),
+    )
+}
+
+fn live_admission(
+    store: Option<boardstudio_web_ui_model::AppStore>,
+    runtime: &Rc<Runtime>,
+    adapter: &SelectionAdapter,
+    case_state: CaseWorkspaceState,
+    instance_selection: InstanceSelection,
+) -> Option<Admission> {
+    live_owner(store, runtime, (adapter.generation)()).map(|owner| Admission {
+        runtime: runtime.clone(),
+        adapter: adapter.clone(),
+        case_state,
+        instance_selection,
+        owner,
+    })
+}
+
 fn apply_tree_action(
     action: TreeAction,
     owner: &Admission,
@@ -910,27 +955,49 @@ pub(super) fn CaseWorkspace() -> Element {
             super::selection::context_is_current(model, &selected.scope, &selected.context)
         })
         .and_then(|selected| selected_part_summary(model, Some(selected)));
-    let admission = Admission {
-        runtime,
-        adapter: adapter.clone(),
-        case_state,
-        instance_selection: editor.instance_selection,
-        owner: ScopedOwner::capture(&frame.snapshot, frame.scope.clone())
-            .with_scope_generation(frame.owner.generation)
-            .with_workspace(Workspace::Case),
-    };
-    let workspace = editor.workspace;
+    let store = boardstudio_web_ui_model::try_use_app_store();
+    let workspace = store
+        .map(|store| store.workspace)
+        .unwrap_or(editor.workspace);
+    // `frame.objects.on_navigate` is the session's stable routing slot (its inner
+    // closure is replaced every render), so capturing it in a stable callback
+    // still dispatches to the latest navigation handler.
     let navigate = frame.objects.on_navigate;
-    let action_admission = admission.clone();
-    let on_action = EventHandler::new(move |action| {
-        if workspace() == Workspace::Case {
-            apply_tree_action(action, &action_admission, navigate);
+    // Stable across renders; the admission owner is rebuilt from live state per
+    // call so actions validate against the current snapshot.
+    let action_runtime = runtime.clone();
+    let action_adapter = adapter.clone();
+    let on_action = use_callback(move |action: TreeAction| {
+        if workspace() != Workspace::Case {
+            return;
         }
+        let Some(admission) = live_admission(
+            store,
+            &action_runtime,
+            &action_adapter,
+            case_state,
+            editor.instance_selection,
+        ) else {
+            return;
+        };
+        apply_tree_action(action, &admission, navigate);
     });
-    let on_display = EventHandler::new(move |request| {
-        if workspace() == Workspace::Case {
-            apply_display_request(request, &admission);
+    let display_runtime = runtime.clone();
+    let display_adapter = adapter.clone();
+    let on_display = use_callback(move |request: DisplayRequest| {
+        if workspace() != Workspace::Case {
+            return;
         }
+        let Some(admission) = live_admission(
+            store,
+            &display_runtime,
+            &display_adapter,
+            case_state,
+            editor.instance_selection,
+        ) else {
+            return;
+        };
+        apply_display_request(request, &admission);
     });
     use_publish_surfaces(
         Workspace::Case,
@@ -976,8 +1043,20 @@ pub(super) fn CaseWorkspace() -> Element {
 }
 
 pub(in crate::presentation) fn on_show_configured_board_handler(
-    mut navigate: impl FnMut((Scope, String, Option<String>)) + 'static,
+    navigate: impl FnMut((Scope, String, Option<String>)) + 'static,
     scope: Scope,
 ) -> EventHandler<String> {
-    EventHandler::new(move |board_id: String| navigate((scope.clone(), board_id, None)))
+    // Stable identity with live values: the caller rebuilds `navigate`/`scope`
+    // every render, so the latest pair is staged per render and read at call time.
+    let latest = use_hook(|| {
+        Rc::new(RefCell::new(
+            None::<(Box<dyn FnMut((Scope, String, Option<String>))>, Scope)>,
+        ))
+    });
+    *latest.borrow_mut() = Some((Box::new(navigate), scope));
+    use_callback(move |board_id: String| {
+        if let Some((navigate, scope)) = latest.borrow_mut().as_mut() {
+            navigate((scope.clone(), board_id, None));
+        }
+    })
 }

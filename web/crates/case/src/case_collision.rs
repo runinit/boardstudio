@@ -4,6 +4,7 @@ use crate::{
     model_delivery::*,
     runtime::{CadScene, CollisionCheckInput, CollisionCheckReport, Runtime},
 };
+use boardstudio_web_ui_model::use_app_store;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
@@ -36,7 +37,14 @@ pub(crate) fn CaseCollisionChecks(
     model_rows: Option<ModelDeliveryRows>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let _ = use_context::<Signal<u64>>()();
+    let store = use_app_store();
+    // Targeted subscriptions replacing the blanket runtime-version read. The
+    // readiness check below stays a live runtime read.
+    let _scope = (store.scope)();
+    let _snapshot_meta = (store.snapshot_meta)();
+    let _cad_scene = store.previews.cad_scene.read().clone();
+    let _native_preview = store.previews.native_case_preview.read().clone();
+    let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let input = CollisionCheckInput::new(scene, preview, model_rows);
     let mut state = use_signal(CheckState::default);
     let mut clearance = use_signal(|| 0.0_f64);

@@ -6,7 +6,7 @@ use super::shared_viewer::{BodySelection, CaseBodyEditDispatch, CaseSelection};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Lifecycle, Resolution, Scope};
 use boardstudio_model::model::{EditOperation, ProjectDoc};
-use boardstudio_web_ui_model::ScopedOwner;
+use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -17,7 +17,15 @@ use std::rc::Rc;
 pub fn CaseBodyInspector(on_show_configured_board: EventHandler<String>) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let instance_selection = use_context::<super::InstanceSelection>();
-    let _ = use_context::<Signal<u64>>()();
+    let store = use_app_store();
+    // Targeted subscriptions replacing the blanket runtime-version read. Values
+    // below stay live runtime reads.
+    let _snapshot_meta = (store.snapshot_meta)();
+    let _document = store.document.read().clone();
+    let _scope = (store.scope)();
+    let _lifecycle = (store.lifecycle)();
+    let _gesture = (store.gesture)();
+    let _display_preview = store.display_preview.read().clone();
     let selection = use_context::<CaseSelection>();
     let mut portal = selection.body_edit_portal;
     let selected_body = selection.body;

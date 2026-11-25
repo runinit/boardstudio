@@ -206,7 +206,15 @@ pub fn Viewport3D(
     #[props(default)] focus_request: Option<ViewerFocusRequest>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let _ = use_context::<Signal<u64>>()();
+    // Targeted store subscriptions (downward ui-shared -> ui-model only). When
+    // mounted without an `AppStore` (standalone examples), skip them and rely
+    // on parent re-renders as before.
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.snapshot_meta.read();
+        let _ = store.previews.layout_preview.read();
+        let _ = store.previews.model_delivery_tick.read();
+    }
     let workspace = use_context::<WorkspaceState>().0;
     let theme = resolved_theme;
     let owner = use_hook(|| Rc::new(ViewerOwner::default()));

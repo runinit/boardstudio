@@ -16,7 +16,7 @@ use crate::shared_viewer::{
 use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_web_host::cad_jobs::captured_case_document;
-use boardstudio_web_ui_model::ScopedOwner;
+use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     button::{Button, ButtonVariant},
@@ -123,7 +123,13 @@ fn use_case_keycaps(
     token: SnapshotToken,
     revision: u64,
 ) -> (Option<crate::runtime::KeycapsCadPreview>, Element) {
-    let _ = use_context::<Signal<u64>>()();
+    let store = use_app_store();
+    // Targeted subscriptions replacing the blanket runtime-version read. The
+    // keycap source below stays a live runtime read.
+    let _scope = (store.scope)();
+    let _snapshot_meta = (store.snapshot_meta)();
+    let _document = store.document.read().clone();
+    let _cad_scene = store.previews.cad_scene.read().clone();
     let source = runtime
         .model()
         .accepted

@@ -83,7 +83,15 @@ pub fn use_keycaps_cad_preview(
 pub fn use_layout_preview_source(
     runtime: Rc<Runtime>,
 ) -> (Option<Rc<LayoutPreviewSnapshot>>, bool) {
-    let _ = use_context::<Signal<u64>>();
+    // Targeted store subscriptions (downward ui-shared -> ui-model only). When
+    // mounted without an `AppStore` (standalone examples), skip them and rely
+    // on parent re-renders as before.
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.snapshot_meta.read();
+        let _ = store.previews.layout_preview.read();
+        let _ = store.previews.model_delivery_tick.read();
+    }
     let alive = use_hook(|| Rc::new(Cell::new(true)));
     use_drop({
         let alive = alive.clone();
