@@ -1,9 +1,9 @@
-//! The Parts workspace: the component browser, definition details and naming, generator
+//! The Parts workspace root, component browser, definition details and naming, generator
 //! settings, assemblies, custom and imported footprints, mechanical profiles and previews.
-//! The workspace container stays in the page shell.
 //!
-//! Browser-only modules are `wasm32`-only; definition, naming, preset, profile and
-//! generator-input logic also compile natively so their unit tests run under `cargo test`.
+//! Browser-only modules are `wasm32`-only; definition, naming, preset, profile,
+//! generator-input and workspace admission logic also compile natively so their unit tests
+//! run under `cargo test`.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, unused_imports))]
 
 // Modules keep the page bin's paths: `super::SelectionAdapter`,
@@ -41,8 +41,12 @@ pub mod parts_view_generation;
 #[path = "parts/preview_logic.rs"]
 mod preview_logic;
 
+mod workspace_logic;
+
 #[cfg(target_arch = "wasm32")]
 pub mod parts;
+#[cfg(target_arch = "wasm32")]
+pub mod workspace;
 
 // Native catalogue/detail projection tests exercise host-compatible logic modules.
 #[cfg(all(not(target_arch = "wasm32"), test))]
