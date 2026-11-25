@@ -44,12 +44,22 @@ pub struct KeySizeMount {
 
 pub fn use_key_size(
     runtime: Rc<Runtime>,
-    version: Signal<u64>,
+    _version: Signal<u64>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
     scope_generation: Signal<u64>,
 ) -> KeySizeMount {
-    let _ = version();
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.snapshot_meta.read();
+        let _ = store.document.read();
+        let _ = store.lifecycle.read();
+        let _ = store.durability.read();
+        let _ = store.gesture.read();
+        let _ = store.display_preview.read();
+        let _ = store.scene.read();
+        let _ = store.selection.read();
+    }
     let current_generation = scope_generation();
     let mut error = use_signal(|| None::<String>);
     let selected = selected_context.read().clone();

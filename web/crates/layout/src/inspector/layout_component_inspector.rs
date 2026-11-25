@@ -16,7 +16,7 @@ use boardstudio_model::model::{
 };
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{
-    CheckboxField, InspectorSection, NumericField, SelectField,
+    CheckboxField, DraftField, InspectorSection, NumericField, SelectField,
 };
 use boardstudio_web_ui_shared::keyboard::stop_space_pan;
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
@@ -186,6 +186,32 @@ mod mirror;
 mod outline;
 mod properties;
 
+// The command dispatcher also writes these text signals after a synchronous commit.
+fn use_component_draft(owner: &InspectorOwnerIdentity, accepted: String, mut text: Signal<String>) {
+    let mut baseline = use_hook(|| CopyValue::new(None::<(InspectorOwnerIdentity, String)>));
+    let mut previous = baseline.write();
+    if previous
+        .as_ref()
+        .is_some_and(|(key, value)| key == owner && value == &accepted)
+    {
+        return;
+    }
+    let adopt = previous.as_ref().is_none_or(|(key, value)| {
+        let draft = text.peek();
+        DraftField {
+            owner: key,
+            accepted_baseline: value,
+            draft: &draft,
+        }
+        .display_value(owner, &accepted)
+            != draft.as_str()
+    });
+    if adopt && *text.peek() != accepted {
+        text.set(accepted.clone());
+    }
+    *previous = Some((owner.clone(), accepted));
+}
+
 #[component]
 pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element {
     let layout_state = use_context::<LayoutWorkspaceState>();
@@ -204,12 +230,10 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
         owner.part_id.clone(),
         owner.selected_part_ids.clone(),
     );
-    let capture_identity = (identity.clone(), owner.snapshot_token, owner.revision);
     let mut latest_capture = use_signal(|| owner.clone());
-    use_effect(use_reactive((&capture_identity,), {
-        let owner = owner.clone();
-        move |_| latest_capture.set(owner.clone())
-    }));
+    if *latest_capture.peek() != owner {
+        latest_capture.set(owner);
+    }
     let mut tab = layout_state.inspector_tab();
     let drafts = layout_state.component_inspector();
     let mut x = drafts.x;
@@ -224,49 +248,16 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
     let error = drafts.error;
     let initial_position = projection.position;
     let initial_outline = projection.outline.clone();
-    let mut previous_x = use_signal(|| None::<(InspectorOwnerIdentity, f64)>);
-    let accepted_x = (identity.clone(), initial_position.x);
-    let identity_x = identity.clone();
-    use_effect(use_reactive((&accepted_x,), move |((_, value),)| {
-        let previous = previous_x.peek().clone();
-        let clean = previous.as_ref().is_none_or(|(old_identity, old_value)| {
-            old_identity != &identity_x || x.peek().as_str() == format!("{old_value:.2}")
-        });
-        if clean {
-            x.set(format!("{value:.2}"));
-        }
-        previous_x.set(Some((identity_x.clone(), value)));
-    }));
-    let mut previous_y = use_signal(|| None::<(InspectorOwnerIdentity, f64)>);
-    let accepted_y = (identity.clone(), initial_position.y);
-    let identity_y = identity.clone();
-    use_effect(use_reactive((&accepted_y,), move |((_, value),)| {
-        let previous = previous_y.peek().clone();
-        let clean = previous.as_ref().is_none_or(|(old_identity, old_value)| {
-            old_identity != &identity_y || y.peek().as_str() == format!("{old_value:.2}")
-        });
-        if clean {
-            y.set(format!("{value:.2}"));
-        }
-        previous_y.set(Some((identity_y.clone(), value)));
-    }));
-    let mut previous_margin = use_signal(|| None::<(InspectorOwnerIdentity, Option<f64>)>);
-    let accepted_margin = (identity.clone(), initial_outline.margin);
-    let identity_margin = identity.clone();
-    use_effect(use_reactive((&accepted_margin,), move |((_, value),)| {
-        let previous = previous_margin.peek().clone();
-        let old_text = previous
-            .as_ref()
-            .map(|(_, value)| value.map(|value| value.to_string()).unwrap_or_default());
-        let clean = previous
-            .as_ref()
-            .is_none_or(|(old_identity, _)| old_identity != &identity_margin)
-            || old_text.as_deref() == Some(margin.peek().as_str());
-        if clean {
-            margin.set(value.map(|value| value.to_string()).unwrap_or_default());
-        }
-        previous_margin.set(Some((identity_margin.clone(), value)));
-    }));
+    use_component_draft(&identity, format!("{:.2}", initial_position.x), x);
+    use_component_draft(&identity, format!("{:.2}", initial_position.y), y);
+    use_component_draft(
+        &identity,
+        initial_outline
+            .margin
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
+        margin,
+    );
     let mut position_error = error;
     let commit_position = move |axis, value: f64| {
         let draft = value.to_string();

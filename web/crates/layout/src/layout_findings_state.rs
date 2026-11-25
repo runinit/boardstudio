@@ -28,33 +28,25 @@ pub fn use_layout_findings_state(
     owner: LayoutOwnerIdentity,
 ) -> LayoutFindingsState {
     let open = use_signal(|| false);
-    let return_target = use_signal(|| None::<ReturnTarget>);
+    let mut return_target = use_signal(|| None::<ReturnTarget>);
     let return_focus = use_signal(|| false);
     let pending = use_signal(|| None::<super::layout_findings::Request>);
     let resume = use_hook(|| {
         EventHandler::new(|_: (super::layout_findings::Request, LayoutOwnerIdentity)| {})
     });
 
-    use_effect(use_reactive(
-        (&return_target(), &owner, &(adapter.selected_context)()),
+    let store = boardstudio_web_ui_model::try_use_app_store();
+    if let Some(target) = return_target() {
+        if let Some(store) = store {
+            let _ = store.document.read();
+            let _ = store.scene.read();
+        }
+        let selection = (adapter.selected_context)();
+        if !layout_finding_return_is_current(&runtime.model(), &owner, selection.as_ref(), &target)
         {
-            let runtime = runtime.clone();
-            let mut target_state = return_target;
-            move |(target, current_owner, current_selection)| {
-                let Some(target) = target.as_ref() else {
-                    return;
-                };
-                if !layout_finding_return_is_current(
-                    &runtime.model(),
-                    &current_owner,
-                    current_selection.as_ref(),
-                    target,
-                ) {
-                    target_state.set(None);
-                }
-            }
-        },
-    ));
+            return_target.set(None);
+        }
+    }
     use_effect(use_reactive((&return_focus(),), {
         let mut focus_state = return_focus;
         move |(pending,)| {

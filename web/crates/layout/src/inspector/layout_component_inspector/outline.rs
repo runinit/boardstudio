@@ -66,6 +66,7 @@ pub(super) fn outline_controls(
                     if outline.margin.is_some() {
                         NumericField {
                             id: "layout-outline-margin",
+                            draft_owner: format!("{}-{}", projection.owner.context_generation, projection.owner.scope_generation),
                             label: "Part edge margin",
                             min: Some(0.0),
                             value: outline.margin.unwrap_or_default(),

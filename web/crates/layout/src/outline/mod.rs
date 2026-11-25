@@ -189,7 +189,10 @@ pub fn use_outline_state(
     workspace: Signal<Workspace>,
     scope_generation: Signal<u64>,
 ) -> OutlineUiState {
-    let version = use_context::<Signal<u64>>()();
+    let store = boardstudio_web_ui_model::use_app_store();
+    let meta = (store.snapshot_meta)();
+    let _ = store.document.read();
+    let _ = store.scope.read();
     let captured_gen = scope_generation();
     let (editing_points, drawing_operation) =
         (use_signal(|| false), use_signal(|| None::<OutlineDrawTool>));
@@ -216,7 +219,7 @@ pub fn use_outline_state(
         },
     );
     use_effect(use_reactive(
-        (&version, &draft_owner, &draft_ws, &captured_gen),
+        (&meta, &draft_owner, &draft_ws, &captured_gen),
         {
             let (mut drawing_op, mut canvas) = (drawing_operation, canvas_ui);
             move |_| {

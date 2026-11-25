@@ -17,6 +17,60 @@ use crate::ui::{
 };
 use dioxus::prelude::*;
 
+/// A draft belongs to the owner and accepted value against which it was edited.
+pub struct DraftField<'a, K> {
+    pub owner: &'a K,
+    pub accepted_baseline: &'a str,
+    pub draft: &'a str,
+}
+
+impl<K: PartialEq> DraftField<'_, K> {
+    fn dirty_for(&self, owner: &K) -> bool {
+        self.owner == owner && self.draft != self.accepted_baseline
+    }
+
+    pub fn display_value<'a>(&'a self, owner: &K, accepted: &'a str) -> &'a str {
+        if self.dirty_for(owner) {
+            self.draft
+        } else {
+            accepted
+        }
+    }
+}
+
+#[cfg(test)]
+mod draft_field_tests {
+    use super::DraftField;
+
+    #[test]
+    fn clean_draft_adopts_new_accepted_value() {
+        assert_eq!(field("1").display_value(&1, "2"), "2");
+    }
+
+    #[test]
+    fn unrelated_revision_preserves_dirty_draft() {
+        assert_eq!(field("1.").display_value(&1, "1"), "1.");
+    }
+
+    #[test]
+    fn accepted_change_preserves_dirty_draft() {
+        assert_eq!(field("1.").display_value(&1, "2"), "1.");
+    }
+
+    #[test]
+    fn owner_switch_resets_dirty_draft() {
+        assert_eq!(field("1.").display_value(&2, "3"), "3");
+    }
+
+    fn field(draft: &str) -> DraftField<'_, u8> {
+        DraftField {
+            owner: &1,
+            accepted_baseline: "1",
+            draft,
+        }
+    }
+}
+
 /// Touch-target sizing shared by inspector controls on narrow/coarse-pointer viewports.
 pub const TOUCH_CLS: &str =
     "max-[960px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch";
@@ -55,6 +109,7 @@ pub fn format_numeric(value: f64, precision: usize) -> String {
 
 struct CommitFieldSpec {
     r#type: InputType,
+    draft_owner: Option<String>,
     accepted: String,
     placeholder: Option<String>,
     aria_label: Option<String>,
@@ -113,7 +168,11 @@ fn revert_commit(
     state.focused.set(false);
 }
 
-fn use_commit_field_state(id: &str, accepted: &str) -> (CommitState, Signal<(u64, String)>, u64) {
+fn use_commit_field_state(
+    id: &str,
+    accepted: &str,
+    owner: Option<&str>,
+) -> (CommitState, Signal<(u64, String)>, u64) {
     let focused = use_signal(|| false);
     let draft = use_signal(|| (0u64, accepted.to_owned()));
     let dirty_epoch = use_signal(|| None::<u64>);
@@ -123,14 +182,28 @@ fn use_commit_field_state(id: &str, accepted: &str) -> (CommitState, Signal<(u64
             id.to_owned(),
             accepted.to_owned(),
             0u64,
+            owner.map(str::to_owned),
         )))
     });
     let epoch = {
         let mut prev = last_key.borrow_mut();
-        if prev.0 != id || prev.1 != accepted {
+        if prev.0 != id || prev.1 != accepted || prev.3.as_deref() != owner {
+            let current_owner = owner.map(str::to_owned);
+            let preserve = owner.is_some()
+                && prev.0 == id
+                && *dirty_epoch.peek() == Some(prev.2)
+                && DraftField {
+                    owner: &prev.3,
+                    accepted_baseline: &prev.1,
+                    draft: &draft.peek().1,
+                }
+                .dirty_for(&current_owner);
+            if !preserve {
+                prev.2 += 1;
+            }
+            prev.3 = current_owner;
             prev.0 = id.to_owned();
             prev.1 = accepted.to_owned();
-            prev.2 += 1;
         }
         prev.2
     };
@@ -154,7 +227,8 @@ fn commit_field_row(
     validate: impl Fn(&str) -> Option<String> + Clone + 'static,
     on_commit_text: EventHandler<String>,
 ) -> Element {
-    let (state, mut draft, epoch) = use_commit_field_state(&id, &spec.accepted);
+    let (state, mut draft, epoch) =
+        use_commit_field_state(&id, &spec.accepted, spec.draft_owner.as_deref());
     let mut focused = state.focused;
     let mut dirty_epoch = state.dirty_epoch;
     let mut failed_epoch = state.failed_epoch;
@@ -254,6 +328,9 @@ pub fn NumericField(
     #[props(default)] max: Option<f64>,
     #[props(default)] step: Option<f64>,
     #[props(default = 3)] precision: usize,
+    /// Preserve in-progress text across accepted changes for this owner.
+    #[props(into, optional)]
+    draft_owner: Option<String>,
     #[props(into, optional)] placeholder: Option<String>,
     #[props(default)] mixed: bool,
     #[props(into, optional)] disabled_reason: Option<String>,
@@ -278,6 +355,7 @@ pub fn NumericField(
         id,
         label,
         CommitFieldSpec {
+            draft_owner,
             r#type: InputType::Number,
             accepted,
             placeholder: placeholder.or_else(|| mixed.then(|| "Mixed".to_owned())),
@@ -325,6 +403,7 @@ pub fn TextCommitField(
         id,
         label,
         CommitFieldSpec {
+            draft_owner: None,
             r#type: InputType::Text,
             accepted: value,
             placeholder,
@@ -734,7 +813,10 @@ mod tests {
 #[cfg(test)]
 mod commit_field_tests {
     use super::*;
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     fn validate(raw: &str) -> Option<String> {
         parse_clamped_f64(raw, Some(1.0), Some(50.0))
@@ -898,6 +980,43 @@ mod commit_field_tests {
     }
 
     #[test]
+    fn owned_numeric_field_commits_dirty_text_after_accepted_change_and_resets_on_owner_switch() {
+        type Probe = (Signal<String>, Signal<String>, CommitState, DraftSlot, u64);
+        thread_local! { static STATE: Cell<Option<Probe>> = const { Cell::new(None) }; }
+        fn fixture() -> Element {
+            let owner = use_signal(|| "a".to_owned());
+            let accepted = use_signal(|| "1".to_owned());
+            let (state, draft, epoch) = use_commit_field_state("x", &accepted(), Some(&owner()));
+            STATE.set(Some((owner, accepted, state, draft, epoch)));
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(fixture);
+        dom.rebuild_in_place();
+        let (mut owner, mut accepted, mut state, mut draft, epoch) = STATE.get().unwrap();
+        draft.set((epoch, "3".into()));
+        state.dirty_epoch.set(Some(epoch));
+        accepted.set("2".to_owned());
+        dom.render_immediate_to_vec();
+        let current_epoch = STATE.get().unwrap().4;
+        assert_eq!(current_epoch, epoch);
+        let mut submitted = None;
+        attempt_commit(state, draft, current_epoch, &|_| None, |text| {
+            submitted = Some(text)
+        });
+        assert_eq!(submitted.as_deref(), Some("3"));
+
+        draft.set((epoch, "4".into()));
+        state.dirty_epoch.set(Some(epoch));
+        owner.set("b".to_owned());
+        dom.render_immediate_to_vec();
+        let switched_epoch = STATE.get().unwrap().4;
+        assert_ne!(switched_epoch, epoch);
+        attempt_commit(state, draft, switched_epoch, &|_| None, |_| {
+            panic!("stale draft committed")
+        });
+    }
+
+    #[test]
     fn refused_draft_clears_after_external_change_and_undo() {
         struct ProbeState {
             id: Signal<String>,
@@ -912,7 +1031,7 @@ mod commit_field_tests {
         fn probe_fixture() -> Element {
             let id = use_signal(|| "field-a".to_owned());
             let accepted = use_signal(|| "19".to_owned());
-            let (state, draft, epoch) = use_commit_field_state(&id(), &accepted());
+            let (state, draft, epoch) = use_commit_field_state(&id(), &accepted(), None);
             STATE.set(Some(ProbeState {
                 id,
                 accepted,

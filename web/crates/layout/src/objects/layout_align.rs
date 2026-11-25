@@ -56,7 +56,7 @@ struct AlignProjection {
 /// other owner keeps a mount-local choice.
 pub fn use_canvas_align(
     runtime: Rc<Runtime>,
-    version: Signal<u64>,
+    _version: Signal<u64>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
     scope_generation: Signal<u64>,
@@ -69,7 +69,18 @@ pub fn use_canvas_align(
         _ => local_reference,
     };
     let toast = use_toast();
-    let _ = (version(), scope_generation());
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.snapshot_meta.read();
+        let _ = store.document.read();
+        let _ = store.lifecycle.read();
+        let _ = store.durability.read();
+        let _ = store.gesture.read();
+        let _ = store.display_preview.read();
+        let _ = store.scene.read();
+        let _ = store.selection.read();
+    }
+    let _ = scope_generation();
     let selected = selected_context.read().clone();
     let cur_ref = selected_reference.read().clone();
     let projection = project(
@@ -100,7 +111,7 @@ pub fn use_canvas_align(
         move |reference_id: String| {
             let cur = project(
                 &runtime,
-                selected_context.peek().as_ref(),
+                selected_context.with_peek(Clone::clone).as_ref(),
                 workspace(),
                 None,
                 owner_workspace,
@@ -125,7 +136,7 @@ pub fn use_canvas_align(
                 &runtime,
                 Some(&sel),
                 ws,
-                selected_reference.peek().as_deref(),
+                selected_reference.with_peek(Clone::clone).as_deref(),
                 owner_workspace,
             );
             let Some(ref_id) = cur

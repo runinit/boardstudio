@@ -193,7 +193,7 @@ fn StructureRow(
                         text: item.value.clone(),
                         parts: item.highlight.clone(),
                         what: format!("{} {}", item.label, item.value),
-                        on_select: EventHandler::new(move |()| on_select.call(target.clone())),
+                        target, on_select,
                     }
                 } else {
                     span { "{item.value}" }
@@ -220,7 +220,7 @@ fn DepartureRow(
                         text: departure.value.clone(),
                         parts: departure.highlight.clone(),
                         what: format!("{} {}", departure.parameter, departure.value),
-                        on_select: EventHandler::new(move |()| on_open_owner.call(target.clone())),
+                        target: target, on_select: on_open_owner,
                     }
                 } else {
                     span { "{departure.value}" }
@@ -243,7 +243,14 @@ fn DepartureActionButton(
     parameter: String,
     mount: objects::MatrixTransformInspectorMount,
 ) -> Element {
-    let _ = try_use_context::<boardstudio_web_ui_shared::DurabilityVersion>().map(|d| d.0());
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.document.read();
+        let _ = store.scene.read();
+        let _ = store.lifecycle.read();
+        let _ = store.gesture.read();
+        let _ = store.display_preview.read();
+    }
     let mut error = use_signal(|| None::<String>);
     let Some(control) = mount.departure_control(action) else {
         return rsx! {};
@@ -341,7 +348,7 @@ fn ReferenceButton(
             what: format!("the {role} {}", reference.label),
             role,
             part_id: reference.part_id.clone(),
-            on_select: EventHandler::new(move |()| on_navigate.call(context.clone())),
+            target: context, on_select: on_navigate,
         }
     }
 }
@@ -358,7 +365,8 @@ struct RelationReferenceProps {
     role: Option<&'static str>,
     #[props(default)]
     part_id: Option<String>,
-    on_select: EventHandler<()>,
+    target: objects::TreeContext,
+    on_select: EventHandler<objects::TreeContext>,
 }
 
 /// Labels whose rows name what the selection carries downstream: later rows and
@@ -442,7 +450,7 @@ fn BreadcrumbChip(
                     text: text.clone(),
                     parts: item.highlight.clone(),
                     what: format!("{} {}", item.label, item.value),
-                    on_select: EventHandler::new(move |()| on_select.call(target.clone())),
+                    target, on_select,
                 }
             } else {
                 span { title: "{item.label} {item.value}", "{text}" }
@@ -478,8 +486,10 @@ fn RelationReference(props: RelationReferenceProps) -> Element {
         what,
         role,
         part_id,
+        target,
         on_select,
     } = props;
+    let on_select = use_callback(move |()| on_select.call(target.clone()));
     // Labels repeat across rows, so the id carries a per-instance counter.
     let instance = use_hook(|| {
         thread_local! { static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }

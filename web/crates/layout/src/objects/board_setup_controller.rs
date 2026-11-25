@@ -72,6 +72,7 @@ pub fn use_board_setup(
     generation: Signal<u64>,
     on_navigate: EventHandler<(Scope, String, Option<String>)>,
 ) -> BoardSetupMount {
+    super::matrix_preparation::use_creation_source();
     let owner = board_source(&runtime, workspace(), generation());
     let on_add = use_callback({
         let runtime = runtime.clone();
