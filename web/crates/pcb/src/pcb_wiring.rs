@@ -730,10 +730,10 @@ fn current_input(runtime: &Runtime) -> Option<(WiringPlanIdentity, AcceptedSnaps
         return None;
     }
     let accepted = model.accepted?;
-    let mut scope = runtime.scope()?;
     // The electrical preview is a board plan with React's instanceId=null. Normalize away a
     // physical-instance selection so Case/Layout instance changes don't churn the board query.
-    scope.instance_id = None;
+    // `with_board_only` keeps `scope_epoch` intact for `snapshot_current` validation.
+    let scope = runtime.scope()?.with_board_only();
     if scope.session_epoch != accepted.session_epoch
         || scope.document_id != accepted.document.id
         || model.active_board_id != scope.board_id
