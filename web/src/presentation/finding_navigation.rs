@@ -107,13 +107,13 @@ pub(crate) fn perform_layout_finding_navigation(
         return;
     }
     let generation = (ctx.adapter.generation)();
-    let nav_owner = keycaps_navigation::NavigationOwner {
+    let nav_owner = finding_navigation::NavigationOwner {
         workspace: Workspace::Layout,
         scope: scope.clone(),
         generation,
         token: req.source.token,
         revision: req.source.revision,
-        destination: keycaps_navigation::Destination::Layout(tree_ctx),
+        destination: finding_navigation::Destination::Layout(tree_ctx),
     };
     if let Some(surface) = ctx.svg.borrow().as_ref() {
         let r = surface.get_bounding_client_rect();
@@ -132,7 +132,7 @@ pub(crate) fn perform_layout_finding_navigation(
                 &req.target,
             ),
         ) {
-            let live = keycaps_navigation::LiveNavigationOwner {
+            let live = finding_navigation::LiveNavigationOwner {
                 workspace: Workspace::Layout,
                 scope: Some(scope.clone()),
                 generation,
@@ -141,7 +141,7 @@ pub(crate) fn perform_layout_finding_navigation(
                 destinations: vec![nav_owner.destination.clone()],
             };
             if let Some(cam) =
-                keycaps_navigation::destination_camera_fit(&nav_owner, &live, base.bounds, tb, sz)
+                finding_navigation::destination_camera_fit(&nav_owner, &live, base.bounds, tb, sz)
             {
                 ctx.runtime.submit(Event::SetCamera {
                     operation_id: ctx.runtime.operation(),
@@ -179,7 +179,7 @@ pub(crate) fn current_keycaps_navigation_owner(
     adapter: &SelectionAdapter,
     body_selection: Signal<Option<shared_viewer::BodySelection>>,
     case_selection: shared_viewer::CaseSelection,
-) -> keycaps_navigation::LiveNavigationOwner {
+) -> finding_navigation::LiveNavigationOwner {
     let (scope, model) = (runtime.scope(), runtime.model());
     let (token, revision) = model
         .accepted
@@ -191,7 +191,7 @@ pub(crate) fn current_keycaps_navigation_owner(
             .read()
             .as_ref()
             .filter(|s| &s.scope == sc)
-            .map(|s| vec![keycaps_navigation::Destination::Layout(s.context.clone())])
+            .map(|s| vec![finding_navigation::Destination::Layout(s.context.clone())])
             .unwrap_or_default(),
         (Workspace::Case, Some(sc)) => {
             let lid = case_selection.layer_id(sc);
@@ -200,13 +200,13 @@ pub(crate) fn current_keycaps_navigation_owner(
                 .as_ref()
                 .filter(|s| &s.scope == sc)
                 .map(|b| b.body_id.clone());
-            keycaps_navigation::active_case_destination(&lid, bid.as_deref())
+            finding_navigation::active_case_destination(&lid, bid.as_deref())
                 .into_iter()
                 .collect()
         }
         _ => vec![],
     };
-    keycaps_navigation::LiveNavigationOwner {
+    finding_navigation::LiveNavigationOwner {
         workspace: workspace(),
         scope,
         generation: (adapter.generation)(),

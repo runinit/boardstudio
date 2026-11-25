@@ -1,7 +1,10 @@
-//! KiCad S-expression footprint projection (native + wasm) and SVG graphics rendering (wasm).
+//! KiCad S-expression footprint projection (native + wasm), shared 2D pad/bounds
+//! helpers, and SVG graphics/pad rendering (wasm).
 use boardstudio_core_kernel::generators::Expr;
+use boardstudio_model::matrix::splay::rotate;
 #[cfg(target_arch = "wasm32")]
 use boardstudio_model::model::Side;
+use boardstudio_model::model::{Pad, PadShape, Vec2};
 #[cfg(target_arch = "wasm32")]
 use {
     crate::generator_preview_defaults::generator_preview_defaults_from_parameters,
@@ -17,6 +20,172 @@ use {
 pub use crate::board_layer::resolve_board_layer;
 #[cfg(target_arch = "wasm32")]
 pub use crate::generator_preview_defaults::GeneratorPreviewDefaults;
+
+/// Corner radius matching KiCad/BoardStudio 2D pad shapes.
+pub fn pad_corner_radius(pad: &Pad) -> f64 {
+    match &pad.shape {
+        PadShape::Circle | PadShape::Oval => pad.size.x.min(pad.size.y) / 2.0,
+        PadShape::Roundrect => pad.size.x.min(pad.size.y) / 4.0,
+        PadShape::Rect => 0.0,
+    }
+}
+
+/// Drill circle CSS class differentiating plated vs mechanical non-plated holes.
+pub fn pad_drill_class(pad: &Pad) -> &'static str {
+    if pad.plated == Some(false) {
+        "fill-canvas stroke-geometry-outline stroke-[0.1] is-mechanical"
+    } else {
+        "fill-canvas stroke-geometry-outline stroke-[0.1]"
+    }
+}
+
+/// Centered rectangle corner points for keycap/courtyard outlines.
+pub fn rectangle_points(size: Vec2) -> Vec<Vec2> {
+    vec![
+        Vec2 {
+            x: -size.x / 2.0,
+            y: -size.y / 2.0,
+        },
+        Vec2 {
+            x: size.x / 2.0,
+            y: -size.y / 2.0,
+        },
+        Vec2 {
+            x: size.x / 2.0,
+            y: size.y / 2.0,
+        },
+        Vec2 {
+            x: -size.x / 2.0,
+            y: size.y / 2.0,
+        },
+    ]
+}
+
+/// Axis-aligned 2D bounding box accumulator for footprint graphics, pads, and outlines.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bounds2D {
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    has_point: bool,
+}
+
+impl Bounds2D {
+    pub fn include(&mut self, x: f64, y: f64) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        if !self.has_point {
+            self.min_x = x;
+            self.min_y = y;
+            self.max_x = x;
+            self.max_y = y;
+            self.has_point = true;
+            return;
+        }
+        self.min_x = self.min_x.min(x);
+        self.min_y = self.min_y.min(y);
+        self.max_x = self.max_x.max(x);
+        self.max_y = self.max_y.max(y);
+    }
+
+    pub fn include_vec2(&mut self, point: Vec2) {
+        self.include(point.x, point.y);
+    }
+
+    pub fn include_points(&mut self, points: &[Vec2]) {
+        for point in points {
+            self.include_vec2(*point);
+        }
+    }
+
+    pub fn include_transformed(&mut self, x: f64, y: f64, at: Vec2, degrees: f64) {
+        let point = rotate(Vec2 { x, y }, degrees, Vec2::default());
+        self.include(at.x + point.x, at.y + point.y);
+    }
+
+    pub fn include_pad(&mut self, pad: &Pad) {
+        let rotation = pad.rotation.unwrap_or(0.0);
+        for x in [-pad.size.x / 2.0, pad.size.x / 2.0] {
+            for y in [-pad.size.y / 2.0, pad.size.y / 2.0] {
+                self.include_transformed(x, y, pad.at, rotation);
+            }
+        }
+    }
+
+    pub fn include_graphic(&mut self, graphic: &Graphic) {
+        // `point` already converts native Y into the preview frame.
+        match &graphic.shape {
+            Shape::Line(start, end) | Shape::Rect(start, end) => {
+                self.include(start.0, start.1);
+                self.include(end.0, end.1);
+            }
+            Shape::Arc(start, middle, end) => {
+                self.include(start.0, start.1);
+                self.include(middle.0, middle.1);
+                self.include(end.0, end.1);
+            }
+            Shape::Circle(center, radius) => {
+                self.include(center.0 - radius, center.1 - radius);
+                self.include(center.0 + radius, center.1 + radius);
+            }
+            Shape::Polygon(points, _) => {
+                for point in points {
+                    self.include(point.0, point.1);
+                }
+            }
+            Shape::Text(at, _) => self.include(at.0, at.1),
+        }
+    }
+
+    /// `(min_x, min_y, max_x, max_y)` when at least one finite point was included.
+    pub fn finish(&self) -> Option<(f64, f64, f64, f64)> {
+        self.has_point
+            .then_some((self.min_x, self.min_y, self.max_x, self.max_y))
+    }
+
+    /// `(min_x, min_y, width, height)` for SVG `rect` bounds.
+    pub fn rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let (min_x, min_y, max_x, max_y) = self.finish()?;
+        Some((min_x, min_y, max_x - min_x, max_y - min_y))
+    }
+
+    /// SVG `viewBox` string in Y-flipped preview coordinates with symmetric `margin`.
+    pub fn view_box(&self, margin: f64) -> Option<String> {
+        let (min_x, min_y, max_x, max_y) = self.finish()?;
+        Some(format!(
+            "{:.3} {:.3} {:.3} {:.3}",
+            min_x - margin,
+            -(max_y + margin),
+            max_x - min_x + margin * 2.0,
+            max_y - min_y + margin * 2.0
+        ))
+    }
+}
+
+/// Bounding `(x, y, width, height)` of `points`, or `None` when empty/non-finite.
+pub fn points_rect(points: &[Vec2]) -> Option<(f64, f64, f64, f64)> {
+    let mut bounds = Bounds2D::default();
+    bounds.include_points(points);
+    bounds.rect()
+}
+
+/// Courtyard `(width, height, center)`, falling back to `(fallback.0, fallback.1, (0, 0))`
+/// when `points` yields no finite bounding rectangle.
+pub fn courtyard_size_and_center(points: &[Vec2], fallback: (f64, f64)) -> (f64, f64, Vec2) {
+    match points_rect(points) {
+        Some((min_x, min_y, width, height)) => (
+            width,
+            height,
+            Vec2 {
+                x: min_x + width / 2.0,
+                y: min_y + height / 2.0,
+            },
+        ),
+        None => (fallback.0, fallback.1, Vec2 { x: 0.0, y: 0.0 }),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Point(pub f64, pub f64);
@@ -281,10 +450,136 @@ pub fn GraphicElement(graphic: Graphic, hidden: bool) -> Element {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn pad_transform(pad: &Pad) -> String {
+    format!(
+        "translate({} {}) rotate({})",
+        pad.at.x,
+        pad.at.y,
+        pad.rotation.unwrap_or(0.0)
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub struct PadRenderStyle<'a> {
+    pub show_copper: bool,
+    pub show_drill: bool,
+    pub show_number: bool,
+    pub copper_layer: Option<&'a str>,
+    pub drill_layer: Option<&'a str>,
+    pub rect_class: Option<&'a str>,
+    pub drill_class: &'a str,
+    pub require_positive_drill: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn render_pad_contents(pad: &Pad, style: PadRenderStyle<'_>) -> Element {
+    let rx = pad_corner_radius(pad);
+    let drill = pad
+        .drill
+        .filter(|drill| style.show_drill && (!style.require_positive_drill || *drill > 0.0));
+    rsx! {
+        if style.show_copper {
+            rect {
+                class: style.rect_class,
+                "data-layer": style.copper_layer,
+                x: "{-pad.size.x / 2.0}",
+                y: "{-pad.size.y / 2.0}",
+                width: "{pad.size.x}",
+                height: "{pad.size.y}",
+                rx: "{rx}",
+            }
+        }
+        if let Some(drill) = drill {
+            circle {
+                class: "{style.drill_class}",
+                "data-layer": style.drill_layer,
+                r: "{drill / 2.0}",
+            }
+        }
+        if style.show_number {
+            text {
+                class: "font-mono text-[1.8px] fill-geometry-label pointer-events-none",
+                "data-layer": "Pad numbers",
+                transform: "scale(1,-1)",
+                text_anchor: "middle",
+                x: "0",
+                y: "{-pad.size.y / 2.0 - 0.7}",
+                "{pad.number}"
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn render_pad_svg(pad: &Pad, style: PadRenderStyle<'_>) -> Element {
+    let transform = pad_transform(pad);
+    rsx! {
+        g { transform: "{transform}",
+            {render_pad_contents(pad, style)}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use boardstudio_core_kernel::generators::parse_forms;
+
+    fn sample_pad(shape: PadShape, size: Vec2, plated: Option<bool>) -> Pad {
+        Pad {
+            id: "pad-1".into(),
+            number: "1".into(),
+            at: Vec2 { x: 2.0, y: -1.0 },
+            size,
+            shape,
+            drill: Some(1.0),
+            plated,
+            side: None,
+            rotation: Some(90.0),
+            net_id: None,
+        }
+    }
+
+    #[test]
+    fn pad_radius_and_drill_class_match_pad_shape_and_plating() {
+        let roundrect = sample_pad(PadShape::Roundrect, Vec2 { x: 4.0, y: 2.0 }, Some(true));
+        let circle = sample_pad(PadShape::Circle, Vec2 { x: 4.0, y: 2.0 }, Some(false));
+        let rect = sample_pad(PadShape::Rect, Vec2 { x: 4.0, y: 2.0 }, None);
+
+        assert_eq!(pad_corner_radius(&roundrect), 0.5);
+        assert_eq!(pad_corner_radius(&circle), 1.0);
+        assert_eq!(pad_corner_radius(&rect), 0.0);
+        assert!(pad_drill_class(&circle).contains("is-mechanical"));
+        assert!(!pad_drill_class(&roundrect).contains("is-mechanical"));
+    }
+
+    #[test]
+    fn bounds2d_and_courtyard_helpers_track_points_and_rotated_pads() {
+        let pts = [Vec2 { x: -2.0, y: 1.0 }, Vec2 { x: 4.0, y: 5.0 }];
+        assert_eq!(points_rect(&pts), Some((-2.0, 1.0, 6.0, 4.0)));
+        assert_eq!(
+            courtyard_size_and_center(&pts, (10.0, 6.0)),
+            (6.0, 4.0, Vec2 { x: 1.0, y: 3.0 })
+        );
+        assert_eq!(
+            courtyard_size_and_center(&[], (10.0, 6.0)),
+            (10.0, 6.0, Vec2 { x: 0.0, y: 0.0 })
+        );
+
+        let mut bounds = Bounds2D::default();
+        let rotated = sample_pad(PadShape::Rect, Vec2 { x: 4.0, y: 2.0 }, None);
+        bounds.include_pad(&rotated);
+        let (min_x, min_y, max_x, max_y) = bounds.finish().expect("pad bounds");
+        assert!((min_x - 1.0).abs() < 1e-9);
+        assert!((max_x - 3.0).abs() < 1e-9);
+        assert!((min_y - (-3.0)).abs() < 1e-9);
+        assert!((max_y - 1.0).abs() < 1e-9);
+        assert_eq!(
+            bounds.view_box(3.0).as_deref(),
+            Some("-2.000 -4.000 8.000 10.000")
+        );
+    }
 
     #[test]
     fn projects_nested_graphics_arcs_text_and_keepouts() {

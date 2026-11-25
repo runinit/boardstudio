@@ -17,6 +17,16 @@ pub struct LayoutOwnerIdentity {
     pub workspace: Workspace,
 }
 
+impl LayoutOwnerIdentity {
+    pub fn scoped_owner(&self) -> Option<crate::owner::ScopedOwner> {
+        Some(
+            crate::owner::ScopedOwner::new(self.scope.clone()?, self.token?, self.revision?)
+                .with_scope_generation(self.generation)
+                .with_workspace(self.workspace),
+        )
+    }
+}
+
 /// Transient amber at-rest preview for one Inspector number field (ticket
 /// 16): the part IDs a change to the hovered or focused field would move,
 /// plus the canvas hint ("Moves N keys (n per half)"). It is view state

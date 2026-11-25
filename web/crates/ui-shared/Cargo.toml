@@ -7,7 +7,7 @@ publish = false
 description = "BoardStudio page UI shared by workspaces: panels, canvas layers, footprint graphics and model import."
 
 [features]
-test-support = ["boardstudio-web-ui-model/test-support"]
+test-support = ["boardstudio-web-ui-model/test-support", "boardstudio-web-runtime/test-support"]
 
 [dependencies]
 boardstudio-application = { path = "../../../application" }

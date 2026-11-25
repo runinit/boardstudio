@@ -55,6 +55,9 @@ impl Drop for DomEventListener {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+pub(crate) use boardstudio_web_runtime::runtime;
+
 #[derive(Clone, Copy)]
 pub struct DurabilityVersion(pub dioxus::prelude::Signal<u64>);
 
@@ -87,6 +90,8 @@ pub mod object_options;
 pub mod panels;
 #[cfg(target_arch = "wasm32")]
 pub mod project_menu;
+#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+pub mod scoped_commit;
 pub mod svg_points;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub mod viewport_3d;

@@ -347,11 +347,73 @@ pub fn TextCommitField(
     )
 }
 
+/// Non-generic choice selector body (`Select` up to 12 options, filterable `Combobox` above)
+/// so generic callers compile zero RSX/hook codegen per `T`.
+#[component]
+pub fn SelectFieldView(
+    label: String,
+    selected_index: Option<usize>,
+    labels: Vec<String>,
+    #[props(into, optional)] placeholder: Option<String>,
+    #[props(into, optional)] disabled_reason: Option<String>,
+    #[props(into, optional)] id: Option<String>,
+    #[props(into, optional)] aria_label: Option<String>,
+    #[props(default)] disabled: bool,
+    on_select_index: EventHandler<usize>,
+) -> Element {
+    let id =
+        id.unwrap_or_else(|| format!("inspector-select-{}", dioxus::core::current_scope_id().0));
+    let disabled = disabled || disabled_reason.is_some();
+    let long = labels.len() > 12;
+    let has_match = selected_index.is_some();
+    let selected_key = selected_index.map(|index| index.to_string());
+    let current = use_memo(use_reactive((&selected_key,), |(s,)| s));
+    let name = aria_label.unwrap_or_else(|| label.clone());
+    let empty_placeholder = (!has_match).then(|| placeholder.clone()).flatten();
+    let offset = usize::from(empty_placeholder.is_some());
+    // Unmatched values render a disabled placeholder option under a sentinel key
+    // that can never collide with a positional index key nor decode to a commit.
+    const PLACEHOLDER_KEY: &str = "__unmatched__";
+    let decode = move |next: Option<String>| {
+        if let Some(index) = next.and_then(|key| key.parse::<usize>().ok()) {
+            on_select_index.call(index);
+        }
+    };
+    rsx! {
+        Field { class: "gap-1.5 min-w-0", disabled,
+            if long {
+                Label { class: "flex-col items-stretch gap-2 w-full", "{label}"
+                    Combobox {
+                        id, class: COMBO_CLS, aria_label: name.clone(), list_aria_label: name,
+                        placeholder: placeholder.unwrap_or_default(), value: Some(current.into()), disabled,
+                        on_value_change: decode,
+                        for (index, t) in labels.into_iter().enumerate() {
+                            ComboboxOption { class: TOUCH_CLS, index, value: index.to_string(), text_value: t.clone(), "{t}" }
+                        }
+                    }
+                }
+            } else {
+                FieldLabel { html_for: id.clone(), "{label}" }
+                Select {
+                    id, class: SELECT_CLS, aria_label: name, value: Some(current.into()), disabled,
+                    on_value_change: decode,
+                    if let Some(text) = empty_placeholder {
+                        SelectOption { class: TOUCH_CLS, index: 0usize, value: PLACEHOLDER_KEY.to_owned(), disabled: true, text_value: text.clone(), "{text}" }
+                    }
+                    for (index, t) in labels.into_iter().enumerate() {
+                        SelectOption { class: TOUCH_CLS, index: index + offset, value: index.to_string(), text_value: t.clone(), "{t}" }
+                    }
+                }
+            }
+            if let Some(reason) = disabled_reason { FieldDescription { "{reason}" } }
+        }
+    }
+}
+
 /// Declarative choice selector (`Select` up to 12 options, filterable `Combobox` above).
 ///
-/// The generic `T` never reaches `dioxus_primitives`: options are keyed by their
-/// position index (`String`) so the primitives instantiate exactly once, and the
-/// key is decoded back to `T` on commit. Per-`T` codegen is just this thin mapping.
+/// The generic `T` never reaches RSX or `dioxus_primitives`: options are resolved to
+/// positional indices and delegated to [`SelectFieldView`].
 #[component]
 pub fn SelectField<T: Clone + PartialEq + 'static>(
     label: String,
@@ -364,56 +426,25 @@ pub fn SelectField<T: Clone + PartialEq + 'static>(
     #[props(default)] disabled: bool,
     on_commit: EventHandler<T>,
 ) -> Element {
-    let id =
-        id.unwrap_or_else(|| format!("inspector-select-{}", dioxus::core::current_scope_id().0));
-    let disabled = disabled || disabled_reason.is_some();
-    let long = options.len() > 12;
     let selected_index = options
         .iter()
         .position(|(candidate, _)| *candidate == value);
-    let has_match = selected_index.is_some();
-    let selected_key = selected_index.map(|index| index.to_string());
-    let current = use_memo(use_reactive((&selected_key,), |(s,)| s));
-    let name = aria_label.unwrap_or_else(|| label.clone());
-    let empty_placeholder = (!has_match).then(|| placeholder.clone()).flatten();
-    let offset = usize::from(empty_placeholder.is_some());
-    // Unmatched values render a disabled placeholder option under a sentinel key
-    // that can never collide with a positional index key nor decode to a commit.
-    const PLACEHOLDER_KEY: &str = "__unmatched__";
     let (values, labels): (Vec<T>, Vec<String>) = options.into_iter().unzip();
-    let decode = move |next: Option<String>| {
-        next.and_then(|key| key.parse::<usize>().ok())
-            .and_then(|index| values.get(index).cloned())
-    };
-    rsx! {
-        Field { class: "gap-1.5 min-w-0", disabled,
-            if long {
-                Label { class: "flex-col items-stretch gap-2 w-full", "{label}"
-                    Combobox {
-                        id, class: COMBO_CLS, aria_label: name.clone(), list_aria_label: name,
-                        placeholder: placeholder.unwrap_or_default(), value: Some(current.into()), disabled,
-                        on_value_change: move |next: Option<String>| if let Some(next) = decode(next) { on_commit.call(next); },
-                        for (index, t) in labels.into_iter().enumerate() {
-                            ComboboxOption { class: TOUCH_CLS, index, value: index.to_string(), text_value: t.clone(), "{t}" }
-                        }
-                    }
-                }
-            } else {
-                FieldLabel { html_for: id.clone(), "{label}" }
-                Select {
-                    id, class: SELECT_CLS, aria_label: name, value: Some(current.into()), disabled,
-                    on_value_change: move |next: Option<String>| if let Some(next) = decode(next) { on_commit.call(next); },
-                    if let Some(text) = empty_placeholder {
-                        SelectOption { class: TOUCH_CLS, index: 0usize, value: PLACEHOLDER_KEY.to_owned(), disabled: true, text_value: text.clone(), "{text}" }
-                    }
-                    for (index, t) in labels.into_iter().enumerate() {
-                        SelectOption { class: TOUCH_CLS, index: index + offset, value: index.to_string(), text_value: t.clone(), "{t}" }
-                    }
-                }
+    SelectFieldView(SelectFieldViewProps {
+        label,
+        selected_index,
+        labels,
+        placeholder,
+        disabled_reason,
+        id,
+        aria_label,
+        disabled,
+        on_select_index: EventHandler::new(move |index: usize| {
+            if let Some(next) = values.get(index).cloned() {
+                on_commit.call(next);
             }
-            if let Some(reason) = disabled_reason { FieldDescription { "{reason}" } }
-        }
-    }
+        }),
+    })
 }
 
 /// Declarative boolean toggle molecule.

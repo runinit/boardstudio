@@ -1,5 +1,5 @@
 use super::*;
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{Workspace, finding_navigation};
 use dioxus_web::WebEventExt;
 
 pub(crate) fn design_consumer_view_mode_handler(
@@ -101,13 +101,13 @@ pub(crate) fn is_compact_viewport() -> bool {
 
 pub(crate) fn focus_first_inspector_control_on_next_frame(
     alive: Rc<Cell<bool>>,
-    owner: keycaps_navigation::NavigationOwner,
-    current_owner: impl Fn() -> keycaps_navigation::LiveNavigationOwner + 'static,
+    owner: finding_navigation::NavigationOwner,
+    current_owner: impl Fn() -> finding_navigation::LiveNavigationOwner + 'static,
 ) {
     let Some(window) = web_sys::window() else {
         return;
     };
-    keycaps_navigation::queue_owner_focus(
+    finding_navigation::queue_owner_focus(
         alive,
         owner,
         current_owner,
