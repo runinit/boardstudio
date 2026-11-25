@@ -261,3 +261,25 @@ pub enum ComponentPlacementAction {
         kind: boardstudio_model::model::PartKind,
     },
 }
+
+/// Shared project-lifetime 2D/3D assembly view mode read by Layout, Keymap,
+/// Keycaps, PCB, and Parts without depending on Layout's workspace state.
+#[derive(Clone, Copy)]
+pub struct Assembly3dMode(pub Signal<bool>);
+
+/// Shared project-lifetime selection kind read by Layout and PCB.
+#[derive(Clone, Copy)]
+pub struct ActiveSelectionKind(pub Signal<crate::tree::LayoutSelectionKind>);
+
+/// Shared project-lifetime retained tree cell anchor slot.
+#[derive(Clone)]
+pub struct TreeCellAnchorSlot(
+    pub std::rc::Rc<std::cell::RefCell<Option<crate::tree::OwnedTreeCellAnchor>>>,
+);
+
+/// Currently mounted 2D SVG canvas element (registered on canvas mount and
+/// cleared on unmount) so finding navigation can measure the active canvas
+/// without `EditorSession` owning the SVG ref.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+pub struct ActiveSvgSurface(pub std::rc::Rc<std::cell::RefCell<Option<web_sys::SvgElement>>>);

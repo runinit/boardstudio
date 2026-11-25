@@ -1,43 +1,6 @@
-use boardstudio_application::ReadModel;
-use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_model::{state::LayoutOwnerIdentity, tree as objects};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReturnTarget {
-    pub owner: LayoutOwnerIdentity,
-    pub selection: objects::ScopedTreeContext,
-    pub destination: objects::TreeContext,
-}
-
-pub fn layout_finding_return_is_current(
-    model: &ReadModel,
-    owner: &LayoutOwnerIdentity,
-    current_selection: Option<&objects::ScopedTreeContext>,
-    target: &ReturnTarget,
-) -> bool {
-    if owner != &target.owner || owner.workspace != Workspace::Layout {
-        return false;
-    }
-    let Some(scope) = owner.scope.as_ref() else {
-        return false;
-    };
-    let saved_selection_is_live =
-        objects::selection_context_is_current(model, scope, &target.selection.context)
-            && match &target.selection.context {
-                objects::TreeContext::Component {
-                    part_id: Some(_), ..
-                } => objects::resolve_selection(model, &target.selection.context)
-                    .is_some_and(|part_ids| !part_ids.is_empty()),
-                _ => true,
-            };
-    target.selection.scope == *scope
-        && saved_selection_is_live
-        && current_selection.is_some_and(|selected| {
-            selected.scope == *scope
-                && selected.context == target.destination
-                && objects::selection_context_is_current(model, scope, &selected.context)
-        })
-}
+pub use boardstudio_web_ui_model::finding_navigation::{
+    LayoutFindingReturnTarget as ReturnTarget, layout_finding_return_is_current,
+};
 
 #[cfg(test)]
 mod tests {

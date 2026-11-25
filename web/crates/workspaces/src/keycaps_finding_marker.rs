@@ -6,18 +6,9 @@ use boardstudio_web_ui_shared::svg_points::polygon_points;
 use dioxus::prelude::*;
 use std::rc::Rc;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FocusedFinding {
-    pub scope: Scope,
-    pub token: SnapshotToken,
-    pub revision: u64,
-    pub finding_id: String,
-    pub navigation_id: u64,
-}
-
-pub fn next_navigation_id(current: Option<&FocusedFinding>) -> u64 {
-    current.map_or(0, |focused| focused.navigation_id.wrapping_add(1))
-}
+pub use boardstudio_web_ui_model::finding_navigation::{
+    FocusedFinding, is_current_finding, next_navigation_id,
+};
 
 #[component]
 pub fn FocusedFindingMarker(
@@ -56,21 +47,6 @@ pub fn FocusedFindingMarker(
     } else {
         rsx! {}
     }
-}
-
-pub fn is_current_finding(
-    finding: &FocusedFinding,
-    workspace: Workspace,
-    scope: Option<&Scope>,
-    token: Option<SnapshotToken>,
-    revision: Option<u64>,
-    active_board_id: &str,
-) -> bool {
-    workspace == Workspace::Layout
-        && scope == Some(&finding.scope)
-        && token == Some(finding.token)
-        && revision == Some(finding.revision)
-        && active_board_id == finding.scope.board_id
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

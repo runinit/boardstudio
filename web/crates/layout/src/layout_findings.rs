@@ -1,10 +1,11 @@
 //! Layout's findings page and guarded navigation request.
-use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{Finding, ProjectDoc, Severity};
-use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::finding_navigation;
 use boardstudio_web_ui_model::finding_navigation::FindingNavigationTarget;
-pub use boardstudio_web_ui_model::finding_navigation::target_has_live_layout_destination;
+pub use boardstudio_web_ui_model::finding_navigation::{
+    LayoutFindingRequest as Request, LayoutFindingSource as Source,
+    target_has_live_layout_destination,
+};
 use boardstudio_web_ui_shared::ui::{
     badge::{Badge, BadgeVariant},
     button::{Button, ButtonSize, ButtonVariant},
@@ -15,22 +16,6 @@ use boardstudio_web_ui_shared::ui::{
 use dioxus::prelude::*;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Source {
-    pub workspace: Workspace,
-    pub scope: Scope,
-    pub token: SnapshotToken,
-    pub revision: u64,
-    pub generation: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Request {
-    pub source: Source,
-    pub finding: Finding,
-    pub target: FindingNavigationTarget,
-}
 
 #[derive(Clone)]
 pub struct InspectorMount {

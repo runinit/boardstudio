@@ -3,101 +3,14 @@
 //! The production Objects tree (wasm) delegates to this module so the same
 //! grouping runs under `cargo test` without a browser.
 
-use boardstudio_application::{AcceptedSnapshot, ReadModel};
-use boardstudio_web_ui_model::tree::{self, TreeKind};
-use std::collections::BTreeSet;
-
-#[derive(Clone)]
-pub struct AcceptedSource(pub AcceptedSnapshot);
-
-impl PartialEq for AcceptedSource {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.token == other.0.token
-            && self.0.session_epoch == other.0.session_epoch
-            && std::sync::Arc::ptr_eq(&self.0.document, &other.0.document)
-            && std::sync::Arc::ptr_eq(&self.0.scene, &other.0.scene)
-    }
-}
-
-pub fn grouped_part_tree(model: &ReadModel, expanded: &BTreeSet<String>) -> Vec<tree::TreeItem> {
-    let Some(snapshot) = model.accepted.as_ref() else {
-        return Vec::new();
-    };
-    let flat = tree::build_pcb_tree(model, expanded);
-    let document = boardstudio_application::resolved_document(&snapshot.document);
-    let mut result: Vec<_> = flat
-        .iter()
-        .filter(|row| row.kind != TreeKind::Component)
-        .cloned()
-        .collect();
-    let mut groups = std::collections::BTreeMap::<&str, Vec<tree::TreeItem>>::new();
-    for mut row in flat
-        .into_iter()
-        .filter(|row| row.kind == TreeKind::Component)
-    {
-        let definition = row
-            .primary_id
-            .as_ref()
-            .and_then(|id| document.parts.iter().find(|part| &part.id == id))
-            .and_then(|part| {
-                document
-                    .definitions
-                    .iter()
-                    .find(|definition| definition.id == part.definition_id)
-            });
-        let category = definition.map_or("Other", |definition| {
-            let name = format!("{} {}", definition.id, definition.name).to_lowercase();
-            match definition.kind {
-                boardstudio_model::model::PartKind::Switch => "Switches",
-                boardstudio_model::model::PartKind::Controller => "MCUs",
-                boardstudio_model::model::PartKind::Encoder => "Encoders",
-                boardstudio_model::model::PartKind::Connector => "Connectors",
-                _ if name.contains("diode") => "Diodes",
-                _ if name.contains("led") => "LEDs",
-                _ => "Other",
-            }
-        });
-        row.level = 2;
-        groups.entry(category).or_default().push(row);
-    }
-    for name in [
-        "Switches",
-        "MCUs",
-        "Diodes",
-        "LEDs",
-        "Encoders",
-        "Connectors",
-        "Other",
-    ] {
-        let Some(mut rows) = groups.remove(name) else {
-            continue;
-        };
-        rows.sort_by(|a, b| a.label.cmp(&b.label));
-        let id = format!("category:{name}");
-        let open = expanded.contains(&id);
-        result.push(tree::TreeItem {
-            id,
-            label: name.into(),
-            detail: Some(format!("{} parts", rows.len())),
-            level: 1,
-            kind: TreeKind::Components,
-            context: None,
-            expanded: Some(open),
-            primary_id: None,
-            expandable: true,
-        });
-        if open {
-            result.extend(rows);
-        }
-    }
-    result
-}
+pub use boardstudio_web_ui_model::tree::{AcceptedSource, grouped_part_tree};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_application::{AcceptedSnapshot, SessionEpoch, SnapshotToken};
+    use boardstudio_application::{AcceptedSnapshot, ReadModel, SessionEpoch, SnapshotToken};
     use boardstudio_model::model::{Board, Part, Pose2, ProjectDoc, Side};
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     fn snapshot(document: ProjectDoc) -> ReadModel {

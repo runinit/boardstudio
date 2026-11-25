@@ -494,6 +494,38 @@ pub fn layout_owner_is_current(
     workspace_owner_is_current(runtime, workspace, owner, Workspace::Layout)
 }
 
+impl From<crate::tree::TreeSelectRequest> for ContextRequest {
+    fn from(request: crate::tree::TreeSelectRequest) -> Self {
+        Self {
+            scope: request.scope,
+            context: request.context,
+            mode: request.mode,
+        }
+    }
+}
+
+/// Clear the tree selection and submit the empty part selection. Shared by the
+/// workspace surfaces that reset selection without choosing a new target.
+pub fn clear_selection(runtime: &Rc<Runtime>, adapter: &SelectionAdapter) {
+    let mut selected_context = adapter.selected_context;
+    selected_context.set(None);
+    let mut anchor_scope = adapter.anchor_scope;
+    anchor_scope.set(None);
+    let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
+}
+
+/// The live tree selection for a workspace scope, dropping contexts the
+/// accepted revision no longer resolves.
+pub fn current_tree_context(
+    adapter: &SelectionAdapter,
+    model: &boardstudio_application::ReadModel,
+    scope: &Scope,
+) -> Option<ScopedTreeContext> {
+    adapter.selected_context.read().clone().filter(|selected| {
+        selected.scope == *scope && context_is_current(model, &selected.scope, &selected.context)
+    })
+}
+
 pub fn workspace_owner_is_current(
     runtime: &Runtime,
     workspace: Signal<Workspace>,

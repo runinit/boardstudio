@@ -15,43 +15,9 @@ pub type ProposalFuture = Pin<Box<dyn Future<Output = Result<PreparedSetup, Stri
 pub type ProposalPreparer = Rc<dyn Fn(ProjectDoc, SetupIntent) -> ProposalFuture>;
 pub type CurrentOwner = Rc<dyn Fn(&PhysicalSetupOwner, bool) -> bool>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PhysicalSetupIntent {
-    ProjectTopology(bool),
-    ProjectTransport(HardwareTransport),
-    ProjectReversibleLayout(bool),
-    CaseTransport(HardwareTransport),
-    CasePcbDesign(String),
-    CaseFlip(bool),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CaseInstanceProjection {
-    pub name: String,
-    pub role: String,
-    pub board_id: String,
-    pub board_label: String,
-    pub flipped: bool,
-    pub has_board_reference: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CaseBoardProjection {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PhysicalSetupProjection {
-    pub topology: HardwareTopology,
-    pub transport: HardwareTransport,
-    pub reversible: bool,
-    pub case_instance: Option<CaseInstanceProjection>,
-    pub case_boards: Vec<CaseBoardProjection>,
-    pub feedback: Option<String>,
-    pub project_feedback: Option<String>,
-    pub busy: bool,
-}
+pub use boardstudio_web_ui_model::physical_setup::{
+    CaseBoardProjection, CaseInstanceProjection, PhysicalSetupIntent, PhysicalSetupProjection,
+};
 
 #[derive(Clone, PartialEq)]
 pub struct PhysicalSetupMount {

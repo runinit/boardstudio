@@ -78,8 +78,14 @@ pub mod board_reference_effect;
 pub mod canvas_layers;
 #[cfg(target_arch = "wasm32")]
 pub mod canvas_navigation;
+#[cfg(target_arch = "wasm32")]
+pub mod canvas_status_footer;
+#[cfg(target_arch = "wasm32")]
+pub mod canvas_surface;
 pub mod case_display;
 pub mod design_view_toolbar;
+#[cfg(target_arch = "wasm32")]
+pub mod findings_inspector;
 pub mod footprint_graphics;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod generator_preview_defaults;
@@ -96,9 +102,17 @@ pub mod layout_camera;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub mod model_asset_import;
 #[cfg(target_arch = "wasm32")]
+pub mod notifications;
+#[cfg(target_arch = "wasm32")]
 pub mod object_options;
 #[cfg(target_arch = "wasm32")]
+pub mod objects_tree;
+#[cfg(target_arch = "wasm32")]
 pub mod panels;
+#[cfg(target_arch = "wasm32")]
+pub mod pcb_wiring;
+#[cfg(target_arch = "wasm32")]
+pub mod position_inspector;
 #[cfg(target_arch = "wasm32")]
 pub mod project_menu;
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
@@ -106,6 +120,10 @@ pub mod scoped_commit;
 pub mod svg_points;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub mod viewport_3d;
+#[cfg(target_arch = "wasm32")]
+pub mod workbench_actions;
+#[cfg(target_arch = "wasm32")]
+pub mod workspace_chrome;
 // Vendored components include hooks that are active only in browser builds.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, unused_imports))]
 pub mod ui;

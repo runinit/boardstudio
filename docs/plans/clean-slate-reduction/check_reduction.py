@@ -195,6 +195,90 @@ def _is_non_workbench_presentation(path: str) -> bool:
     )
 
 
+WORKSPACE_CRATES = {
+    "boardstudio-web-layout",
+    "boardstudio-web-case",
+    "boardstudio-web-pcb",
+    "boardstudio-web-parts",
+    "boardstudio-web-workspaces",
+}
+LOWER_WEB_CRATES = {
+    "boardstudio-web-ui-model",
+    "boardstudio-web-ui-shared",
+    "boardstudio-web-runtime",
+    "boardstudio-web-host",
+    "boardstudio-web-worker-host",
+    "boardstudio-web-catalogue",
+    "boardstudio-web-layout-core",
+}
+ALLOWED_WORKSPACE_EDGES = {
+    ("boardstudio-web-layout", "boardstudio-web-parts"),
+    ("boardstudio-web-layout", "boardstudio-web-layout-core"),
+    ("boardstudio-web-pcb", "boardstudio-web-parts"),
+}
+
+
+def _check_crate_layer_direction(head: str, tracked: list[str]) -> list[str]:
+    """Enforce normal Cargo dependency and source import direction across web/crates/*."""
+    import tomllib
+
+    violations: list[str] = []
+    # 1. Check normal Cargo dependencies in web/crates/*/Cargo.toml
+    for path in tracked:
+        if not re.fullmatch(r"web/crates/[^/]+/Cargo\.toml", path):
+            continue
+        data = tomllib.loads(git("show", f"{head}:{path}"))
+        pkg_name = data.get("package", {}).get("name", "")
+        normal_deps: set[str] = set()
+        for dep_name, spec in (data.get("dependencies") or {}).items():
+            normal_deps.add(spec.get("package", dep_name) if isinstance(spec, dict) else dep_name)
+        for target_tbl in (data.get("target") or {}).values():
+            if isinstance(target_tbl, dict):
+                for dep_name, spec in (target_tbl.get("dependencies") or {}).items():
+                    normal_deps.add(spec.get("package", dep_name) if isinstance(spec, dict) else dep_name)
+        for dep in sorted(normal_deps):
+            if dep == "boardstudio-web":
+                violations.append(f"{path}: {pkg_name} must not depend on page crate {dep}")
+            elif dep == "boardstudio-web-case" and pkg_name != "boardstudio-web-case":
+                violations.append(f"{path}: forbidden incoming edge to case crate ({pkg_name} -> {dep})")
+            elif pkg_name in LOWER_WEB_CRATES and dep in WORKSPACE_CRATES:
+                violations.append(f"{path}: lower crate {pkg_name} must not depend on workspace crate {dep}")
+            elif pkg_name in WORKSPACE_CRATES and dep in WORKSPACE_CRATES:
+                if (pkg_name, dep) not in ALLOWED_WORKSPACE_EDGES:
+                    violations.append(f"{path}: forbidden workspace-to-workspace edge {pkg_name} -> {dep}")
+
+    # 2. Check source imports across web/crates/*/src/**/*.rs
+    crate_ident_to_pkg = {
+        pkg.replace("-", "_"): pkg for pkg in (WORKSPACE_CRATES | {"boardstudio-web"})
+    }
+    for path in tracked:
+        m = re.match(r"^web/crates/([^/]+)/src/.*\.rs$", path)
+        if not m:
+            continue
+        crate_dir = m.group(1)
+        pkg_name = f"boardstudio-web-{crate_dir}"
+        stripped = _strip_rust_comments_and_strings(git("show", f"{head}:{path}"))
+        for ln, line in enumerate(stripped.splitlines(), 1):
+            if _category(head, path, ln) != "prod_rust":
+                continue
+            if "editor_session::" in line:
+                violations.append(f"{path}:{ln}: upward import into editor_session")
+            for ident, target_pkg in crate_ident_to_pkg.items():
+                if target_pkg == pkg_name:
+                    continue
+                if re.search(rf"\b{re.escape(ident)}::", line):
+                    if target_pkg == "boardstudio-web":
+                        violations.append(f"{path}:{ln}: upward import into {target_pkg}")
+                    elif target_pkg == "boardstudio-web-case":
+                        violations.append(f"{path}:{ln}: forbidden import of {target_pkg} from {pkg_name}")
+                    elif pkg_name in LOWER_WEB_CRATES and target_pkg in WORKSPACE_CRATES:
+                        violations.append(f"{path}:{ln}: lower crate {pkg_name} imports workspace crate {target_pkg}")
+                    elif pkg_name in WORKSPACE_CRATES and target_pkg in WORKSPACE_CRATES:
+                        if (pkg_name, target_pkg) not in ALLOWED_WORKSPACE_EDGES:
+                            violations.append(f"{path}:{ln}: forbidden workspace import {pkg_name} -> {target_pkg}")
+    return violations
+
+
 def compute_diff_stats(
     base: str, head: str
 ) -> tuple[dict[str, tuple[int, int, int]], Counter[str], Counter[str], list[str]]:
@@ -386,6 +470,11 @@ def main() -> int:
     if upward_imports:
         failures.append(f"Upward editor_session imports added in workspace layer: {upward_imports[:3]}")
         print(f"LAYER-DIRECTION FAIL: added upward import(s) into editor_session from workspace layer: {upward_imports[:3]}")
+
+    crate_layer_violations = _check_crate_layer_direction(args.head, tracked)
+    if crate_layer_violations:
+        failures.append(f"Crate layer-direction violations ({len(crate_layer_violations)}): {crate_layer_violations[:3]}")
+        print(f"LAYER-DIRECTION FAIL: crate graph/import violation(s): {crate_layer_violations[:5]}")
 
     print("-" * 74)
     if failures:

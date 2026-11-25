@@ -6,6 +6,11 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "BoardStudio Layout workspace features: the objects tree and matrix tools, outlines, part placement, the layout viewer and findings, the board inspector and the setup guide."
 
+[features]
+# Exposes leaf canvas scene fixtures and render counters for the page WASM test binary.
+# Never enabled in packaged page builds.
+test-support = []
+
 [dependencies]
 boardstudio-application = { path = "../../../application" }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel" }

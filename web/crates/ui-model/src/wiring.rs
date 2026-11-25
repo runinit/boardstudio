@@ -49,6 +49,30 @@ impl PcbWiringSource {
             active_part_id: active_part_id.map(str::to_owned),
         })
     }
+
+    /// Derive the board wiring source for the active board when the scope and
+    /// explicit instance preference are current. Shared by PCB and Export.
+    pub fn for_current_board(
+        model: &boardstudio_application::ReadModel,
+        current_scope: Option<&Scope>,
+        snapshot: &AcceptedSnapshot,
+        instance_selection: crate::state::InstanceSelection,
+    ) -> Option<Self> {
+        current_scope
+            .filter(|scope| {
+                crate::tree::active_board_scope_matches(model, scope)
+                    && instance_selection.is_current(model)
+            })
+            .and_then(|scope| {
+                let board_scope = scope.with_board_only();
+                Self::new(
+                    snapshot,
+                    &board_scope,
+                    scope,
+                    model.selected_part_ids.first().map(String::as_str),
+                )
+            })
+    }
 }
 
 impl PartialEq for PcbWiringSource {

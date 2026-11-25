@@ -1134,3 +1134,442 @@ pub struct ScopedTreeContext {
     pub scope: boardstudio_application::Scope,
     pub context: TreeContext,
 }
+
+/// Snapshot identity attached to an `OutlineVersion` tree selection so the
+/// Layout outline activation handler validates freshness against the live model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutlineVersionActivation {
+    pub token: boardstudio_application::SnapshotToken,
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeSelectRequest {
+    pub scope: boardstudio_application::Scope,
+    pub context: TreeContext,
+    pub mode: boardstudio_application::SelectionMode,
+    pub activate_outline: Option<OutlineVersionActivation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeNudgeRequest {
+    pub scope: boardstudio_application::Scope,
+    pub part_id: String,
+    pub dx: i8,
+    pub dy: i8,
+    pub large_step: bool,
+}
+
+/// The matrix a tree selection belongs to, when it names one.
+pub fn matrix_id_for_context(context: &TreeContext) -> Option<&str> {
+    match context {
+        TreeContext::Matrix { matrix_id }
+        | TreeContext::Row { matrix_id, .. }
+        | TreeContext::Column { matrix_id, .. }
+        | TreeContext::Key { matrix_id, .. } => Some(matrix_id),
+        TreeContext::Component {
+            matrix_id: Some(matrix_id),
+            ..
+        } => Some(matrix_id),
+        _ => None,
+    }
+}
+
+/// Accepted board contours for `board_id` (falling back to single-board legacy contours).
+pub fn accepted_board_contours(
+    snapshot: &boardstudio_application::AcceptedSnapshot,
+    board_id: &str,
+) -> std::rc::Rc<[boardstudio_model::model::Contour]> {
+    let contours = snapshot
+        .scene
+        .board_contours
+        .iter()
+        .find(|board| board.board_id == board_id)
+        .map(|board| board.contours.as_slice())
+        .unwrap_or_else(|| {
+            if snapshot.document.boards.len() == 1 {
+                snapshot.scene.contours.as_slice()
+            } else {
+                &[]
+            }
+        });
+    std::rc::Rc::<[boardstudio_model::model::Contour]>::from(contours.to_vec())
+}
+
+/// The document parts on the active board for canvas bounds and anchor math.
+pub fn board_visible_parts<'a>(document: &'a ProjectDoc, active_board_id: &str) -> Vec<&'a Part> {
+    let board_part_ids: HashSet<&str> = document
+        .boards
+        .iter()
+        .find(|board| board.id == active_board_id)
+        .into_iter()
+        .flat_map(|board| board.part_ids.iter().map(String::as_str))
+        .collect();
+    document
+        .parts
+        .iter()
+        .filter(|part| board_part_ids.contains(part.id.as_str()))
+        .collect()
+}
+
+/// Bounding box of the given parts' positions.
+pub fn visible_positions(visible: &[&Part]) -> Option<(f64, f64, f64, f64)> {
+    let mut points = visible.iter().map(|part| part.pose.at);
+    let first = points.next()?;
+    Some(points.fold(
+        (first.x, first.x, first.y, first.y),
+        |(min_x, max_x, min_y, max_y), point| {
+            (
+                min_x.min(point.x),
+                max_x.max(point.x),
+                min_y.min(point.y),
+                max_y.max(point.y),
+            )
+        },
+    ))
+}
+
+/// Whether a tree context resolves to exactly the selected part: the gate
+/// behind the single-component Position inspector on every 2D surface.
+pub fn selection_is_single_component(
+    model: &boardstudio_application::ReadModel,
+    context: &TreeContext,
+) -> bool {
+    resolve_selection(model, context)
+        .is_some_and(|ids| ids.len() == 1 && model.selected_part_ids.as_slice() == ids.as_slice())
+        && matches!(context, TreeContext::Component { .. })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LayoutSelectionKind {
+    Matrix,
+    Row,
+    Column,
+    #[default]
+    Key,
+    Part,
+}
+
+impl LayoutSelectionKind {
+    pub const ALL: [Self; 5] = [Self::Matrix, Self::Row, Self::Column, Self::Key, Self::Part];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Matrix => "Matrix",
+            Self::Row => "Row",
+            Self::Column => "Column",
+            Self::Key => "Key",
+            Self::Part => "Part",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutSelectionProjection {
+    pub context: TreeContext,
+    pub part_ids: Vec<String>,
+}
+
+pub fn retained_coordinates(
+    current: &TreeContext,
+    anchor: &crate::state::TreeCellAnchor,
+) -> Option<(String, u32, u32)> {
+    let matches = match current {
+        TreeContext::Matrix { matrix_id } => matrix_id == &anchor.matrix_id,
+        TreeContext::Row { matrix_id, row } => matrix_id == &anchor.matrix_id && *row == anchor.row,
+        TreeContext::Column { matrix_id, column } => {
+            matrix_id == &anchor.matrix_id && *column == anchor.column
+        }
+        TreeContext::Key {
+            matrix_id,
+            row,
+            column,
+        } => matrix_id == &anchor.matrix_id && *row == anchor.row && *column == anchor.column,
+        TreeContext::Component {
+            matrix_id: Some(matrix_id),
+            row: Some(row),
+            column: Some(column),
+            ..
+        } => matrix_id == &anchor.matrix_id && *row == anchor.row && *column == anchor.column,
+        _ => false,
+    };
+    matches.then(|| (anchor.matrix_id.clone(), anchor.row, anchor.column))
+}
+
+pub fn part_context(cell_context: TreeContext, part_ids: &[String]) -> Option<TreeContext> {
+    match part_ids {
+        [] => Some(cell_context),
+        [part_id] => Some(TreeContext::Component {
+            part_id: Some(part_id.clone()),
+            matrix_id: None,
+            row: None,
+            column: None,
+            assembly_id: None,
+        }),
+        _ => None,
+    }
+}
+
+/// Convert an existing matrix context to the current Select mode using fresh scene membership.
+pub fn context_for_selection_kind(
+    model: &boardstudio_application::ReadModel,
+    current: &TreeContext,
+    kind: LayoutSelectionKind,
+    retained_cell: Option<&crate::state::TreeCellAnchor>,
+) -> Option<LayoutSelectionProjection> {
+    if kind == LayoutSelectionKind::Part
+        && matches!(
+            current,
+            TreeContext::Component {
+                part_id: Some(_),
+                ..
+            }
+        )
+    {
+        let part_ids = resolve_selection(model, current)?;
+        if part_ids.len() > 1 {
+            return None;
+        }
+        return Some(LayoutSelectionProjection {
+            context: current.clone(),
+            part_ids,
+        });
+    }
+
+    let current_cell = match current {
+        TreeContext::Matrix { matrix_id } => Some((matrix_id.clone(), 0, 0)),
+        TreeContext::Row { matrix_id, row } => Some((matrix_id.clone(), *row, 0)),
+        TreeContext::Column { matrix_id, column } => Some((matrix_id.clone(), 0, *column)),
+        TreeContext::Key {
+            matrix_id,
+            row,
+            column,
+        } => Some((matrix_id.clone(), *row, *column)),
+        TreeContext::Component {
+            matrix_id: Some(matrix_id),
+            row: Some(row),
+            column: Some(column),
+            ..
+        } => Some((matrix_id.clone(), *row, *column)),
+        TreeContext::Component {
+            part_id: Some(part_id),
+            matrix_id: None,
+            ..
+        } => {
+            let anchor = retained_cell?;
+            let key = context_for_cell(model, &anchor.matrix_id, anchor.row, anchor.column)?;
+            let members = resolve_selection(model, &key)?;
+            (members.len() == 1 && members[0] == *part_id).then_some((
+                anchor.matrix_id.clone(),
+                anchor.row,
+                anchor.column,
+            ))
+        }
+        TreeContext::Outline { .. }
+        | TreeContext::OutlineVersion { .. }
+        | TreeContext::Bridge { .. }
+        | TreeContext::MountedModule { .. }
+        | TreeContext::Board { .. }
+        | TreeContext::LayoutGroup { .. }
+        | TreeContext::Component { .. } => None,
+    }?;
+
+    let (matrix_id, base_row, base_column) = current_cell;
+    let (row, column) = retained_cell
+        .and_then(|anchor| retained_coordinates(current, anchor))
+        .filter(|(anchor_matrix, _, _)| anchor_matrix == &matrix_id)
+        .map(|(_, row, column)| (row, column))
+        .unwrap_or((base_row, base_column));
+    let cell_context = context_for_cell(model, &matrix_id, row, column)?;
+    let context = match kind {
+        LayoutSelectionKind::Matrix => TreeContext::Matrix {
+            matrix_id: matrix_id.clone(),
+        },
+        LayoutSelectionKind::Row => TreeContext::Row {
+            matrix_id: matrix_id.clone(),
+            row,
+        },
+        LayoutSelectionKind::Column => TreeContext::Column {
+            matrix_id: matrix_id.clone(),
+            column,
+        },
+        LayoutSelectionKind::Key => cell_context.clone(),
+        LayoutSelectionKind::Part => {
+            let part_ids = resolve_selection(model, &cell_context)?;
+            part_context(cell_context.clone(), &part_ids)?
+        }
+    };
+    let part_ids = resolve_selection(model, &context)?;
+    if kind == LayoutSelectionKind::Part && part_ids.len() > 1 {
+        return None;
+    }
+    Some(LayoutSelectionProjection { context, part_ids })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedTreeCellAnchor {
+    pub owner: crate::state::LayoutOwnerIdentity,
+    pub cell: crate::state::TreeCellAnchor,
+}
+
+pub fn tree_cell_anchor_for_owner(
+    anchor: &std::rc::Rc<std::cell::RefCell<Option<OwnedTreeCellAnchor>>>,
+    owner: &crate::state::LayoutOwnerIdentity,
+) -> Option<crate::state::TreeCellAnchor> {
+    anchor
+        .borrow()
+        .as_ref()
+        .filter(|stored| stored.owner == *owner)
+        .map(|stored| stored.cell.clone())
+}
+
+pub fn update_tree_cell_anchor(
+    anchor: &std::rc::Rc<std::cell::RefCell<Option<OwnedTreeCellAnchor>>>,
+    owner: &crate::state::LayoutOwnerIdentity,
+    model: &boardstudio_application::ReadModel,
+    context: Option<&TreeContext>,
+) {
+    if owner.workspace != crate::Workspace::Layout && owner.workspace != crate::Workspace::Pcb {
+        anchor.borrow_mut().take();
+        return;
+    }
+    let (Some(scope), Some(token), Some(revision), Some(context)) =
+        (owner.scope.as_ref(), owner.token, owner.revision, context)
+    else {
+        anchor.borrow_mut().take();
+        return;
+    };
+    if !active_board_scope_matches(model, scope)
+        || model.accepted.as_ref().is_none_or(|snapshot| {
+            snapshot.token != token || snapshot.document.revision != revision
+        })
+    {
+        anchor.borrow_mut().take();
+        return;
+    }
+    let exact_cell = match context {
+        TreeContext::Key {
+            matrix_id,
+            row,
+            column,
+        }
+        | TreeContext::Component {
+            matrix_id: Some(matrix_id),
+            row: Some(row),
+            column: Some(column),
+            ..
+        } => Some(crate::state::TreeCellAnchor {
+            matrix_id: matrix_id.clone(),
+            row: *row,
+            column: *column,
+        }),
+        _ => None,
+    };
+    if let Some(cell) = exact_cell {
+        if context_for_cell(model, &cell.matrix_id, cell.row, cell.column).is_some() {
+            *anchor.borrow_mut() = Some(OwnedTreeCellAnchor {
+                owner: owner.clone(),
+                cell,
+            });
+            return;
+        }
+        anchor.borrow_mut().take();
+        return;
+    }
+    let retained = tree_cell_anchor_for_owner(anchor, owner);
+    let compatible = retained.as_ref().is_some_and(|cell| {
+        context_for_selection_kind(model, context, LayoutSelectionKind::Key, Some(cell)).is_some()
+    });
+    if !compatible {
+        anchor.borrow_mut().take();
+    }
+}
+
+#[derive(Clone)]
+pub struct AcceptedSource(pub boardstudio_application::AcceptedSnapshot);
+
+impl PartialEq for AcceptedSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.token == other.0.token
+            && self.0.session_epoch == other.0.session_epoch
+            && std::sync::Arc::ptr_eq(&self.0.document, &other.0.document)
+            && std::sync::Arc::ptr_eq(&self.0.scene, &other.0.scene)
+    }
+}
+
+pub fn grouped_part_tree(
+    model: &boardstudio_application::ReadModel,
+    expanded: &BTreeSet<String>,
+) -> Vec<TreeItem> {
+    let Some(snapshot) = model.accepted.as_ref() else {
+        return Vec::new();
+    };
+    let flat = build_pcb_tree(model, expanded);
+    let document = boardstudio_application::resolved_document(&snapshot.document);
+    let mut result: Vec<_> = flat
+        .iter()
+        .filter(|row| row.kind != TreeKind::Component)
+        .cloned()
+        .collect();
+    let mut groups = std::collections::BTreeMap::<&str, Vec<TreeItem>>::new();
+    for mut row in flat
+        .into_iter()
+        .filter(|row| row.kind == TreeKind::Component)
+    {
+        let definition = row
+            .primary_id
+            .as_ref()
+            .and_then(|id| document.parts.iter().find(|part| &part.id == id))
+            .and_then(|part| {
+                document
+                    .definitions
+                    .iter()
+                    .find(|definition| definition.id == part.definition_id)
+            });
+        let category = definition.map_or("Other", |definition| {
+            let name = format!("{} {}", definition.id, definition.name).to_lowercase();
+            match definition.kind {
+                boardstudio_model::model::PartKind::Switch => "Switches",
+                boardstudio_model::model::PartKind::Controller => "MCUs",
+                boardstudio_model::model::PartKind::Encoder => "Encoders",
+                boardstudio_model::model::PartKind::Connector => "Connectors",
+                _ if name.contains("diode") => "Diodes",
+                _ if name.contains("led") => "LEDs",
+                _ => "Other",
+            }
+        });
+        row.level = 2;
+        groups.entry(category).or_default().push(row);
+    }
+    for name in [
+        "Switches",
+        "MCUs",
+        "Diodes",
+        "LEDs",
+        "Encoders",
+        "Connectors",
+        "Other",
+    ] {
+        let Some(mut rows) = groups.remove(name) else {
+            continue;
+        };
+        rows.sort_by(|a, b| a.label.cmp(&b.label));
+        let id = format!("category:{name}");
+        let open = expanded.contains(&id);
+        result.push(TreeItem {
+            id,
+            label: name.into(),
+            detail: Some(format!("{} parts", rows.len())),
+            level: 1,
+            kind: TreeKind::Components,
+            context: None,
+            expanded: Some(open),
+            primary_id: None,
+            expandable: true,
+        });
+        if open {
+            result.extend(rows);
+        }
+    }
+    result
+}

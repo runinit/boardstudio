@@ -49,24 +49,7 @@ fn apply_member_overrides(definition: &mut PartDefinition, member: &AssemblyMemb
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MatrixPresetId {
-    MxSolder,
-    MxHotswap,
-    ChocSolder,
-    ChocHotswap,
-    MxRgb,
-    ChocRgb,
-    MxHotswapRgb,
-    ChocHotswapRgb,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SwitchOrientation {
-    #[default]
-    South,
-    North,
-}
+pub use boardstudio_web_ui_model::handoffs::{MatrixPresetId, SwitchOrientation};
 
 #[derive(Clone, Copy)]
 pub struct Preset {

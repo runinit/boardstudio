@@ -18,6 +18,231 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FocusedFinding {
+    pub scope: Scope,
+    pub token: SnapshotToken,
+    pub revision: u64,
+    pub finding_id: String,
+    pub navigation_id: u64,
+}
+
+pub fn next_navigation_id(current: Option<&FocusedFinding>) -> u64 {
+    current.map_or(0, |focused| focused.navigation_id.wrapping_add(1))
+}
+
+pub fn is_current_finding(
+    finding: &FocusedFinding,
+    workspace: Workspace,
+    scope: Option<&Scope>,
+    token: Option<SnapshotToken>,
+    revision: Option<u64>,
+    active_board_id: &str,
+) -> bool {
+    workspace == Workspace::Layout
+        && scope == Some(&finding.scope)
+        && token == Some(finding.token)
+        && revision == Some(finding.revision)
+        && active_board_id == finding.scope.board_id
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutFindingSource {
+    pub workspace: Workspace,
+    pub scope: Scope,
+    pub token: SnapshotToken,
+    pub revision: u64,
+    pub generation: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutFindingRequest {
+    pub source: LayoutFindingSource,
+    pub finding: Finding,
+    pub target: FindingNavigationTarget,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutFindingReturnTarget {
+    pub owner: crate::state::LayoutOwnerIdentity,
+    pub selection: crate::tree::ScopedTreeContext,
+    pub destination: TreeContext,
+}
+
+pub fn layout_findings_for_display(
+    accepted: &[Finding],
+    preview: Option<&[Finding]>,
+) -> Vec<Finding> {
+    let mut findings = accepted.to_vec();
+    findings.extend(
+        preview
+            .into_iter()
+            .flatten()
+            .filter(|f| f.id.starts_with("preview:electrical:"))
+            .cloned(),
+    );
+    findings
+}
+
+pub fn layout_finding_context(
+    model: &boardstudio_application::ReadModel,
+    target: &FindingNavigationTarget,
+) -> Option<TreeContext> {
+    match target {
+        FindingNavigationTarget::Part { part_id, .. } => {
+            crate::tree::component_context_for_finding_part(model, part_id)
+        }
+        FindingNavigationTarget::Matrix { matrix_id, .. } => Some(TreeContext::Matrix {
+            matrix_id: matrix_id.clone(),
+        }),
+        FindingNavigationTarget::Outline { board_id }
+        | FindingNavigationTarget::Board { board_id } => Some(TreeContext::Outline {
+            board_id: board_id.clone(),
+        }),
+        FindingNavigationTarget::Body { .. } | FindingNavigationTarget::MechanicalLayer { .. } => {
+            None
+        }
+    }
+}
+
+pub fn source_matches_layout_owner(
+    source: &LayoutFindingSource,
+    owner: &crate::state::LayoutOwnerIdentity,
+    allow_board_hop: bool,
+) -> bool {
+    owner.workspace
+        == if allow_board_hop {
+            Workspace::Layout
+        } else {
+            source.workspace
+        }
+        && owner.token == Some(source.token)
+        && owner.revision == Some(source.revision)
+        && owner.scope.as_ref().is_some_and(|scope| {
+            scope.session_epoch == source.scope.session_epoch
+                && scope.document_id == source.scope.document_id
+                && (allow_board_hop
+                    || (scope.board_id == source.scope.board_id
+                        && scope.scope_epoch == source.scope.scope_epoch))
+        })
+}
+
+pub fn layout_finding_is_live(
+    model: &boardstudio_application::ReadModel,
+    request: &LayoutFindingRequest,
+    destination_board: &str,
+) -> bool {
+    let Some(snapshot) = model.accepted.as_ref() else {
+        return false;
+    };
+    if !presented_findings(&snapshot.scene.findings, &snapshot.document)
+        .iter()
+        .any(|finding| finding == &request.finding)
+        || finding_navigation_target(&request.finding, &snapshot.document).as_ref()
+            != Some(&request.target)
+        || target_board_id(&request.target) != destination_board
+    {
+        return false;
+    }
+    snapshot
+        .document
+        .boards
+        .iter()
+        .any(|board| board.id == destination_board)
+        && target_has_live_layout_destination(&request.target, &snapshot.document)
+}
+
+pub fn layout_finding_return_is_current(
+    model: &boardstudio_application::ReadModel,
+    owner: &crate::state::LayoutOwnerIdentity,
+    current_selection: Option<&crate::tree::ScopedTreeContext>,
+    target: &LayoutFindingReturnTarget,
+) -> bool {
+    if owner != &target.owner || owner.workspace != Workspace::Layout {
+        return false;
+    }
+    let Some(scope) = owner.scope.as_ref() else {
+        return false;
+    };
+    let saved_selection_is_live =
+        crate::tree::selection_context_is_current(model, scope, &target.selection.context)
+            && match &target.selection.context {
+                TreeContext::Component {
+                    part_id: Some(_), ..
+                } => crate::tree::resolve_selection(model, &target.selection.context)
+                    .is_some_and(|part_ids| !part_ids.is_empty()),
+                _ => true,
+            };
+    target.selection.scope == *scope
+        && saved_selection_is_live
+        && current_selection.is_some_and(|selected| {
+            selected.scope == *scope
+                && selected.context == target.destination
+                && crate::tree::selection_context_is_current(model, scope, &selected.context)
+        })
+}
+
+/// Selected authored case body (shared between Case workspace and cross-route finding navigation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodySelection {
+    pub scope: Scope,
+    pub body_id: String,
+}
+
+/// Selected generated mechanical layer (shared between Case workspace and finding navigation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerSelection {
+    pub scope: Scope,
+    pub id: String,
+    pub focus: Option<(SnapshotToken, u64)>,
+}
+
+/// Project-scoped Case body/layer target signals shared with finding navigation
+/// without introducing a `ui-shared -> case` dependency.
+#[derive(Clone, Copy)]
+pub struct CaseTargetSelection {
+    pub body: Signal<Option<BodySelection>>,
+    pub layer: Signal<Option<LayerSelection>>,
+}
+
+impl CaseTargetSelection {
+    pub fn layer_id(self, scope: &Scope) -> String {
+        self.layer
+            .read()
+            .as_ref()
+            .filter(|selection| &selection.scope == scope)
+            .map(|selection| selection.id.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn select_layer(mut self, scope: Scope, id: String) {
+        self.layer.set(Some(LayerSelection {
+            scope,
+            id,
+            focus: None,
+        }));
+    }
+
+    pub fn focus_layer(mut self, scope: Scope, token: SnapshotToken, revision: u64, id: String) {
+        self.layer.set(Some(LayerSelection {
+            scope,
+            id,
+            focus: Some((token, revision)),
+        }));
+    }
+
+    pub fn clear_layer_for_scope(mut self, scope: &Scope) {
+        if self
+            .layer
+            .read()
+            .as_ref()
+            .is_some_and(|selection| &selection.scope == scope)
+        {
+            self.layer.set(None);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
     Layout(TreeContext),
     CaseLayer(String),

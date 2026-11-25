@@ -3,12 +3,8 @@
 //! The production toolbar (wasm) delegates to this module so the same
 //! predicates run under `cargo test` without a browser.
 
-use boardstudio_application::ReadModel;
 use boardstudio_model::model::Vec2;
-use boardstudio_web_ui_model::state::{LayoutSnapSettings, TreeCellAnchor};
-use boardstudio_web_ui_model::tree::{self, TreeContext};
-
-use super::layout_selection_kind::LayoutSelectionKind;
+use boardstudio_web_ui_model::state::LayoutSnapSettings;
 
 pub const DEFAULT_PITCH_MM: f64 = 19.05;
 
@@ -116,148 +112,9 @@ fn finite_positive(value: f64) -> Option<f64> {
     (value.is_finite() && value > 0.0).then_some(value)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LayoutSelectionProjection {
-    pub context: TreeContext,
-    pub part_ids: Vec<String>,
-}
-
-pub fn retained_coordinates(
-    current: &TreeContext,
-    anchor: &TreeCellAnchor,
-) -> Option<(String, u32, u32)> {
-    let matches = match current {
-        TreeContext::Matrix { matrix_id } => matrix_id == &anchor.matrix_id,
-        TreeContext::Row { matrix_id, row } => matrix_id == &anchor.matrix_id && *row == anchor.row,
-        TreeContext::Column { matrix_id, column } => {
-            matrix_id == &anchor.matrix_id && *column == anchor.column
-        }
-        TreeContext::Key {
-            matrix_id,
-            row,
-            column,
-        } => matrix_id == &anchor.matrix_id && *row == anchor.row && *column == anchor.column,
-        TreeContext::Component {
-            matrix_id: Some(matrix_id),
-            row: Some(row),
-            column: Some(column),
-            ..
-        } => matrix_id == &anchor.matrix_id && *row == anchor.row && *column == anchor.column,
-        _ => false,
-    };
-    matches.then(|| (anchor.matrix_id.clone(), anchor.row, anchor.column))
-}
-
-pub fn part_context(cell_context: TreeContext, part_ids: &[String]) -> Option<TreeContext> {
-    match part_ids {
-        [] => Some(cell_context),
-        [part_id] => Some(TreeContext::Component {
-            part_id: Some(part_id.clone()),
-            matrix_id: None,
-            row: None,
-            column: None,
-            assembly_id: None,
-        }),
-        _ => None,
-    }
-}
-
-/// Convert an existing matrix context to the current Select mode using fresh scene membership.
-/// `None` means the current context cannot be converted; empty `part_ids` is valid for an empty cell.
-pub fn context_for_selection_kind(
-    model: &ReadModel,
-    current: &TreeContext,
-    kind: LayoutSelectionKind,
-    retained_cell: Option<&TreeCellAnchor>,
-) -> Option<LayoutSelectionProjection> {
-    if kind == LayoutSelectionKind::Part
-        && matches!(
-            current,
-            TreeContext::Component {
-                part_id: Some(_),
-                ..
-            }
-        )
-    {
-        let part_ids = tree::resolve_selection(model, current)?;
-        if part_ids.len() > 1 {
-            return None;
-        }
-        return Some(LayoutSelectionProjection {
-            context: current.clone(),
-            part_ids,
-        });
-    }
-
-    let current_cell = match current {
-        TreeContext::Matrix { matrix_id } => Some((matrix_id.clone(), 0, 0)),
-        TreeContext::Row { matrix_id, row } => Some((matrix_id.clone(), *row, 0)),
-        TreeContext::Column { matrix_id, column } => Some((matrix_id.clone(), 0, *column)),
-        TreeContext::Key {
-            matrix_id,
-            row,
-            column,
-        } => Some((matrix_id.clone(), *row, *column)),
-        TreeContext::Component {
-            matrix_id: Some(matrix_id),
-            row: Some(row),
-            column: Some(column),
-            ..
-        } => Some((matrix_id.clone(), *row, *column)),
-        TreeContext::Component {
-            part_id: Some(part_id),
-            matrix_id: None,
-            ..
-        } => {
-            let anchor = retained_cell?;
-            let key = tree::context_for_cell(model, &anchor.matrix_id, anchor.row, anchor.column)?;
-            let members = tree::resolve_selection(model, &key)?;
-            (members.len() == 1 && members[0] == *part_id).then_some((
-                anchor.matrix_id.clone(),
-                anchor.row,
-                anchor.column,
-            ))
-        }
-        TreeContext::Outline { .. }
-        | TreeContext::OutlineVersion { .. }
-        | TreeContext::Bridge { .. }
-        | TreeContext::MountedModule { .. }
-        | TreeContext::Board { .. }
-        | TreeContext::LayoutGroup { .. }
-        | TreeContext::Component { .. } => None,
-    }?;
-
-    let (matrix_id, base_row, base_column) = current_cell;
-    let (row, column) = retained_cell
-        .and_then(|anchor| retained_coordinates(current, anchor))
-        .filter(|(anchor_matrix, _, _)| anchor_matrix == &matrix_id)
-        .map(|(_, row, column)| (row, column))
-        .unwrap_or((base_row, base_column));
-    let cell_context = tree::context_for_cell(model, &matrix_id, row, column)?;
-    let context = match kind {
-        LayoutSelectionKind::Matrix => TreeContext::Matrix {
-            matrix_id: matrix_id.clone(),
-        },
-        LayoutSelectionKind::Row => TreeContext::Row {
-            matrix_id: matrix_id.clone(),
-            row,
-        },
-        LayoutSelectionKind::Column => TreeContext::Column {
-            matrix_id: matrix_id.clone(),
-            column,
-        },
-        LayoutSelectionKind::Key => cell_context.clone(),
-        LayoutSelectionKind::Part => {
-            let part_ids = tree::resolve_selection(model, &cell_context)?;
-            part_context(cell_context.clone(), &part_ids)?
-        }
-    };
-    let part_ids = tree::resolve_selection(model, &context)?;
-    if kind == LayoutSelectionKind::Part && part_ids.len() > 1 {
-        return None;
-    }
-    Some(LayoutSelectionProjection { context, part_ids })
-}
+pub use boardstudio_web_ui_model::tree::{
+    LayoutSelectionProjection, context_for_selection_kind, part_context, retained_coordinates,
+};
 
 pub const SNAP_STEPS: [(f64, &str, &str); 8] = [
     (0.0, "0", "Off"),
@@ -281,6 +138,8 @@ pub fn snap_label(fraction: f64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boardstudio_web_ui_model::state::TreeCellAnchor;
+    use boardstudio_web_ui_model::tree::TreeContext;
 
     #[test]
     fn retained_cell_survives_key_row_column_and_key_mode_changes() {

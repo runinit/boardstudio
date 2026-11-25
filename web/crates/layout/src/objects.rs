@@ -191,14 +191,7 @@ pub struct TreeSelectRequest {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeNudgeRequest {
-    pub scope: Scope,
-    pub part_id: String,
-    pub dx: i8,
-    pub dy: i8,
-    pub large_step: bool,
-}
+pub use boardstudio_web_ui_model::tree::TreeNudgeRequest;
 
 #[cfg(target_arch = "wasm32")]
 pub fn resolve_selection(model: &ReadModel, context: &TreeContext) -> Option<Vec<String>> {

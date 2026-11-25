@@ -79,14 +79,7 @@ fn PartsCatalogueCategory(label: String, reveal: bool, children: Element) -> Ele
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum MatrixPlacementSource {
-    Preset(MatrixPresetId),
-    Assembly {
-        assembly: boardstudio_model::model::AssemblyDefinition,
-        definitions: Vec<boardstudio_model::model::PartDefinition>,
-    },
-}
+pub use boardstudio_web_ui_model::handoffs::MatrixPlacementSource;
 
 pub use assembly_editor::SwitchOrientation;
 pub use assembly_editor::matrix_with_assembly;

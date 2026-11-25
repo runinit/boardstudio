@@ -1,45 +1,8 @@
-//! Private guide presentation transitions, independent of browser storage.
-
-/// Reconcile only accepted name changes; unrelated renders must preserve typing.
-pub fn accepted_name_change(
-    previous: Option<&(String, String)>,
-    current: &(String, String),
-) -> Option<(String, String)> {
-    previous
-        .is_none_or(|previous| previous != current)
-        .then(|| current.clone())
-}
-
-#[derive(Clone, Copy)]
-pub enum GuideReveal {
-    Guide,
-    Settings,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct PanelReveal {
-    pub objects_open: bool,
-    pub inspector_open: bool,
-    pub pin_objects: bool,
-    pub pin_inspector: bool,
-}
-
-pub fn panel_reveal(intent: GuideReveal, compact: bool) -> PanelReveal {
-    match intent {
-        GuideReveal::Guide => PanelReveal {
-            objects_open: true,
-            inspector_open: false,
-            pin_objects: !compact,
-            pin_inspector: false,
-        },
-        GuideReveal::Settings => PanelReveal {
-            objects_open: !compact,
-            inspector_open: true,
-            pin_objects: false,
-            pin_inspector: !compact,
-        },
-    }
-}
+//! Private guide presentation transitions, re-exported from `ui-model::setup_guide`.
+pub use boardstudio_web_ui_model::setup_guide::{
+    CreationSettlement, GuideReveal, PanelReveal, accepted_name_change, creation_settlement,
+    panel_reveal,
+};
 
 #[cfg(test)]
 mod tests {
@@ -80,31 +43,6 @@ mod tests {
         assert!(!panel_reveal(GuideReveal::Guide, false).pin_inspector);
         assert!(panel_reveal(GuideReveal::Settings, false).pin_inspector);
         assert!(!panel_reveal(GuideReveal::Settings, false).pin_objects);
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum CreationSettlement {
-    Wait,
-    Reveal,
-    Retire,
-}
-
-/// Called only after this creation's exact Completed outcome has arrived.
-pub fn creation_settlement(
-    project_id: &str,
-    accepted_project_id: Option<&str>,
-    saved_and_ready: bool,
-) -> CreationSettlement {
-    let Some(accepted_project_id) = accepted_project_id else {
-        return CreationSettlement::Retire;
-    };
-    if accepted_project_id != project_id {
-        CreationSettlement::Retire
-    } else if saved_and_ready {
-        CreationSettlement::Reveal
-    } else {
-        CreationSettlement::Wait
     }
 }
 

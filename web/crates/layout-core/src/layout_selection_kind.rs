@@ -1,26 +1,2 @@
-//! The Layout selection kinds the command pill switches between. Plain logic: compiled
-//! natively so the transform tool activation rules can be unit tested.
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LayoutSelectionKind {
-    Matrix,
-    Row,
-    Column,
-    #[default]
-    Key,
-    Part,
-}
-
-impl LayoutSelectionKind {
-    pub const ALL: [Self; 5] = [Self::Matrix, Self::Row, Self::Column, Self::Key, Self::Part];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Matrix => "Matrix",
-            Self::Row => "Row",
-            Self::Column => "Column",
-            Self::Key => "Key",
-            Self::Part => "Part",
-        }
-    }
-}
+//! The Layout selection kinds the command pill switches between.
+pub use boardstudio_web_ui_model::tree::LayoutSelectionKind;

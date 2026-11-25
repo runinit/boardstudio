@@ -21,6 +21,29 @@ mod policy;
 #[derive(Clone, Copy)]
 pub struct RequestedWorkspacePanel(pub Signal<Option<Workspace>>);
 
+/// Project-scoped persisted settings for the Objects and Inspector dock panels.
+#[derive(Clone, Copy)]
+pub struct WorkspacePanelSettings {
+    pub objects: Signal<PanelSettings>,
+    pub inspector: Signal<PanelSettings>,
+}
+
+pub fn is_compact_viewport() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(width < 980px)").ok().flatten())
+        .is_some_and(|q| q.matches())
+}
+
+pub fn pin_inspector_on_desktop(mut settings: Signal<PanelSettings>) {
+    if !is_compact_viewport() {
+        let mut cur = settings();
+        if cur.mode != PanelMode::Pinned {
+            cur.mode = PanelMode::Pinned;
+            settings.set(cur);
+        }
+    }
+}
+
 /// Apply ordinary workspace panel defaults without overriding an explicit reveal.
 pub fn apply_workspace_panel_defaults(
     workspace: Workspace,

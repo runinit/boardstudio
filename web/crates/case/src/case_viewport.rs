@@ -27,18 +27,7 @@ use dioxus::prelude::*;
 use mechanical_settings::MechanicalSettingsProps as Settings;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
-#[derive(Clone, PartialEq)]
-pub struct BodySelection {
-    pub scope: Scope,
-    pub body_id: String,
-}
-
-#[derive(Clone, PartialEq)]
-pub struct LayerSelection {
-    scope: Scope,
-    id: String,
-    focus: Option<(SnapshotToken, u64)>,
-}
+pub use boardstudio_web_ui_model::finding_navigation::{BodySelection, LayerSelection};
 
 #[derive(Clone, Copy)]
 pub struct CaseSelection {

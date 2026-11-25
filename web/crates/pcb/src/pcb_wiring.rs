@@ -3,9 +3,7 @@
 //! The inspector is one declarative component: every control commits a
 //! plain board/part edit synchronously through `Runtime::commit`, and each
 //! resolver revalidates against the accepted document it receives.
-use boardstudio_application::{
-    AcceptedSnapshot, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
-};
+use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
 use boardstudio_core_mechanical::electrical::{ElectricalMode, ElectricalPlan};
 
 /// Shared outer section shell for the wiring panels.
@@ -19,7 +17,6 @@ use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::spinner::Spinner;
 use dioxus::prelude::*;
-use std::rc::Rc;
 
 pub use boardstudio_web_ui_model::wiring::{PcbWiringResolution, PcbWiringSource};
 
@@ -650,106 +647,4 @@ pub fn wiring_resolution_notice(
     }
 }
 
-/// One wiring solve shared by the PCB, Keymap and Export workspaces and the
-/// Setup Guide. The signal lives at the editor-session lifetime so opening
-/// the guide never starts a second solve for the same accepted plan.
-#[derive(Clone, Copy)]
-pub struct SharedPcbWiring {
-    pub resolution_signal: Signal<PcbWiringResolution>,
-    pub on_resolve: Callback<()>,
-}
-
-impl SharedPcbWiring {
-    /// The resolution current for the runtime's accepted plan, or
-    /// [`PcbWiringResolution::Idle`]. A disabled read never touches the
-    /// signal, so callers that only sometimes need wiring (the Setup Guide
-    /// inside the editor session) stay unsubscribed while disabled. The
-    /// shared hook itself never reads the signal in its render body; only
-    /// consumers calling this method subscribe.
-    pub fn current_resolution(&self, runtime: &Runtime, enabled: bool) -> PcbWiringResolution {
-        if !enabled {
-            return PcbWiringResolution::Idle;
-        }
-        let identity = current_input(runtime).map(|(identity, _, _)| identity);
-        let visible = (self.resolution_signal)();
-        match &visible {
-            PcbWiringResolution::Current {
-                identity: resolved, ..
-            }
-            | PcbWiringResolution::Failed {
-                identity: resolved, ..
-            } if Some(resolved) == identity.as_ref() => visible,
-            _ => PcbWiringResolution::Idle,
-        }
-    }
-}
-
-pub fn use_pcb_wiring_shared(runtime: Rc<Runtime>, enabled: bool) -> SharedPcbWiring {
-    let app = boardstudio_web_ui_model::store::use_app_store();
-    let identity = enabled
-        .then(|| {
-            let _ = app.document.read();
-            let _ = app.scope.read();
-            let _ = app.snapshot_meta.read();
-            current_input(&runtime)
-        })
-        .flatten()
-        .map(|(identity, _, _)| identity);
-    let mut resolution = use_signal(|| PcbWiringResolution::Idle);
-    let resolve = use_callback(move |()| {
-        if enabled {
-            resolution.set(resolve_current_plan(&runtime));
-        }
-    });
-    use_effect(use_reactive((&identity,), move |_| resolve.call(())));
-    SharedPcbWiring {
-        resolution_signal: resolution,
-        on_resolve: resolve,
-    }
-}
-
-fn resolve_current_plan(runtime: &Runtime) -> PcbWiringResolution {
-    let Some((identity, accepted, scope)) = current_input(runtime) else {
-        return PcbWiringResolution::Idle;
-    };
-    match runtime.resolve_electrical_preview(accepted, scope) {
-        Ok(plan) => PcbWiringResolution::Current {
-            identity,
-            plan: Rc::new(plan),
-        },
-        Err(message) => PcbWiringResolution::Failed { identity, message },
-    }
-}
-
-fn current_input(runtime: &Runtime) -> Option<(WiringPlanIdentity, AcceptedSnapshot, Scope)> {
-    let model = runtime.model();
-    if matches!(
-        model.lifecycle,
-        Lifecycle::Empty | Lifecycle::Closing | Lifecycle::Closed
-    ) {
-        return None;
-    }
-    let accepted = model.accepted?;
-    // The electrical preview is a board plan with React's instanceId=null. Normalize away a
-    // physical-instance selection so Case/Layout instance changes don't churn the board query.
-    // `with_board_only` keeps `scope_epoch` intact for `snapshot_current` validation.
-    let scope = runtime.scope()?.with_board_only();
-    if scope.session_epoch != accepted.session_epoch
-        || scope.document_id != accepted.document.id
-        || model.active_board_id != scope.board_id
-        || accepted.scene.revision != accepted.document.revision
-        || !accepted
-            .document
-            .boards
-            .iter()
-            .any(|board| board.id == scope.board_id)
-    {
-        return None;
-    }
-    let identity = WiringPlanIdentity {
-        scope: scope.clone(),
-        token: accepted.token,
-        revision: accepted.document.revision,
-    };
-    Some((identity, accepted, scope))
-}
+pub use boardstudio_web_ui_shared::pcb_wiring::{SharedPcbWiring, use_pcb_wiring_shared};

@@ -13,10 +13,13 @@ pub(crate) use boardstudio_web_runtime::case_generation_lifecycle;
 pub(crate) use boardstudio_web_runtime::runtime;
 
 pub mod finding_navigation;
+pub mod handoffs;
 pub mod instance_selection;
 pub mod owner;
 pub use owner::ScopedOwner;
+pub mod physical_setup;
 pub mod scope_transition;
+pub mod setup_guide;
 pub mod spacing_ghost;
 pub mod split_focus;
 pub mod state;
