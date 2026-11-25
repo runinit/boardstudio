@@ -8,7 +8,10 @@ use crate::component_offset::{
 pub use crate::inspector_types::{
     LayoutComponentInspectorOwner, LayoutComponentInspectorProjection,
 };
-use crate::objects::{LayoutInspectorTab, LayoutWorkspaceState};
+use crate::objects::{
+    ComponentInspectorDraftEntry, ComponentInspectorDraftOwner, LayoutInspectorTab,
+    LayoutWorkspaceState,
+};
 use boardstudio_application::Scope;
 use boardstudio_model::model::{
     Constraint, ConstraintRelation, Follow, HalfExceptionState, MirrorAxis, OffsetAxes,
@@ -29,8 +32,6 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-
-type InspectorOwnerIdentity = (boardstudio_application::Scope, u64, String, Vec<String>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutComponentInspectorOwnerKey {
@@ -180,30 +181,37 @@ mod mirror;
 mod outline;
 mod properties;
 
-// The command dispatcher also writes these text signals after a synchronous commit.
-fn use_component_draft(owner: &InspectorOwnerIdentity, accepted: String, mut text: Signal<String>) {
-    let mut baseline = use_hook(|| CopyValue::new(None::<(InspectorOwnerIdentity, String)>));
-    let mut previous = baseline.write();
-    if previous
-        .as_ref()
-        .is_some_and(|(key, value)| key == owner && value == &accepted)
-    {
-        return;
-    }
-    let adopt = previous.as_ref().is_none_or(|(key, value)| {
-        let draft = text.peek();
-        DraftField {
-            owner: key,
-            accepted_baseline: value,
-            draft: &draft,
-        }
-        .display_value(owner, &accepted)
-            != draft.as_str()
-    });
-    if adopt && *text.peek() != accepted {
-        text.set(accepted.clone());
-    }
-    *previous = Some((owner.clone(), accepted));
+/// Owner-tagged margin draft wiring for the outline section: the entry signal,
+/// the current owner identity for tagging commits, and the derived display
+/// string.
+#[derive(Clone, Copy)]
+struct MarginDraft<'a> {
+    signal: Signal<Option<ComponentInspectorDraftEntry>>,
+    identity: &'a ComponentInspectorDraftOwner,
+    display: &'a str,
+}
+
+/// Purely derive the displayed string for one draft field: a dirty entry tagged
+/// with the current owner shows its text, anything else (no entry, a clean
+/// entry, or an entry from a previous owner) shows the accepted value. Zero
+/// signal writes during render; the dispatcher clears the entry on commit.
+fn draft_display(
+    entry: &Option<ComponentInspectorDraftEntry>,
+    owner: &ComponentInspectorDraftOwner,
+    accepted: &str,
+) -> String {
+    entry.as_ref().map_or_else(
+        || accepted.to_owned(),
+        |entry| {
+            DraftField {
+                owner: &entry.owner,
+                accepted_baseline: &entry.baseline,
+                draft: &entry.text,
+            }
+            .display_value(owner, accepted)
+            .to_owned()
+        },
+    )
 }
 
 #[component]
@@ -217,16 +225,12 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
     // Selection lifetime is independent from the accepted snapshot. A newer
     // accepted revision must refresh action admission without discarding
     // unrelated dirty fields or the user's selected Inspector tab.
-    let identity = (
+    let identity: ComponentInspectorDraftOwner = (
         owner.scope.clone(),
         owner.context_generation,
         owner.part_id.clone(),
         owner.selected_part_ids.clone(),
     );
-    let mut latest_capture = use_signal(|| owner.clone());
-    if *latest_capture.peek() != owner {
-        latest_capture.set(owner);
-    }
     let mut tab = layout_state.inspector_tab();
     let drafts = layout_state.component_inspector();
     let mut x = drafts.x;
@@ -241,65 +245,91 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
     let error = drafts.error;
     let initial_position = projection.position;
     let initial_outline = projection.outline.clone();
-    use_component_draft(&identity, format!("{:.2}", initial_position.x), x);
-    use_component_draft(&identity, format!("{:.2}", initial_position.y), y);
-    use_component_draft(
-        &identity,
-        initial_outline
-            .margin
-            .map(|v| v.to_string())
-            .unwrap_or_default(),
-        margin,
-    );
+    let accepted_x = format!("{:.2}", initial_position.x);
+    let accepted_y = format!("{:.2}", initial_position.y);
+    let accepted_margin = initial_outline
+        .margin
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let x_display = draft_display(&x(), &identity, &accepted_x);
+    let y_display = draft_display(&y(), &identity, &accepted_y);
+    let margin_display = draft_display(&margin(), &identity, &accepted_margin);
     let mut position_error = error;
+    // Non-reactive commit context: refreshing a CopyValue during render never
+    // schedules an update, and keeps the commit closure Copy so both position
+    // fields can own it.
+    let mut commit_context = use_hook(|| {
+        CopyValue::new((
+            identity.clone(),
+            accepted_x.clone(),
+            accepted_y.clone(),
+            owner.clone(),
+        ))
+    });
+    commit_context.set((
+        identity.clone(),
+        accepted_x.clone(),
+        accepted_y.clone(),
+        owner.clone(),
+    ));
+    let commit_action = props.on_action;
     let commit_position = move |axis, value: f64| {
+        let (owner_identity, baseline_x, baseline_y, action_owner) = commit_context.read().clone();
         let draft = value.to_string();
+        let baseline = match axis {
+            ComponentPositionAxis::X => baseline_x,
+            ComponentPositionAxis::Y => baseline_y,
+        };
+        let entry = Some(ComponentInspectorDraftEntry {
+            owner: owner_identity,
+            baseline,
+            text: draft.clone(),
+        });
         match axis {
-            ComponentPositionAxis::X => x.set(draft.clone()),
-            ComponentPositionAxis::Y => y.set(draft.clone()),
+            ComponentPositionAxis::X => x.set(entry),
+            ComponentPositionAxis::Y => y.set(entry),
         }
         position_error.set(None);
-        props
-            .on_action
-            .call(LayoutComponentInspectorAction::SetPosition {
-                owner: latest_capture(),
-                axis,
-                value,
-                submitted_draft: draft,
-            });
+        commit_action.call(LayoutComponentInspectorAction::SetPosition {
+            owner: action_owner,
+            axis,
+            value,
+            submitted_draft: draft,
+        });
     };
     let group_selection = projection.selection_count > 1;
     let mirrors = mirror::mirror_controls(
         &projection,
-        latest_capture,
+        owner.clone(),
         props.on_action,
         mirror_section_open,
     );
-    let anchors = anchor::use_anchor_controls(&projection, latest_capture, props.on_action, error);
+    let anchors = anchor::use_anchor_controls(&projection, owner.clone(), props.on_action, error);
     let outline = outline::outline_controls(
         &projection,
-        latest_capture,
+        owner.clone(),
         props.on_action,
         outline_section_open,
-        margin,
         error,
+        MarginDraft {
+            signal: margin,
+            identity: &identity,
+            display: &margin_display,
+        },
     );
     let (constraint, mut reset_constraint) = constraint::use_constraint_controls(
         &projection,
         &identity,
-        latest_capture,
+        owner.clone(),
         props.on_action,
         error,
     );
+    // Clearing the tagged entries falls back to the accepted values with zero
+    // render-time writes.
     let reset_properties_drafts = move || {
-        x.set(format!("{:.2}", initial_position.x));
-        y.set(format!("{:.2}", initial_position.y));
-        margin.set(
-            initial_outline
-                .margin
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-        );
+        x.set(None);
+        y.set(None);
+        margin.set(None);
         reset_constraint();
     };
     rsx! {
@@ -368,13 +398,18 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                             properties::layout_assignment(
                                 &projection,
                                 layout_choice,
-                                latest_capture,
+                                owner.clone(),
                                 props.on_action,
                             )
                         }
                     }
                     {anchors}
-                    {properties::position_fields(&projection, commit_position)}
+                    {properties::position_fields(
+                        &projection,
+                        &x_display,
+                        &y_display,
+                        commit_position,
+                    )}
                     if !group_selection {
                         {outline}
                         {constraint}
@@ -392,10 +427,11 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                         button_type: "button",
                         onclick: {
                             let action = props.on_action;
+                            let owner = owner.clone();
                             move |_| {
                                 action
                                     .call(LayoutComponentInspectorAction::NavigateElectrical {
-                                        owner: latest_capture(),
+                                        owner: owner.clone(),
                                     })
                             }
                         },

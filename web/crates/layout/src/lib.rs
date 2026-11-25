@@ -70,12 +70,4 @@ pub mod setup_guide;
 
 /// Distinguish a return to a previous owner from the original editing session.
 #[cfg(any(target_arch = "wasm32", test))]
-fn use_owner_generation<K: PartialEq + Clone + 'static>(key: &K) -> u64 {
-    use dioxus::prelude::*;
-    let mut previous = use_hook(|| CopyValue::new((key.clone(), 0_u64)));
-    let mut state = previous.write();
-    if &state.0 != key {
-        *state = (key.clone(), state.1.wrapping_add(1));
-    }
-    state.1
-}
+pub(crate) use boardstudio_web_ui_shared::use_owner_generation;

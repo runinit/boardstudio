@@ -53,8 +53,8 @@ pub fn use_key_size(
         let _ = store.document.read();
         let _ = store.lifecycle.read();
         let _ = store.durability.read();
-        let _ = store.gesture.read();
-        let _ = store.display_preview.read();
+        let _ = (store.has_gesture)();
+        let _ = (store.is_previewing)();
         let _ = store.scene.read();
         let _ = store.selection.read();
     }
