@@ -11,7 +11,7 @@ use boardstudio_web_ui_model::{
     tree::{ScopedTreeContext, TreeContext},
 };
 use dioxus::prelude::*;
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use std::rc::Rc;
 
 pub type TransformToolOwner = (Option<Scope>, u64, Option<String>, Workspace, bool);
