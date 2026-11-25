@@ -1,10 +1,10 @@
-//! The PCB workspace's features: wiring, routed-board references, module footprints and
-//! the module inspector, physical setup, layers, the PCB scene and the legacy
-//! firmware-position map. The workspace container stays in the page shell.
+//! The PCB workspace: the `PcbWorkspace` root, wiring, routed-board references,
+//! module footprints and the module inspector, physical setup, layers, the PCB
+//! scene, and the legacy firmware-position map.
 //!
 //! Browser-only modules are `wasm32`-only; wiring mode, connection, apply, pin and remap
-//! logic, firmware position choices and remap proposals also compile natively so their
-//! unit tests run under `cargo test`.
+//! logic, firmware position choices, bounds, and remap proposals also compile natively
+//! so their unit tests run under `cargo test`.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 // Modules keep the page bin's paths: `super::SelectionAdapter`, `crate::runtime`.
@@ -42,6 +42,10 @@ pub mod pcb_physical_setup;
 #[path = "pcb_physical_setup/reassignment_owner.rs"]
 mod physical_setup_owner_tests;
 
+#[cfg(all(not(target_arch = "wasm32"), test))]
+#[path = "workspace/bounds.rs"]
+mod workspace_bounds_tests;
+
 #[cfg(target_arch = "wasm32")]
 pub mod board_reference_owner;
 #[cfg(target_arch = "wasm32")]
@@ -58,6 +62,8 @@ pub mod pcb_module_inspector;
 pub mod pcb_scene;
 #[cfg(target_arch = "wasm32")]
 pub mod pcb_wiring;
+#[cfg(target_arch = "wasm32")]
+pub mod workspace;
 
 // Routed-board model matching is plain Rust; compile it natively too for its unit tests.
 #[cfg(not(target_arch = "wasm32"))]

@@ -1,61 +1,36 @@
 //! Physical assembly setup and accepted project edits.
 mod reassignment_owner;
 
-use crate::{physical_setup::SetupIntent, runtime::Runtime};
+use crate::{physical_setup::SetupIntent, runtime::Runtime, selection::SelectionAdapter};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, OperationId, Resolution, Scope};
 use boardstudio_model::model::{EditOperation, HardwareTopology, HardwareTransport, ProjectDoc};
 use boardstudio_web_catalogue::physical_setup::PreparedSetup;
-use boardstudio_web_ui_model::ScopedOwner;
+use boardstudio_web_ui_model::{
+    ScopedOwner, instance_selection,
+    setup_guide::{SetupGuidePreferencesSignal, SetupGuideStage},
+};
+use boardstudio_web_ui_shared::{
+    canvas_surface::CanvasGestureHost, workbench_actions::WorkbenchActions,
+};
 use dioxus::prelude::*;
 use reassignment_owner::expected_case_reassignment_owner;
 pub use reassignment_owner::{OwnerContext, PhysicalSetupOwner};
-use std::{future::Future, pin::Pin, rc::Rc};
-
-pub type ProposalFuture = Pin<Box<dyn Future<Output = Result<PreparedSetup, String>>>>;
-pub type ProposalPreparer = Rc<dyn Fn(ProjectDoc, SetupIntent) -> ProposalFuture>;
-pub type CurrentOwner = Rc<dyn Fn(&PhysicalSetupOwner, bool) -> bool>;
+use std::rc::Rc;
 
 pub use boardstudio_web_ui_model::physical_setup::{
-    CaseBoardProjection, CaseInstanceProjection, PhysicalSetupIntent, PhysicalSetupProjection,
+    CaseBoardProjection, CaseInstanceProjection, PhysicalSetupHandle, PhysicalSetupIntent,
+    PhysicalSetupProjection,
 };
+pub use controller::ProjectSetupControls;
 
-#[derive(Clone, PartialEq)]
-pub struct PhysicalSetupMount {
-    pub projection: PhysicalSetupProjection,
-    pub busy: Signal<Option<OperationId>>,
-    project_owner: Option<PhysicalSetupOwner>,
-    case_owner: Option<PhysicalSetupOwner>,
-    on_intent: EventHandler<PhysicalSetupRequest>,
-}
-
-#[derive(Clone)]
-struct PhysicalSetupRequest {
-    owner: PhysicalSetupOwner,
-    intent: PhysicalSetupIntent,
-}
-
-impl PhysicalSetupMount {
-    pub fn submit(&self, intent: PhysicalSetupIntent) {
-        let owner = match intent {
-            PhysicalSetupIntent::CaseTransport(_)
-            | PhysicalSetupIntent::CasePcbDesign(_)
-            | PhysicalSetupIntent::CaseFlip(_) => &self.case_owner,
-            _ => &self.project_owner,
-        };
-        if let Some(owner) = owner {
-            self.on_intent.call(PhysicalSetupRequest {
-                owner: owner.clone(),
-                intent,
-            });
-        }
-    }
-}
+type CurrentOwner = Rc<dyn Fn(&PhysicalSetupOwner, bool) -> bool>;
 
 #[derive(Clone)]
 struct OwnerActivity {
     project_active: Rc<dyn Fn() -> bool>,
     is_current: CurrentOwner,
 }
+
 impl OwnerActivity {
     fn matches(&self, owner: &PhysicalSetupOwner, strict: bool) -> bool {
         (owner.context != OwnerContext::ProjectGuide || (self.project_active)())
@@ -69,68 +44,229 @@ struct OperationFeedback {
     owner: PhysicalSetupOwner,
     message: String,
 }
-pub fn use_controller(
-    runtime: Rc<Runtime>,
-    project_setup_active: Rc<dyn Fn() -> bool>,
-    instance_selection: super::InstanceSelection,
-    is_current_owner: CurrentOwner,
-    prepare: ProposalPreparer,
-) -> PhysicalSetupMount {
+
+/// Provide the project-scoped [`PhysicalSetupHandle`] in Dioxus context and
+/// reconcile physical instance selection with accepted session scope.
+pub fn use_physical_setup_provider() -> PhysicalSetupHandle {
     let app = boardstudio_web_ui_model::store::use_app_store();
-    let document = (app.document)();
-    let _ = app.scope.read();
-    let _ = app.snapshot_meta.read();
-    let _ = app.durability.read();
+    let runtime = app.runtime();
+    let adapter = try_use_context::<SelectionAdapter>();
+    let gesture_host = try_use_context::<CanvasGestureHost>();
+    let guide_preferences = try_use_context::<SetupGuidePreferencesSignal>().map(|slot| slot.0);
+    let instance_selection = app.instance_selection;
+    let workspace = app.workspace;
+
     let mut feedback = use_signal(|| None::<OperationFeedback>);
     let mut busy = use_signal(|| None::<OperationId>);
+
+    // Read guide state at every admission: an async operation may outlive the
+    // rendered guide stage or switch to a different accepted project.
+    let project_setup_active: Rc<dyn Fn() -> bool> = Rc::new({
+        let runtime = runtime.clone();
+        move || {
+            let model = runtime.model();
+            let Some(project_id) = model
+                .accepted
+                .as_ref()
+                .map(|snapshot| snapshot.document.id.as_str())
+            else {
+                return false;
+            };
+            guide_preferences.is_some_and(|prefs| {
+                prefs.peek().as_ref().is_some_and(|preferences| {
+                    preferences.open
+                        && preferences.current_stage == SetupGuideStage::Project
+                        && preferences.project_id == project_id
+                })
+            })
+        }
+    });
+
+    let is_current_owner: CurrentOwner = Rc::new({
+        let runtime = runtime.clone();
+        let project_setup_active = project_setup_active.clone();
+        let adapter = adapter.clone();
+        move |identity: &PhysicalSetupOwner, strict: bool| {
+            let model = runtime.model();
+            let Some(accepted) = model.accepted.as_ref() else {
+                return false;
+            };
+            let owner = &identity.owner;
+            let accepted_transition_current =
+                identity.scope_transition.as_ref().is_none_or(|expected| {
+                    identity.context == OwnerContext::CaseInspector
+                        && !strict
+                        && expected.matches_current(
+                            adapter
+                                .as_ref()
+                                .and_then(SelectionAdapter::scope_transition)
+                                .as_ref(),
+                            Some(accepted.token),
+                        )
+                        && runtime.scope() == expected.next_scope
+                });
+            let current_workspace = *workspace.peek();
+            let context_current = match identity.context {
+                OwnerContext::ProjectGuide => {
+                    project_setup_active()
+                        && model.active_board_id == owner.scope.board_id
+                        && (!strict
+                            || model.active_instance_id.as_deref()
+                                == owner.scope.instance_id.as_deref())
+                }
+                OwnerContext::CaseInspector => identity.case_context_is_current(
+                    current_workspace,
+                    runtime.scope().as_ref(),
+                    strict,
+                ),
+            };
+            accepted_transition_current
+                && context_current
+                && runtime.scope_epoch() == owner.scope.scope_epoch
+                && accepted.session_epoch == owner.scope.session_epoch
+                && accepted.document.id == owner.scope.document_id
+                && (!strict
+                    || (accepted.token == owner.token
+                        && accepted.document.revision == owner.revision
+                        && (identity.context != OwnerContext::CaseInspector
+                            || instance_selection.is_current(&model))))
+        }
+    });
+
     let activity = OwnerActivity {
         project_active: project_setup_active,
         is_current: is_current_owner,
     };
-    let rendered_owner = |context| {
-        current_source(&runtime, context)
-            .map(|(_, _, _, owner)| owner)
-            .filter(|owner| activity.matches(owner, true))
-    };
-    let project_owner = rendered_owner(OwnerContext::ProjectGuide);
-    let case_owner = rendered_owner(OwnerContext::CaseInspector);
-    let pending = busy();
-    let visible_feedback = |context| {
-        feedback()
-            .filter(|value| {
-                value.owner.context == context
-                    && activity.matches(&value.owner, false)
-                    && pending.is_none_or(|id| id == value.operation_id)
-            })
-            .map(|value| value.message)
-    };
-    let projection = project_setup(
-        document.as_deref(),
-        case_owner.as_ref(),
-        visible_feedback(OwnerContext::CaseInspector),
-        visible_feedback(OwnerContext::ProjectGuide),
-        pending.is_some(),
-    );
+
+    let projection = use_memo({
+        let runtime = runtime.clone();
+        let activity = activity.clone();
+        move || {
+            let document = (app.document)();
+            let _ = app.scope.read();
+            let _ = app.snapshot_meta.read();
+            let _ = app.durability.read();
+            let _ = app.lifecycle.read();
+            let _ = (app.has_gesture)();
+            let _ = (app.is_previewing)();
+            let _ = (app.workspace)();
+            let _ = app.instance_selection.0.read();
+            if let Some(prefs) = guide_preferences {
+                let _ = prefs.read();
+            }
+            let case_owner = current_source(&runtime, OwnerContext::CaseInspector)
+                .map(|(_, _, _, owner)| owner)
+                .filter(|owner| activity.matches(owner, true));
+            let pending = busy();
+            let current_feedback = feedback();
+            let visible_feedback = |context| {
+                current_feedback
+                    .as_ref()
+                    .filter(|value| {
+                        value.owner.context == context
+                            && activity.matches(&value.owner, false)
+                            && pending.is_none_or(|id| id == value.operation_id)
+                    })
+                    .map(|value| value.message.clone())
+            };
+            project_setup(
+                document.as_ref().map(|doc| &*doc.0),
+                case_owner.as_ref(),
+                visible_feedback(OwnerContext::CaseInspector),
+                visible_feedback(OwnerContext::ProjectGuide),
+                pending.is_some(),
+            )
+        }
+    });
+
+    use_effect({
+        let runtime = runtime.clone();
+        let adapter = adapter.clone();
+        let gesture_host = gesture_host.clone();
+        move || {
+            let _ = (app.durability)();
+            let _ = (app.lifecycle)();
+            let meta = (app.snapshot_meta)();
+            let scope = (app.scope)();
+            let _ = (app.has_gesture)();
+            let _ = (app.is_previewing)();
+            if let Some(host) = &gesture_host {
+                let _ = (host.version)();
+            }
+            let is_busy = busy.read().is_some();
+            let preference = instance_selection.0.read().clone();
+            let (Some(scope), Some(meta)) = (scope, meta) else {
+                return;
+            };
+            let model = runtime.model();
+            if runtime.scope().as_ref() != Some(&scope)
+                || !instance_selection::can_reconcile(&model)
+                || is_busy
+                || gesture_host
+                    .as_ref()
+                    .is_some_and(|host| (host.has_active_pan_or_drag)())
+            {
+                return;
+            }
+            let Some(snapshot) = model.accepted.as_ref() else {
+                return;
+            };
+            if snapshot.token != meta.token || snapshot.document.revision != meta.revision {
+                return;
+            }
+            let instance_id = instance_selection::resolve(
+                &snapshot.document,
+                snapshot.session_epoch,
+                &scope.board_id,
+                preference.as_ref(),
+            )
+            .map(str::to_owned);
+            if instance_id != scope.instance_id {
+                let board_id = scope.board_id.clone();
+                navigate_scoped(
+                    &runtime,
+                    adapter.as_ref(),
+                    gesture_host.as_ref(),
+                    scope,
+                    board_id,
+                    instance_id,
+                );
+            }
+        }
+    });
+
     let on_intent = use_callback({
         let runtime = runtime.clone();
-        move |request: PhysicalSetupRequest| {
+        let activity = activity.clone();
+        move |intent: PhysicalSetupIntent| {
             if busy.peek().is_some() {
                 return;
             }
-            let identity = request.owner;
-            let Some((accepted, _board_id, _selected_instance_id, current)) =
-                current_source(&runtime, identity.context)
+            let context = match intent {
+                PhysicalSetupIntent::CaseTransport(_)
+                | PhysicalSetupIntent::CasePcbDesign(_)
+                | PhysicalSetupIntent::CaseFlip(_) => OwnerContext::CaseInspector,
+                _ => OwnerContext::ProjectGuide,
+            };
+            let Some((accepted, _board_id, _selected_instance_id, identity)) =
+                current_source(&runtime, context)
             else {
                 return;
             };
-            if identity != current || !activity.matches(&identity, true) {
+            if !activity.matches(&identity, true) {
                 return;
             }
             let seed = runtime.operation().0;
-            let intent = request.intent;
             let setup_intent = setup_intent(&accepted.document, &identity, &intent, seed);
-            let preparation =
-                setup_intent.map(|intent| prepare((*accepted.document).clone(), intent));
+            let preparation = setup_intent.map(|intent| {
+                let document = (*accepted.document).clone();
+                async move {
+                    boardstudio_web_catalogue::bundled::prepare_physical_setup_resources(
+                        document, intent,
+                    )
+                    .await
+                }
+            });
             let runtime = runtime.clone();
             let activity = activity.clone();
             busy.set(Some(OperationId(seed)));
@@ -170,13 +306,124 @@ pub fn use_controller(
             });
         }
     });
-    PhysicalSetupMount {
+
+    let handle = PhysicalSetupHandle {
         projection,
         busy,
-        project_owner,
-        case_owner,
         on_intent,
+    };
+    use_context_provider(|| handle);
+    handle
+}
+
+/// Scope-guarded board switch handler for Case's "Show configured board" action.
+pub fn use_show_configured_board() -> EventHandler<String> {
+    let app = boardstudio_web_ui_model::store::use_app_store();
+    let actions = try_use_context::<WorkbenchActions>();
+    let adapter = try_use_context::<SelectionAdapter>();
+    let gesture_host = try_use_context::<CanvasGestureHost>();
+    let rendered_scope = (app.scope)();
+    use_callback(move |board_id: String| {
+        let Some(scope) = rendered_scope.clone() else {
+            return;
+        };
+        if let Some(actions) = actions {
+            actions.navigate.call((scope, board_id, None));
+        } else {
+            navigate_board(
+                &app.runtime(),
+                adapter.as_ref(),
+                gesture_host.as_ref(),
+                app.instance_selection,
+                scope,
+                board_id,
+            );
+        }
+    })
+}
+
+fn navigate_scoped(
+    runtime: &Rc<Runtime>,
+    adapter: Option<&SelectionAdapter>,
+    gesture_host: Option<&CanvasGestureHost>,
+    captured_scope: Scope,
+    board_id: String,
+    instance_id: Option<String>,
+) {
+    if runtime.scope().as_ref() != Some(&captured_scope) {
+        return;
     }
+    let model = runtime.model();
+    let valid_board = model.accepted.as_ref().is_some_and(|snapshot| {
+        snapshot
+            .document
+            .boards
+            .iter()
+            .any(|board| board.id == board_id)
+            && instance_id.as_ref().is_none_or(|instance_id| {
+                snapshot.document.hardware.as_ref().is_some_and(|hardware| {
+                    hardware.instances.iter().any(|instance| {
+                        instance.id == *instance_id && instance.board_id == board_id
+                    })
+                })
+            })
+    });
+    if !valid_board {
+        return;
+    }
+    if captured_scope.board_id == board_id && captured_scope.instance_id == instance_id {
+        return;
+    }
+    if let Some(host) = gesture_host {
+        (host.cancel_scoped)(&captured_scope);
+    }
+    if let Some(adapter) = adapter {
+        let mut selected_context = adapter.selected_context;
+        let mut anchor_scope = adapter.anchor_scope;
+        selected_context.set(None);
+        anchor_scope.set(None);
+    }
+    let _ = runtime.navigate(board_id, instance_id);
+}
+
+fn navigate_board(
+    runtime: &Rc<Runtime>,
+    adapter: Option<&SelectionAdapter>,
+    gesture_host: Option<&CanvasGestureHost>,
+    instance_selection: super::InstanceSelection,
+    captured_scope: Scope,
+    board_id: String,
+) {
+    if runtime.scope().as_ref() != Some(&captured_scope) {
+        return;
+    }
+    let model = runtime.model();
+    let Some(snapshot) = model.accepted.as_ref() else {
+        return;
+    };
+    if !snapshot
+        .document
+        .boards
+        .iter()
+        .any(|board| board.id == board_id)
+    {
+        return;
+    }
+    let instance_id = instance_selection::resolve(
+        &snapshot.document,
+        snapshot.session_epoch,
+        &board_id,
+        instance_selection.0.peek().as_ref(),
+    )
+    .map(str::to_owned);
+    navigate_scoped(
+        runtime,
+        adapter,
+        gesture_host,
+        captured_scope,
+        board_id,
+        instance_id,
+    );
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -504,24 +751,22 @@ pub mod controller {
     use boardstudio_web_ui_shared::inspector_fields::{TOUCH_CLS, ToggleField};
     use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
 
-    pub fn project_setup_controls(mount: PhysicalSetupMount) -> Element {
-        rsx! { ProjectSetupControls { mount } }
+    pub fn project_setup_controls() -> Element {
+        rsx! { ProjectSetupControls {} }
     }
 
     #[component]
-    fn ProjectSetupControls(mount: PhysicalSetupMount) -> Element {
-        let projection = mount.projection.clone();
-        let topology_mount = mount.clone();
-        let transport_mount = mount.clone();
-        let reversible_mount = mount.clone();
+    pub fn ProjectSetupControls() -> Element {
+        let handle = use_context::<PhysicalSetupHandle>();
+        let projection = (handle.projection)();
         let split = projection.topology == HardwareTopology::Split;
         let topology_pressed = usize::from(split);
         let transport_pressed = usize::from(projection.transport == HardwareTransport::Wired);
         let on_topology = use_callback(move |index: usize| {
-            topology_mount.submit(PhysicalSetupIntent::ProjectTopology(index == 1));
+            handle.submit(PhysicalSetupIntent::ProjectTopology(index == 1));
         });
         let on_transport = use_callback(move |index: usize| {
-            transport_mount.submit(PhysicalSetupIntent::ProjectTransport(if index == 0 {
+            handle.submit(PhysicalSetupIntent::ProjectTransport(if index == 0 {
                 HardwareTransport::Wireless
             } else {
                 HardwareTransport::Wired
@@ -538,7 +783,7 @@ pub mod controller {
                 }
                 ToggleField { label: "Reversible layout", checked: projection.reversible,
                     disabled_reason: projection.busy.then(|| "Physical setup is updating".to_owned()),
-                    on_commit: move |checked| reversible_mount.submit(PhysicalSetupIntent::ProjectReversibleLayout(checked))
+                    on_commit: move |checked| handle.submit(PhysicalSetupIntent::ProjectReversibleLayout(checked))
                 }
                 if let Some(feedback) = projection.project_feedback {
                     p { role: "status", "{feedback}" }
