@@ -2,19 +2,19 @@ use super::*;
 
 pub(super) fn mirror_controls(
     projection: &LayoutComponentInspectorProjection,
-    latest_capture: Signal<LayoutComponentInspectorOwner>,
+    owner: LayoutComponentInspectorOwner,
     on_action: EventHandler<LayoutComponentInspectorAction>,
     mut mirror_section_open: Signal<bool>,
 ) -> Element {
-    let owner = &projection.owner;
+    let part_id = projection.owner.part_id.clone();
     let mirrored_half_action = |state| {
         let mirrored_half = projection.mirrored_half.clone();
-        let owner = latest_capture;
+        let owner = owner.clone();
         let action = on_action;
         move |_| {
             if let Some(mirrored_half) = mirrored_half.as_ref() {
                 action.call(LayoutComponentInspectorAction::SetMirroredHalfState {
-                    owner: owner(),
+                    owner: owner.clone(),
                     pair_id: mirrored_half.pair_id.clone(),
                     mirror_id: mirrored_half.mirror_id.clone(),
                     state,
@@ -38,11 +38,10 @@ pub(super) fn mirror_controls(
                     checked: if mirrored { CheckboxState::Checked } else { CheckboxState::Unchecked },
                     on_checked_change: {
                         let action = on_action;
-                        let part_id = owner.part_id.clone();
                         move |next| {
                             action
                                 .call(LayoutComponentInspectorAction::SetPartMirrored {
-                                    owner: latest_capture(),
+                                    owner: owner.clone(),
                                     part_id: part_id.clone(),
                                     mirrored: next == CheckboxState::Checked,
                                 })

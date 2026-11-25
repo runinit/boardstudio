@@ -59,12 +59,27 @@ pub enum LayoutInspectorTab {
     Relations,
 }
 
+/// Stable identity of one Component Inspector editing session: the scope, the
+/// selection-lifetime generation, the edited part, and the full selection.
+pub type ComponentInspectorDraftOwner = (Scope, u64, String, Vec<String>);
+
+/// Owner-tagged draft text for one Component Inspector field. The inspector
+/// derives the displayed string purely during render
+/// (`DraftField::display_value`): entries tagged with a stale owner fall back
+/// to the accepted value without any render-time signal write.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComponentInspectorDraftEntry {
+    pub owner: ComponentInspectorDraftOwner,
+    pub baseline: String,
+    pub text: String,
+}
+
 /// Draft text and field-level validation failures for the Component Inspector.
 #[derive(Clone, Copy)]
 pub struct ComponentInspectorDrafts {
-    pub x: Signal<String>,
-    pub y: Signal<String>,
-    pub margin: Signal<String>,
+    pub x: Signal<Option<ComponentInspectorDraftEntry>>,
+    pub y: Signal<Option<ComponentInspectorDraftEntry>>,
+    pub margin: Signal<Option<ComponentInspectorDraftEntry>>,
     pub error: Signal<Option<String>>,
     pub x_failure: Signal<Option<String>>,
     pub y_failure: Signal<Option<String>>,
@@ -94,6 +109,10 @@ pub struct LayoutWorkspaceState {
     selection_kind: Signal<LayoutSelectionKind>,
     snap_settings: Signal<LayoutSnapSettings>,
     inspector_tab: Signal<LayoutInspectorTab>,
+    /// Last tree context the inspector tab was reset for. Updated only from
+    /// the selection event handler (`set_selection_kind_from_context`), never
+    /// during render.
+    tab_context: CopyValue<Option<TreeContext>>,
     command_menu: Signal<Option<LayoutCommandMenu>>,
     transform_state: TransformToolState,
     /// Split editing focus starts on the source half and survives workspace
@@ -112,14 +131,15 @@ pub struct LayoutWorkspaceState {
 }
 
 pub fn use_layout_workspace_state(
-    selected_context: Signal<Option<ScopedTreeContext>>,
-    workspace: Signal<Workspace>,
+    _selected_context: Signal<Option<ScopedTreeContext>>,
+    _workspace: Signal<Workspace>,
     command_menu: Signal<Option<LayoutCommandMenu>>,
 ) -> LayoutWorkspaceState {
-    let mut state = LayoutWorkspaceState {
+    LayoutWorkspaceState {
         selection_kind: use_signal(LayoutSelectionKind::default),
         snap_settings: use_signal(LayoutSnapSettings::default),
         inspector_tab: use_signal(LayoutInspectorTab::default),
+        tab_context: use_hook(|| CopyValue::new(None)),
         command_menu,
         transform_state: TransformToolState {
             tool: use_signal(|| None),
@@ -135,9 +155,9 @@ pub fn use_layout_workspace_state(
         },
         pair_created_selection: use_signal(|| None),
         component_inspector: ComponentInspectorDrafts {
-            x: use_signal(String::new),
-            y: use_signal(String::new),
-            margin: use_signal(String::new),
+            x: use_signal(|| None),
+            y: use_signal(|| None),
+            margin: use_signal(|| None),
             error: use_signal(|| None),
             x_failure: use_signal(|| None),
             y_failure: use_signal(|| None),
@@ -146,26 +166,7 @@ pub fn use_layout_workspace_state(
         companion_placement_error: use_signal(|| None),
         add_object_menu_open: use_signal(|| false),
         selected_reference: use_signal(|| None),
-    };
-    // Reset the tab only when the selection changes, not on unrelated revisions.
-    let observed_context = selected_context();
-    let mut previous_context = use_hook(|| CopyValue::new(observed_context.clone()));
-    if *previous_context.read() != observed_context {
-        previous_context.set(observed_context);
-        if *state.inspector_tab.peek() != LayoutInspectorTab::Properties {
-            state.inspector_tab.set(LayoutInspectorTab::Properties);
-        }
     }
-    let observed_workspace = workspace();
-    // Other workspaces still receive the writable assembly signal from presentation.
-    let external_assembly = observed_workspace != Workspace::Layout && (state.assembly_3d)();
-    if external_assembly {
-        state.clear_assembly_picks();
-    }
-    if observed_workspace != Workspace::Layout && state.transform_state.tool.peek().is_some() {
-        state.transform_state.tool.set(None);
-    }
-    state
 }
 
 impl LayoutWorkspaceState {
@@ -218,9 +219,31 @@ impl LayoutWorkspaceState {
         self.companion_placement_error
     }
 
+    /// Runs in the tree-select event handler: refresh the selection kind and
+    /// reset the inspector tab when the selection actually changed. Keeping
+    /// the reset here (instead of render) avoids mid-render signal writes;
+    /// re-selecting the same context preserves the user's tab.
     pub fn set_selection_kind_from_context(mut self, context: &TreeContext) {
         if let Some(kind) = selection_kind_for_tree_context(context) {
             self.selection_kind.set(kind);
+        }
+        let mut previous = self.tab_context.write();
+        if previous.as_ref() != Some(context) {
+            previous.replace(context.clone());
+            if *self.inspector_tab.peek() != LayoutInspectorTab::Properties {
+                self.inspector_tab.set(LayoutInspectorTab::Properties);
+            }
+        }
+    }
+
+    /// Abandon Layout-canvas interactions when leaving the Layout workspace:
+    /// armed canvas picks and the active transform tool belong to the Layout
+    /// canvas. Call from the workspace-switch handler (event context), never
+    /// during render.
+    pub fn on_leave_layout(mut self) {
+        self.clear_assembly_picks();
+        if self.transform_state.tool.peek().is_some() {
+            self.transform_state.tool.set(None);
         }
     }
 

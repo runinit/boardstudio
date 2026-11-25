@@ -6,7 +6,6 @@ use crate::objects::{self, ComponentInspectorDrafts};
 use crate::runtime::Runtime;
 use crate::selection::{self, SelectionAdapter};
 use boardstudio_application::ReadModel;
-use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
 use boardstudio_model::model::{CompanionPlacementTarget, PartAnchorValueChange};
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use dioxus::prelude::*;
@@ -208,7 +207,6 @@ pub fn dispatch_layout_component_inspector_action(
     {
         return;
     }
-    let part_id = action_owner.part_id.clone();
     let submit = |field: F, resolver| {
         let label = match field {
             F::X => "layout-inspector-x",
@@ -233,25 +231,9 @@ pub fn dispatch_layout_component_inspector_action(
             _ => None,
         };
         if let Some((mut draft, mut failure)) = view {
-            let acc = res.as_ref().unwrap_or(snapshot);
-            if let Some(p) = acc.document.parts.iter().find(|p| p.id == part_id) {
-                let pos = if p.anchor.is_some() {
-                    evaluated_part_pose(&acc.document, p).at
-                } else {
-                    p.pose.at
-                };
-                draft.set(match field {
-                    F::X => format!("{:.2}", pos.x),
-                    F::Y => format!("{:.2}", pos.y),
-                    F::Margin => p
-                        .outline
-                        .as_ref()
-                        .and_then(|o| o.margin)
-                        .map(|v| v.to_string())
-                        .unwrap_or_default(),
-                    _ => unreachable!(),
-                });
-            }
+            // Clearing the owner-tagged entry falls back to the freshly
+            // committed accepted value with zero render-time writes.
+            draft.set(None);
             failure.set(res.err());
             error.set(None);
         } else {

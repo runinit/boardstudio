@@ -2,12 +2,12 @@ use super::*;
 
 pub(super) fn use_constraint_controls(
     projection: &LayoutComponentInspectorProjection,
-    identity: &InspectorOwnerIdentity,
-    latest_capture: Signal<LayoutComponentInspectorOwner>,
+    identity: &ComponentInspectorDraftOwner,
+    owner: LayoutComponentInspectorOwner,
     on_action: EventHandler<LayoutComponentInspectorAction>,
     mut error: Signal<Option<String>>,
 ) -> (Element, impl FnMut() + Clone + use<>) {
-    let owner = &projection.owner;
+    let part_id = owner.part_id.clone();
     let mut constraint_open = use_signal(|| projection.active_constraint.is_some());
     let mut constraint_kind = use_signal(|| match projection.active_constraint.as_ref() {
         Some(Constraint::Mirror { .. }) => ConstraintKind::Mirror,
@@ -20,7 +20,7 @@ pub(super) fn use_constraint_controls(
     let drafts = offset_drafts(
         projection.active_constraint.as_ref(),
         &projection.board_parts,
-        &owner.part_id,
+        &part_id,
     );
     let mut source_part_id = use_signal(|| drafts.source_part_id.clone());
     let mut offset_axes = use_signal(|| drafts.axes);
@@ -79,7 +79,8 @@ pub(super) fn use_constraint_controls(
     });
     let initial_constraint = projection.active_constraint.clone();
     let board_parts = projection.board_parts.clone();
-    let part_id = owner.part_id.clone();
+    let reset_part_id = part_id.clone();
+    let reset_board_parts = board_parts.clone();
     let reset_constraint = move |constraint: Option<Constraint>| {
         constraint_open.set(constraint.is_some());
         constraint_kind.set(match constraint.as_ref() {
@@ -90,7 +91,7 @@ pub(super) fn use_constraint_controls(
             }) => ConstraintKind::MirrorLine,
             _ => ConstraintKind::Offset,
         });
-        let drafts = offset_drafts(constraint.as_ref(), &board_parts, &part_id);
+        let drafts = offset_drafts(constraint.as_ref(), &reset_board_parts, &reset_part_id);
         source_part_id.set(drafts.source_part_id);
         offset_axes.set(drafts.axes);
         offset_x.set(drafts.offset_x);
@@ -140,11 +141,12 @@ pub(super) fn use_constraint_controls(
             .filter(|constraint| constraint.offset_axes().is_some())
             .map(|constraint| constraint.id().to_owned());
         let mut offset_axes = offset_axes;
+        let owner = owner.clone();
         move |to: OffsetAxes| {
             offset_axes.set(to);
             if let Some(constraint_id) = saved_offset_id.as_ref() {
                 action.call(LayoutComponentInspectorAction::ConvertOffsetAxes {
-                    owner: latest_capture(),
+                    owner: owner.clone(),
                     constraint_id: constraint_id.clone(),
                     to,
                 });
@@ -162,10 +164,12 @@ pub(super) fn use_constraint_controls(
             .is_some_and(|constraint| !matches!(constraint, Constraint::Framed { .. }));
         let action = on_action;
         let mut error = error;
+        let owner = owner.clone();
+        let part_id = part_id.clone();
         move |_| {
             let source = source_part_id();
-            let owner = latest_capture();
-            if source.is_empty() || source == owner.part_id {
+            let owner = owner.clone();
+            if source.is_empty() || source == part_id {
                 error.set(Some("Choose another part on this board.".to_owned()));
                 return;
             }
@@ -272,10 +276,11 @@ pub(super) fn use_constraint_controls(
         .map(|constraint| constraint.id().to_owned());
     let remove_constraint = {
         let action = on_action;
+        let owner = owner.clone();
         move |_| {
             if let Some(constraint_id) = active_constraint_id.as_ref() {
                 action.call(LayoutComponentInspectorAction::RemoveConstraint {
-                    owner: latest_capture(),
+                    owner: owner.clone(),
                     constraint_id: constraint_id.clone(),
                 });
             }
@@ -310,7 +315,7 @@ pub(super) fn use_constraint_controls(
             badge: if active_constraint.is_some() { "Active" } else { "Optional" },
             open: constraint_open(),
             on_open_change: move |next| constraint_open.set(next),
-                if board_parts.iter().filter(|part| part.id != owner.part_id).count() > 0 {
+                if board_parts.iter().filter(|part| part.id != part_id).count() > 0 {
                     SelectField::<String> {
                         id: "layout-constraint-type",
                         label: "Constraint type",
@@ -341,7 +346,7 @@ pub(super) fn use_constraint_controls(
                                     constraint_source_reference.to_string(),
                                 ));
                         }
-                        for part in board_parts.iter().filter(|part| part.id != owner.part_id) {
+                        for part in board_parts.iter().filter(|part| part.id != part_id) {
                             source_options
                                 .push((part.id.to_string(), part.reference.to_string()));
                         }

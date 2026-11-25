@@ -98,7 +98,7 @@ fn handle_resets_layout_interactions_when_selection_or_owner_changes() {
     );
     state.pending_anchor_pick().set(Some(owner.clone()));
     flush(&mut dom);
-    assert_eq!(*state.pending_anchor_pick().peek(), Some(owner));
+    assert_eq!(*state.pending_anchor_pick().peek(), Some(owner.clone()));
     state.set_assembly_3d(true);
     flush(&mut dom);
     assert!(state.pending_splay_origin_pick().peek().is_none());
@@ -126,9 +126,14 @@ fn handle_resets_layout_interactions_when_selection_or_owner_changes() {
         .transform_tool()
         .set(Some(LayoutTransformTool::Stagger));
     workspace.set(Workspace::Keycaps);
+    // Leaving Layout abandons canvas interactions via on_leave_layout (wired
+    // to the workspace-switch handler); render itself never mutates signals.
+    state.on_leave_layout();
     flush(&mut dom);
     assert!(state.transform_tool().peek().is_none());
     // The shared design toolbar currently writes this signal outside Layout.
+    // Render no longer clears it implicitly: picks survive a render pass and
+    // are abandoned explicitly when leaving Layout.
     state
         .pending_anchor_pick()
         .set(
@@ -146,5 +151,11 @@ fn handle_resets_layout_interactions_when_selection_or_owner_changes() {
     assert!(state.pending_anchor_pick().peek().is_some());
     state.assembly_3d().set(true);
     flush(&mut dom);
+    assert!(state.pending_anchor_pick().peek().is_some());
+    state.on_leave_layout();
     assert!(state.pending_anchor_pick().peek().is_none());
+    // Re-selecting the same context preserves the user's tab.
+    state.inspector_tab().set(LayoutInspectorTab::Relations);
+    state.set_selection_kind_from_context(&owner.context);
+    assert_eq!(*state.inspector_tab().peek(), LayoutInspectorTab::Relations);
 }

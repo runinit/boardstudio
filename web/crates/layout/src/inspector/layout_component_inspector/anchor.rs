@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn use_anchor_controls(
     projection: &LayoutComponentInspectorProjection,
-    latest_capture: Signal<LayoutComponentInspectorOwner>,
+    owner: LayoutComponentInspectorOwner,
     on_action: EventHandler<LayoutComponentInspectorAction>,
     error: Signal<Option<String>>,
 ) -> Element {
@@ -58,27 +58,30 @@ pub(super) fn use_anchor_controls(
     // blur; Follow, Pick and Detach submit immediately.
     let commit_anchor_value: Rc<dyn Fn(PartAnchorValueChange)> = {
         let action = on_action;
+        let owner = owner.clone();
         Rc::new(move |change| {
             action.call(LayoutComponentInspectorAction::SetPartAnchorValue {
-                owner: latest_capture(),
+                owner: owner.clone(),
                 change,
             })
         })
     };
     let commit_anchor_follow: Rc<dyn Fn(Follow)> = {
         let action = on_action;
+        let owner = owner.clone();
         Rc::new(move |follow| {
             action.call(LayoutComponentInspectorAction::SetPartAnchorFollow {
-                owner: latest_capture(),
+                owner: owner.clone(),
                 follow,
             })
         })
     };
     let commit_anchor_pick: Rc<dyn Fn(String, u32, u32, Follow)> = {
         let action = on_action;
+        let owner = owner.clone();
         Rc::new(move |matrix_id, row, column, follow| {
             action.call(LayoutComponentInspectorAction::SetPartAnchor {
-                owner: latest_capture(),
+                owner: owner.clone(),
                 matrix_id,
                 row,
                 column,
@@ -88,9 +91,10 @@ pub(super) fn use_anchor_controls(
     };
     let commit_anchor_detach: Rc<dyn Fn()> = {
         let action = on_action;
+        let owner = owner.clone();
         Rc::new(move || {
             action.call(LayoutComponentInspectorAction::DetachPartAnchor {
-                owner: latest_capture(),
+                owner: owner.clone(),
             })
         })
     };

@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn layout_assignment(
     projection: &LayoutComponentInspectorProjection,
     layout_choice: Memo<Option<String>>,
-    latest_capture: Signal<LayoutComponentInspectorOwner>,
+    owner: LayoutComponentInspectorOwner,
     on_action: EventHandler<LayoutComponentInspectorAction>,
 ) -> Element {
     let choices = std::iter::once((String::new(), "Board / ungrouped".to_owned()))
@@ -23,7 +23,7 @@ pub(super) fn layout_assignment(
             options: choices,
             on_commit: move |choice: String| {
                 on_action.call(LayoutComponentInspectorAction::AssignLayout {
-                    owner: latest_capture(),
+                    owner: owner.clone(),
                     layout_id: (!choice.is_empty()).then_some(choice),
                 })
             },
@@ -33,14 +33,17 @@ pub(super) fn layout_assignment(
 
 pub(super) fn position_fields(
     projection: &LayoutComponentInspectorProjection,
+    x_display: &str,
+    y_display: &str,
     commit: impl FnMut(ComponentPositionAxis, f64) + Copy + 'static,
 ) -> Element {
     let position = projection.position;
     let field = |axis| {
-        let (id_suffix, label, aria_label, value) = match axis {
-            ComponentPositionAxis::X => (10, "X (mm)", "X mm", position.x),
-            ComponentPositionAxis::Y => (9, "Y (mm)", "Y mm", position.y),
+        let (id_suffix, label, aria_label, display, fallback) = match axis {
+            ComponentPositionAxis::X => (10, "X (mm)", "X mm", x_display, position.x),
+            ComponentPositionAxis::Y => (9, "Y (mm)", "Y mm", y_display, position.y),
         };
+        let value = display.parse::<f64>().unwrap_or(fallback);
         let id = format!(
             "layout-input-{}-{id_suffix}",
             dioxus::core::current_scope_id().0
@@ -52,7 +55,7 @@ pub(super) fn position_fields(
                 label,
                 draft_owner: format!("{}-{}", projection.owner.context_generation, projection.owner.scope.scope_epoch),
                 aria_label,
-                value: format!("{value:.2}").parse::<f64>().unwrap_or(value),
+                value,
                 precision: 2,
                 step: Some(0.1),
                 disabled_reason: position_unavailable(projection).then(|| "Position is unavailable".to_owned()),
