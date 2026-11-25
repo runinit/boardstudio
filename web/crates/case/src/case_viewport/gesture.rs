@@ -9,7 +9,7 @@ use crate::case_gesture_math::{
 use crate::case_handles::{gasket_handles, mechanical_mounts, mount_constraints, mount_handles};
 use crate::mechanical_settings::{
     self, MechanicalMountCollection as Collection, MechanicalSettingsPatchExt,
-    MechanicalSettingsProps as Settings, gasket_anchor, submit_settings_patch,
+    MechanicalSettingsState as Settings, gasket_anchor,
 };
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{
@@ -88,7 +88,7 @@ pub(super) fn retire_drag(
 pub(super) fn handle_case_gesture(
     scene: &CadScene,
     identity: &ViewerIdentity,
-    settings: Option<&mechanical_settings::MechanicalSettingsProps>,
+    settings: Option<&Settings>,
     handles: &[ViewerHandle],
     gesture: &RefCell<CaseDrag>,
     preview: &mut Signal<Option<Vec<ViewerHandle>>>,
@@ -106,11 +106,7 @@ pub(super) fn handle_case_gesture(
         && scene.token == identity.snapshot_token
         && scene.prepared.revision == scene.snapshot.document.revision;
     let settings = settings.filter(|settings| {
-        settings.editable
-            && settings
-                .identity
-                .is_current(Some(&identity.scope), Some(&scene.snapshot), None)
-            && identity_current
+        identity_current && settings.is_editable_for(&identity.scope, &scene.snapshot)
     });
     match phase {
         HandleGesturePhase::Start if identity_current => {
@@ -253,7 +249,7 @@ pub(super) fn handle_case_gesture(
             };
             if let Some(patch) = patch {
                 let field_id = patch.field_id();
-                if settings.is_some_and(|settings| submit_settings_patch(settings, patch)) {
+                if settings.is_some_and(|settings| settings.submit_patch(patch)) {
                     feedback_field.set(Some(field_id));
                     message.set(Some("Saving position…".into()));
                 } else {
@@ -308,8 +304,7 @@ fn start_drag(
         ViewerHandleTarget::Mount { owner, mount_id } => {
             let (body, mounts) = match owner {
                 CaseMountTarget::Mechanical(collection) => {
-                    let (body, mounts) =
-                        mechanical_mounts(settings?.configuration.as_deref()?, *collection);
+                    let (body, mounts) = mechanical_mounts(settings?.configuration()?, *collection);
                     (body, mounts.to_vec())
                 }
                 CaseMountTarget::Authored { body_id } => {

@@ -1,8 +1,8 @@
-//! The Case workspace's features: the case viewer and bodies, mechanical settings,
-//! closure clearance and CAD presentation. The shared 3D viewer (`<Viewport3D />`),
-//! case display preferences and assembly layers live in `boardstudio-web-ui-shared`
-//! below every workspace; this crate re-exports them under their historical paths.
-//! The Case workspace container stays in the page shell.
+//! The Case workspace: workspace container (`workspace`), case viewer and bodies,
+//! mechanical settings, closure clearance, and CAD presentation. The shared 3D viewer
+//! (`<Viewport3D />`), case display preferences, and assembly layers live in
+//! `boardstudio-web-ui-shared` below every workspace; this crate re-exports them
+//! under their historical paths.
 //!
 //! Browser-only modules are `wasm32`-only; display, clearance, generation admission,
 //! mechanical feedback and inspector-selection logic also compile natively so their
@@ -21,8 +21,6 @@ pub(crate) use boardstudio_web_runtime::{
 pub(crate) use boardstudio_web_ui_model::selection;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_ui_model::state::*;
-#[cfg(target_arch = "wasm32")]
-pub(crate) use mechanical_settings::MechanicalSettingsProps;
 
 pub(crate) mod objects {
     #[cfg(target_arch = "wasm32")]
@@ -70,6 +68,8 @@ mod mechanical_profiles;
 pub mod mechanical_settings;
 #[cfg(target_arch = "wasm32")]
 mod pair_controls;
+#[cfg(target_arch = "wasm32")]
+pub mod workspace;
 /// The shared 3D viewer now lives in `ui-shared`; Case selection state and
 /// the typed Case edit handles stay here and are re-exported alongside it so
 /// existing `shared_viewer::…` paths in the page shell keep resolving.

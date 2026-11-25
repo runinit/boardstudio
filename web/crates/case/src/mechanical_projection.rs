@@ -66,7 +66,7 @@ pub struct MechanicalFitPart {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct MechanicalHardwareMount {
+pub struct MechanicalMountChoice {
     pub part_id: String,
     pub part_name: String,
     pub feature_id: String,
@@ -80,7 +80,7 @@ pub struct MechanicalHardwareMount {
 pub struct MechanicalSceneRows {
     pub layers: Vec<MechanicalLayerRow>,
     pub fit_parts: Vec<MechanicalFitPart>,
-    pub hardware_mounts: Vec<MechanicalHardwareMount>,
+    pub hardware_mounts: Vec<MechanicalMountChoice>,
 }
 
 pub fn mechanical_layer_label(id: &str, internal_gasket: bool) -> String {
@@ -150,7 +150,7 @@ pub fn project_scene_rows(
                     .mounts
                     .iter()
                     .flatten()
-                    .map(move |mount| MechanicalHardwareMount {
+                    .map(move |mount| MechanicalMountChoice {
                         part_id: body.body.id.clone(),
                         part_name: part_name(&body.body),
                         feature_id: mount.id.clone(),
@@ -401,12 +401,12 @@ pub fn critical_fit_parts(
 /// Mounts hardware can link to; the resolved bodies win, otherwise the configured mounts.
 pub fn hardware_mount_choices(
     configuration: &MechanicalConfiguration,
-    resolved: &[MechanicalHardwareMount],
-) -> Vec<MechanicalHardwareMount> {
+    resolved: &[MechanicalMountChoice],
+) -> Vec<MechanicalMountChoice> {
     if !resolved.is_empty() {
         return resolved.to_vec();
     }
-    let choice = |part_id: &str, part_name: &str, mount: &Mount| MechanicalHardwareMount {
+    let choice = |part_id: &str, part_name: &str, mount: &Mount| MechanicalMountChoice {
         part_id: part_id.to_owned(),
         part_name: part_name.to_owned(),
         feature_id: mount.id.clone(),

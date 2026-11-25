@@ -20,12 +20,11 @@ use crate::case_generation_lifecycle::{
 };
 
 #[component]
-pub fn CasePanel(
-    generation_ready: bool,
-    mechanical_settings: Option<crate::mechanical_settings::MechanicalSettingsProps>,
-) -> Element {
+pub fn CasePanel(#[props(default)] generation_ready: Option<bool>) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let instance_selection = use_context::<crate::InstanceSelection>();
+    let mechanical_settings =
+        try_use_context::<crate::mechanical_settings::MechanicalSettingsState>();
     let store = use_app_store();
     // Targeted subscriptions replacing the blanket runtime-version read. Session
     // slices double as values; preview values below stay live runtime reads
@@ -39,13 +38,16 @@ pub fn CasePanel(
     let _cad_scene_slice = store.previews.cad_scene.read().clone();
     let native_preview_slice = store.previews.native_case_preview.read().clone();
     let _model_delivery_tick = (store.previews.model_delivery_tick)();
-    let generation_ready = generation_ready
-        && snapshot_meta.is_some_and(|meta| {
-            durability
-                == boardstudio_application::Durability::Saved {
-                    revision: meta.revision,
-                }
-        });
+    let generation_ready = generation_ready.unwrap_or_else(|| {
+        mechanical_settings
+            .as_ref()
+            .is_some_and(|settings| settings.generation_ready)
+    }) && snapshot_meta.is_some_and(|meta| {
+        durability
+            == boardstudio_application::Durability::Saved {
+                revision: meta.revision,
+            }
+    });
     crate::case_preview_lifecycle::use_native_case_preview(
         runtime.clone(),
         runtime.native_case_preview_key(),
@@ -226,7 +228,6 @@ pub fn CasePanel(
         },
     ]);
     let preview_only = current_scene.is_none();
-    let mechanical_settings = current_scene.as_ref().and(mechanical_settings);
     let source = match current_scene {
         Some(scene) => Some(CaseViewportSource::Scene {
             scene,
@@ -243,7 +244,6 @@ pub fn CasePanel(
             CaseViewport {
                 key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}:{preview_only}",
                 model_rows: model_rows.clone(),
-                mechanical_settings,
                 source,
             }
         }
