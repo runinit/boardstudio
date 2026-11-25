@@ -149,19 +149,8 @@ pub(super) fn pcb_source(
 #[component]
 pub(super) fn PcbWorkspace() -> Element {
     let store = use_app_store();
-    match workspace_composition::session_view(store) {
-        Some(view) => rsx! {
-            PcbWorkspaceBody { view: workspace_composition::SessionViewHandle::new(view) }
-        },
-        None => rsx! {},
-    }
-}
-
-#[component]
-fn PcbWorkspaceBody(view: workspace_composition::SessionViewHandle) -> Element {
-    let view = view.0;
-    let store = use_app_store();
     let mounts = workspace_composition::use_session_mounts();
+    let view = workspace_composition::session_view(store, &mounts);
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<WorkbenchActions>();
     let layout_state = use_context::<layout_workspace::LayoutWorkspaceState>();

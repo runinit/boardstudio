@@ -2,8 +2,8 @@
 use super::editor::selection_handlers;
 use super::objects;
 use super::workspace_composition::{
-    SessionMounts, SessionView, SessionViewHandle, WorkspaceInteraction, WorkspaceSurfaces,
-    session_view, toggle_footprints, use_publish_surfaces, use_session_mounts,
+    SessionMounts, SessionView, WorkspaceInteraction, WorkspaceSurfaces, session_view,
+    toggle_footprints, use_publish_surfaces, use_session_mounts,
     use_toolbar_selection_availability,
 };
 use super::{
@@ -261,19 +261,8 @@ fn layout_toolbar(
 #[component]
 fn LayoutInspector(data: LayoutInspectorData) -> Element {
     let store = use_app_store();
-    match session_view(store) {
-        Some(view) => rsx! {
-            LayoutInspectorBody { data, view: SessionViewHandle::new(view) }
-        },
-        None => rsx! {},
-    }
-}
-
-#[component]
-fn LayoutInspectorBody(data: LayoutInspectorData, view: SessionViewHandle) -> Element {
-    let view = view.0;
-    let store = use_app_store();
     let mounts = use_session_mounts();
+    let view = session_view(store, &mounts);
     let actions = use_context::<WorkbenchActions>();
     let ctx = &data.0;
     let layout_state = use_context::<LayoutWorkspaceState>();
@@ -1164,19 +1153,8 @@ fn use_layout_view(view: &SessionView, mounts: &SessionMounts) -> LayoutView {
 #[component]
 pub(super) fn LayoutWorkspace() -> Element {
     let store = use_app_store();
-    match session_view(store) {
-        Some(view) => rsx! {
-            LayoutWorkspaceBody { view: SessionViewHandle::new(view) }
-        },
-        None => rsx! {},
-    }
-}
-
-#[component]
-fn LayoutWorkspaceBody(view: SessionViewHandle) -> Element {
-    let view = view.0;
-    let store = use_app_store();
     let mounts = use_session_mounts();
+    let view = session_view(store, &mounts);
     let interaction = use_context::<WorkspaceInteraction>();
     let layout_state = use_context::<LayoutWorkspaceState>();
     // Leaving Layout unmounts this body: abandon Layout-canvas interactions

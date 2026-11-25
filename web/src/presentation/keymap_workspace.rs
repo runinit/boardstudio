@@ -147,19 +147,8 @@ pub(super) struct ActiveLayer(pub Signal<String>);
 #[component]
 pub(super) fn KeymapWorkspace() -> Element {
     let store = use_app_store();
-    match workspace_composition::session_view(store) {
-        Some(session) => rsx! {
-            KeymapWorkspaceBody { session: workspace_composition::SessionViewHandle::new(session) }
-        },
-        None => rsx! {},
-    }
-}
-
-#[component]
-fn KeymapWorkspaceBody(session: workspace_composition::SessionViewHandle) -> Element {
-    let session = session.0;
-    let store = use_app_store();
     let mounts = workspace_composition::use_session_mounts();
+    let session = workspace_composition::session_view(store, &mounts);
     let adapter = use_context::<SelectionAdapter>();
     let layout_state = use_context::<layout_workspace::LayoutWorkspaceState>();
     let interaction = use_context::<WorkspaceInteraction>();

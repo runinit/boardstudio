@@ -910,28 +910,14 @@ pub(super) struct CaseRouteInput {
 
 #[component]
 pub(super) fn CaseWorkspace(route: super::workspace_composition::CaseRoute) -> Element {
-    use super::workspace_composition::{SessionViewHandle, session_view};
-    use boardstudio_web_ui_model::use_app_store;
-
-    let store = use_app_store();
-    match session_view(store) {
-        Some(view) => rsx! {
-            CaseWorkspaceBody { route, view: SessionViewHandle::new(view) }
-        },
-        None => rsx! {},
-    }
-}
-
-#[component]
-fn CaseWorkspaceBody(
-    route: super::workspace_composition::CaseRoute,
-    view: super::workspace_composition::SessionViewHandle,
-) -> Element {
-    use super::workspace_composition::{WorkspaceSurfaces, use_publish_surfaces};
+    use super::workspace_composition::{
+        WorkspaceSurfaces, session_view, use_publish_surfaces, use_session_mounts,
+    };
     use boardstudio_web_ui_model::{Workspace, use_app_store};
 
-    let view = view.0;
     let store = use_app_store();
+    let mounts = use_session_mounts();
+    let view = session_view(store, &mounts);
     let case = &route.0;
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<super::WorkbenchActions>();

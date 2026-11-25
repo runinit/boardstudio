@@ -276,6 +276,8 @@ pub(in crate::presentation) fn EditorSession(
     });
     let session_mounts =
         workspace_composition::SessionMountsHandle::new(workspace_composition::SessionMounts {
+            scope: render_scope.clone(),
+            snapshot: snapshot.clone(),
             svg: cam.svg_surface.svg.clone(),
             surface_size: cam.svg_surface.zoom_surface_size,
             handlers,

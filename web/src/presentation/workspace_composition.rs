@@ -45,27 +45,18 @@ pub(super) struct SessionView {
     pub visible_positions: Option<(f64, f64, f64, f64)>,
 }
 
-/// `Rc`-shared `SessionView` prop for the workspace shell bodies. Pointer
-/// equality (like `CaseRoute`/`PartsRoute`) keeps every parent re-render
-/// flowing into the body, matching the pre-split single component.
-#[derive(Clone)]
-pub(super) struct SessionViewHandle(pub(super) Rc<SessionView>);
-
-impl SessionViewHandle {
-    pub(super) fn new(view: SessionView) -> Self {
-        Self(Rc::new(view))
-    }
-}
-
-impl PartialEq for SessionViewHandle {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-pub(super) fn session_view(store: AppStore) -> Option<SessionView> {
-    let scope = store.scope.read().clone()?;
-    let snapshot = store.accepted_snapshot()?;
+/// Snapshot & model view derived directly from `AppStore` and the active
+/// `SessionMounts` inside each workspace component (unconditional, zero early
+/// returns before hooks, and always fresh on every re-render).
+pub(super) fn session_view(store: AppStore, mounts: &SessionMounts) -> SessionView {
+    let scope = store
+        .scope
+        .read()
+        .clone()
+        .unwrap_or_else(|| mounts.scope.clone());
+    let snapshot = store
+        .accepted_snapshot()
+        .unwrap_or_else(|| mounts.snapshot.clone());
     let runtime = store.runtime();
     let model = Rc::new(runtime.model());
     let document = store
@@ -87,7 +78,7 @@ pub(super) fn session_view(store: AppStore) -> Option<SessionView> {
     };
     let visible = board_visible_parts(&document, &model.active_board_id);
     let visible_positions = super::workbench::editor_session::camera::visible_positions(&visible);
-    Some(SessionView {
+    SessionView {
         scope,
         snapshot,
         document,
@@ -95,12 +86,14 @@ pub(super) fn session_view(store: AppStore) -> Option<SessionView> {
         model,
         owner,
         visible_positions,
-    })
+    }
 }
 
 /// Session-lifetime mounts shared across workspaces and published dock surfaces.
 #[derive(Clone)]
 pub(super) struct SessionMounts {
+    pub scope: Scope,
+    pub snapshot: AcceptedSnapshot,
     pub svg: Rc<RefCell<Option<SvgElement>>>,
     pub surface_size: Signal<(f64, f64)>,
     pub handlers: CanvasEventHandlers,
