@@ -171,6 +171,71 @@ fn batch_delivery_decodes_each_sha_once_and_keeps_model_row_ids() {
     ));
 }
 
+#[derive(Default)]
+struct TestWorker {
+    closed: std::cell::Cell<bool>,
+}
+
+#[test]
+fn first_step_decode_creates_a_worker_without_retaining_the_cache_borrow() {
+    let slot = RefCell::new(None);
+    let worker = reuse_worker_slot(
+        &slot,
+        &1,
+        |_: &TestWorker| true,
+        || Ok(Rc::new(TestWorker::default())),
+    )
+    .unwrap();
+    assert!(Rc::ptr_eq(&slot.borrow().as_ref().unwrap().1, &worker));
+}
+
+#[test]
+fn changed_scope_and_closed_worker_are_replaced_but_current_worker_is_reused() {
+    let old = Rc::new(TestWorker::default());
+    let slot = RefCell::new(Some((1, old.clone())));
+    let fresh = reuse_worker_slot(
+        &slot,
+        &2,
+        |worker| !worker.closed.get(),
+        || Ok(Rc::new(TestWorker::default())),
+    )
+    .unwrap();
+    assert!(!Rc::ptr_eq(&old, &fresh));
+    let reused = reuse_worker_slot(
+        &slot,
+        &2,
+        |worker| !worker.closed.get(),
+        || panic!("current worker must be reused"),
+    )
+    .unwrap();
+    assert!(Rc::ptr_eq(&fresh, &reused));
+    fresh.closed.set(true);
+    let replacement = reuse_worker_slot(
+        &slot,
+        &2,
+        |worker| !worker.closed.get(),
+        || Ok(Rc::new(TestWorker::default())),
+    )
+    .unwrap();
+    assert!(!Rc::ptr_eq(&fresh, &replacement));
+}
+
+#[test]
+fn failed_replacement_keeps_the_existing_cached_worker() {
+    let original = Rc::new(TestWorker::default());
+    let slot = RefCell::new(Some((1, original.clone())));
+    assert!(
+        reuse_worker_slot(
+            &slot,
+            &2,
+            |worker| !worker.closed.get(),
+            || Err("unavailable".into())
+        )
+        .is_err()
+    );
+    assert!(Rc::ptr_eq(&slot.borrow().as_ref().unwrap().1, &original));
+}
+
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = Box::pin(future);
     let waker = std::task::Waker::noop();

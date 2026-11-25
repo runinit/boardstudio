@@ -85,12 +85,7 @@ fn runs(region: &Region) -> Vec<Run> {
 }
 
 pub(super) fn tracks(ring: &Contour, id: &str) -> Vec<MechanicalGasketTrack> {
-    let perimeter: f64 = ring
-        .points
-        .iter()
-        .enumerate()
-        .map(|(i, a)| distance(*a, ring.points[(i + 1) % ring.points.len()]))
-        .sum();
+    let (lengths, perimeter) = ring_edges(ring);
     let mut travelled = 0.;
     ring.points
         .iter()
@@ -98,7 +93,7 @@ pub(super) fn tracks(ring: &Contour, id: &str) -> Vec<MechanicalGasketTrack> {
         .map(|(i, a)| {
             let b = ring.points[(i + 1) % ring.points.len()];
             let start_anchor = travelled / perimeter;
-            travelled += distance(*a, b);
+            travelled += lengths[i];
             MechanicalGasketTrack {
                 region_id: id.into(),
                 start: *a,

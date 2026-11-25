@@ -1,8 +1,9 @@
 //! Per-part footprint geometry and battery space collection.
 
 use super::{
-    add_foam_clearance, builtin_profile, convex_envelope, fallback_foam_geometry,
-    inferred_switch_family, inside_outline, is_switch_position, same_ring, transform_part_points,
+    MechanicalResolver, add_foam_clearance, builtin_profile, convex_envelope,
+    fallback_foam_geometry, inferred_switch_family, inside_outline, is_switch_position, same_ring,
+    transform_part_points,
 };
 use crate::hash::sha256_hex;
 use crate::model::*;
@@ -15,38 +16,35 @@ pub(super) struct PartGeometry {
     pub(super) bottom_foam_clearances: Vec<Contour>,
 }
 
-/// A finding reporter for one part under review.
-type IssueFn<'a> = dyn FnMut(&str, Severity, &str, Vec<String>) + 'a;
-
 /// Reports findings for the part under review.
 ///
 /// Every per-part finding names the same part, so the call sites name only
 /// the code suffix, severity and message. Sites with bespoke codes use
 /// [`PartReporter::report_raw`].
-struct PartReporter<'a> {
-    issue: &'a mut IssueFn<'a>,
-    part: &'a Part,
+struct PartReporter<'r, 'd> {
+    resolver: &'r mut MechanicalResolver<'d>,
+    part_id: &'r str,
 }
 
-impl PartReporter<'_> {
+impl PartReporter<'_, '_> {
     fn report(&mut self, code: &str, severity: Severity, message: &str) {
-        let code = format!("{code}:{}", self.part.id);
+        let code = format!("{code}:{}", self.part_id);
         self.report_raw(&code, severity, message);
     }
 
     fn report_raw(&mut self, code: &str, severity: Severity, message: &str) {
-        (self.issue)(code, severity, message, vec![self.part.id.clone()]);
+        self.resolver
+            .issue(code, severity, message, vec![self.part_id.to_owned()]);
     }
 }
 
 pub(super) fn collect_part_geometry(
-    document: &ProjectDoc,
-    config: &MechanicalConfiguration,
+    resolver: &mut MechanicalResolver<'_>,
     board: &Board,
     contours: &[Contour],
-    plate_contours: &mut Vec<Contour>,
-    issue: &mut impl FnMut(&str, Severity, &str, Vec<String>),
 ) -> PartGeometry {
+    let (document, config) = (resolver.document, resolver.config);
+    let mut plate_contours = std::mem::take(&mut resolver.result.plate_contours);
     let mut pcb_reference_contours = contours.to_vec();
     let mut component_volumes = Vec::new();
     let mut profile_openings = Vec::new();
@@ -64,12 +62,15 @@ pub(super) fn collect_part_geometry(
             .iter()
             .find(|definition| definition.id == part.definition_id);
         let is_switch = definition.is_some_and(|definition| is_switch_position(part, definition));
-        let mut reporter = PartReporter { issue, part };
         if !part.pose.at.x.is_finite()
             || !part.pose.at.y.is_finite()
             || !part.pose.rotation.is_finite()
         {
-            reporter.report(
+            PartReporter {
+                resolver,
+                part_id: &part.id,
+            }
+            .report(
                 "pose",
                 Severity::Error,
                 "Mechanical part pose must be finite.",
@@ -80,7 +81,10 @@ pub(super) fn collect_part_geometry(
         // board pose; storage stays within-half. The borrow extends the
         // owned shadow only while a half-frame offset applies.
         let part: &Part = &crate::matrix::layout::evaluated_part(document, part);
-        let mut reporter = PartReporter { issue, part };
+        let mut reporter = PartReporter {
+            resolver,
+            part_id: &part.id,
+        };
         let profile = config
             .profiles
             .iter()
@@ -315,15 +319,8 @@ pub(super) fn collect_part_geometry(
                 continue;
             }
             let at = crate::geometry::part_to_world(hole.at, &part.pose, part.side.clone());
-            let points = (0..64)
-                .map(|index| {
-                    let angle = index as f64 * std::f64::consts::TAU / 64.0;
-                    Vec2 {
-                        x: at.x + hole.diameter / 2.0 * angle.cos(),
-                        y: at.y + hole.diameter / 2.0 * angle.sin(),
-                    }
-                })
-                .collect();
+            let r = hole.diameter / 2.0;
+            let points = crate::geometry2d::regular_polygon(at, r, r, 64, true);
             let linked = document
                 .definitions
                 .iter()
@@ -368,11 +365,7 @@ pub(super) fn collect_part_geometry(
                 height: volume.height,
                 points: transform_part_points(part, &volume.points),
             };
-            if transformed.points.len() < 3
-                || transformed
-                    .points
-                    .iter()
-                    .any(|p| !p.x.is_finite() || !p.y.is_finite())
+            if !crate::geometry2d::is_finite_polygon(&transformed.points)
                 || !volume.z.is_finite()
                 || !volume.height.is_finite()
                 || volume.height <= 0.0
@@ -389,36 +382,28 @@ pub(super) fn collect_part_geometry(
                 if config.plate_foam_thickness > 0.0
                     && volume_bottom < plate_foam_top
                     && volume_top > 0.0
-                {
-                    match add_foam_clearance(
+                    && let Err(message) = add_foam_clearance(
                         &mut plate_foam_clearances,
                         part,
                         &volume.points,
                         config.clearance,
                         document.revision,
-                    ) {
-                        Ok(()) => {}
-                        Err(message) => {
-                            reporter.report("clearance-volume", Severity::Error, &message)
-                        }
-                    }
+                    )
+                {
+                    reporter.report("clearance-volume", Severity::Error, &message);
                 }
                 if config.bottom_foam_thickness > 0.0
                     && volume_bottom < pcb_bottom
                     && volume_top > bottom_foam_z
-                {
-                    match add_foam_clearance(
+                    && let Err(message) = add_foam_clearance(
                         &mut bottom_foam_clearances,
                         part,
                         &volume.points,
                         config.clearance,
                         document.revision,
-                    ) {
-                        Ok(()) => {}
-                        Err(message) => {
-                            reporter.report("clearance-volume", Severity::Error, &message)
-                        }
-                    }
+                    )
+                {
+                    reporter.report("clearance-volume", Severity::Error, &message);
                 }
                 component_volumes.push((part.id.clone(), transformed));
             }
@@ -466,10 +451,7 @@ pub(super) fn collect_part_geometry(
             }
             let cutout = Contour {
                 hole: true,
-                points: polygon
-                    .iter()
-                    .map(|p| crate::geometry::part_to_world(*p, &part.pose, part.side.clone()))
-                    .collect(),
+                points: transform_part_points(part, polygon),
             };
             if !plate_contours
                 .iter()
@@ -479,6 +461,7 @@ pub(super) fn collect_part_geometry(
             }
         }
     }
+    resolver.result.plate_contours = plate_contours;
     PartGeometry {
         pcb_reference_contours,
         component_volumes,
@@ -494,10 +477,10 @@ pub(super) struct BatterySpace {
 }
 
 pub(super) fn resolve_battery_space(
-    config: &MechanicalConfiguration,
+    resolver: &mut MechanicalResolver<'_>,
     contours: &[Contour],
-    issue: &mut impl FnMut(&str, Severity, &str, Vec<String>),
 ) -> Option<BatterySpace> {
+    let config = resolver.config;
     let battery_height = config
         .battery
         .as_ref()
@@ -508,7 +491,7 @@ pub(super) fn resolve_battery_space(
             .iter()
             .any(|v| !v.is_finite() || *v <= 0.0)
         {
-            issue(
+            resolver.issue(
                 "battery-size",
                 Severity::Error,
                 "Battery dimensions must be positive finite millimetres.",
@@ -519,24 +502,17 @@ pub(super) fn resolve_battery_space(
         let margin = config.clearance;
         let hx = battery.size.x / 2.0 + margin;
         let hy = battery.size.y / 2.0 + margin;
-        let envelope = vec![
+        let envelope = crate::geometry2d::rect_corners(
             Vec2 {
                 x: battery.at.x - hx,
                 y: battery.at.y - hy,
             },
             Vec2 {
                 x: battery.at.x + hx,
-                y: battery.at.y - hy,
-            },
-            Vec2 {
-                x: battery.at.x + hx,
                 y: battery.at.y + hy,
             },
-            Vec2 {
-                x: battery.at.x - hx,
-                y: battery.at.y + hy,
-            },
-        ];
+        )
+        .to_vec();
         if ![
             battery.at.x,
             battery.at.y,
@@ -548,7 +524,7 @@ pub(super) fn resolve_battery_space(
             || envelope.iter().any(|p| !inside_outline(*p, contours))
             || !inside_outline(battery.cable_exit, contours)
         {
-            issue(
+            resolver.issue(
                 "battery-containment",
                 Severity::Error,
                 "Battery envelope or cable exit lies outside the assembly outline.",
@@ -564,7 +540,7 @@ pub(super) fn resolve_battery_space(
             if (mount.at.x - battery.at.x).abs() < hx + radius
                 && (mount.at.y - battery.at.y).abs() < hy + radius
             {
-                issue(
+                resolver.issue(
                     &format!("battery-mount:{}", mount.id),
                     Severity::Error,
                     "Mount overlaps the battery access envelope.",
@@ -574,7 +550,7 @@ pub(super) fn resolve_battery_space(
         }
         let cable_width = battery.cable_width.unwrap_or(2.0);
         if !cable_width.is_finite() || cable_width <= 0.0 {
-            issue(
+            resolver.issue(
                 "battery-cable-width",
                 Severity::Error,
                 "Battery cable clearance width must be positive finite millimetres.",
@@ -583,20 +559,19 @@ pub(super) fn resolve_battery_space(
         } else {
             let clearance = cable_width / 2.0 + config.clearance;
             let mut access_points = envelope;
-            for (x, y) in [
-                (-clearance, -clearance),
-                (clearance, -clearance),
-                (clearance, clearance),
-                (-clearance, clearance),
-            ] {
-                access_points.push(Vec2 {
-                    x: battery.cable_exit.x + x,
-                    y: battery.cable_exit.y + y,
-                });
-            }
+            access_points.extend(crate::geometry2d::rect_corners(
+                Vec2 {
+                    x: battery.cable_exit.x - clearance,
+                    y: battery.cable_exit.y - clearance,
+                },
+                Vec2 {
+                    x: battery.cable_exit.x + clearance,
+                    y: battery.cable_exit.y + clearance,
+                },
+            ));
             let access = convex_envelope(access_points);
             if access.iter().any(|point| !inside_outline(*point, contours)) {
-                issue(
+                resolver.issue(
                     "battery-cable-containment",
                     Severity::Error,
                     "Battery cable clearance envelope crosses the assembly outline.",
@@ -607,7 +582,7 @@ pub(super) fn resolve_battery_space(
                 points: access,
                 hole: true,
             });
-            issue(
+            resolver.issue(
                 "battery-cable-envelope",
                 Severity::Info,
                 if battery.cable_width.is_none() {
@@ -618,7 +593,7 @@ pub(super) fn resolve_battery_space(
                 vec!["battery".into(), "bottom-foam".into()],
             );
         }
-        issue(
+        resolver.issue(
             "battery-fit",
             Severity::Warning,
             "Battery envelope and cable exit require mechanical fit review; retention features are not generated.",

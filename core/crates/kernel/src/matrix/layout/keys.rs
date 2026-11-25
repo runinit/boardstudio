@@ -113,29 +113,7 @@ pub fn move_keys(
             .ok_or("Key frame is missing")?
             .offset_frame;
         let local = matrix::evaluation::inverse_offset(frame, delta);
-        let index = matrix
-            .cells
-            .iter()
-            .position(|cell| cell.row == row && cell.column == column)
-            .unwrap_or_else(|| {
-                matrix.cells.push(MatrixCell {
-                    shift: None,
-                    bend: None,
-                    deleted: false,
-                    row,
-                    column,
-                    enabled: true,
-
-                    definition_id: None,
-                    variant: None,
-                    offset: None,
-                    rotation: None,
-                    assemblies: vec![],
-                    assemblies_local: None,
-                });
-                matrix.cells.len() - 1
-            });
-        let cell = &mut matrix.cells[index];
+        let cell = matrix::cell_mut(matrix, row, column);
         let offset = cell.offset.unwrap_or_default();
         cell.offset = Some(Vec2 {
             x: offset.x + local.x,
@@ -308,28 +286,7 @@ pub fn reconcile_constraint_keys(
         let matrix = matrices
             .entry(source.id.clone())
             .or_insert_with(|| source.clone());
-        let index = matrix
-            .cells
-            .iter()
-            .position(|cell| cell.row == row && cell.column == column)
-            .unwrap_or_else(|| {
-                matrix.cells.push(MatrixCell {
-                    shift: None,
-                    bend: None,
-                    deleted: false,
-                    row,
-                    column,
-                    enabled: true,
-                    definition_id: None,
-                    variant: None,
-                    offset: None,
-                    rotation: None,
-                    assemblies: vec![],
-                    assemblies_local: None,
-                });
-                matrix.cells.len() - 1
-            });
-        let cell = &mut matrix.cells[index];
+        let cell = matrix::cell_mut(matrix, row, column);
         let offset = cell.offset.unwrap_or_default();
         cell.offset = Some(Vec2 {
             x: offset.x + local.x,

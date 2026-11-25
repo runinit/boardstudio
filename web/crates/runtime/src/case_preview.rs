@@ -6,15 +6,13 @@
 
 use crate::bundled_models::model_extension;
 use crate::model_delivery::{
-    PreviewLease, PreviewSlot, PreviewSnapshot, capture_board_preview_request,
+    PreviewLease, PreviewSlot, capture_board_contours, capture_board_preview_request,
+    impl_preview_snapshot,
 };
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
-use boardstudio_model::model::{ArtifactRequest, BoardReference, PcbPreview, ProjectDoc};
+use boardstudio_model::model::{BoardReference, PcbPreview, ProjectDoc};
 use boardstudio_web_host::cad_jobs::{captured_case_document, captured_case_scene};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-};
+use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CasePreviewOwnerIdentity {
@@ -56,28 +54,6 @@ pub struct NativePreviewCapture {
     pub contours: Vec<boardstudio_model::model::Contour>,
     pub path_assets: BTreeMap<String, String>,
     pub request: CasePreviewRequest,
-}
-
-impl NativePreviewCapture {
-    pub fn imported_artifact_request(
-        &self,
-        id: String,
-        source: String,
-    ) -> Result<ArtifactRequest, String> {
-        if !matches!(self.request, CasePreviewRequest::Imported { .. }) {
-            return Err("Authored Case preview cannot consume imported-board bytes".into());
-        }
-        if id.is_empty() || source.is_empty() {
-            return Err(
-                "Imported Case preview requires a request ID and verified source bytes".into(),
-            );
-        }
-        Ok(ArtifactRequest::PreviewBoard {
-            id,
-            source,
-            revision: self.document.revision,
-        })
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -154,16 +130,7 @@ pub fn native_preview_pick_part_id(
     )
 }
 
-impl PreviewSnapshot<CasePreviewOwnerIdentity> for NativePreviewSnapshot {
-    fn source(
-        &self,
-    ) -> (
-        &CasePreviewOwnerIdentity,
-        &Rc<PreviewLease<CasePreviewOwnerIdentity>>,
-    ) {
-        (&self.owner, &self.lease)
-    }
-}
+impl_preview_snapshot!(NativePreviewSnapshot, CasePreviewOwnerIdentity);
 
 pub type NativePreviewState = PreviewSlot<CasePreviewOwnerIdentity, NativePreviewSnapshot>;
 
@@ -187,21 +154,10 @@ pub fn capture_native_preview(
     if document.physical_instance_id.as_deref() != scope.instance_id.as_deref() {
         return Err("Physical Case projection selected another instance".into());
     }
-    if !document
-        .boards
-        .iter()
-        .any(|board| board.id == scope.board_id)
-    {
-        return Err("Selected board is unavailable in the accepted Case document".into());
-    }
     let scene = captured_case_scene(snapshot, scope)
         .map_err(|error| format!("Could not capture accepted physical Case contours: {error:?}"))?;
-    let contours = scene
-        .board_contours
-        .iter()
-        .find(|entry| entry.board_id == scope.board_id)
-        .map(|entry| entry.contours.clone())
-        .unwrap_or_default();
+    let contours =
+        capture_board_contours(&document, &scene, &scope.board_id, "accepted Case", false)?;
     let path_assets = preview_model_paths(&document);
     let owner = CasePreviewOwnerIdentity::capture(
         snapshot,
@@ -236,19 +192,13 @@ pub fn accept_native_preview(
     if preview.revision != capture.document.revision {
         return Err("Core returned a Case board preview for another revision".into());
     }
-    let board_reference = match &capture.request {
-        CasePreviewRequest::Authored(request) => {
-            if request.expected_revision != capture.document.revision
-                || request.snapshot_token != capture.owner.request_token
-            {
-                return Err(
-                    "Case preview request identity does not match its accepted source".into(),
-                );
-            }
-            None
-        }
-        CasePreviewRequest::Imported { reference, .. } => Some(reference.clone()),
-    };
+    let board_reference = capture.request.board_reference();
+    if let CasePreviewRequest::Authored(request) = &capture.request
+        && (request.expected_revision != capture.document.revision
+            || request.snapshot_token != capture.owner.request_token)
+    {
+        return Err("Case preview request identity does not match its accepted source".into());
+    }
     let contours = if board_reference.is_some() {
         preview.contours.clone()
     } else {
@@ -269,26 +219,17 @@ pub fn accept_native_preview(
 /// Layout and Case share this metadata rule; their accepted source projections
 /// and freshness owners remain separate.
 pub fn preview_model_paths(document: &ProjectDoc) -> BTreeMap<String, String> {
-    let mut path_assets = document
+    let mut path_assets: BTreeMap<String, String> = document
         .assets
         .iter()
         .filter_map(|asset| {
-            let extension = model_extension(&asset.name)?;
-            (!asset.id.is_empty() && !asset.sha256.is_empty()).then(|| {
-                (
-                    asset.id.clone(),
-                    format!("models/{}.{extension}", asset.sha256),
-                )
-            })
+            let ext = model_extension(&asset.name)?;
+            (!asset.id.is_empty() && !asset.sha256.is_empty())
+                .then(|| (asset.id.clone(), format!("models/{}.{ext}", asset.sha256)))
         })
-        .collect::<BTreeMap<_, _>>();
-    let document_asset_ids = document
-        .assets
-        .iter()
-        .map(|asset| asset.id.as_str())
-        .collect::<BTreeSet<_>>();
+        .collect();
     for (asset_id, path) in crate::bundled_models::preview_model_paths() {
-        if !document_asset_ids.contains(asset_id) {
+        if !document.assets.iter().any(|asset| asset.id == asset_id) {
             path_assets.insert(asset_id.to_owned(), path.to_owned());
         }
     }

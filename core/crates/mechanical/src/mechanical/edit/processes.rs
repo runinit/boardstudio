@@ -127,8 +127,7 @@ pub(super) fn stabilizer_target_exists(
                 .find(|candidate| candidate.id == stabilizer.definition_id)
                 .and_then(|candidate| candidate.kicad_source.as_ref())
                 .is_some_and(|source| source.source.contains("(footprint \"STAB_MX_"))
-            && (stabilizer.pose.at.x - part.pose.at.x).hypot(stabilizer.pose.at.y - part.pose.at.y)
-                < 0.01
+            && crate::geometry2d::distance(stabilizer.pose.at, part.pose.at) < 0.01
     })
 }
 

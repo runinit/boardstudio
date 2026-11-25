@@ -1,6 +1,5 @@
 //! Stateless mechanical assembly resolution. Explicit profiles are the geometry authority.
 use crate::model::*;
-use boardstudio_contracts::polygon_contains;
 pub use boardstudio_model::mechanical::change;
 pub mod clearance;
 pub mod edit;
@@ -26,8 +25,10 @@ use stack::{
     resolve_profiles,
 };
 
-use crate::geometry2d::FloatPath;
-type FloatShapes = Vec<Vec<FloatPath>>;
+pub use crate::geometry2d::inside_outline;
+pub(super) use crate::geometry2d::{
+    FloatPath, FloatShapes, convex_hull as convex_envelope, points_bounds, same_ring,
+};
 
 fn profile_source_for_family(family: MechanicalSwitchFamily) -> MechanicalBuiltinProfile {
     match family {
@@ -288,8 +289,483 @@ fn transform_part_points(part: &Part, points: &[Vec2]) -> Vec<Vec2> {
         .collect()
 }
 
+pub(crate) fn plate_case_ir(
+    revision: u64,
+    id: impl Into<String>,
+    name: impl Into<String>,
+    board_id: impl Into<String>,
+    z: Option<f64>,
+    thickness: f64,
+    contours: Vec<Contour>,
+) -> CaseIR {
+    CaseIR {
+        revision,
+        contours,
+        body: CaseBody {
+            features: None,
+            openings: None,
+            id: id.into(),
+            name: name.into(),
+            board_id: board_id.into(),
+            kind: CaseKind::Plate,
+            thickness,
+            clearance: 0.0,
+            material_id: None,
+            z,
+            wall_height: None,
+            wall_thickness: None,
+            mounts: None,
+            pcb_source: None,
+            gasket: None,
+        },
+    }
+}
+
+pub(super) struct MechanicalResolver<'a> {
+    pub(super) document: &'a ProjectDoc,
+    pub(super) config: &'a MechanicalConfiguration,
+    pub(super) result: MechanicalAssembly,
+}
+
+impl<'a> MechanicalResolver<'a> {
+    pub(super) fn issue(
+        &mut self,
+        id: &str,
+        severity: Severity,
+        message: &str,
+        targets: Vec<String>,
+    ) {
+        if severity == Severity::Error {
+            self.result.generation_blocked = true;
+        }
+        self.result.diagnostics.push(Finding {
+            id: format!("mechanical:{id}"),
+            severity,
+            scope: Scope::Case,
+            message: message.into(),
+            target_ids: targets,
+        });
+    }
+
+    fn resolve_frame_contours(&mut self, contours: &[Contour]) -> Vec<Contour> {
+        let mut frame_contours = contours.to_vec();
+        if frame_dimensions_are_valid(self.config) {
+            match expanded_outline(
+                contours,
+                self.config.wall_thickness + self.config.clearance,
+                self.document.revision,
+            ) {
+                Ok(expanded) => {
+                    frame_contours = expanded;
+                    if self.config.internal_gasket.is_none()
+                        || self.config.mount != MechanicalMount::Gasket
+                    {
+                        self.result.plate_contours = frame_contours.clone();
+                    }
+                }
+                Err(message) => {
+                    self.issue("frame-outline", Severity::Error, &message, vec![]);
+                }
+            }
+        }
+        frame_contours
+    }
+
+    fn validate_base_inputs(
+        &mut self,
+        contours: &[Contour],
+        incompatible_switches: Vec<String>,
+    ) -> Option<&'a Board> {
+        let config = self.config;
+        if !incompatible_switches.is_empty() {
+            self.issue(
+                "switch-family",
+                Severity::Error,
+                "Switches with different mounting heights cannot share one plate; split the assembly or choose compatible switch fits.",
+                incompatible_switches,
+            );
+        }
+        if !dimensions_are_valid(config) {
+            self.issue(
+                "dimensions",
+                Severity::Error,
+                "Assembly thicknesses must be positive and clearances nonnegative finite millimetres.",
+                vec![],
+            );
+            return None;
+        }
+        if contours
+            .iter()
+            .any(|c| !crate::geometry2d::is_finite_polygon(&c.points))
+        {
+            self.issue(
+                "contours",
+                Severity::Error,
+                "Assembly contours must contain finite closed polygons.",
+                vec![],
+            );
+            return None;
+        }
+        if config
+            .mounts
+            .iter()
+            .chain(config.closure_mounts.iter().flatten())
+            .any(|m| {
+                !m.at.x.is_finite()
+                    || !m.at.y.is_finite()
+                    || !m.hole_diameter.is_finite()
+                    || m.hole_diameter <= 0.0
+            })
+        {
+            self.issue(
+                "mount-geometry",
+                Severity::Error,
+                "Mount positions and diameters must be finite and diameters positive.",
+                vec![],
+            );
+            return None;
+        }
+        if contours.is_empty() {
+            self.issue(
+                "outline",
+                Severity::Error,
+                "An assembly requires a resolved board outline.",
+                vec![],
+            );
+        }
+        if config.plate_foam_thickness > config.plate_to_pcb {
+            self.issue(
+                "foam-engagement",
+                Severity::Error,
+                "Plate foam exceeds the plate-to-PCB clearance.",
+                vec!["plate-foam".into()],
+            );
+        }
+        if config.integrated_plate_frame && config.method == PlateMethod::PcbFr4 {
+            self.issue(
+                "fr4-integrated-frame",
+                Severity::Error,
+                "A planar PCB-FR4 plate cannot encode an integrated case rim.",
+                vec!["plate".into()],
+            );
+        }
+        if config.integrated_plate_frame && config.mount == MechanicalMount::Gasket {
+            self.issue(
+                "gasket-rigid-frame",
+                Severity::Error,
+                "A gasket plate must remain mechanically separate from the rigid frame.",
+                vec!["plate".into()],
+            );
+        }
+        if config.mount == MechanicalMount::Gasket
+            && !config.gasket_travel.is_some_and(|travel| {
+                travel.is_finite() && travel > 0.0 && travel < config.plate_to_pcb
+            })
+        {
+            self.issue(
+                "gasket-travel",
+                Severity::Error,
+                "Gasket mounting requires positive travel smaller than the plate-to-PCB clearance, keeping the plate clear of the rigid rim.",
+                vec!["plate".into()],
+            );
+        }
+        if config.mounts.is_empty() && config.mount != MechanicalMount::Gasket {
+            self.issue(
+                "mounts",
+                Severity::Warning,
+                "No mounting points are configured; choose supported mounting locations before manufacturing.",
+                vec![],
+            );
+        }
+        if config.method == PlateMethod::PcbFr4 {
+            self.issue(
+                "fr4-routing",
+                Severity::Warning,
+                "Sharp internal rectangular corners require a reviewed routing radius; PCB process capability is not implied by a valid plate outline.",
+                vec!["plate".into()],
+            );
+        }
+        let Some(board) = self
+            .document
+            .boards
+            .iter()
+            .find(|board| board.id == config.board_id)
+        else {
+            self.issue(
+                "board",
+                Severity::Error,
+                "Select an existing board for the mechanical assembly.",
+                vec![],
+            );
+            return None;
+        };
+        self.validate_stabilizer_overrides(board);
+        Some(board)
+    }
+
+    fn validate_stabilizer_overrides(&mut self, board: &Board) {
+        let mut seen = std::collections::BTreeSet::new();
+        for stabilizer in self.config.stabilizers.iter().flatten() {
+            if !seen.insert(&stabilizer.part_id)
+                || !board.part_ids.contains(&stabilizer.part_id)
+                || !self
+                    .document
+                    .parts
+                    .iter()
+                    .any(|p| p.id == stabilizer.part_id)
+                || !stabilizer.units.is_finite()
+                || stabilizer.units <= 0.0
+                || stabilizer.rotation.is_some_and(|v| !v.is_finite())
+            {
+                self.issue(
+                    &format!("stabilizer-override:{}", stabilizer.part_id),
+                    Severity::Error,
+                    "Stabilizer overrides require a unique existing board part, positive finite units and finite rotation.",
+                    vec![stabilizer.part_id.clone()],
+                );
+            }
+        }
+    }
+
+    fn resolve_foam(
+        &mut self,
+        base: &[Contour],
+        clearances: &[Contour],
+        issue_id: &str,
+        target: &str,
+    ) -> Vec<Contour> {
+        match resolve_foam_contours(base, clearances) {
+            Ok(contours) => contours,
+            Err(message) => {
+                self.issue(issue_id, Severity::Error, &message, vec![target.into()]);
+                base.to_vec()
+            }
+        }
+    }
+
+    fn collect_module_and_hardware(
+        &mut self,
+        board: &Board,
+        module_resolution: &crate::model::ModuleResolution,
+        component_volumes: &mut Vec<(String, CaseOpening)>,
+        profile_openings: &mut Vec<CaseOpening>,
+    ) -> f64 {
+        for finding in crate::modules::embedded_findings(self.document, &self.config.board_id)
+            .iter()
+            .filter(|finding| finding.scope == Scope::Case)
+        {
+            self.issue(
+                &finding.id,
+                finding.severity.clone(),
+                &finding.message,
+                finding.target_ids.clone(),
+            );
+        }
+        for part in self
+            .document
+            .parts
+            .iter()
+            .filter(|part| board.part_ids.contains(&part.id))
+        {
+            if let Some(definition) = self
+                .document
+                .definitions
+                .iter()
+                .find(|definition| definition.id == part.definition_id)
+            {
+                for gate in definition
+                    .hardware_profile
+                    .iter()
+                    .flat_map(|profile| &profile.gates)
+                    .filter(|gate| gate.output == HardwareOutput::Mechanical)
+                {
+                    self.issue(
+                        &format!("hardware/{}/{}", part.id, gate.code),
+                        Severity::Error,
+                        &gate.message,
+                        vec![part.id.clone()],
+                    );
+                }
+            }
+        }
+        let mut module_floor = f64::INFINITY;
+        for finding in module_resolution
+            .findings
+            .iter()
+            .filter(|f| f.scope == Scope::Case)
+        {
+            self.issue(
+                &finding.id,
+                finding.severity.clone(),
+                &finding.message,
+                finding.target_ids.clone(),
+            );
+        }
+        for module in &module_resolution.modules {
+            let Some(instance) = self.document.modules.iter().find(|m| m.id == module.id) else {
+                continue;
+            };
+            let travel = if instance.attachment == ModuleAttachment::Board
+                && self.config.mount == MechanicalMount::Gasket
+            {
+                self.config.gasket_travel.unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            for support in crate::modules::resolved_mount_supports(instance, module) {
+                module_floor = module_floor.min(support.z);
+            }
+            for volume in module
+                .board
+                .iter()
+                .chain(module.volumes.iter().map(|v| &v.geometry))
+            {
+                let mut swept = volume.clone();
+                swept.z -= travel + instance.service_clearance;
+                swept.height += 2.0 * (travel + instance.service_clearance);
+                module_floor = module_floor.min(swept.z);
+                component_volumes.push((module.id.clone(), swept));
+            }
+            profile_openings.extend(module.openings.iter().map(|v| v.geometry.clone()));
+            if module
+                .volumes
+                .iter()
+                .chain(&module.openings)
+                .any(|v| !v.qualified)
+            {
+                self.issue(
+                    &format!("module/{}/unqualified-volume", module.id),
+                    Severity::Error,
+                    "Module occupancy or access geometry requires qualification before exact case output.",
+                    vec![module.id.clone()],
+                );
+            }
+        }
+        module_floor
+    }
+
+    fn check_component_clearances_and_pcb(
+        &mut self,
+        component_volumes: &[(String, CaseOpening)],
+        pcb_reference_contours: Vec<Contour>,
+        (pcb_bottom, battery_z, bottom_foam_z): (f64, f64, f64),
+    ) {
+        let config = self.config;
+        for (part_id, volume) in component_volumes {
+            if let Some(battery) = &config.battery {
+                let (hx, hy) = (battery.size.x / 2.0, battery.size.y / 2.0);
+                let (vol_min, vol_max) = points_bounds(&volume.points);
+                if vol_min.x < battery.at.x + hx
+                    && vol_max.x > battery.at.x - hx
+                    && vol_min.y < battery.at.y + hy
+                    && vol_max.y > battery.at.y - hy
+                    && volume.z < bottom_foam_z
+                    && volume.z + volume.height > battery_z
+                {
+                    self.issue(
+                        &format!("component-battery:{part_id}"),
+                        Severity::Error,
+                        "Component clearance envelope intersects the battery space.",
+                        vec![part_id.clone(), "battery".into()],
+                    );
+                }
+            }
+            if volume.z < config.plate_to_pcb + config.plate_thickness
+                && volume.z + volume.height > config.plate_to_pcb
+            {
+                self.issue(
+                    &format!("component-plate:{part_id}"),
+                    Severity::Warning,
+                    "Component clearance reaches the plate layer; review the profile aperture and connector access.",
+                    vec![part_id.clone(), "plate".into()],
+                );
+            }
+        }
+        self.result.pcb_reference = Some(plate_case_ir(
+            self.document.revision,
+            "pcb-reference",
+            "PCB reference",
+            &config.board_id,
+            Some(pcb_bottom),
+            config.pcb_thickness,
+            pcb_reference_contours,
+        ));
+    }
+
+    fn collect_suspension_bosses(&mut self, pcb_bottom: f64, battery_z: f64) -> (f64, Vec<Mount>) {
+        let config = self.config;
+        let support_height = if config.mount == MechanicalMount::Tray {
+            pcb_bottom - battery_z
+        } else {
+            config.plate_to_pcb - battery_z
+        };
+        let mut suspension_bosses = Vec::new();
+        if config.mount != MechanicalMount::Gasket {
+            for mount in &config.mounts {
+                if mount.boss_diameter.is_none() {
+                    self.issue(
+                        &format!("support-diameter:{}", mount.id),
+                        Severity::Error,
+                        "Suspension mounting requires an explicit boss diameter for the mating support.",
+                        vec![mount.id.clone()],
+                    );
+                } else {
+                    let mut support = mount.clone();
+                    support.kind = MountKind::Boss;
+                    support.height = Some(support_height);
+                    suspension_bosses.push(support);
+                }
+            }
+            if config.mount == MechanicalMount::Tray && !config.mounts.is_empty() {
+                self.issue(
+                    "pcb-mount-review",
+                    Severity::Warning,
+                    "Tray support positions require matching PCB mounting holes; mechanical configuration does not modify the electrical board.",
+                    config.mounts.iter().map(|m| m.id.clone()).collect(),
+                );
+            }
+        }
+        (support_height, suspension_bosses)
+    }
+
+    fn attach_module_case_geometry(&mut self, modules: Vec<crate::model::ResolvedModule>) {
+        let (support_findings, support_markers) = crate::modules::attach_case_supports(
+            self.document,
+            &self.config.board_id,
+            &modules,
+            &mut self.result.case.bodies,
+        );
+        self.result.generation_blocked |= !support_findings.is_empty();
+        self.result.diagnostics.extend(support_findings);
+        self.result.finding_markers.extend(support_markers);
+        let (board_support_findings, board_support_markers) = crate::modules::attach_board_supports(
+            self.document,
+            &self.config.board_id,
+            &modules,
+            self.result.pcb_reference.as_mut(),
+            &mut self.result.case.bodies,
+        );
+        self.result.generation_blocked |= board_support_findings
+            .iter()
+            .any(|finding| matches!(&finding.severity, Severity::Error));
+        self.result.diagnostics.extend(board_support_findings);
+        self.result.finding_markers.extend(board_support_markers);
+        // Functional access applies to every material layer it intersects, using the
+        // same prepared module geometry as preview and exact output.
+        for body in &mut self.result.case.bodies {
+            for opening in modules.iter().flat_map(|m| &m.openings) {
+                let list = body.body.openings.get_or_insert_with(Vec::new);
+                if !list.contains(&opening.geometry) {
+                    list.push(opening.geometry.clone());
+                }
+            }
+        }
+        self.result.modules = modules;
+    }
+}
+
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
-    let mut result = MechanicalAssembly {
+    let result = MechanicalAssembly {
         finding_markers: vec![],
         modules: vec![],
         generated_materials: vec![],
@@ -316,446 +792,79 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     let (effective_config, incompatible_switches) = profile_stage
         .map(|stage| (stage.config, stage.incompatible_switches))
         .unwrap_or_else(|| (config.clone(), Vec::new()));
-    let config = &effective_config;
-    let mut frame_contours = contours.to_vec();
-    if frame_dimensions_are_valid(config) {
-        match expanded_outline(
-            contours,
-            config.wall_thickness + config.clearance,
-            document.revision,
-        ) {
-            Ok(expanded) => {
-                frame_contours = expanded;
-                if config.internal_gasket.is_none() || config.mount != MechanicalMount::Gasket {
-                    result.plate_contours = frame_contours.clone();
-                }
-            }
-            Err(message) => {
-                result.generation_blocked = true;
-                result.diagnostics.push(Finding {
-                    id: "mechanical:frame-outline".into(),
-                    severity: Severity::Error,
-                    scope: Scope::Case,
-                    message,
-                    target_ids: vec![],
-                });
-            }
-        }
-    }
-    let mut issue = |id: &str, severity: Severity, message: &str, targets: Vec<String>| {
-        if severity == Severity::Error {
-            result.generation_blocked = true;
-        }
-        result.diagnostics.push(Finding {
-            id: format!("mechanical:{id}"),
-            severity,
-            scope: Scope::Case,
-            message: message.into(),
-            target_ids: targets,
-        });
+    let mut resolver = MechanicalResolver {
+        document,
+        config: &effective_config,
+        result,
     };
-    if !incompatible_switches.is_empty() {
-        issue(
-            "switch-family",
-            Severity::Error,
-            "Switches with different mounting heights cannot share one plate; split the assembly or choose compatible switch fits.",
-            incompatible_switches,
-        );
-    }
-    if !dimensions_are_valid(config) {
-        issue(
-            "dimensions",
-            Severity::Error,
-            "Assembly thicknesses must be positive and clearances nonnegative finite millimetres.",
-            vec![],
-        );
-        return result;
-    }
-    let pcb_bottom = -config.pcb_thickness;
-    let bottom_foam_z = pcb_bottom - config.bottom_foam_thickness;
-    if contours.iter().any(|c| {
-        c.points.len() < 3
-            || c.points
-                .iter()
-                .any(|p| !p.x.is_finite() || !p.y.is_finite())
-    }) {
-        issue(
-            "contours",
-            Severity::Error,
-            "Assembly contours must contain finite closed polygons.",
-            vec![],
-        );
-        return result;
-    }
-    if config
-        .mounts
-        .iter()
-        .chain(config.closure_mounts.iter().flatten())
-        .any(|m| {
-            !m.at.x.is_finite()
-                || !m.at.y.is_finite()
-                || !m.hole_diameter.is_finite()
-                || m.hole_diameter <= 0.0
-        })
-    {
-        issue(
-            "mount-geometry",
-            Severity::Error,
-            "Mount positions and diameters must be finite and diameters positive.",
-            vec![],
-        );
-        return result;
-    }
-    if contours.is_empty() {
-        issue(
-            "outline",
-            Severity::Error,
-            "An assembly requires a resolved board outline.",
-            vec![],
-        );
-    }
-    if config.plate_foam_thickness > config.plate_to_pcb {
-        issue(
-            "foam-engagement",
-            Severity::Error,
-            "Plate foam exceeds the plate-to-PCB clearance.",
-            vec!["plate-foam".into()],
-        );
-    }
-    if config.integrated_plate_frame && config.method == PlateMethod::PcbFr4 {
-        issue(
-            "fr4-integrated-frame",
-            Severity::Error,
-            "A planar PCB-FR4 plate cannot encode an integrated case rim.",
-            vec!["plate".into()],
-        );
-    }
-    if config.integrated_plate_frame && config.mount == MechanicalMount::Gasket {
-        issue(
-            "gasket-rigid-frame",
-            Severity::Error,
-            "A gasket plate must remain mechanically separate from the rigid frame.",
-            vec!["plate".into()],
-        );
-    }
-    if config.mount == MechanicalMount::Gasket
-        && !config.gasket_travel.is_some_and(|travel| {
-            travel.is_finite() && travel > 0.0 && travel < config.plate_to_pcb
-        })
-    {
-        issue(
-            "gasket-travel",
-            Severity::Error,
-            "Gasket mounting requires positive travel smaller than the plate-to-PCB clearance, keeping the plate clear of the rigid rim.",
-            vec!["plate".into()],
-        );
-    }
-
-    if config.mounts.is_empty() && config.mount != MechanicalMount::Gasket {
-        issue(
-            "mounts",
-            Severity::Warning,
-            "No mounting points are configured; choose supported mounting locations before manufacturing.",
-            vec![],
-        );
-    }
-    if config.method == PlateMethod::PcbFr4 {
-        issue(
-            "fr4-routing",
-            Severity::Warning,
-            "Sharp internal rectangular corners require a reviewed routing radius; PCB process capability is not implied by a valid plate outline.",
-            vec!["plate".into()],
-        );
-    }
-    let Some(board) = document
-        .boards
-        .iter()
-        .find(|board| board.id == config.board_id)
-    else {
-        issue(
-            "board",
-            Severity::Error,
-            "Select an existing board for the mechanical assembly.",
-            vec![],
-        );
-        return result;
+    let frame_contours = resolver.resolve_frame_contours(contours);
+    let Some(board) = resolver.validate_base_inputs(contours, incompatible_switches) else {
+        return resolver.result;
     };
-    let mut seen_stabilizers = std::collections::BTreeSet::new();
-    for stabilizer in config.stabilizers.iter().flatten() {
-        if !seen_stabilizers.insert(&stabilizer.part_id)
-            || !board.part_ids.contains(&stabilizer.part_id)
-            || !document.parts.iter().any(|p| p.id == stabilizer.part_id)
-            || !stabilizer.units.is_finite()
-            || stabilizer.units <= 0.0
-            || stabilizer.rotation.is_some_and(|v| !v.is_finite())
-        {
-            issue(
-                &format!("stabilizer-override:{}", stabilizer.part_id),
-                Severity::Error,
-                "Stabilizer overrides require a unique existing board part, positive finite units and finite rotation.",
-                vec![stabilizer.part_id.clone()],
-            );
-        }
-    }
+    let pcb_bottom = -resolver.config.pcb_thickness;
+    let bottom_foam_z = pcb_bottom - resolver.config.bottom_foam_thickness;
+    let part_geometry = collect_part_geometry(&mut resolver, board, contours);
     let PartGeometry {
         pcb_reference_contours,
         mut component_volumes,
         mut profile_openings,
         plate_foam_clearances,
         bottom_foam_clearances,
-    } = collect_part_geometry(
-        document,
-        config,
+    } = part_geometry;
+    let module_resolution = crate::modules::resolve(document, &resolver.config.board_id);
+    let module_floor = resolver.collect_module_and_hardware(
         board,
-        contours,
-        &mut result.plate_contours,
-        &mut issue,
+        &module_resolution,
+        &mut component_volumes,
+        &mut profile_openings,
     );
-    let module_resolution = crate::modules::resolve(document, &config.board_id);
-    for finding in crate::modules::embedded_findings(document, &config.board_id)
-        .iter()
-        .filter(|finding| finding.scope == Scope::Case)
-    {
-        issue(
-            &finding.id,
-            finding.severity.clone(),
-            &finding.message,
-            finding.target_ids.clone(),
-        );
-    }
-    for part in document
-        .parts
-        .iter()
-        .filter(|part| board.part_ids.contains(&part.id))
-    {
-        if let Some(definition) = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-        {
-            for gate in definition
-                .hardware_profile
-                .iter()
-                .flat_map(|profile| &profile.gates)
-                .filter(|gate| gate.output == HardwareOutput::Mechanical)
-            {
-                issue(
-                    &format!("hardware/{}/{}", part.id, gate.code),
-                    Severity::Error,
-                    &gate.message,
-                    vec![part.id.clone()],
-                );
-            }
-        }
-    }
-    let mut module_floor = f64::INFINITY;
-    for finding in module_resolution
-        .findings
-        .iter()
-        .filter(|f| f.scope == Scope::Case)
-    {
-        issue(
-            &finding.id,
-            finding.severity.clone(),
-            &finding.message,
-            finding.target_ids.clone(),
-        );
-    }
-    for module in &module_resolution.modules {
-        let Some(instance) = document.modules.iter().find(|m| m.id == module.id) else {
-            continue;
-        };
-        let travel = if instance.attachment == ModuleAttachment::Board
-            && config.mount == MechanicalMount::Gasket
-        {
-            config.gasket_travel.unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        for support in crate::modules::resolved_mount_supports(instance, module) {
-            module_floor = module_floor.min(support.z);
-        }
-        for volume in module
-            .board
-            .iter()
-            .chain(module.volumes.iter().map(|v| &v.geometry))
-        {
-            let mut swept = volume.clone();
-            swept.z -= travel + instance.service_clearance;
-            swept.height += 2.0 * (travel + instance.service_clearance);
-            module_floor = module_floor.min(swept.z);
-            component_volumes.push((module.id.clone(), swept));
-        }
-        profile_openings.extend(module.openings.iter().map(|v| v.geometry.clone()));
-        if module
-            .volumes
-            .iter()
-            .chain(&module.openings)
-            .any(|v| !v.qualified)
-        {
-            issue(
-                &format!("module/{}/unqualified-volume", module.id),
-                Severity::Error,
-                "Module occupancy or access geometry requires qualification before exact case output.",
-                vec![module.id.clone()],
-            );
-        }
-    }
     let Some(BatterySpace {
         height: battery_height,
         bottom_foam_contours,
-    }) = resolve_battery_space(config, contours, &mut issue)
+    }) = resolve_battery_space(&mut resolver, contours)
     else {
-        return result;
+        return resolver.result;
     };
     // PCB top is the stable zero plane; layers below it have negative Z.
-    let battery_z = if config.battery.is_some() {
+    let battery_z = if resolver.config.battery.is_some() {
         pcb_bottom - battery_height
     } else {
         bottom_foam_z - battery_height
     };
-    let bottom_z = bottom_foam_z.min(battery_z).min(module_floor) - config.bottom_thickness;
-    result.stack.extend(build_stack(
-        config,
+    let bottom_z =
+        bottom_foam_z.min(battery_z).min(module_floor) - resolver.config.bottom_thickness;
+    resolver.result.stack.extend(build_stack(
+        resolver.config,
         pcb_bottom,
         bottom_foam_z,
         battery_z,
         battery_height,
         bottom_z,
     ));
-    for (part_id, volume) in &component_volumes {
-        if let Some(battery) = &config.battery {
-            let hx = battery.size.x / 2.0;
-            let hy = battery.size.y / 2.0;
-            let min_x = volume
-                .points
-                .iter()
-                .map(|p| p.x)
-                .fold(f64::INFINITY, f64::min);
-            let max_x = volume
-                .points
-                .iter()
-                .map(|p| p.x)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let min_y = volume
-                .points
-                .iter()
-                .map(|p| p.y)
-                .fold(f64::INFINITY, f64::min);
-            let max_y = volume
-                .points
-                .iter()
-                .map(|p| p.y)
-                .fold(f64::NEG_INFINITY, f64::max);
-            if min_x < battery.at.x + hx
-                && max_x > battery.at.x - hx
-                && min_y < battery.at.y + hy
-                && max_y > battery.at.y - hy
-                && volume.z < bottom_foam_z
-                && volume.z + volume.height > battery_z
-            {
-                issue(
-                    &format!("component-battery:{part_id}"),
-                    Severity::Error,
-                    "Component clearance envelope intersects the battery space.",
-                    vec![part_id.clone(), "battery".into()],
-                );
-            }
-        }
-        if volume.z < config.plate_to_pcb + config.plate_thickness
-            && volume.z + volume.height > config.plate_to_pcb
-        {
-            issue(
-                &format!("component-plate:{part_id}"),
-                Severity::Warning,
-                "Component clearance reaches the plate layer; review the profile aperture and connector access.",
-                vec![part_id.clone(), "plate".into()],
-            );
-        }
-    }
-    result.pcb_reference = Some(CaseIR {
-        revision: document.revision,
-        contours: pcb_reference_contours,
-        body: CaseBody {
-            features: None,
-            id: "pcb-reference".into(),
-            name: "PCB reference".into(),
-            board_id: config.board_id.clone(),
-            kind: CaseKind::Plate,
-            thickness: config.pcb_thickness,
-            clearance: 0.0,
-            material_id: None,
-            z: Some(pcb_bottom),
-            wall_height: None,
-            wall_thickness: None,
-            mounts: None,
-            pcb_source: None,
-            gasket: None,
-            openings: None,
-        },
-    });
-    let support_height = if config.mount == MechanicalMount::Tray {
-        pcb_bottom - battery_z
-    } else {
-        config.plate_to_pcb - battery_z
-    };
-    let mut suspension_bosses = Vec::new();
-    if config.mount != MechanicalMount::Gasket {
-        for mount in &config.mounts {
-            if mount.boss_diameter.is_none() {
-                issue(
-                    &format!("support-diameter:{}", mount.id),
-                    Severity::Error,
-                    "Suspension mounting requires an explicit boss diameter for the mating support.",
-                    vec![mount.id.clone()],
-                );
-            } else {
-                let mut support = mount.clone();
-                support.kind = MountKind::Boss;
-                support.height = Some(support_height);
-                suspension_bosses.push(support);
-            }
-        }
-        if config.mount == MechanicalMount::Tray && !config.mounts.is_empty() {
-            issue(
-                "pcb-mount-review",
-                Severity::Warning,
-                "Tray support positions require matching PCB mounting holes; mechanical configuration does not modify the electrical board.",
-                config.mounts.iter().map(|m| m.id.clone()).collect(),
-            );
-        }
-    }
-    let plate_foam_contours =
-        match resolve_foam_contours(&result.plate_contours, &plate_foam_clearances) {
-            Ok(contours) => contours,
-            Err(message) => {
-                issue(
-                    "plate-foam-clearance",
-                    Severity::Error,
-                    &message,
-                    vec!["plate-foam".into()],
-                );
-                result.plate_contours.clone()
-            }
-        };
-    let bottom_foam_contours =
-        match resolve_foam_contours(&bottom_foam_contours, &bottom_foam_clearances) {
-            Ok(contours) => contours,
-            Err(message) => {
-                issue(
-                    "bottom-foam-clearance",
-                    Severity::Error,
-                    &message,
-                    vec!["bottom-foam".into()],
-                );
-                bottom_foam_contours
-            }
-        };
+    resolver.check_component_clearances_and_pcb(
+        &component_volumes,
+        pcb_reference_contours,
+        (pcb_bottom, battery_z, bottom_foam_z),
+    );
+    let (support_height, suspension_bosses) =
+        resolver.collect_suspension_bosses(pcb_bottom, battery_z);
+    let plate_contours = resolver.result.plate_contours.clone();
+    let plate_foam_contours = resolver.resolve_foam(
+        &plate_contours,
+        &plate_foam_clearances,
+        "plate-foam-clearance",
+        "plate-foam",
+    );
+    let bottom_foam_contours = resolver.resolve_foam(
+        &bottom_foam_contours,
+        &bottom_foam_clearances,
+        "bottom-foam-clearance",
+        "bottom-foam",
+    );
     let constructed = construct_bodies(
-        document.revision,
-        config,
+        &mut resolver,
         ConstructionGeometry {
-            plate_contours: result.plate_contours.clone(),
+            plate_contours,
             frame_contours,
             plate_foam_contours,
             bottom_foam_contours,
@@ -766,44 +875,18 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             battery_z,
             support_height,
         },
-        &mut issue,
     );
-    result.case.bodies = constructed.bodies;
-    let (support_findings, support_markers) = crate::modules::attach_case_supports(
+    resolver.result.case.bodies = constructed.bodies;
+    resolver.attach_module_case_geometry(module_resolution.modules);
+    resolver.result.stack.extend(constructed.stack);
+    finalize_assembly(
         document,
-        &config.board_id,
-        &module_resolution.modules,
-        &mut result.case.bodies,
+        resolver.config,
+        &mut resolver.result,
+        &component_volumes,
+        contours,
     );
-    result.generation_blocked |= !support_findings.is_empty();
-    result.diagnostics.extend(support_findings);
-    result.finding_markers.extend(support_markers);
-    let (board_support_findings, board_support_markers) = crate::modules::attach_board_supports(
-        document,
-        &config.board_id,
-        &module_resolution.modules,
-        result.pcb_reference.as_mut(),
-        &mut result.case.bodies,
-    );
-    result.generation_blocked |= board_support_findings
-        .iter()
-        .any(|finding| matches!(&finding.severity, Severity::Error));
-    result.diagnostics.extend(board_support_findings);
-    result.finding_markers.extend(board_support_markers);
-    // Functional access applies to every material layer it intersects, using the
-    // same prepared module geometry as preview and exact output.
-    for body in &mut result.case.bodies {
-        for opening in module_resolution.modules.iter().flat_map(|m| &m.openings) {
-            let list = body.body.openings.get_or_insert_with(Vec::new);
-            if !list.contains(&opening.geometry) {
-                list.push(opening.geometry.clone());
-            }
-        }
-    }
-    result.modules = module_resolution.modules;
-    result.stack.extend(constructed.stack);
-    finalize_assembly(document, config, &mut result, &component_volumes, contours);
-    result
+    resolver.result
 }
 
 pub fn expanded_outline(
@@ -811,30 +894,19 @@ pub fn expanded_outline(
     amount: f64,
     revision: u64,
 ) -> Result<Vec<Contour>, String> {
-    let body = CaseBody {
-        features: None,
-        id: "mechanical-frame-outline".into(),
-        name: "Frame outline".into(),
-        board_id: String::new(),
-        kind: CaseKind::Plate,
-        thickness: 1.0,
-        clearance: amount,
-        material_id: None,
-        z: None,
-        wall_height: None,
-        wall_thickness: None,
-        mounts: None,
-        pcb_source: None,
-        gasket: None,
-        openings: None,
-    };
+    let mut body_ir = plate_case_ir(
+        revision,
+        "mechanical-frame-outline",
+        "Frame outline",
+        "",
+        None,
+        1.0,
+        contours.iter().filter(|c| !c.hole).cloned().collect(),
+    );
+    body_ir.body.clearance = amount;
     let ir = CaseAssemblyIR {
         revision,
-        bodies: vec![CaseIR {
-            revision,
-            body,
-            contours: contours.iter().filter(|c| !c.hole).cloned().collect(),
-        }],
+        bodies: vec![body_ir],
     };
     let prepared = crate::case::prepare(&ir)?;
     let mut expanded: Vec<Contour> = prepared.bodies[0]
@@ -847,61 +919,6 @@ pub fn expanded_outline(
         .collect();
     expanded.extend(contours.iter().filter(|c| c.hole).cloned());
     Ok(expanded)
-}
-
-fn convex_envelope(mut points: Vec<Vec2>) -> Vec<Vec2> {
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    points.dedup();
-    let turn = |a: Vec2, b: Vec2, c: Vec2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-    let mut lower: Vec<Vec2> = Vec::new();
-    for point in points.iter().copied() {
-        while lower.len() >= 2 && turn(lower[lower.len() - 2], lower[lower.len() - 1], point) <= 0.0
-        {
-            lower.pop();
-        }
-        lower.push(point);
-    }
-    let mut upper: Vec<Vec2> = Vec::new();
-    for point in points.into_iter().rev() {
-        while upper.len() >= 2 && turn(upper[upper.len() - 2], upper[upper.len() - 1], point) <= 0.0
-        {
-            upper.pop();
-        }
-        upper.push(point);
-    }
-    lower.pop();
-    upper.pop();
-    lower.extend(upper);
-    lower
-}
-
-fn same_ring(a: &Contour, b: &Contour) -> bool {
-    if a.hole != b.hole {
-        return false;
-    }
-    let clean = |ring: &Contour| {
-        let mut points = ring.points.clone();
-        if points.len() > 1 && points.first() == points.last() {
-            points.pop();
-        }
-        points
-    };
-    let a = clean(a);
-    let b = clean(b);
-    if a.len() != b.len() || a.is_empty() {
-        return false;
-    }
-    let equal = |p: Vec2, q: Vec2| (p.x - q.x).abs() < 0.000001 && (p.y - q.y).abs() < 0.000001;
-    (0..b.len()).any(|offset| {
-        (0..a.len()).all(|i| equal(a[i], b[(offset + i) % b.len()]))
-            || (0..a.len()).all(|i| equal(a[i], b[(offset + b.len() - i) % b.len()]))
-    })
-}
-
-pub fn inside_outline(point: Vec2, contours: &[Contour]) -> bool {
-    let contains = |ring: &Contour| polygon_contains(&ring.points, point);
-    contours.iter().any(|c| !c.hole && contains(c))
-        && !contours.iter().any(|c| c.hole && contains(c))
 }
 
 /// Reviewed library fit geometry with a manufacturer-sourced switch datum.
@@ -989,13 +1006,7 @@ pub fn builtin_profile(
         pcb_holes = Some(pcb_mounting_holes(&geometry).map_err(|e| format!("{e:?}"))?);
         plate_cutout_contours(&geometry, 0.005).map_err(|e| format!("{e:?}"))?
     } else if let Some((width, _, _)) = square_cutout {
-        let half = width / 2.0;
-        vec![vec![
-            Vec2 { x: -half, y: -half },
-            Vec2 { x: half, y: -half },
-            Vec2 { x: half, y: half },
-            Vec2 { x: -half, y: half },
-        ]]
+        vec![crate::geometry2d::centered_rect(Vec2 { x: width, y: width }).to_vec()]
     } else {
         Vec::new()
     };

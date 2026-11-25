@@ -6,6 +6,7 @@
 //! This module also hosts the shared arc-support and loop-chaining math used
 //! by the footprint, board, and mechanical projections so they cannot drift.
 
+pub use crate::geometry2d::{rect_corners, within};
 use crate::model::Vec2;
 use kiutils_sexpr::{Atom, Node, Span};
 
@@ -61,11 +62,6 @@ pub fn graphic_width(node: &Node) -> Option<&str> {
         .and_then(|stroke| child(stroke, "width"))
         .or_else(|| child(node, "width"))
         .and_then(|width| atom_at(width, 1))
-}
-
-/// Corners of an axis-aligned rectangle, in document order.
-pub fn rect_corners(a: Vec2, b: Vec2) -> [Vec2; 4] {
-    [a, Vec2 { x: b.x, y: a.y }, b, Vec2 { x: a.x, y: b.y }]
 }
 
 #[derive(Debug)]
@@ -253,7 +249,7 @@ pub fn circumcenter(a: Vec2, b: Vec2, c: Vec2, degenerate_below: f64) -> Option<
         x: (aa * (b.y - c.y) + bb * (c.y - a.y) + cc * (a.y - b.y)) / d,
         y: (aa * (c.x - b.x) + bb * (a.x - c.x) + cc * (b.x - a.x)) / d,
     };
-    Some((center, (a.x - center.x).hypot(a.y - center.y)))
+    Some((center, crate::geometry2d::distance(a, center)))
 }
 
 /// Start angle and signed sweep of the arc from `start` to `end` around
@@ -331,11 +327,6 @@ pub fn chain_loop_from(
         chain.extend(edge.into_iter().skip(1));
     }
     Some(chain)
-}
-
-/// Endpoint proximity shared by courtyard and cutout loop chaining.
-pub fn within(a: Vec2, b: Vec2, tolerance: f64) -> bool {
-    (a.x - b.x).hypot(a.y - b.y) <= tolerance
 }
 
 #[cfg(test)]

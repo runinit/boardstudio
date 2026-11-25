@@ -24,17 +24,16 @@ pub(super) fn fallback_foam_geometry(
             continue;
         }
         let (sin, cos) = pad.rotation.unwrap_or(0.0).to_radians().sin_cos();
-        for (x, y) in [
-            (-pad.size.x / 2.0, -pad.size.y / 2.0),
-            (pad.size.x / 2.0, -pad.size.y / 2.0),
-            (pad.size.x / 2.0, pad.size.y / 2.0),
-            (-pad.size.x / 2.0, pad.size.y / 2.0),
-        ] {
-            pad_corners.push(Vec2 {
-                x: pad.at.x + x * cos - y * sin,
-                y: pad.at.y + x * sin + y * cos,
-            });
-        }
+        pad_corners.extend(
+            crate::geometry2d::centered_rect(pad.size)
+                .into_iter()
+                .map(|corner| {
+                    crate::geometry2d::add(
+                        pad.at,
+                        crate::geometry2d::rotate_point(corner, sin, cos),
+                    )
+                }),
+        );
     }
     if pad_corners.len() >= 3 {
         return Some((convex_envelope(pad_corners), "conservative pad bounds"));
@@ -45,24 +44,7 @@ pub(super) fn fallback_foam_geometry(
         return None;
     }
     Some((
-        vec![
-            Vec2 {
-                x: -keycap.x / 2.0,
-                y: -keycap.y / 2.0,
-            },
-            Vec2 {
-                x: keycap.x / 2.0,
-                y: -keycap.y / 2.0,
-            },
-            Vec2 {
-                x: keycap.x / 2.0,
-                y: keycap.y / 2.0,
-            },
-            Vec2 {
-                x: -keycap.x / 2.0,
-                y: keycap.y / 2.0,
-            },
-        ],
+        crate::geometry2d::centered_rect(keycap).to_vec(),
         "keycap bounds",
     ))
 }

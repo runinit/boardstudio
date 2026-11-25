@@ -7,6 +7,7 @@ pub mod case;
 pub mod constraints;
 pub mod generators;
 pub mod geometry;
+pub mod geometry2d;
 pub mod hardware;
 pub mod hash;
 pub mod inputs;

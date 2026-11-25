@@ -51,7 +51,7 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
         group_unoffset_contours(clean_unoffset_contours(&ir.contours, &ir.body.id)?)
     } else {
         let input = normalize_contours(&ir.contours, &ir.body.id)?;
-        offset_shapes(&input, ir.body.clearance, &ir.body.id)?
+        offset_shapes(&input, ir.body.clearance, &ir.body.id, "offset")?
             .into_iter()
             .filter_map(|shape| {
                 let outer = shape.first()?;
@@ -153,10 +153,12 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
     })
 }
 
-fn clean_unoffset_contours(
+fn clean_contours<P: PartialEq>(
     contours: &[Contour],
     id: &str,
-) -> Result<Vec<(Vec<Vec2>, bool)>, String> {
+    convert: impl Fn(Vec2) -> P,
+    signed_area: impl Fn(&[P]) -> i8,
+) -> Result<Vec<(Vec<P>, bool)>, String> {
     if contours.is_empty() {
         return Err(format!(
             "Case body '{id}' requires at least one outer contour"
@@ -171,23 +173,25 @@ fn clean_unoffset_contours(
                     "Case body '{id}' contour contains a non-finite or out-of-range coordinate"
                 ));
             }
-            if points
-                .last()
-                .is_none_or(|last: &Vec2| last.x != point.x || last.y != point.y)
-            {
-                points.push(*point);
+            let converted = convert(*point);
+            if points.last().is_none_or(|last| *last != converted) {
+                points.push(converted);
             }
         }
         if points.len() > 1 && points.first() == points.last() {
             points.pop();
         }
-        if points.len() < 3 || signed_area_float(&points) == 0.0 {
+        let sign = if points.len() < 3 {
+            0
+        } else {
+            signed_area(&points)
+        };
+        if sign == 0 {
             return Err(format!(
                 "Case body '{id}' contour has fewer than three non-collinear points"
             ));
         }
-        let wants_positive = !contour.hole;
-        if (signed_area_float(&points) > 0.0) != wants_positive {
+        if (sign > 0) != !contour.hole {
             points.reverse();
         }
         cleaned.push((points, contour.hole));
@@ -198,6 +202,27 @@ fn clean_unoffset_contours(
         ));
     }
     Ok(cleaned)
+}
+
+fn clean_unoffset_contours(
+    contours: &[Contour],
+    id: &str,
+) -> Result<Vec<(Vec<Vec2>, bool)>, String> {
+    clean_contours(
+        contours,
+        id,
+        |p| p,
+        |points| {
+            let area = signed_area_float(points);
+            if area > 0.0 {
+                1
+            } else if area < 0.0 {
+                -1
+            } else {
+                0
+            }
+        },
+    )
 }
 
 fn group_unoffset_contours(contours: Vec<(Vec<Vec2>, bool)>) -> Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> {
@@ -388,52 +413,31 @@ fn validate_body(ir: &CaseIR) -> Result<(), String> {
     Ok(())
 }
 
+fn to_int_point(point: Vec2) -> IntPoint<i64> {
+    IntPoint::new(
+        (point.x * SCALE).round() as i64,
+        (point.y * SCALE).round() as i64,
+    )
+}
+
+fn to_int_path(points: &[Vec2]) -> Vec<IntPoint<i64>> {
+    points.iter().copied().map(to_int_point).collect()
+}
+
 fn normalize_contours(contours: &[Contour], id: &str) -> Result<Vec<Vec<IntPoint<i64>>>, String> {
-    if contours.is_empty() {
-        return Err(format!(
-            "Case body '{id}' requires at least one outer contour"
-        ));
-    }
-    let mut paths = Vec::with_capacity(contours.len());
-    for contour in contours {
-        let mut points = Vec::with_capacity(contour.points.len());
-        for point in &contour.points {
-            if !valid_point(*point) {
-                return Err(format!(
-                    "Case body '{id}' contour contains a non-finite or out-of-range coordinate"
-                ));
-            }
-            let point = IntPoint::new(
-                (point.x * SCALE).round() as i64,
-                (point.y * SCALE).round() as i64,
-            );
-            if points
-                .last()
-                .is_none_or(|last: &IntPoint<i64>| *last != point)
-            {
-                points.push(point);
-            }
-        }
-        if points.len() > 1 && points.first() == points.last() {
-            points.pop();
-        }
-        if points.len() < 3 || signed_area_i128(&points) == 0 {
-            return Err(format!(
-                "Case body '{id}' contour has fewer than three non-collinear points"
-            ));
-        }
-        let wants_positive = !contour.hole;
-        if (signed_area_i128(&points) > 0) != wants_positive {
-            points.reverse();
-        }
-        paths.push(points);
-    }
-    if !contours.iter().any(|contour| !contour.hole) {
-        return Err(format!(
-            "Case body '{id}' requires at least one outer contour"
-        ));
-    }
-    Ok(paths)
+    Ok(clean_contours(
+        contours,
+        id,
+        to_int_point,
+        |points| match signed_area_i128(points).cmp(&0) {
+            std::cmp::Ordering::Greater => 1,
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+        },
+    )?
+    .into_iter()
+    .map(|(points, _)| points)
+    .collect())
 }
 
 fn valid_point(point: Vec2) -> bool {
@@ -447,18 +451,19 @@ fn offset_shapes(
     paths: &[Vec<IntPoint<i64>>],
     distance: f64,
     id: &str,
+    label: &str,
 ) -> Result<Vec<Vec<Vec<IntPoint<i64>>>>, String> {
-    let distance = scaled_distance(distance, id, "offset")?;
+    let distance = scaled_distance(distance, id, label)?;
     let style = outline_style(distance)
         .ok_or_else(|| format!("Case body '{id}' miter offset is unavailable"))?;
     let result = paths
         .outline(&style)
-        .map_err(|error| format!("Case body '{id}' contour offset failed: {error}"))?;
+        .map_err(|error| format!("Case body '{id}' contour {label} failed: {error}"))?;
     if result.iter().flatten().flatten().any(|point| {
         (point.x as f64).abs() > MAX_SCALED_COORD || (point.y as f64).abs() > MAX_SCALED_COORD
     }) {
         return Err(format!(
-            "Case body '{id}' offset exceeds the supported coordinate range"
+            "Case body '{id}' {label} exceeds the supported coordinate range"
         ));
     }
     Ok(result
@@ -471,89 +476,33 @@ fn offset_shapes(
 /// case preparation, but signed: positive enlarges a hole and negative reduces
 /// it without changing its nominal source. Used by mechanical process checks.
 pub fn offset_opening(points: &[Vec2], distance: f64) -> Option<Vec<Vec2>> {
-    const SCALE: f64 = 1000.0;
-    if points.len() < 3
-        || points.iter().any(|p| {
-            !p.x.is_finite()
-                || !p.y.is_finite()
-                || p.x.abs() > boardstudio_contracts::MAX_COORDINATE_MM
-                || p.y.abs() > boardstudio_contracts::MAX_COORDINATE_MM
-        })
-    {
+    if points.len() < 3 || points.iter().any(|p| !valid_point(*p)) {
         return None;
     }
-    let mut path: Vec<IntPoint<i64>> = points
-        .iter()
-        .map(|p| IntPoint::new((p.x * SCALE).round() as i64, (p.y * SCALE).round() as i64))
-        .collect();
-    let area: i128 = (0..path.len())
-        .map(|i| {
-            let a = path[i];
-            let b = path[(i + 1) % path.len()];
-            a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128
-        })
-        .sum();
+    let mut path = to_int_path(points);
+    let area = signed_area_i128(&path);
     if area == 0 {
         return None;
     }
     if area < 0 {
         path.reverse();
     }
-    let style = IntOutlineStyle::new((distance * SCALE).round() as i64)
-        .math(MathMode::Float)
-        .line_join(IntLineJoin::Miter(Angle::from_radians(
-            0.505_360_510_284_157_3,
-        )?))
-        .miter_min_turn(Angle::from_radians(5.0_f64.to_radians())?);
+    let style = outline_style((distance * SCALE).round() as i64)?;
     let shapes = path.outline(&style).ok()?;
     if shapes.len() != 1 || shapes[0].len() != 1 || shapes[0][0].len() < 3 {
         return None;
     }
-    Some(
-        shapes[0][0]
-            .iter()
-            .map(|p| Vec2 {
-                x: p.x as f64 / SCALE,
-                y: p.y as f64 / SCALE,
-            })
-            .collect(),
-    )
+    Some(from_path(&shapes[0][0]))
 }
 
 fn offset_single(path: &[Vec2], distance: f64, id: &str) -> Result<Vec<Vec<Vec2>>, String> {
     if distance == 0.0 {
         return Ok(vec![path.to_vec()]);
     }
-    let scaled = path
-        .iter()
-        .map(|point| {
-            IntPoint::new(
-                (point.x * SCALE).round() as i64,
-                (point.y * SCALE).round() as i64,
-            )
-        })
-        .collect::<Vec<_>>();
-    let distance = scaled_distance(distance, id, "derived offset")?;
-    let style = outline_style(distance)
-        .ok_or_else(|| format!("Case body '{id}' miter offset is unavailable"))?;
-    let shapes = scaled
-        .outline(&style)
-        .map_err(|error| format!("Case body '{id}' derived contour offset failed: {error}"))?;
-    if shapes.iter().flatten().flatten().any(|point| {
-        (point.x as f64).abs() > MAX_SCALED_COORD || (point.y as f64).abs() > MAX_SCALED_COORD
-    }) {
-        return Err(format!(
-            "Case body '{id}' derived offset exceeds the supported coordinate range"
-        ));
-    }
+    let shapes = offset_shapes(&[to_int_path(path)], distance, id, "derived offset")?;
     Ok(shapes
         .into_iter()
-        .filter_map(|shape| {
-            shape
-                .first()
-                .filter(|contour| contour.len() >= 3)
-                .map(|contour| from_path(contour))
-        })
+        .filter_map(|shape| shape.first().map(|contour| from_path(contour)))
         .collect())
 }
 

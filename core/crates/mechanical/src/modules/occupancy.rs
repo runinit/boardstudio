@@ -1,19 +1,82 @@
 use super::*;
-use crate::geometry::{self, BooleanOverlayRule};
-use crate::geometry2d::{paths, shapes_to_contours};
-
-fn intersect_contours(a: &[Contour], b: &[Contour]) -> Vec<Contour> {
-    shapes_to_contours(geometry::overlay(
-        &paths(a),
-        &paths(b),
-        BooleanOverlayRule::Intersect,
-    ))
-}
+use crate::geometry2d::{intersect_contours, regular_polygon, subtract_polygon as subtract};
 
 struct Solid {
     contours: Vec<Contour>,
     z: f64,
     height: f64,
+}
+
+fn circle_contour(at: Vec2, diameter: f64) -> Vec<Contour> {
+    vec![Contour {
+        points: circle(at, diameter, false),
+        hole: false,
+    }]
+}
+
+struct Findings<'a> {
+    board_id: &'a str,
+    findings: Vec<Finding>,
+    markers: Vec<FindingMarker>,
+}
+
+impl<'a> Findings<'a> {
+    fn new(board_id: &'a str) -> Self {
+        Self {
+            board_id,
+            findings: Vec::new(),
+            markers: Vec::new(),
+        }
+    }
+
+    fn push(
+        &mut self,
+        id: String,
+        severity: Severity,
+        scope: Scope,
+        message: impl Into<String>,
+        target_ids: Vec<String>,
+        contours: Option<Vec<Contour>>,
+    ) {
+        self.findings.push(Finding {
+            id: id.clone(),
+            severity,
+            scope,
+            message: message.into(),
+            target_ids,
+        });
+        if let Some(contours) = contours {
+            self.markers.push(FindingMarker {
+                finding_id: id,
+                board_id: self.board_id.into(),
+                contours,
+            });
+        }
+    }
+
+    fn finish(self) -> (Vec<Finding>, Vec<FindingMarker>) {
+        (self.findings, self.markers)
+    }
+}
+
+fn unresolved_mounts<'a>(
+    instance: &MountedModule,
+    module: &'a ResolvedModule,
+) -> (
+    Vec<super::ResolvedModuleSupport>,
+    Vec<&'a MechanicalPcbHole>,
+) {
+    let supports = super::placement::resolved_mount_supports(instance, module);
+    let configured = supports
+        .iter()
+        .map(|support| support.mount_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let missing = module
+        .mounts
+        .iter()
+        .filter(|mount| !configured.contains(mount.source_id.as_str()))
+        .collect();
+    (supports, missing)
 }
 
 // Inspect the same prepared plate and shell contours consumed by exact CAD.
@@ -24,8 +87,7 @@ pub fn case_findings(
     modules: &[ResolvedModule],
     prepared: &PreparedCaseAssemblyIR,
 ) -> (Vec<Finding>, Vec<FindingMarker>) {
-    let mut findings = Vec::new();
-    let mut markers = Vec::new();
+    let mut out = Findings::new(board_id);
     let travel = doc
         .mechanical
         .as_ref()
@@ -222,19 +284,21 @@ pub fn case_findings(
                 }
             }
             if !collisions.is_empty() {
-                let id = format!("module/{}/case-material/{}", module.id, body.body.id);
-                findings.push(Finding { id: id.clone(), severity: Severity::Error, scope: Scope::Case,
-                    message: format!("Module clearance intersects solid {} material. Move the module or provide a reviewed aperture.", body.body.name),
-                    target_ids: vec![module.id.clone(), body.body.id.clone()] });
-                markers.push(FindingMarker {
-                    finding_id: id,
-                    board_id: board_id.into(),
-                    contours: collisions,
-                });
+                out.push(
+                    format!("module/{}/case-material/{}", module.id, body.body.id),
+                    Severity::Error,
+                    Scope::Case,
+                    format!(
+                        "Module clearance intersects solid {} material. Move the module or provide a reviewed aperture.",
+                        body.body.name
+                    ),
+                    vec![module.id.clone(), body.body.id.clone()],
+                    Some(collisions),
+                );
             }
         }
     }
-    (findings, markers)
+    out.finish()
 }
 
 /// Adds designer-selected module supports to the matching generated case body.
@@ -246,8 +310,7 @@ pub fn attach_case_supports(
     modules: &[ResolvedModule],
     bodies: &mut [CaseIR],
 ) -> (Vec<Finding>, Vec<FindingMarker>) {
-    let mut findings = Vec::new();
-    let mut markers = Vec::new();
+    let mut out = Findings::new(board_id);
     for module in modules {
         let Some(instance) = active_instances(doc, board_id).find(|m| m.id == module.id) else {
             continue;
@@ -255,32 +318,20 @@ pub fn attach_case_supports(
         if instance.attachment != ModuleAttachment::Case || module.mounts.is_empty() {
             continue;
         }
-        let supports = super::placement::resolved_mount_supports(instance, module);
-        let configured = supports
-            .iter()
-            .map(|support| support.mount_id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        let missing = module
-            .mounts
-            .iter()
-            .filter(|mount| !configured.contains(mount.source_id.as_str()))
-            .collect::<Vec<_>>();
+        let (supports, missing) = unresolved_mounts(instance, module);
         if !missing.is_empty() {
             for mount in missing {
-                let id = format!("module/{}/mount-support/{}", module.id, mount.source_id);
-                findings.push(Finding {
-                    id: id.clone(), severity: Severity::Error, scope: Scope::Case,
-                    message: format!("Module mount {} needs a designer-defined case support before exact case output.", mount.source_id),
-                    target_ids: vec![module.id.clone(), board_id.into()],
-                });
-                markers.push(FindingMarker {
-                    finding_id: id,
-                    board_id: board_id.into(),
-                    contours: vec![Contour {
-                        points: circle(mount.at, mount.diameter, false),
-                        hole: false,
-                    }],
-                });
+                out.push(
+                    format!("module/{}/mount-support/{}", module.id, mount.source_id),
+                    Severity::Error,
+                    Scope::Case,
+                    format!(
+                        "Module mount {} needs a designer-defined case support before exact case output.",
+                        mount.source_id
+                    ),
+                    vec![module.id.clone(), board_id.into()],
+                    Some(circle_contour(mount.at, mount.diameter)),
+                );
             }
             continue;
         }
@@ -307,23 +358,19 @@ pub fn attach_case_supports(
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
             if candidates.len() != 1 {
-                let id = format!("module/{}/mount-support/{}", module.id, support.mount_id);
-                findings.push(Finding { id: id.clone(), severity: Severity::Error, scope: Scope::Case,
-                    message: "The selected module support does not terminate on exactly one generated case-body boss plane with uninterrupted anchor material.".into(), target_ids: vec![module.id.clone(), board_id.into()] });
-                if let Some(mount) = module
+                let contours = module
                     .mounts
                     .iter()
                     .find(|mount| mount.source_id == support.mount_id)
-                {
-                    markers.push(FindingMarker {
-                        finding_id: id,
-                        board_id: board_id.into(),
-                        contours: vec![Contour {
-                            points: circle(mount.at, mount.diameter, false),
-                            hole: false,
-                        }],
-                    });
-                }
+                    .map(|mount| circle_contour(mount.at, mount.diameter));
+                out.push(
+                    format!("module/{}/mount-support/{}", module.id, support.mount_id),
+                    Severity::Error,
+                    Scope::Case,
+                    "The selected module support does not terminate on exactly one generated case-body boss plane with uninterrupted anchor material.",
+                    vec![module.id.clone(), board_id.into()],
+                    contours,
+                );
                 continue;
             }
             let body = &mut bodies[candidates[0]].body;
@@ -338,7 +385,7 @@ pub fn attach_case_supports(
             });
         }
     }
-    (findings, markers)
+    out.finish()
 }
 
 /// Adds designer-selected board-to-board standoffs and host PCB drill contours.
@@ -351,10 +398,9 @@ pub fn attach_board_supports(
     pcb_reference: Option<&mut CaseIR>,
     bodies: &mut Vec<CaseIR>,
 ) -> (Vec<Finding>, Vec<FindingMarker>) {
-    let mut findings = Vec::new();
-    let mut markers = Vec::new();
+    let mut out = Findings::new(board_id);
     let Some(pcb_reference) = pcb_reference else {
-        return (findings, markers);
+        return out.finish();
     };
     for module in modules {
         let Some(instance) = active_instances(doc, board_id).find(|m| m.id == module.id) else {
@@ -363,36 +409,19 @@ pub fn attach_board_supports(
         if instance.attachment != ModuleAttachment::Board || module.mounts.is_empty() {
             continue;
         }
-        let supports = super::placement::resolved_mount_supports(instance, module);
-        let configured = supports
-            .iter()
-            .map(|support| support.mount_id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        let missing = module
-            .mounts
-            .iter()
-            .filter(|mount| !configured.contains(mount.source_id.as_str()))
-            .collect::<Vec<_>>();
+        let (supports, missing) = unresolved_mounts(instance, module);
         for mount in &missing {
-            let id = format!("module/{}/board-support/{}", module.id, mount.source_id);
-            findings.push(Finding {
-                id: id.clone(),
-                severity: Severity::Error,
-                scope: Scope::Pcb,
-                message: format!(
+            out.push(
+                format!("module/{}/board-support/{}", module.id, mount.source_id),
+                Severity::Error,
+                Scope::Pcb,
+                format!(
                     "Module mount {} needs designer-defined PCB standoff and host drill dimensions before fabrication.",
                     mount.source_id
                 ),
-                target_ids: vec![module.id.clone(), board_id.into()],
-            });
-            markers.push(FindingMarker {
-                finding_id: id,
-                board_id: board_id.into(),
-                contours: vec![Contour {
-                    points: circle(mount.at, mount.diameter, false),
-                    hole: false,
-                }],
-            });
+                vec![module.id.clone(), board_id.into()],
+                Some(circle_contour(mount.at, mount.diameter)),
+            );
         }
         if !missing.is_empty() {
             continue;
@@ -429,21 +458,14 @@ pub fn attach_board_supports(
                 || (support.z + support.height - high).abs() > 1e-6
                 || !support_contacts_body(pcb_reference, &support)
             {
-                findings.push(Finding {
-                    id: id.clone(),
-                    severity: Severity::Error,
-                    scope: Scope::Case,
-                    message: "The selected PCB standoff must contact both PCB faces, and its full annulus and host drill must fit within host PCB material.".into(),
-                    target_ids: vec![module.id.clone(), board_id.into()],
-                });
-                markers.push(FindingMarker {
-                    finding_id: id,
-                    board_id: board_id.into(),
-                    contours: vec![Contour {
-                        points: circle(support.at, support.outer_diameter, false),
-                        hole: false,
-                    }],
-                });
+                out.push(
+                    id,
+                    Severity::Error,
+                    Scope::Case,
+                    "The selected PCB standoff must contact both PCB faces, and its full annulus and host drill must fit within host PCB material.",
+                    vec![module.id.clone(), board_id.into()],
+                    Some(circle_contour(support.at, support.outer_diameter)),
+                );
                 continue;
             }
             let daughter_contact = support_contact_area(&module_board, &support);
@@ -451,50 +473,41 @@ pub fn attach_board_supports(
                 * (support.outer_diameter.powi(2) - support.hole_diameter.powi(2))
                 / 4.0;
             if daughter_contact <= annulus_area * 0.01 {
-                findings.push(Finding {
-                    id: id.clone(),
-                    severity: Severity::Error,
-                    scope: Scope::Case,
-                    message: "The selected PCB standoff has no meaningful contact with module PCB material.".into(),
-                    target_ids: vec![module.id.clone(), board_id.into()],
-                });
-                markers.push(FindingMarker {
-                    finding_id: id,
-                    board_id: board_id.into(),
-                    contours: vec![Contour {
-                        points: circle(support.at, support.outer_diameter, false),
-                        hole: false,
-                    }],
-                });
+                out.push(
+                    id,
+                    Severity::Error,
+                    Scope::Case,
+                    "The selected PCB standoff has no meaningful contact with module PCB material.",
+                    vec![module.id.clone(), board_id.into()],
+                    Some(circle_contour(support.at, support.outer_diameter)),
+                );
                 continue;
             }
             if daughter_contact < annulus_area * 0.999 {
-                findings.push(Finding {
-                    id: id.clone(),
-                    severity: Severity::Warning,
-                    scope: Scope::Pcb,
-                    message: format!(
+                out.push(
+                    id,
+                    Severity::Warning,
+                    Scope::Pcb,
+                    format!(
                         "The selected PCB standoff overhangs the module PCB; {:.0}% of its annulus contacts source-board material. Verify the fastening method and support during human review.",
                         100.0 * daughter_contact / annulus_area
                     ),
-                    target_ids: vec![module.id.clone(), board_id.into()],
-                });
-                markers.push(FindingMarker {
-                    finding_id: id,
-                    board_id: board_id.into(),
-                    contours: vec![Contour {
-                        points: circle(support.at, support.outer_diameter, false),
-                        hole: false,
-                    }],
-                });
+                    vec![module.id.clone(), board_id.into()],
+                    Some(circle_contour(support.at, support.outer_diameter)),
+                );
             }
             pcb_reference.contours.push(Contour {
                 points: circle(support.at, support.hole_diameter, false),
                 hole: true,
             });
-            bodies.push(CaseIR {
-                revision: doc.revision,
-                contours: vec![
+            bodies.push(crate::mechanical::plate_case_ir(
+                doc.revision,
+                format!("module-standoff/{}/{}", module.id, support.mount_id),
+                format!("{} · PCB standoff", module.id),
+                board_id,
+                Some(support.z),
+                support.height,
+                vec![
                     Contour {
                         points: circle(support.at, support.outer_diameter, true),
                         hole: false,
@@ -504,27 +517,10 @@ pub fn attach_board_supports(
                         hole: true,
                     },
                 ],
-                body: CaseBody {
-                    id: format!("module-standoff/{}/{}", module.id, support.mount_id),
-                    name: format!("{} · PCB standoff", module.id),
-                    board_id: board_id.into(),
-                    kind: CaseKind::Plate,
-                    thickness: support.height,
-                    clearance: 0.0,
-                    z: Some(support.z),
-                    features: None,
-                    openings: None,
-                    material_id: None,
-                    wall_height: None,
-                    wall_thickness: None,
-                    mounts: None,
-                    pcb_source: None,
-                    gasket: None,
-                },
-            });
+            ));
         }
     }
-    (findings, markers)
+    out.finish()
 }
 
 fn module_board_material(revision: u64, board_id: &str, module: &ResolvedModule) -> Option<CaseIR> {
@@ -538,27 +534,15 @@ fn module_board_material(revision: u64, board_id: &str, module: &ResolvedModule)
         })
         .collect::<Vec<_>>();
     contours.extend(module.board_holes.clone());
-    Some(CaseIR {
+    Some(crate::mechanical::plate_case_ir(
         revision,
+        format!("module-board/{}", module.id),
+        "Module PCB material",
+        board_id,
+        Some(first.z),
+        first.height,
         contours,
-        body: CaseBody {
-            id: format!("module-board/{}", module.id),
-            name: "Module PCB material".into(),
-            board_id: board_id.into(),
-            kind: CaseKind::Plate,
-            thickness: first.height,
-            clearance: 0.0,
-            z: Some(first.z),
-            features: None,
-            openings: None,
-            material_id: None,
-            wall_height: None,
-            wall_thickness: None,
-            mounts: None,
-            pcb_source: None,
-            gasket: None,
-        },
-    })
+    ))
 }
 
 fn support_contacts_body(body: &CaseIR, support: &ResolvedModuleSupport) -> bool {
@@ -620,24 +604,7 @@ fn circle(at: Vec2, diameter: f64, positive: bool) -> Vec<Vec2> {
         } else {
             1.0
         };
-    (0..128)
-        .map(|index| {
-            let (sin, cos) = (index as f64 * std::f64::consts::TAU / 128.0).sin_cos();
-            Vec2 {
-                x: at.x + radius * cos,
-                y: at.y + radius * sin,
-            }
-        })
-        .collect()
-}
-
-fn subtract(contours: &[Contour], cutter: &[Vec2]) -> Vec<Contour> {
-    let cutter = cutter.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
-    shapes_to_contours(geometry::overlay(
-        &paths(contours),
-        &vec![cutter],
-        BooleanOverlayRule::Difference,
-    ))
+    regular_polygon(at, radius, radius, 128, true)
 }
 
 fn occupied(volume: &CaseOpening, holes: &[Contour], clearance: f64) -> Result<Solid, String> {
@@ -657,29 +624,19 @@ fn occupied(volume: &CaseOpening, holes: &[Contour], clearance: f64) -> Result<S
                 .filter(|hole| !hole_collapses_under_clearance(hole, clearance))
                 .cloned(),
         );
+        let mut envelope = crate::mechanical::plate_case_ir(
+            0,
+            "module-service-envelope",
+            "Module service envelope",
+            "host",
+            None,
+            1.0,
+            contours,
+        );
+        envelope.body.clearance = clearance;
         let prepared = crate::case::prepare(&CaseAssemblyIR {
             revision: 0,
-            bodies: vec![CaseIR {
-                revision: 0,
-                contours,
-                body: CaseBody {
-                    id: "module-service-envelope".into(),
-                    name: "Module service envelope".into(),
-                    board_id: "host".into(),
-                    kind: CaseKind::Plate,
-                    thickness: 1.0,
-                    clearance,
-                    z: None,
-                    features: None,
-                    openings: None,
-                    material_id: None,
-                    wall_height: None,
-                    wall_thickness: None,
-                    mounts: None,
-                    pcb_source: None,
-                    gasket: None,
-                },
-            }],
+            bodies: vec![envelope],
         })?;
         contours = prepared
             .bodies

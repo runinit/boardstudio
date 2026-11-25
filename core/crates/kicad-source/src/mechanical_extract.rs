@@ -277,20 +277,14 @@ fn purpose_contours(
 }
 
 fn tessellate_circle(center: Vec2, edge: Vec2, deviation: f64) -> Result<Vec<Vec2>, ArtifactError> {
-    let radius = (edge.x - center.x).hypot(edge.y - center.y);
+    let radius = crate::geometry2d::distance(edge, center);
     if radius <= 0.0 {
         return Err(validation("Degenerate plate-cutout circle"));
     }
     let count = sexpr::arc_subdivision_count(std::f64::consts::TAU, radius, deviation, 12);
-    Ok((0..count)
-        .map(|index| {
-            let angle = std::f64::consts::TAU * index as f64 / count as f64;
-            Vec2 {
-                x: center.x + radius * angle.cos(),
-                y: center.y + radius * angle.sin(),
-            }
-        })
-        .collect())
+    Ok(crate::geometry2d::regular_polygon(
+        center, radius, radius, count, true,
+    ))
 }
 
 fn tessellate_drill(
@@ -303,10 +297,7 @@ fn tessellate_drill(
 ) -> Result<Vec<Vec2>, ArtifactError> {
     let angle = rotation_degrees.to_radians();
     let (sin, cos) = angle.sin_cos();
-    let center = Vec2 {
-        x: at.x + offset.x * cos - offset.y * sin,
-        y: at.y + offset.x * sin + offset.y * cos,
-    };
+    let center = crate::geometry2d::add(at, crate::geometry2d::rotate_point(offset, sin, cos));
     if *shape == DrillShape::Circle || (size.x - size.y).abs() <= 1e-9 {
         return tessellate_circle(
             center,

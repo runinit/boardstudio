@@ -177,20 +177,7 @@ pub(super) fn import(
             "Module PCB thickness is unknown.",
         ));
     }
-    let mut min = Vec2 {
-        x: f64::INFINITY,
-        y: f64::INFINITY,
-    };
-    let mut max = Vec2 {
-        x: f64::NEG_INFINITY,
-        y: f64::NEG_INFINITY,
-    };
-    for p in polygons.iter().flatten() {
-        min.x = min.x.min(p.x);
-        min.y = min.y.min(p.y);
-        max.x = max.x.max(p.x);
-        max.y = max.y.max(p.y);
-    }
+    let (min, max) = crate::geometry2d::iter_bounds(polygons.iter().flatten().copied());
     let polygon_center = if min.x.is_finite() {
         Vec2 {
             x: (min.x + max.x) / 2.0,

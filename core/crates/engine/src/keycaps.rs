@@ -1,5 +1,6 @@
 //! Independently designed keycap presets and conservative swept-envelope checks.
 //! No KeyV2 source, dimensions, or generated geometry is used here.
+use crate::geometry2d::{polygon_distance, ring_distance as edge_distance, segments_cross};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 mod edits;
@@ -514,44 +515,6 @@ fn envelope(s: &KeycapSpec) -> [Vec2; 4] {
         )
     })
 }
-fn point_segment(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
-    let den = dx * dx + dy * dy;
-    let t = if den > 0.0 {
-        ((p.x - a.x) * dx + (p.y - a.y) * dy) / den
-    } else {
-        0.0
-    }
-    .clamp(0.0, 1.0);
-    (p.x - a.x - t * dx).hypot(p.y - a.y - t * dy)
-}
-fn segments_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
-    let cross = |a: Vec2, b: Vec2, c: Vec2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-    cross(a, b, c) * cross(a, b, d) < 0.0 && cross(c, d, a) * cross(c, d, b) < 0.0
-}
-fn edge_distance(a: &[Vec2], b: &[Vec2]) -> f64 {
-    let mut gap = f64::INFINITY;
-    for (&a0, &a1) in a.iter().zip(a.iter().cycle().skip(1)).take(a.len()) {
-        for (&b0, &b1) in b.iter().zip(b.iter().cycle().skip(1)).take(b.len()) {
-            if segments_cross(a0, a1, b0, b1) {
-                return 0.0;
-            }
-            // Each endpoint is the start of the next edge of its closed ring.
-            gap = gap
-                .min(point_segment(a0, b0, b1))
-                .min(point_segment(b0, a0, a1));
-        }
-    }
-    gap
-}
-fn polygon_distance(a: &[Vec2], b: &[Vec2]) -> f64 {
-    if a.iter().any(|p| polygon_contains(b, *p)) || b.iter().any(|p| polygon_contains(a, *p)) {
-        0.0
-    } else {
-        edge_distance(a, b)
-    }
-}
 fn rectangle_gap(a: &[Vec2], b: &[Vec2]) -> f64 {
     // A negative overlap is useful even when the requested clearance is zero.
     let gap = polygon_distance(a, b);
@@ -599,15 +562,8 @@ fn polygon_contains_envelope(poly: &[Vec2], shape: &[Vec2], clearance: f64) -> b
 }
 
 fn round_boundary(at: Vec2, diameter: f64) -> Vec<Vec2> {
-    (0..32)
-        .map(|index| {
-            let angle = f64::from(index) * std::f64::consts::TAU / 32.0;
-            Vec2 {
-                x: at.x + diameter / 2.0 / (std::f64::consts::PI / 32.0).cos() * angle.cos(),
-                y: at.y + diameter / 2.0 / (std::f64::consts::PI / 32.0).cos() * angle.sin(),
-            }
-        })
-        .collect()
+    let r = diameter / 2.0 / (std::f64::consts::PI / 32.0).cos();
+    crate::geometry2d::regular_polygon(at, r, r, 32, true)
 }
 
 /// Shared scene markers use the same resolved envelopes as clearance validation.

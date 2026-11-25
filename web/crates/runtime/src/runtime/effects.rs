@@ -41,19 +41,11 @@ impl Runtime {
         event: Event,
         observe: Option<OperationId>,
     ) -> Option<(TerminalOutcome, Option<Landing>)> {
-        if self.project_deletion_pending.get() {
-            let open_operation = match &event {
-                Event::Open { operation_id, .. } => Some(*operation_id),
-                _ => None,
-            };
-            if let Some(operation_id) = open_operation {
-                if self.project_deletion_open.get() == Some(operation_id) {
-                    self.project_deletion_open.set(None);
-                } else {
-                    self.report("Wait for the saved keyboard deletion to finish before opening another project.");
-                    return None;
-                }
-            }
+        if !self.storage.allow_open_event(&event) {
+            self.report(
+                "Wait for the saved keyboard deletion to finish before opening another project.",
+            );
+            return None;
         }
         if matches!(&event, Event::StartGeneration { .. })
             && self.mechanical_mount_initialization_pending()
@@ -121,21 +113,19 @@ impl Runtime {
         previous_snapshot: Option<SnapshotToken>,
     ) {
         let scope_changed = self.scope() != previous_scope;
+        let snapshot_changed = self.accepted_identity() != previous_snapshot;
         if scope_changed {
             self.operation_outcomes.retire_edit_scope();
         }
-        self.invalidate_stale_native_case_preview();
-        if scope_changed || self.accepted_identity() != previous_snapshot {
+        if scope_changed || snapshot_changed {
             self.cancel_collision_checks();
-            self.cancel_active_case_gesture_preview();
-            self.cancel_keycaps_cad_preview();
         }
-        if scope_changed {
-            self.cad_scene.borrow_mut().take();
-            if let Some((_, worker)) = self.cad_worker.borrow_mut().take() {
-                worker.close();
-            }
-        }
+        self.previews.on_session_refresh(
+            scope_changed,
+            snapshot_changed,
+            &self.workers,
+            &self.session,
+        );
         self.changed();
     }
 
@@ -157,7 +147,8 @@ impl Runtime {
                 effects.extend(this.run(effect).await);
             }
             if this.with_model(|model| model.lifecycle == Lifecycle::Closed) {
-                this.close_browser_workers();
+                this.cancel_frames();
+                this.workers.close_all();
             }
             #[cfg(any(test, feature = "test-support"))]
             if let Some(finished) = finished {
@@ -173,24 +164,25 @@ impl Runtime {
                 save_attempt_id,
                 ..
             } => {
-                let assets = self
+                let assets: BTreeMap<String, Vec<u8>> = self
+                    .storage
                     .assets
                     .borrow()
                     .iter()
                     .filter(|(hash, _)| document.assets.iter().any(|a| &a.sha256 == *hash))
-                    .map(|(hash, bytes)| (hash.clone(), bytes.clone()))
+                    .map(|(h, b)| (h.clone(), b.clone()))
                     .collect();
-                let persistence = self.persistence.borrow().clone();
+                let persistence = self.storage.persistence.borrow().clone();
                 let expected = persistence.observed_token(&document.id);
                 let result = match persistence
                     .save_document(&document, &assets, expected.as_ref())
                     .await
                 {
                     Ok(_) => {
-                        let mut staged = self.assets.borrow_mut();
-                        for hash in assets.keys() {
-                            staged.remove(hash);
-                        }
+                        self.storage
+                            .assets
+                            .borrow_mut()
+                            .retain(|hash, _| !assets.contains_key(hash));
                         SaveResult::Committed
                     }
                     Err(error) => SaveResult::Aborted(error.to_string()),
@@ -208,13 +200,13 @@ impl Runtime {
                 let observed = self
                     .operation_outcomes
                     .settle(operation_id, outcome.clone());
-                let lease = self.exports.borrow_mut().remove(&operation_id);
+                let lease = self.workers.exports.borrow_mut().remove(&operation_id);
                 let kind = lease.as_ref().map(|state| &state.kind);
                 let current = lease
                     .as_ref()
-                    .is_none_or(|lease| self.export_source_is_current(lease))
+                    .is_none_or(|lease| self.snapshot_current(lease.token, &lease.scope))
                     && (!matches!(kind, Some(ExportKind::Firmware))
-                        || self.latest_firmware_export.get() == Some(operation_id));
+                        || self.workers.latest_firmware_export.get() == Some(operation_id));
                 if current {
                     if outcome == TerminalOutcome::Superseded && observed {
                         self.changed();
@@ -278,6 +270,7 @@ impl Runtime {
                 snapshot,
             } => {
                 let kind = self
+                    .workers
                     .exports
                     .borrow()
                     .get(&operation_id)
@@ -388,20 +381,10 @@ impl Runtime {
                 ..
             } => return self.generate(job_id, scope, snapshot).await,
             Effect::CancelJob { job_id } => {
-                if let Some(cancelled) = self.cad_jobs.borrow_mut().remove(&job_id) {
-                    cancelled.set(true);
-                }
-                if let Some((_, worker)) = self.cad_worker.borrow().as_ref() {
-                    // Retain valid same-scope cache updates; the worker yields between bodies.
-                    // Scope replacement and close still terminate the departing worker.
-                    let _ = worker.cancel(&format!("case-{}", job_id.0));
-                }
+                self.workers.cancel_generation_job(job_id);
             }
             Effect::CancelExport { operation_id } => {
-                self.exports.borrow_mut().remove(&operation_id);
-                if let Some(worker) = self.export_workers.borrow_mut().remove(&operation_id) {
-                    worker.close();
-                }
+                self.workers.cancel_export(operation_id);
             }
         }
         Vec::new()

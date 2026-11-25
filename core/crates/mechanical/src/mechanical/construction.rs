@@ -1,6 +1,6 @@
 //! Body construction and final assembly of the resolved layer stack.
 
-use super::{gasket, transform_part_points};
+use super::{MechanicalResolver, gasket, plate_case_ir, transform_part_points};
 use crate::model::*;
 
 pub(super) struct ConstructionGeometry {
@@ -22,11 +22,11 @@ pub(super) struct ConstructedBodies {
 }
 
 pub(super) fn construct_bodies(
-    revision: u64,
-    config: &MechanicalConfiguration,
+    resolver: &mut MechanicalResolver<'_>,
     geometry: ConstructionGeometry,
-    issue: &mut impl FnMut(&str, Severity, &str, Vec<String>),
 ) -> ConstructedBodies {
+    let revision = resolver.document.revision;
+    let config = resolver.config;
     let ConstructionGeometry {
         plate_contours,
         frame_contours,
@@ -49,7 +49,7 @@ pub(super) fn construct_bodies(
         });
 
     if sheet_bottom && !config.middle_frame.unwrap_or(false) && !config.integrated_plate_frame {
-        issue(
+        resolver.issue(
             "sheet-enclosure",
             Severity::Warning,
             "A sheet bottom without a middle frame leaves the assembly sides open.",
@@ -57,7 +57,7 @@ pub(super) fn construct_bodies(
         );
     }
     if config.middle_frame.unwrap_or(false) && (!sheet_bottom || config.integrated_plate_frame) {
-        issue(
+        resolver.issue(
             "middle-frame-configuration",
             Severity::Error,
             "A separate middle frame requires a sheet bottom and a separate plate.",
@@ -244,38 +244,24 @@ pub(super) fn construct_bodies(
             };
             let ring = |diameter: f64, hole: bool| Contour {
                 hole,
-                points: (0..64)
-                    .map(|index| {
-                        let angle = index as f64 * std::f64::consts::TAU / 64.0;
-                        Vec2 {
-                            x: support.at.x + diameter / 2.0 * angle.cos(),
-                            y: support.at.y + diameter / 2.0 * angle.sin(),
-                        }
-                    })
-                    .collect(),
+                points: crate::geometry2d::regular_polygon(
+                    support.at,
+                    diameter / 2.0,
+                    diameter / 2.0,
+                    64,
+                    true,
+                ),
             };
             let id = format!("spacer:{}", support.id);
-            bodies.push(CaseIR {
+            bodies.push(plate_case_ir(
                 revision,
-                contours: vec![ring(diameter, false), ring(support.hole_diameter, true)],
-                body: CaseBody {
-                    features: None,
-                    id: id.clone(),
-                    name: id.clone(),
-                    board_id: config.board_id.clone(),
-                    kind: CaseKind::Plate,
-                    thickness: support_height,
-                    clearance: 0.0,
-                    material_id: None,
-                    z: Some(battery_z),
-                    wall_height: None,
-                    wall_thickness: None,
-                    mounts: None,
-                    pcb_source: None,
-                    gasket: None,
-                    openings: None,
-                },
-            });
+                &id,
+                &id,
+                &config.board_id,
+                Some(battery_z),
+                support_height,
+                vec![ring(diameter, false), ring(support.hole_diameter, true)],
+            ));
             stack.push(MechanicalStackLayer {
                 id,
                 z: battery_z,

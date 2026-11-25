@@ -1,6 +1,23 @@
 //! PCB handoff, physical STEP assembly and mechanical package exports.
 use super::*;
 
+fn reject_plan_errors(plan: &ElectricalPlan, draft: bool) -> Result<(), String> {
+    if draft {
+        return Ok(());
+    }
+    let errs: Vec<_> = plan
+        .diagnostics
+        .iter()
+        .filter(|f| f.severity == "error")
+        .map(|f| f.message.as_str())
+        .collect();
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("\n"))
+    }
+}
+
 impl Runtime {
     pub(super) async fn pcb_handoff_bytes(
         self: &Rc<Self>,
@@ -10,6 +27,7 @@ impl Runtime {
         draft: bool,
     ) -> Result<(Vec<u8>, SnapshotToken), String> {
         let mut capture = self
+            .workers
             .exports
             .borrow()
             .get(&operation_id)
@@ -21,19 +39,17 @@ impl Runtime {
         {
             return Err("KiCad export no longer matches its captured board.".into());
         }
-        self.require_pcb_handoff_current(operation_id, &capture)?;
+        let handoff_msg = "KiCad export was cancelled, superseded, or its accepted source changed.";
+        let ensure = |c: &ExportState| {
+            self.export_current(operation_id, c.token, &c.scope)
+                .then_some(())
+                .ok_or_else(|| handoff_msg.to_owned())
+        };
+        ensure(&capture)?;
         let mut snapshot = initial_snapshot.clone();
         let mut plan =
             self.resolve_pcb_handoff_plan(operation_id, &snapshot, scope, None, &capture)?;
-        let errors = plan
-            .diagnostics
-            .iter()
-            .filter(|finding| finding.severity == "error")
-            .map(|finding| finding.message.clone())
-            .collect::<Vec<_>>();
-        if !draft && !errors.is_empty() {
-            return Err(errors.join("\n"));
-        }
+        reject_plan_errors(&plan, draft)?;
         if !pcb_wiring_is_applied(&snapshot.document, &plan) {
             capture = self.commit_pcb_handoff(
                 operation_id,
@@ -47,17 +63,9 @@ impl Runtime {
                 .accepted_snapshot()
                 .ok_or_else(|| "Accepted board snapshot disappeared after wiring.".to_owned())?;
             plan = self.resolve_pcb_handoff_plan(operation_id, &snapshot, scope, None, &capture)?;
-            let errors = plan
-                .diagnostics
-                .iter()
-                .filter(|finding| finding.severity == "error")
-                .map(|finding| finding.message.clone())
-                .collect::<Vec<_>>();
-            if !draft && !errors.is_empty() {
-                return Err(errors.join("\n"));
-            }
+            reject_plan_errors(&plan, draft)?;
         }
-        self.require_pcb_handoff_current(operation_id, &capture)?;
+        ensure(&capture)?;
         let mut populations = Vec::new();
         for instance in snapshot
             .document
@@ -74,12 +82,7 @@ impl Runtime {
                 Some(&instance.id),
                 &capture,
             )?;
-            if !draft
-                && population
-                    .diagnostics
-                    .iter()
-                    .any(|finding| finding.severity == "error")
-            {
+            if !draft && population.diagnostics.iter().any(|f| f.severity == "error") {
                 return Err(format!(
                     "Resolve wiring findings for {} before export",
                     instance.name
@@ -87,7 +90,7 @@ impl Runtime {
             }
             populations.push((instance.name.clone(), population));
         }
-        self.require_pcb_handoff_current(operation_id, &capture)?;
+        ensure(&capture)?;
         let archive = crate::pcb_handoff::build_handoff(
             crate::pcb_handoff::HandoffSource {
                 operation_id,
@@ -98,7 +101,7 @@ impl Runtime {
                 draft,
             },
             crate::pcb_handoff::HandoffPorts { store: &self.store },
-            || self.require_pcb_handoff_current(operation_id, &capture),
+            || ensure(&capture),
         )
         .await?;
         capture = self.commit_pcb_handoff(
@@ -106,7 +109,7 @@ impl Runtime {
             &capture,
             boardstudio_application::ExportCommitRequest::ProtectElectricalHandoff { plan },
         )?;
-        self.require_pcb_handoff_current(operation_id, &capture)?;
+        ensure(&capture)?;
         Ok((archive, capture.token))
     }
 
@@ -435,7 +438,11 @@ impl Runtime {
             return Err("Accepted board changed before wiring resolution.".into());
         }
         let plan = self.resolve_export_wiring(snapshot, &scope.board_id, instance_id);
-        self.require_pcb_handoff_current(operation_id, capture)?;
+        self.export_current(operation_id, capture.token, &capture.scope)
+            .then_some(())
+            .ok_or_else(|| {
+                "KiCad export was cancelled, superseded, or its accepted source changed.".to_owned()
+            })?;
         plan
     }
 
@@ -476,22 +483,11 @@ impl Runtime {
         ) {
             return Err("Export wiring changed the captured project or board.".into());
         }
-        self.exports
+        self.workers
+            .exports
             .borrow_mut()
             .insert(export_operation_id, updated.clone());
         Ok(updated)
-    }
-
-    pub(super) fn require_pcb_handoff_current(
-        &self,
-        operation_id: OperationId,
-        capture: &ExportState,
-    ) -> Result<(), String> {
-        if self.export_current(operation_id, capture.token, &capture.scope) {
-            Ok(())
-        } else {
-            Err("KiCad export was cancelled, superseded, or its accepted source changed.".into())
-        }
     }
 
     pub(super) async fn footprint_export_bytes(

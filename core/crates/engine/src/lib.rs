@@ -19,7 +19,8 @@ mod outline_validation;
 mod validate;
 
 use boardstudio_core_kernel::{
-    case, constraints, geometry, hardware, inputs, matrix, outline_controls, outline_versions,
+    case, constraints, geometry, geometry2d, hardware, inputs, matrix, outline_controls,
+    outline_versions,
 };
 pub use boardstudio_core_kernel::{generators, hash, outline_edit};
 
@@ -34,7 +35,6 @@ pub use matrix::layout::part_correspondence;
 pub use matrix::layout::proposed_creation_gap;
 use model::*;
 use std::collections::{BTreeMap, BTreeSet};
-#[path = "apply.rs"]
 mod apply;
 #[path = "dispatch.rs"]
 mod dispatch;

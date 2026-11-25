@@ -9,6 +9,37 @@ use std::collections::BTreeMap;
 mod encoders;
 
 pub use boardstudio_model::firmware::*;
+fn is_source_vik_rotary(module: &FirmwareModuleQualification) -> bool {
+    module.catalogue_row.as_deref() == Some("ec11-evqwgd001")
+        && module.source.as_ref().is_some_and(|source| {
+            source.repository == "https://github.com/sadekbaroudi/vik"
+                && source.revision == "cd5d16e4cd9137a229fc673412a89d75f4e64553"
+                && source.path == "pcb/ec11-evqwgd001/ec11-evqwgd001.kicad_pcb"
+                && source.sha256.as_deref()
+                    == Some("2b22c0f0b2b99206ac25029b8acd05c75146d9246cb8e3d9ceec5deacae4e033")
+        })
+        && module.protocol == crate::model::ModuleProtocol::Gpio
+        && module.rotary_profile.as_ref().is_some_and(|profile| {
+            profile.driver == Some(crate::model::EncoderDriver::Ec11)
+                && profile.steps.is_some_and(|steps| steps > 0)
+                && profile
+                    .triggers_per_rotation
+                    .is_some_and(|triggers| triggers > 0)
+                && profile.a == "gpio1"
+                && profile.b == "gpio2"
+                && profile.common == "gnd"
+        })
+}
+
+fn all_scan_pins(request: &FirmwareRequest) -> impl Iterator<Item = &ScanPin> {
+    request
+        .rows
+        .iter()
+        .chain(request.columns.iter())
+        .chain(request.direct_pins.iter())
+        .chain(request.auxiliary_pins.iter())
+}
+
 fn validate_half(request: &FirmwareRequest) -> Result<(), String> {
     if let Some(qualification) = &request.qualification {
         for part in &qualification.parts {
@@ -57,27 +88,7 @@ fn validate_half(request: &FirmwareRequest) -> Result<(), String> {
             if module.id.trim().is_empty() || !module_ids.insert(&module.id) {
                 return Err("Firmware module snapshot has a missing or duplicate identity".into());
             }
-            let source_rotary = module.catalogue_row.as_deref() == Some("ec11-evqwgd001")
-                && module.source.as_ref().is_some_and(|source| {
-                    source.repository == "https://github.com/sadekbaroudi/vik"
-                        && source.revision == "cd5d16e4cd9137a229fc673412a89d75f4e64553"
-                        && source.path == "pcb/ec11-evqwgd001/ec11-evqwgd001.kicad_pcb"
-                        && source.sha256.as_deref()
-                            == Some(
-                                "2b22c0f0b2b99206ac25029b8acd05c75146d9246cb8e3d9ceec5deacae4e033",
-                            )
-                })
-                && module.protocol == crate::model::ModuleProtocol::Gpio
-                && module.rotary_profile.as_ref().is_some_and(|profile| {
-                    profile.driver == Some(crate::model::EncoderDriver::Ec11)
-                        && profile.steps.is_some_and(|steps| steps > 0)
-                        && profile
-                            .triggers_per_rotation
-                            .is_some_and(|triggers| triggers > 0)
-                        && profile.a == "gpio1"
-                        && profile.b == "gpio2"
-                        && profile.common == "gnd"
-                });
+            let source_rotary = is_source_vik_rotary(module);
             let matching_rotary_encoders = module.rotary_profile.as_ref().map_or(0, |profile| {
                 request
                     .encoders
@@ -124,24 +135,10 @@ fn validate_half(request: &FirmwareRequest) -> Result<(), String> {
             candidate.terminal == pin.terminal && candidate.firmware_gpio == pin.gpio
         })
     };
-    if request
-        .rows
-        .iter()
-        .chain(request.columns.iter())
-        .chain(request.direct_pins.iter())
-        .chain(request.auxiliary_pins.iter())
-        .any(|pin| !known(pin))
-    {
+    if all_scan_pins(request).any(|pin| !known(pin)) {
         return Err("every scan pin must resolve through the selected controller profile".into());
     }
-    if request
-        .rows
-        .iter()
-        .chain(request.columns.iter())
-        .chain(request.direct_pins.iter())
-        .chain(request.auxiliary_pins.iter())
-        .any(|pin| controller.reserved_gpios.contains(&pin.gpio.as_str()))
-    {
+    if all_scan_pins(request).any(|pin| controller.reserved_gpios.contains(&pin.gpio.as_str())) {
         return Err(
             "scan assignment uses a controller GPIO reserved for power or battery sensing".into(),
         );
@@ -179,14 +176,7 @@ fn validate_half(request: &FirmwareRequest) -> Result<(), String> {
         crate::keymap::validate(map)?;
     }
     let mut seen_gpio = std::collections::BTreeSet::new();
-    if request
-        .rows
-        .iter()
-        .chain(request.columns.iter())
-        .chain(request.direct_pins.iter())
-        .chain(request.auxiliary_pins.iter())
-        .any(|pin| !seen_gpio.insert(pin.gpio.as_str()))
-    {
+    if all_scan_pins(request).any(|pin| !seen_gpio.insert(pin.gpio.as_str())) {
         return Err("a GPIO is assigned to more than one firmware function".into());
     }
     let mut seen_rc = std::collections::BTreeSet::new();
@@ -465,27 +455,7 @@ pub fn generate(request: &FirmwareRequest) -> Result<FirmwarePackage, String> {
                 .host_instance_id
                 .as_ref()
                 .is_none_or(|host| hardware.physical_instance_id.as_ref() == Some(host))
-                && module.catalogue_row.as_deref() == Some("ec11-evqwgd001")
-                && module.source.as_ref().is_some_and(|source| {
-                    source.repository == "https://github.com/sadekbaroudi/vik"
-                        && source.revision == "cd5d16e4cd9137a229fc673412a89d75f4e64553"
-                        && source.path == "pcb/ec11-evqwgd001/ec11-evqwgd001.kicad_pcb"
-                        && source.sha256.as_deref()
-                            == Some(
-                                "2b22c0f0b2b99206ac25029b8acd05c75146d9246cb8e3d9ceec5deacae4e033",
-                            )
-                })
-                && module.protocol == crate::model::ModuleProtocol::Gpio
-                && module.rotary_profile.as_ref().is_some_and(|profile| {
-                    profile.driver == Some(crate::model::EncoderDriver::Ec11)
-                        && profile.steps.is_some_and(|steps| steps > 0)
-                        && profile
-                            .triggers_per_rotation
-                            .is_some_and(|triggers| triggers > 0)
-                        && profile.a == "gpio1"
-                        && profile.b == "gpio2"
-                        && profile.common == "gnd"
-                })
+                && is_source_vik_rotary(module)
         })
     }) {
         warnings.push("VIK EC11 carrier firmware support exports rotation only. Its unconnected click contact and onboard SK6812 LEDs are not configured.".into());

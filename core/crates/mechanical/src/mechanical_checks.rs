@@ -6,6 +6,7 @@ use crate::model::{
 use boardstudio_contracts::polygon_contains;
 
 use crate::case::offset_opening;
+use crate::geometry2d::{distance, point_segment_distance, points_bounds as bounds, ring_distance};
 
 const JLC_NPTH_MIN: f64 = 0.5;
 const JLC_SLOT_MIN: f64 = 1.0;
@@ -33,7 +34,7 @@ pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) ->
                     .any(|c| polygon_contains(&c.points, at));
             let edge_clear = contours.iter().all(|c| {
                 (0..c.points.len()).all(|i| {
-                    point_segment(at, c.points[i], c.points[(i + 1) % c.points.len()])
+                    point_segment_distance(at, c.points[i], c.points[(i + 1) % c.points.len()])
                         >= radius + config.clearance.max(0.2)
                 })
             });
@@ -42,7 +43,7 @@ pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) ->
                 .iter()
                 .chain(config.closure_mounts.iter().flatten())
                 .any(|mount| {
-                    (mount.at.x - at.x).hypot(mount.at.y - at.y)
+                    distance(mount.at, at)
                         < radius
                             + mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0
                             + config.clearance
@@ -57,7 +58,7 @@ pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) ->
                 && !battery
                 && !proposals
                     .iter()
-                    .any(|m: &Mount| (m.at.x - at.x).hypot(m.at.y - at.y) < 2.0 * radius)
+                    .any(|m: &Mount| distance(m.at, at) < 2.0 * radius)
             {
                 proposals.push(Mount {
                     id: format!("mount-proposal-{}", proposals.len() + 1),
@@ -80,13 +81,13 @@ pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) ->
                 .iter()
                 .enumerate()
                 .max_by(|(_, a), (_, b)| {
-                    let distance = |mount: &Mount| {
+                    let min_gap = |mount: &Mount| {
                         selected
                             .iter()
-                            .map(|other| (mount.at.x - other.at.x).hypot(mount.at.y - other.at.y))
+                            .map(|other| distance(mount.at, other.at))
                             .fold(f64::INFINITY, f64::min)
                     };
-                    distance(a).total_cmp(&distance(b))
+                    min_gap(a).total_cmp(&min_gap(b))
                 })
                 .map(|(index, _)| index)
                 .unwrap_or(0)
@@ -279,7 +280,8 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
                 .any(|c| polygon_contains(&c.points, mount.at));
         let edge_clear = contours.iter().all(|c| {
             (0..c.points.len()).all(|i| {
-                point_segment(mount.at, c.points[i], c.points[(i + 1) % c.points.len()]) + EPSILON
+                point_segment_distance(mount.at, c.points[i], c.points[(i + 1) % c.points.len()])
+                    + EPSILON
                     >= radius + config.clearance
             })
         });
@@ -295,9 +297,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
         }
         for other in mounts.iter().skip(index + 1) {
             let other_radius = other.boss_diameter.unwrap_or(other.hole_diameter) / 2.0;
-            if (mount.at.x - other.at.x).hypot(mount.at.y - other.at.y)
-                < radius + other_radius + config.clearance
-            {
+            if distance(mount.at, other.at) < radius + other_radius + config.clearance {
                 add(
                     format!("mount-overlap:{}:{}", mount.id, other.id),
                     Severity::Error,
@@ -329,7 +329,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             if !a.hole && !b.hole {
                 continue;
             }
-            let distance = contour_distance(&a.points, &b.points);
+            let distance = ring_distance(&a.points, &b.points);
             if distance <= EPSILON {
                 add(
                     format!("intersection:{index}:{other}"),
@@ -362,32 +362,6 @@ fn expected_layer_thickness(config: &MechanicalConfiguration, part_id: &str) -> 
     }
 }
 
-fn bounds(points: &[Vec2]) -> (Vec2, Vec2) {
-    points.iter().fold(
-        (
-            Vec2 {
-                x: f64::INFINITY,
-                y: f64::INFINITY,
-            },
-            Vec2 {
-                x: f64::NEG_INFINITY,
-                y: f64::NEG_INFINITY,
-            },
-        ),
-        |(min, max), p| {
-            (
-                Vec2 {
-                    x: min.x.min(p.x),
-                    y: min.y.min(p.y),
-                },
-                Vec2 {
-                    x: max.x.max(p.x),
-                    y: max.y.max(p.y),
-                },
-            )
-        },
-    )
-}
 fn sharp_corner(points: &[Vec2]) -> bool {
     if points.len() < 3 {
         return false;
@@ -407,44 +381,6 @@ fn sharp_corner(points: &[Vec2]) -> bool {
         let lengths = (u.x * u.x + u.y * u.y).sqrt() * (v.x * v.x + v.y * v.y).sqrt();
         lengths > EPSILON && (u.x * v.x + u.y * v.y) / lengths > -0.5
     })
-}
-fn cross(a: Vec2, b: Vec2, c: Vec2) -> f64 {
-    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-}
-fn point_segment(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
-    let norm = dx * dx + dy * dy;
-    let t = if norm < EPSILON {
-        0.0
-    } else {
-        ((p.x - a.x) * dx + (p.y - a.y) * dy) / norm
-    }
-    .clamp(0.0, 1.0);
-    ((p.x - a.x - t * dx).powi(2) + (p.y - a.y - t * dy).powi(2)).sqrt()
-}
-fn segment_distance(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f64 {
-    if cross(a, b, c) * cross(a, b, d) < 0.0 && cross(c, d, a) * cross(c, d, b) < 0.0 {
-        return 0.0;
-    }
-    point_segment(a, c, d)
-        .min(point_segment(b, c, d))
-        .min(point_segment(c, a, b))
-        .min(point_segment(d, a, b))
-}
-fn contour_distance(a: &[Vec2], b: &[Vec2]) -> f64 {
-    let mut min = f64::INFINITY;
-    for i in 0..a.len() {
-        for j in 0..b.len() {
-            min = min.min(segment_distance(
-                a[i],
-                a[(i + 1) % a.len()],
-                b[j],
-                b[(j + 1) % b.len()],
-            ));
-        }
-    }
-    min
 }
 
 pub fn check_specifications(
@@ -493,9 +429,7 @@ pub fn check_specifications(
             || specification.label.trim().is_empty()
             || specification.tolerance.trim().is_empty()
             || coordinates.iter().any(|value| !value.is_finite())
-            || (specification.to.x - specification.from.x)
-                .hypot(specification.to.y - specification.from.y)
-                <= EPSILON
+            || distance(specification.to, specification.from) <= EPSILON
             || !assembly
                 .bodies
                 .iter()
@@ -529,12 +463,11 @@ mod tests {
     #[test]
     fn detects_crossings_and_remaining_web() {
         assert_eq!(
-            contour_distance(&square(0.0, 0.0, 2.0), &square(1.0, 1.0, 2.0)),
+            ring_distance(&square(0.0, 0.0, 2.0), &square(1.0, 1.0, 2.0)),
             0.0
         );
         assert!(
-            (contour_distance(&square(0.0, 0.0, 2.0), &square(2.4, 0.0, 2.0)) - 0.4).abs()
-                < EPSILON
+            (ring_distance(&square(0.0, 0.0, 2.0), &square(2.4, 0.0, 2.0)) - 0.4).abs() < EPSILON
         );
     }
     #[test]

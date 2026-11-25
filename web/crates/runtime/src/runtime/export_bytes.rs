@@ -8,14 +8,15 @@ impl Runtime {
         build: impl AsyncFnOnce(&CadWorker) -> Result<T, String>,
     ) -> Result<T, String> {
         let worker = new_cad_worker()?;
-        self.export_workers
+        self.workers
+            .export_workers
             .borrow_mut()
             .insert(operation, worker.clone());
         let result = match worker.ready().await {
             Ok(()) => build(&worker).await,
             Err(error) => Err(error.to_string()),
         };
-        self.export_workers.borrow_mut().remove(&operation);
+        self.workers.export_workers.borrow_mut().remove(&operation);
         worker.close();
         result
     }
@@ -256,13 +257,21 @@ impl Runtime {
     }
 }
 
-pub(super) fn snapshot_identity(snapshot: &AcceptedSnapshot, scope: &Scope) -> CadSnapshotIdentity {
+pub(super) fn scoped_snapshot_identity(
+    scope: &Scope,
+    token: SnapshotToken,
+    revision: u64,
+) -> CadSnapshotIdentity {
     CadSnapshotIdentity {
-        token: snapshot.token.0,
-        session_epoch: snapshot.session_epoch.0,
-        document_id: snapshot.document.id.clone(),
+        token: token.0,
+        session_epoch: scope.session_epoch.0,
+        document_id: scope.document_id.clone(),
         board_id: scope.board_id.clone(),
         instance_id: scope.instance_id.clone(),
-        revision: snapshot.document.revision,
+        revision,
     }
+}
+
+pub(super) fn snapshot_identity(snapshot: &AcceptedSnapshot, scope: &Scope) -> CadSnapshotIdentity {
+    scoped_snapshot_identity(scope, snapshot.token, snapshot.document.revision)
 }

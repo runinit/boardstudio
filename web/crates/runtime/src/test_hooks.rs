@@ -23,7 +23,7 @@ pub fn store(runtime: &Runtime) -> BrowserStore {
     runtime.store.clone()
 }
 pub fn cache_asset(runtime: &Runtime, sha256: String, bytes: Vec<u8>) {
-    runtime.assets.borrow_mut().insert(sha256, bytes);
+    runtime.storage.assets.borrow_mut().insert(sha256, bytes);
 }
 
 pub fn install(
@@ -33,7 +33,7 @@ pub fn install(
     persistence: Rc<dyn DocumentPersistence>,
 ) {
     *runtime.session.borrow_mut() = session;
-    *runtime.persistence.borrow_mut() = persistence;
+    *runtime.storage.persistence.borrow_mut() = persistence;
     *runtime.test.in_process_adapters.borrow_mut() = Some(adapters);
     runtime.changed();
 }

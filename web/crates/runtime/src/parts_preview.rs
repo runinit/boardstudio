@@ -6,7 +6,8 @@
 //! the project.
 
 use crate::model_delivery::{
-    PreviewLease, PreviewSlot, PreviewSnapshot, authored_board_preview_request,
+    PreviewLease, PreviewSlot, accepted_matches_scope, authored_board_preview_request,
+    impl_preview_snapshot,
 };
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::{
@@ -61,16 +62,7 @@ pub struct PartsPreviewSnapshot {
     pub model_rows: Option<crate::model_delivery::ModelDeliveryRows>,
 }
 
-impl PreviewSnapshot<PartsPreviewOwnerIdentity> for PartsPreviewSnapshot {
-    fn source(
-        &self,
-    ) -> (
-        &PartsPreviewOwnerIdentity,
-        &Rc<PreviewLease<PartsPreviewOwnerIdentity>>,
-    ) {
-        (&self.owner, &self.lease)
-    }
-}
+impl_preview_snapshot!(PartsPreviewSnapshot, PartsPreviewOwnerIdentity);
 
 pub type PartsPreviewLeaseSlot = PreviewSlot<PartsPreviewOwnerIdentity, PartsPreviewSnapshot>;
 
@@ -126,10 +118,7 @@ impl PartsPreviewCapture {
         if request_token.is_empty() || source_generation == 0 || members.is_empty() {
             return Err("Parts preview needs a current request identity".into());
         }
-        if snapshot.session_epoch != scope.session_epoch
-            || snapshot.document.id != scope.document_id
-            || snapshot.scene.revision != snapshot.document.revision
-        {
+        if !accepted_matches_scope(snapshot, scope) {
             return Err("Parts preview scope does not match its accepted source".into());
         }
 
@@ -148,22 +137,17 @@ impl PartsPreviewCapture {
         let mut sample_document = ProjectDoc::empty("parts-library-sample", "Parts sample");
         sample_document.revision = snapshot.document.revision;
         sample_document.assets.clone_from(&snapshot.document.assets);
-        let mut contours_points = Vec::new();
         for (index, member) in members.iter().enumerate() {
             for asset in &member.assets {
-                if let Some(existing) = sample_document
-                    .assets
-                    .iter()
-                    .find(|existing| existing.id == asset.id)
-                {
-                    if existing != asset {
+                match sample_document.assets.iter().find(|e| e.id == asset.id) {
+                    Some(existing) if existing != asset => {
                         return Err(
                             "Parts preview asset identity conflicts with its accepted source"
                                 .into(),
                         );
                     }
-                } else {
-                    sample_document.assets.push(asset.clone());
+                    Some(_) => {}
+                    None => sample_document.assets.push(asset.clone()),
                 }
             }
             if !sample_document
@@ -173,11 +157,10 @@ impl PartsPreviewCapture {
             {
                 sample_document.definitions.push(member.definition.clone());
             }
-            let part_id = format!("parts-sample-{index}");
             sample_document.parts.push(Part {
                 keycap: member.definition.keycap,
                 outline: None,
-                id: part_id,
+                id: format!("parts-sample-{index}"),
                 definition_id: member.definition.id.clone(),
                 reference: format!("P{}", index + 1),
                 pose: Pose2 {
@@ -193,16 +176,13 @@ impl PartsPreviewCapture {
                         .definition
                         .terminals
                         .keys()
-                        .map(|terminal| {
-                            (terminal.clone(), serde_json::Value::String(String::new()))
-                        })
+                        .map(|t| (t.clone(), serde_json::Value::String(String::new())))
                         .chain(member.generator_parameters.clone())
                         .collect(),
                 ),
             });
-            contours_points.extend(sample_envelope_points(member));
         }
-        let contours = sample_contour(contours_points);
+        let contours = sample_contours(members);
         sample_document.boards.push(Board {
             id: "sample-board".into(),
             name: "Sample PCB".into(),
@@ -269,70 +249,45 @@ impl PartsPreviewCapture {
     }
 }
 
-fn sample_envelope_points(member: &PartsPreviewRecipeMember) -> Vec<Vec2> {
-    let keycap_points = member
-        .definition
-        .keycap
-        .filter(|size| size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0)
-        .map(|size| {
-            vec![
-                Vec2 {
-                    x: -size.x / 2.0,
-                    y: -size.y / 2.0,
-                },
-                Vec2 {
-                    x: size.x / 2.0,
-                    y: -size.y / 2.0,
-                },
-                Vec2 {
-                    x: size.x / 2.0,
-                    y: size.y / 2.0,
-                },
-                Vec2 {
-                    x: -size.x / 2.0,
-                    y: size.y / 2.0,
-                },
-            ]
-        })
-        .unwrap_or_default();
-    let points = member
-        .definition
-        .courtyard
-        .iter()
-        .chain(&keycap_points)
-        .collect::<Vec<_>>();
-    let rotation = member.rotation.to_radians();
-    points
-        .iter()
-        .map(|point| Vec2 {
-            x: member.at.x + point.x * rotation.cos() - point.y * rotation.sin(),
-            y: member.at.y + point.x * rotation.sin() + point.y * rotation.cos(),
-        })
-        .collect()
-}
-
-fn sample_contour(points: Vec<Vec2>) -> Vec<Contour> {
-    let (min_x, max_x, min_y, max_y) = if points.is_empty() {
-        (-10.0, 10.0, -10.0, 10.0)
+fn sample_contours(members: &[PartsPreviewRecipeMember]) -> Vec<Contour> {
+    let mut empty = true;
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for member in members {
+        let keycap = member
+            .definition
+            .keycap
+            .filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0)
+            .into_iter()
+            .flat_map(|s| {
+                let (hx, hy) = (s.x / 2.0, s.y / 2.0);
+                [
+                    Vec2 { x: -hx, y: -hy },
+                    Vec2 { x: hx, y: -hy },
+                    Vec2 { x: hx, y: hy },
+                    Vec2 { x: -hx, y: hy },
+                ]
+            });
+        let (sin, cos) = member.rotation.to_radians().sin_cos();
+        for p in member.definition.courtyard.iter().copied().chain(keycap) {
+            empty = false;
+            let x = member.at.x + p.x * cos - p.y * sin;
+            let y = member.at.y + p.x * sin + p.y * cos;
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+    }
+    let (min_x, max_x, min_y, max_y) = if empty {
+        (-13.0, 13.0, -13.0, 13.0)
     } else {
-        points.iter().fold(
-            (
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-            ),
-            |(min_x, max_x, min_y, max_y), point| {
-                (
-                    min_x.min(point.x),
-                    max_x.max(point.x),
-                    min_y.min(point.y),
-                    max_y.max(point.y),
-                )
-            },
-        )
+        (min_x - 3.0, max_x + 3.0, min_y - 3.0, max_y + 3.0)
     };
-    let (min_x, max_x, min_y, max_y) = (min_x - 3.0, max_x + 3.0, min_y - 3.0, max_y + 3.0);
     vec![Contour {
         hole: false,
         points: vec![

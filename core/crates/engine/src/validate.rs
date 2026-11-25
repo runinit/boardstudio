@@ -1,5 +1,5 @@
 use crate::model::{
-    CaseKind, Finding, FindingMarker, HardwareOutput, MatrixScene, MountKind, ProjectDoc,
+    CaseBody, CaseKind, Finding, FindingMarker, HardwareOutput, MatrixScene, MountKind, ProjectDoc,
     ResolvedModule, Scope, Severity,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,14 +32,20 @@ pub(crate) fn duplicate_top_level_identity(doc: &ProjectDoc) -> Option<String> {
         .or_else(|| duplicate("constraint", doc.constraints.iter().map(|entry| entry.id())))
 }
 
-fn error(scope: Scope, id: String, message: &str, targets: Vec<String>) -> Finding {
-    Finding {
-        id,
+fn push_err(
+    findings: &mut Vec<Finding>,
+    scope: Scope,
+    id: impl Into<String>,
+    message: &str,
+    targets: &[&str],
+) {
+    findings.push(Finding {
+        id: id.into(),
         severity: Severity::Error,
         scope,
         message: message.into(),
-        target_ids: targets,
-    }
+        target_ids: targets.iter().map(|t| (*t).to_owned()).collect(),
+    });
 }
 
 pub(super) struct SceneDiagnostics {
@@ -50,11 +56,538 @@ pub(super) struct SceneDiagnostics {
     pub matrices: Vec<Option<MatrixScene>>,
 }
 
+struct Validator<'a> {
+    doc: &'a ProjectDoc,
+    parts_by_id: BTreeMap<&'a str, &'a crate::model::Part>,
+    definitions_by_id: BTreeMap<&'a str, &'a crate::model::PartDefinition>,
+    parts_by_definition: BTreeMap<&'a str, Vec<&'a str>>,
+    outline_ids: BTreeSet<&'a str>,
+    net_ids: BTreeSet<&'a str>,
+    board_ids: BTreeSet<&'a str>,
+    material_ids: BTreeSet<&'a str>,
+}
+
+impl<'a> Validator<'a> {
+    fn new(doc: &'a ProjectDoc) -> Self {
+        let mut parts_by_definition: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
+        for part in &doc.parts {
+            parts_by_definition
+                .entry(part.definition_id.as_str())
+                .or_default()
+                .push(part.id.as_str());
+        }
+        Self {
+            doc,
+            parts_by_id: doc.parts.iter().map(|p| (p.id.as_str(), p)).collect(),
+            definitions_by_id: doc.definitions.iter().map(|d| (d.id.as_str(), d)).collect(),
+            parts_by_definition,
+            outline_ids: doc.outline.iter().map(|f| f.id()).collect(),
+            net_ids: doc.nets.iter().map(|n| n.id.as_str()).collect(),
+            board_ids: doc.boards.iter().map(|b| b.id.as_str()).collect(),
+            material_ids: doc.materials.iter().map(|m| m.id.as_str()).collect(),
+        }
+    }
+
+    fn check_missing_refs(
+        findings: &mut Vec<Finding>,
+        scope: Scope,
+        owner_id: &str,
+        prefix: &str,
+        ids: &[String],
+        exists: impl Fn(&str) -> bool,
+        message: &str,
+    ) {
+        for id in ids {
+            if !exists(id.as_str()) {
+                push_err(
+                    findings,
+                    scope.clone(),
+                    format!("{prefix}:{id}"),
+                    message,
+                    &[owner_id, id],
+                );
+            }
+        }
+    }
+
+    fn validate_part_hardware_gates(&self, findings: &mut Vec<Finding>) {
+        for part in &self.doc.parts {
+            let Some(def) = self.definitions_by_id.get(part.definition_id.as_str()) else {
+                continue;
+            };
+            if crate::inputs::profile(def).rotary.is_some()
+                && crate::inputs::matrix_member(self.doc, part)
+            {
+                findings.push(Finding {
+                    id: format!("input/{}/assembly-fit", part.id),
+                    scope: Scope::Layout,
+                    severity: Severity::Warning,
+                    message: "The encoder retains this key's bindings and companion parts. Review companion clearance and its own knob or wheel envelope; the former keycap is not a qualified encoder assembly.".into(),
+                    target_ids: vec![part.id.clone()],
+                });
+            }
+            for gate in def.hardware_profile.iter().flat_map(|p| &p.gates) {
+                let (scope, severity) = match gate.output {
+                    HardwareOutput::Footprint | HardwareOutput::Electrical => {
+                        (Scope::Pcb, Severity::Error)
+                    }
+                    HardwareOutput::Mechanical => (Scope::Case, Severity::Error),
+                    HardwareOutput::Model | HardwareOutput::Firmware => {
+                        (Scope::Layout, Severity::Warning)
+                    }
+                };
+                findings.push(Finding {
+                    id: format!("hardware/{}/{}", part.id, gate.code),
+                    scope,
+                    severity,
+                    message: gate.message.clone(),
+                    target_ids: vec![part.id.clone()],
+                });
+            }
+        }
+    }
+
+    fn validate_definitions(&self, findings: &mut Vec<Finding>) {
+        for def in &self.doc.definitions {
+            let Some(parts) = self.parts_by_definition.get(def.id.as_str()) else {
+                continue;
+            };
+            let mut report = |suffix: &str, message: &str| {
+                let targets: Vec<&str> = std::iter::once(def.id.as_str())
+                    .chain(parts.iter().copied())
+                    .collect();
+                push_err(
+                    findings,
+                    Scope::Pcb,
+                    format!("definition:{}:{suffix}", def.id),
+                    message,
+                    &targets,
+                );
+            };
+            if def.id.trim().is_empty() {
+                report("id", "Definition ID must not be empty");
+            }
+            if def
+                .courtyard
+                .iter()
+                .any(|point| !point.x.is_finite() || !point.y.is_finite())
+            {
+                report("courtyard", "Courtyard points must be finite");
+            }
+            let mut pad_ids = BTreeSet::new();
+            for (idx, pad) in def.pads.iter().enumerate() {
+                let key = if pad.id.is_empty() {
+                    idx.to_string()
+                } else {
+                    pad.id.clone()
+                };
+                if pad.id.trim().is_empty() {
+                    report(&format!("pad:{key}:id"), "Pad ID must not be empty");
+                }
+                if !pad_ids.insert(&pad.id) {
+                    report(&format!("pad:{key}:duplicate-id"), "Pad IDs must be unique");
+                }
+                if !pad.at.x.is_finite() || !pad.at.y.is_finite() {
+                    report(
+                        &format!("pad:{key}:position"),
+                        "Pad position must be finite",
+                    );
+                }
+                if !pad.size.x.is_finite()
+                    || !pad.size.y.is_finite()
+                    || pad.size.x <= 0.0
+                    || pad.size.y <= 0.0
+                {
+                    report(
+                        &format!("pad:{key}:size"),
+                        "Pad size must be positive and finite",
+                    );
+                }
+                if pad
+                    .drill
+                    .is_some_and(|drill| !drill.is_finite() || drill <= 0.0)
+                {
+                    report(
+                        &format!("pad:{key}:drill"),
+                        "Pad drill must be positive and finite",
+                    );
+                }
+            }
+        }
+    }
+
+    fn validate_boards(&self, findings: &mut Vec<Finding>) {
+        for board in &self.doc.boards {
+            let mut err = |id, msg, t: &[&str]| push_err(findings, Scope::Pcb, id, msg, t);
+            if let Some(state) = self
+                .doc
+                .board_outlines
+                .iter()
+                .find(|s| s.board_id == board.id)
+                && let Some(id) = &state.active_version_id
+            {
+                if let Some(version) = state.versions.iter().find(|v| &v.id == id) {
+                    // A linked refinement follows the board's components, so its authored
+                    // attachments are legitimate; a fixed edited copy cannot contain one.
+                    if version.ownership.is_fixed() {
+                        for feature in &version.geometry.features {
+                            let fixed = matches!(
+                                feature,
+                                crate::model::OutlineFeature::Polygon {
+                                    anchor_part_id: None,
+                                    ..
+                                } | crate::model::OutlineFeature::Rect {
+                                    anchor_part_id: None,
+                                    ..
+                                }
+                            );
+                            if !fixed {
+                                let id = format!(
+                                    "board:{}:outline:fixed-attachment:{}",
+                                    board.id,
+                                    feature.id()
+                                );
+                                err(
+                                    id,
+                                    "A fixed version cannot contain live component attachments",
+                                    &[&board.id, feature.id()],
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    err(
+                        format!("board:{}:outline:version", board.id),
+                        "The active outline version is missing; select Generated or another version",
+                        &[&board.id],
+                    );
+                }
+            }
+            if !board.thickness.is_finite() || board.thickness <= 0.0 {
+                err(
+                    format!("board:{}:thickness", board.id),
+                    "Board thickness must be positive",
+                    &[&board.id],
+                );
+            }
+            let has_snapshot =
+                crate::outline_versions::active_snapshot(self.doc, &board.id).is_some();
+            if board.outline_ids.is_empty() && !has_snapshot {
+                err(
+                    format!("board:{}:outline", board.id),
+                    "Board has no outline feature",
+                    &[&board.id],
+                );
+            }
+            Self::check_missing_refs(
+                findings,
+                Scope::Pcb,
+                &board.id,
+                &format!("board:{}:outline", board.id),
+                &board.outline_ids,
+                |id| {
+                    self.outline_ids.contains(id)
+                        || crate::outline_versions::active_snapshot(self.doc, &board.id).is_some()
+                },
+                "Board outline feature is missing",
+            );
+            Self::check_missing_refs(
+                findings,
+                Scope::Pcb,
+                &board.id,
+                &format!("board:{}:part", board.id),
+                &board.part_ids,
+                |id| self.parts_by_id.contains_key(id),
+                "Board part is missing",
+            );
+            Self::check_missing_refs(
+                findings,
+                Scope::Pcb,
+                &board.id,
+                &format!("board:{}:net", board.id),
+                &board.net_ids,
+                |id| self.net_ids.contains(id),
+                "Board net is missing",
+            );
+        }
+    }
+
+    fn validate_matrices(&self, findings: &mut Vec<Finding>) -> Vec<Option<MatrixScene>> {
+        let mut matrices = Vec::with_capacity(self.doc.matrices.len());
+        for matrix in &self.doc.matrices {
+            let scene = match crate::matrix::validated_matrix(matrix, self.doc) {
+                Ok(validated) => validated.project().ok().map(|mut scene| {
+                    scene.companions = crate::matrix::scene_companions(matrix, self.doc);
+                    scene
+                }),
+                Err(message) => {
+                    push_err(
+                        findings,
+                        Scope::Layout,
+                        format!("matrix:{}:invalid", matrix.id),
+                        &message,
+                        &[&matrix.id],
+                    );
+                    None
+                }
+            };
+            matrices.push(scene);
+            if let Some(board_id) = &matrix.board_id
+                && !self.board_ids.contains(board_id.as_str())
+            {
+                push_err(
+                    findings,
+                    Scope::Pcb,
+                    format!("matrix:{}:board", matrix.id),
+                    "Matrix board is missing",
+                    &[&matrix.id, board_id],
+                );
+            }
+            let mut err = |id, msg| push_err(findings, Scope::Layout, id, msg, &[&matrix.id]);
+            if crate::matrix::valid_dimensions(matrix).is_err()
+                || !matrix.pitch.x.is_finite()
+                || !matrix.pitch.y.is_finite()
+                || matrix.pitch.x <= 0.0
+                || matrix.pitch.y <= 0.0
+                || !matrix.origin.x.is_finite()
+                || !matrix.origin.y.is_finite()
+                || matrix.rotation.is_some_and(|value| !value.is_finite())
+            {
+                err(
+                    format!("matrix:{}:dimensions", matrix.id),
+                    "Matrix dimensions or transform are invalid",
+                );
+            }
+            if !self
+                .definitions_by_id
+                .contains_key(matrix.definition_id.as_str())
+            {
+                err(
+                    format!("matrix:{}:definition", matrix.id),
+                    "Matrix definition is missing",
+                );
+            }
+            let disabled = matrix
+                .cells
+                .iter()
+                .filter(|c| !c.enabled || c.deleted)
+                .count();
+            let companions: usize = matrix
+                .cells
+                .iter()
+                .filter(|c| c.enabled && !c.deleted)
+                .map(|c| c.assemblies.len())
+                .sum();
+            if matrix
+                .rows
+                .checked_mul(matrix.columns)
+                .is_some_and(|count| {
+                    matrix.part_ids.len() != (count as usize).saturating_sub(disabled) + companions
+                })
+            {
+                err(
+                    format!("matrix:{}:members", matrix.id),
+                    "Matrix member count does not match dimensions",
+                );
+            }
+            Self::check_missing_refs(
+                findings,
+                Scope::Layout,
+                &matrix.id,
+                &format!("matrix:{}:part", matrix.id),
+                &matrix.part_ids,
+                |id| self.parts_by_id.contains_key(id),
+                "Matrix part is missing",
+            );
+        }
+        matrices
+    }
+
+    fn validate_nets(&self, findings: &mut Vec<Finding>) {
+        let mut err = |id, msg, t: &[&str]| push_err(findings, Scope::Pcb, id, msg, t);
+        let mut pad_nets: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+        let mut terminal_nets: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+        for net in &self.doc.nets {
+            for pin in &net.pins {
+                let Some(part) = self.parts_by_id.get(pin.part_id.as_str()) else {
+                    err(
+                        format!("net:{}:part:{}", net.id, pin.part_id),
+                        "Net part is missing",
+                        &[&net.id, &pin.part_id],
+                    );
+                    continue;
+                };
+                let Some(def) = self.definitions_by_id.get(part.definition_id.as_str()) else {
+                    continue;
+                };
+                if !def.pads.iter().any(|pad| pad.id == pin.pad_id) {
+                    err(
+                        format!("net:{}:pad:{}:{}", net.id, pin.part_id, pin.pad_id),
+                        "Net pad is missing",
+                        &[&net.id, &pin.part_id],
+                    );
+                }
+                if let Some(pad) = def
+                    .pads
+                    .iter()
+                    .find(|pad| pad.id == pin.pad_id && !pad.number.is_empty())
+                    && let Some(previous) =
+                        terminal_nets.insert((pin.part_id.as_str(), pad.number.as_str()), &net.id)
+                    && previous != net.id
+                {
+                    err(
+                        format!("terminal:{}:{}:multiple-nets", pin.part_id, pad.number),
+                        "Repeated physical pads of one logical contact must use the same net",
+                        &[previous, &net.id, &pin.part_id],
+                    );
+                }
+                if let Some(previous) =
+                    pad_nets.insert((pin.part_id.as_str(), pin.pad_id.as_str()), &net.id)
+                    && previous != net.id
+                {
+                    err(
+                        format!("pad:{}:{}:multiple-nets", pin.part_id, pin.pad_id),
+                        "Pad is assigned to multiple nets",
+                        &[previous, &net.id, &pin.part_id],
+                    );
+                }
+            }
+        }
+    }
+
+    fn validate_case_body_mounts(
+        body: &CaseBody,
+        mounts: &[crate::model::Mount],
+        findings: &mut Vec<Finding>,
+    ) {
+        let mut err = |id, msg, t: &[&str]| push_err(findings, Scope::Case, id, msg, t);
+        let mut ids = BTreeSet::new();
+        for mount in mounts {
+            let targets = [body.id.as_str(), mount.id.as_str()];
+            if !ids.insert(&mount.id) {
+                err(
+                    format!("case:{}:mount:{}:duplicate", body.id, mount.id),
+                    "Mount IDs must be unique within a body",
+                    &targets,
+                );
+            }
+            if !mount.at.x.is_finite()
+                || !mount.at.y.is_finite()
+                || !mount.hole_diameter.is_finite()
+                || mount.hole_diameter <= 0.0
+            {
+                err(
+                    format!("case:{}:mount:{}:hole", body.id, mount.id),
+                    "Mount position and hole diameter are invalid",
+                    &targets,
+                );
+            }
+            if matches!(mount.kind, MountKind::Boss)
+                && (mount
+                    .boss_diameter
+                    .is_none_or(|v| !v.is_finite() || v <= mount.hole_diameter)
+                    || mount.height.is_none_or(|v| !v.is_finite() || v <= 0.0))
+            {
+                err(
+                    format!("case:{}:mount:{}:boss", body.id, mount.id),
+                    "Boss diameter must exceed hole diameter and height must be positive",
+                    &targets,
+                );
+            }
+        }
+    }
+
+    fn validate_case_bodies(&self, findings: &mut Vec<Finding>) {
+        let err = |f: &mut Vec<Finding>, id, msg, t: &[&str]| push_err(f, Scope::Case, id, msg, t);
+        for body in &self.doc.case_bodies {
+            if !self.board_ids.contains(body.board_id.as_str()) {
+                err(
+                    findings,
+                    format!("case:{}:board", body.id),
+                    "Case board is missing",
+                    &[&body.id, &body.board_id],
+                );
+            }
+            if !body.thickness.is_finite()
+                || body.thickness <= 0.0
+                || !body.clearance.is_finite()
+                || body.clearance < 0.0
+            {
+                err(
+                    findings,
+                    format!("case:{}:dimensions", body.id),
+                    "Case thickness and clearance are invalid",
+                    &[&body.id],
+                );
+            }
+            if body.z.is_some_and(|z| !z.is_finite()) {
+                err(
+                    findings,
+                    format!("case:{}:z", body.id),
+                    "Case Z must be finite",
+                    &[&body.id],
+                );
+            }
+            if matches!(body.kind, CaseKind::Tray | CaseKind::Lid)
+                && (body.wall_height.is_none() || body.wall_thickness.is_none())
+            {
+                err(
+                    findings,
+                    format!("case:{}:walls", body.id),
+                    "Tray and lid require wall height and thickness",
+                    &[&body.id],
+                );
+            }
+            if body.wall_height.is_some_and(|v| !v.is_finite() || v <= 0.0)
+                || body
+                    .wall_thickness
+                    .is_some_and(|v| !v.is_finite() || v <= 0.0)
+            {
+                err(
+                    findings,
+                    format!("case:{}:walls", body.id),
+                    "Wall height and thickness must be positive",
+                    &[&body.id],
+                );
+            }
+            if let Some(mounts) = &body.mounts {
+                Self::validate_case_body_mounts(body, mounts, findings);
+            }
+            if let Some(gasket) = &body.gasket
+                && (!gasket.inset.is_finite()
+                    || gasket.inset < 0.0
+                    || !gasket.width.is_finite()
+                    || gasket.width <= 0.0
+                    || !gasket.depth.is_finite()
+                    || gasket.depth <= 0.0
+                    || gasket.depth >= body.thickness)
+            {
+                err(
+                    findings,
+                    format!("case:{}:gasket", body.id),
+                    "Gasket inset, width, or depth is invalid",
+                    &[&body.id],
+                );
+            }
+            if let Some(id) = &body.material_id
+                && !self.material_ids.contains(id.as_str())
+            {
+                err(
+                    findings,
+                    boardstudio_model::case_readiness::case_material_finding_id(&body.id),
+                    "Case material is missing",
+                    &[&body.id, id],
+                );
+            }
+        }
+    }
+}
+
 pub(super) fn scene_diagnostics(doc: &ProjectDoc) -> SceneDiagnostics {
     let (mut findings, hardware_markers) = crate::hardware::nominal_fit(doc);
+    findings.extend(crate::generators::parameter_findings(doc));
     let mut keycaps = vec![];
     let mut modules = vec![];
-    findings.extend(crate::generators::parameter_findings(doc));
     for board in &doc.boards {
         if doc.keycaps.is_some() {
             let mut keycap_projection = crate::keycaps::project(doc, &board.id, None);
@@ -66,477 +599,13 @@ pub(super) fn scene_diagnostics(doc: &ProjectDoc) -> SceneDiagnostics {
         modules.extend(module_projection.modules);
         findings.extend(crate::modules::embedded_findings(doc, &board.id));
     }
-    for part in &doc.parts {
-        let Some(def) = doc.definitions.iter().find(|d| d.id == part.definition_id) else {
-            continue;
-        };
-        if crate::inputs::profile(def).rotary.is_some() && crate::inputs::matrix_member(doc, part) {
-            findings.push(Finding{id:format!("input/{}/assembly-fit",part.id),scope:Scope::Layout,severity:Severity::Warning,
-                message:"The encoder retains this key's bindings and companion parts. Review companion clearance and its own knob or wheel envelope; the former keycap is not a qualified encoder assembly.".into(),target_ids:vec![part.id.clone()]});
-        }
-        for gate in def.hardware_profile.iter().flat_map(|p| &p.gates) {
-            let (scope, severity) = match gate.output {
-                HardwareOutput::Footprint | HardwareOutput::Electrical => {
-                    (Scope::Pcb, Severity::Error)
-                }
-                HardwareOutput::Mechanical => (Scope::Case, Severity::Error),
-                HardwareOutput::Model | HardwareOutput::Firmware => {
-                    (Scope::Layout, Severity::Warning)
-                }
-            };
-            findings.push(Finding {
-                id: format!("hardware/{}/{}", part.id, gate.code),
-                scope,
-                severity,
-                message: gate.message.clone(),
-                target_ids: vec![part.id.clone()],
-            });
-        }
-    }
-    let parts_by_id: BTreeMap<_, _> = doc
-        .parts
-        .iter()
-        .map(|part| (part.id.as_str(), part))
-        .collect();
-    let definitions_by_id: BTreeMap<_, _> = doc
-        .definitions
-        .iter()
-        .map(|def| (def.id.as_str(), def))
-        .collect();
-    let mut parts_by_definition: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for part in &doc.parts {
-        parts_by_definition
-            .entry(part.definition_id.as_str())
-            .or_default()
-            .push(part.id.as_str());
-    }
-    let outline_ids: BTreeSet<_> = doc.outline.iter().map(|feature| feature.id()).collect();
-    let net_ids: BTreeSet<_> = doc.nets.iter().map(|net| net.id.as_str()).collect();
-    for def in &doc.definitions {
-        let Some(parts) = parts_by_definition.get(def.id.as_str()) else {
-            continue;
-        };
-        let mut report = |suffix: String, message: &str| {
-            let targets = std::iter::once(def.id.as_str())
-                .chain(parts.iter().copied())
-                .map(str::to_owned)
-                .collect();
-            findings.push(error(
-                Scope::Pcb,
-                format!("definition:{}:{suffix}", def.id),
-                message,
-                targets,
-            ));
-        };
-        if def.id.trim().is_empty() {
-            report("id".into(), "Definition ID must not be empty");
-        }
-        if def
-            .courtyard
-            .iter()
-            .any(|point| !point.x.is_finite() || !point.y.is_finite())
-        {
-            report("courtyard".into(), "Courtyard points must be finite");
-        }
-        let mut pad_ids = BTreeSet::new();
-        for (index, pad) in def.pads.iter().enumerate() {
-            let key = if pad.id.is_empty() {
-                index.to_string()
-            } else {
-                pad.id.clone()
-            };
-            if pad.id.trim().is_empty() {
-                report(format!("pad:{key}:id"), "Pad ID must not be empty");
-            }
-            if !pad_ids.insert(&pad.id) {
-                report(format!("pad:{key}:duplicate-id"), "Pad IDs must be unique");
-            }
-            if !pad.at.x.is_finite() || !pad.at.y.is_finite() {
-                report(format!("pad:{key}:position"), "Pad position must be finite");
-            }
-            if !pad.size.x.is_finite()
-                || !pad.size.y.is_finite()
-                || pad.size.x <= 0.0
-                || pad.size.y <= 0.0
-            {
-                report(
-                    format!("pad:{key}:size"),
-                    "Pad size must be positive and finite",
-                );
-            }
-            if pad
-                .drill
-                .is_some_and(|drill| !drill.is_finite() || drill <= 0.0)
-            {
-                report(
-                    format!("pad:{key}:drill"),
-                    "Pad drill must be positive and finite",
-                );
-            }
-        }
-    }
-    for board in &doc.boards {
-        if let Some(state) = doc
-            .board_outlines
-            .iter()
-            .find(|state| state.board_id == board.id)
-            && let Some(id) = &state.active_version_id
-        {
-            if let Some(version) = state.versions.iter().find(|version| &version.id == id) {
-                // A linked refinement follows the board's components, so its authored
-                // attachments are legitimate; a fixed edited copy cannot contain one.
-                if version.ownership.is_fixed() {
-                    for feature in &version.geometry.features {
-                        let fixed = matches!(
-                            feature,
-                            crate::model::OutlineFeature::Polygon {
-                                anchor_part_id: None,
-                                ..
-                            } | crate::model::OutlineFeature::Rect {
-                                anchor_part_id: None,
-                                ..
-                            }
-                        );
-                        if !fixed {
-                            findings.push(error(
-                                Scope::Pcb,
-                                format!(
-                                    "board:{}:outline:fixed-attachment:{}",
-                                    board.id,
-                                    feature.id()
-                                ),
-                                "A fixed version cannot contain live component attachments",
-                                vec![board.id.clone(), feature.id().into()],
-                            ));
-                        }
-                    }
-                }
-            } else {
-                findings.push(error(
-                    Scope::Pcb,
-                    format!("board:{}:outline:version", board.id),
-                    "The active outline version is missing; select Generated or another version",
-                    vec![board.id.clone()],
-                ));
-            }
-        }
-        if !board.thickness.is_finite() || board.thickness <= 0.0 {
-            findings.push(error(
-                Scope::Pcb,
-                format!("board:{}:thickness", board.id),
-                "Board thickness must be positive",
-                vec![board.id.clone()],
-            ));
-        }
-        if board.outline_ids.is_empty()
-            && crate::outline_versions::active_snapshot(doc, &board.id).is_none()
-        {
-            findings.push(error(
-                Scope::Pcb,
-                format!("board:{}:outline", board.id),
-                "Board has no outline feature",
-                vec![board.id.clone()],
-            ));
-        }
-        for id in &board.outline_ids {
-            if !outline_ids.contains(id.as_str())
-                && crate::outline_versions::active_snapshot(doc, &board.id).is_none()
-            {
-                findings.push(error(
-                    Scope::Pcb,
-                    format!("board:{}:outline:{}", board.id, id),
-                    "Board outline feature is missing",
-                    vec![board.id.clone(), id.clone()],
-                ));
-            }
-        }
-        for id in &board.part_ids {
-            if !parts_by_id.contains_key(id.as_str()) {
-                findings.push(error(
-                    Scope::Pcb,
-                    format!("board:{}:part:{}", board.id, id),
-                    "Board part is missing",
-                    vec![board.id.clone(), id.clone()],
-                ));
-            }
-        }
-        for id in &board.net_ids {
-            if !net_ids.contains(id.as_str()) {
-                findings.push(error(
-                    Scope::Pcb,
-                    format!("board:{}:net:{}", board.id, id),
-                    "Board net is missing",
-                    vec![board.id.clone(), id.clone()],
-                ));
-            }
-        }
-    }
-    let mut matrices = Vec::with_capacity(doc.matrices.len());
-    for matrix in &doc.matrices {
-        let scene = match crate::matrix::validated_matrix(matrix, doc) {
-            Ok(validated) => validated.project().ok().map(|mut scene| {
-                scene.companions = crate::matrix::scene_companions(matrix, doc);
-                scene
-            }),
-            Err(message) => {
-                findings.push(error(
-                    Scope::Layout,
-                    format!("matrix:{}:invalid", matrix.id),
-                    &message,
-                    vec![matrix.id.clone()],
-                ));
-                None
-            }
-        };
-        matrices.push(scene);
-        if let Some(board_id) = &matrix.board_id
-            && !doc.boards.iter().any(|board| &board.id == board_id)
-        {
-            findings.push(error(
-                Scope::Pcb,
-                format!("matrix:{}:board", matrix.id),
-                "Matrix board is missing",
-                vec![matrix.id.clone(), board_id.clone()],
-            ));
-        }
-        if crate::matrix::valid_dimensions(matrix).is_err()
-            || !matrix.pitch.x.is_finite()
-            || !matrix.pitch.y.is_finite()
-            || matrix.pitch.x <= 0.0
-            || matrix.pitch.y <= 0.0
-            || !matrix.origin.x.is_finite()
-            || !matrix.origin.y.is_finite()
-            || matrix.rotation.is_some_and(|value| !value.is_finite())
-        {
-            findings.push(error(
-                Scope::Layout,
-                format!("matrix:{}:dimensions", matrix.id),
-                "Matrix dimensions or transform are invalid",
-                vec![matrix.id.clone()],
-            ));
-        }
-        if !doc
-            .definitions
-            .iter()
-            .any(|def| def.id == matrix.definition_id)
-        {
-            findings.push(error(
-                Scope::Layout,
-                format!("matrix:{}:definition", matrix.id),
-                "Matrix definition is missing",
-                vec![matrix.id.clone()],
-            ));
-        }
-        let disabled = matrix
-            .cells
-            .iter()
-            .filter(|cell| !cell.enabled || cell.deleted)
-            .count();
-        let companions: usize = matrix
-            .cells
-            .iter()
-            .filter(|cell| cell.enabled && !cell.deleted)
-            .map(|cell| cell.assemblies.len())
-            .sum();
-        if matrix
-            .rows
-            .checked_mul(matrix.columns)
-            .is_some_and(|count| {
-                matrix.part_ids.len() != (count as usize).saturating_sub(disabled) + companions
-            })
-        {
-            findings.push(error(
-                Scope::Layout,
-                format!("matrix:{}:members", matrix.id),
-                "Matrix member count does not match dimensions",
-                vec![matrix.id.clone()],
-            ));
-        }
-        for id in &matrix.part_ids {
-            if !parts_by_id.contains_key(id.as_str()) {
-                findings.push(error(
-                    Scope::Layout,
-                    format!("matrix:{}:part:{}", matrix.id, id),
-                    "Matrix part is missing",
-                    vec![matrix.id.clone(), id.clone()],
-                ));
-            }
-        }
-    }
-    let mut pad_nets: BTreeMap<(&str, &str), &str> = BTreeMap::new();
-    let mut terminal_nets: BTreeMap<(&str, &str), &str> = BTreeMap::new();
-    for net in &doc.nets {
-        for pin in &net.pins {
-            let Some(part) = parts_by_id.get(pin.part_id.as_str()) else {
-                findings.push(error(
-                    Scope::Pcb,
-                    format!("net:{}:part:{}", net.id, pin.part_id),
-                    "Net part is missing",
-                    vec![net.id.clone(), pin.part_id.clone()],
-                ));
-                continue;
-            };
-            let Some(def) = definitions_by_id.get(part.definition_id.as_str()) else {
-                continue;
-            };
-            if !def.pads.iter().any(|pad| pad.id == pin.pad_id) {
-                findings.push(error(
-                    Scope::Pcb,
-                    format!("net:{}:pad:{}:{}", net.id, pin.part_id, pin.pad_id),
-                    "Net pad is missing",
-                    vec![net.id.clone(), pin.part_id.clone()],
-                ));
-            }
-            let key = (pin.part_id.as_str(), pin.pad_id.as_str());
-            if let Some(pad) = def
-                .pads
-                .iter()
-                .find(|pad| pad.id == pin.pad_id && !pad.number.is_empty())
-            {
-                let terminal = (pin.part_id.as_str(), pad.number.as_str());
-                if let Some(previous) = terminal_nets.insert(terminal, &net.id)
-                    && previous != net.id
-                {
-                    findings.push(error(
-                        Scope::Pcb,
-                        format!("terminal:{}:{}:multiple-nets", pin.part_id, pad.number),
-                        "Repeated physical pads of one logical contact must use the same net",
-                        vec![previous.into(), net.id.clone(), pin.part_id.clone()],
-                    ));
-                }
-            }
-            if let Some(previous) = pad_nets.insert(key, &net.id)
-                && previous != net.id
-            {
-                findings.push(error(
-                    Scope::Pcb,
-                    format!("pad:{}:{}:multiple-nets", pin.part_id, pin.pad_id),
-                    "Pad is assigned to multiple nets",
-                    vec![previous.into(), net.id.clone(), pin.part_id.clone()],
-                ));
-            }
-        }
-    }
-    for body in &doc.case_bodies {
-        if !doc.boards.iter().any(|board| board.id == body.board_id) {
-            findings.push(error(
-                Scope::Case,
-                format!("case:{}:board", body.id),
-                "Case board is missing",
-                vec![body.id.clone(), body.board_id.clone()],
-            ));
-        }
-        if !body.thickness.is_finite()
-            || body.thickness <= 0.0
-            || !body.clearance.is_finite()
-            || body.clearance < 0.0
-        {
-            findings.push(error(
-                Scope::Case,
-                format!("case:{}:dimensions", body.id),
-                "Case thickness and clearance are invalid",
-                vec![body.id.clone()],
-            ));
-        }
-        if body.z.is_some_and(|z| !z.is_finite()) {
-            findings.push(error(
-                Scope::Case,
-                format!("case:{}:z", body.id),
-                "Case Z must be finite",
-                vec![body.id.clone()],
-            ));
-        }
-        if matches!(body.kind, CaseKind::Tray | CaseKind::Lid)
-            && (body.wall_height.is_none() || body.wall_thickness.is_none())
-        {
-            findings.push(error(
-                Scope::Case,
-                format!("case:{}:walls", body.id),
-                "Tray and lid require wall height and thickness",
-                vec![body.id.clone()],
-            ));
-        }
-        if body
-            .wall_height
-            .is_some_and(|value| !value.is_finite() || value <= 0.0)
-            || body
-                .wall_thickness
-                .is_some_and(|value| !value.is_finite() || value <= 0.0)
-        {
-            findings.push(error(
-                Scope::Case,
-                format!("case:{}:walls", body.id),
-                "Wall height and thickness must be positive",
-                vec![body.id.clone()],
-            ));
-        }
-        if let Some(mounts) = &body.mounts {
-            let mut ids = std::collections::BTreeSet::new();
-            for mount in mounts {
-                if !ids.insert(&mount.id) {
-                    findings.push(error(
-                        Scope::Case,
-                        format!("case:{}:mount:{}:duplicate", body.id, mount.id),
-                        "Mount IDs must be unique within a body",
-                        vec![body.id.clone(), mount.id.clone()],
-                    ));
-                }
-                if !mount.at.x.is_finite()
-                    || !mount.at.y.is_finite()
-                    || !mount.hole_diameter.is_finite()
-                    || mount.hole_diameter <= 0.0
-                {
-                    findings.push(error(
-                        Scope::Case,
-                        format!("case:{}:mount:{}:hole", body.id, mount.id),
-                        "Mount position and hole diameter are invalid",
-                        vec![body.id.clone(), mount.id.clone()],
-                    ));
-                }
-                if matches!(mount.kind, MountKind::Boss)
-                    && (mount
-                        .boss_diameter
-                        .is_none_or(|value| !value.is_finite() || value <= mount.hole_diameter)
-                        || mount
-                            .height
-                            .is_none_or(|value| !value.is_finite() || value <= 0.0))
-                {
-                    findings.push(error(
-                        Scope::Case,
-                        format!("case:{}:mount:{}:boss", body.id, mount.id),
-                        "Boss diameter must exceed hole diameter and height must be positive",
-                        vec![body.id.clone(), mount.id.clone()],
-                    ));
-                }
-            }
-        }
-        if let Some(gasket) = &body.gasket
-            && (!gasket.inset.is_finite()
-                || gasket.inset < 0.0
-                || !gasket.width.is_finite()
-                || gasket.width <= 0.0
-                || !gasket.depth.is_finite()
-                || gasket.depth <= 0.0
-                || gasket.depth >= body.thickness)
-        {
-            findings.push(error(
-                Scope::Case,
-                format!("case:{}:gasket", body.id),
-                "Gasket inset, width, or depth is invalid",
-                vec![body.id.clone()],
-            ));
-        }
-        if let Some(id) = &body.material_id
-            && !doc.materials.iter().any(|material| &material.id == id)
-        {
-            findings.push(error(
-                Scope::Case,
-                boardstudio_model::case_readiness::case_material_finding_id(&body.id),
-                "Case material is missing",
-                vec![body.id.clone(), id.clone()],
-            ));
-        }
-    }
+    let validator = Validator::new(doc);
+    validator.validate_part_hardware_gates(&mut findings);
+    validator.validate_definitions(&mut findings);
+    validator.validate_boards(&mut findings);
+    let matrices = validator.validate_matrices(&mut findings);
+    validator.validate_nets(&mut findings);
+    validator.validate_case_bodies(&mut findings);
     SceneDiagnostics {
         findings,
         hardware_markers,

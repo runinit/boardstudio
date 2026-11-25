@@ -973,17 +973,10 @@ fn board_holes(def: &ModuleDefinition, instance: &MountedModule, flipped: bool) 
         }) {
             continue;
         }
+        let r = mount.diameter / 2.0;
         holes.push(Contour {
             hole: true,
-            points: (0..64)
-                .map(|i| {
-                    let angle = std::f64::consts::TAU * i as f64 / 64.0;
-                    Vec2 {
-                        x: mount.at.x + mount.diameter / 2.0 * angle.cos(),
-                        y: mount.at.y + mount.diameter / 2.0 * angle.sin(),
-                    }
-                })
-                .collect(),
+            points: crate::geometry2d::regular_polygon(mount.at, r, r, 64, true),
         });
     }
     for hole in &mut holes {

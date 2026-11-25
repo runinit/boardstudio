@@ -335,12 +335,6 @@ fn unique_id(prefix: &str, seed: u64, existing: &[String]) -> String {
     }
 }
 
-fn finite(points: &[Vec2]) -> bool {
-    points
-        .iter()
-        .all(|point| point.x.is_finite() && point.y.is_finite())
-}
-
 fn outline_points_finite(points: &[OutlineControlPoint]) -> bool {
     points
         .iter()
@@ -350,7 +344,7 @@ fn outline_points_finite(points: &[OutlineControlPoint]) -> bool {
 /// Malformed submitted geometry fails with a Core error and changes nothing. A
 /// self-intersection is *not* rejected here: it stays a located finding.
 fn polygon_points(points: &[Vec2]) -> Result<(), String> {
-    if points.len() < 3 || !finite(points) {
+    if !crate::geometry2d::is_finite_polygon(points) {
         return Err("A polygon needs at least three finite points".into());
     }
     Ok(())

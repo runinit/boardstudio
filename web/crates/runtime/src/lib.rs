@@ -15,7 +15,6 @@ pub mod archive_export {
 }
 pub mod bundled_models;
 pub mod case_generation_lifecycle;
-pub mod case_model_lifecycle;
 pub mod case_preview;
 pub mod firmware_position_projection;
 #[cfg(any(test, feature = "test-support"))]

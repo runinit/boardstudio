@@ -5,6 +5,7 @@
 
 use super::mechanical_extract::circular_arc_parameters;
 use super::sexpr;
+use crate::geometry2d::{convex_hull_tol, distance, points_bounds, regular_polygon};
 use crate::model::{
     ArtifactDiagnostic, ArtifactDiagnosticKind, ArtifactError, ArtifactErrorCode, Pad, PadShape,
     Side, Vec2,
@@ -359,17 +360,13 @@ fn project_courtyard(
                 let half_step = (r / (r + 0.01)).acos();
                 let count = (std::f64::consts::PI / half_step).ceil().max(12.0) as usize;
                 let vertex_radius = r / (std::f64::consts::PI / count as f64).cos();
-                explicit_shapes.push(
-                    (0..count)
-                        .map(|i| {
-                            let angle = std::f64::consts::TAU * i as f64 / count as f64;
-                            Vec2 {
-                                x: c.x + vertex_radius * angle.cos(),
-                                y: c.y + vertex_radius * angle.sin(),
-                            }
-                        })
-                        .collect(),
-                );
+                explicit_shapes.push(regular_polygon(
+                    c,
+                    vertex_radius,
+                    vertex_radius,
+                    count,
+                    true,
+                ));
             }
             Some("fp_poly") => {
                 if let Some(pts) = sexpr::child(node, "pts") {
@@ -394,7 +391,7 @@ fn project_courtyard(
         }
         let mut points = explicit_shapes.into_iter().flatten().collect::<Vec<_>>();
         points.extend(edges.into_iter().flatten());
-        return Ok(convex_hull(points));
+        return Ok(convex_hull_tol(points, 1e-12));
     }
     Ok(chain_courtyard_edges(edges).unwrap_or_default())
 }
@@ -417,39 +414,12 @@ fn chain_courtyard_edges(mut edges: Vec<Vec<Vec2>>) -> Option<Vec<Vec2>> {
     if loops.len() == 1 {
         return loops.pop();
     }
-    Some(convex_hull(loops.into_iter().flatten().collect()))
+    Some(convex_hull_tol(
+        loops.into_iter().flatten().collect(),
+        1e-12,
+    ))
 }
 
-fn convex_hull(mut points: Vec<Vec2>) -> Vec<Vec2> {
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    points.dedup_by(|a, b| sexpr::within(*a, *b, 1e-12));
-    if points.len() <= 2 {
-        return points;
-    }
-    let cross = |o: Vec2, a: Vec2, b: Vec2| (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-    let mut lower = Vec::new();
-    for point in &points {
-        while lower.len() >= 2
-            && cross(lower[lower.len() - 2], lower[lower.len() - 1], *point) <= 0.0
-        {
-            lower.pop();
-        }
-        lower.push(*point);
-    }
-    let mut upper = Vec::new();
-    for point in points.iter().rev() {
-        while upper.len() >= 2
-            && cross(upper[upper.len() - 2], upper[upper.len() - 1], *point) <= 0.0
-        {
-            upper.pop();
-        }
-        upper.push(*point);
-    }
-    lower.pop();
-    upper.pop();
-    lower.extend(upper);
-    lower
-}
 fn flatten_arc(node: &Node) -> Result<Vec<Vec2>, ArtifactError> {
     let start_node = sexpr::child(node, "start").ok_or_else(|| error("Arc needs start"))?;
     let end_node = sexpr::child(node, "end").ok_or_else(|| error("Arc needs end"))?;
@@ -504,7 +474,7 @@ fn primitive_extent(node: &Node) -> Result<Option<Vec2>, ArtifactError> {
                     sexpr::child(item, "end").ok_or_else(|| error("Custom circle needs end"))?,
                     "custom primitive",
                 )?;
-                let r = (e.x - c.x).hypot(e.y - c.y);
+                let r = distance(e, c);
                 max.x = max.x.max(c.x.abs() + r);
                 max.y = max.y.max(c.y.abs() + r);
                 found = true;
@@ -619,7 +589,7 @@ fn bounds_from_pads_and_graphics(
                     sexpr::child(node, "end").ok_or_else(|| error("Graphic circle needs end"))?,
                     "graphic",
                 )?)?;
-                let r = (e.x - c.x).hypot(e.y - c.y);
+                let r = distance(e, c);
                 points.extend([
                     Vec2 {
                         x: c.x - r,
@@ -681,57 +651,32 @@ fn bounds_from_pads_and_graphics(
             .transpose()?
             .unwrap_or(0.05);
         if point_start < points.len() {
-            let local = &points[point_start..];
-            let min_x = local
-                .iter()
-                .map(|point| point.x)
-                .fold(f64::INFINITY, f64::min)
-                - width / 2.0;
-            let max_x = local
-                .iter()
-                .map(|point| point.x)
-                .fold(f64::NEG_INFINITY, f64::max)
-                + width / 2.0;
-            let min_y = local
-                .iter()
-                .map(|point| point.y)
-                .fold(f64::INFINITY, f64::min)
-                - width / 2.0;
-            let max_y = local
-                .iter()
-                .map(|point| point.y)
-                .fold(f64::NEG_INFINITY, f64::max)
-                + width / 2.0;
+            let (min, max) = points_bounds(&points[point_start..]);
             points.extend(sexpr::rect_corners(
-                Vec2 { x: min_x, y: min_y },
-                Vec2 { x: max_x, y: max_y },
+                Vec2 {
+                    x: min.x - width / 2.0,
+                    y: min.y - width / 2.0,
+                },
+                Vec2 {
+                    x: max.x + width / 2.0,
+                    y: max.y + width / 2.0,
+                },
             ));
         }
     }
     if points.is_empty() {
         return Ok(None);
     }
-    let (mut minx, mut miny, mut maxx, mut maxy) = (
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for p in points {
-        minx = minx.min(p.x);
-        maxx = maxx.max(p.x);
-        miny = miny.min(p.y);
-        maxy = maxy.max(p.y);
-    }
+    let (min, max) = points_bounds(&points);
     Ok(Some(
         sexpr::rect_corners(
             Vec2 {
-                x: minx - 0.5,
-                y: miny - 0.5,
+                x: min.x - 0.5,
+                y: min.y - 0.5,
             },
             Vec2 {
-                x: maxx + 0.5,
-                y: maxy + 0.5,
+                x: max.x + 0.5,
+                y: max.y + 0.5,
             },
         )
         .to_vec(),

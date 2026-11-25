@@ -1,5 +1,6 @@
 //! Source-only line/arc containment; classification never changes an authored curve.
 use super::*;
+use crate::geometry2d::{distance as dist, point_segment_distance, winding_step};
 
 // Match the exact PCB consumer's XY equality budget; this permits refusal, not repair.
 const POSITION_EPS_MM: f64 = 1e-10;
@@ -492,14 +493,6 @@ fn ring_contains_point(ring: &Ring, p: Vec2) -> bool {
     (total_angle / std::f64::consts::TAU).abs() > 0.5
 }
 
-fn winding_step(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let ux = a.x - p.x;
-    let uy = a.y - p.y;
-    let vx = b.x - p.x;
-    let vy = b.y - p.y;
-    (ux * vy - uy * vx).atan2(ux * vx + uy * vy)
-}
-
 fn segments_min_dist(a: &Seg, b: &Seg) -> f64 {
     let (amin, amax) = a.aabb();
     let (bmin, bmax) = b.aabb();
@@ -657,7 +650,7 @@ fn closest_point_on_line(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
 }
 
 fn point_to_line_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
-    dist(p, closest_point_on_line(p, a, b))
+    point_segment_distance(p, a, b)
 }
 
 fn point_to_arc_dist(p: Vec2, arc: &ArcSeg) -> f64 {
@@ -667,10 +660,6 @@ fn point_to_arc_dist(p: Vec2, arc: &ArcSeg) -> f64 {
     } else {
         dist(p, arc.start).min(dist(p, arc.end))
     }
-}
-
-fn dist(a: Vec2, b: Vec2) -> f64 {
-    (a.x - b.x).hypot(a.y - b.y)
 }
 
 fn unit(v: Vec2) -> Vec2 {

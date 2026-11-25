@@ -1,5 +1,5 @@
 //! Deletion retains disabled slots but removes tombstones from generated geometry.
-use super::{layout, member_id, set_matrix};
+use super::{cell_mut, layout, member_id, set_matrix};
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -370,30 +370,10 @@ pub fn remove_cells(
     for matrix in &mut matrices {
         for &(row, column) in &cells {
             cell_changes(matrix, row, column, None, &mut changes);
-            if let Some(cell) = matrix
-                .cells
-                .iter_mut()
-                .find(|cell| cell.row == row && cell.column == column)
-            {
-                cell.deleted = true;
-                cell.enabled = false;
-                cell.assemblies.clear();
-            } else {
-                matrix.cells.push(MatrixCell {
-                    shift: None,
-                    bend: None,
-                    deleted: true,
-                    row,
-                    column,
-                    enabled: false,
-                    definition_id: None,
-                    variant: None,
-                    offset: None,
-                    rotation: None,
-                    assemblies: vec![],
-                    assemblies_local: None,
-                });
-            }
+            let cell = cell_mut(matrix, row, column);
+            cell.deleted = true;
+            cell.enabled = false;
+            cell.assemblies.clear();
         }
     }
     let pruned = remap_parts(doc, &changes);
@@ -567,28 +547,7 @@ pub fn edit_selected_cells(
                 .ok_or("Matrix does not exist")?
                 .clone();
             for (row, column) in cells {
-                if let Some(cell) = matrix
-                    .cells
-                    .iter_mut()
-                    .find(|cell| cell.row == row && cell.column == column)
-                {
-                    cell.enabled = enabled;
-                } else {
-                    matrix.cells.push(MatrixCell {
-                        shift: None,
-                        bend: None,
-                        deleted: false,
-                        row,
-                        column,
-                        enabled,
-                        definition_id: None,
-                        variant: None,
-                        offset: None,
-                        rotation: None,
-                        assemblies: vec![],
-                        assemblies_local: None,
-                    });
-                }
+                cell_mut(&mut matrix, row, column).enabled = enabled;
             }
             changed.extend(set_matrix(doc, &matrix)?);
             changed.extend(layout::sync(doc, &matrix_id)?);
