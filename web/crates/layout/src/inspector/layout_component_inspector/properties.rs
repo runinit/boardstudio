@@ -1,14 +1,14 @@
 use super::*;
 
 pub(super) fn layout_assignment(
-    projection: &LayoutComponentInspectorProjection,
+    layout_binding: &ComponentLayoutBinding,
     layout_choice: Memo<Option<String>>,
     owner: LayoutComponentInspectorOwner,
     on_action: EventHandler<LayoutComponentInspectorAction>,
 ) -> Element {
     let choices = std::iter::once((String::new(), "Board / ungrouped".to_owned()))
         .chain(
-            projection
+            layout_binding
                 .layouts
                 .iter()
                 .map(|layout| (layout.id.to_string(), layout.name.to_string())),
@@ -32,12 +32,14 @@ pub(super) fn layout_assignment(
 }
 
 pub(super) fn position_fields(
-    projection: &LayoutComponentInspectorProjection,
+    owner: &LayoutComponentInspectorOwner,
+    placement: &ComponentPosition,
+    position_unavailable: bool,
     x_display: &str,
     y_display: &str,
     commit: impl FnMut(ComponentPositionAxis, f64) + Copy + 'static,
 ) -> Element {
-    let position = projection.position;
+    let position = placement.position;
     let field = |axis| {
         let (id_suffix, label, aria_label, display, fallback) = match axis {
             ComponentPositionAxis::X => (10, "X (mm)", "X mm", x_display, position.x),
@@ -53,12 +55,12 @@ pub(super) fn position_fields(
             NumericField {
                 id,
                 label,
-                draft_owner: format!("{}-{}", projection.owner.context_generation, projection.owner.scope.scope_epoch),
+                draft_owner: format!("{}-{}", owner.context_generation, owner.scope.scope_epoch),
                 aria_label,
                 value,
                 precision: 2,
                 step: Some(0.1),
-                disabled_reason: position_unavailable(projection).then(|| "Position is unavailable".to_owned()),
+                disabled_reason: position_unavailable.then(|| "Position is unavailable".to_owned()),
                 on_commit: move |value| commit(axis, value),
             }
         }

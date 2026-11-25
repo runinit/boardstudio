@@ -35,8 +35,6 @@ use std::{collections::BTreeSet, rc::Rc};
 #[cfg(target_arch = "wasm32")]
 mod add_matrix_surface;
 #[cfg(target_arch = "wasm32")]
-mod board_setup_controller;
-#[cfg(target_arch = "wasm32")]
 mod existing_half;
 #[cfg(target_arch = "wasm32")]
 mod keycap_size;
@@ -75,17 +73,15 @@ mod matrix_transform;
 mod mirrored_pair;
 #[cfg(target_arch = "wasm32")]
 pub use add_matrix_surface::{AddMatrixMode, AddMatrixSurface};
-#[cfg(target_arch = "wasm32")]
-pub use board_setup_controller::{BoardSetupMount, use_board_setup};
 pub use boardstudio_web_layout_core::layout_rail_tool::transform_tools;
 pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 use boardstudio_web_ui_model::tree;
 #[cfg(target_arch = "wasm32")]
-pub use existing_half::{ExistingHalfMount, ExistingHalfSetup};
+pub use existing_half::{ExistingHalfController, ExistingHalfSetup};
 #[cfg(target_arch = "wasm32")]
-pub use keycap_size::{KeySizeControls, KeySizeMount, use_key_size};
+pub use keycap_size::{KeySizeControls, KeySizeState, use_key_size};
 #[cfg(target_arch = "wasm32")]
-pub use layout_align::{AlignCommand, AlignReference, LayoutAlignMount, use_canvas_align};
+pub use layout_align::{AlignCommand, AlignReference, LayoutAlignState, use_canvas_align};
 #[cfg(target_arch = "wasm32")]
 pub use layout_anchor_pick::{AnchorPickOwner, LayoutAnchorPickOverlay};
 #[cfg(target_arch = "wasm32")]
@@ -95,7 +91,7 @@ pub use layout_rail::{
 };
 #[cfg(target_arch = "wasm32")]
 pub use layout_rail_menu::{
-    LayoutContextActionToolbar, LayoutTransformMenuMount, LayoutTransformToolbar,
+    LayoutContextActionToolbar, LayoutTransformActions, LayoutTransformToolbar,
 };
 #[cfg(target_arch = "wasm32")]
 pub use layout_toolbar::{
@@ -104,7 +100,7 @@ pub use layout_toolbar::{
     gesture_snap_inputs, layout_canvas_grid_style, snap_label as layout_snap_label,
 };
 #[cfg(target_arch = "wasm32")]
-pub use matrix_inspector::{MatrixInspector, MatrixInspectorMount, use_matrix_inspector};
+pub use matrix_inspector::{MatrixInspector, MatrixInspectorHandle, use_matrix_inspector};
 #[cfg(target_arch = "wasm32")]
 pub use matrix_preset::{
     MatrixPreset, SwitchOrientation as MatrixSwitchOrientation, matrix_with_preset,
@@ -112,13 +108,14 @@ pub use matrix_preset::{
 #[cfg(target_arch = "wasm32")]
 pub use matrix_setup::{
     MatrixPlacementInput, MatrixPlacementMove, MatrixPlacementSession, MatrixPlacementSource,
-    MatrixSetup, MatrixSetupMount, use_matrix_placement,
+    MatrixSetup, MatrixSetupController, MatrixSetupCreateRequest, MatrixSetupOwner,
+    MatrixSetupProjection, use_matrix_placement,
 };
 #[cfg(target_arch = "wasm32")]
 pub use matrix_setup_controller::use_matrix_setup;
 #[cfg(target_arch = "wasm32")]
 pub use matrix_transform::{
-    DepartureControl, MatrixTransformInspector, MatrixTransformInspectorMount,
+    DepartureControl, MatrixTransformController, MatrixTransformInspector,
     MatrixTransformInspectorOwner, MatrixTransformProjection, SelectionDeleteControl,
     use_workspace_matrix_transform,
 };
@@ -250,8 +247,7 @@ pub fn Objects(
     on_select: EventHandler<TreeSelectRequest>,
     on_navigate: EventHandler<(Scope, String, Option<String>)>,
     on_nudge: EventHandler<TreeNudgeRequest>,
-    board_setup: Option<BoardSetupMount>,
-    matrix_setup: Option<MatrixSetupMount>,
+    matrix_setup: Option<MatrixSetupController>,
     pair_created: Option<Signal<Option<MirroredPairCreated>>>,
     on_place_component: Option<
         EventHandler<boardstudio_web_ui_model::state::ComponentPlacementAction>,
@@ -260,7 +256,7 @@ pub fn Objects(
     parts_query: Option<super::parts::PartsQuery>,
     on_browse_parts: Option<EventHandler<()>>,
     placement_error: Option<String>,
-    matrix_inspector: Option<MatrixInspectorMount>,
+    matrix_inspector: Option<MatrixInspectorHandle>,
     add_object_menu_open: Option<Signal<bool>>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
@@ -711,9 +707,9 @@ fn AddObjectEntry(
     set_menu_open: EventHandler<bool>,
     show_trigger: bool,
     on_select: EventHandler<TreeSelectRequest>,
-    matrix_setup: Option<MatrixSetupMount>,
-    matrix_inspector: Option<MatrixInspectorMount>,
-    existing_half: ExistingHalfMount,
+    matrix_setup: Option<MatrixSetupController>,
+    matrix_inspector: Option<MatrixInspectorHandle>,
+    existing_half: ExistingHalfController,
     snapshot: AcceptedSource,
     scope: Option<Scope>,
     selected_matrix_action: Option<(Scope, String, String)>,

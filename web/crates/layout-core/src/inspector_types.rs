@@ -15,19 +15,35 @@ pub struct LayoutComponentInspectorOwner {
     pub selected_part_ids: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct LayoutComponentInspectorProjection {
-    pub owner: LayoutComponentInspectorOwner,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComponentHeader {
     pub reference: String,
     pub definition_name: String,
     pub definition_kind: String,
     pub envelope_notice: Option<String>,
     pub locked: bool,
-    pub position: Vec2,
     pub selection_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComponentPosition {
+    pub position: Vec2,
+    pub outline: PartOutline,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComponentLayoutBinding {
     pub layout_id: Option<String>,
     pub layouts: Vec<LayoutChoice>,
-    pub outline: PartOutline,
+    /// Ticket 13: the part's column-vocabulary anchor and the anchor-key
+    /// choices on its layout for Pick. `None` is a detached part; parts
+    /// without a layout home cannot anchor.
+    pub anchor: Option<PartAnchorProjection>,
+    pub anchor_choices: Vec<AnchorKeyChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComponentRelations {
     pub board_parts: Vec<BoardPartChoice>,
     pub active_constraint: Option<Constraint>,
     pub relationship_summary: String,
@@ -36,11 +52,15 @@ pub struct LayoutComponentInspectorProjection {
     /// "Mirror on both halves" toggle instead of the member exception
     /// buttons. `Some(true)` mirrors it today; `Some(false)` keeps it local.
     pub part_mirror: Option<bool>,
-    /// Ticket 13: the part's column-vocabulary anchor and the anchor-key
-    /// choices on its layout for Pick. `None` is a detached part; parts
-    /// without a layout home cannot anchor.
-    pub anchor: Option<PartAnchorProjection>,
-    pub anchor_choices: Vec<AnchorKeyChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComponentInspectorView {
+    pub owner: LayoutComponentInspectorOwner,
+    pub header: ComponentHeader,
+    pub placement: ComponentPosition,
+    pub layout_binding: ComponentLayoutBinding,
+    pub relations: ComponentRelations,
 }
 
 /// Ticket 13: what the part follows (anchor key plus Follow subset), what the

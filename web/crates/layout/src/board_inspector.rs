@@ -52,7 +52,7 @@ pub struct BoardRenameAction {
 }
 
 #[derive(Clone, PartialEq)]
-pub struct BoardInspectorMount {
+pub struct BoardInspectorState {
     pub projection: Option<BoardInspectorProjection>,
     pub on_rename: EventHandler<BoardRenameAction>,
     mounted: CopyValue<bool>,
@@ -65,7 +65,7 @@ pub fn use_board_inspector(
     runtime: Rc<Runtime>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
-) -> BoardInspectorMount {
+) -> BoardInspectorState {
     let context_generation = use_hook(|| Rc::new(RefCell::new(ContextGeneration::default())));
     let mounted = use_hook(|| CopyValue::new(false));
     let mut failure = use_signal(|| None::<String>);
@@ -156,7 +156,7 @@ pub fn use_board_inspector(
         }
     });
 
-    BoardInspectorMount {
+    BoardInspectorState {
         projection,
         on_rename,
         mounted,
@@ -257,13 +257,13 @@ fn board_context_is_current(
 }
 
 #[component]
-pub fn BoardInspector(mount: BoardInspectorMount) -> Element {
-    let failure = mount.failure;
-    let mut mounted = mount.mounted;
-    let Some(projection) = mount.projection else {
+pub fn BoardInspector(state: BoardInspectorState) -> Element {
+    let failure = state.failure;
+    let mut mounted = state.mounted;
+    let Some(projection) = state.projection else {
         return rsx! {};
     };
-    let on_rename = mount.on_rename;
+    let on_rename = state.on_rename;
     use_hook(move || mounted.set(true));
     use_drop(move || mounted.set(false));
     let owner = projection.owner.clone();

@@ -5,7 +5,7 @@ use super::matrix_preparation::{
 use super::matrix_setup_fields::{MatrixAssemblyPicker, MatrixDimensionSliders, MatrixPreview};
 use super::mirrored_pair::MatrixFieldSignals;
 use super::{ScopedTreeContext, TreeContext};
-use crate::matrix_setup_operation::{MatrixSetupPreset, MatrixSetupRequest, next_matrix_id};
+use crate::matrix_setup_operation::MatrixSetupRequest;
 pub use crate::presentation::parts::MatrixPlacementSource;
 use crate::presentation::parts::{
     SwitchOrientation, matrix_setup_preset as part_preset, matrix_with_assembly,
@@ -28,36 +28,9 @@ use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MatrixSetupOwner {
-    pub scope: Scope,
-    pub board_id: String,
-    pub snapshot_token: SnapshotToken,
-    pub revision: u64,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MatrixSetupProjection {
-    pub owner: MatrixSetupOwner,
-    pub editable: bool,
-    pub can_cancel: bool,
-    pub status: Option<String>,
-    pub error: Option<String>,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MatrixSetupCreateRequest {
-    pub owner: MatrixSetupOwner,
-    pub rows: u32,
-    pub columns: u32,
-    pub preset: MatrixSetupPreset,
-}
-#[derive(Clone, PartialEq)]
-pub struct MatrixSetupMount {
-    pub projection: Option<MatrixSetupProjection>,
-    pub can_open: bool,
-    pub on_open: EventHandler<()>,
-    pub on_cancel: EventHandler<MatrixSetupOwner>,
-    pub on_create: EventHandler<MatrixSetupCreateRequest>,
-}
+pub use super::matrix_setup_controller::{
+    MatrixSetupController, MatrixSetupCreateRequest, MatrixSetupOwner, MatrixSetupProjection,
+};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixPlacementOwner {
     pub scope: Scope,
@@ -478,7 +451,7 @@ async fn prepare_placement(
             format!("saved-assembly-{}", assembly.id)
         }
     };
-    let mid = next_matrix_id(
+    let mid = crate::matrix_setup_operation::next_matrix_id(
         &acc.document.matrices,
         &acc.document.definitions,
         &acc.document.parts,

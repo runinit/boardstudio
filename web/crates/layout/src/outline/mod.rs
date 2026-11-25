@@ -73,29 +73,13 @@ pub struct OutlineUiState {
 
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, PartialEq)]
-pub struct OutlineInspectorProjection {
+pub struct OutlineSession {
     pub runtime: OutlineRuntimeHandle,
     pub ui: OutlineUiState,
     pub selected_context: Signal<Option<crate::objects::ScopedTreeContext>>,
     pub workspace: Signal<Workspace>,
     pub board_id: String,
     pub board_name: String,
-    pub version_name: String,
-    pub active_version_id: Option<String>,
-    pub contours: Vec<Contour>,
-    pub(super) perimeter: Option<EditablePerimeter>,
-    pub(super) snap_paths: Vec<Vec<Vec2>>,
-    pub geometry_features: Vec<OutlineFeature>,
-    pub connections: Vec<OutlineConnection>,
-    pub(super) connection_feature: Option<OutlineFeature>,
-    pub(super) outline_parts: Vec<Part>,
-    pub versions: Vec<OutlineVersionChoice>,
-    pub settings: OutlineSettings,
-    pub repair: OutlineRepairSettings,
-    /// The margin the envelope-tied controls edit: Generated's, or a linked refinement's own.
-    pub envelope_margin: Option<f64>,
-    pub has_generated: bool,
-    pub gaps: Vec<OutlineGap>,
     pub enabled: bool,
     pub feedback: Option<OutlineFeedback>,
     pub selection_context: crate::objects::TreeContext,
@@ -106,16 +90,62 @@ pub struct OutlineInspectorProjection {
 }
 
 #[cfg(target_arch = "wasm32")]
-impl OutlineInspectorProjection {
-    pub fn canvas_edit_key(&self) -> String {
+#[derive(Clone, PartialEq)]
+pub struct OutlineVersionsView {
+    pub version_name: String,
+    pub active_version_id: Option<String>,
+    pub has_generated: bool,
+    pub versions: Vec<OutlineVersionChoice>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl OutlineVersionsView {
+    pub fn has_linked_active_version(&self) -> bool {
+        self.active_version_id.as_ref().is_some_and(|vid| {
+            self.versions
+                .iter()
+                .any(|c| &c.id == vid && c.ownership == OutlineVersionOwnership::Linked)
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, PartialEq)]
+pub struct OutlineGeometryData {
+    pub contours: Vec<Contour>,
+    pub(super) perimeter: Option<EditablePerimeter>,
+    pub snap_paths: Vec<Vec<Vec2>>,
+    pub geometry_features: Vec<OutlineFeature>,
+    pub connections: Vec<OutlineConnection>,
+    pub(super) connection_feature: Option<OutlineFeature>,
+    pub(super) outline_parts: Vec<Part>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, PartialEq)]
+pub struct OutlineSettingsData {
+    pub settings: OutlineSettings,
+    pub repair: OutlineRepairSettings,
+    /// The margin the envelope-tied controls edit: Generated's, or a linked refinement's own.
+    pub envelope_margin: Option<f64>,
+    pub gaps: Vec<OutlineGap>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, PartialEq)]
+pub struct OutlineInspectorData {
+    pub session: OutlineSession,
+    pub versions: OutlineVersionsView,
+    pub geometry: OutlineGeometryData,
+    pub settings: OutlineSettingsData,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl OutlineSession {
+    pub fn canvas_edit_key(&self, active_version_id: Option<&str>) -> String {
         format!(
-            "{:?}-{}-{:?}-{}-{}-{}",
-            self.scope,
-            self.board_id,
-            self.active_version_id,
-            self.token.0,
-            self.revision,
-            self.generation
+            "{:?}-{}-{active_version_id:?}-{}-{}-{}",
+            self.scope, self.board_id, self.token.0, self.revision, self.generation
         )
     }
 
@@ -144,14 +174,6 @@ impl OutlineInspectorProjection {
 
     pub fn update(&self, edit: OutlineEdit) {
         self.dispatch(OutlineActionKind::Update { edit });
-    }
-
-    pub fn has_linked_active_version(&self) -> bool {
-        self.active_version_id.as_ref().is_some_and(|vid| {
-            self.versions
-                .iter()
-                .any(|c| &c.id == vid && c.ownership == OutlineVersionOwnership::Linked)
-        })
     }
 }
 
@@ -253,7 +275,7 @@ pub fn project_outline_inspector(
     ui: OutlineUiState,
     selected_context: Signal<Option<crate::objects::ScopedTreeContext>>,
     workspace: Signal<Workspace>,
-) -> Option<OutlineInspectorProjection> {
+) -> Option<OutlineInspectorData> {
     if workspace() != Workspace::Layout {
         return None;
     }
@@ -358,44 +380,52 @@ pub fn project_outline_inspector(
             f.board_id == board_id && f.scope == scope && f.generation == captured_generation
         })
         .cloned();
-    Some(OutlineInspectorProjection {
-        runtime: OutlineRuntimeHandle::new(runtime.clone()),
-        ui,
-        selected_context,
-        workspace,
-        board_id: board_id.clone(),
-        board_name: board.name.clone(),
-        version_name: active
-            .map(|v| v.name.clone())
-            .unwrap_or_else(|| "Generated".to_owned()),
-        active_version_id,
-        contours: snapshot
-            .scene
-            .board_contours
-            .iter()
-            .find(|b| b.board_id == board_id)
-            .map_or_else(Vec::new, |b| b.contours.clone()),
-        perimeter,
-        snap_paths: scene
-            .map(|s| s.source_contours.iter().map(|c| c.points.clone()).collect())
-            .unwrap_or_default(),
-        geometry_features,
-        connections,
-        connection_feature,
-        outline_parts,
-        versions,
-        settings,
-        repair,
-        envelope_margin,
-        has_generated: generated.is_some(),
-        gaps: scene.map_or_else(Vec::new, |s| s.gaps.clone()),
-        enabled,
-        feedback,
-        selection_context: selected.context,
-        scope,
-        token: snapshot.token,
-        revision: snapshot.document.revision,
-        generation: captured_generation,
+    Some(OutlineInspectorData {
+        session: OutlineSession {
+            runtime: OutlineRuntimeHandle::new(runtime.clone()),
+            ui,
+            selected_context,
+            workspace,
+            board_id: board_id.clone(),
+            board_name: board.name.clone(),
+            enabled,
+            feedback,
+            selection_context: selected.context,
+            scope,
+            token: snapshot.token,
+            revision: snapshot.document.revision,
+            generation: captured_generation,
+        },
+        versions: OutlineVersionsView {
+            version_name: active
+                .map(|v| v.name.clone())
+                .unwrap_or_else(|| "Generated".to_owned()),
+            active_version_id,
+            has_generated: generated.is_some(),
+            versions,
+        },
+        geometry: OutlineGeometryData {
+            contours: snapshot
+                .scene
+                .board_contours
+                .iter()
+                .find(|b| b.board_id == board_id)
+                .map_or_else(Vec::new, |b| b.contours.clone()),
+            perimeter,
+            snap_paths: scene
+                .map(|s| s.source_contours.iter().map(|c| c.points.clone()).collect())
+                .unwrap_or_default(),
+            geometry_features,
+            connections,
+            connection_feature,
+            outline_parts,
+        },
+        settings: OutlineSettingsData {
+            settings,
+            repair,
+            envelope_margin,
+            gaps: scene.map_or_else(Vec::new, |s| s.gaps.clone()),
+        },
     })
 }
 

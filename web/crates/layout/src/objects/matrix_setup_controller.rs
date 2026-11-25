@@ -2,74 +2,55 @@
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 use self::native_detached::spawn_local;
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(test)]
-use self::native_setup_types::{
-    MatrixSetupCreateRequest, MatrixSetupMount, MatrixSetupOwner, MatrixSetupProjection,
-};
 use super::matrix_preparation::{
     fail_creation, matrix_dimensions_valid, matrix_source, owner_source_matches,
     prepare_matrix_definitions, prepared_definitions_error, reversible_layout_param,
 };
-#[cfg(target_arch = "wasm32")]
-use super::matrix_setup::{
-    MatrixSetupCreateRequest, MatrixSetupMount, MatrixSetupOwner, MatrixSetupProjection,
-};
 use super::{ScopedTreeContext, TreeContext};
 use crate::{
-    matrix_setup_operation::{MatrixSetupRequest, next_matrix_id},
+    matrix_setup_operation::{MatrixSetupPreset, MatrixSetupRequest, next_matrix_id},
     runtime::Runtime,
 };
-use boardstudio_application::{Scope, SelectionMode};
+use boardstudio_application::{Scope, SelectionMode, SnapshotToken};
 use boardstudio_web_ui_model::Workspace;
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::Rc};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::spawn_local;
 
-/// Mounted-owner lifecycle types for native tests. The wasm presentation module owns these
-/// shapes in production; this mirror keeps the hook's native compilation free of DOM imports.
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(test)]
-pub(crate) mod native_setup_types {
-    use boardstudio_application::{Scope, SnapshotToken};
-    use dioxus::prelude::*;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatrixSetupOwner {
+    pub scope: Scope,
+    pub board_id: String,
+    pub snapshot_token: SnapshotToken,
+    pub revision: u64,
+}
 
-    use crate::matrix_setup_operation::MatrixSetupPreset;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatrixSetupProjection {
+    pub owner: MatrixSetupOwner,
+    pub editable: bool,
+    pub can_cancel: bool,
+    pub status: Option<String>,
+    pub error: Option<String>,
+}
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct MatrixSetupOwner {
-        pub scope: Scope,
-        pub board_id: String,
-        pub snapshot_token: SnapshotToken,
-        pub revision: u64,
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatrixSetupCreateRequest {
+    pub owner: MatrixSetupOwner,
+    pub rows: u32,
+    pub columns: u32,
+    pub preset: MatrixSetupPreset,
+}
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct MatrixSetupProjection {
-        pub owner: MatrixSetupOwner,
-        pub editable: bool,
-        pub can_cancel: bool,
-        pub status: Option<String>,
-        pub error: Option<String>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct MatrixSetupCreateRequest {
-        pub owner: MatrixSetupOwner,
-        pub rows: u32,
-        pub columns: u32,
-        pub preset: MatrixSetupPreset,
-    }
-
-    #[derive(Clone, PartialEq)]
-    pub struct MatrixSetupMount {
-        pub projection: Option<MatrixSetupProjection>,
-        pub can_open: bool,
-        pub on_open: EventHandler<()>,
-        pub on_cancel: EventHandler<MatrixSetupOwner>,
-        pub on_create: EventHandler<MatrixSetupCreateRequest>,
-    }
+/// Shared Matrix Setup controller across WASM UI and native lifecycle tests.
+#[derive(Clone, PartialEq)]
+pub struct MatrixSetupController {
+    pub projection: Option<MatrixSetupProjection>,
+    pub can_open: bool,
+    pub on_open: EventHandler<()>,
+    pub on_cancel: EventHandler<MatrixSetupOwner>,
+    pub on_create: EventHandler<MatrixSetupCreateRequest>,
 }
 
 /// Detached-task queue for native lifecycle tests, mirroring the browser microtask queue.
@@ -115,7 +96,7 @@ pub fn use_matrix_setup(
     selected_context: Signal<Option<ScopedTreeContext>>,
     anchor_scope: Signal<Option<Scope>>,
     workspace: Signal<Workspace>,
-) -> MatrixSetupMount {
+) -> MatrixSetupController {
     super::matrix_preparation::use_creation_source();
     let alive = use_hook(|| Rc::new(Cell::new(true)));
     use_drop({
@@ -386,7 +367,7 @@ pub fn use_matrix_setup(
             workspace(),
         )
         .is_some();
-    MatrixSetupMount {
+    MatrixSetupController {
         projection,
         can_open,
         on_open,
@@ -434,11 +415,11 @@ mod native_tests {
         runtime: Rc<Runtime>,
         version: Rc<Cell<u64>>,
         workspace: Rc<Cell<Workspace>>,
-        latest: Rc<RefCell<Option<MatrixSetupMount>>>,
+        latest: Rc<RefCell<Option<MatrixSetupController>>>,
     }
 
     impl Probe {
-        fn mount(&self) -> MatrixSetupMount {
+        fn controller(&self) -> MatrixSetupController {
             self.latest.borrow().as_ref().unwrap().clone()
         }
 
@@ -450,9 +431,9 @@ mod native_tests {
         }
 
         fn create(&self) {
-            let mount = self.mount();
-            mount.on_create.call(MatrixSetupCreateRequest {
-                owner: mount.projection.unwrap().owner,
+            let controller = self.controller();
+            controller.on_create.call(MatrixSetupCreateRequest {
+                owner: controller.projection.unwrap().owner,
                 rows: 2,
                 columns: 3,
                 preset: MatrixSetupPreset::MxSolder,
@@ -487,10 +468,10 @@ mod native_tests {
         if *workspace.peek() != probe.workspace.get() {
             workspace.set(probe.workspace.get());
         }
-        let mount = use_matrix_setup(probe.runtime.clone(), selected, anchor, workspace);
-        *probe.latest.borrow_mut() = Some(mount.clone());
+        let controller = use_matrix_setup(probe.runtime.clone(), selected, anchor, workspace);
+        *probe.latest.borrow_mut() = Some(controller.clone());
         rsx! { div {
-            if mount.projection.is_some() {
+            if controller.projection.is_some() {
                 p { "Matrix setup open" }
             }
         } }
@@ -524,9 +505,9 @@ mod native_tests {
     }
 
     fn open(probe: &Probe, dom: &mut VirtualDom) {
-        probe.mount().on_open.call(());
+        probe.controller().on_open.call(());
         flush(probe, dom);
-        assert!(probe.mount().projection.is_some());
+        assert!(probe.controller().projection.is_some());
     }
 
     fn prepared() {
@@ -550,17 +531,17 @@ mod native_tests {
         probe.workspace.set(Workspace::Case);
         flush(&probe, &mut dom);
         assert!(
-            probe.mount().projection.is_none(),
+            probe.controller().projection.is_none(),
             "hiding releases the admitted owner"
         );
         poll_detached();
         flush(&probe, &mut dom);
-        assert!(probe.mount().projection.is_none());
+        assert!(probe.controller().projection.is_none());
         probe.release_pending_operation();
         flush(&probe, &mut dom);
         probe.workspace.set(Workspace::Layout);
         flush(&probe, &mut dom);
-        assert!(probe.mount().can_open);
+        assert!(probe.controller().can_open);
         assert!(
             selected_parts(&probe.runtime).is_empty(),
             "retiring a hidden owner must not select"
@@ -582,13 +563,13 @@ mod native_tests {
         flush(&probe, &mut dom);
         probe.workspace.set(Workspace::Layout);
         flush(&probe, &mut dom);
-        assert!(probe.mount().projection.is_none());
-        assert!(probe.mount().can_open);
+        assert!(probe.controller().projection.is_none());
+        assert!(probe.controller().can_open);
         prepared();
         poll_detached();
         flush(&probe, &mut dom);
         assert_eq!(probe.edits(), 0);
-        assert!(probe.mount().can_open);
+        assert!(probe.controller().can_open);
     }
 
     #[test]
@@ -649,7 +630,7 @@ mod native_tests {
             created_part_ids,
             "the saved completion must not lose or alter the selection"
         );
-        assert!(probe.mount().can_open);
+        assert!(probe.controller().can_open);
     }
 
     #[test]
@@ -679,7 +660,7 @@ mod native_tests {
         open_document(&probe.runtime, "B", 1, false);
         flush(&probe, &mut dom);
         assert!(
-            probe.mount().can_open,
+            probe.controller().can_open,
             "completed A must not block lower-revision B"
         );
         assert!(
@@ -705,9 +686,9 @@ mod native_tests {
         flush(&probe, &mut dom);
         // Session is terminal after Close: the same probe cannot reopen or project, and no
         // further selection fires on the released slot.
-        assert!(!probe.mount().can_open, "closed session cannot reopen");
+        assert!(!probe.controller().can_open, "closed session cannot reopen");
         assert!(
-            probe.mount().projection.is_none(),
+            probe.controller().projection.is_none(),
             "closed completion releases its slot"
         );
         assert_eq!(probe.runtime.model().lifecycle, Lifecycle::Closed);
@@ -755,15 +736,15 @@ mod native_tests {
     fn cancelled_flight_cannot_commit_after_reopen_on_same_snapshot() {
         let (probe, mut dom) = mounted();
         open(&probe, &mut dom);
-        let first = probe.mount().projection.unwrap().owner;
+        let first = probe.controller().projection.unwrap().owner;
         probe.create();
         poll_detached();
         // Cancel clears `preparing`, then reopen on the same snapshot creates an
         // equal MatrixSetupOwner and starts a second preparation flight (3x4).
-        probe.mount().on_cancel.call(first);
+        probe.controller().on_cancel.call(first);
         flush(&probe, &mut dom);
         open(&probe, &mut dom);
-        let second = probe.mount();
+        let second = probe.controller();
         second.on_create.call(MatrixSetupCreateRequest {
             owner: second.projection.unwrap().owner,
             rows: 3,
@@ -777,7 +758,7 @@ mod native_tests {
         poll_detached();
         flush(&probe, &mut dom);
         assert_eq!(probe.edits(), 0);
-        assert!(probe.mount().projection.is_some());
+        assert!(probe.controller().projection.is_some());
         prepared();
         poll_detached();
         flush(&probe, &mut dom);

@@ -3,9 +3,8 @@ use boardstudio_web_layout_core::rail_gesture::grid_step;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
 
 use super::{
-    OutlineAction, OutlineActionEnvelope, OutlineActionKind, OutlineDrawTool,
-    OutlineInspectorProjection, OutlinePointTarget, commit_outline_action,
-    preview_outline_perimeter,
+    OutlineAction, OutlineActionEnvelope, OutlineActionKind, OutlineDrawTool, OutlinePointTarget,
+    OutlineSession, commit_outline_action, preview_outline_perimeter,
 };
 use crate::canvas_interaction::{
     ActiveOutlineDrag, CanvasEvent, CanvasKey, CanvasMode, GestureSeed, LayoutInteraction,
@@ -107,7 +106,7 @@ fn perimeter_action(
 struct PointOverlayCtx {
     arbiter: LayoutInteraction,
     runtime: Rc<Runtime>,
-    projection: OutlineInspectorProjection,
+    session: OutlineSession,
     svg: Rc<RefCell<Option<SvgElement>>>,
     snap: PointSnapInputs,
     view: (f64, f64, f64, f64),
@@ -140,7 +139,7 @@ fn move_outline_point(ctx: &PointOverlayCtx, pointer: &web_sys::PointerEvent) {
             let tx = active.transaction_id.clone();
             preview_outline_perimeter(
                 &ctx.runtime,
-                ctx.projection.ui,
+                ctx.session.ui,
                 &perimeter_action(
                     active.envelope.clone(),
                     active.target.clone(),
@@ -190,9 +189,9 @@ fn finish_outline_point(
     if active.moved {
         commit_outline_action(
             &ctx.runtime,
-            ctx.projection.ui,
-            ctx.projection.selected_context,
-            ctx.projection.workspace,
+            ctx.session.ui,
+            ctx.session.selected_context,
+            ctx.session.workspace,
             perimeter_action(
                 active.envelope,
                 active.target,
@@ -213,7 +212,8 @@ fn finish_outline_point(
 
 #[component]
 pub fn OutlinePointCanvasOverlay(
-    projection: OutlineInspectorProjection,
+    session: OutlineSession,
+    geometry: super::OutlineGeometryData,
     runtime: OutlineRuntimeHandle,
     svg: Rc<RefCell<Option<SvgElement>>>,
     view_x: f64,
@@ -228,9 +228,9 @@ pub fn OutlinePointCanvasOverlay(
     let _ = arbiter.version();
     let preview = use_signal(|| None::<Vec<Vec2>>);
     let guides = use_signal(|| None::<crate::presentation::outline_snapping::Snap>);
-    let token = projection.token;
-    let revision = projection.revision;
-    let drop_board_id = projection.board_id.clone();
+    let token = session.token;
+    let revision = session.revision;
+    let drop_board_id = session.board_id.clone();
     use_drop(move || {
         if let Some(active) = arbiter.outline_drag()
             && active.envelope.board_id == drop_board_id
@@ -240,26 +240,26 @@ pub fn OutlinePointCanvasOverlay(
             arbiter.handle(CanvasEvent::PointerCancel(active.pointer_id));
         }
     });
-    let Some(perimeter) = projection
+    let Some(perimeter) = geometry
         .perimeter
         .as_ref()
-        .filter(|_| (projection.ui.editing_points)())
+        .filter(|_| (session.ui.editing_points)())
     else {
         return rsx! {};
     };
     if perimeter.canvas_points.len() < 3 {
         return rsx! {};
     }
-    let canvas_ui = projection.ui.canvas_ui;
+    let canvas_ui = session.ui.canvas_ui;
     let saved_points = perimeter.points.clone();
     let canvas_points = perimeter.canvas_points.clone();
     let target = perimeter.target.clone();
     let anchor = perimeter.anchor;
-    let enabled = projection.enabled;
-    let envelope = projection.action_envelope();
+    let enabled = session.enabled;
+    let envelope = session.action_envelope();
     let grid = grid_step(pitch, snap_settings.snap_fraction).unwrap_or_default();
     let snap_inputs = PointSnapInputs {
-        paths: projection.snap_paths.clone(),
+        paths: geometry.snap_paths,
         origins: Rc::new(origins),
         grid,
         geometry_snap: snap_settings.geometry_snap,
@@ -268,7 +268,7 @@ pub fn OutlinePointCanvasOverlay(
     let ctx = PointOverlayCtx {
         arbiter,
         runtime: runtime.0.clone(),
-        projection: projection.clone(),
+        session,
         svg: svg.clone(),
         snap: snap_inputs,
         view: (view_x, view_y, width, height),
@@ -407,11 +407,11 @@ pub fn OutlinePointCanvasOverlay(
                                 }
                                 if key.key() == "Escape" {
                                     key.prevent_default(); key.stop_propagation();
-                                    if key_ctx.projection.selected_context.read().as_ref().is_some_and(|sel| {
-                                        sel.scope == key_ctx.projection.scope
-                                            && matches!(&sel.context, crate::objects::TreeContext::Outline { board_id } if board_id == &key_ctx.projection.board_id)
+                                    if key_ctx.session.selected_context.read().as_ref().is_some_and(|sel| {
+                                        sel.scope == key_ctx.session.scope
+                                            && matches!(&sel.context, crate::objects::TreeContext::Outline { board_id } if board_id == &key_ctx.session.board_id)
                                     }) {
-                                        let mut editing_points = key_ctx.projection.ui.editing_points;
+                                        let mut editing_points = key_ctx.session.ui.editing_points;
                                         editing_points.set(false);
                                     }
                                     return;
@@ -428,7 +428,7 @@ pub fn OutlinePointCanvasOverlay(
                                         key.prevent_default(); key.stop_propagation();
                                         if points.len() <= 3 { return; }
                                         points.remove(index); point_selected.write().selected_point = index.saturating_sub(1);
-                                        key_ctx.projection.dispatch(OutlineActionKind::EditPerimeter {
+                                        key_ctx.session.dispatch(OutlineActionKind::EditPerimeter {
                                             target: key_target.clone(), points, phase: EditPhase::Commit,
                                             transaction_id: format!("outline-delete-{}-{}", key_ctx.runtime.operation().0, index),
                                         });
@@ -439,7 +439,7 @@ pub fn OutlinePointCanvasOverlay(
                                 key.prevent_default(); key.stop_propagation();
                                 let next = Vec2 { x: world.x + dx, y: world.y + dy };
                                 points[index] = anchor.map_or(next, |a| a.local(next));
-                                key_ctx.projection.dispatch(OutlineActionKind::EditPerimeter {
+                                key_ctx.session.dispatch(OutlineActionKind::EditPerimeter {
                                     target: key_target.clone(), points, phase: EditPhase::Commit,
                                     transaction_id: format!("outline-nudge-{}-{}", key_ctx.runtime.operation().0, index),
                                 });
@@ -455,7 +455,8 @@ pub fn OutlinePointCanvasOverlay(
 
 #[component]
 pub fn OutlineDraftCanvasOverlay(
-    projection: OutlineInspectorProjection,
+    session: OutlineSession,
+    snap_paths: Vec<Vec<Vec2>>,
     runtime: OutlineRuntimeHandle,
     svg: Rc<RefCell<Option<SvgElement>>>,
     view_x: f64,
@@ -467,7 +468,7 @@ pub fn OutlineDraftCanvasOverlay(
     origins: Vec<crate::presentation::outline_snapping::Origin>,
 ) -> Element {
     let arbiter = use_context::<LayoutInteraction>();
-    let Some(tool) = (projection.ui.drawing_operation)() else {
+    let Some(tool) = (session.ui.drawing_operation)() else {
         return rsx! {};
     };
     let minimum_points = if tool == OutlineDrawTool::Connect {
@@ -475,9 +476,9 @@ pub fn OutlineDraftCanvasOverlay(
     } else {
         3
     };
-    let mut drawing_operation = projection.ui.drawing_operation;
-    let mut canvas_ui = projection.ui.canvas_ui;
-    let paths = projection.snap_paths.clone();
+    let mut drawing_operation = session.ui.drawing_operation;
+    let mut canvas_ui = session.ui.canvas_ui;
+    let paths = snap_paths;
     let origins = Rc::new(origins);
     let grid = grid_step(pitch, snap_settings.snap_fraction).unwrap_or_default();
     let geometry_snap = snap_settings.geometry_snap;
@@ -488,10 +489,10 @@ pub fn OutlineDraftCanvasOverlay(
         .collect::<Vec<_>>()
         .join(" ");
     let runtime = runtime.0.clone();
-    let enabled = projection.enabled;
-    let board_id = projection.board_id.clone();
-    let revision = projection.revision;
-    let finish_projection = projection.clone();
+    let enabled = session.enabled;
+    let board_id = session.board_id.clone();
+    let revision = session.revision;
+    let finish_session = session;
     let finish = {
         let mut canvas_ui = canvas_ui;
         let runtime = runtime.clone();
@@ -515,13 +516,13 @@ pub fn OutlineDraftCanvasOverlay(
                         anchor_part_id: None,
                         operation,
                     };
-                    finish_projection.dispatch(OutlineActionKind::AddFeature {
-                        context: finish_projection.selection_context.clone(),
+                    finish_session.dispatch(OutlineActionKind::AddFeature {
+                        context: finish_session.selection_context.clone(),
                         feature,
                     });
                 }
                 OutlineDrawTool::Connect => {
-                    finish_projection.dispatch(OutlineActionKind::AddConnection { points: draft });
+                    finish_session.dispatch(OutlineActionKind::AddConnection { points: draft });
                 }
             }
             canvas_ui.write().drawing_points.clear();

@@ -97,7 +97,7 @@ pub fn matrix_context_relations(
 #[derive(Props, Clone, PartialEq)]
 pub struct MatrixRelationsPanelProps {
     pub relations: Option<MatrixRelations>,
-    pub mount: objects::MatrixTransformInspectorMount,
+    pub controller: objects::MatrixTransformController,
     /// Select the referenced object. The owner guards currency and Escape return.
     pub on_navigate: EventHandler<objects::TreeContext>,
     /// Select a parameter's owner and open its matching tool/editor.
@@ -145,7 +145,7 @@ pub fn MatrixRelationsPanel(props: MatrixRelationsPanelProps) -> Element {
                         for departure in relations.departures.iter() {
                             DepartureRow {
                                 departure: departure.clone(),
-                                mount: props.mount.clone(),
+                                controller: props.controller.clone(),
                                 on_open_owner: props.on_open_owner,
                             }
                         }
@@ -206,7 +206,7 @@ fn StructureRow(
 #[component]
 fn DepartureRow(
     departure: Departure,
-    mount: objects::MatrixTransformInspectorMount,
+    controller: objects::MatrixTransformController,
     on_open_owner: EventHandler<objects::TreeContext>,
 ) -> Element {
     rsx! {
@@ -229,7 +229,7 @@ fn DepartureRow(
                     DepartureActionButton {
                         action,
                         parameter: departure.parameter.clone(),
-                        mount: mount.clone(),
+                        controller: controller.clone(),
                     }
                 }
             }
@@ -241,7 +241,7 @@ fn DepartureRow(
 fn DepartureActionButton(
     action: DepartureAction,
     parameter: String,
-    mount: objects::MatrixTransformInspectorMount,
+    controller: objects::MatrixTransformController,
 ) -> Element {
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
@@ -252,7 +252,7 @@ fn DepartureActionButton(
         let _ = (store.is_previewing)();
     }
     let mut error = use_signal(|| None::<String>);
-    let Some(control) = mount.departure_control(action) else {
+    let Some(control) = controller.departure_control(action) else {
         return rsx! {};
     };
     let kind = match action {
@@ -274,7 +274,7 @@ fn DepartureActionButton(
                 aria_label: "{label}: {parameter}",
                 aria_describedby: described_by,
                 onclick: move |_| {
-                    if let Some(result) = mount.run_departure(action) {
+                    if let Some(result) = controller.run_departure(action) {
                         error.set(result.err());
                     }
                 },

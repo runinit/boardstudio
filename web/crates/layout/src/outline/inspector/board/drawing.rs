@@ -1,12 +1,13 @@
 use super::*;
 
 pub(super) fn drawing_controls(view: &BoardInspectorView) -> Element {
-    let projection = &view.projection;
+    let session = &view.outline.session;
+    let versions = &view.outline.versions;
     let draft_serial = view.draft_serial;
-    let mut perimeter_open = projection.ui.editing_points;
-    let enabled = projection.enabled;
-    let mut drawing_operation = projection.ui.drawing_operation;
-    let mut canvas_ui = projection.ui.canvas_ui;
+    let mut perimeter_open = session.ui.editing_points;
+    let enabled = session.enabled;
+    let mut drawing_operation = session.ui.drawing_operation;
+    let mut canvas_ui = session.ui.canvas_ui;
     let mut draft_serial = draft_serial;
     rsx! {
         if let Some(tool) = drawing_operation() {
@@ -36,9 +37,9 @@ pub(super) fn drawing_controls(view: &BoardInspectorView) -> Element {
                         || matches!(tool, OutlineDrawTool::Polygon(_))
                             && polygon_signed_area(&canvas_ui.read().drawing_points).abs() < 1e-6,
     onclick: {
-                let projection = projection.clone();
-                let board_id = projection.board_id.clone();
-                let revision = projection.revision;
+                let session = session.clone();
+                let board_id = session.board_id.clone();
+                let revision = session.revision;
                 move |_| {
                     let minimum_points = if tool == OutlineDrawTool::Connect { 2 } else { 3 };
                     let points = canvas_ui.read().drawing_points.clone();
@@ -54,13 +55,13 @@ pub(super) fn drawing_controls(view: &BoardInspectorView) -> Element {
                                 anchor_part_id: None,
                                 operation,
                             };
-                            projection.dispatch(OutlineActionKind::AddFeature {
-                                context: projection.selection_context.clone(),
+                            session.dispatch(OutlineActionKind::AddFeature {
+                                context: session.selection_context.clone(),
                                 feature,
                             });
                         }
                         OutlineDrawTool::Connect => {
-                            projection.dispatch(OutlineActionKind::AddConnection { points });
+                            session.dispatch(OutlineActionKind::AddConnection { points });
                         }
                     }
                     drawing_operation.set(None);
@@ -92,8 +93,8 @@ pub(super) fn drawing_controls(view: &BoardInspectorView) -> Element {
                  }
                 Button { variant: ButtonVariant::Secondary,
     button_type: "button",
-    disabled: !enabled || projection.active_version_id.is_some()
-                        || !projection.has_generated,
+    disabled: !enabled || versions.active_version_id.is_some()
+                        || !versions.has_generated,
     onclick: move |_| { perimeter_open.set(false); canvas_ui.write().drawing_points.clear(); drawing_operation.set(Some(OutlineDrawTool::Connect)); },
 
                     "Connect points"

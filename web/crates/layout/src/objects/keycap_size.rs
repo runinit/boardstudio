@@ -35,7 +35,7 @@ pub struct KeySizeProjection {
 }
 
 #[derive(Clone, PartialEq)]
-pub struct KeySizeMount {
+pub struct KeySizeState {
     pub projection: Option<KeySizeProjection>,
     pub editable: bool,
     pub error: Option<String>,
@@ -46,7 +46,7 @@ pub fn use_key_size(
     runtime: Rc<Runtime>,
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
-) -> KeySizeMount {
+) -> KeySizeState {
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
         let _ = store.snapshot_meta.read();
@@ -113,7 +113,7 @@ pub fn use_key_size(
         }
     });
 
-    KeySizeMount {
+    KeySizeState {
         projection,
         editable,
         error: visible_error,
@@ -240,47 +240,54 @@ fn project(
 }
 
 #[component]
-pub fn KeySizeControls(mount: ReadSignal<KeySizeMount>) -> Element {
-    let on_size_commit = use_callback(move |choice: String| {
-        let Ok(size) = choice.parse::<f64>() else {
-            return;
-        };
-        let current = mount.peek();
-        let Some(projection) = current.projection.as_ref() else {
-            return;
-        };
-        let next = if projection.units.y > projection.units.x {
-            Vec2 { x: 1.0, y: size }
-        } else {
-            Vec2 { x: size, y: 1.0 }
-        };
-        current.on_resize.call((next, None));
-    });
-    let on_rotate_commit = use_callback(move |checked: bool| {
-        let current = mount.peek();
-        let Some(projection) = current.projection.as_ref() else {
-            return;
-        };
-        let long = projection.units.x.max(projection.units.y);
-        let short = projection.units.x.min(projection.units.y);
-        let next = if checked {
-            Vec2 { x: short, y: long }
-        } else {
-            Vec2 { x: long, y: short }
-        };
-        current.on_resize.call((next, None));
-    });
+pub fn KeySizeControls(state: KeySizeState) -> Element {
+    let on_size_commit = {
+        let projection = state.projection.clone();
+        let on_resize = state.on_resize;
+        use_callback(move |choice: String| {
+            let Ok(size) = choice.parse::<f64>() else {
+                return;
+            };
+            let Some(projection) = projection.as_ref() else {
+                return;
+            };
+            let next = if projection.units.y > projection.units.x {
+                Vec2 { x: 1.0, y: size }
+            } else {
+                Vec2 { x: size, y: 1.0 }
+            };
+            on_resize.call((next, None));
+        })
+    };
+    let on_rotate_commit = {
+        let projection = state.projection.clone();
+        let on_resize = state.on_resize;
+        use_callback(move |checked: bool| {
+            let Some(projection) = projection.as_ref() else {
+                return;
+            };
+            let long = projection.units.x.max(projection.units.y);
+            let short = projection.units.x.min(projection.units.y);
+            let next = if checked {
+                Vec2 { x: short, y: long }
+            } else {
+                Vec2 { x: long, y: short }
+            };
+            on_resize.call((next, None));
+        })
+    };
 
-    let current = mount.read();
-    let Some(projection) = current.projection.as_ref() else {
+    let Some(projection) = state.projection.as_ref() else {
         return rsx! {};
     };
     let units = projection.units;
     let mixed = projection.mixed;
-    let overlap_warning = (!projection.overlap_references.is_empty()).then(|| {
-        let shown = projection.overlap_references.len().min(8);
-        let references = projection.overlap_references[..shown].join(", ");
-        let remaining = projection.overlap_references.len().saturating_sub(8);
+    let overlap_references = &projection.overlap_references;
+    let editable = state.editable;
+    let overlap_warning = (!overlap_references.is_empty()).then(|| {
+        let shown = overlap_references.len().min(8);
+        let references = overlap_references[..shown].join(", ");
+        let remaining = overlap_references.len().saturating_sub(8);
         if remaining > 0 {
             format!("Keycaps overlap: {references} and {remaining} more. Adjust their rows or columns to clear the overlap.")
         } else {
@@ -343,17 +350,17 @@ pub fn KeySizeControls(mount: ReadSignal<KeySizeMount>) -> Element {
                 value: selected_size,
                 options,
                 aria_label: "Key size",
-                disabled: !current.editable,
+                disabled: !editable,
                 on_commit: on_size_commit,
             }
             ToggleField {
                 label: "Rotate 90°".to_owned(),
                 checked: !mixed && units.y > units.x,
                 aria_label: "Rotate keycap",
-                disabled_reason: (!current.editable).then(|| "Placement is unavailable".to_owned()),
+                disabled_reason: (!editable).then(|| "Placement is unavailable".to_owned()),
                 on_commit: on_rotate_commit,
             }
-            if let Some(error) = current.error.as_deref() {
+            if let Some(error) = state.error.as_deref() {
                 FieldError { "{error}" }
             }
         }

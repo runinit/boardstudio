@@ -13,7 +13,7 @@ pub fn layout_component_inspector_projection(
     model: &ReadModel,
     selected: Option<&objects::ScopedTreeContext>,
     context_generation: u64,
-) -> Option<inspector::LayoutComponentInspectorProjection> {
+) -> Option<inspector::ComponentInspectorView> {
     let selected = selected?;
     let objects::TreeContext::Component {
         part_id: Some(part_id),
@@ -141,7 +141,7 @@ pub fn layout_component_inspector_projection(
         PartKind::Custom => "custom",
         PartKind::Utility => "utility",
     };
-    Some(inspector::LayoutComponentInspectorProjection {
+    Some(inspector::ComponentInspectorView {
         owner: inspector::LayoutComponentInspectorOwner {
             scope: selected.scope.clone(),
             snapshot_token: snapshot.token,
@@ -150,41 +150,49 @@ pub fn layout_component_inspector_projection(
             part_id: part.id.clone(),
             selected_part_ids: model.selected_part_ids.clone(),
         },
-        reference: part.reference.clone(),
-        definition_name: definition.name.clone(),
-        definition_kind: definition_kind.to_owned(),
-        envelope_notice: definition.envelope_notice.clone(),
-        locked: model.selected_part_ids.iter().any(|selected_id| {
-            document
-                .parts
-                .iter()
-                .find(|part| part.id == *selected_id)
-                .is_none_or(|part| part.locked.unwrap_or(false))
-        }),
+        header: inspector::ComponentHeader {
+            reference: part.reference.clone(),
+            definition_name: definition.name.clone(),
+            definition_kind: definition_kind.to_owned(),
+            envelope_notice: definition.envelope_notice.clone(),
+            locked: model.selected_part_ids.iter().any(|selected_id| {
+                document
+                    .parts
+                    .iter()
+                    .find(|part| part.id == *selected_id)
+                    .is_none_or(|part| part.locked.unwrap_or(false))
+            }),
+            selection_count: model.selected_part_ids.len(),
+        },
         // Ticket 13: the Inspector edits board-space positions, so an anchored
         // part shows its evaluated pose (what the canvas shows); a detached
         // part keeps its stored half-frame pose.
-        position: if part.anchor.is_some() {
-            boardstudio_core_kernel::matrix::layout::evaluated_part_pose(document, part).at
-        } else {
-            part.pose.at
+        placement: inspector::ComponentPosition {
+            position: if part.anchor.is_some() {
+                boardstudio_core_kernel::matrix::layout::evaluated_part_pose(document, part).at
+            } else {
+                part.pose.at
+            },
+            outline: part.outline.clone().unwrap_or_else(PartOutline::default),
         },
-        selection_count: model.selected_part_ids.len(),
-        layout_id: active_layout.map(|layout| layout.id.clone()),
-        layouts,
-        outline: part.outline.clone().unwrap_or_else(PartOutline::default),
-        board_parts,
-        active_constraint,
-        relationship_summary,
-        mirrored_half,
-        part_mirror: part_mirror_projection(document, part_id, active_layout, is_matrix_member),
-        anchor: part_anchor_projection(document, part),
-        // Ticket 13: matrix members and companions follow the matrix refresh,
-        // so they get no anchor vocabulary and no Pick form.
-        anchor_choices: if is_matrix_member {
-            Vec::new()
-        } else {
-            part_anchor_choices(document, active_layout)
+        layout_binding: inspector::ComponentLayoutBinding {
+            layout_id: active_layout.map(|layout| layout.id.clone()),
+            layouts,
+            anchor: part_anchor_projection(document, part),
+            // Ticket 13: matrix members and companions follow the matrix refresh,
+            // so they get no anchor vocabulary and no Pick form.
+            anchor_choices: if is_matrix_member {
+                Vec::new()
+            } else {
+                part_anchor_choices(document, active_layout)
+            },
+        },
+        relations: inspector::ComponentRelations {
+            board_parts,
+            active_constraint,
+            relationship_summary,
+            mirrored_half,
+            part_mirror: part_mirror_projection(document, part_id, active_layout, is_matrix_member),
         },
     })
 }

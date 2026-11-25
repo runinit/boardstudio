@@ -6,7 +6,8 @@ use crate::component_offset::{
     offset_values,
 };
 pub use crate::inspector_types::{
-    LayoutComponentInspectorOwner, LayoutComponentInspectorProjection,
+    ComponentHeader, ComponentInspectorView, ComponentLayoutBinding, ComponentPosition,
+    ComponentRelations, LayoutComponentInspectorOwner,
 };
 use crate::objects::{
     ComponentInspectorDraftEntry, ComponentInspectorDraftOwner, LayoutInspectorTab,
@@ -158,7 +159,7 @@ impl LayoutComponentInspectorAction {
 
 #[derive(Props, Clone, PartialEq)]
 pub struct LayoutComponentInspectorProps {
-    pub projection: LayoutComponentInspectorProjection,
+    pub view: ComponentInspectorView,
     pub on_action: EventHandler<LayoutComponentInspectorAction>,
 }
 
@@ -171,8 +172,8 @@ enum ConstraintKind {
 
 /// X/Y are unavailable when the part is locked or when a saved relationship on
 /// this board drives it (the relationship would overwrite any typed value).
-fn position_unavailable(projection: &LayoutComponentInspectorProjection) -> bool {
-    projection.locked || projection.active_constraint.is_some()
+fn position_unavailable(header: &ComponentHeader, relations: &ComponentRelations) -> bool {
+    header.locked || relations.active_constraint.is_some()
 }
 
 mod anchor;
@@ -220,8 +221,12 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
     let mirror_section_open = use_signal(|| false);
     let outline_section_open = use_signal(|| false);
 
-    let projection = props.projection.clone();
-    let owner = projection.owner.clone();
+    let view = props.view.clone();
+    let owner = view.owner.clone();
+    let header = &view.header;
+    let placement = &view.placement;
+    let layout_binding = &view.layout_binding;
+    let relations = &view.relations;
     // Selection lifetime is independent from the accepted snapshot. A newer
     // accepted revision must refresh action admission without discarding
     // unrelated dirty fields or the user's selected Inspector tab.
@@ -239,12 +244,12 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
     let x_failure = drafts.x_failure;
     let y_failure = drafts.y_failure;
     let margin_failure = drafts.margin_failure;
-    let layout_choice = use_memo(use_reactive((&projection.layout_id,), |(layout,)| {
+    let layout_choice = use_memo(use_reactive((&layout_binding.layout_id,), |(layout,)| {
         Some(layout.unwrap_or_default())
     }));
     let error = drafts.error;
-    let initial_position = projection.position;
-    let initial_outline = projection.outline.clone();
+    let initial_position = placement.position;
+    let initial_outline = placement.outline.clone();
     let accepted_x = format!("{:.2}", initial_position.x);
     let accepted_y = format!("{:.2}", initial_position.y);
     let accepted_margin = initial_outline
@@ -297,17 +302,21 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
             submitted_draft: draft,
         });
     };
-    let group_selection = projection.selection_count > 1;
-    let mirrors = mirror::mirror_controls(
-        &projection,
+    let group_selection = header.selection_count > 1;
+    let pos_locked = position_unavailable(header, relations);
+    let mirrors = mirror::mirror_controls(&owner, relations, props.on_action, mirror_section_open);
+    let anchors = anchor::use_anchor_controls(
+        layout_binding,
+        header.selection_count,
+        pos_locked,
         owner.clone(),
         props.on_action,
-        mirror_section_open,
+        error,
     );
-    let anchors = anchor::use_anchor_controls(&projection, owner.clone(), props.on_action, error);
     let outline = outline::outline_controls(
-        &projection,
-        owner.clone(),
+        &owner,
+        placement,
+        header.locked,
         props.on_action,
         outline_section_open,
         error,
@@ -318,7 +327,8 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
         },
     );
     let (constraint, mut reset_constraint) = constraint::use_constraint_controls(
-        &projection,
+        relations,
+        &header.reference,
         &identity,
         owner.clone(),
         props.on_action,
@@ -338,8 +348,8 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
             aria_label: "Component inspector",
             onkeydown: stop_space_pan,
             header { class: "flex items-start justify-between gap-2 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:[overflow-wrap:anywhere]",
-                h2 { "{projection.reference}" }
-                if projection.locked {
+                h2 { "{header.reference}" }
+                if header.locked {
                     span { class: "flex-none rounded-[9px] border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground",
                         "Locked"
                     }
@@ -377,14 +387,14 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                 TabsContent { index: 0usize, value: "properties",
                     if group_selection {
                         p {
-                            "{projection.selection_count} parts selected. Position edits apply to the selection."
+                            "{header.selection_count} parts selected. Position edits apply to the selection."
                         }
                     } else {
                         p { class: "grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-[5px] text-[13px] text-foreground [&_span]:text-xs [&_span]:leading-[1.45] [&_span]:text-muted-foreground",
-                            "{projection.definition_name}"
-                            span { "{projection.definition_kind}" }
+                            "{header.definition_name}"
+                            span { "{header.definition_kind}" }
                         }
-                        if let Some(notice) = projection.envelope_notice.as_ref() {
+                        if let Some(notice) = header.envelope_notice.as_ref() {
                             Callout {
                                 class: "text-xs leading-[1.45] text-muted-foreground",
                                 variant: CalloutVariant::Info,
@@ -393,10 +403,10 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                         }
                     }
                     {mirrors}
-                    if !group_selection && !projection.layouts.is_empty() {
+                    if !group_selection && !layout_binding.layouts.is_empty() {
                         {
                             properties::layout_assignment(
-                                &projection,
+                                layout_binding,
                                 layout_choice,
                                 owner.clone(),
                                 props.on_action,
@@ -405,7 +415,9 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                     }
                     {anchors}
                     {properties::position_fields(
-                        &projection,
+                        &owner,
+                        placement,
+                        pos_locked,
                         &x_display,
                         &y_display,
                         commit_position,
@@ -440,7 +452,7 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                 }
                 TabsContent { index: 1usize, value: "relations",
                     h2 { "Relationships" }
-                    p { class: "text-xs leading-normal", "{projection.relationship_summary}" }
+                    p { class: "text-xs leading-normal", "{relations.relationship_summary}" }
                     Button {
                         variant: ButtonVariant::Secondary,
                         button_type: "button",

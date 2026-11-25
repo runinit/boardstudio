@@ -32,7 +32,7 @@ pub struct AlignReference {
 }
 
 #[derive(Clone, PartialEq)]
-pub struct LayoutAlignMount {
+pub struct LayoutAlignState {
     pub references: Vec<AlignReference>,
     pub selected_reference: Option<String>,
     pub enabled: bool,
@@ -59,7 +59,7 @@ pub fn use_canvas_align(
     selected_context: Signal<Option<ScopedTreeContext>>,
     workspace: Signal<Workspace>,
     owner_workspace: Workspace,
-) -> LayoutAlignMount {
+) -> LayoutAlignState {
     let local_reference = use_signal(|| None::<String>);
     let persisted = try_use_context::<LayoutWorkspaceState>().map(|s| s.selected_reference());
     let mut selected_reference = match (owner_workspace, persisted) {
@@ -162,7 +162,7 @@ pub fn use_canvas_align(
         }
     });
 
-    LayoutAlignMount {
+    LayoutAlignState {
         references: projection.references,
         selected_reference: projection.selected_reference,
         enabled: projection.enabled,
@@ -174,46 +174,46 @@ pub fn use_canvas_align(
 
 #[component]
 pub fn LayoutAlignToolbar(
-    mount: LayoutAlignMount,
+    align: LayoutAlignState,
     open_menu: Signal<Option<LayoutCommandMenu>>,
     show_relationships: bool,
     has_selection_context: bool,
     on_show_relationships: EventHandler<()>,
 ) -> Element {
-    let selected_reference = use_memo(use_reactive((&mount.selected_reference,), |(v,)| v));
+    let selected_reference = use_memo(use_reactive((&align.selected_reference,), |(v,)| v));
     let on_ref = move |v: Option<String>| {
         if let Some(v) = v {
-            mount.on_reference.call(v);
+            align.on_reference.call(v);
         }
     };
     rsx! {
         super::layout_toolbar::LayoutCommandPopup {
             open_menu, menu: LayoutCommandMenu::Align, label: "Align", trigger: rsx! { span { "Align" } },
             Label { "Reference part" }
-            if mount.references.len() > 12 {
+            if align.references.len() > 12 {
                 Combobox {
                     aria_label: "Alignment reference", list_aria_label: "Alignment reference",
                     value: Some(selected_reference.into()), on_value_change: on_ref,
-                    for (index, part) in mount.references.iter().enumerate() {
+                    for (index, part) in align.references.iter().enumerate() {
                         ComboboxOption { index, value: part.id.clone(), text_value: part.label.clone(), "{part.label}" }
                     }
                 }
             } else {
                 Select {
                     aria_label: "Alignment reference", value: Some(selected_reference.into()),
-                    disabled: mount.references.is_empty(), on_value_change: on_ref,
-                    for (index, part) in mount.references.iter().enumerate() {
+                    disabled: align.references.is_empty(), on_value_change: on_ref,
+                    for (index, part) in align.references.iter().enumerate() {
                         SelectOption { index, value: part.id.clone(), text_value: part.label.clone(), "{part.label}" }
                     }
                 }
             }
-            if let Some(reason) = mount.disabled_reason.as_ref() { Callout { "{reason}" } }
+            if let Some(reason) = align.disabled_reason.as_ref() { Callout { "{reason}" } }
             div { class: "layout-alignment-actions", role: "group", aria_label: "Align selection",
                 for command in AlignCommand::ALL {
                     Button {
                         key: "{command.label()}", size: ButtonSize::Sm, variant: ButtonVariant::Secondary,
-                        disabled: !mount.enabled || mount.selected_reference.is_none(),
-                        onclick: move |_| { mount.on_align.call(command); close_layout_command_menu(open_menu, LayoutCommandMenu::Align); },
+                        disabled: !align.enabled || align.selected_reference.is_none(),
+                        onclick: move |_| { align.on_align.call(command); close_layout_command_menu(open_menu, LayoutCommandMenu::Align); },
                         "{command.label()}"
                     }
                 }

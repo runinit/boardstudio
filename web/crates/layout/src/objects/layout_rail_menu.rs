@@ -14,7 +14,7 @@ use wasm_bindgen::JsCast;
 
 /// What the Transform menu and the contextual strip need from the workspace.
 #[derive(Clone, PartialEq)]
-pub struct LayoutTransformMenuMount {
+pub struct LayoutTransformActions {
     pub properties_available: bool,
     pub column_available: bool,
     pub row_available: bool,
@@ -57,17 +57,17 @@ fn context_selection_label(selection_kind: LayoutSelectionKind) -> &'static str 
 fn context_property_spec(
     selection_kind: LayoutSelectionKind,
     selection_label: &str,
-    mount: &LayoutTransformMenuMount,
+    actions: &LayoutTransformActions,
 ) -> Option<ContextPropertySpec> {
-    let offers = mount.pointer_tools_visible
-        && mount.properties_available
+    let offers = actions.pointer_tools_visible
+        && actions.properties_available
         && (matches!(
             selection_kind,
             LayoutSelectionKind::Matrix
                 | LayoutSelectionKind::Column
                 | LayoutSelectionKind::Key
                 | LayoutSelectionKind::Part
-        ) || (selection_kind == LayoutSelectionKind::Row && mount.row_available));
+        ) || (selection_kind == LayoutSelectionKind::Row && actions.row_available));
     if !offers {
         return None;
     }
@@ -118,10 +118,10 @@ fn retarget_spec(tool: LayoutTransformTool, label: &'static str) -> ContextToolS
 /// unavailable pointer tools hide the whole strip, Splay included.
 fn context_tool_specs(
     selection_kind: LayoutSelectionKind,
-    mount: &LayoutTransformMenuMount,
+    actions: &LayoutTransformActions,
     rotate_accessible_label: &str,
 ) -> Vec<ContextToolSpec> {
-    if !(mount.pointer_tools_visible && mount.pointer_tools_available) {
+    if !(actions.pointer_tools_visible && actions.pointer_tools_available) {
         return Vec::new();
     }
     let mut specs = Vec::new();
@@ -136,10 +136,10 @@ fn context_tool_specs(
             tool: LayoutTransformTool::Rotate,
             label: "Rotate matrix",
             accessible_label: rotate_accessible_label.to_owned(),
-            disabled: !mount.matrix_rotate_followed.unwrap_or(true),
+            disabled: !actions.matrix_rotate_followed.unwrap_or(true),
         });
     }
-    if selection_kind == LayoutSelectionKind::Row && mount.row_available {
+    if selection_kind == LayoutSelectionKind::Row && actions.row_available {
         specs.push(ContextToolSpec {
             tool: LayoutTransformTool::Offset,
             label: "Offset row",
@@ -147,7 +147,7 @@ fn context_tool_specs(
             disabled: false,
         });
     }
-    if mount.column_available {
+    if actions.column_available {
         match selection_kind {
             LayoutSelectionKind::Column => {
                 specs.extend(SELECTED_COLUMN_PARAMS.iter().map(|(tool, label, short)| {
@@ -204,26 +204,26 @@ fn short_action_label(label: &str) -> &str {
 
 #[component]
 pub fn LayoutContextActionToolbar(
-    mount: LayoutTransformMenuMount,
+    actions: LayoutTransformActions,
     open_menu: Signal<Option<LayoutCommandMenu>>,
     selection_kind: LayoutSelectionKind,
     #[props(default)] menu_items: bool,
 ) -> Element {
     let selection_label = context_selection_label(selection_kind);
-    let rotate_followed = mount.matrix_rotate_followed.unwrap_or(true);
+    let rotate_followed = actions.matrix_rotate_followed.unwrap_or(true);
     let rotate_accessible_label = if rotate_followed {
         "Activate Rotate for the selected matrix"
     } else {
         "Rotate matrix (unavailable: Follow rotation is off)"
     };
-    let property = context_property_spec(selection_kind, selection_label, &mount);
+    let property = context_property_spec(selection_kind, selection_label, &actions);
     let property_action = property.is_some();
-    let visible_tools = context_tool_specs(selection_kind, &mount, rotate_accessible_label);
+    let visible_tools = context_tool_specs(selection_kind, &actions, rotate_accessible_label);
     if !property_action && visible_tools.is_empty() {
         return rsx! {};
     }
-    let on_show_properties = mount.on_show_properties;
-    let on_selection_kind = mount.on_selection_kind;
+    let on_show_properties = actions.on_show_properties;
+    let on_selection_kind = actions.on_selection_kind;
     let position_menu = open_menu;
     let (property_label, property_accessible_label) = property
         .map_or(("", String::new()), |property| {
@@ -246,10 +246,10 @@ pub fn LayoutContextActionToolbar(
             for (index, spec) in visible_tools.into_iter().enumerate() {
                 DropdownMenuItem {
                     index: index + usize::from(property_action), value: spec.tool,
-                    role: "menuitemradio", aria_checked: mount.active_tool == Some(spec.tool),
+                    role: "menuitemradio", aria_checked: actions.active_tool == Some(spec.tool),
                     aria_label: spec.accessible_label, disabled: spec.disabled,
                     on_select: move |_: LayoutTransformTool| {
-                        mount.on_transform_tool.call(spec.tool);
+                        actions.on_transform_tool.call(spec.tool);
                         close_layout_command_menu(open_menu, LayoutCommandMenu::Transform);
                     },
                     "{spec.label}"
@@ -280,12 +280,12 @@ pub fn LayoutContextActionToolbar(
             for (index, spec) in visible_tools.into_iter().enumerate() {
                 LayoutContextToolButton {
                     index: index + usize::from(property_action),
-                    mount: mount.clone(),
+                    actions: actions.clone(),
                     open_menu,
                     tool: spec.tool,
                     label: spec.label.to_owned(),
                     accessible_label: spec.accessible_label,
-                    pressed: mount.active_tool == Some(spec.tool),
+                    pressed: actions.active_tool == Some(spec.tool),
                     disabled: spec.disabled,
                 }
             }
@@ -297,7 +297,7 @@ pub fn LayoutContextActionToolbar(
 #[component]
 fn LayoutContextToolButton(
     index: usize,
-    mount: LayoutTransformMenuMount,
+    actions: LayoutTransformActions,
     open_menu: Signal<Option<LayoutCommandMenu>>,
     tool: LayoutTransformTool,
     label: String,
@@ -305,7 +305,7 @@ fn LayoutContextToolButton(
     pressed: bool,
     #[props(default)] disabled: bool,
 ) -> Element {
-    let on_transform_tool = mount.on_transform_tool;
+    let on_transform_tool = actions.on_transform_tool;
     let glyph = match tool {
         LayoutTransformTool::Stagger => "M10 2v16M6 6l4-4 4 4M6 14l4 4 4-4",
         LayoutTransformTool::Spread => "M2 10h16M4 6l-2 4 2 4M16 6l2 4-2 4",
@@ -387,7 +387,7 @@ fn focus_empty_transform_menu(content: &web_sys::Element) {
 
 #[component]
 pub fn LayoutTransformToolbar(
-    mount: LayoutTransformMenuMount,
+    actions: LayoutTransformActions,
     open_menu: Signal<Option<LayoutCommandMenu>>,
     selection_kind: LayoutSelectionKind,
 ) -> Element {
@@ -420,19 +420,19 @@ pub fn LayoutTransformToolbar(
             },
             DropdownMenuTrigger { id: "m1-layout-transform-trigger", aria_label: "Transform", "Transform" }
             DropdownMenuContent { id: "m1-layout-transform-menu", tabindex: "-1",
-                LayoutContextActionToolbar { mount: mount.clone(), open_menu, selection_kind, menu_items: true }
+                LayoutContextActionToolbar { actions: actions.clone(), open_menu, selection_kind, menu_items: true }
                 DropdownMenuItem {
                         index: 10usize, value: LayoutTransformTool::Origin,
                         attributes: vec![onmounted(on_menu_item_mounted)],
-                        role: "menuitemradio", aria_checked: mount.active_tool == Some(LayoutTransformTool::Origin),
-                        disabled: !mount.pointer_tools_available || !mount.column_available,
+                        role: "menuitemradio", aria_checked: actions.active_tool == Some(LayoutTransformTool::Origin),
+                        disabled: !actions.pointer_tools_available || !actions.column_available,
                         on_select: move |_: LayoutTransformTool| {
-                            mount.on_transform_tool.call(LayoutTransformTool::Origin);
+                            actions.on_transform_tool.call(LayoutTransformTool::Origin);
                             close_layout_command_menu(open_menu, LayoutCommandMenu::Transform);
                         },
                         "Origin"
                     }
-                if !mount.properties_available {
+                if !actions.properties_available {
                     Callout { "Select a matrix, row, column, key or part to open its current transform properties." }
                 }
             }

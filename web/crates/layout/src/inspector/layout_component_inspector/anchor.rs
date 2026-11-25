@@ -1,18 +1,20 @@
 use super::*;
 
 pub(super) fn use_anchor_controls(
-    projection: &LayoutComponentInspectorProjection,
+    layout_binding: &ComponentLayoutBinding,
+    selection_count: usize,
+    anchor_locked: bool,
     owner: LayoutComponentInspectorOwner,
     on_action: EventHandler<LayoutComponentInspectorAction>,
     error: Signal<Option<String>>,
 ) -> Element {
     let mut pick_matrix = use_signal(|| {
-        projection
+        layout_binding
             .anchor
             .as_ref()
             .map(|anchor| anchor.matrix_id.clone())
             .or_else(|| {
-                projection
+                layout_binding
                     .anchor_choices
                     .first()
                     .map(|choice| choice.matrix_id.clone())
@@ -20,35 +22,35 @@ pub(super) fn use_anchor_controls(
             .unwrap_or_default()
     });
     let mut pick_row = use_signal(|| {
-        projection
+        layout_binding
             .anchor
             .as_ref()
             .map(|anchor| (anchor.row + 1).to_string())
             .unwrap_or_else(|| "1".to_owned())
     });
     let mut pick_column = use_signal(|| {
-        projection
+        layout_binding
             .anchor
             .as_ref()
             .map(|anchor| (anchor.column + 1).to_string())
             .unwrap_or_else(|| "1".to_owned())
     });
     let mut pick_follow_x = use_signal(|| {
-        projection
+        layout_binding
             .anchor
             .as_ref()
             .map(|anchor| anchor.follow.x)
             .unwrap_or(true)
     });
     let mut pick_follow_y = use_signal(|| {
-        projection
+        layout_binding
             .anchor
             .as_ref()
             .map(|anchor| anchor.follow.y)
             .unwrap_or(true)
     });
     let mut pick_follow_rotation = use_signal(|| {
-        projection
+        layout_binding
             .anchor
             .as_ref()
             .map(|anchor| anchor.follow.rotation)
@@ -98,7 +100,7 @@ pub(super) fn use_anchor_controls(
             })
         })
     };
-    let anchor_follow = projection.anchor.as_ref().map(|anchor| anchor.follow);
+    let anchor_follow = layout_binding.anchor.as_ref().map(|anchor| anchor.follow);
     // Ticket 13: one shared applier for the Follow X/Y/Rotation toggles.
     let apply_follow = {
         let commit = commit_anchor_follow.clone();
@@ -117,7 +119,7 @@ pub(super) fn use_anchor_controls(
             commit(follow);
         }
     };
-    let anchor_follow_text = projection.anchor.as_ref().map(|anchor| {
+    let anchor_follow_text = layout_binding.anchor.as_ref().map(|anchor| {
         let mut parts = Vec::new();
         if anchor.follow.x {
             parts.push("X");
@@ -134,10 +136,9 @@ pub(super) fn use_anchor_controls(
             parts.join(", ")
         }
     });
-    let anchor_locked = position_unavailable(projection);
     // Ticket 13: cloned before the render so Pick closures borrow the list,
     // not the projection the anchor sections also read.
-    let anchor_choices = projection.anchor_choices.clone();
+    let anchor_choices = layout_binding.anchor_choices.clone();
     let anchor_number_field =
         move |label: &'static str,
               aria: &'static str,
@@ -159,12 +160,12 @@ pub(super) fn use_anchor_controls(
             }
         };
     rsx! {
-        if projection.selection_count <= 1 && !projection.anchor_choices.is_empty() {
+        if selection_count <= 1 && !layout_binding.anchor_choices.is_empty() {
             h3 { class: "flex items-baseline justify-between text-[13px]",
                 "Part anchor"
                 small { "column vocabulary" }
             }
-            if let Some(anchor) = projection.anchor.as_ref() {
+            if let Some(anchor) = layout_binding.anchor.as_ref() {
                 p {
                     "Anchored to {anchor.key_label()} · follows {anchor_follow_text.as_deref().unwrap_or(\"none\")}"
                 }
@@ -299,7 +300,7 @@ pub(super) fn use_anchor_controls(
                     aria_label: "Anchor matrix",
                     value: pick_matrix(),
                     disabled: anchor_locked,
-                    options: projection
+                    options: layout_binding
                         .anchor_choices
                         .iter()
                         .map(|choice| (choice.matrix_id.clone(), choice.matrix_name.clone()))

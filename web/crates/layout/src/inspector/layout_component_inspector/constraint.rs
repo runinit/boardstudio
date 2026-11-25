@@ -1,15 +1,16 @@
 use super::*;
 
 pub(super) fn use_constraint_controls(
-    projection: &LayoutComponentInspectorProjection,
+    relations: &ComponentRelations,
+    reference: &str,
     identity: &ComponentInspectorDraftOwner,
     owner: LayoutComponentInspectorOwner,
     on_action: EventHandler<LayoutComponentInspectorAction>,
     mut error: Signal<Option<String>>,
 ) -> (Element, impl FnMut() + Clone + use<>) {
     let part_id = owner.part_id.clone();
-    let mut constraint_open = use_signal(|| projection.active_constraint.is_some());
-    let mut constraint_kind = use_signal(|| match projection.active_constraint.as_ref() {
+    let mut constraint_open = use_signal(|| relations.active_constraint.is_some());
+    let mut constraint_kind = use_signal(|| match relations.active_constraint.as_ref() {
         Some(Constraint::Mirror { .. }) => ConstraintKind::Mirror,
         Some(Constraint::Framed {
             relation: ConstraintRelation::MirrorLine { .. },
@@ -18,8 +19,8 @@ pub(super) fn use_constraint_controls(
         _ => ConstraintKind::Offset,
     });
     let drafts = offset_drafts(
-        projection.active_constraint.as_ref(),
-        &projection.board_parts,
+        relations.active_constraint.as_ref(),
+        &relations.board_parts,
         &part_id,
     );
     let mut source_part_id = use_signal(|| drafts.source_part_id.clone());
@@ -27,29 +28,29 @@ pub(super) fn use_constraint_controls(
     let mut offset_x = use_signal(|| drafts.offset_x.clone());
     let mut offset_y = use_signal(|| drafts.offset_y.clone());
     let mut rotation = use_signal(|| drafts.rotation.clone());
-    let mut mirror_axis = use_signal(|| match projection.active_constraint.as_ref() {
+    let mut mirror_axis = use_signal(|| match relations.active_constraint.as_ref() {
         Some(Constraint::Mirror { axis, .. }) => axis.clone(),
         _ => MirrorAxis::Vertical,
     });
-    let mut mirror_coordinate = use_signal(|| match projection.active_constraint.as_ref() {
+    let mut mirror_coordinate = use_signal(|| match relations.active_constraint.as_ref() {
         Some(Constraint::Mirror { coordinate, .. }) => coordinate.to_string(),
         _ => "0".to_owned(),
     });
-    let mut mirror_line_x = use_signal(|| match projection.active_constraint.as_ref() {
+    let mut mirror_line_x = use_signal(|| match relations.active_constraint.as_ref() {
         Some(Constraint::Framed {
             relation: ConstraintRelation::MirrorLine { at, .. },
             ..
         }) => at.x.to_string(),
         _ => "0".to_owned(),
     });
-    let mut mirror_line_y = use_signal(|| match projection.active_constraint.as_ref() {
+    let mut mirror_line_y = use_signal(|| match relations.active_constraint.as_ref() {
         Some(Constraint::Framed {
             relation: ConstraintRelation::MirrorLine { at, .. },
             ..
         }) => at.y.to_string(),
         _ => "0".to_owned(),
     });
-    let mut mirror_line_angle = use_signal(|| match projection.active_constraint.as_ref() {
+    let mut mirror_line_angle = use_signal(|| match relations.active_constraint.as_ref() {
         Some(Constraint::Framed {
             relation: ConstraintRelation::MirrorLine { angle, .. },
             ..
@@ -77,8 +78,8 @@ pub(super) fn use_constraint_controls(
             .to_owned(),
         )
     });
-    let initial_constraint = projection.active_constraint.clone();
-    let board_parts = projection.board_parts.clone();
+    let initial_constraint = relations.active_constraint.clone();
+    let board_parts = relations.board_parts.clone();
     let reset_part_id = part_id.clone();
     let reset_board_parts = board_parts.clone();
     let reset_constraint = move |constraint: Option<Constraint>| {
@@ -131,11 +132,11 @@ pub(super) fn use_constraint_controls(
         let mut reset = reset_constraint;
         move || reset(initial_constraint.clone())
     };
-    let has_active_constraint = projection.active_constraint.is_some();
+    let has_active_constraint = relations.active_constraint.is_some();
     // A choice on a saved offset converts it at once; a new one only sets the default.
     let mut choose_offset_axes = {
         let action = on_action;
-        let saved_offset_id = projection
+        let saved_offset_id = relations
             .active_constraint
             .as_ref()
             .filter(|constraint| constraint.offset_axes().is_some())
@@ -158,7 +159,7 @@ pub(super) fn use_constraint_controls(
         let mirror_line_x = mirror_line_x;
         let mirror_line_y = mirror_line_y;
         let mirror_line_angle = mirror_line_angle;
-        let retain_legacy_form = projection
+        let retain_legacy_form = relations
             .active_constraint
             .as_ref()
             .is_some_and(|constraint| !matches!(constraint, Constraint::Framed { .. }));
@@ -270,7 +271,7 @@ pub(super) fn use_constraint_controls(
             });
         }
     };
-    let active_constraint_id = projection
+    let active_constraint_id = relations
         .active_constraint
         .as_ref()
         .map(|constraint| constraint.id().to_owned());
@@ -286,8 +287,8 @@ pub(super) fn use_constraint_controls(
             }
         }
     };
-    let active_constraint = projection.active_constraint.clone();
-    let board_parts = projection.board_parts.clone();
+    let active_constraint = relations.active_constraint.clone();
+    let board_parts = relations.board_parts.clone();
     let constraint_source_reference = active_constraint
         .as_ref()
         .and_then(|constraint| {
@@ -307,7 +308,7 @@ pub(super) fn use_constraint_controls(
                 .map(|part| part.reference.clone())
                 .or_else(|| Some(constraint.target().to_owned()))
         })
-        .unwrap_or_else(|| projection.reference.clone());
+        .unwrap_or_else(|| reference.to_owned());
 
     let controls = rsx! {
         InspectorSection {
