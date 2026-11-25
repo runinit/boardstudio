@@ -91,7 +91,6 @@ pub(crate) use boardstudio_web_pcb::pcb_module_inspector;
 pub(crate) use boardstudio_web_pcb::pcb_physical_setup;
 pub(crate) use boardstudio_web_pcb::pcb_scene;
 pub(crate) use boardstudio_web_pcb::pcb_wiring;
-mod owner_checks;
 mod pcb_workspace;
 mod pending_picks;
 mod routing;
@@ -117,9 +116,7 @@ pub(crate) use boardstudio_web_layout::companion_placement::companion_placement_
 use canvas_layers::CanvasLayers;
 pub(crate) use component_inspector::layout_component_inspector_projection;
 pub(crate) use finding_navigation::{
-    LayoutFindingNavigationContext, current_keycaps_navigation_owner, findings_owner_is_current,
-    fit_selected_bridge, layout_finding_context, layout_findings_for_display,
-    perform_layout_finding_navigation,
+    FindingNavigator, current_case_layer_ids, fit_selected_bridge, layout_findings_for_display,
 };
 pub(crate) use layout_bounds::{
     accepted_board_contours, keycaps_bounds, keymap_bounds, keymap_toolbar_height, pcb_bounds,
@@ -130,10 +127,6 @@ pub(crate) use mechanical_settings::{
     MechanicalSettings, MechanicalSettingsProps, MechanicalSettingsState,
 };
 pub(crate) use notifications::RuntimeReportBanner;
-pub(crate) use owner_checks::{
-    case_setup_context_is_current, current_case_layer_ids, pcb_add_layout_open_handler,
-    pcb_add_layout_owner_is_current, pcb_add_outline_select_handler, pcb_owner_is_current,
-};
 use panels::{
     DockLayout, InspectorPanel, ObjectsPanel, PanelMode, PanelSettings, PanelSide,
     use_panel_settings,

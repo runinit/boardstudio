@@ -1,11 +1,11 @@
 //! Parts-owned retained generator settings drafts and their accepted edit boundary.
 use super::{GeneratorDraftStore, GeneratorPreviewDraft};
-use crate::parts_custom_definition::PartsOwnerGuard;
+use crate::parts_custom_definition::{parts_document_owner, parts_scope_is_current};
 use crate::parts_generator_input::{apply_input, effective_value};
 use crate::{presentation::model_asset_import::read_model_file, runtime::Runtime};
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::{Asset, PartDefinition};
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
     FilePickerButton, InspectorSection, TOUCH_CLS, TextareaField, ToggleField,
 };
@@ -30,8 +30,11 @@ mod resolvers;
 pub use resolvers::{generator_apply_resolver, generator_model_upload_resolver};
 
 #[derive(Clone, Debug)]
-pub struct GeneratorOwner {
-    pub guard: PartsOwnerGuard,
+pub struct GeneratorEditOwner {
+    pub owner: ScopedOwner,
+    pub captured_scope: Option<Scope>,
+    pub captured_selection: Option<(Option<Scope>, String)>,
+    pub selection_generation: Option<u64>,
     pub definition_id: String,
     pub base_definition: PartDefinition,
     pub source: String,
@@ -39,9 +42,9 @@ pub struct GeneratorOwner {
     pub project_owned_at_start: bool,
 }
 
-impl PartialEq for GeneratorOwner {
+impl PartialEq for GeneratorEditOwner {
     fn eq(&self, other: &Self) -> bool {
-        self.guard == other.guard
+        self.owner == other.owner
             && self.definition_id == other.definition_id
             && self.source == other.source
             && self.generator_version == other.generator_version
@@ -65,7 +68,7 @@ struct GeneratorParameter {
 }
 
 pub fn owner_is_current(
-    owner: &GeneratorOwner,
+    owner: &GeneratorEditOwner,
     runtime: &Runtime,
     selected: Signal<Option<(Option<Scope>, String)>>,
     scope_generation: u64,
@@ -99,19 +102,27 @@ pub fn owner_is_current(
 }
 
 fn owner_context_is_current(
-    owner: &GeneratorOwner,
+    owner: &GeneratorEditOwner,
     runtime: &Runtime,
     selected: Signal<Option<(Option<Scope>, String)>>,
     scope_generation: u64,
     selection_generation: u64,
     workspace: Workspace,
 ) -> bool {
+    let live_selection = selected();
+    if live_selection != owner.captured_selection
+        || owner
+            .selection_generation
+            .is_some_and(|generation| generation != selection_generation)
+    {
+        return false;
+    }
     runtime.model().accepted.as_ref().is_some_and(|snapshot| {
-        owner.guard.is_current(
+        parts_scope_is_current(
+            &owner.owner,
+            owner.captured_scope.as_ref(),
+            runtime.scope().as_ref(),
             snapshot,
-            runtime.scope(),
-            selected(),
-            Some(selection_generation),
             Some(scope_generation),
             Some(workspace),
         )
@@ -125,7 +136,7 @@ fn make_owner(
     definition: &PartDefinition,
     scope_generation: u64,
     selection_generation: u64,
-) -> Option<GeneratorOwner> {
+) -> Option<GeneratorEditOwner> {
     let generator = definition.generator.as_ref()?;
     if selection
         .as_ref()
@@ -133,14 +144,11 @@ fn make_owner(
     {
         return None;
     }
-    Some(GeneratorOwner {
-        guard: PartsOwnerGuard::document(
-            scope,
-            snapshot.session_epoch,
-            snapshot.document.id.clone(),
-        )
-        .with_selection(selection)
-        .generations(Some(selection_generation), Some(scope_generation)),
+    Some(GeneratorEditOwner {
+        owner: parts_document_owner(snapshot, scope.as_ref(), Some(scope_generation)),
+        captured_scope: scope,
+        captured_selection: selection,
+        selection_generation: Some(selection_generation),
         definition_id: definition.id.clone(),
         base_definition: definition.clone(),
         source: generator.source.clone(),
@@ -331,10 +339,7 @@ pub fn GeneratorSettingsEditor(
     };
     // ADR-0005 document-scoped commit owner: checks session + document +
     // scope/workspace lineage only, so queued generator edits survive revision advances.
-    let commit_owner = owner
-        .guard
-        .document_owner()
-        .with_workspace(Workspace::Parts);
+    let commit_owner = owner.owner.clone().with_workspace(Workspace::Parts);
     let schema = match schema_result {
         Some(Ok(schema)) => schema,
         Some(Err(error)) => {

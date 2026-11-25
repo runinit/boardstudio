@@ -9,7 +9,7 @@ use boardstudio_model::model::{
 };
 
 use crate::parts_custom_definition::{
-    PartsOwnerGuard, replace_document_resolver, upsert_definition,
+    CapturedPartsOwner, replace_document_resolver, upsert_definition,
 };
 
 pub(crate) const PROFILE_GONE: &str = "This part definition no longer exists.";
@@ -217,26 +217,32 @@ pub(crate) mod ui {
         let workspace = use_context::<WorkspaceState>().0;
         let selection_generation = use_context::<PartsSelectionGeneration>().0;
         let scope_generation = use_context::<SelectionAdapter>().generation;
-        let capture = PartsOwnerGuard::capture(&snapshot, scope, &definition.id)
-            .require_scope()
-            .generations(Some(selection_generation()), Some(scope_generation()));
+        let captured = CapturedPartsOwner::capture(
+            &snapshot,
+            scope.clone(),
+            Some((scope.clone(), definition.id.clone())),
+            Some(selection_generation()),
+            Some(scope_generation()),
+        );
         // ADR-0005 document-scoped commit owner: checks session + document +
         // scope/workspace lineage only.
-        let save_scoped = capture.document_owner().with_workspace(Workspace::Parts);
+        let save_scoped = captured.owner.clone().with_workspace(Workspace::Parts);
         let commit: ScopedCommit = use_scoped_commit(runtime.clone());
         let save_commit = commit.clone();
         let current = {
             let runtime = runtime.clone();
+            let captured = captured.clone();
             move || {
                 runtime.model().accepted.as_ref().is_some_and(|snapshot| {
-                    capture.is_current(
-                        snapshot,
-                        runtime.scope(),
-                        selection(),
-                        Some(selection_generation()),
-                        Some(scope_generation()),
-                        Some(workspace()),
-                    )
+                    captured.scope.is_some()
+                        && captured.is_current(
+                            runtime.scope().as_ref(),
+                            snapshot,
+                            selection(),
+                            selection_generation(),
+                            Some(scope_generation()),
+                            Some(workspace()),
+                        )
                 })
             }
         };
@@ -523,24 +529,21 @@ mod tests {
             board_id: "board-1".into(),
             instance_id: None,
         };
-        let guard = PartsOwnerGuard::capture(&snapshot, Some(scope.clone()), "switch")
-            .require_scope()
-            .generations(Some(3), Some(2));
+        let owner = CapturedPartsOwner::capture(
+            &snapshot,
+            Some(scope.clone()),
+            Some((Some(scope.clone()), "switch".to_owned())),
+            Some(3),
+            Some(2),
+        );
         let selected = Some((Some(scope.clone()), "switch".to_owned()));
         let cur = |sel, sg, cg, ws| {
-            guard.is_current(
-                &snapshot,
-                Some(scope.clone()),
-                sel,
-                Some(sg),
-                Some(cg),
-                Some(ws),
-            )
+            owner.is_current(Some(&scope), &snapshot, sel, sg, Some(cg), Some(ws))
         };
         assert!(cur(selected.clone(), 3, 2, Workspace::Parts));
         assert!(!cur(selected.clone(), 3, 2, Workspace::Layout));
         assert!(!cur(selected.clone(), 4, 2, Workspace::Parts));
-        assert!(!cur(selected, 3, 3, Workspace::Parts));
+        assert!(!cur(selected.clone(), 3, 3, Workspace::Parts));
     }
 
     #[test]

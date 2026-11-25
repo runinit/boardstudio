@@ -9,11 +9,12 @@ use super::{
     shared_viewer::{BodySelection, CaseSelection},
 };
 use crate::runtime::{CadScene, Runtime};
-use boardstudio_application::{ReadModel, Scope, SelectionMode, SnapshotToken};
+use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_core::model::{
     HardwareTopology, HardwareTransport, MechanicalGasketSupport, ProjectDoc,
 };
 use boardstudio_web_case::case_selection::{SelectedPartSummary, selected_part_summary};
+use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, SelectField, TextField, ToggleField,
 };
@@ -107,9 +108,7 @@ struct Admission {
     pub(super) adapter: SelectionAdapter,
     pub(super) case_state: CaseWorkspaceState,
     pub(super) instance_selection: InstanceSelection,
-    pub(super) owner_scope: Scope,
-    pub(super) owner_token: SnapshotToken,
-    pub(super) owner_generation: u64,
+    pub(super) owner: ScopedOwner,
 }
 
 struct ObjectsInput<'a> {
@@ -485,22 +484,17 @@ fn objects(input: ObjectsInput<'_>) -> Element {
 }
 
 fn validate_owner(owner: &Admission) -> Option<boardstudio_application::AcceptedSnapshot> {
-    if owner.runtime.scope().as_ref() != Some(&owner.owner_scope)
-        || (owner.adapter.generation)() != owner.owner_generation
+    let model = owner.runtime.model();
+    if !owner.owner.matches_model(
+        &model,
+        owner.runtime.scope().as_ref(),
+        Some((owner.adapter.generation)()),
+        Some(Workspace::Case),
+    ) || !owner.instance_selection.is_current(&model)
     {
         return None;
     }
-    let model = owner.runtime.model();
-    if !owner.instance_selection.is_current(&model) {
-        return None;
-    }
-    model.accepted.filter(|s| {
-        s.token == owner.owner_token
-            && s.session_epoch == owner.owner_scope.session_epoch
-            && s.document.id == owner.owner_scope.document_id
-            && model.active_board_id == owner.owner_scope.board_id
-            && model.active_instance_id.as_deref() == owner.owner_scope.instance_id.as_deref()
-    })
+    model.accepted
 }
 
 fn root_exists(doc: &ProjectDoc, board_id: &str, instance_id: Option<&str>) -> bool {
@@ -528,7 +522,7 @@ fn apply_tree_action(
         | TreeAction::SelectGaskets { scope }
         | TreeAction::SelectPcb { scope } => scope,
     };
-    if action_scope != &owner.owner_scope {
+    if action_scope != &owner.owner.scope {
         return;
     }
     let Some(snap) = validate_owner(owner) else {
@@ -920,9 +914,9 @@ pub(super) fn CaseWorkspace() -> Element {
         adapter: adapter.clone(),
         case_state,
         instance_selection: editor.instance_selection,
-        owner_scope: frame.scope.clone(),
-        owner_token: frame.snapshot.token,
-        owner_generation: frame.owner.generation,
+        owner: ScopedOwner::capture(&frame.snapshot, frame.scope.clone())
+            .with_scope_generation(frame.owner.generation)
+            .with_workspace(Workspace::Case),
     };
     let workspace = editor.workspace;
     let navigate = frame.objects.on_navigate;

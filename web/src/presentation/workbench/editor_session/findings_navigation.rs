@@ -1,6 +1,4 @@
 use super::super::*;
-use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_model::finding_navigation;
 
 pub(super) fn navigate_scoped_handler(
     runtime: Rc<Runtime>,
@@ -94,22 +92,6 @@ pub(super) fn navigate_handler(
     }
 }
 
-pub(super) struct LayoutFindingCallbacksInput {
-    pub runtime: Rc<Runtime>,
-    pub adapter: SelectionAdapter,
-    pub layout_owner: LayoutOwnerIdentity,
-    pub layout_findings: boardstudio_web_layout::layout_findings_state::LayoutFindingsState,
-    pub inspect_open: Signal<bool>,
-    pub objects_open: Signal<bool>,
-    pub inspector_panel_settings: Signal<PanelSettings>,
-    pub workspace: Signal<Workspace>,
-    pub workspace_routing: WorkspaceRoutingSlots,
-    pub keycaps_state: keycaps_workspace::KeycapsWorkspaceState,
-    pub keycaps_navigation_alive: Rc<Cell<bool>>,
-    pub case_selection: shared_viewer::CaseSelection,
-    pub svg: Rc<RefCell<Option<SvgElement>>>,
-}
-
 pub(in crate::presentation) struct LayoutFindingCallbacks {
     pub on_toggle_layout_findings: Callback<(), ()>,
     pub on_close_layout_findings: Callback<(), ()>,
@@ -119,224 +101,37 @@ pub(in crate::presentation) struct LayoutFindingCallbacks {
         Callback<(layout_findings::Request, LayoutOwnerIdentity), ()>,
 }
 
+/// Compatibility closures delegating to the shared [`FindingNavigator`];
+/// kept so `editor_session` and the layout scene compile unchanged.
 pub(super) fn use_layout_finding_callbacks(
-    input: LayoutFindingCallbacksInput,
+    navigator: &super::super::finding_navigation::FindingNavigator,
 ) -> LayoutFindingCallbacks {
-    let LayoutFindingCallbacksInput {
-        runtime,
-        adapter,
-        layout_owner,
-        layout_findings,
-        inspect_open,
-        objects_open,
-        inspector_panel_settings,
-        workspace,
-        workspace_routing,
-        keycaps_state,
-        keycaps_navigation_alive,
-        case_selection,
-        svg,
-    } = input;
-    let on_toggle_layout_findings = use_callback({
-        let runtime = runtime.clone();
-        let adapter = adapter.clone();
-        let owner = layout_owner.clone();
-        let mut findings_open = layout_findings.open;
-        let mut inspect_open = inspect_open;
-        let mut objects_open = objects_open;
-        let inspector_settings = inspector_panel_settings;
-        move |()| {
-            if !findings_owner_is_current(&runtime, workspace, &adapter, &owner) {
-                return;
-            }
-            findings_open.set(!findings_open());
-            inspect_open.set(true);
-            objects_open.set(false);
-            pin_inspector_on_desktop(inspector_settings);
-        }
-    });
-    let on_close_layout_findings = use_callback({
-        let runtime = runtime.clone();
-        let adapter = adapter.clone();
-        let owner = layout_owner.clone();
-        let mut findings_open = layout_findings.open;
-        move |()| {
-            if !findings_owner_is_current(&runtime, workspace, &adapter, &owner) {
-                return;
-            }
-            findings_open.set(false);
-            if let Some(element) = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.get_element_by_id("m1-layout-findings-trigger"))
-                .and_then(|element| element.dyn_into::<HtmlElement>().ok())
-            {
-                let _ = element.focus();
-            }
-        }
-    });
-    let on_return_from_layout_finding = use_callback({
-        let runtime = runtime.clone();
-        let adapter = adapter.clone();
-        let owner = layout_owner.clone();
-        let select_tree = workspace_routing.select_tree;
-        let mut findings_open = layout_findings.open;
-        let mut return_target = layout_findings.return_target;
-        let mut return_focus = layout_findings.return_focus;
-        move |()| {
-            let Some(target) = return_target.peek().clone() else {
-                return;
-            };
-            if !findings_owner_is_current(&runtime, workspace, &adapter, &owner)
-                || !layout_finding_return_is_current(
-                    &runtime.model(),
-                    &owner,
-                    adapter.selected_context.read().as_ref(),
-                    &target,
-                )
-            {
-                return_target.set(None);
-                return;
-            }
-            let Some(scope) = owner.scope.clone() else {
-                return_target.set(None);
-                return;
-            };
-            findings_open.set(false);
-            select_tree.call(objects::TreeSelectRequest {
-                scope,
-                context: target.selection.context,
-                mode: SelectionMode::Replace,
-                outline_action: None,
-            });
-            return_target.set(None);
-            return_focus.set(true);
-        }
-    });
-    let on_layout_finding = use_callback({
-        let runtime = runtime.clone();
-        let adapter = adapter.clone();
-        let owner = layout_owner.clone();
-        let findings_open = layout_findings.open;
-        let inspector_settings = inspector_panel_settings;
-        let mut pending = layout_findings.pending;
-        let mut return_target = layout_findings.return_target;
-        let keycaps_state = keycaps_state.clone();
-        let svg = svg.clone();
-        let alive = keycaps_navigation_alive.clone();
-        let body_selection = case_selection.body;
-        let select_tree = workspace_routing.select_tree;
-        let navigate = workspace_routing.navigate;
-        let mut active_workspace = workspace;
-        move |request: layout_findings::Request| {
-            if !findings_owner_is_current(&runtime, workspace, &adapter, &owner)
-                || !source_matches_layout_owner(&request.source, &owner, false)
-            {
-                return;
-            }
-            let model = runtime.model();
-            let Some(snapshot) = model.accepted.as_ref() else {
-                return;
-            };
-            if !finding_navigation::presented_findings(&snapshot.scene.findings, &snapshot.document)
-                .iter()
-                .any(|finding| finding == &request.finding)
-                || finding_navigation::finding_navigation_target(
-                    &request.finding,
-                    &snapshot.document,
-                )
-                .as_ref()
-                    != Some(&request.target)
-                || !layout_findings::target_has_live_layout_destination(
-                    &request.target,
-                    &snapshot.document,
-                )
-            {
-                return;
-            }
-            let target_board = finding_navigation::target_board_id(&request.target).to_owned();
-            let Some(scope) = owner.scope.as_ref() else {
-                return;
-            };
-            if target_board != scope.board_id {
-                return_target.set(None);
-                pending.set(Some(request));
-                active_workspace.set(Workspace::Layout);
-                navigate.call((scope.clone(), target_board, None));
-                return;
-            }
-            if owner.workspace != Workspace::Layout {
-                return_target.set(None);
-                pending.set(Some(request));
-                active_workspace.set(Workspace::Layout);
-                return;
-            }
-            let selected = adapter.selected_context.read().clone().filter(|selected| {
-                selected.scope == *scope
-                    && selection::context_is_current(&model, scope, &selected.context)
-            });
-            let Some(destination) = layout_finding_context(&model, &request.target) else {
-                return;
-            };
-            return_target.set(selected.map(|selection| LayoutFindingReturnTarget {
-                owner: owner.clone(),
-                selection,
-                destination,
-            }));
-            perform_layout_finding_navigation(
-                LayoutFindingNavigationContext {
-                    runtime: runtime.clone(),
-                    adapter: adapter.clone(),
-                    owner: owner.clone(),
-                    workspace,
-                    objects_open,
-                    inspect_open,
-                    findings_open,
-                    inspector_settings,
-                    keycaps_state: keycaps_state.clone(),
-                    svg: svg.clone(),
-                    alive: alive.clone(),
-                    body_selection,
-                    case_selection,
-                    select_tree,
-                    resumed_after_board_navigation: false,
-                },
-                request,
-            );
-        }
-    });
-    let resume_pending_layout_finding = use_callback({
-        let runtime = runtime.clone();
-        let adapter = adapter.clone();
-        let findings_open = layout_findings.open;
-        let inspector_settings = inspector_panel_settings;
-        let keycaps_state = keycaps_state.clone();
-        let svg = svg.clone();
-        let alive = keycaps_navigation_alive.clone();
-        let body_selection = case_selection.body;
-        let select_tree = workspace_routing.select_tree;
-        move |(request, owner): (layout_findings::Request, LayoutOwnerIdentity)| {
-            perform_layout_finding_navigation(
-                LayoutFindingNavigationContext {
-                    runtime: runtime.clone(),
-                    adapter: adapter.clone(),
-                    owner,
-                    workspace,
-                    objects_open,
-                    inspect_open,
-                    findings_open,
-                    inspector_settings,
-                    keycaps_state: keycaps_state.clone(),
-                    svg: svg.clone(),
-                    alive: alive.clone(),
-                    body_selection,
-                    case_selection,
-                    select_tree,
-                    resumed_after_board_navigation: true,
-                },
-                request,
-            );
-        }
-    });
+    let on_toggle_layout_findings = {
+        let navigator = navigator.clone();
+        use_callback(move |()| navigator.toggle_layout_findings())
+    };
+    let on_close_layout_findings = {
+        let navigator = navigator.clone();
+        use_callback(move |()| navigator.close_layout_findings())
+    };
+    let on_return_from_layout_finding = {
+        let navigator = navigator.clone();
+        use_callback(move |()| navigator.return_from_layout_finding())
+    };
+    let on_layout_finding = {
+        let navigator = navigator.clone();
+        use_callback(move |request: layout_findings::Request| {
+            navigator.request_layout_finding(request);
+        })
+    };
+    let resume_pending_layout_finding = {
+        let navigator = navigator.clone();
+        use_callback(
+            move |(request, _owner): (layout_findings::Request, LayoutOwnerIdentity)| {
+                navigator.navigate_layout_finding(request, true);
+            },
+        )
+    };
     LayoutFindingCallbacks {
         on_toggle_layout_findings,
         on_close_layout_findings,
@@ -344,157 +139,6 @@ pub(super) fn use_layout_finding_callbacks(
         on_layout_finding,
         resume_pending_layout_finding,
     }
-}
-
-pub(super) struct LayoutFindingResumeInput {
-    pub layout_findings: boardstudio_web_layout::layout_findings_state::LayoutFindingsState,
-    pub resume_pending_layout_finding:
-        Callback<(layout_findings::Request, LayoutOwnerIdentity), ()>,
-    pub adapter: SelectionAdapter,
-    pub workspace: Signal<Workspace>,
-    pub version: Signal<u64>,
-    pub runtime: Rc<Runtime>,
-    pub keycaps_state: keycaps_workspace::KeycapsWorkspaceState,
-    pub case_selection: shared_viewer::CaseSelection,
-    pub svg: Rc<RefCell<Option<SvgElement>>>,
-    pub keycaps_navigation_alive: Rc<Cell<bool>>,
-}
-
-pub(super) fn use_layout_finding_resume(input: LayoutFindingResumeInput) {
-    let LayoutFindingResumeInput {
-        mut layout_findings,
-        resume_pending_layout_finding,
-        adapter,
-        workspace,
-        version,
-        runtime,
-        keycaps_state,
-        case_selection,
-        svg,
-        keycaps_navigation_alive,
-    } = input;
-    layout_findings.resume.replace(Box::new(move |event| {
-        resume_pending_layout_finding.call(event);
-    }));
-    let observed_navigation_selection = (adapter.selected_context)();
-    let observed_navigation_generation = (adapter.generation)();
-    keycaps_state.use_pending_layout_fit(
-        (
-            workspace(),
-            observed_navigation_selection,
-            observed_navigation_generation,
-            version(),
-        ),
-        {
-            let runtime = runtime.clone();
-            let adapter = adapter.clone();
-            let body_selection = case_selection.body;
-            move || {
-                current_keycaps_navigation_owner(
-                    workspace,
-                    &runtime,
-                    &adapter,
-                    body_selection,
-                    case_selection,
-                )
-            }
-        },
-        {
-            let runtime = runtime.clone();
-            let fit = keycaps_state.fit;
-            let surface = svg.clone();
-            move |pending_fit| {
-                let request = &pending_fit.request;
-                let model = runtime.model();
-                let snapshot = model.accepted.as_ref().filter(|snapshot| {
-                    snapshot.token == request.source.token
-                        && snapshot.document.id == request.source.scope.document_id
-                        && snapshot.document.revision == request.source.revision
-                        && snapshot.session_epoch == request.source.scope.session_epoch
-                        && model.active_board_id == request.source.scope.board_id
-                })?;
-                let live_layers =
-                    current_case_layer_ids(&runtime, &pending_fit.owner.scope, snapshot);
-                if live_layers.is_none() && request.source.case_preview_current {
-                    return None;
-                }
-                let live_layers = live_layers.unwrap_or_else(|| Rc::from([]));
-                let fit = fit.peek();
-                let state = fit.as_ref()?;
-                if finding_navigation::accepted_navigation_target(
-                    state,
-                    request,
-                    &snapshot.document,
-                    &live_layers,
-                ) != Some(request.target.clone())
-                {
-                    return None;
-                }
-                let target_bounds = finding_navigation::finding_navigation_bounds(
-                    &snapshot.document,
-                    &snapshot.scene,
-                    &request.finding.id,
-                    &request.target,
-                )?;
-                let surface = surface.borrow().clone()?;
-                let rect = surface.get_bounding_client_rect();
-                let destination_surface = (rect.width(), rect.height());
-                let basis = if let Some(basis) = pending_fit.source_basis {
-                    basis
-                } else {
-                    let destination_base = finding_navigation::layout_canvas_bounds(
-                        &snapshot.document,
-                        &snapshot.scene,
-                        &request.source.scope.board_id,
-                    )?;
-                    finding_navigation::CameraBasis {
-                        bounds: finding_navigation::aspect_bounds(
-                            destination_base,
-                            destination_surface,
-                        ),
-                        surface: destination_surface,
-                    }
-                };
-                Some(finding_navigation::DestinationFitGeometry {
-                    base: basis.bounds,
-                    target: target_bounds,
-                    surface: basis.surface,
-                })
-            }
-        },
-        {
-            let runtime = runtime.clone();
-            let adapter = adapter.clone();
-            let body_selection = case_selection.body;
-            let alive = keycaps_navigation_alive.clone();
-            move |action, expected| match action {
-                finding_navigation::FitAction::SetCamera(camera_fit) => {
-                    runtime.submit(Event::SetCamera {
-                        operation_id: runtime.operation(),
-                        center: camera_fit.center,
-                        zoom: camera_fit.zoom,
-                    });
-                }
-                finding_navigation::FitAction::FocusInspector => {
-                    let focus_runtime = runtime.clone();
-                    let focus_adapter = adapter.clone();
-                    focus_first_inspector_control_on_next_frame(
-                        alive.clone(),
-                        expected,
-                        move || {
-                            current_keycaps_navigation_owner(
-                                workspace,
-                                &focus_runtime,
-                                &focus_adapter,
-                                body_selection,
-                                case_selection,
-                            )
-                        },
-                    );
-                }
-            }
-        },
-    );
 }
 
 pub(super) struct PhysicalSetupReconcileInput {
@@ -623,12 +267,7 @@ pub(super) fn use_navigation_bundle(
     let render_generation = state.render_generation;
     let interaction = use_context::<LayoutInteraction>();
     let instance_preference = editor.instance_selection.0;
-    let workspace = editor.workspace;
-    let objects_open = editor.panels.objects_open;
-    let inspect_open = editor.panels.inspector_open;
     let case_selection = state.case_selection;
-    let keycaps_navigation_alive = keycaps_state.navigation_alive();
-    let inspector_panel_settings = state.inspector_panel_settings;
     let layout_owner = &state.view.layout_owner;
     let layout_findings = state.view.layout_findings;
     let version = editor.version;
@@ -649,39 +288,23 @@ pub(super) fn use_navigation_bundle(
         render_generation,
         instance_selection,
     );
+    let navigator = super::super::finding_navigation::use_finding_navigator(
+        adapter.clone(),
+        layout_owner.clone(),
+        layout_findings,
+        workspace_routing,
+        case_selection,
+        svg.clone(),
+        keycaps_state,
+    );
+    navigator.use_effects(version);
     let LayoutFindingCallbacks {
         on_toggle_layout_findings,
         on_close_layout_findings,
         on_return_from_layout_finding,
         on_layout_finding,
         resume_pending_layout_finding,
-    } = use_layout_finding_callbacks(LayoutFindingCallbacksInput {
-        runtime: runtime.clone(),
-        adapter: adapter.clone(),
-        layout_owner: layout_owner.clone(),
-        layout_findings,
-        inspect_open,
-        objects_open,
-        inspector_panel_settings,
-        workspace,
-        workspace_routing,
-        keycaps_state: keycaps_state.clone(),
-        keycaps_navigation_alive: keycaps_navigation_alive.clone(),
-        case_selection,
-        svg: svg.clone(),
-    });
-    use_layout_finding_resume(LayoutFindingResumeInput {
-        layout_findings,
-        resume_pending_layout_finding,
-        adapter: adapter.clone(),
-        workspace,
-        version,
-        runtime: runtime.clone(),
-        keycaps_state: keycaps_state.clone(),
-        case_selection,
-        svg: svg.clone(),
-        keycaps_navigation_alive: keycaps_navigation_alive.clone(),
-    });
+    } = use_layout_finding_callbacks(&navigator);
     use_physical_setup_reconcile(
         PhysicalSetupReconcileInput {
             instance_preference,

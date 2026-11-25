@@ -309,7 +309,7 @@ pub(crate) fn CaseViewport(
     let handles = scene.as_ref().map_or_else(Vec::new, |scene| {
         let settings = mechanical_settings.as_ref().filter(|settings| {
             settings.editable
-                && settings.identity.scoped_owner().is_current(
+                && settings.identity.is_current(
                     Some(&scene.scope),
                     Some(&scene.snapshot),
                     None,
@@ -636,7 +636,7 @@ fn case_edit_extra(
         let unlinked = support.unlinked;
         let disabled = !settings.editable || unlinked;
         let on_click = move |_| {
-            let current = settings.identity.scoped_owner().is_current(
+            let current = settings.identity.is_current(
                 runtime.scope().as_ref(),
                 runtime.model().accepted.as_ref(),
                 None,

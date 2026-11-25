@@ -107,7 +107,7 @@ pub(super) fn handle_case_gesture(
         && scene.prepared.revision == scene.snapshot.document.revision;
     let settings = settings.filter(|settings| {
         settings.editable
-            && settings.identity.scoped_owner().is_current(
+            && settings.identity.is_current(
                 Some(&identity.scope),
                 Some(&scene.snapshot),
                 None,
