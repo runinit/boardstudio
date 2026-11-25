@@ -86,7 +86,7 @@ matrices, outlines, keycaps, and keymaps.
 - [The bundled library](ergogen/library/) contains real generator sources,
   model assets, and vendor provenance. Preserve their attribution and terms.
 - [Core tests](core/tests/), [KiCad integration tests](core/tests/kicad_integration.rs),
-  [CAD tests](cad/wasm/src/model/), and [mounted browser tests](web/src/presentation/) provide implementation
+  [CAD tests](cad/wasm/src/model/), and [mounted browser tests](web/src/page_suite_tests/) provide implementation
   evidence. Their existence does not imply a current passing run.
 - Performance validation (historical record in Git at `323967ff`) records measured
   fixtures and conditions. Do not generalize those results into unsupported
