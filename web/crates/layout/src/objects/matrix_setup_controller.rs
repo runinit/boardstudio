@@ -122,30 +122,20 @@ pub fn use_matrix_setup(
         let alive = alive.clone();
         move || alive.set(false)
     });
-    let open = use_signal(|| None::<MatrixSetupOwner>);
+    let open = use_signal(|| None::<(u64, MatrixSetupOwner)>);
     let mut flight_seq = use_signal(|| 0_u64);
     let preparing = use_signal(|| None::<(u64, MatrixSetupOwner)>);
     let error = use_signal(|| None::<String>);
     let status = use_signal(|| None::<String>);
 
-    use_effect(use_reactive((&runtime.scope(), &workspace()), {
-        let mut open = open;
-        let mut preparing = preparing;
-        let mut error = error;
-        let mut status = status;
-        move |(scope, workspace)| {
-            // Commits land synchronously, so the open entry only needs
-            // reactive cleanup when its scope leaves the Layout workspace.
-            if open.read().as_ref().is_some_and(|owner| {
-                workspace != Workspace::Layout || scope.as_ref() != Some(&owner.scope)
-            }) {
-                open.set(None);
-                preparing.set(None);
-                error.set(None);
-                status.set(None);
-            }
-        }
-    }));
+    let generation = crate::use_owner_generation(&(runtime.scope(), workspace()));
+    let current_generation = use_callback(move |()| generation);
+    let active_open = move || {
+        open()
+            .filter(|(g, _)| *g == generation)
+            .map(|(_, owner)| owner)
+    };
+    let busy = move || active_open().is_some() && preparing.read().is_some();
 
     let on_open = use_callback({
         let runtime = runtime.clone();
@@ -153,7 +143,7 @@ pub fn use_matrix_setup(
         let mut error = error;
         let mut status = status;
         move |_| {
-            if preparing.read().is_some() {
+            if busy() {
                 return;
             }
             let current_workspace = workspace();
@@ -169,12 +159,17 @@ pub fn use_matrix_setup(
             };
             error.set(None);
             status.set(None);
-            open.set(Some(MatrixSetupOwner {
-                scope,
-                board_id,
-                snapshot_token: snapshot.token,
-                revision: snapshot.document.revision,
-            }));
+            let mut preparing = preparing;
+            preparing.set(None);
+            open.set(Some((
+                generation,
+                MatrixSetupOwner {
+                    scope,
+                    board_id,
+                    snapshot_token: snapshot.token,
+                    revision: snapshot.document.revision,
+                },
+            )));
         }
     });
 
@@ -187,7 +182,7 @@ pub fn use_matrix_setup(
             // Cancelling also releases a preparation flight: its completion guard
             // compares both sequence id and owner against `preparing`, so a retired
             // flight cannot hijack a reopened form on the same snapshot.
-            if open.read().as_ref() == Some(&owner) {
+            if active_open().as_ref() == Some(&owner) {
                 open.set(None);
                 preparing.set(None);
                 error.set(None);
@@ -203,7 +198,7 @@ pub fn use_matrix_setup(
         let mut error = error;
         let mut status = status;
         move |request: MatrixSetupCreateRequest| {
-            if open.read().as_ref() != Some(&request.owner)
+            if active_open().as_ref() != Some(&request.owner)
                 || preparing.read().is_some()
                 || workspace() != Workspace::Layout
             {
@@ -277,6 +272,9 @@ pub fn use_matrix_setup(
                 if !alive.get() {
                     return;
                 }
+                if current_generation.call(()) != generation {
+                    return;
+                }
                 if !preparing
                     .read()
                     .as_ref()
@@ -301,7 +299,7 @@ pub fn use_matrix_setup(
                     || current_board != owner.board_id
                     || current.token != accepted.token
                     || current.document.revision != accepted.document.revision
-                    || open.read().as_ref() != Some(&owner)
+                    || active_open().as_ref() != Some(&owner)
                 {
                     preparing.set(None);
                     open.set(None);
@@ -371,7 +369,7 @@ pub fn use_matrix_setup(
         }
     });
 
-    let projection = open().map(|owner| MatrixSetupProjection {
+    let projection = active_open().map(|owner| MatrixSetupProjection {
         editable: preparing.read().is_none() && setup_owner_live(&runtime, &owner, workspace()),
         can_cancel: true,
         owner,
@@ -379,8 +377,8 @@ pub fn use_matrix_setup(
         error: error.read().clone(),
     });
     let current_model = runtime.model();
-    let can_open = preparing.read().is_none()
-        && open.read().is_none()
+    let can_open = !busy()
+        && active_open().is_none()
         && matrix_source(
             &runtime,
             &current_model,
@@ -489,12 +487,7 @@ mod native_tests {
         if *workspace.peek() != probe.workspace.get() {
             workspace.set(probe.workspace.get());
         }
-        let mount = use_matrix_setup(
-            probe.runtime.clone(),
-            selected,
-            anchor,
-            workspace,
-        );
+        let mount = use_matrix_setup(probe.runtime.clone(), selected, anchor, workspace);
         *probe.latest.borrow_mut() = Some(mount.clone());
         rsx! { div {
             if mount.projection.is_some() {
@@ -577,6 +570,25 @@ mod native_tests {
             0,
             "hidden preparation never reaches the synchronous commit"
         );
+    }
+
+    #[test]
+    fn returning_to_layout_before_preparation_finishes_does_not_restore_the_flight() {
+        let (probe, mut dom) = mounted();
+        open(&probe, &mut dom);
+        probe.create();
+        poll_detached();
+        probe.workspace.set(Workspace::Case);
+        flush(&probe, &mut dom);
+        probe.workspace.set(Workspace::Layout);
+        flush(&probe, &mut dom);
+        assert!(probe.mount().projection.is_none());
+        assert!(probe.mount().can_open);
+        prepared();
+        poll_detached();
+        flush(&probe, &mut dom);
+        assert_eq!(probe.edits(), 0);
+        assert!(probe.mount().can_open);
     }
 
     #[test]

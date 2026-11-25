@@ -365,36 +365,6 @@ pub fn use_mirrored_pair(
         }
     });
 
-    use_effect(use_reactive(
-        (
-            &(
-                runtime.scope(),
-                runtime
-                    .model()
-                    .accepted
-                    .map(|s| (s.token, s.document.revision)),
-            ),
-            &workspace(),
-        ),
-        {
-            let rt = runtime.clone();
-            move |(_, ws)| {
-                let Some(o) = ui.peek().open.clone() else {
-                    return;
-                };
-                if ws != Workspace::Layout || !session_scope_matches(&rt, &o.scope) {
-                    ui.write().reset();
-                    inter.end(CanvasMode::PlacingMirroredPair);
-                } else if rt.model().accepted.as_ref().is_none_or(|s| {
-                    !owner_source_matches(&o.scope, o.snapshot_token, o.revision, &o.scope, s)
-                }) && !ui.peek().is_stale_marked()
-                {
-                    ui.write().mark_stale();
-                }
-            }
-        },
-    ));
-
     let on_open = use_callback({
         let rt = runtime.clone();
         move |_| {
@@ -579,11 +549,40 @@ pub fn use_mirrored_pair(
             workspace(),
         )
         .is_some();
-    use_effect(use_reactive((&owns_canvas,), move |(owns,)| {
-        if !owns {
-            inter.end(CanvasMode::PlacingMirroredPair);
-        }
-    }));
+    use_effect(use_reactive(
+        (
+            &(
+                runtime.scope(),
+                runtime
+                    .model()
+                    .accepted
+                    .map(|s| (s.token, s.document.revision)),
+            ),
+            &workspace(),
+            &owns_canvas,
+        ),
+        {
+            let rt = runtime.clone();
+            move |(_, ws, owns)| {
+                if !owns {
+                    inter.end(CanvasMode::PlacingMirroredPair);
+                }
+                let Some(o) = ui.peek().open.clone() else {
+                    return;
+                };
+                if ws != Workspace::Layout || !session_scope_matches(&rt, &o.scope) {
+                    ui.write().reset();
+                    inter.end(CanvasMode::PlacingMirroredPair);
+                } else if rt.model().accepted.as_ref().is_none_or(|s| {
+                    !owner_source_matches(&o.scope, o.snapshot_token, o.revision, &o.scope, s)
+                }) && !ui.peek().is_stale_marked()
+                {
+                    ui.write().mark_stale();
+                }
+            }
+        },
+    ));
+
     MirroredPairSession {
         form,
         placement,

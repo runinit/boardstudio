@@ -272,9 +272,32 @@ pub fn GeneratorSettingsEditor(
     selected: Signal<Option<(Option<Scope>, String)>>,
     definition: PartDefinition,
 ) -> Element {
+    let selection_generation = use_context::<super::PartsSelectionGeneration>().0;
+    let owner = make_owner(
+        &snapshot,
+        scope,
+        selected(),
+        &definition,
+        selection_generation(),
+    );
+    let generation =
+        super::use_owner_generation(&(owner.clone(), selection_generation(), selected()));
+    rsx! { if let Some(owner) = owner {
+        for key in [generation] {
+            GeneratorForm { key: "{key}", owner: owner.clone(), definition: definition.clone(), selected, selection_generation }
+        }
+    } }
+}
+
+#[component]
+fn GeneratorForm(
+    owner: GeneratorEditOwner,
+    definition: PartDefinition,
+    selected: Signal<Option<(Option<Scope>, String)>>,
+    selection_generation: Signal<u64>,
+) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_context::<GeneratorDraftStore>().0;
-    let selection_generation = use_context::<super::PartsSelectionGeneration>().0;
     let workspace = use_context::<super::super::WorkspaceState>().0;
     if let Some(app) = boardstudio_web_ui_model::store::try_use_app_store() {
         let _ = app.document.read();
@@ -304,43 +327,15 @@ pub fn GeneratorSettingsEditor(
             sequence.set(sequence.get().wrapping_add(1));
         }
     });
-    let owner = make_owner(
-        &snapshot,
-        scope.clone(),
-        selected(),
-        &definition,
-        selection_generation(),
-    );
-    use_effect(use_reactive((&owner,), {
-        let mut edits = edits;
-        let mut store = store;
-        let commit = commit.clone();
-        move |_| {
-            edits.set(BTreeMap::new());
-            changed_parameters.set(BTreeSet::new());
-            store.set(None);
-            commit.clear_error();
-        }
-    }));
-
-    let Some(owner) = owner else {
-        return rsx! {};
-    };
     // ADR-0005 document-scoped commit owner: checks session + document +
     // scope/workspace lineage only, so queued generator edits survive revision advances.
     let commit_owner = owner.owner.clone().with_workspace(Workspace::Parts);
-    let schema = match schema_result {
-        Some(Ok(schema)) => schema,
-        Some(Err(error)) => {
-            return rsx! { Alert { variant: AlertVariant::Destructive, "Generator settings could not be loaded: {error}" } };
-        }
-        None => {
-            return rsx! { div { role: "status", class: "flex items-center gap-2", Spinner {} "Loading generator settings…" } };
-        }
-    };
-    let entries = parameters(&definition, &schema);
-    let initial_parameters = schema
-        .iter()
+    let ready_schema = schema_result
+        .as_ref()
+        .and_then(|result| result.as_ref().ok());
+    let initial_parameters = ready_schema
+        .into_iter()
+        .flatten()
         .filter_map(|(key, spec)| {
             let saved = definition
                 .generator
@@ -352,11 +347,14 @@ pub fn GeneratorSettingsEditor(
     let mut changed = edits;
     let callback_owner = owner.clone();
     let callback_runtime = runtime.clone();
-    let callback_schema = schema.clone();
+    let callback_schema = ready_schema.cloned();
     let preview_alive = alive.clone();
     let preview_sequence = sequence.clone();
     let request_commit = commit.clone();
     let request_preview = use_callback(move |next: BTreeMap<String, Value>| {
+        let Some(schema) = callback_schema.clone() else {
+            return;
+        };
         changed.set(next.clone());
         request_commit.clear_error();
         let request_owner = callback_owner.clone();
@@ -378,8 +376,7 @@ pub fn GeneratorSettingsEditor(
                         .cloned()
                 })
             })
-            .unwrap_or_else(|| definition.clone());
-        let schema = callback_schema.clone();
+            .unwrap_or_else(|| request_owner.base_definition.clone());
         let selection_generation = selection_generation;
         let selected = selected;
         let workspace = workspace;
@@ -425,9 +422,25 @@ pub fn GeneratorSettingsEditor(
     });
     // The form and its first transient preview must use the same saved/default values.
     // Owner changes also retire the previous draft and start a fresh guarded request.
-    use_effect(use_reactive((&owner, &schema), move |_| {
-        request_preview.call(initial_parameters.clone());
+    use_effect(use_reactive((&ready_schema.cloned(),), move |(ready,)| {
+        if ready.is_some() {
+            request_preview.call(initial_parameters.clone());
+        } else {
+            let mut store = store;
+            store.set(None);
+        }
     }));
+    let schema = match schema_result {
+        Some(Ok(schema)) => schema,
+        Some(Err(error)) => {
+            return rsx! { Alert { variant: AlertVariant::Destructive, "Generator settings could not be loaded: {error}" } };
+        }
+        None => {
+            return rsx! { div { role: "status", class: "flex items-center gap-2", Spinner {} "Loading generator settings…" } };
+        }
+    };
+    let entries = parameters(&definition, &schema);
+
     let active_draft = store().filter(|draft| draft.owner == owner);
     let preview_ready = active_draft.as_ref().is_some_and(|draft| {
         draft.status == GeneratorPreviewStatus::Ready && draft.definition.is_some()
@@ -444,7 +457,13 @@ pub fn GeneratorSettingsEditor(
         if model_uploading() || !parameter.ends_with("3dmodel_filename") {
             return;
         }
-        if !owner_is_current(&owner, &runtime, selected, selection_generation(), workspace()) {
+        if !owner_is_current(
+            &owner,
+            &runtime,
+            selected,
+            selection_generation(),
+            workspace(),
+        ) {
             return;
         }
         commit.clear_error();
@@ -456,7 +475,13 @@ pub fn GeneratorSettingsEditor(
         let commit = commit.clone();
         spawn(async move {
             let current = || {
-                owner_is_current(&owner, &runtime, selected, selection_generation(), workspace())
+                owner_is_current(
+                    &owner,
+                    &runtime,
+                    selected,
+                    selection_generation(),
+                    workspace(),
+                )
             };
             let result = async {
                 let imported = read_model_file(file).await?;

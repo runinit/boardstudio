@@ -574,22 +574,11 @@ mod browser {
                 })
         });
         let epoch = h.runtime.scope_epoch();
-        let guard = render_snap.zip(h.runtime.scope()).map(|(a, s)| {
-            (
-                a,
-                s,
-                epoch,
-                (h.workspace)(),
-                (h.adapter.selected_context)(),
-            )
-        });
+        let guard = render_snap
+            .zip(h.runtime.scope())
+            .map(|(a, s)| (a, s, epoch, (h.workspace)(), (h.adapter.selected_context)()));
         let chooser = ui.read().chooser.clone();
-        let ordinary_ctrl = chooser_live(
-            chooser.as_ref(),
-            &h.runtime,
-            epoch,
-            (h.workspace)(),
-        );
+        let ordinary_ctrl = chooser_live(chooser.as_ref(), &h.runtime, epoch, (h.workspace)());
         let guided_ctrl = h
             .runtime
             .model()
@@ -606,18 +595,6 @@ mod browser {
             )
         });
         let c_eff = c.clone();
-        use_effect(use_reactive(
-            (&source, &(h.workspace)(), &(h.guide_preferences)()),
-            move |(_, workspace, guide)| {
-                c_eff.prune_with(
-                    &c_eff.host.runtime.model(),
-                    c_eff.host.runtime.scope_epoch(),
-                    workspace,
-                    &guide,
-                );
-            },
-        ));
-
         let latest = use_hook(|| Rc::new(RefCell::new((c.clone(), guard.clone(), ordinary_ctrl))));
         *latest.borrow_mut() = (c, guard, ordinary_ctrl);
 
@@ -717,8 +694,20 @@ mod browser {
         });
         let owns_canvas = busy || projection.is_some();
         use_effect(use_reactive(
-            (&(h.workspace)(), &epoch, &owns_canvas),
-            move |(_, _, owns)| {
+            (
+                &source,
+                &(h.workspace)(),
+                &(h.guide_preferences)(),
+                &epoch,
+                &owns_canvas,
+            ),
+            move |(_, workspace, guide, _, owns)| {
+                c_eff.prune_with(
+                    &c_eff.host.runtime.model(),
+                    c_eff.host.runtime.scope_epoch(),
+                    workspace,
+                    &guide,
+                );
                 if !owns {
                     inter.end(CanvasMode::PlacingPart);
                 }

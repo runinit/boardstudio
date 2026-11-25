@@ -8,10 +8,7 @@ use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::TextCommitField;
 use boardstudio_web_ui_shared::ui::field::FieldError;
 use dioxus::prelude::*;
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use super::objects::{ScopedTreeContext, TreeContext};
 
@@ -58,7 +55,7 @@ pub struct BoardRenameAction {
 pub struct BoardInspectorMount {
     pub projection: Option<BoardInspectorProjection>,
     pub on_rename: EventHandler<BoardRenameAction>,
-    mounted: Signal<bool>,
+    mounted: CopyValue<bool>,
     failure: Signal<Option<String>>,
 }
 
@@ -70,7 +67,7 @@ pub fn use_board_inspector(
     workspace: Signal<Workspace>,
 ) -> BoardInspectorMount {
     let context_generation = use_hook(|| Rc::new(RefCell::new(ContextGeneration::default())));
-    let mounted = use_signal(|| false);
+    let mounted = use_hook(|| CopyValue::new(false));
     let mut failure = use_signal(|| None::<String>);
     let selected = selected_context.read().clone();
     let current_workspace = workspace();
@@ -102,7 +99,7 @@ pub fn use_board_inspector(
             let owner = &action.owner;
             let current_context =
                 context_identity(&runtime, selected_context.read().clone(), workspace());
-            if !mounted()
+            if !*mounted.read()
                 || workspace() != Workspace::Layout
                 || context_generation.borrow().value != owner.generation
                 || current_context != owner.context
@@ -267,14 +264,7 @@ pub fn BoardInspector(mount: BoardInspectorMount) -> Element {
         return rsx! {};
     };
     let on_rename = mount.on_rename;
-    let did_mount = use_hook(|| Rc::new(Cell::new(false)));
-    let mut mounted_for_effect = mounted;
-    let did_mount_for_effect = did_mount.clone();
-    use_effect(move || {
-        if !did_mount_for_effect.replace(true) {
-            mounted_for_effect.set(true);
-        }
-    });
+    use_hook(move || mounted.set(true));
     use_drop(move || mounted.set(false));
     let owner = projection.owner.clone();
     let accepted_name = projection.owner.accepted_name.clone();
