@@ -31,7 +31,7 @@ use boardstudio_core_mechanical::mechanical::{MechanicalEditDisposition, evaluat
 use boardstudio_model::model::{
     EditOperation, Finding, GasketPlacement, HardwareTransport, MechanicalBottomStyle,
     MechanicalConfiguration, MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalMount,
-    MechanicalOpening, Mount, MountKind, PartDefinition, PlateMethod, Severity,
+    Mount, MountKind, PartDefinition, PlateMethod, Severity,
 };
 use boardstudio_web_host::cad_jobs::captured_case_document;
 use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
@@ -143,17 +143,8 @@ pub(crate) struct MechanicalEditStatus {
     pub(crate) disabled_reason: Option<String>,
     pub(crate) mismatch: Option<String>,
     pub(crate) transport: HardwareTransport,
-}
-
-#[derive(Clone, PartialEq)]
-pub(crate) struct MechanicalSource {
-    pub(crate) configuration: Option<Rc<MechanicalConfiguration>>,
-    pub(crate) preview: Option<Rc<MechanicalConfiguration>>,
-    pub(crate) profiles: Rc<[MechanicalProfileChoice]>,
-    pub(crate) extract_profile: Option<MechanicalProfileExtractionPort>,
-    pub(crate) profile_targets: Rc<[MechanicalProfileTargetChoice]>,
-    pub(crate) process_targets: Rc<[MechanicalProcessTarget]>,
-    pub(crate) stabilizer_fits: Rc<[MechanicalStabilizerFit]>,
+    pub(crate) request_sequence: CopyValue<u64>,
+    pub(crate) on_request: EventHandler<MechanicalSettingsRequest>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -165,20 +156,6 @@ pub(crate) struct MechanicalSceneData {
     pub(crate) hardware_mounts: Rc<[MechanicalMountChoice]>,
     pub(crate) suggested_mounts: Rc<[Mount]>,
     pub(crate) findings: Rc<[Finding]>,
-}
-
-#[derive(Clone, PartialEq)]
-pub(crate) struct MechanicalPairData {
-    pub(crate) features: Option<Rc<[MechanicalPairFeatureRow]>>,
-    pub(crate) link_options: Option<Rc<[MechanicalPairLinkOption]>>,
-    pub(crate) counterpart: Option<String>,
-    pub(crate) projection_port: Option<MechanicalPairProjectionPort>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) struct MechanicalSettingsDispatch {
-    pub(crate) request_sequence: CopyValue<u64>,
-    pub(crate) on_request: EventHandler<MechanicalSettingsRequest>,
 }
 
 #[derive(Clone)]
@@ -197,10 +174,9 @@ pub struct MechanicalSettingsState {
     /// The Case preview may generate: nothing it depends on is still being prepared or edited.
     pub generation_ready: bool,
     pub(crate) status: Option<MechanicalEditStatus>,
-    pub(crate) dispatch: Option<MechanicalSettingsDispatch>,
-    pub(crate) source: Option<MechanicalSource>,
+    pub(crate) source: Option<Source>,
+    pub(crate) extract_profile: Option<MechanicalProfileExtractionPort>,
     pub(crate) scene: Option<MechanicalSceneData>,
-    pub(crate) pair: Option<MechanicalPairData>,
     pub(crate) feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
     pub(crate) on_select_layer: EventHandler<String>,
     pub(crate) on_show_finding: EventHandler<String>,
@@ -241,14 +217,11 @@ impl MechanicalSettingsState {
         let Some(status) = self.status.as_ref() else {
             return false;
         };
-        let Some(dispatch) = self.dispatch else {
-            return false;
-        };
         status.editable
             && submit_settings_request(
                 &status.identity,
-                dispatch.request_sequence,
-                dispatch.on_request,
+                status.request_sequence,
+                status.on_request,
                 patch.field_id(),
                 MechanicalSettingsEdit::Change(patch),
             )
@@ -265,7 +238,7 @@ struct SourceKey {
 
 /// Everything projected from the accepted document for one scope, token and revision.
 #[derive(Clone, PartialEq)]
-struct Source {
+pub(crate) struct Source {
     configuration: Option<Rc<MechanicalConfiguration>>,
     preview: Option<Rc<MechanicalConfiguration>>,
     profiles: Rc<[MechanicalProfileChoice]>,
@@ -643,15 +616,8 @@ pub fn use_mechanical_settings(
                 .hardware
                 .as_ref()
                 .map_or(HardwareTransport::None, |hardware| hardware.transport),
-        };
-        let source_data = MechanicalSource {
-            configuration: source.configuration,
-            preview: source.preview,
-            profiles: source.profiles,
-            extract_profile: Some(extract_port(&runtime)),
-            profile_targets: source.profile_targets,
-            process_targets: source.process_targets,
-            stabilizer_fits: source.stabilizer_fits,
+            request_sequence,
+            on_request,
         };
         let scene_data = MechanicalSceneData {
             layers: rows.layers.into(),
@@ -666,36 +632,22 @@ pub fn use_mechanical_settings(
                 .unwrap_or_default()
                 .into(),
         };
-        let pair_data = MechanicalPairData {
-            features: source.pair_features,
-            link_options: source.pair_link_options,
-            counterpart: source.pair_counterpart,
-            projection_port: source.pair_port,
-        };
-        (status, source_data, scene_data, pair_data)
+        (status, source, extract_port(&runtime), scene_data)
     });
 
-    let (status, source_data, scene_data, pair_data, dispatch) = match active {
-        Some((status, source_data, scene_data, pair_data)) => (
-            Some(status),
-            Some(source_data),
-            Some(scene_data),
-            Some(pair_data),
-            Some(MechanicalSettingsDispatch {
-                request_sequence,
-                on_request,
-            }),
-        ),
-        None => (None, None, None, None, None),
+    let (status, source_data, extract_profile, scene_data) = match active {
+        Some((status, source, extract, scene)) => {
+            (Some(status), Some(source), Some(extract), Some(scene))
+        }
+        None => (None, None, None, None),
     };
 
     MechanicalSettingsState {
         generation_ready,
         status,
-        dispatch,
         source: source_data,
+        extract_profile,
         scene: scene_data,
-        pair: pair_data,
         feedback,
         on_select_layer,
         on_show_finding,
@@ -937,12 +889,6 @@ fn mount_options() -> Vec<(MechanicalMount, String)> {
     ]
 }
 
-/// Compact case choices for the guided setup flow; the full editor stays in Case settings.
-#[component]
-pub fn MechanicalSetupBasics() -> Element {
-    rsx! { MechanicalSettings { basics_only: true } }
-}
-
 #[component]
 pub fn MechanicalSettings(
     #[props(default)] basics_only: bool,
@@ -953,12 +899,10 @@ pub fn MechanicalSettings(
     let Some(state) = state else {
         return rsx! {};
     };
-    let (Some(status), Some(dispatch), Some(source), Some(scene), Some(pair)) = (
+    let (Some(status), Some(source), Some(scene)) = (
         state.status.clone(),
-        state.dispatch,
         state.source.clone(),
         state.scene.clone(),
-        state.pair.clone(),
     ) else {
         if basics_only {
             return rsx! { p { role: "status", "Case settings are loading." } };
@@ -969,18 +913,25 @@ pub fn MechanicalSettings(
     let identity = use_memo(use_reactive((&status.identity,), |(identity,)| identity));
     let send = Sender {
         identity: identity.into(),
-        sequence: dispatch.request_sequence,
-        on_request: dispatch.on_request,
+        sequence: status.request_sequence,
+        on_request: status.on_request,
     };
 
     if basics_only {
+        let Some(config) = source.configuration.or(source.preview) else {
+            return rsx! { p { role: "status", "Case settings are loading." } };
+        };
+        let reason = (!status.editable).then(|| "Read-only right now.".to_owned());
         return rsx! {
-            MechanicalBasicsView {
-                configuration: source.configuration,
-                preview: source.preview,
-                editable: status.editable,
-                transport: status.transport,
-                send,
+            section { class: "grid gap-4 border-0 bg-transparent p-0", aria_label: "Basic case setup",
+                SelectField::<MechanicalMount> { label: "Mounting style", aria_label: "Case mounting style", value: config.mount.clone(), disabled_reason: reason.clone(),
+                    options: mount_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMount(v)) }
+                ToggleField { label: "Include a battery", aria_label: "Include wireless battery", checked: config.battery.is_some(),
+                    description: if status.transport == HardwareTransport::Wireless { "For the wireless split." } else { "Choose wireless transport to add a battery." },
+                    disabled_reason: reason.clone().or_else(|| (status.transport != HardwareTransport::Wireless).then(|| "Choose wireless transport to add a battery.".to_owned())),
+                    on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
+                SelectField::<PlateMethod> { label: "Case process", aria_label: "Case fabrication process", value: config.method.clone(), disabled_reason: reason,
+                    options: method_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMethod(v)) }
             }
         };
     }
@@ -1008,13 +959,23 @@ pub fn MechanicalSettings(
         .clone()
         .filter(|_| status.mismatch.is_none())
     else {
+        if let Some(board) = status.mismatch {
+            return rsx! {
+                section { aria_label: "Mechanical stack settings",
+                    div { role: "status", Callout { variant: CalloutVariant::Warning, "Mechanical settings are unavailable while {board} is configured. Switch to that board to edit its stack." } }
+                }
+            };
+        }
         return rsx! {
-            UnconfiguredStackSection {
-                mismatch: status.mismatch,
-                preview: source.preview,
-                editable,
-                banner,
-                send,
+            section { class: "grid gap-3", aria_label: "Mechanical stack settings",
+                h2 { "Case construction" }
+                {banner}
+                if let Some(preview) = source.preview {
+                    StackupPreview { configuration: preview }
+                    p { class: "text-muted-foreground text-sm", "Suggested stack from this board and its switch profiles. Configure to save these settings." }
+                }
+                p { class: "text-muted-foreground text-sm", "Configure a mechanical stack from the current board and represented switch fit profiles." }
+                Button { variant: ButtonVariant::Secondary, disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
             }
         };
     };
@@ -1070,7 +1031,10 @@ pub fn MechanicalSettings(
         };
     }
 
-    let counterpart = pair.counterpart.clone();
+    let counterpart = source.pair_counterpart.clone();
+    let openings = config.openings.clone().unwrap_or_default();
+    let suggested = scene.suggested_mounts.clone();
+    let gasket_supports = scene.gasket_supports.clone();
     rsx! {
         section { class: "grid gap-3 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
             h2 { "Case construction" }
@@ -1080,10 +1044,10 @@ pub fn MechanicalSettings(
                 Button { variant: ButtonVariant::Secondary, disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Retry mounting locations" }
             }
             InspectorSection { title: "Linked halves", default_open: false,
-                if let Some(features) = pair.features.clone().filter(|features| !features.is_empty()) {
+                if let Some(features) = source.pair_features.clone().filter(|features| !features.is_empty()) {
                     PairRowControls { features, editable, send }
-                } else if let Some(options) = pair.link_options.clone().filter(|options| !options.is_empty()) {
-                    PairLinkControls { options, editable, port: pair.projection_port.clone(), snapshot: status.identity.token.0, send }
+                } else if let Some(options) = source.pair_link_options.clone().filter(|options| !options.is_empty()) {
+                    PairLinkControls { options, editable, port: source.pair_port.clone(), snapshot: status.identity.token.0, send }
                 } else {
                     p { class: "text-muted-foreground text-sm", "This half has no mirror pair or link candidates." }
                 }
@@ -1104,7 +1068,7 @@ pub fn MechanicalSettings(
                 }
             }
             InspectorSection { title: "Switch fit profiles", default_open: false,
-                ProfileSection { profiles: source.profiles.clone(), targets: source.profile_targets.clone(), extract: source.extract_profile.clone(), plate_thickness: config.plate_thickness, plate_to_pcb: config.plate_to_pcb, editable, send }
+                ProfileSection { profiles: source.profiles.clone(), targets: source.profile_targets.clone(), extract: state.extract_profile.clone(), plate_thickness: config.plate_thickness, plate_to_pcb: config.plate_to_pcb, editable, send }
             }
             InspectorSection { title: "Manufacturing overrides", default_open: false,
                 ManufacturingSection { targets: source.process_targets.clone(), stabilizers: source.stabilizer_fits.clone(), editable, send }
@@ -1151,23 +1115,63 @@ pub fn MechanicalSettings(
                     }
                 }
             }
-            OpeningsSection { openings: config.openings.clone().unwrap_or_default(), editable, send }
+            InspectorSection { title: "Case openings", default_open: false, badge: openings.len().to_string(),
+                Fields { editable,
+                    Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddOpening), "Add volume" }
+                    for (index, opening) in openings.into_iter().enumerate() {
+                        fieldset { key: "{opening.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
+                            legend { "Volume {index + 1}" }
+                            for (label, field, value) in [("Bottom Z", MechanicalDimension::OpeningBottomZ, opening.z), ("Height", MechanicalDimension::OpeningHeight, opening.height)] {
+                                {dimension(label, field, value, { let id = opening.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: None, field, value }) })}
+                            }
+                            for (point, vertex) in opening.vertices.iter().cloned().enumerate() {
+                                div { key: "{vertex.id}", class: "grid gap-1",
+                                    span { "Vertex {point + 1}" }
+                                    for (label, field, value) in [("X", MechanicalDimension::OpeningPointX, vertex.point.x), ("Y", MechanicalDimension::OpeningPointY, vertex.point.y)] {
+                                        {dimension(label, field, value, { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: Some(vertex_id.clone()), field, value }) })}
+                                    }
+                                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, disabled: opening.vertices.len() <= 3, aria_label: "Remove access opening {index + 1} vertex {point + 1}",
+                                        onclick: { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |_| send.send(MechanicalSettingsPatch::RemoveOpeningVertex { opening_id: id.clone(), vertex_id: vertex_id.clone() }) }, "Remove vertex" }
+                                }
+                            }
+                            if opening.vertices.len() < 3 { Alert { variant: AlertVariant::Destructive, "An opening footprint needs at least three vertices." } }
+                            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Add vertex to volume {index + 1}",
+                                onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::AddOpeningVertex { opening_id: id.clone() }) }, "Add vertex" }
+                            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove volume {index + 1}",
+                                onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveOpening { opening_id: id.clone() }) }, "Remove" }
+                        }
+                    }
+                }
+            }
             if config.mount != MechanicalMount::Gasket {
                 MountSection { collection: MechanicalMountCollection::Suspension, label: "Suspension mounts", mounts: config.mounts.clone(), allow_add: true, editable, send }
             }
             MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.closure_mounts.clone().unwrap_or_default(), allow_add: config.internal_gasket.is_none(), editable, send }
-            SuggestedMountsSection {
-                suggested_mounts: scene.suggested_mounts.clone(),
-                has_internal_gasket: config.internal_gasket.is_some(),
-                editable,
-                send,
+            InspectorSection { title: "Suggested mount locations", default_open: false, badge: suggested.len().to_string(),
+                Fields { editable,
+                    if suggested.is_empty() {
+                        p { class: "text-muted-foreground text-sm", "Resolve the current geometry to see clearance-tested mounting locations." }
+                    } else {
+                        for (index, mount) in suggested.iter().enumerate() { span { key: "{mount.id}", "{index + 1}: X {mount.at.x:.1}, Y {mount.at.y:.1} mm" } }
+                        if config.internal_gasket.is_some() {
+                            Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::AdoptClosurePositions(mounts.clone())) }, "Adopt closure positions" }
+                        } else {
+                            Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::SetMountCollection { collection: MechanicalMountCollection::Suspension, mounts: mounts.clone() }) }, "Adopt suggested mounts" }
+                            Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::AddSuggestedClosureMounts(mounts.clone())) }, "Add suggested closure screws" }
+                        }
+                    }
+                }
             }
             if config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some() {
-                GasketSupportsSection {
-                    gasket_supports: scene.gasket_supports.clone(),
-                    editable,
-                    send,
-                    on_select_layer: state.on_select_layer,
+                InspectorSection { title: "Gasket supports", default_open: false, badge: gasket_supports.len().to_string(),
+                    Fields { editable,
+                        Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::ResetGasketPlacement), "Reset gasket placement" }
+                        p { class: "text-muted-foreground text-sm", "Reset releases manually positioned supports. Closure positions stay fixed." }
+                        for (index, support) in gasket_supports.iter().enumerate() {
+                            Button { key: "{support.id}", variant: ButtonVariant::Ghost, class: "justify-start",
+                                onclick: { let layer = format!("gasket:{}:lower", support.id); move |_| state.on_select_layer.call(layer.clone()) }, "Gasket {index + 1}" }
+                        }
+                    }
                 }
             }
             if let Some(internal) = config.internal_gasket.as_ref() {
@@ -1186,142 +1190,6 @@ pub fn MechanicalSettings(
             if let Some(counterpart) = counterpart {
                 p { class: "text-muted-foreground text-sm", "This half is linked with {counterpart}. Disabling removes that link and disables only this half's mechanical stack; the other half keeps its geometry and settings." }
                 PairMemberRemoval { counterpart, editable, send }
-            }
-        }
-    }
-}
-
-#[component]
-fn MechanicalBasicsView(
-    configuration: Option<Rc<MechanicalConfiguration>>,
-    preview: Option<Rc<MechanicalConfiguration>>,
-    editable: bool,
-    transport: HardwareTransport,
-    send: Sender,
-) -> Element {
-    let Some(config) = configuration.or(preview) else {
-        return rsx! { p { role: "status", "Case settings are loading." } };
-    };
-    let reason = (!editable).then(|| "Read-only right now.".to_owned());
-    rsx! {
-        section { class: "grid gap-4 border-0 bg-transparent p-0", aria_label: "Basic case setup",
-            SelectField::<MechanicalMount> { label: "Mounting style", aria_label: "Case mounting style", value: config.mount.clone(), disabled_reason: reason.clone(),
-                options: mount_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMount(v)) }
-            ToggleField { label: "Include a battery", aria_label: "Include wireless battery", checked: config.battery.is_some(),
-                description: if transport == HardwareTransport::Wireless { "For the wireless split." } else { "Choose wireless transport to add a battery." },
-                disabled_reason: reason.clone().or_else(|| (transport != HardwareTransport::Wireless).then(|| "Choose wireless transport to add a battery.".to_owned())),
-                on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
-            SelectField::<PlateMethod> { label: "Case process", aria_label: "Case fabrication process", value: config.method.clone(), disabled_reason: reason,
-                options: method_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMethod(v)) }
-        }
-    }
-}
-
-#[component]
-fn UnconfiguredStackSection(
-    mismatch: Option<String>,
-    preview: Option<Rc<MechanicalConfiguration>>,
-    editable: bool,
-    banner: Element,
-    send: Sender,
-) -> Element {
-    if let Some(board) = mismatch {
-        return rsx! {
-            section { aria_label: "Mechanical stack settings",
-                div { role: "status", Callout { variant: CalloutVariant::Warning, "Mechanical settings are unavailable while {board} is configured. Switch to that board to edit its stack." } }
-            }
-        };
-    }
-    rsx! {
-        section { class: "grid gap-3", aria_label: "Mechanical stack settings",
-            h2 { "Case construction" }
-            {banner}
-            if let Some(preview) = preview {
-                StackupPreview { configuration: preview }
-                p { class: "text-muted-foreground text-sm", "Suggested stack from this board and its switch profiles. Configure to save these settings." }
-            }
-            p { class: "text-muted-foreground text-sm", "Configure a mechanical stack from the current board and represented switch fit profiles." }
-            Button { variant: ButtonVariant::Secondary, disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
-        }
-    }
-}
-
-#[component]
-fn OpeningsSection(openings: Vec<MechanicalOpening>, editable: bool, send: Sender) -> Element {
-    rsx! {
-        InspectorSection { title: "Case openings", default_open: false, badge: openings.len().to_string(),
-            Fields { editable,
-                Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddOpening), "Add volume" }
-                for (index, opening) in openings.into_iter().enumerate() {
-                    fieldset { key: "{opening.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
-                        legend { "Volume {index + 1}" }
-                        for (label, field, value) in [("Bottom Z", MechanicalDimension::OpeningBottomZ, opening.z), ("Height", MechanicalDimension::OpeningHeight, opening.height)] {
-                            {dimension(label, field, value, { let id = opening.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: None, field, value }) })}
-                        }
-                        for (point, vertex) in opening.vertices.iter().cloned().enumerate() {
-                            div { key: "{vertex.id}", class: "grid gap-1",
-                                span { "Vertex {point + 1}" }
-                                for (label, field, value) in [("X", MechanicalDimension::OpeningPointX, vertex.point.x), ("Y", MechanicalDimension::OpeningPointY, vertex.point.y)] {
-                                    {dimension(label, field, value, { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: Some(vertex_id.clone()), field, value }) })}
-                                }
-                                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, disabled: opening.vertices.len() <= 3, aria_label: "Remove access opening {index + 1} vertex {point + 1}",
-                                    onclick: { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |_| send.send(MechanicalSettingsPatch::RemoveOpeningVertex { opening_id: id.clone(), vertex_id: vertex_id.clone() }) }, "Remove vertex" }
-                            }
-                        }
-                        if opening.vertices.len() < 3 { Alert { variant: AlertVariant::Destructive, "An opening footprint needs at least three vertices." } }
-                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Add vertex to volume {index + 1}",
-                            onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::AddOpeningVertex { opening_id: id.clone() }) }, "Add vertex" }
-                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove volume {index + 1}",
-                            onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveOpening { opening_id: id.clone() }) }, "Remove" }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn SuggestedMountsSection(
-    suggested_mounts: Rc<[Mount]>,
-    has_internal_gasket: bool,
-    editable: bool,
-    send: Sender,
-) -> Element {
-    rsx! {
-        InspectorSection { title: "Suggested mount locations", default_open: false, badge: suggested_mounts.len().to_string(),
-            Fields { editable,
-                if suggested_mounts.is_empty() {
-                    p { class: "text-muted-foreground text-sm", "Resolve the current geometry to see clearance-tested mounting locations." }
-                } else {
-                    for (index, mount) in suggested_mounts.iter().enumerate() { span { key: "{mount.id}", "{index + 1}: X {mount.at.x:.1}, Y {mount.at.y:.1} mm" } }
-                    if has_internal_gasket {
-                        Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested_mounts.to_vec(); move |_| send.send(MechanicalSettingsPatch::AdoptClosurePositions(mounts.clone())) }, "Adopt closure positions" }
-                    } else {
-                        Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested_mounts.to_vec(); move |_| send.send(MechanicalSettingsPatch::SetMountCollection { collection: MechanicalMountCollection::Suspension, mounts: mounts.clone() }) }, "Adopt suggested mounts" }
-                        Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested_mounts.to_vec(); move |_| send.send(MechanicalSettingsPatch::AddSuggestedClosureMounts(mounts.clone())) }, "Add suggested closure screws" }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn GasketSupportsSection(
-    gasket_supports: Rc<[MechanicalGasketSupportRow]>,
-    editable: bool,
-    send: Sender,
-    on_select_layer: EventHandler<String>,
-) -> Element {
-    rsx! {
-        InspectorSection { title: "Gasket supports", default_open: false, badge: gasket_supports.len().to_string(),
-            Fields { editable,
-                Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::ResetGasketPlacement), "Reset gasket placement" }
-                p { class: "text-muted-foreground text-sm", "Reset releases manually positioned supports. Closure positions stay fixed." }
-                for (index, support) in gasket_supports.iter().enumerate() {
-                    Button { key: "{support.id}", variant: ButtonVariant::Ghost, class: "justify-start",
-                        onclick: { let layer = format!("gasket:{}:lower", support.id); move |_| on_select_layer.call(layer.clone()) }, "Gasket {index + 1}" }
-                }
             }
         }
     }

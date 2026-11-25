@@ -1,24 +1,7 @@
 //! Pure accepted-board bounds calculation for the PCB 2D canvas.
 use boardstudio_application::{AcceptedSnapshot, Scope};
-use boardstudio_model::model::Contour;
-use std::{collections::BTreeSet, rc::Rc};
-
-fn accepted_board_contours(snapshot: &AcceptedSnapshot, board_id: &str) -> Rc<[Contour]> {
-    let contours = snapshot
-        .scene
-        .board_contours
-        .iter()
-        .find(|board| board.board_id == board_id)
-        .map(|board| board.contours.as_slice())
-        .unwrap_or_else(|| {
-            if snapshot.document.boards.len() == 1 {
-                snapshot.scene.contours.as_slice()
-            } else {
-                &[]
-            }
-        });
-    Rc::<[Contour]>::from(contours.to_vec())
-}
+use boardstudio_web_ui_model::tree::accepted_board_contours;
+use std::collections::BTreeSet;
 
 pub fn pcb_bounds(snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<(f64, f64, f64, f64)> {
     if snapshot.session_epoch != scope.session_epoch || snapshot.document.id != scope.document_id {
@@ -64,7 +47,7 @@ mod tests {
     use super::*;
     use boardstudio_application::{SessionEpoch, SnapshotToken};
     use boardstudio_model::model::{
-        Board, BoardContours, Part, Pose2, ProjectDoc, SceneDelta, Side, Transform, Vec2,
+        Board, BoardContours, Contour, Part, Pose2, ProjectDoc, SceneDelta, Side, Transform, Vec2,
     };
     use std::sync::Arc;
 

@@ -13,10 +13,8 @@ use crate::outline::{
 use crate::outline_snapping;
 use crate::part_placement::PartPlacementSession;
 use crate::screen_scale::px_to_world;
-use crate::workspace::assembly_3d::{FocusedFindingMarker, LayoutAssemblyViewer};
 use crate::workspace::canvas::{
-    LayoutCanvasScene, SceneHighlights, SceneLayers, SceneSource, SceneViewport, SpacingGhost,
-    snap_origins,
+    LayoutCanvasScene, SceneHighlights, SceneLayers, SceneViewport, SpacingGhost, snap_origins,
 };
 use crate::workspace::canvas_adapter::{LayoutPointer, matrix_snap_parameters};
 use crate::workspace::selection_handlers::layout_owner_is_current;
@@ -35,6 +33,10 @@ use boardstudio_web_ui_model::{
     svg_coordinates::coordinates,
     tree::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner},
 };
+use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::{
+    AssemblyViewer3d, FocusedFindingMarker,
+};
+use boardstudio_web_ui_shared::workbench_actions::WorkbenchActions;
 use boardstudio_web_ui_shared::{
     canvas_surface::{CanvasEventHandlers, SceneBounds, SvgRef},
     findings_inspector::FindingNavigator,
@@ -87,9 +89,12 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
     let focused_keycaps_finding: Option<FocusedFinding> =
         try_use_context::<FindingNavigator>().and_then(|nav| nav.current_focused_finding());
     if layout_assembly_3d() {
+        let on_mounted_module_pick =
+            try_use_context::<WorkbenchActions>().map(|actions| actions.select_module);
         return rsx! {
-            LayoutAssemblyViewer {
+            AssemblyViewer3d {
                 focused_finding: focused_keycaps_finding,
+                on_mounted_module_pick,
             }
         };
     }
@@ -117,11 +122,7 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
         (camera.view_x, camera.view_y, camera.width, camera.height);
     let layer_visibility = &input.store.layers;
     let runtime = input.store.runtime();
-    let canvas_source = SceneSource {
-        document: camera.canvas_source.document.clone(),
-        scene: camera.canvas_source.scene.clone(),
-        board_id: camera.canvas_source.board_id.clone(),
-    };
+    let canvas_source = camera.canvas_source.clone();
     let scene_boards = render_scene_boards(
         &runtime,
         layer_visibility,
@@ -797,37 +798,16 @@ pub(crate) fn use_canvas_selection_state(
             axis_x: state.axis_x,
         });
 
-    let accepted_source = SceneSource {
-        document: camera.accepted_canvas_source.document.clone(),
-        scene: camera.accepted_canvas_source.scene.clone(),
-        board_id: camera.accepted_canvas_source.board_id.clone(),
-    };
-    let canvas_source = SceneSource {
-        document: camera.canvas_source.document.clone(),
-        scene: camera.canvas_source.scene.clone(),
-        board_id: camera.canvas_source.board_id.clone(),
-    };
+    let accepted_source = &camera.accepted_canvas_source;
+    let canvas_source = &camera.canvas_source;
     let transform_matrix_id = selected_tree_context
         .as_ref()
         .filter(|selected| selected.scope == *scope)
-        .and_then(|selected| {
-            let matrix_id = match &selected.context {
-                TreeContext::Matrix { matrix_id }
-                | TreeContext::Row { matrix_id, .. }
-                | TreeContext::Column { matrix_id, .. }
-                | TreeContext::Key { matrix_id, .. } => matrix_id.as_str(),
-                TreeContext::Component {
-                    matrix_id: Some(matrix_id),
-                    ..
-                } => matrix_id.as_str(),
-                _ => return None,
-            };
-            Some(matrix_id.to_owned())
-        });
+        .and_then(|selected| objects::matrix_id_for_context(&selected.context).map(str::to_owned));
     let layout_transform_target = use_memo(use_reactive(
         (
-            &accepted_source,
-            &canvas_source,
+            accepted_source,
+            canvas_source,
             &transform_matrix_id,
             &selected_tree_context,
         ),
@@ -965,11 +945,7 @@ pub(crate) fn use_outline_overlay(
 ) -> OutlineOverlay {
     let adapter = use_context::<SelectionAdapter>();
     let layout_state = use_context::<LayoutWorkspaceState>();
-    let accepted_source = SceneSource {
-        document: camera.accepted_canvas_source.document.clone(),
-        scene: camera.accepted_canvas_source.scene.clone(),
-        board_id: camera.accepted_canvas_source.board_id.clone(),
-    };
+    let accepted_source = &camera.accepted_canvas_source;
     let layout_snap_settings = layout_state.snap_settings();
     let width = camera.width;
     let outline_pitch = {
@@ -978,7 +954,7 @@ pub(crate) fn use_outline_overlay(
             .0
             .unwrap_or(Vec2 { x: 19.05, y: 19.05 })
     };
-    let outline_snap_origins = use_memo(use_reactive((&accepted_source,), |(source,)| {
+    let outline_snap_origins = use_memo(use_reactive((accepted_source,), |(source,)| {
         Rc::new(snap_origins(
             &source.document,
             &source.board_id,

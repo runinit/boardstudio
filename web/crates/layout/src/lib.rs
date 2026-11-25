@@ -26,7 +26,7 @@ pub(crate) use boardstudio_web_runtime::runtime;
 #[cfg(test)]
 pub(crate) use boardstudio_web_runtime::runtime;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use boardstudio_web_ui_model::selection::{self, SelectionAdapter};
+pub(crate) use boardstudio_web_ui_model::selection;
 pub(crate) use boardstudio_web_ui_model::state::*;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_ui_model::svg_coordinates::{coordinates, coordinates_with_scale};
@@ -37,9 +37,9 @@ pub use boardstudio_web_layout_core::{
     layout_align_logic, layout_rail_tool, layout_selection_kind, layout_toolbar_logic,
     matrix_preset_logic, matrix_relations, matrix_setup_logic, matrix_transform_lifecycle,
     matrix_transform_operation, mirror_existing_half, mirror_links, mirrored_pair_geometry,
-    mirrored_pair_lifecycle, outline_settings, part_rail, screen_scale, setup_guide_state,
-    tree_projection_logic,
+    mirrored_pair_lifecycle, outline_settings, part_rail, screen_scale, tree_projection_logic,
 };
+#[cfg(test)]
 mod findings_return;
 pub mod outline;
 
@@ -49,10 +49,6 @@ pub mod board_inspector;
 pub mod component_dispatch;
 #[cfg(target_arch = "wasm32")]
 pub mod inspector;
-#[cfg(target_arch = "wasm32")]
-pub mod layout_findings;
-#[cfg(target_arch = "wasm32")]
-pub mod layout_findings_state;
 #[cfg(target_arch = "wasm32")]
 pub mod layout_key_selection_actions;
 #[cfg(target_arch = "wasm32")]

@@ -1,13 +1,13 @@
 //! Case Objects tree, visibility/color actions, and tree admission helpers.
 use super::CaseWorkspaceState;
 use crate::case_display::{is_visible, preference_ids};
-use crate::case_selection::{SelectedPartSummary, selected_part_summary};
+use crate::case_selection::selected_part_summary;
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{BodySelection, CaseDisplay, CaseSelection};
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::{MechanicalGasketSupport, ProjectDoc};
 use boardstudio_web_ui_model::{
-    AppStore, ScopedOwner, Workspace,
+    AppStore, Workspace,
     selection::{self, SelectionAdapter},
     tree::TreeSelectRequest,
 };
@@ -39,12 +39,6 @@ pub(super) enum TreeAction {
         scope: Scope,
         layer_id: String,
     },
-    SelectGaskets {
-        scope: Scope,
-    },
-    SelectPcb {
-        scope: Scope,
-    },
 }
 
 #[derive(Clone)]
@@ -59,15 +53,6 @@ pub(super) enum DisplayAction {
     ToggleVisibility,
     SetColor(String),
     ResetColor,
-}
-
-#[derive(Clone)]
-pub(super) struct Admission {
-    pub(super) store: AppStore,
-    pub(super) runtime: Rc<Runtime>,
-    pub(super) adapter: SelectionAdapter,
-    pub(super) case_state: CaseWorkspaceState,
-    pub(super) owner: ScopedOwner,
 }
 
 pub(super) struct ObjectsInput<'a> {
@@ -235,8 +220,9 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
                     expanded: Some(open),
                     selectable: true,
                     selected: active_layer == "gaskets",
-                    action: Some(TreeAction::SelectGaskets {
+                    action: Some(TreeAction::SelectLayer {
                         scope: scope.clone(),
+                        layer_id: "gaskets".into(),
                     }),
                     part_context: None,
                     visibility_id: Some("gaskets".into()),
@@ -300,8 +286,9 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
             expanded: Some(pcb_open),
             selectable: true,
             selected: active_layer == "pcb",
-            action: Some(TreeAction::SelectPcb {
+            action: Some(TreeAction::SelectLayer {
                 scope: scope.clone(),
+                layer_id: "pcb".into(),
             }),
             part_context: None,
             visibility_id: Some("pcb".into()),
@@ -383,7 +370,7 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
                                         class: if sel { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-2 rounded-[3px] border-primary bg-selected px-1.5 text-left text-selected-foreground" } else { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-2 rounded-[3px] border-transparent bg-transparent px-1.5 text-left hover:bg-accent" },
                                         onclick: move |_| {
                                             if let Some(a) = ra_c.clone() { on_action.call(a); }
-                                            if let Some(r) = pr_c.clone() { on_action.call(TreeAction::SelectPcb { scope: sc_c.clone() }); on_select.call(r); }
+                                            if let Some(r) = pr_c.clone() { on_action.call(TreeAction::SelectLayer { scope: sc_c.clone(), layer_id: "pcb".into() }); on_select.call(r); }
                                             if matches!(ra_c.as_ref(), Some(TreeAction::SelectAssembly { .. })) && toggle_scope.read().contains(&rk_c) { toggle_tree(toggle_scope, &rk_c); }
                                         },
                                         span { class: "min-w-0 truncate text-base text-foreground", "{row.label}" }
@@ -407,38 +394,34 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
                 }
             }
             footer { class: "grid gap-1 border-t border-border p-2.5 text-sm", "aria-label": "Current selection",
-                strong { {sel_summary.as_ref().map_or(board.name.as_str(), SelectedPartSummary::title_str)} }
-                span { class: "text-muted-foreground", {sel_summary.as_ref().map_or("Case", SelectedPartSummary::breadcrumb_str)} }
+                strong { {sel_summary.as_ref().map_or(board.name.as_str(), |s| s.title.as_str())} }
+                span { class: "text-muted-foreground", {sel_summary.as_ref().map_or("Case", |s| s.breadcrumb.as_str())} }
             }
         }
     }
 }
 
-trait SelectedPartSummaryExt {
-    fn title_str(&self) -> &str;
-    fn breadcrumb_str(&self) -> &str;
-}
-
-impl SelectedPartSummaryExt for SelectedPartSummary {
-    fn title_str(&self) -> &str {
-        &self.title
+fn live_case_snapshot(
+    store: AppStore,
+    runtime: &Runtime,
+) -> Option<(Scope, boardstudio_application::AcceptedSnapshot)> {
+    if *store.workspace.peek() != Workspace::Case {
+        return None;
     }
-    fn breadcrumb_str(&self) -> &str {
-        &self.breadcrumb
+    let model = runtime.model();
+    let scope = runtime.scope()?;
+    if !store.instance_selection.is_current(&model) {
+        return None;
     }
-}
-
-fn validate_owner(owner: &Admission) -> Option<boardstudio_application::AcceptedSnapshot> {
-    let model = owner.runtime.model();
-    if !owner.owner.matches_model(
-        &model,
-        owner.runtime.scope().as_ref(),
-        Some(Workspace::Case),
-    ) || !owner.store.instance_selection.is_current(&model)
+    let snap = model.accepted?;
+    if scope.document_id != snap.document.id
+        || scope.session_epoch != snap.session_epoch
+        || scope.board_id != model.active_board_id
+        || scope.instance_id != model.active_instance_id
     {
         return None;
     }
-    model.accepted
+    Some((scope, snap))
 }
 
 fn root_exists(doc: &ProjectDoc, board_id: &str, instance_id: Option<&str>) -> bool {
@@ -453,57 +436,27 @@ fn root_exists(doc: &ProjectDoc, board_id: &str, instance_id: Option<&str>) -> b
     }
 }
 
-/// Build the tree/inspector admission owner from live state at call time so the
-/// stable `use_callback` handlers never pin a stale snapshot. The per-action
-/// checks in `apply_tree_action`/`apply_display_request` still validate the
-/// action against the live document.
-fn live_owner(store: AppStore, runtime: &Rc<Runtime>) -> Option<ScopedOwner> {
-    if let Some(snapshot) = store.peek_accepted_snapshot()
-        && let Some(scope) = (*store.scope.peek()).clone()
-    {
-        return Some(ScopedOwner::capture(&snapshot, scope).with_workspace(Workspace::Case));
-    }
-    let model = runtime.model();
-    let snapshot = model.accepted.as_ref()?;
-    let scope = runtime.scope()?;
-    Some(ScopedOwner::capture(snapshot, scope).with_workspace(Workspace::Case))
-}
-
-pub(super) fn live_admission(
+pub(super) fn apply_tree_action(
+    action: TreeAction,
     store: AppStore,
     runtime: &Rc<Runtime>,
     adapter: &SelectionAdapter,
     case_state: CaseWorkspaceState,
-) -> Option<Admission> {
-    live_owner(store, runtime).map(|owner| Admission {
-        store,
-        runtime: runtime.clone(),
-        adapter: adapter.clone(),
-        case_state,
-        owner,
-    })
-}
-
-pub(super) fn apply_tree_action(
-    action: TreeAction,
-    owner: &Admission,
     on_navigate: EventHandler<(Scope, String, Option<String>)>,
 ) {
+    let Some((live_scope, snap)) = live_case_snapshot(store, runtime) else {
+        return;
+    };
     let action_scope = match &action {
         TreeAction::SelectAssembly { scope, .. }
         | TreeAction::NavigateAssembly { scope, .. }
         | TreeAction::SelectBody { scope, .. }
-        | TreeAction::SelectLayer { scope, .. }
-        | TreeAction::SelectGaskets { scope }
-        | TreeAction::SelectPcb { scope } => scope,
+        | TreeAction::SelectLayer { scope, .. } => scope,
     };
-    if action_scope != &owner.owner.scope {
+    if action_scope != &live_scope {
         return;
     }
-    let Some(snap) = validate_owner(owner) else {
-        return;
-    };
-    let mut cs = owner.case_state.selection();
+    let mut cs = case_state.selection();
     match action {
         TreeAction::SelectAssembly {
             scope,
@@ -511,7 +464,7 @@ pub(super) fn apply_tree_action(
             instance_id,
         } if root_exists(&snap.document, &board_id, instance_id.as_deref()) => {
             cs.layer.set(None);
-            selection::clear_selection(&owner.runtime, &owner.adapter);
+            selection::clear_selection(runtime, adapter);
             on_navigate.call((scope, board_id, instance_id));
         }
         TreeAction::NavigateAssembly {
@@ -531,45 +484,38 @@ pub(super) fn apply_tree_action(
             cs.body.set(Some(BodySelection { scope, body_id }));
         }
         TreeAction::SelectLayer { scope, layer_id } => {
-            let ok = owner.runtime.cad_scene().is_some_and(|s| {
-                crate::case_generation_lifecycle::same_owner_completed_scene_for_display(
-                    s.exact, &s.scope, &scope,
-                ) && if layer_id.starts_with("gasket:") {
-                    s.result.bodies.iter().any(|b| b.id == layer_id)
-                } else {
-                    s.mechanical
-                        .as_ref()
-                        .is_some_and(|a| a.stack.iter().any(|l| l.id == layer_id))
-                }
-            });
+            let ok = layer_id == "pcb"
+                || runtime.cad_scene().is_some_and(|s| {
+                    crate::case_generation_lifecycle::same_owner_completed_scene_for_display(
+                        s.exact, &s.scope, &scope,
+                    ) && if layer_id == "gaskets" {
+                        s.mechanical
+                            .as_ref()
+                            .is_some_and(|a| !a.gasket_supports.is_empty())
+                    } else if layer_id.starts_with("gasket:") {
+                        s.result.bodies.iter().any(|b| b.id == layer_id)
+                    } else {
+                        s.mechanical
+                            .as_ref()
+                            .is_some_and(|a| a.stack.iter().any(|l| l.id == layer_id))
+                    }
+                });
             if ok {
                 cs.select_layer(scope, layer_id);
-                selection::clear_selection(&owner.runtime, &owner.adapter);
+                selection::clear_selection(runtime, adapter);
             }
-        }
-        TreeAction::SelectGaskets { scope } => {
-            if owner.runtime.cad_scene().is_some_and(|s| {
-                crate::case_generation_lifecycle::same_owner_completed_scene_for_display(
-                    s.exact, &s.scope, &scope,
-                ) && s
-                    .mechanical
-                    .as_ref()
-                    .is_some_and(|a| !a.gasket_supports.is_empty())
-            }) {
-                cs.select_layer(scope, "gaskets".into());
-                selection::clear_selection(&owner.runtime, &owner.adapter);
-            }
-        }
-        TreeAction::SelectPcb { scope } => {
-            cs.select_layer(scope, "pcb".into());
-            selection::clear_selection(&owner.runtime, &owner.adapter);
         }
         _ => {}
     }
 }
 
-pub(super) fn apply_display_request(request: DisplayRequest, owner: &Admission) {
-    let Some(snap) = validate_owner(owner) else {
+pub(super) fn apply_display_request(
+    request: DisplayRequest,
+    store: AppStore,
+    runtime: &Runtime,
+    case_state: CaseWorkspaceState,
+) {
+    let Some((_, snap)) = live_case_snapshot(store, runtime) else {
         return;
     };
     if request.target_scope.session_epoch != snap.session_epoch
@@ -582,7 +528,7 @@ pub(super) fn apply_display_request(request: DisplayRequest, owner: &Admission) 
     {
         return;
     }
-    let cs = owner.case_state.selection();
+    let cs = case_state.selection();
     let mut display = cs.display_value(&request.target_scope);
     match request.action {
         DisplayAction::ToggleVisibility => toggle_visibility_value(&mut display, &request.id),

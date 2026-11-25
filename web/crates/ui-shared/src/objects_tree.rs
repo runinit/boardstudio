@@ -13,13 +13,7 @@ use crate::ui::{
     toggle_group::{ToggleGroup, ToggleItem},
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
 };
-use boardstudio_application::{
-    AcceptedSnapshot, Durability, EditResolver, Lifecycle, ReadModel, Resolution, Scope,
-    SelectionMode, SessionEpoch, SnapshotToken,
-};
-use boardstudio_model::model::{
-    Board, CornerStyle, EditOperation, Operation, OutlineFeature, OutlineSettings,
-};
+use boardstudio_application::{ReadModel, Scope, SelectionMode, SessionEpoch};
 use boardstudio_web_ui_model::{
     Workspace, selection,
     state::WorkspaceState,
@@ -30,157 +24,6 @@ use boardstudio_web_ui_model::{
 };
 use dioxus::prelude::*;
 use std::{collections::BTreeSet, rc::Rc};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BoardCreateOwner {
-    pub scope: Scope,
-    pub token: SnapshotToken,
-    pub revision: u64,
-    pub generation: u64,
-    pub workspace: Workspace,
-}
-
-fn reference_outline_settings() -> OutlineSettings {
-    OutlineSettings {
-        corners: CornerStyle::Fillet,
-        size: 2.0,
-        bridge_width: 10.0,
-        repair: None,
-    }
-}
-
-fn add_board_resolver(board_id: String, outline_id: String) -> EditResolver {
-    EditResolver::new("layout-add-board", move |accepted: &AcceptedSnapshot| {
-        let document = &accepted.document;
-        if document.boards.iter().any(|board| board.id == board_id)
-            || document
-                .outline
-                .iter()
-                .any(|feature| feature.id() == outline_id)
-        {
-            return Resolution::Retire("The new board identity is already in use.".into());
-        }
-        let mut replacement = document.as_ref().clone();
-        replacement.boards.push(Board {
-            id: board_id.clone(),
-            name: format!("Board {}", replacement.boards.len() + 1),
-            outline_ids: vec![outline_id.clone()],
-            part_ids: Vec::new(),
-            net_ids: Vec::new(),
-            thickness: 1.6,
-            traces: Vec::new(),
-            vias: Vec::new(),
-        });
-        replacement.outline.push(OutlineFeature::PartEnvelope {
-            id: outline_id.clone(),
-            settings: reference_outline_settings(),
-            connections: Vec::new(),
-            part_ids: Vec::new(),
-            margin: 4.0,
-            operation: Operation::Add,
-        });
-        Resolution::submit(
-            vec![board_id.clone(), outline_id.clone()],
-            EditOperation::ReplaceDocument {
-                document: Box::new(replacement),
-            },
-        )
-    })
-}
-
-fn board_source(runtime: &Runtime, workspace: Workspace) -> Option<BoardCreateOwner> {
-    if !matches!(
-        workspace,
-        Workspace::Layout | Workspace::Pcb | Workspace::Keymap | Workspace::Keycaps
-    ) {
-        return None;
-    }
-    let model = runtime.model();
-    let snapshot = model.accepted.as_ref()?;
-    let scope = runtime.scope()?;
-    let durability_ready = matches!(
-        model.durability,
-        Durability::Saved { revision } | Durability::Saving { revision }
-            if revision == snapshot.document.revision
-    );
-    if model.lifecycle != Lifecycle::Ready
-        || !durability_ready
-        || model.gesture.is_some()
-        || model.display_preview.is_some()
-        || snapshot.session_epoch != scope.session_epoch
-        || snapshot.document.id != scope.document_id
-        || !snapshot
-            .document
-            .boards
-            .iter()
-            .any(|board| board.id == scope.board_id)
-    {
-        return None;
-    }
-    Some(BoardCreateOwner {
-        generation: scope.scope_epoch,
-        scope,
-        token: snapshot.token,
-        revision: snapshot.document.revision,
-        workspace,
-    })
-}
-
-/// Direct board-add action replacing `BoardSetupMount`.
-pub fn use_board_add_action(
-    runtime: Rc<Runtime>,
-    workspace: Signal<Workspace>,
-    on_navigate: EventHandler<(Scope, String, Option<String>)>,
-) -> (Option<BoardCreateOwner>, EventHandler<BoardCreateOwner>) {
-    let owner = board_source(&runtime, workspace());
-    let on_add = use_callback({
-        let runtime = runtime.clone();
-        move |owner: BoardCreateOwner| {
-            if board_source(&runtime, workspace()).as_ref() != Some(&owner) {
-                return;
-            }
-            let model = runtime.model();
-            let Some(snapshot) = model.accepted.as_ref() else {
-                return;
-            };
-            let operation = runtime.operation();
-            let mut suffix = operation.0;
-            let (board_id, outline_id) = loop {
-                let board_id = format!("board-{suffix}");
-                let outline_id = format!("board-outline-{suffix}");
-                if !snapshot
-                    .document
-                    .boards
-                    .iter()
-                    .any(|board| board.id == board_id)
-                    && !snapshot
-                        .document
-                        .outline
-                        .iter()
-                        .any(|feature| feature.id() == outline_id)
-                {
-                    break (board_id, outline_id);
-                }
-                let Some(next) = suffix.checked_add(1) else {
-                    return;
-                };
-                suffix = next;
-            };
-            if let Ok(snapshot) = runtime.commit(
-                "layout-add-board",
-                add_board_resolver(board_id.clone(), outline_id),
-            ) && snapshot
-                .document
-                .boards
-                .iter()
-                .any(|board| board.id == board_id)
-            {
-                on_navigate.call((owner.scope.clone(), board_id, None));
-            }
-        }
-    });
-    (owner, on_add)
-}
 
 pub fn stored_object_view() -> bool {
     web_sys::window()
@@ -241,10 +84,14 @@ fn expanded_for_render(
     stored: &StoredExpansion,
     scope: &DisclosureScope,
     defaults: &BTreeSet<String>,
+    extra: Option<&BTreeSet<String>>,
 ) -> BTreeSet<String> {
     let mut current = defaults.clone();
     if &stored.0 == scope {
         current.extend(stored.1.iter().cloned());
+    }
+    if let Some(extra) = extra {
+        current.extend(extra.iter().cloned());
     }
     current
 }
@@ -253,19 +100,26 @@ fn toggle_tree(
     mut expanded: Signal<StoredExpansion>,
     scope: &DisclosureScope,
     defaults: &BTreeSet<String>,
+    extra: Option<&BTreeSet<String>>,
+    on_toggle_extra: Option<EventHandler<()>>,
     id: &str,
 ) {
-    let mut current = expanded_for_render(&expanded.peek(), scope, defaults);
+    let mut current = expanded_for_render(&expanded.peek(), scope, defaults, extra);
     if !current.remove(id) {
         current.insert(id.to_owned());
     }
     expanded.set((scope.clone(), current));
+    if let Some(cb) = on_toggle_extra {
+        cb.call(());
+    }
 }
 
 #[derive(Clone, Copy)]
 struct RowHandlers {
     on_select: EventHandler<TreeSelectRequest>,
     on_navigate: EventHandler<(Scope, String, Option<String>)>,
+    on_row_selected: Option<EventHandler<(Scope, TreeContext)>>,
+    on_toggle_extra: Option<EventHandler<()>>,
     expanded: Signal<StoredExpansion>,
 }
 
@@ -276,6 +130,7 @@ fn activate_row(
     handlers: RowHandlers,
     disclosure_scope: &DisclosureScope,
     defaults: &BTreeSet<String>,
+    extra: Option<&BTreeSet<String>>,
 ) {
     if let Some(context) = item.context.clone() {
         if let Some(scope) = scope {
@@ -286,21 +141,38 @@ fn activate_row(
                 return;
             }
             handlers.on_select.call(TreeSelectRequest {
-                scope,
-                context,
+                scope: scope.clone(),
+                context: context.clone(),
                 mode: SelectionMode::Replace,
                 activate_outline,
             });
+            if let Some(cb) = handlers.on_row_selected {
+                cb.call((scope, context));
+            }
         }
         if item.kind == TreeKind::Board && item.expanded != Some(true) {
-            toggle_tree(handlers.expanded, disclosure_scope, defaults, &item.id);
+            toggle_tree(
+                handlers.expanded,
+                disclosure_scope,
+                defaults,
+                extra,
+                handlers.on_toggle_extra,
+                &item.id,
+            );
         }
     } else if item.expandable {
-        toggle_tree(handlers.expanded, disclosure_scope, defaults, &item.id);
+        toggle_tree(
+            handlers.expanded,
+            disclosure_scope,
+            defaults,
+            extra,
+            handlers.on_toggle_extra,
+            &item.id,
+        );
     }
 }
 
-/// Shared read/select/nudge/board-add Objects tree for Keycaps and PCB.
+/// Shared read/select/nudge/board-add Objects tree for Layout, Export, Keycaps, and PCB.
 #[component]
 pub fn SharedObjectsTree(
     selected_context: Signal<Option<ScopedTreeContext>>,
@@ -310,6 +182,9 @@ pub fn SharedObjectsTree(
     #[props(default)] top_slot: Option<Element>,
     #[props(default)] placement_error: Option<String>,
     #[props(default)] hide_tree: bool,
+    #[props(default)] extra_expanded: Option<BTreeSet<String>>,
+    #[props(default)] on_toggle_extra: Option<EventHandler<()>>,
+    #[props(default)] on_row_selected: Option<EventHandler<(Scope, TreeContext)>>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let workspace = use_context::<WorkspaceState>().0;
@@ -359,7 +234,12 @@ pub fn SharedObjectsTree(
         board_id.clone(),
     );
     let expanded = use_signal(|| (disclosure_scope.clone(), defaults.clone()));
-    let current_expanded = expanded_for_render(&expanded.read(), &disclosure_scope, &defaults);
+    let current_expanded = expanded_for_render(
+        &expanded.read(),
+        &disclosure_scope,
+        &defaults,
+        extra_expanded.as_ref(),
+    );
     let instances: Vec<_> = document
         .hardware
         .as_ref()
@@ -441,6 +321,7 @@ pub fn SharedObjectsTree(
     let selection_count = model.selected_part_ids.len();
     let disclosure_scope_rc = Rc::new(disclosure_scope);
     let defaults_rc = Rc::new(defaults);
+    let extra_rc = Rc::new(extra_expanded);
     rsx! {
         aside { class: "relative flex min-h-0 min-w-0 flex-1 flex-col bg-card [&>header]:hidden", "aria-label": "Objects",
             onkeydown: stop_space_pan,
@@ -512,10 +393,13 @@ pub fn SharedObjectsTree(
                                 let keyboard_item = item.clone();
                                 let ds_toggle = disclosure_scope_rc.clone();
                                 let df_toggle = defaults_rc.clone();
+                                let ex_toggle = extra_rc.clone();
                                 let ds_click = disclosure_scope_rc.clone();
                                 let df_click = defaults_rc.clone();
+                                let ex_click = extra_rc.clone();
                                 let ds_key = disclosure_scope_rc.clone();
                                 let df_key = defaults_rc.clone();
+                                let ex_key = extra_rc.clone();
                                 let disclosure_label = format!(
                                     "{} {}",
                                     if item.expanded == Some(true) { "Collapse" } else { "Expand" },
@@ -552,6 +436,7 @@ pub fn SharedObjectsTree(
                                                         let toggle_item = toggle_item.clone();
                                                         let ds = ds_toggle.clone();
                                                         let df = df_toggle.clone();
+                                                        let ex = ex_toggle.clone();
                                                         rsx! {
                                                             Button {
                                                                 attributes,
@@ -560,7 +445,7 @@ pub fn SharedObjectsTree(
                                                                 class: "min-h-11 min-w-11",
                                                                 aria_label: disclosure_label.clone(),
                                                                 aria_expanded: is_expanded,
-                                                                onclick: move |_| toggle_tree(expanded, &ds, &df, &toggle_item.id),
+                                                                onclick: move |_| toggle_tree(expanded, &ds, &df, ex.as_ref().as_ref(), on_toggle_extra, &toggle_item.id),
                                                                 size: ButtonSize::IconSm,
                                                                 ChevronDown { class: if is_expanded { "size-4" } else { "size-4 -rotate-90" } }
                                                             }
@@ -577,15 +462,15 @@ pub fn SharedObjectsTree(
                                             id: "{tree_item_id}",
                                             class: if selected { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-[9px] rounded-[3px] border-primary bg-selected px-[5px] text-left text-selected-foreground [&_span]:text-selected-foreground" } else { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-[9px] rounded-[3px] border-transparent bg-transparent px-[5px] text-left hover:bg-accent" },
                                             onclick: move |_| {
-                                                let handlers = RowHandlers { on_select, on_navigate, expanded };
-                                                activate_row(&select_item, click_scope.clone(), activate_outline, handlers, &ds_click, &df_click);
+                                                let handlers = RowHandlers { on_select, on_navigate, on_row_selected, on_toggle_extra, expanded };
+                                                activate_row(&select_item, click_scope.clone(), activate_outline, handlers, &ds_click, &df_click, ex_click.as_ref().as_ref());
                                             },
                                             onkeydown: move |event: KeyboardEvent| {
                                                 let key = event.data().key().to_string();
                                                 if key == "Enter" || key == " " {
                                                     event.prevent_default();
-                                                    let handlers = RowHandlers { on_select, on_navigate, expanded };
-                                                    activate_row(&keyboard_item, key_scope.clone(), activate_outline, handlers, &ds_key, &df_key);
+                                                    let handlers = RowHandlers { on_select, on_navigate, on_row_selected, on_toggle_extra, expanded };
+                                                    activate_row(&keyboard_item, key_scope.clone(), activate_outline, handlers, &ds_key, &df_key, ex_key.as_ref().as_ref());
                                                 } else if let Some((dx, dy)) = match key.as_str() {
                                                     "ArrowLeft" => Some((-1, 0)),
                                                     "ArrowRight" => Some((1, 0)),

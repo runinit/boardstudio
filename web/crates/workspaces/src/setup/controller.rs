@@ -12,8 +12,6 @@ use super::guide_ui::{
 #[cfg(target_arch = "wasm32")]
 use super::project_name::{SetupProjectNameEdit, use_setup_project_name};
 #[cfg(target_arch = "wasm32")]
-use crate::runtime::Runtime;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_application::{EditResolver, Resolution, SelectionMode, SessionEpoch};
 #[cfg(target_arch = "wasm32")]
 use boardstudio_core_mechanical::electrical::materialize;
@@ -22,14 +20,14 @@ use boardstudio_model::model::EditOperation;
 #[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_model::{
     selection::SelectionAdapter,
-    setup_guide::{GuideReveal, SetupGuidePreferencesSignal, stage_statuses},
+    setup_guide::{GuideReveal, SetupGuidePreferencesSignal, stage_readiness},
     state::{SetupGuideRequest, WorkspaceState},
     use_app_store,
     wiring::PcbWiringResolution,
 };
 #[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_shared::{
-    panels::{PanelSettings, WorkspacePanelSettings},
+    panels::WorkspacePanelSettings,
     pcb_wiring::SharedPcbWiring,
     ui::{
         button::{Button, ButtonVariant},
@@ -64,194 +62,28 @@ pub fn active_guide_preferences(
 }
 
 #[cfg(target_arch = "wasm32")]
-#[derive(Clone, Copy)]
-pub struct SetupWorkspaceState {
-    guide_preferences: Signal<Option<SetupGuidePreferences>>,
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn use_setup_workspace_state(
-    runtime: Rc<Runtime>,
-    mut created_req: Signal<Option<SetupGuideRequest>>,
-    objects_open: Signal<bool>,
-    inspect_open: Signal<bool>,
-    objects_settings: Signal<PanelSettings>,
-    inspector_settings: Signal<PanelSettings>,
-) -> SetupWorkspaceState {
-    let fallback_prefs = use_signal(|| None::<SetupGuidePreferences>);
-    let mut guide_prefs = try_use_context::<SetupGuidePreferencesSignal>()
-        .map(|sig| sig.0)
-        .unwrap_or(fallback_prefs);
-    use_context_provider(|| SetupGuidePreferencesSignal(guide_prefs));
-    let created = created_req();
-    let store = use_app_store();
-    let _ = store.snapshot_meta.read();
-    let project_id = store
-        .document
-        .read()
-        .as_ref()
-        .map(|doc| doc.id.clone())
-        .or_else(|| {
-            runtime
-                .model()
-                .accepted
-                .as_ref()
-                .map(|s| s.document.id.clone())
-        });
-    let mut workspace = use_context::<WorkspaceState>().0;
-    let consumed = use_hook(|| Rc::new(RefCell::new(BTreeSet::<String>::new())));
-    use_effect(use_reactive!(|project_id, created| {
-        let Some(pid) = project_id.as_ref() else {
-            return;
-        };
-        if let Some(req) = created.as_ref().filter(|r| r.project_id == *pid) {
-            if consumed.borrow_mut().insert(req.request_id.clone()) {
-                let stage = if req.start_at_project {
-                    SetupGuideStage::Project
-                } else {
-                    guide_prefs()
-                        .filter(|p| p.project_id == *pid)
-                        .map(|p| p.current_stage)
-                        .unwrap_or_else(|| read_preferences(pid).current_stage)
-                };
-                let next = SetupGuidePreferences {
-                    project_id: pid.clone(),
-                    open: true,
-                    current_stage: stage,
-                };
-                write_preferences(&next);
-                guide_prefs.set(Some(next));
-                if req.start_at_project {
-                    workspace.set(Workspace::Layout);
-                }
-                reveal_panels(
-                    GuideReveal::Guide,
-                    objects_open,
-                    inspect_open,
-                    objects_settings,
-                    inspector_settings,
-                );
-                created_req.set(None);
-            }
-        } else if guide_prefs().as_ref().is_none_or(|p| p.project_id != *pid) {
-            let prefs = read_preferences(pid);
-            if prefs.open {
-                reveal_panels(
-                    GuideReveal::Guide,
-                    objects_open,
-                    inspect_open,
-                    objects_settings,
-                    inspector_settings,
-                );
-            }
-            write_preferences(&prefs);
-            guide_prefs.set(Some(prefs));
-        }
-    }));
-    SetupWorkspaceState {
-        guide_preferences: guide_prefs,
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl SetupWorkspaceState {
-    pub fn guide_preferences(self) -> Signal<Option<SetupGuidePreferences>> {
-        self.guide_preferences
-    }
-
-    pub fn set_guide_preferences(&self, p: Option<SetupGuidePreferences>) {
-        if let Some(prefs) = p.as_ref() {
-            write_preferences(prefs);
-        }
-        let mut s = self.guide_preferences;
-        s.set(p);
-    }
-
-    pub fn update_guide_stage(&self, project_id: &str, stage: SetupGuideStage) -> bool {
-        let Some(mut p) = self
-            .guide_preferences
-            .read()
-            .clone()
-            .filter(|p| p.project_id == project_id)
-        else {
-            return false;
-        };
-        p.current_stage = stage;
-        p.open = true;
-        self.set_guide_preferences(Some(p));
-        true
-    }
-
-    pub fn dismiss_guide(&self, project_id: &str) {
-        let Some(mut p) = self
-            .guide_preferences
-            .peek()
-            .as_ref()
-            .filter(|p| p.project_id == project_id)
-            .cloned()
-        else {
-            return;
-        };
-        p.open = false;
-        self.set_guide_preferences(Some(p));
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone)]
-pub struct SetupGuideControllerInput {
+pub struct SetupGuideChromeInput {
     pub created_request: Signal<Option<SetupGuideRequest>>,
     pub requested_workspace_panel: Signal<Option<Workspace>>,
     pub hide_for_layout_overlay: bool,
     pub hide_for_controller_picker: bool,
-    pub has_matrix: bool,
     pub matrix_count: usize,
     pub can_open_matrix_setup: bool,
     pub placing_matrix: bool,
     pub on_open_matrix_setup: EventHandler<()>,
-}
-
-#[cfg(target_arch = "wasm32")]
-#[derive(Clone, Default)]
-pub struct SetupGuideFeaturePanels {
     pub project_controls: Option<Element>,
     pub matrix_setup: Option<Element>,
     pub case_basics: Option<Element>,
     pub full_case_settings_panel: Option<Element>,
     pub controller_picker: Option<Element>,
-    pub has_matrix: bool,
-    pub on_open_matrix_setup: Option<EventHandler<()>>,
     pub on_choose_controller: Option<EventHandler<()>>,
     pub hardware_split: bool,
     pub hardware_wired: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
-#[derive(Clone)]
-pub struct SetupGuideController {
-    pub active: bool,
-    pub project_stage_active: bool,
-    pub full_case_settings: Signal<bool>,
-    pub preferences: Signal<Option<SetupGuidePreferences>>,
-    pub state: SetupWorkspaceState,
-    pub setup_wiring_error: Signal<Option<String>>,
-    guide: Option<SetupGuidePreferences>,
-    active_workspace: Workspace,
-    has_matrix: bool,
-    guide_stage_readiness: [bool; 5],
-    guide_stage_detail: String,
-    name_value: String,
-    name_failure: Option<String>,
-    on_name_change: Callback<String>,
-    on_name_commit: Callback<()>,
-    on_stage_change: EventHandler<SetupGuideStage>,
-    on_open_workspace: EventHandler<Workspace>,
-    on_dismiss: EventHandler<()>,
-    on_finish: EventHandler<()>,
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn use_setup_guide_controller(input: SetupGuideControllerInput) -> SetupGuideController {
+pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots {
     let store = use_app_store();
     let runtime = store.runtime();
     let adapter = use_context::<SelectionAdapter>();
@@ -262,19 +94,100 @@ pub fn use_setup_guide_controller(input: SetupGuideControllerInput) -> SetupGuid
     let objects_panel_settings = panel_settings.objects;
     let inspector_panel_settings = panel_settings.inspector;
 
-    let setup_state = use_setup_workspace_state(
-        runtime.clone(),
-        input.created_request,
-        objects_open,
-        inspect_open,
-        objects_panel_settings,
-        inspector_panel_settings,
-    );
+    let fallback_prefs = use_signal(|| None::<SetupGuidePreferences>);
+    let mut guide_preferences = try_use_context::<SetupGuidePreferencesSignal>()
+        .map(|sig| sig.0)
+        .unwrap_or(fallback_prefs);
+    use_context_provider(|| SetupGuidePreferencesSignal(guide_preferences));
+    let mut created_req = input.created_request;
+    let created = created_req();
+    let _ = store.snapshot_meta.read();
+    let _ = store.document.read();
+    let _ = store.scene.read();
+    let snapshot = store.accepted_snapshot();
+    let resolved_document = store
+        .resolved_document
+        .read()
+        .as_ref()
+        .map(|doc| doc.0.clone());
+    let model = runtime.model();
+    let mut workspace = use_context::<WorkspaceState>().0;
+    let active_workspace = workspace();
+    let (project_id, session_epoch, document_name, board_id) = match (&snapshot, &resolved_document)
+    {
+        (Some(snap), Some(doc)) => (
+            doc.id.clone(),
+            snap.session_epoch,
+            doc.name.clone(),
+            model.active_board_id.clone(),
+        ),
+        (Some(snap), None) => (
+            snap.document.id.clone(),
+            snap.session_epoch,
+            snap.document.name.clone(),
+            model.active_board_id.clone(),
+        ),
+        (None, _) => (String::new(), SessionEpoch(0), String::new(), String::new()),
+    };
+
+    let consumed = use_hook(|| Rc::new(RefCell::new(BTreeSet::<String>::new())));
+    let effect_project_id = (!project_id.is_empty()).then(|| project_id.clone());
+    use_effect(use_reactive!(|effect_project_id, created| {
+        let Some(pid) = effect_project_id.as_ref() else {
+            return;
+        };
+        if let Some(req) = created.as_ref().filter(|r| r.project_id == *pid) {
+            if consumed.borrow_mut().insert(req.request_id.clone()) {
+                let stage = if req.start_at_project {
+                    SetupGuideStage::Project
+                } else {
+                    guide_preferences()
+                        .filter(|p| p.project_id == *pid)
+                        .map(|p| p.current_stage)
+                        .unwrap_or_else(|| read_preferences(pid).current_stage)
+                };
+                let next = SetupGuidePreferences {
+                    project_id: pid.clone(),
+                    open: true,
+                    current_stage: stage,
+                };
+                write_preferences(&next);
+                guide_preferences.set(Some(next));
+                if req.start_at_project {
+                    workspace.set(Workspace::Layout);
+                }
+                reveal_panels(
+                    GuideReveal::Guide,
+                    objects_open,
+                    inspect_open,
+                    objects_panel_settings,
+                    inspector_panel_settings,
+                );
+                created_req.set(None);
+            }
+        } else if guide_preferences()
+            .as_ref()
+            .is_none_or(|p| p.project_id != *pid)
+        {
+            let prefs = read_preferences(pid);
+            if prefs.open {
+                reveal_panels(
+                    GuideReveal::Guide,
+                    objects_open,
+                    inspect_open,
+                    objects_panel_settings,
+                    inspector_panel_settings,
+                );
+            }
+            write_preferences(&prefs);
+            guide_preferences.set(Some(prefs));
+        }
+    }));
+
     let name_edit: SetupProjectNameEdit = use_setup_project_name(runtime.clone());
     let mut setup_wiring_error = use_signal(|| None::<String>);
     let mut full_case_settings = use_signal(|| false);
 
-    let guide_preferences = setup_state.guide_preferences();
     let guide_wiring_active = guide_preferences().as_ref().is_some_and(|guide| guide.open);
     // Read the shared solve only while the guide is open; a disabled read
     // never subscribes this session to wiring resolution changes.
@@ -336,36 +249,6 @@ pub fn use_setup_guide_controller(input: SetupGuideControllerInput) -> SetupGuid
         }
     }));
 
-    let _ = store.snapshot_meta.read();
-    let _ = store.document.read();
-    let _ = store.scene.read();
-    let snapshot = store.accepted_snapshot();
-    let resolved_document = store
-        .resolved_document
-        .read()
-        .as_ref()
-        .map(|doc| doc.0.clone());
-    let model = runtime.model();
-    let workspace = store.workspace;
-    let active_workspace = workspace();
-
-    let (project_id, session_epoch, document_name, board_id) = match (&snapshot, &resolved_document)
-    {
-        (Some(snap), Some(doc)) => (
-            doc.id.clone(),
-            snap.session_epoch,
-            doc.name.clone(),
-            model.active_board_id.clone(),
-        ),
-        (Some(snap), None) => (
-            snap.document.id.clone(),
-            snap.session_epoch,
-            snap.document.name.clone(),
-            model.active_board_id.clone(),
-        ),
-        (None, _) => (String::new(), SessionEpoch(0), String::new(), String::new()),
-    };
-
     let auto_open_project_id = project_id.clone();
     let on_open_matrix = input.on_open_matrix_setup;
     use_effect(use_reactive(
@@ -404,10 +287,6 @@ pub fn use_setup_guide_controller(input: SetupGuideControllerInput) -> SetupGuid
             )
         })
         .flatten();
-    let active = guide.is_some();
-    let project_stage_active = guide
-        .as_ref()
-        .is_some_and(|preferences| preferences.current_stage == SetupGuideStage::Project);
 
     let on_stage_change = {
         let project_id = project_id.clone();
@@ -415,9 +294,18 @@ pub fn use_setup_guide_controller(input: SetupGuideControllerInput) -> SetupGuid
         let runtime = runtime.clone();
         let requested_workspace_panel = input.requested_workspace_panel;
         use_callback(move |stage: SetupGuideStage| {
-            if project_id.is_empty() || !setup_state.update_guide_stage(&project_id, stage) {
+            let Some(mut prefs) = guide_preferences
+                .peek()
+                .as_ref()
+                .filter(|p| !project_id.is_empty() && p.project_id == project_id)
+                .cloned()
+            else {
                 return;
-            }
+            };
+            prefs.current_stage = stage;
+            prefs.open = true;
+            write_preferences(&prefs);
+            guide_preferences.set(Some(prefs));
             activate_stage(
                 stage,
                 workspace,
@@ -472,6 +360,20 @@ pub fn use_setup_guide_controller(input: SetupGuideControllerInput) -> SetupGuid
         })
     };
 
+    let dismiss_guide = move |project_id: &str| {
+        let mut prefs_sig = guide_preferences;
+        let current = prefs_sig
+            .peek()
+            .as_ref()
+            .filter(|p| !project_id.is_empty() && p.project_id == project_id)
+            .cloned();
+        if let Some(mut prefs) = current {
+            prefs.open = false;
+            write_preferences(&prefs);
+            prefs_sig.set(Some(prefs));
+        }
+    };
+
     let on_dismiss = {
         let project_id = project_id.clone();
         use_callback(move |()| {
@@ -484,9 +386,7 @@ pub fn use_setup_guide_controller(input: SetupGuideControllerInput) -> SetupGuid
                 options.set_prevent_scroll(true);
                 let _ = main.focus_with_options(&options);
             }
-            if !project_id.is_empty() {
-                setup_state.dismiss_guide(&project_id);
-            }
+            dismiss_guide(&project_id);
         })
     };
 
@@ -495,167 +395,111 @@ pub fn use_setup_guide_controller(input: SetupGuideControllerInput) -> SetupGuid
         let mut workspace_sig = workspace;
         use_callback(move |()| {
             workspace_sig.set(Workspace::Layout);
-            if !project_id.is_empty() {
-                setup_state.dismiss_guide(&project_id);
-            }
+            dismiss_guide(&project_id);
         })
     };
 
-    let (guide_stage_readiness, guide_stage_detail) = match (&guide, &snapshot) {
-        (Some(preferences), Some(snap)) => {
-            let doc = resolved_document.as_deref().unwrap_or(&snap.document);
-            let statuses = stage_statuses(
-                doc,
-                &board_id,
-                &snap.scene,
-                match &resolution {
-                    PcbWiringResolution::Current { identity, plan }
-                        if identity.scope.document_id == doc.id
-                            && identity.scope.board_id == board_id
-                            && identity.scope.instance_id.is_none()
-                            && identity.token == snap.token
-                            && identity.revision == doc.revision =>
-                    {
-                        Some(plan.as_ref())
-                    }
-                    _ => None,
-                },
-            );
-            let index = match preferences.current_stage {
-                SetupGuideStage::Project => 0,
-                SetupGuideStage::Layout => 1,
-                SetupGuideStage::Wiring => 2,
-                SetupGuideStage::Case => 3,
-                SetupGuideStage::Review => 4,
-            };
-            (
-                statuses.each_ref().map(|status| status.ready),
-                statuses[index].detail.clone(),
-            )
-        }
-        _ => ([false; 5], String::new()),
+    let Some(preferences) = guide else {
+        return ChromeGuideSlots::default();
     };
+    let guide_stage_readiness = snapshot.as_ref().map_or([false; 5], |snap| {
+        let doc = resolved_document.as_deref().unwrap_or(&snap.document);
+        stage_readiness(
+            doc,
+            &board_id,
+            &snap.scene,
+            match &resolution {
+                PcbWiringResolution::Current { identity, plan }
+                    if identity.scope.document_id == doc.id
+                        && identity.scope.board_id == board_id
+                        && identity.scope.instance_id.is_none()
+                        && identity.token == snap.token
+                        && identity.revision == doc.revision =>
+                {
+                    Some(plan.as_ref())
+                }
+                _ => None,
+            },
+        )
+    });
+    let name_value = name_edit.name_value(session_epoch, &project_id, &document_name);
+    let guide_error = name_edit
+        .failure_message(session_epoch, &project_id)
+        .or(setup_wiring_error());
+    let show_full_case = full_case_settings() && active_workspace == Workspace::Case;
+    let project_controls = (preferences.current_stage == SetupGuideStage::Project)
+        .then_some(input.project_controls)
+        .flatten();
+    let controller_picker = (preferences.current_stage == SetupGuideStage::Wiring)
+        .then_some(input.controller_picker)
+        .flatten();
 
-    let name_value = if project_id.is_empty() {
-        String::new()
-    } else {
-        name_edit.name_value(session_epoch, &project_id, &document_name)
-    };
-    let name_failure = if project_id.is_empty() {
-        None
-    } else {
-        name_edit.failure_message(session_epoch, &project_id)
-    };
-
-    SetupGuideController {
-        active,
-        project_stage_active,
-        full_case_settings,
-        preferences: guide_preferences,
-        state: setup_state,
-        setup_wiring_error,
-        guide,
-        active_workspace,
-        has_matrix: input.has_matrix,
-        guide_stage_readiness,
-        guide_stage_detail,
-        name_value,
-        name_failure,
-        on_name_change: name_edit.on_change,
-        on_name_commit: name_edit.on_commit,
-        on_stage_change,
-        on_open_workspace,
-        on_dismiss,
-        on_finish,
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl SetupGuideController {
-    /// Build `ChromeGuideSlots` from the page shell's feature-crate panel elements.
-    pub fn chrome_slots(&self, panels: SetupGuideFeaturePanels) -> ChromeGuideSlots {
-        let Some(preferences) = self.guide.clone() else {
-            return ChromeGuideSlots::default();
-        };
-        let mut full_case_settings = self.full_case_settings;
-        let show_full_case = full_case_settings() && self.active_workspace == Workspace::Case;
-        let name_failure = self.name_failure.clone();
-        let has_matrix = self.has_matrix || panels.has_matrix;
-        let project_controls = (preferences.current_stage == SetupGuideStage::Project)
-            .then_some(panels.project_controls)
-            .flatten();
-        let controller_picker = (preferences.current_stage == SetupGuideStage::Wiring)
-            .then_some(panels.controller_picker)
-            .flatten();
-
-        let panel = rsx! {
-            section {
-                class: "absolute inset-y-0 left-0 z-24 flex w-[min(380px,calc(100vw-32px))] max-w-[calc(100%-16px)] flex-col overflow-hidden border-r border-border-strong bg-card shadow-[8px_0_24px_rgb(0_0_0/16%)] [&>[role=alert]]:mx-4 [&>[role=alert]]:mt-3 [&>[role=alert]]:text-destructive max-[760px]:z-40 max-[760px]:w-[min(380px,calc(100vw-16px))]",
-                aria_label: "Keyboard setup",
-                if show_full_case {
-                    aside {
-                        class: "flex min-h-0 flex-1 flex-col bg-card p-4 [&>header]:flex [&>header]:items-center [&>header]:gap-3 [&>header]:pb-4 [&>header_h2]:m-0 [&>header_h2]:text-lg",
-                        aria_label: "Full case settings",
-                        header {
-                            Button {
-                                variant: ButtonVariant::Secondary,
-                                class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch",
-                                aria_label: "Back to setup guide",
-                                onclick: move |_| full_case_settings.set(false),
-                                svg { width: "20", height: "20", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.8", "aria-hidden": "true",
-                                    path { d: "M19 12H5m7-7-7 7 7 7" }
-                                }
-                                "Back to guide"
+    let panel = rsx! {
+        section {
+            class: "absolute inset-y-0 left-0 z-24 flex w-[min(380px,calc(100vw-32px))] max-w-[calc(100%-16px)] flex-col overflow-hidden border-r border-border-strong bg-card shadow-[8px_0_24px_rgb(0_0_0/16%)] [&>[role=alert]]:mx-4 [&>[role=alert]]:mt-3 [&>[role=alert]]:text-destructive max-[760px]:z-40 max-[760px]:w-[min(380px,calc(100vw-16px))]",
+            aria_label: "Keyboard setup",
+            if show_full_case {
+                aside {
+                    class: "flex min-h-0 flex-1 flex-col bg-card p-4 [&>header]:flex [&>header]:items-center [&>header]:gap-3 [&>header]:pb-4 [&>header_h2]:m-0 [&>header_h2]:text-lg",
+                    aria_label: "Full case settings",
+                    header {
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch",
+                            aria_label: "Back to setup guide",
+                            onclick: move |_| full_case_settings.set(false),
+                            svg { width: "20", height: "20", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.8", "aria-hidden": "true",
+                                path { d: "M19 12H5m7-7-7 7 7 7" }
                             }
-                            h2 { "Case settings" }
+                            "Back to guide"
                         }
-                        div { class: "min-h-0 overflow-y-auto",
-                            if let Some(full_panel) = panels.full_case_settings_panel {
-                                {full_panel}
-                            }
+                        h2 { "Case settings" }
+                    }
+                    div { class: "min-h-0 overflow-y-auto",
+                        if let Some(full_panel) = input.full_case_settings_panel {
+                            {full_panel}
                         }
                     }
-                } else {
-                    if let Some(message) = name_failure {
-                        FieldError { "{message}" }
-                    }
-                    ProjectSetupGuide {
-                        stage: preferences.current_stage,
-                        stage_readiness: self.guide_stage_readiness,
-                        stage_detail: self.guide_stage_detail.clone(),
-                        project_name: self.name_value.clone(),
-                        on_name_change: self.on_name_change,
-                        on_name_commit: self.on_name_commit,
-                        on_stage_change: self.on_stage_change,
-                        on_open_workspace: self.on_open_workspace,
-                        on_open_matrix_setup: panels.on_open_matrix_setup,
-                        matrix_setup: panels.matrix_setup,
-                        case_basics: panels.case_basics,
-                        controller_picker,
-                        has_matrix,
-                        on_choose_controller: panels.on_choose_controller,
-                        on_dismiss: self.on_dismiss,
-                        on_finish: self.on_finish,
-                        project_controls,
-                    }
+                }
+            } else {
+                if let Some(message) = guide_error {
+                    FieldError { "{message}" }
+                }
+                ProjectSetupGuide {
+                    stage: preferences.current_stage,
+                    stage_readiness: guide_stage_readiness,
+                    project_name: name_value,
+                    on_name_change: name_edit.on_change,
+                    on_name_commit: name_edit.on_commit,
+                    on_stage_change,
+                    on_open_workspace,
+                    on_open_matrix_setup: input.can_open_matrix_setup.then_some(input.on_open_matrix_setup),
+                    matrix_setup: input.matrix_setup,
+                    case_basics: input.case_basics,
+                    controller_picker,
+                    has_matrix: input.matrix_count > 0,
+                    on_choose_controller: input.on_choose_controller,
+                    on_dismiss,
+                    on_finish,
+                    project_controls,
                 }
             }
-        };
-
-        let project_preview = self.project_stage_active.then(|| {
-            rsx! {
-                SetupHardwarePreview {
-                    split: panels.hardware_split,
-                    wired: panels.hardware_wired,
-                }
-            }
-        });
-
-        ChromeGuideSlots {
-            active: true,
-            panel: Some(panel),
-            project_preview,
         }
+    };
+
+    let project_preview = (preferences.current_stage == SetupGuideStage::Project).then(|| {
+        rsx! {
+            SetupHardwarePreview {
+                split: input.hardware_split,
+                wired: input.hardware_wired,
+            }
+        }
+    });
+
+    ChromeGuideSlots {
+        active: true,
+        panel: Some(panel),
+        project_preview,
     }
 }
 

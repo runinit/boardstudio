@@ -6,39 +6,30 @@ pub use bounds::pcb_bounds;
 
 use crate::pcb_layers::PcbLayerControls;
 use crate::pcb_module_inspector;
-use crate::pcb_scene::{PcbPartHit, PcbPartPointerDown, PcbScene};
+use crate::pcb_scene::PcbScene;
 use crate::pcb_wiring::{PcbWiringInspector, PcbWiringSource};
 use crate::runtime::Runtime;
-use boardstudio_application::{
-    AcceptedSnapshot, Durability, Lifecycle, ReadModel, Scope, SnapshotToken,
-};
-use boardstudio_model::model::{Part, ProjectDoc};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SnapshotToken};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
-    finding_navigation::{layout_findings_for_display, presented_findings},
     handoffs::LayoutPlacementBridge,
     selection::{self, SelectionAdapter, active_board_scope_matches},
     state::{
         ActiveSelectionKind, Assembly3dMode, InstanceSelection, LayoutOwnerIdentity,
         TreeCellAnchorSlot,
     },
-    tree::{LayoutSelectionKind, TreeContext, TreeSelectRequest},
+    tree::{LayoutSelectionKind, TreeContext},
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
-    canvas_status_footer::StatusFooter,
     canvas_surface::{
-        CameraActionsInput, CanvasEventHandlers, CanvasGestureHost, FooterBoundsInput,
-        SceneBoundsInput, camera_actions, camera_commands, default_toolbar_height, footer_bounds,
-        use_scene_bounds, use_svg_surface,
+        CanvasGestureHost, WorkspaceCanvasInput, default_toolbar_height, svg_canvas_viewport,
+        use_workspace_canvas,
     },
-    findings_inspector::FindingNavigator,
     inspector_fields::InspectorSection,
     objects_tree::SharedObjectsTree,
-    panels::WorkspacePanelSettings,
     pcb_wiring::SharedPcbWiring,
     position_inspector::PositionInspector,
-    ui::command::use_commands,
     ui::toggle_group::{ToggleGroup, ToggleItem},
     workbench_actions::WorkbenchActions,
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
@@ -49,8 +40,7 @@ use std::{collections::HashSet, rc::Rc};
 #[component]
 pub fn PcbWorkspace(
     #[props(default)] toolbar: Option<Element>,
-    #[props(default)] objects_top_slot: Option<Element>,
-    #[props(default)] on_open_module_in_parts: Option<EventHandler<(Scope, String)>>,
+    #[props(default)] objects: Option<Element>,
     #[props(default)] guide: ChromeGuideSlots,
 ) -> Element {
     let store = use_app_store();
@@ -58,14 +48,7 @@ pub fn PcbWorkspace(
     let snapshot = store.accepted_snapshot();
     match (render_scope, snapshot) {
         (Some(render_scope), Some(snapshot)) => rsx! {
-            PcbWorkspaceBody {
-                render_scope,
-                snapshot,
-                toolbar,
-                objects_top_slot,
-                on_open_module_in_parts,
-                guide,
-            }
+            PcbWorkspaceBody { render_scope, snapshot, toolbar, objects, guide }
         },
         _ => rsx! {},
     }
@@ -76,8 +59,7 @@ fn PcbWorkspaceBody(
     render_scope: Scope,
     snapshot: AcceptedSnapshot,
     toolbar: Option<Element>,
-    objects_top_slot: Option<Element>,
-    on_open_module_in_parts: Option<EventHandler<(Scope, String)>>,
+    objects: Option<Element>,
     guide: ChromeGuideSlots,
 ) -> Element {
     let store = use_app_store();
@@ -103,8 +85,6 @@ fn PcbWorkspaceBody(
     let placement_bridge = use_context::<LayoutPlacementBridge>();
     let assembly_3d = use_context::<Assembly3dMode>().0;
     let tree_cell_anchor = use_context::<TreeCellAnchorSlot>().0;
-    let panel_settings = use_context::<WorkspacePanelSettings>();
-    let _finding_navigator = try_use_context::<FindingNavigator>();
     let fallback_selection_kind = use_signal(LayoutSelectionKind::default);
     let selection_kind =
         try_use_context::<ActiveSelectionKind>().map_or(fallback_selection_kind, |slot| slot.0);
@@ -128,75 +108,21 @@ fn PcbWorkspaceBody(
         workspace: (store.workspace)(),
     };
 
-    let visible = board_visible_parts(&document, &model.active_board_id);
-    let visible_positions = visible_positions(&visible);
-    let active_part_position = model.selected_part_ids.first().and_then(|selected_id| {
-        visible
-            .iter()
-            .find(|part| part.id == *selected_id)
-            .map(|part| {
-                scene
-                    .transforms
-                    .iter()
-                    .find(|transform| transform.id == part.id)
-                    .map(|transform| transform.pose.at)
-                    .unwrap_or(part.pose.at)
-            })
-    });
-
-    let (svg_surface, mount) = use_svg_surface(runtime.clone(), false);
-    let scene_bounds = use_scene_bounds(SceneBoundsInput {
-        enabled: true,
-        model: &model,
-        snapshot: &snapshot,
-        document: document.clone(),
-        scene: scene.clone(),
-        render_scope: render_scope.clone(),
-        active_workspace: Workspace::Pcb,
-        workspace_bounds: pcb_bounds(&snapshot, &render_scope),
-        visible_positions,
-        layout_assembly_3d: assembly_3d,
-        svg: svg_surface.svg.clone(),
-        zoom_surface_size: svg_surface.surface_size,
-    });
-    let footer = footer_bounds(FooterBoundsInput {
-        min_x: scene_bounds.min_x,
-        max_x: scene_bounds.max_x,
-        min_y: scene_bounds.min_y,
-        max_y: scene_bounds.max_y,
-        workspace_rect_bounds: scene_bounds.workspace_rect_bounds,
-        displayed_layout_bounds: scene_bounds.displayed_layout_bounds,
-        active_workspace: Workspace::Pcb,
-        selection_bounds: None,
-        document: document.clone(),
-        scene: scene.clone(),
-        board_id: render_scope.board_id.clone(),
-        model: &model,
-    });
-    let cam_actions = camera_actions(CameraActionsInput {
+    let canvas_out = use_workspace_canvas(WorkspaceCanvasInput {
         store,
-        layout_owner: &layout_owner,
-        render_scope: &render_scope,
+        model: &model,
         snapshot: &snapshot,
-        svg: &svg_surface.svg,
-        footer: &footer,
-        bounds: &scene_bounds,
-        selection_ids: &model.selected_part_ids,
+        document,
+        scene,
+        render_scope: &render_scope,
+        layout_owner: &layout_owner,
+        active_workspace: Workspace::Pcb,
+        assembly_3d,
+        gesture_host: Some(&gesture_host),
+        workspace_bounds: pcb_bounds(&snapshot, &render_scope),
+        selection_bounds: None,
         toolbar_height: default_toolbar_height,
     });
-    use_commands(if assembly_3d() {
-        Vec::new()
-    } else {
-        camera_commands(cam_actions).collect()
-    });
-
-    let handlers = (gesture_host.make_handlers)(
-        svg_surface.svg.clone(),
-        render_scope.clone(),
-        layout_owner.clone(),
-        scene_bounds.canvas_bounds(),
-        mount,
-    );
 
     let pcb_wiring_source = pcb_source(store, &model, layout_owner.scope.clone(), &snapshot);
     let resolution = wiring.current_resolution(&runtime, true);
@@ -248,25 +174,17 @@ fn PcbWorkspaceBody(
         rsx! {}
     };
 
-    let on_select = pcb_add_outline_select_handler(
-        runtime.clone(),
-        store.workspace,
-        layout_owner.clone(),
-        assembly_3d,
-        actions.select_tree,
-    );
-    let objects = rsx! {
-        div {
+    let objects = objects.unwrap_or_else(|| {
+        rsx! {
             SharedObjectsTree {
                 selected_context: adapter.selected_context,
-                on_select,
+                on_select: actions.select_tree,
                 on_navigate: actions.navigate,
                 on_nudge: actions.nudge_tree,
-                top_slot: objects_top_slot,
                 placement_error: (placement_bridge.error)(),
             }
         }
-    };
+    });
 
     let on_part_hit = interaction::part_hit(interaction::PartHitInput {
         store,
@@ -281,55 +199,45 @@ fn PcbWorkspaceBody(
         store,
         adapter: adapter.clone(),
         scope: render_scope.clone(),
-        svg: svg_surface.svg.clone(),
+        svg: canvas_out.svg,
         owner: layout_owner,
         accepted_token: snapshot.token,
         accepted_revision: snapshot.document.revision,
         tree_cell_anchor,
         gesture_host: gesture_host.clone(),
-        bounds: &scene_bounds,
+        bounds: &canvas_out.scene_bounds,
         selection_kind,
     });
     let on_empty_hit = interaction::empty_hit(
         store,
-        adapter.clone(),
+        adapter,
         render_scope.clone(),
         snapshot.token,
         gesture_host,
     );
-    let on_module_select =
-        interaction::mounted_module_select_handler(interaction::MountedModuleSelectInput {
-            runtime: runtime.clone(),
-            adapter,
-            scope: render_scope.clone(),
-            token: snapshot.token,
-            revision: snapshot.document.revision,
-            inspect_open: store.panels.inspector_open,
-            workspace: store.workspace,
-            instance_selection: store.instance_selection,
-            objects_open: store.panels.objects_open,
-            objects_panel_settings: panel_settings.objects,
-            on_open_module_in_parts,
-            fallback_select_module: actions.select_module,
-        });
 
-    let canvas = pcb_canvas(CanvasInput {
-        snapshot: snapshot.clone(),
-        scope: render_scope.clone(),
-        view_box: scene_bounds.view_box,
-        selected_ids: model.selected_part_ids.clone(),
-        generation: render_scope.scope_epoch,
-        handlers,
-        on_empty_hit,
-        on_part_hit,
-        on_part_pointer_down,
-        on_module_select,
-    });
+    let canvas = rsx! {
+        section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "PCB workspace",
+            {svg_canvas_viewport(
+                "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
+                "PCB layout; select a part with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
+                &canvas_out.scene_bounds.view_box,
+                canvas_out.handlers,
+                Some(on_empty_hit),
+                rsx! {
+                    PcbScene {
+                        snapshot: snapshot.clone(), scope: render_scope.clone(), selected_ids: model.selected_part_ids.clone(), generation: render_scope.scope_epoch,
+                        on_part_hit, on_part_pointer_down, on_module_select: actions.select_module,
+                    }
+                },
+            )}
+        }
+    };
 
     let layers = rsx! {
         PcbLayerControls {
             initially_open: false,
-            snapshot: snapshot.clone(),
+            snapshot,
             scope: render_scope,
         }
     };
@@ -347,28 +255,6 @@ fn PcbWorkspaceBody(
         }
     });
 
-    let findings = layout_findings_for_display(
-        &snapshot.scene.findings,
-        model
-            .display_preview
-            .as_ref()
-            .map(|preview| preview.findings.as_slice()),
-    );
-    let status_footer = StatusFooter {
-        count: presented_findings(&findings, &document).len(),
-        part_position: active_part_position,
-    };
-    let status = if assembly_3d() {
-        status_footer.summary(model.camera.zoom)
-    } else {
-        status_footer.controls(
-            footer.footer_selection_available,
-            scene_bounds.zoom_percent,
-            &model,
-            cam_actions,
-        )
-    };
-
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Pcb,
@@ -377,44 +263,8 @@ fn PcbWorkspaceBody(
             inspector: Some(inspector),
             toolbar,
             canvas,
-            status: Some(status),
+            status: Some(canvas_out.status),
             guide,
-        }
-    }
-}
-
-struct CanvasInput {
-    snapshot: AcceptedSnapshot,
-    scope: Scope,
-    view_box: String,
-    selected_ids: Vec<String>,
-    generation: u64,
-    handlers: CanvasEventHandlers,
-    on_empty_hit: EventHandler<PointerEvent>,
-    on_part_hit: EventHandler<PcbPartHit>,
-    on_part_pointer_down: EventHandler<PcbPartPointerDown>,
-    on_module_select: EventHandler<String>,
-}
-
-fn pcb_canvas(i: CanvasInput) -> Element {
-    let h = i.handlers;
-    rsx! {
-        section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "PCB workspace",
-            svg {
-                class: "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
-                view_box: "{i.view_box}", preserve_aspect_ratio: "xMidYMid meet", tabindex: "0", role: "group",
-                "aria-label": "PCB layout; select a part with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-                onmounted: h.mount,
-                onpointerdown: move |e: PointerEvent| { h.start_pan.call(e.clone()); i.on_empty_hit.call(e); },
-                onpointermove: h.move_pointer, onpointerup: h.end_pointer, onpointercancel: h.cancel_pointer,
-                onlostpointercapture: h.lost_capture, onkeydown: h.keyboard, onkeyup: h.key_up, onwheel: h.wheel,
-                g { transform: "scale(1,-1)",
-                    PcbScene {
-                        snapshot: i.snapshot, scope: i.scope, selected_ids: i.selected_ids, generation: i.generation,
-                        on_part_hit: i.on_part_hit, on_part_pointer_down: i.on_part_pointer_down, on_module_select: i.on_module_select,
-                    }
-                }
-            }
         }
     }
 }
@@ -461,94 +311,6 @@ pub fn pcb_source(
                 model.selected_part_ids.first().map(String::as_str),
             )
         })
-}
-
-fn board_visible_parts<'a>(document: &'a ProjectDoc, active_board_id: &str) -> Vec<&'a Part> {
-    let board_part_ids: HashSet<&str> = document
-        .boards
-        .iter()
-        .find(|board| board.id == active_board_id)
-        .into_iter()
-        .flat_map(|board| board.part_ids.iter().map(String::as_str))
-        .collect();
-    document
-        .parts
-        .iter()
-        .filter(|part| board_part_ids.contains(part.id.as_str()))
-        .collect()
-}
-
-fn visible_positions(visible: &[&Part]) -> Option<(f64, f64, f64, f64)> {
-    let mut points = visible.iter().map(|part| part.pose.at);
-    let first = points.next()?;
-    Some(points.fold(
-        (first.x, first.x, first.y, first.y),
-        |(min_x, max_x, min_y, max_y), point| {
-            (
-                min_x.min(point.x),
-                max_x.max(point.x),
-                min_y.min(point.y),
-                max_y.max(point.y),
-            )
-        },
-    ))
-}
-
-fn pcb_add_layout_owner_is_current(
-    runtime: &Runtime,
-    workspace: Signal<Workspace>,
-    owner: &LayoutOwnerIdentity,
-) -> bool {
-    let Some(scoped) = owner.scoped_owner() else {
-        return false;
-    };
-    if !scoped.matches_model(
-        &runtime.model(),
-        runtime.scope().as_ref(),
-        Some(workspace()),
-    ) {
-        return false;
-    }
-    let m = runtime.model();
-    let rev = scoped.revision;
-    m.lifecycle == Lifecycle::Ready
-        && matches!(
-            m.durability,
-            Durability::Saved { revision } | Durability::Saving { revision } if revision == rev
-        )
-        && m.display_preview.is_none()
-        && m.gesture.is_none()
-        && m.accepted.as_ref().is_some_and(|s| {
-            s.document
-                .boards
-                .iter()
-                .any(|b| b.id == scoped.scope.board_id)
-        })
-}
-
-fn pcb_add_outline_select_handler(
-    runtime: Rc<Runtime>,
-    mut workspace: Signal<Workspace>,
-    owner: LayoutOwnerIdentity,
-    mut assembly_3d: Signal<bool>,
-    on_select: EventHandler<TreeSelectRequest>,
-) -> EventHandler<TreeSelectRequest> {
-    use_callback(move |req: TreeSelectRequest| {
-        let TreeContext::Outline { board_id } = &req.context else {
-            on_select.call(req);
-            return;
-        };
-        if owner
-            .scope
-            .as_ref()
-            .is_some_and(|s| board_id == &s.board_id && req.scope == *s)
-            && pcb_add_layout_owner_is_current(&runtime, workspace, &owner)
-        {
-            workspace.set(Workspace::Layout);
-            assembly_3d.set(false);
-            on_select.call(req);
-        }
-    })
 }
 
 fn on_pcb_wiring_edit_board_handler(

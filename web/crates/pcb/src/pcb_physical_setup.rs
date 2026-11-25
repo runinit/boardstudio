@@ -9,9 +9,7 @@ use boardstudio_web_ui_model::{
     ScopedOwner, instance_selection,
     setup_guide::{SetupGuidePreferencesSignal, SetupGuideStage},
 };
-use boardstudio_web_ui_shared::{
-    canvas_surface::CanvasGestureHost, workbench_actions::WorkbenchActions,
-};
+use boardstudio_web_ui_shared::canvas_surface::CanvasGestureHost;
 use dioxus::prelude::*;
 use reassignment_owner::expected_case_reassignment_owner;
 pub use reassignment_owner::{OwnerContext, PhysicalSetupOwner};
@@ -316,32 +314,6 @@ pub fn use_physical_setup_provider() -> PhysicalSetupHandle {
     handle
 }
 
-/// Scope-guarded board switch handler for Case's "Show configured board" action.
-pub fn use_show_configured_board() -> EventHandler<String> {
-    let app = boardstudio_web_ui_model::store::use_app_store();
-    let actions = try_use_context::<WorkbenchActions>();
-    let adapter = try_use_context::<SelectionAdapter>();
-    let gesture_host = try_use_context::<CanvasGestureHost>();
-    let rendered_scope = (app.scope)();
-    use_callback(move |board_id: String| {
-        let Some(scope) = rendered_scope.clone() else {
-            return;
-        };
-        if let Some(actions) = actions {
-            actions.navigate.call((scope, board_id, None));
-        } else {
-            navigate_board(
-                &app.runtime(),
-                adapter.as_ref(),
-                gesture_host.as_ref(),
-                app.instance_selection,
-                scope,
-                board_id,
-            );
-        }
-    })
-}
-
 fn navigate_scoped(
     runtime: &Rc<Runtime>,
     adapter: Option<&SelectionAdapter>,
@@ -384,46 +356,6 @@ fn navigate_scoped(
         anchor_scope.set(None);
     }
     let _ = runtime.navigate(board_id, instance_id);
-}
-
-fn navigate_board(
-    runtime: &Rc<Runtime>,
-    adapter: Option<&SelectionAdapter>,
-    gesture_host: Option<&CanvasGestureHost>,
-    instance_selection: super::InstanceSelection,
-    captured_scope: Scope,
-    board_id: String,
-) {
-    if runtime.scope().as_ref() != Some(&captured_scope) {
-        return;
-    }
-    let model = runtime.model();
-    let Some(snapshot) = model.accepted.as_ref() else {
-        return;
-    };
-    if !snapshot
-        .document
-        .boards
-        .iter()
-        .any(|board| board.id == board_id)
-    {
-        return;
-    }
-    let instance_id = instance_selection::resolve(
-        &snapshot.document,
-        snapshot.session_epoch,
-        &board_id,
-        instance_selection.0.peek().as_ref(),
-    )
-    .map(str::to_owned);
-    navigate_scoped(
-        runtime,
-        adapter,
-        gesture_host,
-        captured_scope,
-        board_id,
-        instance_id,
-    );
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

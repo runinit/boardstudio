@@ -12,6 +12,8 @@ pub mod geometry;
 #[cfg(target_arch = "wasm32")]
 pub mod assembly_layers;
 #[cfg(target_arch = "wasm32")]
+pub mod assembly_viewer;
+#[cfg(target_arch = "wasm32")]
 mod host;
 #[cfg(target_arch = "wasm32")]
 pub mod sources;

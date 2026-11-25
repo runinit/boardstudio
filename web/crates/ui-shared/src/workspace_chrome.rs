@@ -1,4 +1,4 @@
-//! Reusable direct-rendered workspace chrome replacing `WorkspaceOutlet` & `use_publish_surfaces`.
+//! Reusable direct-rendered workspace chrome for every owning workspace.
 //!
 //! Each owning workspace renders `<WorkspaceChrome ... />` directly under its own
 //! providers with named child elements (`objects`, `inspector`, `toolbar`,

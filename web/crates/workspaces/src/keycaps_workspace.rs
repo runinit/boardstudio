@@ -5,9 +5,7 @@ use boardstudio_web_ui_shared::layout_camera::key_and_contour_bounds;
 
 #[cfg(target_arch = "wasm32")]
 use crate::{
-    design_toolbar::{
-        DesignCanvasInput, accepted_board_contours, design_toolbar, use_design_canvas,
-    },
+    design_toolbar::design_toolbar,
     keycaps_fit::{self, KeycapsFitInspector},
     keycaps_navigation::{
         AcceptedNavigationSource, NavigationAdmission, RouteAction, admit_accepted_request,
@@ -16,16 +14,13 @@ use crate::{
     keycaps_scene::{KeycapsCanvas, KeycapsKeyList, project},
     keycaps_settings::{
         KeycapsBoardSettingsEditor, KeycapsEditSource, KeycapsMatrixSettingsEditor,
-        KeycapsSettingsActions, KeycapsSettingsEditor, SelectedKeySettings, project_selected_key,
-        use_keycaps_settings_actions,
+        KeycapsSettingsEditor, project_selected_key, use_keycaps_settings_actions,
     },
     keycaps_viewer::KeycapsAssemblyViewer,
     runtime::Runtime,
 };
 #[cfg(target_arch = "wasm32")]
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode, SnapshotToken};
-#[cfg(target_arch = "wasm32")]
-use boardstudio_model::model::ProjectDoc;
 #[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_model::{
     AppStore, ScopedOwner, Workspace,
@@ -35,12 +30,15 @@ use boardstudio_web_ui_model::{
     },
     selection::{SelectionAdapter, active_board_scope_matches},
     state::{Assembly3dMode, LayoutOwnerIdentity},
-    tree::{TreeSelectRequest, component_context_for_finding_part},
+    tree::{TreeSelectRequest, accepted_board_contours, component_context_for_finding_part},
     use_app_store,
 };
 #[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_shared::{
-    canvas_surface::{CanvasEventHandlers, CanvasGestureHost, default_toolbar_height},
+    canvas_surface::{
+        CanvasGestureHost, WorkspaceCanvasInput, default_toolbar_height, svg_canvas_viewport,
+        use_workspace_canvas,
+    },
     findings_inspector::{FindingNavigator, current_case_layer_ids},
     inspector_fields::InspectorSection,
     objects_tree::SharedObjectsTree,
@@ -51,7 +49,7 @@ use boardstudio_web_ui_shared::{
 #[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
 #[cfg(target_arch = "wasm32")]
-use std::{collections::BTreeSet, rc::Rc};
+use std::rc::Rc;
 
 /// World-space bounding box of the projected Keycaps keys and board contours.
 pub fn keycaps_bounds(view: &KeycapsView, contours: &[Contour]) -> Option<(f64, f64, f64, f64)> {
@@ -209,7 +207,7 @@ fn KeycapsWorkspaceBody(
                 .is_some_and(|view| view.keys.iter().any(|key| key.id.as_ref() == key_id))
         },
     );
-    let canvas_setup = use_design_canvas(DesignCanvasInput {
+    let canvas_setup = use_workspace_canvas(WorkspaceCanvasInput {
         store,
         model: &model,
         snapshot: &snapshot,
@@ -219,7 +217,7 @@ fn KeycapsWorkspaceBody(
         layout_owner: &layout_owner,
         active_workspace: Workspace::Keycaps,
         assembly_3d,
-        gesture_host: &gesture_host,
+        gesture_host: Some(&gesture_host),
         workspace_bounds: keycaps_view
             .as_deref()
             .and_then(|view| keycaps_bounds(view, &contours)),
@@ -270,18 +268,57 @@ fn KeycapsWorkspaceBody(
             }
         }
     };
-    let inspector_view = inspector_panel(InspectorInput {
-        view: keycaps_view.clone(),
-        document: Rc::new((*document).clone()),
-        selected_key_id,
-        on_select_key,
-        settings_editor,
-        settings_actions: keycaps_settings_actions,
-        fit_state: fit.state.clone(),
-        mechanical_layer_ids,
-        fit_retry: fit.on_retry,
-        fit_navigate: on_finding,
-    });
+    let inspector_view = if let Some(view) = keycaps_view.clone() {
+        let selected_title = selected_key_id
+            .as_deref()
+            .and_then(|id| view.keys.iter().find(|k| k.id.as_ref() == id))
+            .map_or_else(
+                || "Select a key".to_owned(),
+                |k| format!("{} · key", k.reference),
+            );
+        rsx! {
+            section { class: "flex min-w-0 flex-col gap-3 px-6 py-4 text-foreground", role: "region", "aria-label": "Keycaps inspector",
+                header { class: "flex items-baseline justify-between gap-2 pb-3",
+                    h2 { class: "text-2xl! font-semibold!", role: "heading", "Keycaps" }
+                    span { class: "whitespace-nowrap text-sm text-muted-foreground", "{view.assigned_count}/{view.keys.len()} assigned" }
+                }
+                if view.keys.is_empty() { p { role: "status", "Add switches in Layout to configure keycaps." } }
+                if let Some(actions) = keycaps_settings_actions {
+                    InspectorSection { title: "Matrix profiles", default_open: false,
+                        section { class: "grid min-w-0 gap-2 p-3 text-foreground", "aria-label": "Matrix profiles",
+                            for m in view.matrices.iter() {
+                                KeycapsMatrixSettingsEditor {
+                                    key: "{m.id}",
+                                    matrix_id: m.id.to_string(),
+                                    matrix_name: m.name.to_string(),
+                                    settings: m.settings.clone(),
+                                    actions: actions.clone(),
+                                }
+                            }
+                            if view.matrices.is_empty() { p { "Standalone switches use their individual profile override." } }
+                        }
+                    }
+                }
+                InspectorSection { title: selected_title, default_open: true,
+                    div { class: "grid min-w-0 gap-3 pb-5",
+                        KeycapsKeyList { view: view.clone(), selected_key_id, on_select_key }
+                        if let Some((selected, actions)) = settings_editor {
+                            KeycapsSettingsEditor { selected, actions }
+                        }
+                    }
+                }
+                KeycapsFitInspector {
+                    document: Rc::new((*document).clone()),
+                    state: fit.state.clone(),
+                    mechanical_layer_ids,
+                    on_retry: fit.on_retry,
+                    on_navigate: on_finding,
+                }
+            }
+        }
+    } else {
+        rsx! { section { class: "grid min-w-0 gap-2 p-3 text-foreground", "aria-label": "Selected keycap", h2 { "Keycaps unavailable" } p { "The current board has no Keycaps projection." } } }
+    };
     let canvas_view = if assembly_3d() {
         // Keycaps 3D mounts the shared <Viewport3D /> host through the
         // Keycaps crate viewer, with the focused finding wired to its
@@ -292,15 +329,28 @@ fn KeycapsWorkspaceBody(
                 focused_finding,
             }
         }
+    } else if let Some(view) = keycaps_view {
+        rsx! {
+            section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "Keycaps workspace",
+                {svg_canvas_viewport(
+                    "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
+                    "Physical keycaps; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
+                    &canvas_setup.scene_bounds.view_box,
+                    canvas_setup.handlers,
+                    None,
+                    rsx! {
+                        KeycapsCanvas {
+                            view,
+                            contours,
+                            selected_ids: selected_part_ids.iter().cloned().collect(),
+                            on_select_key,
+                        }
+                    },
+                )}
+            }
+        }
     } else {
-        canvas_svg(CanvasInput {
-            view: keycaps_view,
-            contours,
-            view_box: canvas_setup.view_box,
-            selected_ids: selected_part_ids.iter().cloned().collect(),
-            handlers: canvas_setup.handlers,
-            on_select_key,
-        })
+        rsx! { p { role: "status", "Keycaps are unavailable for the current board." } }
     };
 
     rsx! {
@@ -450,122 +500,6 @@ fn use_projection(
     ))
     .read()
     .clone()
-}
-
-#[cfg(target_arch = "wasm32")]
-struct CanvasInput {
-    view: Option<Rc<KeycapsView>>,
-    contours: Rc<[Contour]>,
-    view_box: String,
-    selected_ids: BTreeSet<String>,
-    handlers: CanvasEventHandlers,
-    on_select_key: EventHandler<String>,
-}
-
-#[cfg(target_arch = "wasm32")]
-struct InspectorInput {
-    view: Option<Rc<KeycapsView>>,
-    document: Rc<ProjectDoc>,
-    selected_key_id: Option<String>,
-    on_select_key: EventHandler<String>,
-    settings_editor: Option<(SelectedKeySettings, KeycapsSettingsActions)>,
-    settings_actions: Option<KeycapsSettingsActions>,
-    fit_state: Option<KeycapsFitState>,
-    mechanical_layer_ids: Rc<[String]>,
-    fit_retry: EventHandler<()>,
-    fit_navigate: EventHandler<FindingNavigationRequest>,
-}
-
-#[cfg(target_arch = "wasm32")]
-fn canvas_svg(input: CanvasInput) -> Element {
-    let Some(view) = input.view else {
-        return rsx! { p { role: "status", "Keycaps are unavailable for the current board." } };
-    };
-    let h = input.handlers;
-    rsx! {
-        section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "Keycaps workspace",
-            svg {
-                class: "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
-                view_box: "{input.view_box}",
-                preserve_aspect_ratio: "xMidYMid meet",
-                tabindex: "0",
-                role: "group",
-                "aria-label": "Physical keycaps; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-                onmounted: h.mount,
-                onpointerdown: h.start_pan,
-                onpointermove: h.move_pointer,
-                onpointerup: h.end_pointer,
-                onpointercancel: h.cancel_pointer,
-                onlostpointercapture: h.lost_capture,
-                onkeydown: h.keyboard,
-                onkeyup: h.key_up,
-                onwheel: h.wheel,
-                g { transform: "scale(1,-1)",
-                    KeycapsCanvas {
-                        view,
-                        contours: input.contours,
-                        selected_ids: input.selected_ids,
-                        on_select_key: input.on_select_key,
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn inspector_panel(input: InspectorInput) -> Element {
-    let Some(view) = input.view else {
-        return rsx! { section { class: "grid min-w-0 gap-2 p-3 text-foreground", "aria-label": "Selected keycap", h2 { "Keycaps unavailable" } p { "The current board has no Keycaps projection." } } };
-    };
-    let selected_title = input
-        .selected_key_id
-        .as_deref()
-        .and_then(|id| view.keys.iter().find(|k| k.id.as_ref() == id))
-        .map_or_else(
-            || "Select a key".to_owned(),
-            |k| format!("{} · key", k.reference),
-        );
-    rsx! {
-        section { class: "flex min-w-0 flex-col gap-3 px-6 py-4 text-foreground", role: "region", "aria-label": "Keycaps inspector",
-            header { class: "flex items-baseline justify-between gap-2 pb-3",
-                h2 { class: "text-2xl! font-semibold!", role: "heading", "Keycaps" }
-                span { class: "whitespace-nowrap text-sm text-muted-foreground", "{view.assigned_count}/{view.keys.len()} assigned" }
-            }
-            if view.keys.is_empty() { p { role: "status", "Add switches in Layout to configure keycaps." } }
-            if let Some(actions) = input.settings_actions {
-                InspectorSection { title: "Matrix profiles", default_open: false,
-                    section { class: "grid min-w-0 gap-2 p-3 text-foreground", "aria-label": "Matrix profiles",
-                        for m in view.matrices.iter() {
-                            KeycapsMatrixSettingsEditor {
-                                key: "{m.id}",
-                                matrix_id: m.id.to_string(),
-                                matrix_name: m.name.to_string(),
-                                settings: m.settings.clone(),
-                                actions: actions.clone(),
-                            }
-                        }
-                        if view.matrices.is_empty() { p { "Standalone switches use their individual profile override." } }
-                    }
-                }
-            }
-            InspectorSection { title: selected_title, default_open: true,
-                div { class: "grid min-w-0 gap-3 pb-5",
-                    KeycapsKeyList { view: view.clone(), selected_key_id: input.selected_key_id, on_select_key: input.on_select_key }
-                    if let Some((selected, actions)) = input.settings_editor {
-                        KeycapsSettingsEditor { selected, actions }
-                    }
-                }
-            }
-            KeycapsFitInspector {
-                document: input.document,
-                state: input.fit_state,
-                mechanical_layer_ids: input.mechanical_layer_ids,
-                on_retry: input.fit_retry,
-                on_navigate: input.fit_navigate,
-            }
-        }
-    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

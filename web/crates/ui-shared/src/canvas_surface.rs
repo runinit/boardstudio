@@ -3,7 +3,7 @@
 use crate::canvas_navigation::{CanvasNavigationState, ZoomTarget};
 use crate::layout_camera;
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
 use boardstudio_model::model::{Position, ProjectDoc, SceneDelta, Vec2};
 use boardstudio_web_ui_model::{
     AppStore, Workspace, finding_navigation,
@@ -218,21 +218,6 @@ impl PartialEq for CanvasSceneSource {
     }
 }
 
-pub struct SceneBoundsInput<'a> {
-    pub enabled: bool,
-    pub model: &'a ReadModel,
-    pub snapshot: &'a AcceptedSnapshot,
-    pub document: Arc<ProjectDoc>,
-    pub scene: Arc<SceneDelta>,
-    pub render_scope: Scope,
-    pub active_workspace: Workspace,
-    pub workspace_bounds: Option<(f64, f64, f64, f64)>,
-    pub visible_positions: Option<(f64, f64, f64, f64)>,
-    pub layout_assembly_3d: Signal<bool>,
-    pub svg: SvgRef,
-    pub zoom_surface_size: Signal<(f64, f64)>,
-}
-
 #[derive(Clone)]
 pub struct SceneBounds {
     pub accepted_canvas_source: CanvasSceneSource,
@@ -263,21 +248,225 @@ impl SceneBounds {
     }
 }
 
-pub fn use_scene_bounds(input: SceneBoundsInput<'_>) -> SceneBounds {
-    let SceneBoundsInput {
-        enabled,
+pub fn default_toolbar_height() -> f64 {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| {
+            document
+                .query_selector("[role='group'][aria-label='Keymap commands']")
+                .ok()
+                .flatten()
+        })
+        .map(|toolbar| toolbar.get_bounding_client_rect().height())
+        .filter(|height| height.is_finite() && *height > 0.0)
+        .unwrap_or(42.0)
+}
+
+#[derive(Clone, Copy)]
+pub struct CameraActions {
+    pub fit_board: EventHandler<()>,
+    pub fit_selection: EventHandler<()>,
+    pub zoom_out: EventHandler<()>,
+    pub zoom_in: EventHandler<()>,
+}
+
+#[derive(Clone)]
+enum FitCameraTarget {
+    Board(Option<(f64, f64, f64, f64)>),
+    Selection(Vec<String>, Option<(f64, f64, f64, f64)>),
+}
+
+fn fit_2d_camera_handler(
+    owner: LayoutOwnerIdentity,
+    runtime: Rc<Runtime>,
+    workspace: Signal<Workspace>,
+    svg: SvgRef,
+    canvas_bounds: (f64, f64, f64, f64),
+    target: FitCameraTarget,
+    toolbar_height: fn() -> f64,
+) -> EventHandler<()> {
+    use_callback(move |_| {
+        if current_layout_owner(&runtime, workspace) != owner {
+            return;
+        }
+        let current = runtime.model();
+        if let FitCameraTarget::Selection(selection_ids, _) = &target
+            && current.selected_part_ids != *selection_ids
+        {
+            return;
+        }
+        let Some(scope) = owner.scope.as_ref() else {
+            return;
+        };
+        if !active_board_scope_matches(&current, scope) {
+            return;
+        }
+        let target_bounds = match &target {
+            FitCameraTarget::Board(board_bounds) => {
+                board_bounds.unwrap_or((-35.0, 35.0, -25.0, 25.0))
+            }
+            FitCameraTarget::Selection(_, selection_bounds) => {
+                let Some(bounds) = *selection_bounds else {
+                    return;
+                };
+                bounds
+            }
+        };
+        let svg_ref = svg.borrow();
+        let Some(surface) = svg_ref.as_ref() else {
+            return;
+        };
+        let rect = surface.get_bounding_client_rect();
+        if let Some(camera) = layout_camera::fit_camera(
+            canvas_bounds,
+            target_bounds,
+            (rect.width(), rect.height()),
+            toolbar_height(),
+        ) {
+            let _ = runtime.set_camera(camera.center, camera.zoom);
+        }
+    })
+}
+
+fn zoom_2d_handler(
+    runtime: Rc<Runtime>,
+    workspace: Signal<Workspace>,
+    scope: Scope,
+    owner: LayoutOwnerIdentity,
+    svg: SvgRef,
+    snapshot: &AcceptedSnapshot,
+    bounds: &SceneBounds,
+) -> impl FnMut(f64) + Clone + 'static {
+    let (token, revision) = (snapshot.token, snapshot.document.revision);
+    let (ratio, world_bounds, view) = (
+        bounds.keymap_scale_ratio,
+        bounds.bounds,
+        (bounds.view_x, bounds.view_y, bounds.width, bounds.height),
+    );
+    move |direction: f64| {
+        let current = runtime.model();
+        if current_layout_owner(&runtime, workspace) != owner
+            || runtime.scope().as_ref() != Some(&scope)
+            || current.active_board_id != scope.board_id
+            || current.active_instance_id != scope.instance_id
+        {
+            return;
+        }
+        let Some(accepted) = current.accepted.as_ref() else {
+            return;
+        };
+        if accepted.token != token
+            || accepted.document.revision != revision
+            || accepted.document.id != scope.document_id
+            || accepted.session_epoch != scope.session_epoch
+        {
+            return;
+        }
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let (Ok(cx), Ok(cy)) = (window.inner_width(), window.inner_height()) else {
+            return;
+        };
+        let (Some(cx), Some(cy)) = (cx.as_f64(), cy.as_f64()) else {
+            return;
+        };
+        let surface_ref = svg.borrow();
+        let Some(surface) = surface_ref.as_ref() else {
+            return;
+        };
+        let rect = surface.get_bounding_client_rect();
+        let (vx, vy, vw, vh) = view;
+        let Some(loc) = pointer_location(
+            &rect,
+            (cx * 0.5).round() as i32,
+            (cy * 0.5).round() as i32,
+            vx,
+            vy,
+            vw,
+            vh,
+        ) else {
+            return;
+        };
+        let cur_eff = current.camera.zoom * ratio;
+        let next_eff = layout_camera::step_zoom(cur_eff, direction);
+        if (next_eff - cur_eff).abs() < f64::EPSILON {
+            return;
+        }
+        let next_zoom = next_eff / ratio;
+        let center = CanvasNavigationState::zoom_center_at(world_bounds, loc, next_zoom);
+        CanvasNavigationState::apply_zoom_target(
+            &runtime,
+            ZoomTarget {
+                center,
+                zoom: next_zoom,
+            },
+        );
+    }
+}
+
+pub struct WorkspaceCanvasInput<'a> {
+    pub store: AppStore,
+    pub model: &'a ReadModel,
+    pub snapshot: &'a AcceptedSnapshot,
+    pub document: Arc<ProjectDoc>,
+    pub scene: Arc<SceneDelta>,
+    pub render_scope: &'a Scope,
+    pub layout_owner: &'a LayoutOwnerIdentity,
+    pub active_workspace: Workspace,
+    pub assembly_3d: Signal<bool>,
+    pub gesture_host: Option<&'a CanvasGestureHost>,
+    pub workspace_bounds: Option<(f64, f64, f64, f64)>,
+    pub selection_bounds: Option<(f64, f64, f64, f64)>,
+    pub toolbar_height: fn() -> f64,
+}
+
+pub struct WorkspaceCanvasOutput {
+    pub svg: SvgRef,
+    pub surface_size: Signal<(f64, f64)>,
+    pub mount: EventHandler<MountedEvent>,
+    pub scene_bounds: SceneBounds,
+    pub handlers: Option<CanvasEventHandlers>,
+    pub status: Element,
+}
+
+/// Shared 2D/3D canvas camera, gesture handlers, palette commands, and status footer
+/// used by Layout, PCB, Keymap, and Keycaps workspaces.
+pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasOutput {
+    let WorkspaceCanvasInput {
+        store,
         model,
         snapshot,
         document,
         scene,
         render_scope,
+        layout_owner,
         active_workspace,
+        assembly_3d,
+        gesture_host,
         workspace_bounds,
-        visible_positions,
-        layout_assembly_3d,
-        svg,
-        zoom_surface_size,
+        selection_bounds,
+        toolbar_height,
     } = input;
+    let runtime = store.runtime();
+    let visible =
+        boardstudio_web_ui_model::tree::board_visible_parts(&document, &model.active_board_id);
+    let visible_positions = boardstudio_web_ui_model::tree::visible_positions(&visible);
+    let active_part_position = model.selected_part_ids.first().and_then(|selected_id| {
+        visible
+            .iter()
+            .find(|part| part.id == *selected_id)
+            .map(|part| {
+                scene
+                    .transforms
+                    .iter()
+                    .find(|transform| transform.id == part.id)
+                    .map(|transform| transform.pose.at)
+                    .unwrap_or(part.pose.at)
+            })
+    });
+    let (svg_surface, mount) = use_svg_surface(runtime.clone(), false);
+
     let accepted_canvas_source = CanvasSceneSource {
         document: document.clone(),
         scene: snapshot.scene.clone(),
@@ -287,31 +476,16 @@ pub fn use_scene_bounds(input: SceneBoundsInput<'_>) -> SceneBounds {
         scene: scene.clone(),
         ..accepted_canvas_source.clone()
     };
-    let accepted_layout_bounds = use_memo(use_reactive(
-        (&accepted_canvas_source, &enabled),
-        |(source, enabled)| {
-            enabled
-                .then(|| {
-                    finding_navigation::layout_canvas_bounds(
-                        &source.document,
-                        &source.scene,
-                        &source.board_id,
-                    )
-                })
-                .flatten()
-        },
-    ))();
+    let accepted_layout_bounds = use_memo(use_reactive((&accepted_canvas_source,), |(source,)| {
+        finding_navigation::layout_canvas_bounds(&source.document, &source.scene, &source.board_id)
+    }))();
     let displayed_layout_bounds = use_memo(use_reactive(
         (
             &canvas_source,
             &accepted_canvas_source,
             &accepted_layout_bounds,
-            &enabled,
         ),
-        |(source, accepted_source, accepted_bounds, enabled)| {
-            if !enabled {
-                return None;
-            }
+        |(source, accepted_source, accepted_bounds)| {
             if source == accepted_source {
                 accepted_bounds
             } else {
@@ -328,10 +502,12 @@ pub fn use_scene_bounds(input: SceneBoundsInput<'_>) -> SceneBounds {
     } else {
         workspace_bounds
     };
-    let bounds = workspace_rect_bounds.or(visible_positions);
-    let bounds = bounds.unwrap_or((-50.0, 50.0, -50.0, 50.0));
+    let raw_bounds = workspace_rect_bounds
+        .or(visible_positions)
+        .unwrap_or((-50.0, 50.0, -50.0, 50.0));
     let bounds = if active_workspace == Workspace::Layout {
-        let surface = svg
+        let surface = svg_surface
+            .svg
             .borrow()
             .as_ref()
             .map(|surface| {
@@ -339,14 +515,14 @@ pub fn use_scene_bounds(input: SceneBoundsInput<'_>) -> SceneBounds {
                 (rect.width(), rect.height())
             })
             .unwrap_or((1.0, 1.0));
-        finding_navigation::aspect_bounds(bounds, surface)
+        finding_navigation::aspect_bounds(raw_bounds, surface)
     } else {
-        let (min_x, max_x, min_y, max_y) = bounds;
+        let (min_x, max_x, min_y, max_y) = raw_bounds;
         (min_x - 20.0, max_x + 20.0, min_y - 20.0, max_y + 20.0)
     };
     let (min_x, max_x, min_y, max_y) = bounds;
-    let keymap_surface = zoom_surface_size();
-    let keymap_scale_ratio = if active_workspace == Workspace::Keymap && !layout_assembly_3d() {
+    let keymap_surface = (svg_surface.surface_size)();
+    let keymap_scale_ratio = if active_workspace == Workspace::Keymap && !assembly_3d() {
         displayed_layout_bounds
             .map(|reference| {
                 let reference = finding_navigation::aspect_bounds(reference, keymap_surface);
@@ -371,8 +547,7 @@ pub fn use_scene_bounds(input: SceneBoundsInput<'_>) -> SceneBounds {
     let height = (max_y - min_y).max(50.0) / model.camera.zoom;
     let view_x = (min_x + max_x - width) * 0.5 + model.camera.center.x;
     let view_y = -(min_y + max_y + height) * 0.5 - model.camera.center.y;
-    let view_box = format!("{view_x} {view_y} {width} {height}");
-    SceneBounds {
+    let scene_bounds = SceneBounds {
         accepted_canvas_source,
         canvas_source,
         displayed_layout_bounds,
@@ -388,48 +563,9 @@ pub fn use_scene_bounds(input: SceneBoundsInput<'_>) -> SceneBounds {
         height,
         view_x,
         view_y,
-        view_box,
-    }
-}
+        view_box: format!("{view_x} {view_y} {width} {height}"),
+    };
 
-pub struct FooterBoundsInput<'a> {
-    pub min_x: f64,
-    pub max_x: f64,
-    pub min_y: f64,
-    pub max_y: f64,
-    pub workspace_rect_bounds: Option<(f64, f64, f64, f64)>,
-    pub displayed_layout_bounds: Option<(f64, f64, f64, f64)>,
-    pub active_workspace: Workspace,
-    pub selection_bounds: Option<(f64, f64, f64, f64)>,
-    pub document: Arc<ProjectDoc>,
-    pub scene: Arc<SceneDelta>,
-    pub board_id: String,
-    pub model: &'a ReadModel,
-}
-
-pub struct FooterBounds {
-    pub footer_camera_bounds: (f64, f64, f64, f64),
-    pub footer_board_bounds: Option<(f64, f64, f64, f64)>,
-    pub footer_selection_bounds: Option<(f64, f64, f64, f64)>,
-    pub footer_selection_available: bool,
-}
-
-pub fn footer_bounds(input: FooterBoundsInput<'_>) -> FooterBounds {
-    let FooterBoundsInput {
-        min_x,
-        max_x,
-        min_y,
-        max_y,
-        workspace_rect_bounds,
-        displayed_layout_bounds,
-        active_workspace,
-        selection_bounds,
-        document,
-        scene,
-        board_id,
-        model,
-    } = input;
-    let footer_selected_ids = model.selected_part_ids.clone();
     let footer_camera_bounds = if active_workspace == Workspace::Layout {
         (min_x + 20.0, max_x - 20.0, min_y + 20.0, max_y - 20.0)
     } else {
@@ -438,307 +574,149 @@ pub fn footer_bounds(input: FooterBoundsInput<'_>) -> FooterBounds {
     let footer_board_bounds = if active_workspace == Workspace::Keymap {
         workspace_rect_bounds
     } else {
-        displayed_layout_bounds.map(|(min_x, max_x, min_y, max_y)| {
-            (min_x + 12.0, max_x - 12.0, min_y + 12.0, max_y - 12.0)
-        })
+        displayed_layout_bounds.map(|(x0, x1, y0, y1)| (x0 + 12.0, x1 - 12.0, y0 + 12.0, y1 - 12.0))
     };
     let footer_selection_bounds = if active_workspace == Workspace::Keymap {
         selection_bounds
     } else {
-        finding_navigation::selected_part_bounds(&document, &scene, &board_id, &footer_selected_ids)
+        finding_navigation::selected_part_bounds(
+            &document,
+            &scene,
+            &render_scope.board_id,
+            &model.selected_part_ids,
+        )
     };
-    let footer_selection_available = footer_selection_bounds.is_some();
-    FooterBounds {
-        footer_camera_bounds,
-        footer_board_bounds,
-        footer_selection_bounds,
-        footer_selection_available,
-    }
-}
-
-#[derive(Clone)]
-pub enum FitCameraTarget {
-    Board {
-        board_bounds: Option<(f64, f64, f64, f64)>,
-    },
-    Selection {
-        selection_ids: Vec<String>,
-        selection_bounds: Option<(f64, f64, f64, f64)>,
-    },
-}
-
-#[derive(Clone)]
-pub struct FitCameraInput {
-    pub layout_owner: LayoutOwnerIdentity,
-    pub runtime: Rc<Runtime>,
-    pub workspace: Signal<Workspace>,
-    pub svg: SvgRef,
-    pub canvas_bounds: (f64, f64, f64, f64),
-    pub target: FitCameraTarget,
-    pub toolbar_height: fn() -> f64,
-}
-
-pub fn default_toolbar_height() -> f64 {
-    web_sys::window()
-        .and_then(|window| window.document())
-        .and_then(|document| {
-            document
-                .query_selector("[role='group'][aria-label='Keymap commands']")
-                .ok()
-                .flatten()
-        })
-        .map(|toolbar| toolbar.get_bounding_client_rect().height())
-        .filter(|height| height.is_finite() && *height > 0.0)
-        .unwrap_or(42.0)
-}
-
-pub fn fit_2d_camera_handler(input: FitCameraInput) -> EventHandler<()> {
-    let FitCameraInput {
-        layout_owner: owner,
-        runtime: camera_runtime,
-        workspace,
-        svg,
-        canvas_bounds,
-        target,
-        toolbar_height,
-    } = input;
-    use_callback(move |_| {
-        if current_layout_owner(&camera_runtime, workspace) != owner {
-            return;
-        }
-        let current = camera_runtime.model();
-        if let FitCameraTarget::Selection { selection_ids, .. } = &target
-            && current.selected_part_ids != *selection_ids
-        {
-            return;
-        }
-        let Some(scope) = owner.scope.as_ref() else {
-            return;
-        };
-        if !active_board_scope_matches(&current, scope) {
-            return;
-        }
-        let target_bounds = match &target {
-            FitCameraTarget::Board { board_bounds } => {
-                board_bounds.unwrap_or((-35.0, 35.0, -25.0, 25.0))
-            }
-            FitCameraTarget::Selection {
-                selection_bounds, ..
-            } => {
-                let Some(bounds) = *selection_bounds else {
-                    return;
-                };
-                bounds
-            }
-        };
-        let svg_ref = svg.borrow();
-        let Some(surface) = svg_ref.as_ref() else {
-            return;
-        };
-        let rect = surface.get_bounding_client_rect();
-        let Some(camera) = layout_camera::fit_camera(
-            canvas_bounds,
-            target_bounds,
-            (rect.width(), rect.height()),
-            toolbar_height(),
-        ) else {
-            return;
-        };
-        let _ = camera_runtime.set_camera(camera.center, camera.zoom);
-    })
-}
-
-pub struct Zoom2dInput {
-    pub zoom_runtime: Rc<Runtime>,
-    pub zoom_workspace: Signal<Workspace>,
-    pub zoom_scope: Scope,
-    pub zoom_owner: LayoutOwnerIdentity,
-    pub zoom_svg: SvgRef,
-    pub zoom_token: SnapshotToken,
-    pub zoom_revision: u64,
-    pub zoom_ratio: f64,
-    pub zoom_bounds: (f64, f64, f64, f64),
-    pub zoom_view: (f64, f64, f64, f64),
-}
-
-pub fn zoom_2d_handler(input: Zoom2dInput) -> impl FnMut(f64) + Clone + 'static {
-    let Zoom2dInput {
-        zoom_runtime,
-        zoom_workspace,
-        zoom_scope,
-        zoom_owner,
-        zoom_svg,
-        zoom_token,
-        zoom_revision,
-        zoom_ratio,
-        zoom_bounds,
-        zoom_view,
-    } = input;
-    move |direction: f64| {
-        let current = zoom_runtime.model();
-        if current_layout_owner(&zoom_runtime, zoom_workspace) != zoom_owner
-            || zoom_runtime.scope().as_ref() != Some(&zoom_scope)
-            || current.active_board_id != zoom_scope.board_id
-            || current.active_instance_id != zoom_scope.instance_id
-        {
-            return;
-        }
-        let Some(accepted) = current.accepted.as_ref() else {
-            return;
-        };
-        if accepted.token != zoom_token
-            || accepted.document.revision != zoom_revision
-            || accepted.document.id != zoom_scope.document_id
-            || accepted.session_epoch != zoom_scope.session_epoch
-        {
-            return;
-        }
-        let Some(window) = web_sys::window() else {
-            return;
-        };
-        let (Ok(client_x), Ok(client_y)) = (window.inner_width(), window.inner_height()) else {
-            return;
-        };
-        let (Some(client_x), Some(client_y)) = (client_x.as_f64(), client_y.as_f64()) else {
-            return;
-        };
-        let surface_ref = zoom_svg.borrow();
-        let Some(surface) = surface_ref.as_ref() else {
-            return;
-        };
-        let rect = surface.get_bounding_client_rect();
-        let (view_x, view_y, width, height) = zoom_view;
-        let Some(location) = pointer_location(
-            &rect,
-            (client_x * 0.5).round() as i32,
-            (client_y * 0.5).round() as i32,
-            view_x,
-            view_y,
-            width,
-            height,
-        ) else {
-            return;
-        };
-        let current_effective = current.camera.zoom * zoom_ratio;
-        let next_effective = layout_camera::step_zoom(current_effective, direction);
-        if (next_effective - current_effective).abs() < f64::EPSILON {
-            return;
-        }
-        let next_zoom = next_effective / zoom_ratio;
-        let center = CanvasNavigationState::zoom_center_at(zoom_bounds, location, next_zoom);
-        CanvasNavigationState::apply_zoom_target(
-            &zoom_runtime,
-            ZoomTarget {
-                center,
-                zoom: next_zoom,
-            },
-        );
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct CameraActions {
-    pub fit_board: EventHandler<()>,
-    pub fit_selection: EventHandler<()>,
-    pub zoom_out: EventHandler<()>,
-    pub zoom_in: EventHandler<()>,
-}
-
-pub struct CameraActionsInput<'a> {
-    pub store: AppStore,
-    pub layout_owner: &'a LayoutOwnerIdentity,
-    pub render_scope: &'a Scope,
-    pub snapshot: &'a AcceptedSnapshot,
-    pub svg: &'a SvgRef,
-    pub footer: &'a FooterBounds,
-    pub bounds: &'a SceneBounds,
-    pub selection_ids: &'a [String],
-    pub toolbar_height: fn() -> f64,
-}
-
-pub fn camera_actions(input: CameraActionsInput<'_>) -> CameraActions {
-    let CameraActionsInput {
-        store,
-        layout_owner,
-        render_scope,
-        snapshot,
-        svg,
-        footer,
-        bounds,
-        selection_ids,
-        toolbar_height,
-    } = input;
-    let runtime = store.runtime();
     let workspace = store.workspace;
-    let FooterBounds {
-        footer_board_bounds,
-        footer_camera_bounds,
-        footer_selection_bounds,
-        ..
-    } = *footer;
-    let on_fit_board = fit_2d_camera_handler(FitCameraInput {
-        layout_owner: layout_owner.clone(),
-        runtime: runtime.clone(),
+    let zoom_fn = zoom_2d_handler(
+        runtime.clone(),
         workspace,
-        svg: svg.clone(),
-        canvas_bounds: footer_camera_bounds,
-        target: FitCameraTarget::Board {
-            board_bounds: footer_board_bounds,
+        render_scope.clone(),
+        layout_owner.clone(),
+        svg_surface.svg.clone(),
+        snapshot,
+        &scene_bounds,
+    );
+    let cam_actions = CameraActions {
+        fit_board: fit_2d_camera_handler(
+            layout_owner.clone(),
+            runtime.clone(),
+            workspace,
+            svg_surface.svg.clone(),
+            footer_camera_bounds,
+            FitCameraTarget::Board(footer_board_bounds),
+            toolbar_height,
+        ),
+        fit_selection: fit_2d_camera_handler(
+            layout_owner.clone(),
+            runtime,
+            workspace,
+            svg_surface.svg.clone(),
+            footer_camera_bounds,
+            FitCameraTarget::Selection(model.selected_part_ids.clone(), footer_selection_bounds),
+            toolbar_height,
+        ),
+        zoom_out: {
+            let mut zoom = zoom_fn.clone();
+            use_callback(move |_| zoom(-1.0))
         },
-        toolbar_height,
-    });
-    let on_fit_selection = fit_2d_camera_handler(FitCameraInput {
-        layout_owner: layout_owner.clone(),
-        runtime: runtime.clone(),
-        workspace,
-        svg: svg.clone(),
-        canvas_bounds: footer_camera_bounds,
-        target: FitCameraTarget::Selection {
-            selection_ids: selection_ids.to_vec(),
-            selection_bounds: footer_selection_bounds,
+        zoom_in: {
+            let mut zoom = zoom_fn;
+            use_callback(move |_| zoom(1.0))
         },
-        toolbar_height,
-    });
-    let zoom_fn = zoom_2d_handler(Zoom2dInput {
-        zoom_runtime: runtime.clone(),
-        zoom_workspace: workspace,
-        zoom_scope: render_scope.clone(),
-        zoom_owner: layout_owner.clone(),
-        zoom_svg: svg.clone(),
-        zoom_token: snapshot.token,
-        zoom_revision: snapshot.document.revision,
-        zoom_ratio: bounds.keymap_scale_ratio,
-        zoom_bounds: bounds.bounds,
-        zoom_view: (bounds.view_x, bounds.view_y, bounds.width, bounds.height),
-    });
-    let on_zoom_out = {
-        let mut zoom = zoom_fn.clone();
-        use_callback(move |_| zoom(-1.0))
     };
-    let on_zoom_in = {
-        let mut zoom = zoom_fn;
-        use_callback(move |_| zoom(1.0))
+    crate::ui::command::use_commands(if assembly_3d() {
+        Vec::new()
+    } else {
+        [
+            ("Fit board", cam_actions.fit_board),
+            ("Zoom out", cam_actions.zoom_out),
+            ("Zoom in", cam_actions.zoom_in),
+        ]
+        .into_iter()
+        .map(|(label, on_select)| crate::ui::command::Command {
+            group: "View",
+            label: label.into(),
+            reason: None,
+            hint: None,
+            on_select,
+        })
+        .collect()
+    });
+    let findings = finding_navigation::layout_findings_for_display(
+        &snapshot.scene.findings,
+        model
+            .display_preview
+            .as_ref()
+            .map(|preview| preview.findings.as_slice()),
+    );
+    let status_footer = crate::canvas_status_footer::StatusFooter {
+        count: finding_navigation::presented_findings(&findings, &document).len(),
+        part_position: active_part_position,
     };
-    CameraActions {
-        fit_board: on_fit_board,
-        fit_selection: on_fit_selection,
-        zoom_out: on_zoom_out,
-        zoom_in: on_zoom_in,
+    let status = if assembly_3d() {
+        status_footer.summary(model.camera.zoom)
+    } else {
+        status_footer.controls(
+            footer_selection_bounds.is_some(),
+            scene_bounds.zoom_percent,
+            model,
+            cam_actions,
+        )
+    };
+    let handlers = gesture_host.map(|host| {
+        (host.make_handlers)(
+            svg_surface.svg.clone(),
+            render_scope.clone(),
+            layout_owner.clone(),
+            scene_bounds.canvas_bounds(),
+            mount,
+        )
+    });
+    WorkspaceCanvasOutput {
+        svg: svg_surface.svg,
+        surface_size: svg_surface.surface_size,
+        mount,
+        scene_bounds,
+        handlers,
+        status,
     }
 }
 
-pub fn camera_commands(camera: CameraActions) -> impl Iterator<Item = crate::ui::command::Command> {
-    [
-        ("Fit board", camera.fit_board),
-        ("Zoom out", camera.zoom_out),
-        ("Zoom in", camera.zoom_in),
-    ]
-    .into_iter()
-    .map(|(label, on_select)| crate::ui::command::Command {
-        group: "View",
-        label: label.into(),
-        reason: None,
-        hint: None,
-        on_select,
-    })
+/// Shared 2D SVG canvas shell with inverted-Y world group and pan/zoom/keyboard wiring.
+pub fn svg_canvas_viewport(
+    class: &'static str,
+    aria_label: &'static str,
+    view_box: &str,
+    handlers: Option<CanvasEventHandlers>,
+    on_extra_pointer_down: Option<EventHandler<PointerEvent>>,
+    children: Element,
+) -> Element {
+    let Some(h) = handlers else {
+        return rsx! {};
+    };
+    rsx! {
+        svg {
+            class: "{class}",
+            view_box: "{view_box}",
+            preserve_aspect_ratio: "xMidYMid meet",
+            tabindex: "0",
+            role: "group",
+            "aria-label": "{aria_label}",
+            onmounted: h.mount,
+            onpointerdown: move |e: PointerEvent| {
+                h.start_pan.call(e.clone());
+                if let Some(extra) = on_extra_pointer_down {
+                    extra.call(e);
+                }
+            },
+            onpointermove: h.move_pointer,
+            onpointerup: h.end_pointer,
+            onpointercancel: h.cancel_pointer,
+            onlostpointercapture: h.lost_capture,
+            onkeydown: h.keyboard,
+            onkeyup: h.key_up,
+            onwheel: h.wheel,
+            g { transform: "scale(1,-1)", {children} }
+        }
+    }
 }

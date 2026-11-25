@@ -75,8 +75,7 @@ pub use keycaps_workspace::KeycapsWorkspace;
 pub use keymap_workspace::{ActiveLayer, KeymapWorkspace, use_active_layer_provider};
 #[cfg(target_arch = "wasm32")]
 pub use setup::{
-    ProjectSetupGuide, SetupGuideController, SetupGuideControllerInput, SetupGuideFeaturePanels,
-    SetupHardwarePreview, SetupWorkspaceState, activate_stage, focus_settings, read_preferences,
-    reveal_panels, use_keyboard_creation, use_setup_guide_controller, use_setup_workspace_state,
+    ProjectSetupGuide, SetupGuideChromeInput, SetupHardwarePreview, activate_stage, focus_settings,
+    read_preferences, reveal_panels, use_keyboard_creation, use_setup_guide_chrome,
     write_preferences,
 };

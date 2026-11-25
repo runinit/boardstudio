@@ -5,7 +5,7 @@ use boardstudio_core::model::Vec2;
 use boardstudio_web_layout::{
     canvas_interaction::LayoutInteraction,
     component_inspector::layout_component_edits,
-    mirror_links,
+    objects::publish_layout_target,
     outline::{self, OutlineAction},
     workspace::LayoutRuntimeBundle,
 };
@@ -16,7 +16,7 @@ use boardstudio_web_ui_model::{
     selection::{self, SelectionAdapter, active_board_scope_matches, current_layout_owner},
     tree::{
         self, ScopedTreeContext, TreeContext, TreeNudgeRequest, TreeSelectRequest,
-        matrix_id_for_context, update_tree_cell_anchor,
+        update_tree_cell_anchor,
     },
 };
 use boardstudio_web_ui_shared::{
@@ -141,7 +141,7 @@ fn use_select_tree_handler(
         if runtime.scope().as_ref() != Some(&scope) {
             return;
         }
-        publish_layout_target(&runtime, layout_target, &scope, &context);
+        publish_layout_target(&runtime, Some(layout_target), &scope, &context);
         if let Some(action) = outline_action {
             workspace.set(Workspace::Layout);
             outline::commit_outline_action(
@@ -164,34 +164,6 @@ fn use_select_tree_handler(
             inspect_open.set(true);
         }
     })
-}
-
-fn publish_layout_target(
-    runtime: &Rc<Runtime>,
-    mut layout_target: Signal<Option<String>>,
-    scope: &Scope,
-    context: &TreeContext,
-) {
-    if runtime.scope().as_ref() != Some(scope) {
-        return;
-    }
-    let model = runtime.model();
-    if !selection::context_is_current(&model, scope, context) {
-        return;
-    }
-    let next = matrix_id_for_context(context).and_then(|matrix_id| {
-        model.accepted.as_ref().and_then(|snapshot| {
-            mirror_links::layout_for_matrix(
-                &snapshot.document.layouts,
-                &model.active_board_id,
-                matrix_id,
-            )
-            .map(|layout| layout.id.clone())
-        })
-    });
-    if *layout_target.peek() != next {
-        layout_target.set(next);
-    }
 }
 
 fn use_navigate_handler(

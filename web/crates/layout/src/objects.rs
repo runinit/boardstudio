@@ -1,30 +1,18 @@
 #[cfg(target_arch = "wasm32")]
 use crate::runtime::Runtime;
 #[cfg(target_arch = "wasm32")]
-use boardstudio_application::{ReadModel, Scope, SelectionMode, SessionEpoch};
+use boardstudio_application::{ReadModel, Scope, SelectionMode};
 #[cfg(target_arch = "wasm32")]
 use boardstudio_web_layout_core::mirror_links;
 #[cfg(target_arch = "wasm32")]
-use boardstudio_web_ui_model::Workspace;
-#[cfg(target_arch = "wasm32")]
-use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant};
-#[cfg(target_arch = "wasm32")]
-use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
+use boardstudio_web_ui_shared::objects_tree::SharedObjectsTree;
 #[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_shared::ui::{
+    button::{Button, ButtonVariant},
     collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
+    icons::ChevronDown,
     item::Item,
 };
-#[cfg(target_arch = "wasm32")]
-use boardstudio_web_ui_shared::ui::{
-    icons::ChevronDown,
-    tooltip::{Tooltip, TooltipContent, TooltipTrigger},
-};
-
-#[cfg(target_arch = "wasm32")]
-use boardstudio_web_ui_shared::inspector_fields::SelectField;
-#[cfg(target_arch = "wasm32")]
-use boardstudio_web_ui_shared::ui::button::{Button, ButtonSize, ButtonVariant};
 #[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
 #[cfg(target_arch = "wasm32")]
@@ -124,8 +112,6 @@ pub use mirrored_pair::{
     MirroredPairCanvasOverlay, MirroredPairCreated, MirroredPairMove, MirroredPairSession,
     use_mirrored_pair,
 };
-#[cfg(target_arch = "wasm32")]
-use tree::TreeKind;
 #[cfg(all(not(target_arch = "wasm32"), test))]
 pub use tree::resolve_selection;
 pub use tree::{ScopedTreeContext, TreeContext};
@@ -261,8 +247,6 @@ pub fn Objects(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let workspace = use_context::<super::WorkspaceState>().0;
-    let case_workspace = workspace() == Workspace::Case;
-    let pcb_workspace = workspace() == Workspace::Pcb;
     let store = boardstudio_web_ui_model::try_use_app_store();
     if let Some(store) = store {
         let _ = store.scope.read();
@@ -278,125 +262,39 @@ pub fn Objects(
     let Some(snapshot) = model.accepted.as_ref() else {
         return rsx! {};
     };
-    let raw = boardstudio_web_ui_model::store::PtrArc(snapshot.document.clone());
-    let resolved = use_memo(use_reactive((&raw,), move |(raw,)| {
-        store
-            .and_then(|store| (store.resolved_document)())
-            .unwrap_or_else(|| match boardstudio_application::resolved_document(&raw) {
-                std::borrow::Cow::Borrowed(_) => raw,
-                std::borrow::Cow::Owned(document) => std::sync::Arc::new(document).into(),
-            })
-    }))();
-    let document = &*resolved;
+    let document = store
+        .and_then(|store| (store.resolved_document)())
+        .map(|doc| doc.0)
+        .unwrap_or_else(|| snapshot.document.clone());
     let board_id = model.active_board_id.clone();
     let active_scope = runtime.scope();
-    let instance_scope = active_scope.clone();
-    let navigate_instance = on_navigate;
-    let mut defaults = tree::default_disclosures(document, &board_id);
-    defaults.extend(
-        [
-            "Switches",
-            "MCUs",
-            "Diodes",
-            "LEDs",
-            "Encoders",
-            "Connectors",
-            "Other",
-        ]
-        .map(|name| format!("category:{name}")),
-    );
-    let disclosure_scope: DisclosureScope = (
-        snapshot.session_epoch,
-        document.id.clone(),
-        board_id.clone(),
-    );
-    let expanded = use_signal(|| (disclosure_scope.clone(), defaults.clone()));
+
     let created_pair = pair_created();
-    let expansion = Rc::new(ExpansionInputs {
-        scope: disclosure_scope.clone(),
-        defaults: defaults.clone(),
-        created: created_pair.clone(),
-    });
-    let current_expanded = expanded_for_render(&expanded.read(), &expansion);
-    let instances: Vec<_> = document
-        .hardware
+    let extra_expanded = created_pair
         .as_ref()
-        .map(|hardware| {
-            hardware
-                .instances
-                .iter()
-                .filter(|instance| instance.board_id == board_id)
-                .collect()
+        .filter(|created| {
+            created.scope.session_epoch == snapshot.session_epoch
+                && created.scope.document_id == document.id
+                && created.scope.board_id == board_id
         })
-        .unwrap_or_default();
-    let active_instance = model.active_instance_id.clone().unwrap_or_default();
-    let mut by_part = use_signal(stored_object_view);
-    let source = AcceptedSource(snapshot.clone());
-    let grouping_choice = use_memo(move || if by_part() { "part" } else { "layout" }.to_owned());
-    let group_by_part = by_part();
-    let items = use_memo(use_reactive(
-        (
-            &source,
-            &resolved,
-            &board_id,
-            &current_expanded,
-            &group_by_part,
-        ),
-        |(source, resolved, board_id, expanded, by_part)| {
-            let snapshot = &source.0;
-            let document = &*resolved;
-            let mut items = if by_part {
-                grouped_part_tree(
-                    &ReadModel {
-                        accepted: Some(snapshot.clone()),
-                        active_board_id: board_id.clone(),
-                        ..ReadModel::default()
-                    },
-                    &expanded,
-                )
-            } else {
-                tree::build_tree(
-                    document,
-                    &board_id,
-                    tree::Grouping::Column,
-                    &expanded,
-                    &snapshot.scene.matrix_scenes,
-                    &snapshot.scene.board_outline_scenes,
-                )
-            };
-            for board in document.boards.iter().filter(|board| board.id != board_id) {
-                items.push(tree::TreeItem {
-                    id: format!("board:{}", board.id),
-                    label: board.name.clone(),
-                    detail: Some(format!("{} parts", board.part_ids.len())),
-                    level: 0,
-                    kind: TreeKind::Board,
-                    context: Some(TreeContext::Board {
-                        board_id: board.id.clone(),
-                    }),
-                    expanded: None,
-                    primary_id: None,
-                    expandable: false,
-                });
+        .map(|created| BTreeSet::from(pair_expansion_ids(created)));
+    let on_toggle_extra = {
+        let mut pair_created = pair_created;
+        let has_extra = extra_expanded.is_some();
+        use_callback(move |()| {
+            if has_extra && pair_created.peek().is_some() {
+                pair_created.set(None);
             }
-            items
-        },
-    ));
-    let items = items.read();
+        })
+    };
 
     let current_context = selected_context.read().clone().filter(|selected| {
         active_scope.as_ref() == Some(&selected.scope)
             && super::selection::context_is_current(&model, &selected.scope, &selected.context)
     });
-    let selected_matrix_id = current_context
-        .as_ref()
-        .and_then(|selected| matrix_id_for_context(&selected.context));
     let selected_matrix_action = current_context.as_ref().and_then(|selected| {
-        let matrix_id = selected_matrix_id?;
-        let matrix = document
-            .matrices
-            .iter()
-            .find(|matrix| matrix.id == matrix_id)?;
+        let matrix_id = matrix_id_for_context(&selected.context)?;
+        let matrix = document.matrices.iter().find(|m| m.id == matrix_id)?;
         let matrix_context = TreeContext::Matrix {
             matrix_id: matrix.id.clone(),
         };
@@ -411,6 +309,7 @@ pub fn Objects(
             }),
         ))
     });
+
     let local_add_menu_open = use_signal(|| false);
     let use_external_add_action = add_object_menu_open.is_some();
     let add_menu_open = add_object_menu_open.unwrap_or(local_add_menu_open);
@@ -440,264 +339,82 @@ pub fn Objects(
         menu_signal.set(next);
         menu_tag.set((menu_owner.clone(), next));
     });
-    let board_name = document
-        .boards
-        .iter()
-        .find(|board| board.id == board_id)
-        .map_or("Board", |board| board.name.as_str());
-    let pcb_title = current_context
-        .as_ref()
-        .and_then(|selected| tree::context_label(&model, &selected.context))
-        .unwrap_or_else(|| board_name.to_owned());
-    let selection_count = model.selected_part_ids.len();
-    rsx! {
-                aside { class: "relative flex min-h-0 min-w-0 flex-1 flex-col bg-card [&>header]:hidden", "aria-label": "Objects",
-                    onkeydown: stop_space_pan,
-                    header {
-                        h2 { "Objects" }
-                    }
-                    if let Some(on_place_component) = on_place_component
-                        && let Some(layout_target) = layout_target && let Some(parts_query) = parts_query
-                        && let Some(on_browse_parts) = on_browse_parts
-                    {
-                        AddObjectEntry {
-                            menu_open: menu_open_effective,
-                            set_menu_open,
-                            show_trigger: !use_external_add_action,
-                            on_select,
-                            matrix_setup,
-                            matrix_inspector,
-                            existing_half,
-                            snapshot: AcceptedSource(snapshot.clone()),
-                            scope: active_scope.clone(),
-                            selected_matrix_action: selected_matrix_action.clone(),
-                            on_place_component,
-                            layout_target,
-                            parts_query,
-                            on_browse_parts,
-                        }
-                    }
-                    if let Some(error) = placement_error {
-                        Alert {
-        variant: AlertVariant::Destructive,AlertDescription {  "{error}"  } }
-                    }
-                    if !menu_open_effective && !existing_half_active {
-                        SelectField {
-                            label: "Group".to_owned(),
-                            value: grouping_choice(),
-                            options: vec![
-                                ("layout".to_owned(), "By layout".to_owned()),
-                                ("part".to_owned(), "By part".to_owned()),
-                            ],
-                            aria_label: "Group objects by",
-                            on_commit: move |choice: String| {
-                                let next = choice == "part";
-                                by_part.set(next);
-                                store_object_view(next);
-                            },
-                        }
-                        div { class: "grid gap-[7px] border-b border-border px-2.5 py-[9px] empty:hidden",
-                            if !pcb_workspace && !instances.is_empty() && case_workspace {
-                                div {
-                                    class: "grid gap-1 text-muted-foreground text-xs",
-                                    role: "group",
-                                    "aria-label": "Physical instance",
-                                    span { "Physical instance" }
-                                    div { class: "flex flex-wrap gap-1 [&_button]:min-h-11 [&_button]:text-left [&_button]:break-words",
-                                        for instance in &instances {
-                                            {
-                                                let id = instance.id.clone();
-                                                let navigation_id = id.clone();
-                                                let scope = instance_scope.clone();
-                                                let selected = id == active_instance;
-                                                rsx! {
-                                                    ToggleGroup {
-                                                        aria_label: format!("{} selection", instance.name),
-                                                        pressed: Some(
-                                                            if selected {
-                                                                std::collections::HashSet::from([0usize])
-                                                            } else {
-                                                                std::collections::HashSet::new()
-                                                            },
-                                                        ),
-                                                        on_pressed_change: move |_| {
-                                                            if let Some(scope) = scope.clone() {
-                                                                navigate_instance
-                                                                    .call((scope.clone(), scope.board_id, Some(navigation_id.clone())));
-                                                            }
-                                                        },
-                                                        ToggleItem { index: 0usize, key: "{id}", "{instance.name}" }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        div { class: "flex min-h-0 flex-1 flex-col",
-                            div {
-                                role: "tree",
-                                "aria-label": "CAD structure",
-                                class: "grid min-h-0 flex-1 content-start gap-0 overflow-auto overscroll-contain px-0 py-1",
-                                for item in items.iter().cloned() {
-                                    {
-                                        let selected = item
-                                            .context
-                                            .as_ref()
-                                            .is_some_and(|context| {
-                                                current_context
-                                                    .as_ref()
-                                                    .is_some_and(|current| current.context == *context)
-                                            });
-                                        let tree_item_id = format!("m1-object-tree-{}", item.id);
-                                        let toggle_item = item.clone();
-                                        let select_item = item.clone();
-                                        let keyboard_item = item.clone();
-                                        let expansion_toggle = expansion.clone();
-                                        let expansion_click = expansion.clone();
-                                        let expansion_key = expansion.clone();
-                                        let runtime_click = runtime.clone();
-                                        let runtime_key = runtime.clone();
-                                        let disclosure_label = format!(
-                                            "{} {}",
-                                            if item.expanded == Some(true) { "Collapse" } else { "Expand" },
-                                            item.label,
-                                        );
-                                        let disclosure_id = format!("{tree_item_id}-disclosure");
-                                        let tooltip_label = disclosure_label.clone();
-                                        let is_expanded = item.expanded == Some(true);
-                                        let nudge_on_key = on_nudge;
-                                        let click_scope = active_scope.clone();
-                                        let key_scope = active_scope.clone();
-                                        let outline_action = active_scope
-                                            .as_ref()
-                                            .zip(item.context.as_ref())
-                                            .and_then(|(scope, context)| super::outline_lifecycle::OutlineAction::for_tree(
-                                                snapshot,
-                                                scope,
-                                                scope.scope_epoch,
-                                                context,
-                                            ));
-                                        let click_outline_action = outline_action.clone();
-                                        let key_outline_action = outline_action;
-                                        rsx! {
-                                            div {
-                                                key: "{item.id}",
-                                                class: "flex min-h-10 min-w-0 items-center gap-0.5 pr-2",
-                                                style: "padding-left: {8 + item.level * 14}px",
-                                                role: "treeitem",
-                                                "aria-labelledby": "{tree_item_id}",
-                                                "aria-level": "{item.level + 1}",
-                                                "aria-selected": "{selected}",
-                                                "aria-expanded": if item.expandable { "{item.expanded == Some(true)}" },
-                                                if item.expandable {
-                                                    Tooltip {
-                                                        TooltipTrigger {
-                                                            r#as: move |attributes: Vec<Attribute>| {
-                                                                let toggle_item = toggle_item.clone();
-                                                                let expansion = expansion_toggle.clone();
-                                                                rsx! {
-                                                                    Button {
-                                                                        attributes,
-                                                                        variant: ButtonVariant::Ghost,
-                                                                        id: disclosure_id.clone(),
-                                                                        class: "min-h-11 min-w-11",
-                                                                        aria_label: disclosure_label.clone(),
-                                                                        aria_expanded: is_expanded,
-                                                                        onclick: move |_| toggle_tree(expanded, pair_created, &expansion, &toggle_item.id),
-                                                                        size: ButtonSize::IconSm,
-                                                                        ChevronDown { class: if is_expanded { "size-4" } else { "size-4 -rotate-90" } }
-                                                                    }
-                                                                }
-                                                            },
-                                                        }
-                                                        TooltipContent { "{tooltip_label}" }
-                                                    }
-                                                } else {
-                                                    span { class: "grid h-6 min-h-6 w-5 shrink-0 place-items-center border-0 bg-transparent p-0 text-muted-foreground", "aria-hidden": "true" }
 
-                                                }
-                                                Button { variant: ButtonVariant::Secondary,
-    id: "{tree_item_id}",
-    class: if selected { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-[9px] rounded-[3px] border-primary bg-selected px-[5px] text-left text-selected-foreground [&_span]:text-selected-foreground" } else { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-[9px] rounded-[3px] border-transparent bg-transparent px-[5px] text-left hover:bg-accent" },
-    onclick: move |_| {
-                                                    let toggle = ExpansionToggle { expanded, pair_created, inputs: &expansion_click };
-                                                    activate_tree_row(&select_item, click_scope.clone(), click_outline_action.clone(), on_select, on_navigate, toggle);
-                                                    if let (Some(scope), Some(context)) = (click_scope.clone(), select_item.context.clone()) {
-                                                        publish_layout_target(&runtime_click, layout_target, &scope, &context);
-                                                    }
-                                                },
-    onkeydown: move |event: KeyboardEvent| {
-                                                    let key = event.data().key().to_string();
-                                                    if key == "Enter" || key == " " {
-                                                        event.prevent_default();
-                                                        let toggle = ExpansionToggle { expanded, pair_created, inputs: &expansion_key };
-                                                        activate_tree_row(&keyboard_item, key_scope.clone(), key_outline_action.clone(), on_select, on_navigate, toggle);
-                                                        if let (Some(scope), Some(context)) = (key_scope.clone(), keyboard_item.context.clone()) {
-                                                            publish_layout_target(&runtime_key, layout_target, &scope, &context);
-                                                        }
-                                                    } else if let Some((dx, dy)) = match key.as_str() {
-                                                        "ArrowLeft" => Some((-1, 0)),
-                                                        "ArrowRight" => Some((1, 0)),
-                                                        "ArrowUp" => Some((0, 1)),
-                                                        "ArrowDown" => Some((0, -1)),
-                                                        _ => None,
-                                                    } {
-                                                        let standalone = matches!(
-                                                            keyboard_item.context.as_ref(),
-                                                            Some(TreeContext::Component {
-                                                                matrix_id: None,
-                                                                ..
-                                                            })
-                                                        );
-                                                        if (keyboard_item.kind == TreeKind::Key || standalone)
-                                                            && let Some(part_id) = keyboard_item.primary_id.clone()
-                                                            && let Some(scope) = key_scope.clone()
-                                                        {
-                                                            event.prevent_default();
-                                                            nudge_on_key.call(TreeNudgeRequest {
-                                                                scope,
-                                                                part_id,
-                                                                dx,
-                                                                dy,
-                                                                large_step: event.data().modifiers().shift(),
-                                                            });
-                                                        }
-                                                    }
-                                                },
-
-                                                    span { class: "block size-[17px] shrink-0 text-muted-foreground [&_svg]:block [&_svg]:size-[17px]", {tree_glyph(item.kind)} }
-                                                    span { class: if pcb_workspace { "min-w-0 shrink-0 overflow-visible text-sm font-[650] leading-normal text-foreground" } else { "min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm leading-normal text-foreground" },
-                                                        "{item.label}"
-                                                    }
-                                                    if let Some(detail) = item.detail {
-                                                        span { class: "ml-auto min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs text-muted-foreground", "{detail}" }
-                                                    }
-
-                                                 }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if pcb_workspace {
-                            footer { class: "flex shrink-0 flex-col gap-[5px] border-t border-border px-5 py-4 text-xs [&_span]:text-muted-foreground",
-                                strong { "{pcb_title}" }
-                                span { "{board_name} / PCB" }
-                                span {
-                                    if selection_count > 0 {
-                                        "{selection_count} selected"
-                                    } else {
-                                        "Select an object to edit"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+    let top_slot = if let (
+        Some(on_place_component),
+        Some(layout_target),
+        Some(parts_query),
+        Some(on_browse_parts),
+    ) = (
+        on_place_component,
+        layout_target,
+        parts_query,
+        on_browse_parts,
+    ) {
+        Some(rsx! {
+            AddObjectEntry {
+                menu_open: menu_open_effective,
+                set_menu_open,
+                show_trigger: !use_external_add_action,
+                on_select,
+                matrix_setup,
+                matrix_inspector,
+                existing_half,
+                snapshot: AcceptedSource(snapshot.clone()),
+                scope: active_scope.clone(),
+                selected_matrix_action: selected_matrix_action.clone(),
+                on_place_component,
+                layout_target,
+                parts_query,
+                on_browse_parts,
             }
+        })
+    } else {
+        None
+    };
+
+    let runtime_select = runtime.clone();
+    let on_shared_select = use_callback(move |req: tree::TreeSelectRequest| {
+        let outline_action = req.activate_outline.and_then(|activation| {
+            let model = runtime_select.model();
+            let snapshot = model.accepted.as_ref()?;
+            if snapshot.token != activation.token
+                || snapshot.document.revision != activation.revision
+            {
+                return None;
+            }
+            super::outline_lifecycle::OutlineAction::for_tree(
+                snapshot,
+                &req.scope,
+                req.scope.scope_epoch,
+                &req.context,
+            )
+        });
+        on_select.call(TreeSelectRequest {
+            scope: req.scope,
+            context: req.context,
+            mode: req.mode,
+            outline_action,
+        });
+    });
+    let on_row_selected = use_callback(move |(scope, context): (Scope, TreeContext)| {
+        publish_layout_target(&runtime, layout_target, &scope, &context);
+    });
+
+    rsx! {
+        SharedObjectsTree {
+            selected_context,
+            on_select: on_shared_select,
+            on_navigate,
+            on_nudge,
+            top_slot,
+            placement_error,
+            hide_tree: menu_open_effective || existing_half_active,
+            extra_expanded,
+            on_toggle_extra: Some(on_toggle_extra),
+            on_row_selected: Some(on_row_selected),
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -986,24 +703,6 @@ fn focus_add_object() {
     }
 }
 
-/// Identity of the document + board a stored tree expansion belongs to.
-#[cfg(target_arch = "wasm32")]
-type DisclosureScope = (SessionEpoch, String, String);
-
-/// Stored tree expansion: the scope it was captured for plus the expanded ids.
-#[cfg(target_arch = "wasm32")]
-type StoredExpansion = (DisclosureScope, BTreeSet<String>);
-
-/// Owned snapshot of everything toggle callbacks need to recompute the
-/// effective expansion. Shared per render via Rc so closures stay 'static.
-#[cfg(target_arch = "wasm32")]
-#[derive(Clone)]
-struct ExpansionInputs {
-    scope: DisclosureScope,
-    defaults: BTreeSet<String>,
-    created: Option<MirroredPairCreated>,
-}
-
 /// Branch ids a just-created mirrored pair expands.
 #[cfg(target_arch = "wasm32")]
 fn pair_expansion_ids(created: &MirroredPairCreated) -> [String; 4] {
@@ -1015,135 +714,12 @@ fn pair_expansion_ids(created: &MirroredPairCreated) -> [String; 4] {
     ]
 }
 
-/// A created pair only expands branches in its own document + board.
-#[cfg(target_arch = "wasm32")]
-fn pair_in_scope(created: &MirroredPairCreated, scope: &DisclosureScope) -> bool {
-    created.scope.session_epoch == scope.0
-        && created.scope.document_id == scope.1
-        && created.scope.board_id == scope.2
-}
-
-/// Everything a tree toggle needs: the stored expansion, the one-shot pair
-/// notification, and the inputs to recompute the effective set.
-#[cfg(target_arch = "wasm32")]
-#[derive(Clone, Copy)]
-struct ExpansionToggle<'a> {
-    expanded: Signal<StoredExpansion>,
-    pair_created: Signal<Option<MirroredPairCreated>>,
-    inputs: &'a ExpansionInputs,
-}
-
-/// Purely derive the effective expansion: fresh defaults every render, plus
-/// the stored toggles when they belong to this scope, plus a just-created
-/// pair's branches. Zero signal writes during render.
-#[cfg(target_arch = "wasm32")]
-fn expanded_for_render(stored: &StoredExpansion, inputs: &ExpansionInputs) -> BTreeSet<String> {
-    let mut current = inputs.defaults.clone();
-    if stored.0 == inputs.scope {
-        current.extend(stored.1.iter().cloned());
-    }
-    if let Some(created) = inputs.created.as_ref()
-        && pair_in_scope(created, &inputs.scope)
-    {
-        current.extend(pair_expansion_ids(created));
-    }
-    current
-}
-
-/// The stored Objects grouping.
-#[cfg(target_arch = "wasm32")]
-fn stored_object_view() -> bool {
-    web_sys::window()
-        .and_then(|w| w.local_storage().ok().flatten())
-        .and_then(|s| s.get_item("boardstudio:v2:object-view").ok().flatten())
-        .as_deref()
-        == Some("part")
-}
-
-#[cfg(target_arch = "wasm32")]
-fn store_object_view(by_part: bool) {
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = storage.set_item(
-            "boardstudio:v2:object-view",
-            if by_part { "part" } else { "layout" },
-        );
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn toggle_tree(
-    mut expanded: Signal<StoredExpansion>,
-    mut pair_created: Signal<Option<MirroredPairCreated>>,
-    inputs: &ExpansionInputs,
-    id: &str,
-) {
-    let mut current = expanded_for_render(&expanded.peek(), inputs);
-    if !current.remove(id) {
-        current.insert(id.to_owned());
-    }
-    expanded.set((inputs.scope.clone(), current));
-    // Fold the created pair's branches into the stored set, then consume the
-    // one-shot notification so a later toggle-off sticks.
-    if inputs
-        .created
-        .as_ref()
-        .is_some_and(|created| pair_in_scope(created, &inputs.scope))
-        && pair_created.peek().is_some()
-    {
-        pair_created.set(None);
-    }
-}
-
-/// Activate a tree row from click or keyboard: navigate to a foreign board,
-/// otherwise select, then expand a collapsed board row.
-#[cfg(target_arch = "wasm32")]
-fn activate_tree_row(
-    item: &tree::TreeItem,
-    scope: Option<Scope>,
-    outline_action: Option<super::outline_lifecycle::OutlineAction>,
-    on_select: EventHandler<TreeSelectRequest>,
-    on_navigate: EventHandler<(Scope, String, Option<String>)>,
-    toggle: ExpansionToggle<'_>,
-) {
-    if let Some(context) = item.context.clone() {
-        if let Some(scope) = scope {
-            if let TreeContext::Board { board_id } = &context
-                && *board_id != scope.board_id
-            {
-                on_navigate.call((scope, board_id.clone(), None));
-                return;
-            }
-            on_select.call(TreeSelectRequest {
-                scope,
-                context,
-                mode: SelectionMode::Replace,
-                outline_action,
-            });
-        }
-        if item.kind == TreeKind::Board && item.expanded != Some(true) {
-            toggle_tree(
-                toggle.expanded,
-                toggle.pair_created,
-                toggle.inputs,
-                &item.id,
-            );
-        }
-    } else if item.expandable {
-        toggle_tree(
-            toggle.expanded,
-            toggle.pair_created,
-            toggle.inputs,
-            &item.id,
-        );
-    }
-}
-
 /// Publish the selected matrix's placement layout after a tree selection the
 /// user just made. Guarded like the selection handler (current session scope
 /// plus current context) so a stale row never publishes; runs in event
 /// callbacks, never during render.
 #[cfg(target_arch = "wasm32")]
-fn publish_layout_target(
+pub fn publish_layout_target(
     runtime: &Runtime,
     layout_target: Option<Signal<Option<String>>>,
     scope: &Scope,
@@ -1175,66 +751,4 @@ fn publish_layout_target(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn tree_glyph(kind: TreeKind) -> Element {
-    rsx! {
-        svg {
-            view_box: "0 0 16 16",
-            fill: "none",
-            stroke: "currentColor",
-            stroke_width: "1.3",
-            "aria-hidden": "true",
-            if kind == TreeKind::Matrix {
-                rect {
-                    x: "2",
-                    y: "2",
-                    width: "12",
-                    height: "12",
-                    rx: "1",
-                }
-                path { d: "M6 2v12M10 2v12M2 6h12M2 10h12" }
-            } else if kind == TreeKind::Row {
-                path { d: "M2 4h12M2 8h12M2 12h12" }
-            } else if kind == TreeKind::Column {
-                path { d: "M8 2v12M5 5l3-3 3 3M5 11l3 3 3-3" }
-            } else if kind == TreeKind::Key {
-                rect {
-                    x: "2",
-                    y: "2",
-                    width: "12",
-                    height: "12",
-                    rx: "2",
-                }
-            } else if kind == TreeKind::Component {
-                path { d: "m8 1.8 6.2 6.2L8 14.2 1.8 8z" }
-                circle { cx: "8", cy: "8", r: "1.4" }
-            } else if kind == TreeKind::Components {
-                rect {
-                    x: "2",
-                    y: "2",
-                    width: "8",
-                    height: "8",
-                    rx: "1",
-                }
-                rect {
-                    x: "6",
-                    y: "6",
-                    width: "8",
-                    height: "8",
-                    rx: "1",
-                }
-                path { d: "M4 4h4M8 8h4" }
-            } else if kind == TreeKind::Outline || kind == TreeKind::OutlineVersion {
-                path { d: "M3 3h10v10H3zM6 6h4M6 9h4" }
-            } else if kind == TreeKind::Bridge {
-                path { d: "M2 12c2-7 4-7 6 0s4 7 6 0" }
-            } else {
-                path { d: "M2 2h8v3h4v9H2z" }
-            }
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-use boardstudio_web_layout_core::tree_projection_logic::AcceptedSource;
-#[cfg(target_arch = "wasm32")]
-pub(crate) use boardstudio_web_layout_core::tree_projection_logic::grouped_part_tree;
+use boardstudio_web_ui_model::tree::AcceptedSource;

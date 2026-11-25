@@ -1,58 +1,15 @@
 //! Projection of the focused Keycaps fit finding onto its accepted Layout scene.
-use boardstudio_application::{Scope, SnapshotToken};
-use boardstudio_model::model::FindingMarker;
-use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_shared::svg_points::polygon_points;
-use dioxus::prelude::*;
-use std::rc::Rc;
-
 pub use boardstudio_web_ui_model::finding_navigation::{
     FocusedFinding, is_current_finding, next_navigation_id,
 };
-
-#[component]
-pub fn FocusedFindingMarker(
-    workspace: Workspace,
-    scope: Option<Scope>,
-    token: Option<SnapshotToken>,
-    revision: Option<u64>,
-    active_board_id: String,
-    finding: Option<FocusedFinding>,
-    markers: Rc<[FindingMarker]>,
-) -> Element {
-    let marker = finding.as_ref().and_then(|f| {
-        is_current_finding(
-            f,
-            workspace,
-            scope.as_ref(),
-            token,
-            revision,
-            &active_board_id,
-        )
-        .then(|| {
-            markers
-                .iter()
-                .find(|m| m.finding_id == f.finding_id && m.board_id == f.scope.board_id)
-        })
-        .flatten()
-    });
-    if let Some(marker) = marker {
-        rsx! {
-            g { class: "wb-outline-finding is-focused", "data-finding-id": "{marker.finding_id}",
-                for (i, c) in marker.contours.iter().enumerate() {
-                    polygon { key: "focused-finding-contour-{i}", points: polygon_points(&c.points) }
-                }
-            }
-        }
-    } else {
-        rsx! {}
-    }
-}
+#[cfg(target_arch = "wasm32")]
+pub use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::FocusedFindingMarker;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use boardstudio_application::SessionEpoch;
+    use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};
+    use boardstudio_web_ui_model::Workspace;
 
     #[test]
     fn current_finding_requires_matching_layout_owner_and_advances_id() {

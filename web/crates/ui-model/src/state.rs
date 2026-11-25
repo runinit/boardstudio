@@ -279,7 +279,7 @@ pub struct TreeCellAnchorSlot(
 
 /// Currently mounted 2D SVG canvas element (registered on canvas mount and
 /// cleared on unmount) so finding navigation can measure the active canvas
-/// without `EditorSession` owning the SVG ref.
+/// directly without a centralized session owning the SVG ref.
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone)]
 pub struct ActiveSvgSurface(pub std::rc::Rc<std::cell::RefCell<Option<web_sys::SvgElement>>>);

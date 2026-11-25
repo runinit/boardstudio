@@ -43,7 +43,6 @@ pub mod part_rail;
 pub mod rail_drag;
 pub mod rail_gesture;
 pub mod screen_scale;
-pub mod setup_guide_state;
 pub mod tree_projection_logic;
 
 use boardstudio_model::model::{Matrix, MatrixScene, MatrixSceneCell, ProjectDoc};

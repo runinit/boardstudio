@@ -5,15 +5,14 @@ use crate::parts::{
     PartsPreviewActivation, PartsPreviewWorkspace, PartsQuery, PartsSelection,
     PartsSelectionGeneration, SwitchOrientation,
 };
-use crate::runtime::Runtime;
 pub use crate::workspace_logic::can_admit_mounted_module_to_pcb;
 use crate::workspace_logic::open_pcb_inspector;
-use boardstudio_application::{Scope, SelectionMode, SnapshotToken};
+use boardstudio_application::{Scope, SelectionMode};
 use boardstudio_web_ui_model::{
     Workspace,
     handoffs::LayoutPlacementBridge,
     selection::{SelectionAdapter, context_is_current},
-    state::{ActiveSelectionKind, InstanceSelection},
+    state::ActiveSelectionKind,
     tree::{LayoutSelectionKind, ScopedTreeContext, TreeContext},
     use_app_store,
 };
@@ -22,7 +21,6 @@ use boardstudio_web_ui_shared::{
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
-use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 pub struct PartsWorkspaceState {
@@ -91,28 +89,108 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let current_scope = store.scope.read().clone();
     let snapshot = store.accepted_snapshot();
 
-    let on_open_module_placement = on_open_module_placement_handler(OnOpenModulePlacementInput {
-        runtime: runtime.clone(),
-        adapter: adapter.clone(),
-        scope: current_scope.clone(),
-        token: snapshot.as_ref().map(|accepted| accepted.token),
-        revision: snapshot.as_ref().map(|accepted| accepted.document.revision),
-        workspace: store.workspace,
-        objects_open: store.panels.objects_open,
-        inspect_open: store.panels.inspector_open,
-        instance_selection: store.instance_selection,
-        parts_selection: state.selected(),
-    });
-    let on_module_attached = on_module_attached_handler(OnModuleAttachedInput {
-        runtime,
-        adapter: adapter.clone(),
-        workspace: store.workspace,
-        objects_open: store.panels.objects_open,
-        inspect_open: store.panels.inspector_open,
-        parts_selection_generation: state.selection_generation(),
-        parts_selection: state.selected(),
-        instance_selection: store.instance_selection,
-    });
+    let on_open_module_placement = {
+        let runtime = runtime.clone();
+        let adapter = adapter.clone();
+        let scope = current_scope.clone();
+        let token = snapshot.as_ref().map(|accepted| accepted.token);
+        let revision = snapshot.as_ref().map(|accepted| accepted.document.revision);
+        let parts_selection = state.selected();
+        use_callback(move |module_id: String| {
+            let (Some(scope), Some(token), Some(revision)) = (scope.as_ref(), token, revision)
+            else {
+                return;
+            };
+            if (store.workspace)() != Workspace::Parts || runtime.scope().as_ref() != Some(scope) {
+                return;
+            }
+            let model = runtime.model();
+            let Some(current_context) =
+                adapter.selected_context.read().clone().filter(|selected| {
+                    selected.scope == *scope
+                        && matches!(
+                            &selected.context,
+                            TreeContext::MountedModule { board_id, module_id: selected_id }
+                                if board_id == &scope.board_id && selected_id == &module_id
+                        )
+                })
+            else {
+                return;
+            };
+            if !context_is_current(&model, scope, &current_context.context) {
+                return;
+            }
+            let Some(definition_id) = parts_selection().and_then(|(selected_scope, id)| {
+                (selected_scope.as_ref() == Some(scope))
+                    .then(|| id.strip_prefix("module:").map(str::to_owned))
+                    .flatten()
+            }) else {
+                return;
+            };
+            if can_admit_mounted_module_to_pcb(
+                &store.instance_selection,
+                &model,
+                scope,
+                &module_id,
+                &definition_id,
+                token,
+                revision,
+            ) {
+                open_pcb_inspector(
+                    store.workspace,
+                    store.panels.objects_open,
+                    store.panels.inspector_open,
+                );
+            }
+        })
+    };
+    let on_module_attached = {
+        let mut adapter = adapter.clone();
+        let parts_selection_generation = state.selection_generation();
+        let parts_selection = state.selected();
+        use_callback(move |request: AttachedModuleNavigation| {
+            if (store.workspace)() != Workspace::Parts
+                || runtime.scope().as_ref() != Some(&request.scope)
+                || parts_selection_generation() != request.selection_generation
+                || parts_selection()
+                    != Some((
+                        Some(request.scope.clone()),
+                        format!("module:{}", request.definition_id),
+                    ))
+            {
+                return;
+            }
+            let model = runtime.model();
+            let context = TreeContext::MountedModule {
+                board_id: request.scope.board_id.clone(),
+                module_id: request.module_id.clone(),
+            };
+            if !context_is_current(&model, &request.scope, &context)
+                || !can_admit_mounted_module_to_pcb(
+                    &store.instance_selection,
+                    &model,
+                    &request.scope,
+                    &request.module_id,
+                    &request.definition_id,
+                    request.snapshot_token,
+                    request.revision,
+                )
+            {
+                return;
+            }
+            adapter.selected_context.set(Some(ScopedTreeContext {
+                scope: request.scope.clone(),
+                context,
+            }));
+            adapter.anchor_scope.set(None);
+            let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
+            open_pcb_inspector(
+                store.workspace,
+                store.panels.objects_open,
+                store.panels.inspector_open,
+            );
+        })
+    };
     let on_board_placed = use_callback(move |()| {
         active_selection_kind.0.set(LayoutSelectionKind::Part);
         bridge.on_board_placed.call(());
@@ -176,137 +254,4 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             guide,
         }
     }
-}
-
-pub struct OnOpenModulePlacementInput {
-    pub runtime: Rc<Runtime>,
-    pub adapter: SelectionAdapter,
-    pub scope: Option<Scope>,
-    pub token: Option<SnapshotToken>,
-    pub revision: Option<u64>,
-    pub workspace: Signal<Workspace>,
-    pub objects_open: Signal<bool>,
-    pub inspect_open: Signal<bool>,
-    pub instance_selection: InstanceSelection,
-    pub parts_selection: PartsSelection,
-}
-
-pub fn on_open_module_placement_handler(input: OnOpenModulePlacementInput) -> EventHandler<String> {
-    let OnOpenModulePlacementInput {
-        runtime,
-        adapter,
-        scope,
-        token,
-        revision,
-        workspace,
-        objects_open,
-        inspect_open,
-        instance_selection,
-        parts_selection,
-    } = input;
-    use_callback(move |module_id: String| {
-        let (Some(scope), Some(token), Some(revision)) = (scope.as_ref(), token, revision) else {
-            return;
-        };
-        if workspace() != Workspace::Parts || runtime.scope().as_ref() != Some(scope) {
-            return;
-        }
-        let model = runtime.model();
-        let current_context = adapter.selected_context.read().clone();
-        let Some(current_context) = current_context.filter(|selected| {
-            selected.scope == *scope
-                && matches!(
-                    &selected.context,
-                    TreeContext::MountedModule { board_id, module_id: selected_id }
-                        if board_id == &scope.board_id && selected_id == &module_id
-                )
-        }) else {
-            return;
-        };
-        if !context_is_current(&model, scope, &current_context.context) {
-            return;
-        }
-        let Some(definition_id) = parts_selection().and_then(|(selected_scope, id)| {
-            (selected_scope.as_ref() == Some(scope))
-                .then(|| id.strip_prefix("module:").map(str::to_owned))
-                .flatten()
-        }) else {
-            return;
-        };
-        if can_admit_mounted_module_to_pcb(
-            &instance_selection,
-            &model,
-            scope,
-            &module_id,
-            &definition_id,
-            token,
-            revision,
-        ) {
-            open_pcb_inspector(workspace, objects_open, inspect_open);
-        }
-    })
-}
-
-pub struct OnModuleAttachedInput {
-    pub runtime: Rc<Runtime>,
-    pub adapter: SelectionAdapter,
-    pub workspace: Signal<Workspace>,
-    pub objects_open: Signal<bool>,
-    pub inspect_open: Signal<bool>,
-    pub parts_selection_generation: Signal<u64>,
-    pub parts_selection: PartsSelection,
-    pub instance_selection: InstanceSelection,
-}
-
-pub fn on_module_attached_handler(
-    input: OnModuleAttachedInput,
-) -> EventHandler<AttachedModuleNavigation> {
-    let OnModuleAttachedInput {
-        runtime,
-        mut adapter,
-        workspace,
-        objects_open,
-        inspect_open,
-        parts_selection_generation,
-        parts_selection,
-        instance_selection,
-    } = input;
-    use_callback(move |request: AttachedModuleNavigation| {
-        if workspace() != Workspace::Parts
-            || runtime.scope().as_ref() != Some(&request.scope)
-            || parts_selection_generation() != request.selection_generation
-            || parts_selection()
-                != Some((
-                    Some(request.scope.clone()),
-                    format!("module:{}", request.definition_id),
-                ))
-        {
-            return;
-        }
-        let model = runtime.model();
-        let context = TreeContext::MountedModule {
-            board_id: request.scope.board_id.clone(),
-            module_id: request.module_id.clone(),
-        };
-        if !context_is_current(&model, &request.scope, &context)
-            || !can_admit_mounted_module_to_pcb(
-                &instance_selection,
-                &model,
-                &request.scope,
-                &request.module_id,
-                &request.definition_id,
-                request.snapshot_token,
-                request.revision,
-            )
-        {
-            return;
-        }
-        adapter.selected_context.set(Some(ScopedTreeContext {
-            scope: request.scope.clone(),
-            context,
-        }));
-        adapter.anchor_scope.set(None);
-        let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
-        open_pcb_inspector(workspace, objects_open, inspect_open);
-    })
 }

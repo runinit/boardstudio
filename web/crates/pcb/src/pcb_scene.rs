@@ -32,26 +32,16 @@ pub struct PcbPartPointerDown {
     pub range: bool,
 }
 
-#[derive(Props, Clone, PartialEq)]
-pub struct PcbSceneProps {
-    pub snapshot: AcceptedSnapshot,
-    pub scope: Scope,
-    pub selected_ids: Vec<String>,
-    pub generation: u64,
-    pub on_part_hit: EventHandler<PcbPartHit>,
-    pub on_part_pointer_down: EventHandler<PcbPartPointerDown>,
-    pub on_module_select: EventHandler<String>,
-}
-
 #[component]
-pub fn PcbScene(props: PcbSceneProps) -> Element {
-    let snapshot = props.snapshot;
-    let scope = props.scope;
-    let selected_ids = props.selected_ids;
-    let on_part_hit = props.on_part_hit;
-    let on_part_pointer_down = props.on_part_pointer_down;
-    let on_module_select = props.on_module_select;
-    let generation = props.generation;
+pub fn PcbScene(
+    snapshot: AcceptedSnapshot,
+    scope: Scope,
+    selected_ids: Vec<String>,
+    generation: u64,
+    on_part_hit: EventHandler<PcbPartHit>,
+    on_part_pointer_down: EventHandler<PcbPartPointerDown>,
+    on_module_select: EventHandler<String>,
+) -> Element {
     let hidden_layers = (use_context::<super::LayerVisibility>().hidden)();
 
     if snapshot.session_epoch != scope.session_epoch || snapshot.document.id != scope.document_id {

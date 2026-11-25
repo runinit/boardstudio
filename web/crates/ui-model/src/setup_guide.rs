@@ -1,7 +1,7 @@
 //! Shared setup-guide stage, readiness, reveal, and project-creation settlement rules.
 use boardstudio_model::{
     electrical::ElectricalPlan,
-    model::{Board, HardwareTopology, PartKind, ProjectDoc, SceneDelta, Severity},
+    model::{Board, PartKind, ProjectDoc, SceneDelta, Severity},
 };
 use std::collections::BTreeSet;
 
@@ -42,27 +42,11 @@ pub struct SetupGuidePreferences {
     pub current_stage: SetupGuideStage,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SetupGuideStageStatus {
-    pub ready: bool,
-    pub detail: String,
-}
-
 /// Project-scoped signal wrapper so PCB, Layout, and Workspaces read guide
 /// preferences from Dioxus context without cross-workspace crate edges.
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy)]
 pub struct SetupGuidePreferencesSignal(pub dioxus::prelude::Signal<Option<SetupGuidePreferences>>);
-
-/// Reconcile only accepted name changes; unrelated renders must preserve typing.
-pub fn accepted_name_change(
-    previous: Option<&(String, String)>,
-    current: &(String, String),
-) -> Option<(String, String)> {
-    previous
-        .is_none_or(|previous| previous != current)
-        .then(|| current.clone())
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuideReveal {
@@ -144,46 +128,12 @@ fn case_board_configured(document: &ProjectDoc, board_id: &str) -> bool {
         .any(|body| body.board_id == board_id)
 }
 
-pub fn stage_detail(stage: SetupGuideStage, document: &ProjectDoc, board_id: &str) -> String {
-    let board = guide_board(document, board_id);
-    match stage {
-        SetupGuideStage::Project => {
-            if hardware_board_configured(document, board_id) {
-                let topology = document
-                    .hardware
-                    .as_ref()
-                    .is_some_and(|hardware| matches!(hardware.topology, HardwareTopology::Split));
-                format!(
-                    "{} keyboard · {}.",
-                    if topology { "Split" } else { "One" },
-                    board.map(|board| board.name.as_str()).unwrap_or("Board")
-                )
-            } else {
-                "Choose one keyboard or a split keyboard.".into()
-            }
-        }
-        SetupGuideStage::Layout => "Create a layout and place its assemblies.".into(),
-        SetupGuideStage::Wiring => "Resolve the controller and board wiring.".into(),
-        SetupGuideStage::Case => {
-            if case_board_configured(document, board_id) {
-                "Configure construction and clearances, then generate geometry when you are ready."
-                    .into()
-            } else {
-                "Optional: configure a case or continue without one.".into()
-            }
-        }
-        SetupGuideStage::Review => {
-            "Complete the required steps for this board before export.".into()
-        }
-    }
-}
-
-pub fn stage_statuses(
+pub fn stage_readiness(
     document: &ProjectDoc,
     board_id: &str,
     scene: &SceneDelta,
     wiring_plan: Option<&ElectricalPlan>,
-) -> [SetupGuideStageStatus; 5] {
+) -> [bool; 5] {
     let board = guide_board(document, board_id);
     let board_parts = board.map(|board| &board.part_ids[..]).unwrap_or_default();
     let matrices: Vec<_> = document
@@ -299,56 +249,43 @@ pub fn stage_statuses(
         board.is_some() && layout_ready && wiring_stage_ready && (!case_configured || case_ready);
 
     [
-        SetupGuideStageStatus {
-            ready: project_ready,
-            detail: stage_detail(SetupGuideStage::Project, document, board_id),
-        },
-        SetupGuideStageStatus {
-            ready: layout_ready,
-            detail: if layout_ready {
-                format!(
-                    "{key_count} enabled key position{} {} ready.",
-                    if key_count == 1 { "" } else { "s" },
-                    if key_count == 1 { "is" } else { "are" }
-                )
-            } else if layout_error_count > 0 {
-                format!(
-                    "{layout_error_count} layout finding{} need attention.",
-                    if layout_error_count == 1 { "" } else { "s" }
-                )
-            } else {
-                "Create a layout and place its assemblies.".into()
-            },
-        },
-        SetupGuideStageStatus {
-            ready: wiring_stage_ready,
-            detail: if wiring_stage_ready {
-                "Controller pins and board nets are applied.".into()
-            } else if wiring_current && wiring_ready {
-                "Apply the resolved wiring before export.".into()
-            } else {
-                "Resolve the controller and board wiring.".into()
-            },
-        },
-        SetupGuideStageStatus {
-            ready: case_ready,
-            detail: if case_configured {
-                if case_ready {
-                    "Authored case geometry is ready.".into()
-                } else {
-                    "Review the authored case geometry.".into()
-                }
-            } else {
-                "Optional: configure a case or continue without one.".into()
-            },
-        },
-        SetupGuideStageStatus {
-            ready: review_ready,
-            detail: if review_ready {
-                "The selected board is ready for review and export.".into()
-            } else {
-                "Complete the required steps for this board before export.".into()
-            },
-        },
+        project_ready,
+        layout_ready,
+        wiring_stage_ready,
+        case_ready,
+        review_ready,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_reveal_pins_only_the_requested_panel() {
+        assert!(panel_reveal(GuideReveal::Guide, false).pin_objects);
+        assert!(!panel_reveal(GuideReveal::Guide, false).pin_inspector);
+        assert!(panel_reveal(GuideReveal::Settings, false).pin_inspector);
+        assert!(!panel_reveal(GuideReveal::Settings, false).pin_objects);
+    }
+
+    #[test]
+    fn closed_or_superseded_completed_creation_releases_the_pending_slot() {
+        assert_eq!(
+            creation_settlement("new", None, false),
+            CreationSettlement::Retire
+        );
+        assert_eq!(
+            creation_settlement("new", Some("other"), true),
+            CreationSettlement::Retire
+        );
+        assert_eq!(
+            creation_settlement("new", Some("new"), false),
+            CreationSettlement::Wait
+        );
+        assert_eq!(
+            creation_settlement("new", Some("new"), true),
+            CreationSettlement::Reveal
+        );
+    }
 }

@@ -47,7 +47,6 @@ fn sync_stage_trigger(root: web_sys::Element, stage: SetupGuideStage) {
 pub fn ProjectSetupGuide(
     stage: SetupGuideStage,
     stage_readiness: [bool; 5],
-    stage_detail: String,
     project_name: String,
     on_name_change: EventHandler<String>,
     on_name_commit: EventHandler<()>,

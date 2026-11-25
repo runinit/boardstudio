@@ -1,10 +1,23 @@
-//! Internal 3D assembly viewer & focused finding marker for Layout.
-//! Keeps `boardstudio-web-layout` free of any dependency on `workspaces`.
-
-use crate::runtime::Runtime;
+//! Shared 3D assembly viewer & focused finding marker mounted by Layout 3D,
+//! Keycaps 3D, and Keymap 3D over `<Viewport3D />`.
+use crate::case_display::CaseDisplay;
+use crate::keyboard::stop_space_pan;
+use crate::svg_points::polygon_points;
+use crate::ui::{
+    alert::{Alert, AlertDescription, AlertVariant},
+    button::{Button, ButtonVariant},
+    callout::{Callout, CalloutVariant},
+    spinner::Spinner,
+};
+use crate::viewport_3d::{
+    ScopedDisplayChange, ScopedViewerSignal, ViewerFocusRequest, ViewerSignalKind, Viewport3D,
+    ViewportSource,
+    sources::{use_keycaps_cad_preview, use_layout_preview_source},
+};
 use boardstudio_application::{Scope, SelectionMode, SnapshotToken};
 use boardstudio_model::model::FindingMarker;
 use boardstudio_web_runtime::layout_viewer_source::LayoutKeycapPickSource;
+use boardstudio_web_runtime::runtime::Runtime;
 use boardstudio_web_ui_model::{
     Workspace,
     finding_navigation::{
@@ -16,28 +29,11 @@ use boardstudio_web_ui_model::{
     state::ResolvedAppearance,
     tree::{TreeContext, context_for_part},
 };
-use boardstudio_web_ui_shared::{
-    case_display::CaseDisplay,
-    keyboard::stop_space_pan,
-    svg_points::polygon_points,
-    ui::{
-        alert::{Alert, AlertDescription, AlertVariant},
-        button::{Button, ButtonVariant},
-        callout::{Callout, CalloutVariant},
-        spinner::Spinner,
-    },
-    viewport_3d::{
-        ScopedDisplayChange, ScopedViewerSignal, ViewerFocusRequest, ViewerSignalKind, Viewport3D,
-        ViewportSource,
-        sources::{use_keycaps_cad_preview, use_layout_preview_source},
-    },
-    workbench_actions::WorkbenchActions,
-};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
 #[component]
-pub(super) fn FocusedFindingMarker(
+pub fn FocusedFindingMarker(
     workspace: Workspace,
     scope: Option<Scope>,
     token: Option<SnapshotToken>,
@@ -105,13 +101,13 @@ fn keycap_status(
 }
 
 #[component]
-pub(super) fn LayoutAssemblyViewer(
+pub fn AssemblyViewer3d(
     #[props(default)] keycaps_fit: Option<KeycapsFitState>,
     #[props(default)] focused_finding: Option<FocusedFinding>,
+    #[props(default)] on_mounted_module_pick: Option<EventHandler<String>>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let selection = use_context::<SelectionAdapter>();
-    let actions = try_use_context::<WorkbenchActions>();
     let theme = use_context::<ResolvedAppearance>().0;
 
     let (preview, has_request) = use_layout_preview_source(runtime.clone());
@@ -181,8 +177,8 @@ pub(super) fn LayoutAssemblyViewer(
                         preview.owner.source_generation,
                         &reference,
                     ) {
-                        if let Some(actions) = actions {
-                            actions.select_module.call(module_id);
+                        if let Some(on_pick) = on_mounted_module_pick {
+                            on_pick.call(module_id);
                         } else {
                             submit(TreeContext::MountedModule {
                                 board_id: preview.owner.scope.board_id.clone(),

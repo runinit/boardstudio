@@ -1,5 +1,5 @@
 //! Project-level context installation, Setup Guide composition, and exhaustive 7-arm
-//! workspace router replacing `EditorSession` / `SessionMounts` / `WorkspaceOutlet`.
+//! workspace router.
 use super::actions::use_workbench_actions;
 use super::command_palette;
 use boardstudio_core::model::{HardwareTopology, HardwareTransport};
@@ -12,9 +12,7 @@ use boardstudio_web_layout::workspace::{
 };
 use boardstudio_web_parts::workspace::{PartsWorkspace, use_parts_workspace_state};
 use boardstudio_web_pcb::{
-    pcb_physical_setup::{
-        ProjectSetupControls, use_physical_setup_provider, use_show_configured_board,
-    },
+    pcb_physical_setup::{ProjectSetupControls, use_physical_setup_provider},
     workspace::PcbWorkspace,
 };
 use boardstudio_web_ui_model::{
@@ -25,12 +23,11 @@ use boardstudio_web_ui_model::{
         ActiveSelectionKind, ActiveSvgSurface, Assembly3dMode, PreferenceStorageWarning,
         SetupGuideRequest, TreeCellAnchorSlot,
     },
-    tree::{LayoutSelectionKind, OwnedTreeCellAnchor, visible_matrices},
+    tree::{LayoutSelectionKind, OwnedTreeCellAnchor},
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
     canvas_navigation::use_canvas_navigation_state,
-    canvas_surface::camera_commands,
     findings_inspector::use_finding_navigator,
     panels::{
         PanelMode, PanelSettings, PanelSide, RequestedWorkspacePanel, WorkspacePanelSettings,
@@ -41,11 +38,11 @@ use boardstudio_web_ui_shared::{
 };
 use boardstudio_web_workspaces::{
     ExportWorkspace, KeycapsWorkspace, KeymapWorkspace,
-    setup::{SetupGuideControllerInput, SetupGuideFeaturePanels, use_setup_guide_controller},
+    setup::{SetupGuideChromeInput, use_setup_guide_chrome},
     use_active_layer_provider,
 };
 use dioxus::prelude::*;
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 #[component]
 pub(crate) fn Editor() -> Element {
@@ -122,32 +119,9 @@ fn WorkspaceRouter() -> Element {
         parts_state,
     );
     let physical_setup = use_physical_setup_provider();
-    let show_configured_board = use_show_configured_board();
     let _navigator = use_finding_navigator(adapter, actions, case_state.target_selection());
 
     // Setup Guide state & cross-workspace feature panels.
-    let render_scope = store.scope.read().clone();
-    let snapshot = store.accepted_snapshot();
-    let matrix_count = snapshot
-        .as_ref()
-        .zip(render_scope.as_ref())
-        .map(|(snap, scope)| {
-            let resolved = store
-                .resolved_document
-                .read()
-                .as_ref()
-                .map(|doc| doc.0.clone())
-                .unwrap_or_else(|| snap.document.clone());
-            let board_parts: HashSet<&str> = resolved
-                .boards
-                .iter()
-                .find(|board| board.id == scope.board_id)
-                .into_iter()
-                .flat_map(|board| board.part_ids.iter().map(String::as_str))
-                .collect();
-            visible_matrices(&resolved, &scope.board_id, &board_parts).len()
-        })
-        .unwrap_or(0);
     let hide_for_layout_overlay = layout_bundle.matrix_placement.placement.is_some()
         || layout_bundle.matrix_placement.busy
         || layout_bundle.mirrored_pair.form.is_some()
@@ -163,30 +137,21 @@ fn WorkspaceRouter() -> Element {
                 .read()
                 .as_ref()
                 .is_some_and(|prefs| prefs.current_stage == SetupGuideStage::Wiring));
-
-    let guide_controller = use_setup_guide_controller(SetupGuideControllerInput {
+    let physical_projection = (physical_setup.projection)();
+    let guide = use_setup_guide_chrome(SetupGuideChromeInput {
         created_request,
         requested_workspace_panel,
         hide_for_layout_overlay,
         hide_for_controller_picker,
-        has_matrix: layout_bundle.has_matrix,
-        matrix_count,
+        matrix_count: layout_bundle.matrix_count,
         can_open_matrix_setup: layout_bundle.matrix_setup.can_open,
         placing_matrix: layout_bundle.matrix_placement.placement.is_some(),
         on_open_matrix_setup: layout_bundle.matrix_setup.on_open,
-    });
-    let physical_projection = (physical_setup.projection)();
-    let guide = guide_controller.chrome_slots(SetupGuideFeaturePanels {
         project_controls: Some(rsx! { ProjectSetupControls {} }),
         matrix_setup: Some(rsx! { GuideMatrixSetupPanel {} }),
         case_basics: Some(rsx! { CaseGuideBasicsPanel {} }),
         full_case_settings_panel: Some(rsx! { CaseGuideFullSettingsPanel {} }),
         controller_picker: Some(rsx! { GuideControllerPickerPanel {} }),
-        has_matrix: layout_bundle.has_matrix,
-        on_open_matrix_setup: layout_bundle
-            .matrix_setup
-            .can_open
-            .then_some(layout_bundle.matrix_setup.on_open),
         on_choose_controller: layout_bundle
             .can_choose_controller
             .then_some(layout_bundle.part_placement.on_choose_controller),
@@ -194,21 +159,13 @@ fn WorkspaceRouter() -> Element {
         hardware_wired: physical_projection.transport == HardwareTransport::Wired,
     });
 
-    // Register shared Object palette commands, Layout 2D camera commands, and panel toggles.
+    // Register shared Object palette commands and panel toggles.
     use_shell_commands(
         store,
         panel_settings,
         active_workspace,
         guide.active,
-        (assembly_3d.0)(),
-        layout_bundle.camera_actions,
         actions.select_tree,
-    );
-
-    let on_open_module_in_parts = use_callback(
-        move |(scope, definition_id): (boardstudio_application::Scope, String)| {
-            parts_state.select_mounted_module(scope, &definition_id);
-        },
     );
 
     match active_workspace {
@@ -222,23 +179,17 @@ fn WorkspaceRouter() -> Element {
         Workspace::Pcb => rsx! {
             PcbWorkspace {
                 toolbar: Some(rsx! { PcbCommandToolbar {} }),
-                objects_top_slot: Some(rsx! {
+                objects: Some(rsx! {
                     PcbAddObjectControl {
                         parts_query: Some(parts_state.query()),
                         on_browse_parts: Some(actions.browse_parts),
                     }
                 }),
-                on_open_module_in_parts: Some(on_open_module_in_parts),
                 guide,
             }
         },
         Workspace::Parts => rsx! { PartsWorkspace { guide } },
-        Workspace::Case => rsx! {
-            CaseWorkspace {
-                guide,
-                on_show_configured_board: Some(show_configured_board),
-            }
-        },
+        Workspace::Case => rsx! { CaseWorkspace { guide } },
         Workspace::Keymap => rsx! { KeymapWorkspace { guide } },
         Workspace::Keycaps => rsx! { KeycapsWorkspace { guide } },
         Workspace::Export => rsx! {
@@ -260,8 +211,6 @@ fn use_shell_commands(
     panels: WorkspacePanelSettings,
     active_workspace: Workspace,
     guide_active: bool,
-    assembly_3d: bool,
-    layout_camera: boardstudio_web_ui_shared::canvas_surface::CameraActions,
     on_select: EventHandler<boardstudio_web_ui_model::tree::TreeSelectRequest>,
 ) {
     let runtime = store.runtime();
@@ -278,9 +227,6 @@ fn use_shell_commands(
         },
     ));
     let mut commands = object_commands();
-    if active_workspace == Workspace::Layout && !assembly_3d {
-        commands.extend(camera_commands(layout_camera));
-    }
     let toggle_panel = |mut requested: Signal<bool>,
                         mut opposite: Signal<bool>,
                         mut settings: Signal<PanelSettings>| {

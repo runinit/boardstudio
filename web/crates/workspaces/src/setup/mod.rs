@@ -12,16 +12,12 @@ pub mod project_name;
 pub use boardstudio_web_ui_model::setup_guide::SetupGuidePreferencesSignal;
 pub use boardstudio_web_ui_model::setup_guide::{
     CreationSettlement, GuideReveal, PanelReveal, SetupGuidePreferences, SetupGuideStage,
-    SetupGuideStageStatus, accepted_name_change, creation_settlement, panel_reveal, stage_detail,
-    stage_statuses,
+    creation_settlement, panel_reveal, stage_readiness,
 };
 pub use boardstudio_web_ui_model::state::{PendingNewKeyboard, SetupGuideRequest};
 
 #[cfg(target_arch = "wasm32")]
-pub use controller::{
-    SetupGuideController, SetupGuideControllerInput, SetupGuideFeaturePanels, SetupWorkspaceState,
-    use_setup_guide_controller, use_setup_workspace_state,
-};
+pub use controller::{SetupGuideChromeInput, use_setup_guide_chrome};
 #[cfg(target_arch = "wasm32")]
 pub use creation::use_keyboard_creation;
 #[cfg(target_arch = "wasm32")]

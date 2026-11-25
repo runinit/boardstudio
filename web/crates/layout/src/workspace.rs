@@ -1,6 +1,5 @@
 //! Public vertical-slice Layout workspace module.
 
-mod assembly_3d;
 mod canvas;
 mod canvas_adapter;
 mod context_summary;

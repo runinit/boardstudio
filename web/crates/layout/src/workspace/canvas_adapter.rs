@@ -30,18 +30,16 @@ use boardstudio_web_ui_model::{
     },
     split_focus::context_half,
     state::{LayoutOwnerIdentity, TreeCellAnchor},
-    svg_coordinates::{PointerLocation, coordinates, coordinates_with_scale, pointer_location},
+    svg_coordinates::{coordinates, coordinates_with_scale},
     tree::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner, update_tree_cell_anchor},
 };
 use boardstudio_web_ui_shared::{
-    canvas_navigation::{CanvasNavigationState, ZoomTarget},
+    canvas_navigation::CanvasNavigationState,
     canvas_surface::{CanvasBounds, CanvasEventHandlers, CanvasGestureHost, SvgRef},
-    layout_camera::{WheelAnchor, WheelZoomCoalescer},
 };
 use dioxus::prelude::*;
 use dioxus_web::WebEventExt;
 use std::{cell::RefCell, rc::Rc};
-use wasm_bindgen::{JsCast, closure::Closure};
 
 pub(crate) type AnchorRef = Rc<RefCell<Option<OwnedTreeCellAnchor>>>;
 
@@ -57,17 +55,22 @@ pub(crate) struct CanvasSurface {
     pub bounds: CanvasBounds,
     pub tree_cell_anchor: AnchorRef,
     pub layout_state: LayoutWorkspaceState,
-    pub transform_inspector: MatrixTransformController,
+    pub transform_inspector: Option<MatrixTransformController>,
     pub range_ids: Rc<Vec<String>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PlacementSessions {
+    pub part: PartPlacementSession,
+    pub matrix: MatrixPlacementSession,
+    pub mirrored_pair: MirroredPairSession,
 }
 
 #[derive(Clone)]
 pub(crate) struct CanvasAdapter {
     pub surface: CanvasSurface,
     pub navigation: CanvasNavigationState,
-    pub part_placement: PartPlacementSession,
-    pub matrix_placement: MatrixPlacementSession,
-    pub mirrored_pair: MirroredPairSession,
+    pub placement: Option<PlacementSessions>,
     pub interaction_version: Signal<u64>,
 }
 
@@ -180,99 +183,46 @@ pub(crate) fn make_canvas_gesture_host(
         make_handlers: Rc::new({
             move |svg, scope, owner, bounds, mount| {
                 let wh = wheel_handler(runtime.clone(), svg.clone(), scope.clone(), bounds);
-                let cancel_pointer = {
-                    let rt = runtime.clone();
-                    let svg_ref = svg.clone();
-                    let sc = scope.clone();
+                let cancel = |lost: bool| {
+                    let (rt, svg_ref, sc) = (runtime.clone(), svg.clone(), scope.clone());
                     Callback::new(move |e: PointerEvent| {
                         if let Some(p) = e.data().try_as_web_event()
                             && interaction.pointer() == Some(p.pointer_id())
                         {
-                            input.dispatch(CanvasEvent::PointerCancel(p.pointer_id()));
+                            let ev = if lost {
+                                CanvasEvent::LostPointerCapture(p.pointer_id())
+                            } else {
+                                CanvasEvent::PointerCancel(p.pointer_id())
+                            };
+                            input.dispatch(ev);
                             if let Some(d) = interaction.take_canceled_drag() {
                                 cancel_scoped_drag(&rt, &svg_ref, Some(&sc), &d);
                             }
                         }
                     })
                 };
-                let lost_capture = {
-                    let rt = runtime.clone();
-                    let svg_ref = svg.clone();
-                    let sc = scope.clone();
-                    Callback::new(move |e: PointerEvent| {
-                        if let Some(p) = e.data().try_as_web_event()
-                            && interaction.pointer() == Some(p.pointer_id())
-                        {
-                            input.dispatch(CanvasEvent::LostPointerCapture(p.pointer_id()));
-                            if let Some(d) = interaction.take_canceled_drag() {
-                                cancel_scoped_drag(&rt, &svg_ref, Some(&sc), &d);
-                            }
-                        }
-                    })
-                };
-                let surface = CanvasSurface {
-                    runtime: runtime.clone(),
-                    svg,
-                    adapter: adapter.clone(),
-                    interaction,
-                    scope,
-                    owner,
-                    workspace: store.workspace,
-                    bounds,
-                    tree_cell_anchor: tree_cell_anchor.clone(),
-                    layout_state,
-                    transform_inspector: MatrixTransformController {
-                        runtime: objects::LayoutTransformRuntime(runtime.clone()),
-                        selected: None,
-                        splay_affect: layout_state.splay_affect(),
-                        aggregate_pick_draft: Signal::new(None),
-                        catalogue: Signal::new(Vec::new()),
-                    },
-                    range_ids: Rc::default(),
-                };
+                let cancel_pointer = cancel(false);
+                let lost_capture = cancel(true);
                 let adapter_ctx = Rc::new(CanvasAdapter {
-                    surface,
+                    surface: CanvasSurface {
+                        runtime: runtime.clone(),
+                        svg,
+                        adapter: adapter.clone(),
+                        interaction,
+                        scope,
+                        owner,
+                        workspace: store.workspace,
+                        bounds,
+                        tree_cell_anchor: tree_cell_anchor.clone(),
+                        layout_state,
+                        transform_inspector: None,
+                        range_ids: Rc::default(),
+                    },
                     navigation: navigation.clone(),
-                    part_placement: PartPlacementSession {
-                        projection: None,
-                        busy: false,
-                        error: None,
-                        controller_placement_enabled: false,
-                        controller_back: None,
-                        on_place_component: EventHandler::new(|_| {}),
-                        on_place_controller: EventHandler::new(|_| {}),
-                        on_choose_controller: EventHandler::new(|_| {}),
-                        on_move: EventHandler::new(|_| {}),
-                        on_commit: EventHandler::new(|_| {}),
-                        on_cancel: EventHandler::new(|()| {}),
-                    },
-                    matrix_placement: MatrixPlacementSession {
-                        cancel_owner: None,
-                        placement: None,
-                        busy: false,
-                        error: None,
-                        on_place: EventHandler::new(|_| {}),
-                        on_move: EventHandler::new(|_| {}),
-                        on_commit: EventHandler::new(|_| {}),
-                        on_cancel: EventHandler::new(|_| {}),
-                    },
-                    mirrored_pair: MirroredPairSession {
-                        owns_canvas: false,
-                        can_open: false,
-                        form: None,
-                        placement: None,
-                        on_open: EventHandler::new(|()| {}),
-                        on_preview: EventHandler::new(|_| {}),
-                        on_move: EventHandler::new(|_| {}),
-                        on_commit: EventHandler::new(|_| {}),
-                        on_cancel: EventHandler::new(|_| {}),
-                        on_created: EventHandler::new(|_| {}),
-                    },
+                    placement: None,
                     interaction_version: Signal::new(0),
                 });
-                let c1 = adapter_ctx.clone();
-                let c2 = adapter_ctx.clone();
-                let c3 = adapter_ctx;
+                let (c1, c2, c3) = (adapter_ctx.clone(), adapter_ctx.clone(), adapter_ctx);
                 CanvasEventHandlers {
                     mount,
                     start_pan: Callback::new(move |e| c1.handle_start_pan(e)),
@@ -310,7 +260,7 @@ pub(crate) fn build_canvas_pointer(
         bounds,
         tree_cell_anchor,
         layout_state: use_context(),
-        transform_inspector,
+        transform_inspector: Some(transform_inspector),
         range_ids: Rc::new(visible_ids),
     });
     let m = s.clone();
@@ -362,6 +312,9 @@ impl CanvasSurface {
     }
 
     fn try_splay_pick(&self, ptr: &web_sys::PointerEvent, focus: bool) -> bool {
+        let Some(ins) = self.transform_inspector.as_ref() else {
+            return false;
+        };
         let mut pend = self.layout_state.pending_splay_origin_pick();
         let (Some(_), Some(pt)) = (pend.peek().as_ref(), self.world_pt(ptr)) else {
             return false;
@@ -371,15 +324,13 @@ impl CanvasSurface {
         }
         self.interaction.end(Mode::PickingSplayOrigin);
         let own = (&*self.runtime, self.workspace, &self.adapter, &self.owner);
-        apply_pending_splay_origin_pick(
-            own,
-            &mut pend,
-            &self.transform_inspector,
-            (pt, ptr.ctrl_key()),
-        )
+        apply_pending_splay_origin_pick(own, &mut pend, ins, (pt, ptr.ctrl_key()))
     }
 
     fn try_anchor_pick(&self, ptr: &web_sys::PointerEvent, hit: &CanvasHit) -> bool {
+        let Some(ins) = self.transform_inspector.as_ref() else {
+            return false;
+        };
         let cell = match hit {
             CanvasHit::Matrix(r) => (r.matrix_id.clone(), r.row, r.column),
             CanvasHit::Part(r) => {
@@ -398,7 +349,6 @@ impl CanvasSurface {
             return false;
         }
         prevent_and_focus(ptr, &self.svg);
-        let ins = &self.transform_inspector;
         if ins.projection().is_some_and(
             |p| matches!(&p.fields, Fields::Matrix { anchor: Some(a), .. } if a.aggregate.is_some()),
         ) {
@@ -670,11 +620,14 @@ impl CanvasAdapter {
     }
 
     fn place_pointer(&self, mode: Mode, ptr: &web_sys::PointerEvent, commit: bool) {
+        let Some(pl) = self.placement.as_ref() else {
+            return;
+        };
         let s = &self.surface;
         match mode {
             Mode::PlacingMatrix => {
-                if let Some(a) = &self.matrix_placement.placement {
-                    let (owner, m) = (a.owner.clone(), &self.matrix_placement);
+                if let Some(a) = &pl.matrix.placement {
+                    let (owner, m) = (a.owner.clone(), &pl.matrix);
                     if !self.place_ok(&owner.scope) {
                         m.on_cancel.call(owner);
                     } else if let Some(center) = s.world_pt(ptr) {
@@ -684,8 +637,8 @@ impl CanvasAdapter {
                 }
             }
             Mode::PlacingMirroredPair => {
-                if let Some(a) = &self.mirrored_pair.placement {
-                    let (owner, m) = (a.owner.clone(), &self.mirrored_pair);
+                if let Some(a) = &pl.mirrored_pair.placement {
+                    let (owner, m) = (a.owner.clone(), &pl.mirrored_pair);
                     if !self.place_ok(&owner.scope) {
                         m.on_cancel.call(owner);
                     } else if let Some(center) = s.world_pt(ptr) {
@@ -695,8 +648,8 @@ impl CanvasAdapter {
                 }
             }
             Mode::PlacingPart => {
-                if let (Some(a), Some(pt)) = (&self.part_placement.projection, s.world_pt(ptr)) {
-                    let m = &self.part_placement;
+                if let (Some(a), Some(pt)) = (&pl.part.projection, s.world_pt(ptr)) {
+                    let m = &pl.part;
                     (if commit { m.on_commit } else { m.on_move }).call(self.snap_part(
                         a,
                         pt,
@@ -906,34 +859,30 @@ pub(crate) fn matrix_snap_parameters(
     let Some(ctx) = ctx else {
         return (None, None);
     };
-    let matrix_id = match &ctx {
-        TreeContext::Matrix { matrix_id }
-        | TreeContext::Row { matrix_id, .. }
-        | TreeContext::Column { matrix_id, .. }
-        | TreeContext::Key { matrix_id, .. }
-        | TreeContext::Component {
-            matrix_id: Some(matrix_id),
-            ..
-        } => matrix_id,
+    let matrix_id = if let Some(id) = objects::matrix_id_for_context(&ctx) {
+        id
+    } else if matches!(
+        &ctx,
         TreeContext::Component {
             part_id: Some(_),
             matrix_id: None,
             ..
-        } => {
-            let Some(cell) = retained_cell.filter(|c| {
-                objects::context_for_selection_kind(
-                    model,
-                    &ctx,
-                    boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind::Key,
-                    Some(c),
-                )
-                .is_some()
-            }) else {
-                return (None, None);
-            };
-            &cell.matrix_id
         }
-        _ => return (None, None),
+    ) {
+        let Some(cell) = retained_cell.filter(|c| {
+            objects::context_for_selection_kind(
+                model,
+                &ctx,
+                boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind::Key,
+                Some(c),
+            )
+            .is_some()
+        }) else {
+            return (None, None);
+        };
+        cell.matrix_id.as_str()
+    } else {
+        return (None, None);
     };
     snap.document
         .matrices
@@ -994,53 +943,4 @@ fn prevent_and_focus(ptr: &web_sys::PointerEvent, svg: &SvgRef) {
     }
 }
 
-pub(crate) fn wheel_handler(
-    runtime: Rc<Runtime>,
-    svg: SvgRef,
-    scope: Scope,
-    bounds: CanvasBounds,
-) -> impl FnMut(WheelEvent) + Clone + 'static {
-    let pending = Rc::new(RefCell::new(WheelZoomCoalescer::new()));
-    move |event: WheelEvent| {
-        if runtime.scope().as_ref() != Some(&scope) {
-            return;
-        }
-        let Some(w) = event.data().try_as_web_event() else {
-            return;
-        };
-        w.prevent_default();
-        let (vx, vy, vw, vh) = bounds.0;
-        let rect = svg.borrow().as_ref().map(|e| e.get_bounding_client_rect());
-        let loc =
-            rect.and_then(|r| pointer_location(&r, w.client_x(), w.client_y(), vx, vy, vw, vh));
-        let (Some(l), Some(win)) = (loc, web_sys::window()) else {
-            return;
-        };
-        let anc = WheelAnchor {
-            world: l.world,
-            x_fraction: l.x_fraction,
-            y_fraction: l.y_fraction,
-        };
-        if !pending.borrow_mut().push(w.delta_y(), anc) {
-            return;
-        }
-        let (pend, rt, sc) = (pending.clone(), runtime.clone(), scope.clone());
-        let cb = Closure::once_into_js(move || {
-            let mut p = pend.borrow_mut();
-            let start = rt.model().camera.zoom;
-            let zoom = p.coalesced_zoom(start, bounds.1).filter(|&z| z != start);
-            if let (Some(zoom), Some(b)) = (zoom, p.take_batch())
-                && rt.scope().as_ref() == Some(&sc)
-            {
-                let anc = PointerLocation {
-                    world: b.anchor.world,
-                    x_fraction: b.anchor.x_fraction,
-                    y_fraction: b.anchor.y_fraction,
-                };
-                let center = CanvasNavigationState::zoom_center_at(bounds.2, anc, zoom);
-                CanvasNavigationState::apply_zoom_target(&rt, ZoomTarget { center, zoom });
-            }
-        });
-        let _ = win.request_animation_frame(cb.unchecked_ref());
-    }
-}
+pub(crate) use boardstudio_web_ui_shared::canvas_surface::wheel_handler;

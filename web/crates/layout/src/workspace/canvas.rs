@@ -93,20 +93,7 @@ pub fn snap_origins(
         .collect()
 }
 
-#[derive(Clone)]
-pub struct SceneSource {
-    pub document: Arc<ProjectDoc>,
-    pub scene: Arc<SceneDelta>,
-    pub board_id: String,
-}
-
-impl PartialEq for SceneSource {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.document, &other.document)
-            && Arc::ptr_eq(&self.scene, &other.scene)
-            && self.board_id == other.board_id
-    }
-}
+pub use boardstudio_web_ui_shared::canvas_surface::CanvasSceneSource as SceneSource;
 
 /// Ghost of the previous spacing. After a committed edit changes a split pair's evaluated
 /// spacing, this carries the pre-commit scene plus the spacing delta and pair axis.
