@@ -10,8 +10,8 @@ Reference visual mockup: OpenDesign `boardstudio-workbench-v2` (HTML/CSS prototy
 | Wave | Scope | Status |
 | --- | --- | --- |
 | **Wave 0** | Lock down direction, typography, shell v2, and stage 2D/3D spec in `PRODUCT.md` and `DESIGN.md`. | **Done** (`791f8d6f5`) |
-| **Wave 1** | **Shell, Single Resizable Right Panel, Offline Fonts & Unified Bottom Canvas Dock** — vendor `Google Sans Flex` + `Cal Sans` (drop monospace), retire global topbar + Command Palette, collapse dual docks into one resizable right panel (desktop + `<980px` resizable bottom sheet with `>=600px` split), and build the unified bottom canvas dock (accordion Findings/Anchor + `2D\|3D` + Zoom/Fit). | **Done** (merged on `plan/toolbar-v2`, full `check.py` + Claude review green) |
-| **Wave 2** | **Stationary 42px Stage Toolbar + Layout Second Shelf** — replace floating/wrapped workspace toolbars with the stationary 42px base row, single-open tool group, fixed right Undo/Redo, and Layout's CSS-Grid (`0fr -> 1fr`) horizontally scrollable second shelf. | **Next** |
+| **Wave 1** | **Shell, Single Resizable Right Panel, Offline Fonts & Unified Bottom Canvas Dock** — vendor `Google Sans Flex` + `Cal Sans` (drop monospace), retire global topbar + Command Palette, collapse dual docks into one resizable right panel (desktop + `<980px` resizable bottom sheet with `>=600px` split), and build the unified bottom canvas dock (accordion Findings/Anchor + `2D\|3D` + Zoom/Fit). | **Done** (`fdc79b7cc` on `plan/toolbar-v2`; full `check.py` + Claude review green) |
+| **Wave 2** | **Stationary 42px Stage Toolbar + Layout Second Shelf** — replace floating/wrapped workspace toolbars with the stationary 42px base row, single-open tool group, fixed right Undo/Redo, Layout's CSS-Grid (`0fr -> 1fr`) horizontally scrollable second shelf, and cleanup of remaining dead `ui::command` registrations. | **Next (3 parallel lanes + merge pass)** |
 | **Wave 3** | **Universal 2D/3D Switching & Case 3D-Only** — wire mutually-exclusive `#stage-2d` / `#stage-3d` switching across Layout, PCB, Keymap, Keycaps, and Parts via `ui_shared::viewport_3d`; make Case 3D-only (hide `2D\|3D` switch, keep assembly visibility in `Objects`). | Planned |
 | **Wave 4** | **Layout 3D Editing Parity** — expose `project_points` through the existing `renderer` + `host::renderer_host` boundary and wire pure-Dioxus `#handleRail`, `#anchorPoints`, hover/preview, and 3D drag/transform parity in `web/crates/layout`. | Planned |
 
@@ -117,3 +117,90 @@ All three implementation lanes have **strictly disjoint file ownership** so para
      - `python3 scripts/check.py repo tooling`
      - `python3 scripts/check.py quick` (then full `python3 scripts/check.py` once clean)
   6. Run 1 read-only Claude review (`isolation: "shared"`) checking invariants (no UI `wasm-bindgen`, no `Closure::wrap`/`.forget()`, `hidden` + `inert` draft preservation, offline safety, theme contrast, zero dead v1 chrome).
+
+---
+
+## Wave 2 Subagent Breakdown (3 Disjoint Parallel Lanes + Merge Pass)
+
+All three Wave 2 lanes have **strictly disjoint file ownership** so parallel worktrees merge cleanly without stepping on each other. Every Anti-Trap Guardrail above still applies (zero UI `wasm-bindgen`, zero `MutationObserver` fitting loops, zero DOM-cloning `fit_tool_row`, zero `:has()` unclipping hacks, `hidden` + `inert` on closed shelves so keyboard focus never enters hidden controls).
+
+### Lane 2A — Stationary 42px Stage Toolbar Frame & Shared Controls (`ui-shared` + `docks.css`)
+- **Suggested delegate:** `antigravity` / `gemini-4-hydrogen` (`thought_level: "medium"`, `isolation: "worktree"`)
+- **Goal:** Establish the stationary 42px stage toolbar bar inside `WorkspaceChrome` with fixed right `Undo` / `Redo`, optional `toolbar_shelf` row for Layout's second scrollable shelf, and in-flow `DesignViewToolbar`.
+- **Exact owned files:**
+  - `web/crates/ui-shared/src/workspace_chrome.rs`
+    - Render a stationary 42px `.stage-toolbar` header at the top of `.workspace-stage` (hidden on `Export` and when `guide.active`) using a 2-column × 2-row CSS Grid (`grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 42px auto;`):
+      - Row 1, Col 1 (`.toolbar-lanes`): horizontally scrollable `overflow-x: auto` slot hosting `{toolbar}`.
+      - Row 1, Col 2 (`.toolbar-history`): fixed right `Undo` / `Redo` buttons (retiring Wave 1's temporary floating `.stage-history-toolbar`).
+      - Row 2, Col 1–2 (`.toolbar-shelf`): optional `#[props(default)] toolbar_shelf: Option<Element>` (plus `#[props(default)] toolbar_shelf_open: bool`) rendered with pure CSS Grid `grid-template-rows: 0fr -> 1fr`, `hidden` + `inert` when closed (`220ms cubic-bezier(.22,1,.36,1)` open / `150ms` ease-in close, immediate under `prefers-reduced-motion`).
+  - `web/crates/ui-shared/src/design_view_toolbar.rs`
+    - Convert from floating `absolute top-4 left-1/2` pill to an in-flow compact horizontal lane row suited for the 42px `.stage-toolbar` while preserving `contextual_tools`, `Footprints` toggle, and ARIA labels.
+  - `web/crates/ui-shared/src/ui/toolbar.rs`
+    - Keep roving tabindex / Arrow / Home / End clean across inline lanes without adding DOM-cloning or layout `MutationObserver`s.
+  - `web/assets/docks.css`
+    - Style `.stage-toolbar`, `.toolbar-lanes`, `.toolbar-history`, `.lane-trigger`, `.lane` / `.lane.open` (`grid-template-columns: 0fr -> 1fr`), `.toolbar-shelf` / `.toolbar-shelf.is-open` (`grid-template-rows: 0fr -> 1fr`), `prefers-reduced-motion`, and coarse-pointer targets; delete the temporary `.stage-history-toolbar` floating rule.
+- **Out of scope:** Do not touch `layout/*`, `pcb/*`, `case/*`, `parts/*`, `workspaces/*`, `layout-toolbar.css`, or `ui/command.rs`.
+- **Done condition:**
+  - `cargo test -p boardstudio-web-ui-shared --lib` passes.
+  - `cargo clippy -p boardstudio-web-ui-shared --lib` passes with zero warnings.
+
+---
+
+### Lane 2B — Layout 42px Trigger Row + Scrollable Second Shelf & PCB Inline Toolbar (`layout` + `layout-toolbar.css`)
+- **Suggested delegate:** `codex` / `gpt-6.2-sol` (`reasoningEffort: "high"`, `isolation: "worktree"`)
+- **Goal:** Replace Layout's floating two-strip + `Popover` toolbar with the stationary 42px single-open trigger row (`Select`, `Align`, `Transform`, `Snap`, `View`) and horizontally scrollable second shelf, convert `PcbCommandToolbar` to an inline 42px lane row, and remove Layout's dead `use_commands` calls.
+- **Exact owned files:**
+  - `web/crates/layout/src/objects/layout_toolbar.rs`
+  - `web/crates/layout/src/objects/layout_align.rs`
+  - `web/crates/layout/src/objects/layout_rail_menu.rs`
+  - `web/crates/layout/src/objects/workspace_state.rs`
+  - `web/crates/layout/src/workspace/view.rs`
+  - `web/crates/layout/src/workspace/cross_workspace.rs` (`PcbCommandToolbar`)
+  - `web/assets/layout-toolbar.css`
+- **Design & implementation requirements:**
+  - Single open tool group at a time (`open_menu: Signal<Option<LayoutCommandMenu>>`, supporting `Select`, `Align`, `Transform`, `Snap`, `View`), with clear active-trigger styling (`aria-expanded`).
+  - Split Layout's toolbar into clean composable parts:
+    - Base 42px trigger row (`.layout-toolbar-triggers`)
+    - Horizontally scrollable second shelf content (`.toolbar-shelf-scroll` / `.toolbar-shelf-items`) containing the active group's options (Select scope choices, Align actions, Transform actions, Snap presets + custom input + Geometry/Envelope toggles, View toggles including Footprints/Handles/Layers) — using pure CSS Grid `0fr -> 1fr` + `hidden` + `inert` when closed (zero `Popover` overlap over the canvas, zero DOM-cloning, zero `MutationObserver`).
+    - Keep `view.rs` compiling against current `WorkspaceChrome` (Pass 2D will pass the shelf directly to `WorkspaceChrome`'s `toolbar_shelf` prop once merged with 2A).
+  - Preserve all existing stable trigger IDs (`m1-layout-select-trigger`, `m1-layout-align-trigger`, `m1-layout-transform-trigger`, `m1-layout-snap-trigger`), snap validation, focus return on Escape/close, and keyboard shortcuts.
+  - Adapt `PcbCommandToolbar` in `cross_workspace.rs` into a compact inline 42px lane bar instead of a floating pill.
+  - Delete dead `use_commands` / `use_layout_palette_commands` calls in `layout_toolbar.rs` and `workspace/view.rs`.
+  - Add pure Rust unit tests for single-open menu switching and shelf open/closed state.
+- **Out of scope:** Do not touch `ui-shared/*`, `docks.css`, `case/*`, `parts/*`, or `workspaces/*`.
+- **Done condition:**
+  - `cargo test -p boardstudio-web-layout --lib` and `cargo test -p boardstudio-web-layout-core --lib` pass.
+  - `cargo clippy -p boardstudio-web-layout --lib` passes with zero warnings.
+
+---
+
+### Lane 2C — Case, Parts, Keymap & Keycaps 42px Toolbars + Dead `use_commands` Cleanup
+- **Suggested delegate:** `muse` / `muse-spark-1.3` (`reasoningEffort: "max"`, `isolation: "worktree"`)
+- **Goal:** Bring Case, Parts, Keymap, and Keycaps into the stationary 42px toolbar row with compact inline lanes and remove dead `use_commands` registrations from `case`, `pcb`, and `workspaces`.
+- **Exact owned files:**
+  - `web/crates/case/src/workspace.rs`, `web/crates/case/src/cad_presentation.rs`
+    - Surface Case's assembly display controls (`Assembled | Exploded | Section`), camera view presets, and generation/readiness action cleanly in the `WorkspaceChrome` `toolbar` slot as compact 42px inline controls (instead of a separate wrapping overlay inside the 3D canvas) while preserving Case's export-ownership and collision-control invariants.
+    - Remove dead `use_commands` call in `cad_presentation.rs`.
+  - `web/crates/parts/src/workspace.rs`
+    - Populate the 42px `toolbar` slot cleanly with Parts preview controls (no floating chrome colliding with the 2D/3D part preview).
+  - `web/crates/pcb/src/workspace.rs`
+    - Remove dead `use_commands` call.
+  - `web/crates/workspaces/src/design_toolbar.rs`, `keymap_workspace.rs`, `keycaps_workspace.rs`, `export_workspace.rs`, `zmk_firmware_export.rs`, `library/header_actions.rs`
+    - Ensure Keymap and Keycaps contextual tools render cleanly inside the 42px bar (single-row, compact, no overlapping floating pill).
+    - Remove all dead `use_commands` / `Command` registrations in these files.
+- **Out of scope:** Do NOT delete `ui-shared/src/ui/command.rs` or edit `ui-shared/*`, `layout/*`, `docks.css`, or `layout-toolbar.css` (Pass 2D deletes `ui/command.rs` once 2B and 2C are merged).
+- **Done condition:**
+  - `cargo test -p boardstudio-web-case --lib`, `cargo test -p boardstudio-web-parts --lib`, `cargo test -p boardstudio-web-pcb --lib`, and `cargo test -p boardstudio-web-workspaces --lib` pass.
+  - `cargo clippy -p boardstudio-web-case -p boardstudio-web-parts -p boardstudio-web-pcb -p boardstudio-web-workspaces --lib` passes with zero warnings.
+
+---
+
+### Pass 2D — Coordinator Merge, Shelf Wiring, Retire `ui::command`, Full Gate & Read-Only Review
+- **Owner:** Coordinator (Wave 2 thread) + 1 read-only review delegate (`claudeAgent` / `claude-sonnet-5-5`, `effort: "medium"`, `isolation: "shared"`).
+- **Steps:**
+  1. Merge Lanes `2A`, `2B`, and `2C` into `plan/toolbar-v2` and immediately `git worktree remove` each merged worktree.
+  2. Wire Layout's shelf from `2B` into `WorkspaceChrome`'s `toolbar_shelf` / `toolbar_shelf_open` props from `2A` so the 42px top row holds `[Layout triggers | Undo/Redo]` and row 2 holds `[full-width scrollable shelf]`.
+  3. Delete dead `web/crates/ui-shared/src/ui/command.rs`, remove `pub mod command;` from `web/crates/ui-shared/src/ui/mod.rs`, and remove the dead `commands` field from `web/crates/ui-shared/src/canvas_surface.rs`.
+  4. Update any browser/page tests referencing old floating toolbar strips or command-registry expectations.
+  5. Run `cargo fmt --all --check`, `python3 scripts/check.py repo tooling`, and full `python3 scripts/check.py` under blocking `~/.cache/tmp/boardstudio-build.lock`.
+  6. Run 1 read-only Claude review (`isolation: "shared"`) auditing invariants (no UI `wasm-bindgen`, no DOM-cloning/`MutationObserver` loops, `hidden` + `inert` closed shelves, keyboard nav & Escape focus restoration, theme contrast, zero dead v1 toolbar/command code), fix any findings, update `docs/plans/workbench-v2/plan.md` to mark Wave 2 Done, and commit.
