@@ -4,11 +4,13 @@ use crate::findings_inspector::FindingNavigator;
 use crate::ui::{
     badge::{Badge, BadgeVariant},
     button::{Button, ButtonVariant},
+    toggle_group::{ToggleGroup, ToggleItem},
     toolbar::{Toolbar, ToolbarButton},
 };
 use boardstudio_application::ReadModel;
 use boardstudio_model::model::Vec2;
 use dioxus::prelude::*;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
 pub struct StatusFooter {
@@ -60,6 +62,31 @@ impl StatusFooter {
             FindingsButton { count: self.count }
         }
     }
+
+    /// Bridge onto the unified [`CanvasBottomDock`]: same inputs as [`StatusFooter::controls`],
+    /// rendered as the single bottom dock Pass 1D wires into `WorkspaceChrome`.
+    pub fn dock(
+        &self,
+        selection_available: bool,
+        zoom_percent: f64,
+        zoom_scale_ratio: f64,
+        model: &ReadModel,
+        actions: CameraActions,
+    ) -> Element {
+        rsx! {
+            CanvasBottomDock {
+                findings_warnings: self.count,
+                snap_guide: model.snap_guide.as_ref().map(|guide| guide.label.clone()),
+                zoom_percent: zoom_percent,
+                zoom_scale_ratio: zoom_scale_ratio,
+                selection_available: selection_available,
+                on_zoom_out: Some(actions.zoom_out),
+                on_zoom_in: Some(actions.zoom_in),
+                on_fit_board: Some(actions.fit_board),
+                on_fit_selection: Some(actions.fit_selection),
+            }
+        }
+    }
 }
 
 #[component]
@@ -105,5 +132,424 @@ pub fn FindingsButton(count: usize) -> Element {
             },
             "Layout findings: " Badge { variant: BadgeVariant::Warning, "{count}" }
         }
+    }
+}
+
+/// Short + full anchor readout for the dock's optional Layout-only anchor lane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnchorStatus {
+    pub label: String,
+    pub detail: String,
+}
+
+/// Mutually exclusive accordion lane in [`CanvasBottomDock`]'s left status group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusLane {
+    Findings,
+    Anchor,
+}
+
+/// Aggregate findings state driving the severity dot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindingsSeverity {
+    Ok,
+    Warning,
+    Error,
+}
+
+/// Toggle one accordion lane: opening `lane` closes any other lane, and toggling
+/// the open lane closes it.
+#[must_use]
+pub fn toggle_status_lane(open: Option<StatusLane>, lane: StatusLane) -> Option<StatusLane> {
+    if open == Some(lane) { None } else { Some(lane) }
+}
+
+/// The anchor lane exists only while anchor info is provided (Layout only).
+#[must_use]
+pub fn anchor_lane_visible(anchor: Option<&AnchorStatus>) -> bool {
+    anchor.is_some()
+}
+
+/// Drop a stale open lane whose content disappeared (e.g. leaving Layout clears Anchor).
+#[must_use]
+pub fn sanitize_open_lane(
+    open: Option<StatusLane>,
+    anchor: Option<&AnchorStatus>,
+) -> Option<StatusLane> {
+    if open == Some(StatusLane::Anchor) && !anchor_lane_visible(anchor) {
+        None
+    } else {
+        open
+    }
+}
+
+/// The `2D | 3D` switch renders only when both a view mode and its handler are
+/// provided; 3D-only consumers (Case) omit both.
+#[must_use]
+pub const fn show_view_switch(view_mode: Option<bool>, has_handler: bool) -> bool {
+    view_mode.is_some() && has_handler
+}
+
+/// Aggregate error/warning counts into one severity: any error wins, then warnings.
+#[must_use]
+pub const fn findings_severity(errors: usize, warnings: usize) -> FindingsSeverity {
+    if errors > 0 {
+        FindingsSeverity::Error
+    } else if warnings > 0 {
+        FindingsSeverity::Warning
+    } else {
+        FindingsSeverity::Ok
+    }
+}
+
+/// CSS modifier for the severity dot: `ok` | `warn` | `error`.
+#[must_use]
+pub const fn severity_dot_class(severity: FindingsSeverity) -> &'static str {
+    match severity {
+        FindingsSeverity::Ok => "ok",
+        FindingsSeverity::Warning => "warn",
+        FindingsSeverity::Error => "error",
+    }
+}
+
+const fn plural_suffix(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+/// Short trigger summary, e.g. `2 warnings` or `1 error · 3 warnings`.
+#[must_use]
+pub fn findings_summary(errors: usize, warnings: usize) -> String {
+    match (errors, warnings) {
+        (0, 0) => "No findings".to_owned(),
+        (count, 0) => format!("{count} error{}", plural_suffix(count)),
+        (0, count) => format!("{count} warning{}", plural_suffix(count)),
+        (errors, warnings) => format!(
+            "{errors} error{} · {warnings} warning{}",
+            plural_suffix(errors),
+            plural_suffix(warnings)
+        ),
+    }
+}
+
+#[derive(Props, Clone, PartialEq)]
+pub struct CanvasBottomDockProps {
+    /// Error/warning counts driving the severity dot + summary.
+    #[props(default)]
+    pub findings_errors: usize,
+    #[props(default)]
+    pub findings_warnings: usize,
+    /// Expanded detail text; falls back to the summary when empty.
+    #[props(default)]
+    pub findings_detail: String,
+    /// Overrides the default `FindingNavigator` review action.
+    #[props(default)]
+    pub on_review_findings: Option<EventHandler<()>>,
+    /// Anchor readout; `None` outside Layout hides the anchor lane entirely.
+    #[props(default)]
+    pub anchor: Option<AnchorStatus>,
+    /// Optional snap-guide status readout.
+    #[props(default)]
+    pub snap_guide: Option<String>,
+    /// Current view mode (`false` = 2D, `true` = 3D); `None` hides the switch (Case).
+    #[props(default)]
+    pub view_mode: Option<bool>,
+    #[props(default)]
+    pub on_view_mode: Option<EventHandler<bool>>,
+    #[props(default = 100.0)]
+    pub zoom_percent: f64,
+    #[props(default = 1.0)]
+    pub zoom_scale_ratio: f64,
+    #[props(default)]
+    pub on_zoom_out: Option<EventHandler<()>>,
+    #[props(default)]
+    pub on_zoom_in: Option<EventHandler<()>>,
+    /// Makes the zoom readout a reset button when provided.
+    #[props(default)]
+    pub on_zoom_reset: Option<EventHandler<()>>,
+    #[props(default = true)]
+    pub board_available: bool,
+    #[props(default)]
+    pub selection_available: bool,
+    #[props(default)]
+    pub on_fit_board: Option<EventHandler<()>>,
+    #[props(default)]
+    pub on_fit_selection: Option<EventHandler<()>>,
+}
+
+/// Single unified bottom canvas dock: accordion Findings/Anchor status on the left,
+/// `2D | 3D` + Zoom + Fit pill on the right. The wrapper is `pointer-events: none`
+/// with `auto` on both groups so status and viewport controls never overlap.
+#[component]
+pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
+    let mut open_lane = use_signal(|| None::<StatusLane>);
+    let open = sanitize_open_lane(open_lane(), props.anchor.as_ref());
+    let severity = findings_severity(props.findings_errors, props.findings_warnings);
+    let dot = severity_dot_class(severity);
+    let summary = findings_summary(props.findings_errors, props.findings_warnings);
+    let detail = if props.findings_detail.is_empty() {
+        summary.clone()
+    } else {
+        props.findings_detail.clone()
+    };
+    let findings_nav = try_use_context::<FindingNavigator>();
+    let on_review_findings = props.on_review_findings;
+    let show_switch = show_view_switch(props.view_mode, props.on_view_mode.is_some());
+    let view_3d = props.view_mode == Some(true);
+    let on_view_mode = props.on_view_mode;
+
+    rsx! {
+        div { class: "canvas-bottom-dock",
+            div { class: "status-accordion", role: "region", aria_label: "Canvas status",
+                button {
+                    id: "m1-layout-findings-trigger",
+                    class: "status-trigger",
+                    r#type: "button",
+                    aria_expanded: open == Some(StatusLane::Findings),
+                    aria_controls: "canvas-dock-findings-lane",
+                    onkeydown: crate::keyboard::stop_space_pan,
+                    onclick: move |_| open_lane.set(toggle_status_lane(open_lane(), StatusLane::Findings)),
+                    span { class: "status-dot {dot}", aria_hidden: "true" }
+                    span { "{summary}" }
+                    svg { class: "chevron", view_box: "0 0 12 12", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                        path { d: "M4.5 2.5 8 6l-3.5 3.5" }
+                    }
+                }
+                div {
+                    id: "canvas-dock-findings-lane",
+                    class: if open == Some(StatusLane::Findings) { "status-lane open" } else { "status-lane" },
+                    "aria-hidden": if open == Some(StatusLane::Findings) { "false" } else { "true" },
+                    inert: (open != Some(StatusLane::Findings)).then_some(""),
+                    div { class: "status-lane-inner",
+                        span { "{detail}" }
+                        button {
+                            class: "status-link",
+                            r#type: "button",
+                            onkeydown: crate::keyboard::stop_space_pan,
+                            onclick: move |_| {
+                                if let Some(review) = &on_review_findings {
+                                    review.call(());
+                                } else if let Some(nav) = &findings_nav {
+                                    nav.toggle_layout_findings();
+                                }
+                            },
+                            "Review"
+                        }
+                    }
+                }
+                if let Some(anchor) = props.anchor.as_ref() {
+                    span { class: "ctrl-sep", aria_hidden: "true" }
+                    button {
+                        class: "status-trigger status-anchor-trigger",
+                        r#type: "button",
+                        aria_expanded: open == Some(StatusLane::Anchor),
+                        aria_controls: "canvas-dock-anchor-lane",
+                        aria_label: "Anchor: {anchor.label}",
+                        onkeydown: crate::keyboard::stop_space_pan,
+                        onclick: move |_| open_lane.set(toggle_status_lane(open_lane(), StatusLane::Anchor)),
+                        svg { class: "status-anchor-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "2", stroke_linecap: "round", "aria-hidden": "true",
+                            circle { cx: "12", cy: "12", r: "4" }
+                            path { d: "M12 2v6m0 8v6M2 12h6m8 0h6" }
+                        }
+                        span { "{anchor.label}" }
+                        svg { class: "chevron", view_box: "0 0 12 12", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                            path { d: "M4.5 2.5 8 6l-3.5 3.5" }
+                        }
+                    }
+                    div {
+                        id: "canvas-dock-anchor-lane",
+                        class: if open == Some(StatusLane::Anchor) { "status-lane open" } else { "status-lane" },
+                        "aria-hidden": if open == Some(StatusLane::Anchor) { "false" } else { "true" },
+                        inert: (open != Some(StatusLane::Anchor)).then_some(""),
+                        div { class: "status-lane-inner",
+                            span { class: "anchor-readout", "{anchor.detail}" }
+                        }
+                    }
+                }
+                if let Some(guide) = props.snap_guide.as_deref() {
+                    span { class: "canvas-dock-snap", role: "status", "{guide}" }
+                }
+            }
+            div { class: "canvas-dock-pill", role: "group", aria_label: "Canvas view controls",
+                if show_switch {
+                    ToggleGroup {
+                        aria_label: "View mode",
+                        pressed: Some(if view_3d { [1].into_iter().collect() } else { [0].into_iter().collect() }),
+                        on_pressed_change: move |next: HashSet<usize>| {
+                            if let Some(handler) = &on_view_mode {
+                                if next.contains(&1) {
+                                    handler.call(true);
+                                } else if next.contains(&0) {
+                                    handler.call(false);
+                                }
+                            }
+                        },
+                        ToggleItem { index: 0usize, "2D" }
+                        ToggleItem { index: 1usize, "3D" }
+                    }
+                }
+                if props.on_zoom_out.is_some() || props.on_zoom_in.is_some() {
+                    if show_switch {
+                        span { class: "ctrl-sep", aria_hidden: "true" }
+                    }
+                    if let Some(zoom_out) = props.on_zoom_out {
+                        button {
+                            class: "dock-ctrl",
+                            r#type: "button",
+                            aria_label: "Zoom out",
+                            onkeydown: crate::keyboard::stop_space_pan,
+                            onclick: move |_| zoom_out.call(()),
+                            "−"
+                        }
+                    }
+                    if let Some(zoom_reset) = props.on_zoom_reset {
+                        button {
+                            class: "dock-ctrl dock-zoom-reset",
+                            r#type: "button",
+                            aria_label: "Reset zoom",
+                            onkeydown: crate::keyboard::stop_space_pan,
+                            onclick: move |_| zoom_reset.call(()),
+                            ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
+                        }
+                    } else {
+                        ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
+                    }
+                    if let Some(zoom_in) = props.on_zoom_in {
+                        button {
+                            class: "dock-ctrl",
+                            r#type: "button",
+                            aria_label: "Zoom in",
+                            onkeydown: crate::keyboard::stop_space_pan,
+                            onclick: move |_| zoom_in.call(()),
+                            "+"
+                        }
+                    }
+                }
+                if props.on_fit_board.is_some() || props.on_fit_selection.is_some() {
+                    if show_switch || props.on_zoom_out.is_some() || props.on_zoom_in.is_some() {
+                        span { class: "ctrl-sep", aria_hidden: "true" }
+                    }
+                    if let Some(fit_board) = props.on_fit_board {
+                        button {
+                            class: "dock-ctrl",
+                            r#type: "button",
+                            aria_label: "Fit board",
+                            disabled: !props.board_available,
+                            onkeydown: crate::keyboard::stop_space_pan,
+                            onclick: move |_| fit_board.call(()),
+                            svg { class: "dock-icon", view_box: "0 0 16 16", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                                path { d: "M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" }
+                            }
+                            span { class: "ctrl-label", "Fit" }
+                        }
+                    }
+                    if let Some(fit_selection) = props.on_fit_selection {
+                        button {
+                            class: "dock-ctrl",
+                            r#type: "button",
+                            aria_label: "Fit selection",
+                            disabled: !props.selection_available,
+                            onkeydown: crate::keyboard::stop_space_pan,
+                            onclick: move |_| fit_selection.call(()),
+                            svg { class: "dock-icon", view_box: "0 0 16 16", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                                rect { x: "4", y: "4", width: "8", height: "8", rx: "1", stroke_dasharray: "2.5 2" }
+                                circle { cx: "8", cy: "8", r: "1.25", fill: "currentColor", stroke: "none" }
+                            }
+                            span { class: "ctrl-label", "Fit selection" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod dock_tests {
+    use super::*;
+
+    fn anchor_fixture() -> AnchorStatus {
+        AnchorStatus {
+            label: "R2C3".to_owned(),
+            detail: "Placed from R2C3".to_owned(),
+        }
+    }
+
+    #[test]
+    fn status_lane_toggle_is_mutually_exclusive() {
+        let mut open = None;
+        open = toggle_status_lane(open, StatusLane::Findings);
+        assert_eq!(open, Some(StatusLane::Findings));
+        open = toggle_status_lane(open, StatusLane::Anchor);
+        assert_eq!(open, Some(StatusLane::Anchor));
+        open = toggle_status_lane(open, StatusLane::Findings);
+        assert_eq!(open, Some(StatusLane::Findings));
+        open = toggle_status_lane(open, StatusLane::Anchor);
+        assert_eq!(open, Some(StatusLane::Anchor));
+        open = toggle_status_lane(open, StatusLane::Anchor);
+        assert_eq!(open, None);
+    }
+
+    #[test]
+    fn toggling_the_open_lane_closes_it() {
+        assert_eq!(
+            toggle_status_lane(Some(StatusLane::Findings), StatusLane::Findings),
+            None
+        );
+        assert_eq!(
+            toggle_status_lane(Some(StatusLane::Anchor), StatusLane::Anchor),
+            None
+        );
+    }
+
+    #[test]
+    fn anchor_lane_hides_without_anchor() {
+        assert!(!anchor_lane_visible(None));
+        let anchor = anchor_fixture();
+        assert!(anchor_lane_visible(Some(&anchor)));
+    }
+
+    #[test]
+    fn stale_anchor_lane_is_cleared() {
+        assert_eq!(sanitize_open_lane(Some(StatusLane::Anchor), None), None);
+        assert_eq!(
+            sanitize_open_lane(Some(StatusLane::Findings), None),
+            Some(StatusLane::Findings)
+        );
+        assert_eq!(sanitize_open_lane(None, None), None);
+        let anchor = anchor_fixture();
+        assert_eq!(
+            sanitize_open_lane(Some(StatusLane::Anchor), Some(&anchor)),
+            Some(StatusLane::Anchor)
+        );
+    }
+
+    #[test]
+    fn view_switch_hides_for_3d_only_case() {
+        assert!(!show_view_switch(None, false));
+        assert!(!show_view_switch(Some(true), false));
+        assert!(!show_view_switch(None, true));
+        assert!(show_view_switch(Some(false), true));
+        assert!(show_view_switch(Some(true), true));
+    }
+
+    #[test]
+    fn severity_mapping_prefers_errors_then_warnings() {
+        assert_eq!(findings_severity(0, 0), FindingsSeverity::Ok);
+        assert_eq!(findings_severity(0, 2), FindingsSeverity::Warning);
+        assert_eq!(findings_severity(1, 0), FindingsSeverity::Error);
+        assert_eq!(findings_severity(1, 5), FindingsSeverity::Error);
+        assert_eq!(severity_dot_class(FindingsSeverity::Ok), "ok");
+        assert_eq!(severity_dot_class(FindingsSeverity::Warning), "warn");
+        assert_eq!(severity_dot_class(FindingsSeverity::Error), "error");
+    }
+
+    #[test]
+    fn findings_summary_counts_read_cleanly() {
+        assert_eq!(findings_summary(0, 0), "No findings");
+        assert_eq!(findings_summary(0, 1), "1 warning");
+        assert_eq!(findings_summary(0, 2), "2 warnings");
+        assert_eq!(findings_summary(1, 0), "1 error");
+        assert_eq!(findings_summary(1, 3), "1 error · 3 warnings");
+        assert_eq!(findings_summary(2, 1), "2 errors · 1 warning");
     }
 }
