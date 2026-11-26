@@ -10,3 +10,7 @@ mod backend;
 mod backend;
 
 pub use backend::*;
+
+/// `localStorage` is missing or threw; callers raise the preference warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageError;

@@ -270,7 +270,7 @@ fn AssemblyMemberFields(
         let draft = draft.clone();
         let mut import_pending = import_pending;
         let mut import_feedback = import_feedback;
-        move |file: web_sys::File| {
+        move |file: dioxus::html::FileData| {
             if disabled || import_pending() {
                 return;
             }
@@ -491,7 +491,7 @@ fn AssemblyMemberFields(
                 label: "Import model",
                 accept: ".step,.stp,.stl,.wrl",
                 disabled,
-                on_files: move |files: Vec<web_sys::File>| if let Some(file) = files.into_iter().next() { import_model(file); },
+                on_files: move |files: Vec<dioxus::html::FileData>| if let Some(file) = files.into_iter().next() { import_model(file); },
             }
             if let Some(message) = import_feedback.read().as_ref() {
                 Alert { variant: AlertVariant::Destructive, "{message}" }

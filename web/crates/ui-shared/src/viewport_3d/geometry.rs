@@ -166,7 +166,7 @@ pub(super) fn layout_module_bodies(
         .collect()
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -2,7 +2,9 @@
 use crate::page_suite_tests::layout::test_mount_helpers;
 use boardstudio_core::model::Vec2;
 use boardstudio_web_runtime::runtime::Runtime;
-use boardstudio_web_runtime::test_support::layout_fixtures::{part_position, position_edit_document};
+use boardstudio_web_runtime::test_support::layout_fixtures::{
+    part_position, position_edit_document,
+};
 use boardstudio_web_runtime::test_support::project_name_test_support as support;
 use boardstudio_web_ui_shared::test_wait::{wait_until, wait_until_step};
 use std::rc::Rc;
@@ -34,14 +36,17 @@ async fn mounted_apply_position_commits_both_axes_as_one_undo_entry() {
     let dom = dioxus::prelude::VirtualDom::new(old_inspector_host);
     dom.provide_root_context(runtime.clone());
     let root = test_mount_helpers::mount(dom, None);
+    let queried = boardstudio_web_host::dom::Element::from(root.clone());
     use boardstudio_web_ui_shared::test_role::by_role_name;
     wait_until("the old position inputs mount", || {
-        by_role_name(&root, "spinbutton", "X (mm)").is_some()
+        by_role_name(&queried, "spinbutton", "X (mm)").is_some()
     })
     .await;
     let input = |name: &str| {
-        by_role_name(&root, "spinbutton", name)
+        by_role_name(&queried, "spinbutton", name)
             .unwrap()
+            .as_web_sys()
+            .clone()
             .dyn_into::<web_sys::HtmlInputElement>()
             .unwrap()
     };
@@ -54,9 +59,8 @@ async fn mounted_apply_position_commits_both_axes_as_one_undo_entry() {
             .dispatch_event(&web_sys::Event::new_with_event_init_dict("input", &bubbling).unwrap())
             .unwrap();
     }
-    by_role_name(&root, "button", "Apply position")
-        .unwrap()
-        .click();
+    let apply = by_role_name(&queried, "button", "Apply position").unwrap();
+    boardstudio_web_host::dom::click(&apply);
     wait_until_step("Apply commits both position axes", async || {
         support::run_pending(&runtime).await;
         part_position(&runtime, "b") == Some(Vec2 { x: 45.0, y: 7.0 })

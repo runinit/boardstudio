@@ -537,7 +537,6 @@ impl KeycapsFitState {
                 .is_some_and(|a| a.source == self.source)
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub fn current_preview_input(&self) -> Option<crate::runtime::KeycapsPreviewInput> {
         let accepted = self.accepted.as_ref()?;
         (self.is_current()
@@ -1159,7 +1158,7 @@ pub fn target_has_live_layout_destination(
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use boardstudio_application::SessionEpoch;

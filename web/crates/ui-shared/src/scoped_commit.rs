@@ -177,7 +177,7 @@ impl ScopedCommit {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use boardstudio_application::Resolution;

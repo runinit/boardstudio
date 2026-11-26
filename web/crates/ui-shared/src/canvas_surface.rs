@@ -12,10 +12,9 @@ use boardstudio_web_ui_model::{
     svg_coordinates::{PointerLocation, pointer_location},
 };
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
-use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::SvgElement;
+
+use crate::dom::{self, SvgElement};
 
 pub type SvgRef = Rc<RefCell<Option<SvgElement>>>;
 pub type CanvasBounds = ((f64, f64, f64, f64), f64, (f64, f64, f64, f64));
@@ -67,14 +66,7 @@ pub struct CanvasGestureHost {
     pub make_raw_handlers: MakeRawCanvasHandlersFn,
 }
 
-type GeometryObserverSlot = Rc<
-    RefCell<
-        Option<(
-            web_sys::ResizeObserver,
-            Closure<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>,
-        )>,
-    >,
->;
+type GeometryObserverSlot = Rc<RefCell<Option<dom::ResizeObserver>>>;
 
 #[derive(Clone)]
 pub struct SvgSurface {
@@ -87,22 +79,13 @@ fn attach_geometry_observer(
     surface: &SvgElement,
     mut size: Signal<(f64, f64)>,
 ) {
-    if let Some((previous, _)) = observer.borrow_mut().take() {
-        previous.disconnect();
-    }
-    let measured = surface.clone();
-    let callback =
-        Closure::<dyn FnMut(js_sys::Array, web_sys::ResizeObserver)>::new(move |_, _| {
-            let rect = measured.get_bounding_client_rect();
-            let next = (rect.width(), rect.height());
-            if size.try_peek().is_ok_and(|cur| *cur != next) {
-                let _ = size.try_write().map(|mut cur| *cur = next);
-            }
-        });
-    if let Ok(next) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
-        next.observe(surface);
-        *observer.borrow_mut() = Some((next, callback));
-    }
+    let handle = dom::Element::from(surface.clone());
+    *observer.borrow_mut() = dom::observe_size(&handle, move |width, height| {
+        let next = (width, height);
+        if size.try_peek().is_ok_and(|cur| *cur != next) {
+            let _ = size.try_write().map(|mut cur| *cur = next);
+        }
+    });
 }
 
 /// Mount an SVG ref, ResizeObserver, and `ActiveSvgSurface` registration scoped
@@ -121,9 +104,8 @@ pub fn use_svg_surface(
         let svg = svg.clone();
         let shared_svg = shared_svg.clone();
         move || {
-            if let Some((observer, _)) = geometry_observer.borrow_mut().take() {
-                observer.disconnect();
-            }
+            // Dropping the observer guard disconnects it.
+            geometry_observer.borrow_mut().take();
             let mine = svg.borrow_mut().take();
             if let (Some(shared), Some(mine)) = (shared_svg, mine) {
                 let mut slot = shared.borrow_mut();
@@ -137,7 +119,6 @@ pub fn use_svg_surface(
     let mount = use_callback({
         let svg = svg.clone();
         let observer = geometry_observer.clone();
-        let shared_svg = shared_svg;
         move |event: MountedEvent| {
             let mut inner = CanvasNavigationState::mount_handler(
                 surface_size,
@@ -171,18 +152,21 @@ pub fn wheel_handler_with_coalescer(
         if runtime.scope().as_ref() != Some(&scope) {
             return;
         }
-        let Some(w) = event.data().try_as_web_event() else {
-            return;
+        event.prevent_default();
+        let delta_y = match event.delta() {
+            dioxus::html::geometry::WheelDelta::Pixels(delta) => delta.y,
+            dioxus::html::geometry::WheelDelta::Lines(delta) => delta.y,
+            dioxus::html::geometry::WheelDelta::Pages(delta) => delta.y,
         };
-        w.prevent_default();
+        let point = event.client_coordinates();
         let (vx, vy, vw, vh) = bounds.0;
         let rect = svg.borrow().as_ref().and_then(|surface| {
-            let element = crate::dom::Element::from(surface.clone());
-            crate::dom::client_rect(&element)
+            let element = dom::Element::from(surface.clone());
+            dom::client_rect(&element)
         });
         let loc =
-            rect.and_then(|r| pointer_location(r, w.client_x(), w.client_y(), vx, vy, vw, vh));
-        let (Some(l), Some(win)) = (loc, web_sys::window()) else {
+            rect.and_then(|r| pointer_location(r, point.x as i32, point.y as i32, vx, vy, vw, vh));
+        let Some(l) = loc else {
             return;
         };
         let anc = layout_camera::WheelAnchor {
@@ -190,11 +174,11 @@ pub fn wheel_handler_with_coalescer(
             x_fraction: l.x_fraction,
             y_fraction: l.y_fraction,
         };
-        if !pending.borrow_mut().push(w.delta_y(), anc) {
+        if !pending.borrow_mut().push(delta_y, anc) {
             return;
         }
         let (pend, rt, sc) = (pending.clone(), runtime.clone(), scope.clone());
-        let cb = Closure::once_into_js(move || {
+        dom::request_frame(move || {
             let mut p = pend.borrow_mut();
             let start = rt.model().camera.zoom;
             let zoom = p.coalesced_zoom(start, bounds.1).filter(|&z| z != start);
@@ -210,7 +194,6 @@ pub fn wheel_handler_with_coalescer(
                 CanvasNavigationState::apply_zoom_target(&rt, ZoomTarget { center, zoom });
             }
         });
-        let _ = win.request_animation_frame(cb.unchecked_ref());
     }
 }
 
@@ -260,15 +243,9 @@ impl SceneBounds {
 }
 
 pub fn default_toolbar_height() -> f64 {
-    web_sys::window()
-        .and_then(|window| window.document())
-        .and_then(|document| {
-            document
-                .query_selector("[role='group'][aria-label='Keymap commands']")
-                .ok()
-                .flatten()
-        })
-        .map(|toolbar| toolbar.get_bounding_client_rect().height())
+    dom::query("[role='group'][aria-label='Keymap commands']")
+        .and_then(|toolbar| dom::client_rect(&toolbar))
+        .map(|(_, _, _, height)| height)
         .filter(|height| height.is_finite() && *height > 0.0)
         .unwrap_or(42.0)
 }
@@ -324,14 +301,16 @@ fn fit_2d_camera_handler(
             }
         };
         let svg_ref = svg.borrow();
-        let Some(surface) = svg_ref.as_ref() else {
+        let Some(rect) = svg_ref
+            .as_ref()
+            .and_then(|surface| dom::client_rect(&dom::Element::from(surface.clone())))
+        else {
             return;
         };
-        let rect = surface.get_bounding_client_rect();
         if let Some(camera) = layout_camera::fit_camera(
             canvas_bounds,
             target_bounds,
-            (rect.width(), rect.height()),
+            (rect.2, rect.3),
             toolbar_height(),
         ) {
             let _ = runtime.set_camera(camera.center, camera.zoom);
@@ -373,21 +352,15 @@ fn zoom_2d_handler(
         {
             return;
         }
-        let Some(window) = web_sys::window() else {
-            return;
-        };
-        let (Ok(cx), Ok(cy)) = (window.inner_width(), window.inner_height()) else {
-            return;
-        };
-        let (Some(cx), Some(cy)) = (cx.as_f64(), cy.as_f64()) else {
+        let Some((cx, cy)) = dom::viewport_size() else {
             return;
         };
         let surface_ref = svg.borrow();
         let Some(surface) = surface_ref.as_ref() else {
             return;
         };
-        let element = crate::dom::Element::from(surface.clone());
-        let Some(rect) = crate::dom::client_rect(&element) else {
+        let element = dom::Element::from(surface.clone());
+        let Some(rect) = dom::client_rect(&element) else {
             return;
         };
         let (vx, vy, vw, vh) = view;
@@ -525,10 +498,8 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             .svg
             .borrow()
             .as_ref()
-            .map(|surface| {
-                let rect = surface.get_bounding_client_rect();
-                (rect.width(), rect.height())
-            })
+            .and_then(|surface| dom::client_rect(&dom::Element::from(surface.clone())))
+            .map(|(_, _, width, height)| (width, height))
             .unwrap_or((1.0, 1.0));
         finding_navigation::aspect_bounds(raw_bounds, surface)
     } else {

@@ -66,7 +66,6 @@ impl<T> From<Rc<T>> for PtrRc<T> {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 mod reactive {
     use super::{PtrArc, PtrRc};
     use crate::{
@@ -79,7 +78,6 @@ mod reactive {
     };
     use boardstudio_model::model::{ProjectDoc, SceneDelta};
     use boardstudio_web_runtime::runtime::Runtime;
-    #[cfg(target_arch = "wasm32")]
     use boardstudio_web_runtime::{
         case_preview::NativePreviewSnapshot, layout_viewer_source::LayoutPreviewSnapshot,
         runtime::CadScene,
@@ -135,7 +133,6 @@ mod reactive {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
     #[derive(Clone, Default, PartialEq)]
     pub struct NativeCasePreviewSlice {
         pub snapshot: Option<PtrRc<NativePreviewSnapshot>>,
@@ -144,7 +141,6 @@ mod reactive {
         pub key: Option<(Scope, SnapshotToken, u64)>,
     }
 
-    #[cfg(target_arch = "wasm32")]
     #[derive(Clone, Default, PartialEq)]
     pub struct LayoutPreviewSlice {
         pub snapshot: Option<PtrRc<LayoutPreviewSnapshot>>,
@@ -155,13 +151,9 @@ mod reactive {
 
     #[derive(Clone, Copy)]
     pub struct PreviewSlices {
-        #[cfg(target_arch = "wasm32")]
         pub cad_scene: Signal<Option<PtrRc<CadScene>>>,
-        #[cfg(target_arch = "wasm32")]
         pub case_gesture_message: Signal<Option<String>>,
-        #[cfg(target_arch = "wasm32")]
         pub native_case_preview: Signal<NativeCasePreviewSlice>,
-        #[cfg(target_arch = "wasm32")]
         pub layout_preview: Signal<LayoutPreviewSlice>,
         /// Bumped on `DirtySlices::PREVIEWS` so model-delivery row readers re-query without
         /// coupling to non-preview document/selection/camera mutations.
@@ -222,7 +214,6 @@ mod reactive {
         pub instance_selection: InstanceSelection,
     }
 
-    #[cfg(target_arch = "wasm32")]
     fn read_status(runtime: &Runtime) -> StatusSlice {
         StatusSlice {
             message: runtime.status(),
@@ -233,12 +224,6 @@ mod reactive {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn read_status(_runtime: &Runtime) -> StatusSlice {
-        StatusSlice::default()
-    }
-
-    #[cfg(target_arch = "wasm32")]
     fn read_native_case_preview(runtime: &Runtime) -> NativeCasePreviewSlice {
         NativeCasePreviewSlice {
             snapshot: runtime.native_case_preview().map(PtrRc),
@@ -248,7 +233,6 @@ mod reactive {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
     fn read_layout_preview(runtime: &Runtime) -> LayoutPreviewSlice {
         LayoutPreviewSlice {
             snapshot: runtime.layout_preview().map(PtrRc),
@@ -311,7 +295,6 @@ mod reactive {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
     fn set_rc_opt<T: ?Sized + 'static>(mut sig: Signal<Option<PtrRc<T>>>, next: Option<Rc<T>>) {
         let changed = match sig.try_peek() {
             Ok(current) => match (current.as_ref(), next.as_ref()) {
@@ -384,7 +367,6 @@ mod reactive {
             });
 
             let initial_status = read_status(&runtime);
-            #[cfg(target_arch = "wasm32")]
             let (
                 initial_cad_scene,
                 initial_gesture_msg,
@@ -423,13 +405,9 @@ mod reactive {
             let last_error = use_signal(move || initial_error);
 
             let previews = PreviewSlices {
-                #[cfg(target_arch = "wasm32")]
                 cad_scene: use_signal(move || initial_cad_scene),
-                #[cfg(target_arch = "wasm32")]
                 case_gesture_message: use_signal(move || initial_gesture_msg),
-                #[cfg(target_arch = "wasm32")]
                 native_case_preview: use_signal(move || initial_native_preview),
-                #[cfg(target_arch = "wasm32")]
                 layout_preview: use_signal(move || initial_layout_preview),
                 model_delivery_tick: use_signal(|| 0u64),
             };
@@ -632,19 +610,16 @@ mod reactive {
             }
 
             if dirty.contains(DirtySlices::PREVIEWS) {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    set_rc_opt(self.previews.cad_scene, rt.cad_scene());
-                    set_if_changed(
-                        self.previews.case_gesture_message,
-                        rt.case_gesture_preview_message(),
-                    );
-                    set_if_changed(
-                        self.previews.native_case_preview,
-                        read_native_case_preview(&rt),
-                    );
-                    set_if_changed(self.previews.layout_preview, read_layout_preview(&rt));
-                }
+                set_rc_opt(self.previews.cad_scene, rt.cad_scene());
+                set_if_changed(
+                    self.previews.case_gesture_message,
+                    rt.case_gesture_preview_message(),
+                );
+                set_if_changed(
+                    self.previews.native_case_preview,
+                    read_native_case_preview(&rt),
+                );
+                set_if_changed(self.previews.layout_preview, read_layout_preview(&rt));
                 bump_tick(self.previews.model_delivery_tick);
             }
 
@@ -714,7 +689,7 @@ mod reactive {
         store
     }
 
-    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[cfg(test)]
     mod tests {
         use super::*;
         use boardstudio_application::EditResolver;
@@ -1094,5 +1069,4 @@ mod reactive {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 pub use reactive::*;

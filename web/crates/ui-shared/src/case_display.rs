@@ -85,7 +85,6 @@ pub fn is_inspector_visible(display: &CaseDisplay, id: &str) -> bool {
 }
 
 /// Browser-storage key for one board instance's display preferences.
-#[cfg(target_arch = "wasm32")]
 pub fn display_storage_key(scope: &boardstudio_application::Scope) -> String {
     format!(
         "boardstudio:case-display:{}:{}",
@@ -94,11 +93,8 @@ pub fn display_storage_key(scope: &boardstudio_application::Scope) -> String {
     )
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn load_display(key: &str) -> CaseDisplay {
-    let value = web_sys::window()
-        .and_then(|window| window.local_storage().ok().flatten())
-        .and_then(|storage| storage.get_item(key).ok().flatten())
+    let value = crate::dom::storage_get(key)
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
     let field = |key| value.as_ref().and_then(|value| value.get(key));
     CaseDisplay {
@@ -117,14 +113,9 @@ pub fn load_display(key: &str) -> CaseDisplay {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn store_display(key: &str, display: &CaseDisplay) {
-    if let Some(storage) =
-        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
-    {
-        let encoded = serde_json::json!({ "hidden": display.hidden, "colors": display.colors });
-        let _ = storage.set_item(key, &encoded.to_string());
-    }
+    let encoded = serde_json::json!({ "hidden": display.hidden, "colors": display.colors });
+    crate::dom::storage_set(key, &encoded.to_string());
 }
 
 #[cfg(test)]

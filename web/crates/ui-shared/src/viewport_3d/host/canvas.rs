@@ -36,7 +36,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let transient = use_signal(TransientView::default);
     let mounted = use_signal(|| false);
     let host = use_hook(|| Rc::new(RefCell::new(None::<Rc<RendererPageHost>>)));
-    let canvas = use_hook(|| Rc::new(RefCell::new(None::<HtmlCanvasElement>)));
+    let canvas = use_hook(|| Rc::new(RefCell::new(None::<crate::dom::Element>)));
     let pointer = use_hook(|| Rc::new(RefCell::new(None::<PointerOwner>)));
     let applied = use_hook(|| Rc::new(RefCell::new(None::<ViewerIdentity>)));
     let submitted = use_hook(|| Rc::new(Cell::new(0)));
@@ -65,7 +65,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     use_renderer_updates(&props, transient(), mounted(), &interaction, submitted);
 
     let on_pointer_cancel = EventHandler::new(
-        interaction.bind_event(|view, event| view.finish(event, HandleGesturePhase::Cancel)),
+        interaction.bind_pointer(|view, event| view.finish(event, HandleGesturePhase::Cancel)),
     );
     let select_layer = EventHandler::new({
         let interaction = interaction.clone();
@@ -109,13 +109,13 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
                     "aria-label": "{props.canvas_context.accessible_name()}",
                     "data-case-viewer-canvas": (props.canvas_context == ViewerCanvasContext::Case).then_some("true"),
                     onmounted: mount_host,
-                    onpointerdown: interaction.bind_event(ViewportInteraction::down),
-                    onpointermove: interaction.bind_event(ViewportInteraction::drag),
-                    onpointerup: interaction.bind_event(|view, event| view.finish(event, HandleGesturePhase::End)),
+                    onpointerdown: interaction.bind_pointer(ViewportInteraction::down),
+                    onpointermove: interaction.bind_pointer(ViewportInteraction::drag),
+                    onpointerup: interaction.bind_pointer(|view, event| view.finish(event, HandleGesturePhase::End)),
                     onpointercancel: on_pointer_cancel,
                     onlostpointercapture: on_pointer_cancel,
-                    onkeydown: interaction.bind_event(ViewportInteraction::key),
-                    onwheel: interaction.bind_event(ViewportInteraction::wheel),
+                    onkeydown: interaction.bind_key(ViewportInteraction::key),
+                    onwheel: interaction.bind_wheel(ViewportInteraction::wheel),
                 }
         }
     }
@@ -147,11 +147,7 @@ fn use_renderer_mount(
     });
     let interaction = interaction.clone();
     move |event: MountedEvent| {
-        let Some(element) = event
-            .data()
-            .try_as_web_event()
-            .and_then(|element| element.dyn_into::<HtmlCanvasElement>().ok())
-        else {
+        let Some(element) = crate::dom::mounted_element(&event.data()) else {
             interaction.fail("3D canvas could not be attached.".into());
             return;
         };

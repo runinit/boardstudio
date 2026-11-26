@@ -14,6 +14,7 @@ page = ["boardstudio-web-worker-host/cad", "dep:boardstudio-application", "dep:b
 test-support = ["boardstudio-web-worker-host?/test-support"]
 
 [dependencies]
+dioxus = { version = "=0.7.10", default-features = false, features = ["minimal"] }
 boardstudio-web-worker-host = { path = "../worker-host", optional = true }
 boardstudio-application = { path = "../../../application", optional = true }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel", optional = true }
@@ -23,6 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+dioxus-web = { version = "=0.7.10", default-features = false, features = ["mounted"] }
 gloo-timers = { version = "=0.3.0", features = ["futures"] }
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "=0.4.79"

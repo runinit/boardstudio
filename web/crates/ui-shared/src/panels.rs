@@ -13,8 +13,8 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use wasm_bindgen::JsCast;
-use web_sys::{HtmlElement, Storage};
+
+use crate::dom;
 
 mod policy;
 
@@ -29,9 +29,7 @@ pub struct WorkspacePanelSettings {
 }
 
 pub fn is_compact_viewport() -> bool {
-    web_sys::window()
-        .and_then(|w| w.match_media("(width < 980px)").ok().flatten())
-        .is_some_and(|q| q.matches())
+    dom::match_media("(width < 980px)")
 }
 
 pub fn pin_inspector_on_desktop(mut settings: Signal<PanelSettings>) {
@@ -87,28 +85,18 @@ pub fn CompactPanelControls() -> Element {
 }
 
 // A mobile menu can close/unmount its opener while the Sheet stays open.
-fn focus_return_candidates() -> Vec<HtmlElement> {
-    let Some(document) = web_sys::window().and_then(|w| w.document()) else {
-        return Vec::new();
-    };
-    let Some(active) = document
-        .active_element()
-        .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-    else {
+fn focus_return_candidates() -> Vec<dom::Element> {
+    let Some(active) = dom::document_active_element() else {
         return Vec::new();
     };
     let mut candidates = vec![active.clone()];
-    if let Some(content) = active.closest("[role=dialog]").ok().flatten()
-        && !content.id().is_empty()
-        && let Ok(controls) = document.query_selector_all("[aria-controls]")
+    if let Some(content) = dom::closest(&active, "[role=dialog]")
+        && !dom::id(&content).is_empty()
     {
-        for index in 0..controls.length() {
-            if let Some(control) = controls
-                .item(index)
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-                && control
-                    .get_attribute("aria-controls")
-                    .is_some_and(|ids| ids.split_whitespace().any(|id| id == content.id()))
+        let content_id = dom::id(&content);
+        for control in dom::query_all("[aria-controls]") {
+            if dom::get_attribute(&control, "aria-controls")
+                .is_some_and(|ids| ids.split_whitespace().any(|id| id == content_id))
             {
                 candidates.push(control);
             }
@@ -117,20 +105,11 @@ fn focus_return_candidates() -> Vec<HtmlElement> {
     candidates
 }
 
-fn focus_target_available(target: &HtmlElement) -> bool {
-    let rect = target.get_bounding_client_rect();
-    target.is_connected()
-        && rect.width() > 0.0
-        && rect.height() > 0.0
-        && target
-            .closest("[hidden], [inert], [aria-hidden=true]")
-            .ok()
-            .flatten()
-            .is_none()
-        && web_sys::window()
-            .and_then(|w| w.get_computed_style(target).ok().flatten())
-            .and_then(|s| s.get_property_value("visibility").ok())
-            .is_some_and(|v| v == "visible")
+fn focus_target_available(target: &dom::Element) -> bool {
+    dom::client_rect(target).is_some_and(|(_, _, width, height)| width > 0.0 && height > 0.0)
+        && dom::is_connected(target)
+        && dom::closest(target, "[hidden], [inert], [aria-hidden=true]").is_none()
+        && dom::is_visible(target)
 }
 
 fn toggle_compact_panel(state: CompactPanelState, side: PanelSide) {
@@ -156,7 +135,7 @@ pub fn DockLayout(
     let compact = use_compact_viewport();
     let mut sheet_open = use_signal(|| false);
     let requested_before = use_hook(|| Rc::new(std::cell::Cell::new(false)));
-    let opener = use_hook(|| Rc::new(RefCell::new(Vec::<HtmlElement>::new())));
+    let opener = use_hook(|| Rc::new(RefCell::new(Vec::<dom::Element>::new())));
     let has_panels = objects.is_some() || inspector.is_some();
     use_effect(use_reactive((&has_panels,), move |(has_panels,)| {
         let open = sheet_open();
@@ -167,16 +146,11 @@ pub fn DockLayout(
             if requested {
                 *opener.borrow_mut() = focus_return_candidates();
             } else {
-                let active = web_sys::window()
-                    .and_then(|w| w.document())
-                    .and_then(|d| d.active_element());
+                let active = dom::document_active_element();
                 let inside = active.as_ref().is_none_or(|active| {
-                    active.tag_name() == "BODY"
-                        || active
-                            .closest("[role=dialog]")
-                            .ok()
-                            .flatten()
-                            .is_some_and(|dialog| dialog.id() == "workspace-panel-sheet")
+                    dom::tag_name(active) == "BODY"
+                        || dom::closest(active, "[role=dialog]")
+                            .is_some_and(|dialog| dom::id(&dialog) == "workspace-panel-sheet")
                 });
                 if (!open || inside)
                     && let Some(target) = opener
@@ -184,7 +158,7 @@ pub fn DockLayout(
                         .iter()
                         .find(|target| focus_target_available(target))
                 {
-                    let _ = target.focus();
+                    dom::focus(target);
                 }
                 opener.borrow_mut().clear();
             }
@@ -259,16 +233,14 @@ fn write_settings_if_changed(
 }
 
 fn read_settings(side: PanelSide, mut storage_warning: Signal<bool>) -> PanelSettings {
-    let Some(storage) = preference_storage(&mut storage_warning) else {
-        return PanelSettings::default_pinned();
-    };
-    let stored = match storage.get_item(&format!("boardstudio:v2:panel:{}", side.storage_side())) {
-        Ok(stored) => stored,
-        Err(_) => {
-            storage_warning.set(true);
-            None
-        }
-    };
+    let stored =
+        match dom::storage_get_checked(&format!("boardstudio:v2:panel:{}", side.storage_side())) {
+            Ok(stored) => stored,
+            Err(_) => {
+                storage_warning.set(true);
+                None
+            }
+        };
     let Some(value) =
         stored.and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
     else {
@@ -286,46 +258,28 @@ fn write_settings(side: PanelSide, value: PanelSettings, mut storage_warning: Si
     })) else {
         return;
     };
-    if let Some(storage) = preference_storage(&mut storage_warning)
-        && storage
-            .set_item(
-                &format!("boardstudio:v2:panel:{}", side.storage_side()),
-                &json,
-            )
-            .is_err()
+    if dom::storage_set_checked(
+        &format!("boardstudio:v2:panel:{}", side.storage_side()),
+        &json,
+    )
+    .is_err()
     {
         storage_warning.set(true);
     }
 }
 
-fn preference_storage(storage_warning: &mut Signal<bool>) -> Option<Storage> {
-    let Some(window) = web_sys::window() else {
-        storage_warning.set(true);
-        return None;
-    };
-    match window.local_storage() {
-        Ok(Some(storage)) => Some(storage),
-        Ok(None) | Err(_) => {
-            storage_warning.set(true);
-            None
-        }
-    }
-}
-
 fn read_preference(mut storage_warning: Signal<bool>, key: &str) -> Option<String> {
-    preference_storage(&mut storage_warning).and_then(|storage| match storage.get_item(key) {
+    match dom::storage_get_checked(key) {
         Ok(value) => value,
         Err(_) => {
             storage_warning.set(true);
             None
         }
-    })
+    }
 }
 
 fn write_preference(mut storage_warning: Signal<bool>, key: &str, value: &str) {
-    if let Some(storage) = preference_storage(&mut storage_warning)
-        && storage.set_item(key, value).is_err()
-    {
+    if dom::storage_set_checked(key, value).is_err() {
         storage_warning.set(true);
     }
 }
@@ -505,28 +459,21 @@ fn toggle_id(side: PanelSide) -> &'static str {
 }
 
 fn focus_element(id: &str) {
-    if let Some(element) = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id(id))
-        .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-    {
-        let _ = element.focus();
+    if let Some(element) = dom::get_element_by_id(id) {
+        dom::focus(&element);
     }
 }
 
 fn use_viewport_width() -> Signal<f64> {
     let read_width = || {
-        web_sys::window()
-            .and_then(|w| w.inner_width().ok())
-            .and_then(|v| v.as_f64())
+        dom::viewport_size()
+            .map(|(width, _)| width)
             .unwrap_or(1280.0)
     };
     let mut width = use_signal(read_width);
     let _resize_guard = use_hook(|| {
-        Rc::new(web_sys::window().and_then(|window| {
-            crate::DomEventListener::listen(&window, "resize", false, move |_| {
-                width.set(read_width())
-            })
+        Rc::new(dom::listen_window("resize", false, move |_| {
+            width.set(read_width())
         }))
     });
     width

@@ -16,57 +16,42 @@
 use dioxus::{core::AttributeValue, prelude::*};
 use dioxus_primitives::toolbar::{self, ToolbarButtonProps, ToolbarProps, ToolbarSeparatorProps};
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
-#[cfg(target_arch = "wasm32")]
-use dioxus_web::WebEventExt;
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::{JsCast, closure::Closure};
 
-#[cfg(target_arch = "wasm32")]
-struct ToolbarObserver {
-    observer: web_sys::MutationObserver,
-    // The native observer must disconnect before its Rust callback is released.
-    _callback: Closure<dyn FnMut()>,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl Drop for ToolbarObserver {
-    fn drop(&mut self) {
-        self.observer.disconnect();
-    }
-}
+use crate::dom;
 
 // The pinned primitive's collection is private; repair focus within this owned toolbar DOM only.
-#[cfg(target_arch = "wasm32")]
-fn buttons(root: &web_sys::Element) -> Vec<web_sys::HtmlElement> {
-    let nodes = root
-        .query_selector_all("[data-slot=toolbar-button], [data-slot=toggle-group-item]")
-        .expect("toolbar item selector");
-    (0..nodes.length())
-        .filter_map(|index| nodes.item(index)?.dyn_into::<web_sys::HtmlElement>().ok())
-        .filter(|item| item.closest("[role=toolbar]").ok().flatten().as_ref() == Some(root))
-        .collect()
+fn buttons(root: &dom::Element) -> Vec<dom::Element> {
+    dom::query_all_in(
+        root,
+        "[data-slot=toolbar-button], [data-slot=toggle-group-item]",
+    )
+    .into_iter()
+    .filter(|item| dom::closest(item, "[role=toolbar]").as_ref() == Some(root))
+    .collect()
 }
 
-#[cfg(target_arch = "wasm32")]
-fn sync_tab_stop(root: &web_sys::Element) {
+fn sync_tab_stop(root: &dom::Element) {
     let items = buttons(root);
     let enabled: Vec<_> = items
         .iter()
-        .filter(|item| !item.has_attribute("disabled"))
+        .filter(|item| !dom::has_attribute(item, "disabled"))
         .collect();
-    let active = root
-        .owner_document()
-        .and_then(|document| document.active_element());
+    let active = dom::owner_active_element(root);
     let selected = enabled
         .iter()
         .copied()
-        .find(|item| active.as_ref() == Some(item.as_ref()))
-        .or_else(|| enabled.iter().copied().find(|item| item.tab_index() == 0))
+        .find(|item| active.as_ref() == Some(item))
+        .or_else(|| {
+            enabled
+                .iter()
+                .copied()
+                .find(|item| dom::tab_index(item) == 0)
+        })
         .or_else(|| enabled.first().copied());
     for item in &items {
         let tabindex = if selected == Some(item) { 0 } else { -1 };
-        if item.tab_index() != tabindex {
-            item.set_tab_index(tabindex);
+        if dom::tab_index(item) != tabindex {
+            dom::set_tab_index(item, tabindex);
         }
     }
 }
@@ -74,54 +59,37 @@ fn sync_tab_stop(root: &web_sys::Element) {
 #[component]
 pub fn Toolbar(props: ToolbarProps) -> Element {
     let mut attributes = props.attributes;
-    #[cfg(target_arch = "wasm32")]
-    let mut root = use_signal(|| None::<web_sys::Element>);
-    #[cfg(target_arch = "wasm32")]
-    let mut observer = use_hook(|| CopyValue::new(None::<ToolbarObserver>));
-    #[cfg(target_arch = "wasm32")]
+    let mut root = use_signal(|| None::<dom::Element>);
+    let mut observer = use_hook(|| CopyValue::new(None::<dom::MutationObserver>));
     use_effect(move || {
         let Some(element) = root() else {
             return;
         };
         let observed = element.clone();
-        let callback = Closure::<dyn FnMut()>::new(move || sync_tab_stop(&observed));
-        let native = web_sys::MutationObserver::new(callback.as_ref().unchecked_ref())
-            .expect("toolbar mutation observer");
-        let options = web_sys::MutationObserverInit::new();
-        options.set_attributes(true);
-        options.set_attribute_filter(&js_sys::Array::of2(&"tabindex".into(), &"disabled".into()));
-        options.set_child_list(true);
-        options.set_subtree(true);
-        native
-            .observe_with_options(&element, &options)
-            .expect("observe toolbar");
-        observer.set(Some(ToolbarObserver {
-            observer: native,
-            _callback: callback,
-        }));
+        observer.set(dom::observe_mutations(
+            &element,
+            &["tabindex", "disabled"],
+            move || {
+                sync_tab_stop(&observed);
+            },
+        ));
         sync_tab_stop(&element);
     });
     let base = attributes!(div {
         class: "flex items-center gap-1 p-1 rounded-md bg-background shadow-sm w-fit data-[orientation=vertical]:flex-col",
         "data-slot": "toolbar",
         onmounted: move |event: MountedEvent| {
-            #[cfg(target_arch = "wasm32")]
-            root.set(event.data().try_as_web_event());
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = event;
+            root.set(dom::mounted_element(&event.data()));
         },
         onfocusin: move |_| {
-            #[cfg(target_arch = "wasm32")]
             if let Some(element) = root() { sync_tab_stop(&element); }
         },
         onkeydown: move |event: KeyboardEvent| {
-            #[cfg(target_arch = "wasm32")]
-            {
             if (props.disabled)() { return; }
             let Some(element) = root() else { return; };
-            let items: Vec<_> = buttons(&element).into_iter().filter(|item| !item.has_attribute("disabled")).collect();
-            let active = element.owner_document().and_then(|document| document.active_element());
-            let Some(index) = items.iter().position(|item| active.as_ref() == Some(item.as_ref())) else { return; };
+            let items: Vec<_> = buttons(&element).into_iter().filter(|item| !dom::has_attribute(item, "disabled")).collect();
+            let active = dom::owner_active_element(&element);
+            let Some(index) = items.iter().position(|item| active.as_ref() == Some(item)) else { return; };
             let horizontal = (props.horizontal)();
             let next = match event.key() {
                 Key::Home => 0,
@@ -133,11 +101,8 @@ pub fn Toolbar(props: ToolbarProps) -> Element {
                 _ => return,
             };
             event.prevent_default();
-            let _ = items[next].focus();
+            dom::focus(&items[next]);
             sync_tab_stop(&element);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = event;
         },
     });
     // Attribute listeners consume raw platform data; compose before either typed event adapter runs.

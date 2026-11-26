@@ -14,7 +14,7 @@ use super::camera::ProjectionInputs;
 use crate::case_display::CaseDisplay;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_web_host::cad_jobs::captured_case_document;
-use boardstudio_web_host::renderer_host::{RendererPageHost, js_error};
+use boardstudio_web_host::renderer_host::RendererPageHost;
 use boardstudio_web_runtime::case_preview::NativePreviewSnapshot;
 use boardstudio_web_runtime::layout_viewer_source::LayoutPreviewSnapshot;
 use boardstudio_web_runtime::model_delivery::ModelDeliveryRows;
@@ -23,14 +23,10 @@ use boardstudio_web_runtime::runtime::{CadScene, KeycapsCadPreview, Runtime};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::state::WorkspaceState;
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
-use js_sys::{Array, Float32Array, Object, Reflect};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
-use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{HtmlCanvasElement, PointerEvent};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewerIdentity {
@@ -174,7 +170,7 @@ struct ProjectionCache {
 
 struct RendererSceneProjection {
     identity: ViewerIdentity,
-    input: JsValue,
+    input: serde_json::Value,
     layers: Vec<(String, String)>,
 }
 
@@ -668,8 +664,8 @@ fn display_state(
     selected_layer: &str,
     theme: &str,
     transient: TransientView,
-) -> Result<JsValue, String> {
-    let value = serde_json::json!({
+) -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({
         "hidden": &display.hidden,
         "selectedLayer": selected_layer,
         "view": Into::<&'static str>::into(transient.assembly),
@@ -681,30 +677,29 @@ fn display_state(
         "showSectionPlane": transient.show_section_plane,
         "showHidden": transient.show_hidden,
         "colors": &display.colors,
-    });
-    js_sys::JSON::parse(&value.to_string()).map_err(js_error)
+    }))
 }
 
-fn handles_value(handles: &[ViewportHandle]) -> Result<JsValue, String> {
+fn handles_value(handles: &[ViewportHandle]) -> Result<serde_json::Value, String> {
     let number = |value: f32| {
         if value.is_finite() {
-            value.into()
+            serde_json::json!(value)
         } else {
-            JsValue::NULL
+            serde_json::Value::Null
         }
     };
     let point = |x, y| js_obj([("x", number(x)), ("y", number(y))]);
-    let values = Array::new();
+    let mut values = Vec::new();
     for handle in handles {
-        values.push(&js_obj([
-            ("id", handle.id.as_str().into()),
+        values.push(js_obj([
+            ("id", serde_json::json!(handle.id)),
             ("at", point(handle.x, handle.y)?),
             ("tangent", point(handle.tangent_x, handle.tangent_y)?),
             ("normal", point(handle.normal_x, handle.normal_y)?),
             ("length", number(handle.length)),
             ("z", number(handle.z)),
-            ("invalid", handle.invalid.into()),
+            ("invalid", serde_json::json!(handle.invalid)),
         ])?);
     }
-    Ok(values.into())
+    Ok(serde_json::Value::Array(values))
 }

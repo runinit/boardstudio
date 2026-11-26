@@ -215,7 +215,7 @@ impl InstanceSelection {
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), target_arch = "wasm32"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn use_test_case_generation_state() {
     let live_preview = use_signal(|| true);
     let automatic = use_signal(AutomaticCaseGeneration::new);
@@ -332,6 +332,7 @@ pub struct TreeCellAnchorSlot(
 /// Currently mounted 2D SVG canvas element (registered on canvas mount and
 /// cleared on unmount) so finding navigation can measure the active canvas
 /// directly without a centralized session owning the SVG ref.
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone)]
-pub struct ActiveSvgSurface(pub std::rc::Rc<std::cell::RefCell<Option<web_sys::SvgElement>>>);
+pub struct ActiveSvgSurface(
+    pub std::rc::Rc<std::cell::RefCell<Option<boardstudio_web_host::dom::SvgElement>>>,
+);

@@ -35,7 +35,6 @@ pub enum MatrixPlacementSource {
 
 /// Project-scoped bridge exposing Layout placement actions to Parts and PCB
 /// without `parts -> layout` or `pcb -> layout`.
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy)]
 pub struct LayoutPlacementBridge {
     pub busy: dioxus::prelude::Signal<bool>,

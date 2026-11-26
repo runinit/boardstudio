@@ -4,8 +4,7 @@
 //! shortcut: names cover ARIA labels, native `label[for]` and text content (no `title` or
 //! `alt`), and hidden controls are not excluded from lookup; extend
 //! it when a migrated test needs more.
-use wasm_bindgen::JsCast;
-use web_sys::{Element, HtmlElement};
+use crate::dom::{self, ChildNode, Element};
 
 /// CSS selector for the elements whose role is `role`: the explicit attribute, plus the native
 /// elements that carry the role implicitly.
@@ -27,69 +26,56 @@ fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn content_text(node: &web_sys::Node) -> String {
-    if node
-        .dyn_ref::<Element>()
-        .is_some_and(|element| element.get_attribute("aria-hidden").as_deref() == Some("true"))
-    {
+fn content_text(element: &Element) -> String {
+    if dom::get_attribute(element, "aria-hidden").as_deref() == Some("true") {
         return String::new();
     }
-    if node.node_type() == web_sys::Node::TEXT_NODE {
-        return node.node_value().unwrap_or_default();
-    }
-    let children = node.child_nodes();
-    (0..children.length())
-        .filter_map(|index| children.item(index))
-        .map(|child| content_text(&child))
+    dom::child_nodes(element)
+        .iter()
+        .map(|child| match child {
+            ChildNode::Text(text) => text.clone(),
+            ChildNode::Element(child) => content_text(child),
+        })
         .collect()
 }
 
 /// The accessible name of `element`.
 pub fn accessible_name(element: &Element) -> String {
-    if let Some(label) = element.get_attribute("aria-label") {
+    if let Some(label) = dom::get_attribute(element, "aria-label") {
         return collapse(&label);
     }
-    if let Some(ids) = element.get_attribute("aria-labelledby") {
-        let document = element.owner_document().expect("element is in a document");
+    if let Some(ids) = dom::get_attribute(element, "aria-labelledby") {
         let names: Vec<String> = ids
             .split_whitespace()
-            .filter_map(|id| document.get_element_by_id(id))
-            .map(|labelling| collapse(&labelling.text_content().unwrap_or_default()))
+            .filter_map(dom::get_element_by_id)
+            .map(|labelling| collapse(&dom::text_content(&labelling).unwrap_or_default()))
             .collect();
         return names.join(" ");
     }
-    if let Some(id) = element.get_attribute("id")
-        && let Some(document) = element.owner_document()
-    {
-        let labels = document
-            .query_selector_all("label[for]")
-            .expect("label selector");
-        let names: Vec<_> = (0..labels.length())
-            .filter_map(|index| labels.item(index)?.dyn_into::<Element>().ok())
-            .filter(|label| label.get_attribute("for").as_ref() == Some(&id))
-            .map(|label| collapse(&content_text(label.as_ref())))
+    if let Some(id) = dom::get_attribute(element, "id") {
+        let names: Vec<_> = dom::query_all("label[for]")
+            .iter()
+            .filter(|label| dom::get_attribute(label, "for").as_ref() == Some(&id))
+            .map(|label| collapse(&content_text(label)))
             .collect();
         if !names.is_empty() {
             return names.join(" ");
         }
     }
-    collapse(&content_text(element.as_ref()))
+    collapse(&content_text(element))
 }
 
 /// The elements under `root` with `role` whose accessible name is exactly `name`.
-pub fn all_by_role_name(root: &Element, role: &str, name: &str) -> Vec<HtmlElement> {
-    let found = root
-        .query_selector_all(&role_selector(role))
-        .expect("role selector is valid");
-    (0..found.length())
-        .filter_map(|index| found.item(index)?.dyn_into::<HtmlElement>().ok())
+pub fn all_by_role_name(root: &Element, role: &str, name: &str) -> Vec<Element> {
+    dom::query_all_in(root, &role_selector(role))
+        .into_iter()
         .filter(|element| accessible_name(element) == name)
         .collect()
 }
 
 /// The only element under `root` with `role` and `name`; `None` when there is none yet, so a test
 /// can wait for it. Panics when the role and name are ambiguous.
-pub fn by_role_name(root: &Element, role: &str, name: &str) -> Option<HtmlElement> {
+pub fn by_role_name(root: &Element, role: &str, name: &str) -> Option<Element> {
     let mut found = all_by_role_name(root, role, name);
     assert!(
         found.len() <= 1,

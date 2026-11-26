@@ -134,19 +134,17 @@ pub fn LayerPanel(
     let mut open = use_signal(|| initially_open);
     let keydown_trigger_id = trigger_id.clone();
     let onkeydown = move |event: KeyboardEvent| {
-        use wasm_bindgen::JsCast;
-        if event.data().key().to_string() != "Escape" {
+        if event.key() != Key::Escape {
             return;
         }
-        if let Some(trigger) = web_sys::window()
-            .and_then(|window| window.document())
-            .and_then(|document| document.get_element_by_id(&keydown_trigger_id))
-            .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
-            .filter(|trigger| trigger.get_attribute("aria-expanded").as_deref() == Some("true"))
+        if let Some(trigger) =
+            crate::dom::get_element_by_id(&keydown_trigger_id).filter(|trigger| {
+                crate::dom::get_attribute(trigger, "aria-expanded").as_deref() == Some("true")
+            })
         {
             event.prevent_default();
-            trigger.click();
-            let _ = trigger.focus();
+            crate::dom::click(&trigger);
+            crate::dom::focus(&trigger);
         }
     };
     rsx! {

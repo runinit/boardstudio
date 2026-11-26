@@ -1,9 +1,10 @@
 use super::*;
+use crate::dom;
 use crate::viewport_3d::camera::{crossed_drag_threshold, wheel_zoom};
 
 pub(super) struct ViewportInteraction {
     pub host: Rc<RefCell<Option<Rc<RendererPageHost>>>>,
-    pub canvas: Rc<RefCell<Option<HtmlCanvasElement>>>,
+    pub canvas: Rc<RefCell<Option<dom::Element>>>,
     pub pointer: Rc<RefCell<Option<PointerOwner>>>,
     pub owner: Rc<ViewerOwner>,
     pub identity: ViewerIdentity,
@@ -16,15 +17,33 @@ pub(super) struct ViewportInteraction {
 }
 
 impl ViewportInteraction {
-    pub(super) fn bind_event<T: WebEventExt + 'static>(
+    pub(super) fn bind_pointer(
         self: &Rc<Self>,
-        handle: impl Fn(&Self, &T::WebEvent) + 'static,
-    ) -> impl Fn(Event<T>) + 'static {
+        handle: impl Fn(&Self, &PointerEvent) + 'static,
+    ) -> impl Fn(PointerEvent) + 'static {
         let interaction = self.clone();
-        move |event: Event<T>| {
-            if let Some(event) = event.data().try_as_web_event() {
-                handle(&interaction, &event);
-            }
+        move |event: PointerEvent| {
+            handle(&interaction, &event);
+        }
+    }
+
+    pub(super) fn bind_key(
+        self: &Rc<Self>,
+        handle: impl Fn(&Self, &KeyboardEvent) + 'static,
+    ) -> impl Fn(KeyboardEvent) + 'static {
+        let interaction = self.clone();
+        move |event: KeyboardEvent| {
+            handle(&interaction, &event);
+        }
+    }
+
+    pub(super) fn bind_wheel(
+        self: &Rc<Self>,
+        handle: impl Fn(&Self, &WheelEvent) + 'static,
+    ) -> impl Fn(WheelEvent) + 'static {
+        let interaction = self.clone();
+        move |event: WheelEvent| {
+            handle(&interaction, &event);
         }
     }
 
@@ -111,9 +130,9 @@ impl ViewportInteraction {
             gesture,
         });
         if let Some(canvas) = self.canvas.borrow().as_ref()
-            && let Err(error) = canvas.set_pointer_capture(pointer_id)
+            && let Err(error) = dom::try_capture_pointer(canvas, pointer_id)
         {
-            self.fail(js_error(error));
+            self.fail(error);
         }
     }
 
@@ -196,8 +215,8 @@ impl ViewportInteraction {
         }
     }
 
-    pub fn key(&self, event: &web_sys::KeyboardEvent) {
-        if event.key() != "Escape" || !self.current() || !(self.source.0)() {
+    pub fn key(&self, event: &KeyboardEvent) {
+        if event.key() != Key::Escape || !self.current() || !(self.source.0)() {
             return;
         }
         let is_handle = self.pointer.borrow().as_ref().is_some_and(|active| {
@@ -213,13 +232,18 @@ impl ViewportInteraction {
         }
     }
 
-    pub fn wheel(&self, event: &web_sys::WheelEvent) {
+    pub fn wheel(&self, event: &WheelEvent) {
         if !self.current() {
             return;
         }
         event.prevent_default();
+        let delta_y = match event.delta() {
+            dioxus::html::geometry::WheelDelta::Pixels(delta) => delta.y,
+            dioxus::html::geometry::WheelDelta::Lines(delta) => delta.y,
+            dioxus::html::geometry::WheelDelta::Pages(delta) => delta.y,
+        };
         if let Some(host) = self.host.borrow().as_ref().cloned()
-            && let Err(error) = host.zoom(wheel_zoom(event.delta_y()))
+            && let Err(error) = host.zoom(wheel_zoom(delta_y))
         {
             self.fail(error);
         }
@@ -257,7 +281,7 @@ fn take_pointer_for_event(
 
 pub(super) fn cancel_superseded_pointer(
     pointer: &RefCell<Option<PointerOwner>>,
-    canvas: &RefCell<Option<HtmlCanvasElement>>,
+    canvas: &RefCell<Option<dom::Element>>,
     owner: &ViewerOwner,
     handle_projection: Option<&CaseHandleProjection>,
     source_current: bool,
@@ -301,7 +325,7 @@ pub(super) fn cancel_superseded_pointer(
 
 pub(super) fn cancel_handle_capture(
     pointer: &RefCell<Option<PointerOwner>>,
-    canvas: &RefCell<Option<HtmlCanvasElement>>,
+    canvas: &RefCell<Option<dom::Element>>,
 ) -> Option<(ViewerIdentity, String)> {
     let active = release_capture(pointer, canvas)?;
     match active.gesture {
@@ -312,7 +336,7 @@ pub(super) fn cancel_handle_capture(
 
 fn release_capture(
     pointer: &RefCell<Option<PointerOwner>>,
-    canvas: &RefCell<Option<HtmlCanvasElement>>,
+    canvas: &RefCell<Option<dom::Element>>,
 ) -> Option<PointerOwner> {
     let captured = pointer.borrow_mut().take();
     if let Some(captured) = &captured {
@@ -321,12 +345,13 @@ fn release_capture(
     captured
 }
 
-fn release_pointer_capture(canvas: &RefCell<Option<HtmlCanvasElement>>, pointer_id: i32) {
+fn release_pointer_capture(canvas: &RefCell<Option<dom::Element>>, pointer_id: i32) {
     if let Some(canvas) = canvas.borrow().as_ref() {
-        let _ = canvas.release_pointer_capture(pointer_id);
+        dom::release_pointer(canvas, pointer_id);
     }
 }
 
 fn pointer_point(event: &PointerEvent) -> (f64, f64) {
-    (f64::from(event.client_x()), f64::from(event.client_y()))
+    let point = event.client_coordinates();
+    (point.x, point.y)
 }

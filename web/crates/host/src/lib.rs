@@ -30,5 +30,5 @@ pub use boardstudio_web_worker_host::offline;
 #[cfg(all(feature = "page", any(target_arch = "wasm32", test)))]
 mod persistence_contract;
 
-#[cfg(all(target_arch = "wasm32", feature = "page"))]
+#[cfg(feature = "page")]
 pub mod renderer_host;

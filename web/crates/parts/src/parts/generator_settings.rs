@@ -17,6 +17,7 @@ use boardstudio_web_ui_shared::ui::{
     field::FieldError,
     spinner::Spinner,
 };
+use dioxus::html::FileData;
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::{
@@ -434,7 +435,7 @@ fn GeneratorForm(
     let model_import_owner = owner.clone();
     let model_import_commit = commit.clone();
     let model_import_commit_owner = commit_owner.clone();
-    let import_generator_model = use_callback(move |(parameter, file): (String, web_sys::File)| {
+    let import_generator_model = use_callback(move |(parameter, file): (String, FileData)| {
         let runtime = model_import_runtime.clone();
         let owner = model_import_owner.clone();
         let commit = model_import_commit.clone();
@@ -692,7 +693,7 @@ fn GeneratorParameterField(
     entry: GeneratorParameter,
     value: Value,
     on_change: EventHandler<Value>,
-    on_import: EventHandler<(String, web_sys::File)>,
+    on_import: EventHandler<(String, FileData)>,
     busy: bool,
     feedback: Option<String>,
 ) -> Element {
@@ -712,7 +713,7 @@ fn GeneratorParameterField(
                     label: "Attach STEP / STL / WRL",
                     accept: ".step,.stp,.stl,.wrl,model/step,model/stl,model/vrml",
                     disabled: busy,
-                    on_files: move |files: Vec<web_sys::File>| if let Some(file) = files.into_iter().next() {
+                    on_files: move |files: Vec<FileData>| if let Some(file) = files.into_iter().next() {
                         on_import.call((key.clone(), file));
                     },
                 }

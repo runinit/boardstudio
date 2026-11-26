@@ -30,8 +30,6 @@ use boardstudio_web_ui_model::{
 };
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::Rc};
-use wasm_bindgen::JsCast;
-use web_sys::{HtmlElement, SvgElement};
 
 /// Live mechanical layer ids for the exact case preview: `None` while the CAD scene is stale so
 /// navigation re-resolves once the accepted preview lands.
@@ -71,7 +69,7 @@ pub struct FindingNavigator {
     inspect_open: Signal<bool>,
     pub inspector_settings: Signal<PanelSettings>,
     pub case_selection: CaseTargetSelection,
-    pub svg: Rc<std::cell::RefCell<Option<SvgElement>>>,
+    pub svg: Rc<std::cell::RefCell<Option<crate::dom::SvgElement>>>,
     alive: Rc<Cell<bool>>,
     pub focused_finding: Signal<Option<FocusedFinding>>,
     pub fit: Signal<Option<KeycapsFitState>>,
@@ -223,12 +221,8 @@ impl FindingNavigator {
         }
         let mut findings_open = self.findings_open;
         findings_open.set(false);
-        if let Some(element) = web_sys::window()
-            .and_then(|window| window.document())
-            .and_then(|document| document.get_element_by_id("m1-layout-findings-trigger"))
-            .and_then(|element| element.dyn_into::<HtmlElement>().ok())
-        {
-            let _ = element.focus();
+        if let Some(element) = crate::dom::get_element_by_id("m1-layout-findings-trigger") {
+            crate::dom::focus(&element);
         }
     }
 
@@ -382,9 +376,10 @@ impl FindingNavigator {
             revision: req.source.revision,
             destination: finding_navigation::Destination::Layout(tree_ctx),
         };
-        if let Some(surface) = self.svg.borrow().as_ref() {
-            let r = surface.get_bounding_client_rect();
-            let sz = (r.width(), r.height());
+        if let Some(surface) = self.svg.borrow().as_ref().and_then(|surface| {
+            crate::dom::client_rect(&crate::dom::Element::from(surface.clone()))
+        }) {
+            let sz = (surface.2, surface.3);
             if let (Some(base), Some(tb)) = (
                 finding_navigation::layout_camera_basis(
                     &snap.document,
@@ -565,8 +560,8 @@ impl FindingNavigator {
                     &request.target,
                 )?;
                 let surface = geometry_navigator.svg.borrow().clone()?;
-                let rect = surface.get_bounding_client_rect();
-                let destination_surface = (rect.width(), rect.height());
+                let rect = crate::dom::client_rect(&crate::dom::Element::from(surface))?;
+                let destination_surface = (rect.2, rect.3);
                 let basis = if let Some(basis) = pending_fit.source_basis {
                     basis
                 } else {
@@ -613,13 +608,8 @@ pub fn LayoutFindingsInspector(
     on_navigate: EventHandler<LayoutFindingRequest>,
 ) -> Element {
     use_effect(use_reactive((&open,), move |(open,)| {
-        if open
-            && let Some(element) = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.get_element_by_id("m1-layout-findings-heading"))
-                .and_then(|element| element.dyn_into::<HtmlElement>().ok())
-        {
-            let _ = element.focus();
+        if open && let Some(element) = crate::dom::get_element_by_id("m1-layout-findings-heading") {
+            crate::dom::focus(&element);
         }
     }));
 

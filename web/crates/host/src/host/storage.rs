@@ -355,6 +355,16 @@ impl BrowserStore {
         self.delete_key(record.key.clone(), None).await
     }
 
+    /// Verified asset write over plain parts, so UI crates persist model
+    /// assets without naming the `AssetBytes` wrapper type.
+    pub async fn save_asset_bytes(
+        &self,
+        sha256: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), PersistError> {
+        self.save_asset(AssetBytes { sha256, bytes }).await
+    }
+
     pub async fn save_asset(&self, asset: AssetBytes) -> Result<(), PersistError> {
         verify_asset(&asset)?;
         let store = self.clone();

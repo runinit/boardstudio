@@ -6,7 +6,7 @@ pub(super) fn crossed_drag_threshold(start: (f64, f64), point: (f64, f64)) -> bo
     (point.0 - start.0).abs() + (point.1 - start.1).abs() > 4.0
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -45,7 +45,7 @@ impl<D, P> Drag<D, P> {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 #[test]
 fn retiring_a_case_drag_releases_its_preview_once_and_drops_pending_edits() {
     let mut drag = Drag {
@@ -75,7 +75,7 @@ pub fn current_exact_case(
         && prepared_revision == owner.revision
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 #[test]
 fn exact_result_reuse_and_export_require_the_current_owner() {
     use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};
@@ -135,7 +135,7 @@ impl ProjectionInputs {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 #[test]
 fn only_a_provisional_geometry_change_can_carry_a_drag() {
     let before = ProjectionInputs {

@@ -2,10 +2,8 @@
 //! helpers, and SVG graphics/pad rendering (wasm).
 use boardstudio_core_kernel::generators::Expr;
 use boardstudio_model::matrix::splay::rotate;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_model::model::Side;
 use boardstudio_model::model::{Pad, PadShape, Vec2};
-#[cfg(target_arch = "wasm32")]
 use {
     crate::generator_preview_defaults::generator_preview_defaults_from_parameters,
     boardstudio_model::model::PartDefinition,
@@ -18,7 +16,6 @@ use {
 };
 
 pub use crate::board_layer::resolve_board_layer;
-#[cfg(target_arch = "wasm32")]
 pub use crate::generator_preview_defaults::GeneratorPreviewDefaults;
 
 /// Corner radius matching KiCad/BoardStudio 2D pad shapes.
@@ -325,15 +322,12 @@ pub fn project(forms: &[Expr]) -> Vec<Graphic> {
     output
 }
 
-#[cfg(target_arch = "wasm32")]
 pub type Drawings = Rc<Vec<Graphic>>;
 
-#[cfg(target_arch = "wasm32")]
 thread_local! {
     static CACHE: RefCell<VecDeque<(String, Drawings)>> = const { RefCell::new(VecDeque::new()) };
 }
 
-#[cfg(target_arch = "wasm32")]
 pub async fn generator_preview_defaults(
     source: &str,
 ) -> Result<Option<GeneratorPreviewDefaults>, String> {
@@ -346,7 +340,6 @@ pub async fn generator_preview_defaults(
     )))
 }
 
-#[cfg(target_arch = "wasm32")]
 pub async fn generator_drawings(
     source_definition: PartDefinition,
     parameters: Option<BTreeMap<String, serde_json::Value>>,
@@ -389,7 +382,6 @@ pub async fn generator_drawings(
     Ok(Some(result))
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 pub fn FootprintGraphics(
     definition: PartDefinition,
@@ -423,7 +415,6 @@ pub fn FootprintGraphics(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 pub fn GraphicElement(graphic: Graphic, hidden: bool) -> Element {
     if hidden {
@@ -452,7 +443,6 @@ pub fn GraphicElement(graphic: Graphic, hidden: bool) -> Element {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn pad_transform(pad: &Pad) -> String {
     format!(
         "translate({} {}) rotate({})",
@@ -462,7 +452,6 @@ pub fn pad_transform(pad: &Pad) -> String {
     )
 }
 
-#[cfg(target_arch = "wasm32")]
 pub struct PadRenderStyle<'a> {
     pub show_copper: bool,
     pub show_drill: bool,
@@ -474,7 +463,6 @@ pub struct PadRenderStyle<'a> {
     pub require_positive_drill: bool,
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn render_pad_contents(pad: &Pad, style: PadRenderStyle<'_>) -> Element {
     let rx = pad_corner_radius(pad);
     let drill = pad
@@ -513,7 +501,6 @@ pub fn render_pad_contents(pad: &Pad, style: PadRenderStyle<'_>) -> Element {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn render_pad_svg(pad: &Pad, style: PadRenderStyle<'_>) -> Element {
     let transform = pad_transform(pad);
     rsx! {

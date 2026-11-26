@@ -3,10 +3,9 @@
 use boardstudio_model::model::Vec2;
 use boardstudio_web_ui_model::svg_coordinates::PointerLocation;
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
 use std::{cell::RefCell, rc::Rc};
-use wasm_bindgen::JsCast;
-use web_sys::SvgElement;
+
+use crate::dom::{self, SvgElement};
 
 #[derive(Clone)]
 pub struct CanvasNavigationState {
@@ -38,19 +37,15 @@ impl CanvasNavigationState {
     ) -> impl FnMut(MountedEvent) {
         let mut surface_size = surface_size;
         move |event: MountedEvent| {
-            if let Some(element) = event
-                .data()
-                .try_as_web_event()
-                .and_then(|event| event.dyn_into::<SvgElement>().ok())
-            {
-                runtime.surface(element.clone());
+            if let Some(element) = dom::mounted_svg_element(&event.data()) {
+                let handle = dom::Element::from(element.clone());
+                runtime.surface(handle.clone());
                 if focus_placement {
-                    let options = web_sys::FocusOptions::new();
-                    options.set_prevent_scroll(true);
-                    let _ = element.focus_with_options(&options);
+                    dom::focus_prevent_scroll(&handle);
                 }
-                let rect = element.get_bounding_client_rect();
-                surface_size.set((rect.width(), rect.height()));
+                if let Some((_, _, width, height)) = dom::client_rect(&handle) {
+                    surface_size.set((width, height));
+                }
                 *svg.borrow_mut() = Some(element);
             }
         }
@@ -71,9 +66,12 @@ impl CanvasNavigationState {
         pointer_id: i32,
     ) {
         if let Some(element) = svg.borrow().as_ref() {
-            let rect = element.get_bounding_client_rect();
-            if rect.width() > 0.0 && rect.height() > 0.0 {
-                let scale = (rect.width() / view_box.0).min(rect.height() / view_box.1);
+            let handle = dom::Element::from(element.clone());
+            if let Some((_, _, width, height)) = dom::client_rect(&handle)
+                && width > 0.0
+                && height > 0.0
+            {
+                let scale = (width / view_box.0).min(height / view_box.1);
                 if let Some(center) = Self::pan_center(
                     start_camera,
                     (client_px.0 - origin_px.0, client_px.1 - origin_px.1),
@@ -83,7 +81,7 @@ impl CanvasNavigationState {
                     let _ = runtime.set_camera(center, camera.zoom);
                 }
             }
-            let _ = element.release_pointer_capture(pointer_id);
+            dom::release_pointer(&handle, pointer_id);
         }
     }
 

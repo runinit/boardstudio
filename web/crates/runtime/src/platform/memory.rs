@@ -250,6 +250,21 @@ impl DocumentStore {
         Ok(self.inner.borrow().assets.get(&sha256).cloned())
     }
 
+    /// Verified asset write mirroring `BrowserStore::save_asset_bytes`.
+    pub async fn save_asset_bytes(
+        &self,
+        sha256: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), PersistError> {
+        if boardstudio_core_kernel::hash::sha256_hex(&bytes) != sha256 {
+            return Err(PersistError(format!(
+                "asset bytes do not match SHA-256 key {sha256}"
+            )));
+        }
+        self.inner.borrow_mut().assets.insert(sha256, bytes);
+        Ok(())
+    }
+
     pub async fn delete_project_expected(
         &self,
         project_id: String,

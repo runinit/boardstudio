@@ -46,27 +46,16 @@ fn ObjectOptions(mut grouping: Signal<Grouping>) -> Element {
 }
 
 fn read_tree_grouping() -> Option<String> {
-    web_sys::window()
-        .and_then(|window| window.local_storage().ok().flatten())
-        .and_then(|storage| {
-            storage
-                .get_item("boardstudio:v2:tree-grouping")
-                .ok()
-                .flatten()
-        })
+    crate::dom::storage_get("boardstudio:v2:tree-grouping")
 }
 
 fn write_tree_grouping(grouping: Grouping) {
-    if let Some(storage) =
-        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
-    {
-        let _ = storage.set_item(
-            "boardstudio:v2:tree-grouping",
-            if grouping == Grouping::Row {
-                "row"
-            } else {
-                "column"
-            },
-        );
-    }
+    crate::dom::storage_set(
+        "boardstudio:v2:tree-grouping",
+        if grouping == Grouping::Row {
+            "row"
+        } else {
+            "column"
+        },
+    );
 }

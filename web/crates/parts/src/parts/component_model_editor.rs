@@ -235,7 +235,7 @@ pub fn ComponentModelEditor(
     let upload_scoped = scoped.clone();
     let upload_generation = request_generation.clone();
     let upload_captured = captured.clone();
-    let mut upload_model = move |file: web_sys::File| {
+    let mut upload_model = move |file: dioxus::html::FileData| {
         if uploading()
             || current_snapshot(
                 &runtime_for_upload,
@@ -455,7 +455,7 @@ pub fn ComponentModelEditor(
                     label: "Attach STEP / STL / WRL model",
                     accept: ".step,.stp,.stl,.wrl,model/step,model/stl,model/vrml",
                     disabled: uploading() || current_owner_snapshot.is_none(),
-                    on_files: move |files: Vec<web_sys::File>| if let Some(file) = files.into_iter().next() { upload_model(file); },
+                    on_files: move |files: Vec<dioxus::html::FileData>| if let Some(file) = files.into_iter().next() { upload_model(file); },
                 }
                 if uploading() {
                     div { role: "status", class: "flex flex-wrap items-center gap-2",

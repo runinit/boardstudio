@@ -251,7 +251,6 @@ fn filter_geometry_parameters(value: &mut Value, terminals: Option<&BTreeSet<Str
 }
 
 impl AutomaticCaseGeneration {
-    #[cfg(target_arch = "wasm32")]
     pub fn new() -> Self {
         Self {
             enabled: true,
@@ -286,7 +285,6 @@ impl AutomaticCaseGeneration {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub fn enabled(&self) -> bool {
         self.enabled
     }

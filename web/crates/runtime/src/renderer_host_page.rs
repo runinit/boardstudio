@@ -1,5 +1,5 @@
 //! Model delivery through the renderer module shared with viewport mounts.
-use boardstudio_web_host::renderer_host::{js_error, renderer_module};
+use boardstudio_web_host::renderer_host::{js_error, renderer_module_js};
 use js_sys::{Float32Array, Function, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -7,7 +7,7 @@ async fn decode_model(
     name: &str,
     bytes: &[u8],
 ) -> Result<crate::model_delivery::MeshArrays, String> {
-    let module = renderer_module().await?;
+    let module = renderer_module_js().await?;
     let decoder = Reflect::get(&module, &JsValue::from_str(name))
         .map_err(js_error)?
         .dyn_into::<Function>()

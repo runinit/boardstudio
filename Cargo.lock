@@ -410,6 +410,8 @@ dependencies = [
  "boardstudio-core-mechanical",
  "boardstudio-model",
  "boardstudio-web-worker-host",
+ "dioxus",
+ "dioxus-web",
  "futures-channel",
  "gloo-timers",
  "js-sys",
@@ -541,7 +543,6 @@ dependencies = [
  "boardstudio-web-runtime",
  "dioxus",
  "serde_json",
- "web-sys",
 ]
 
 [[package]]
@@ -556,14 +557,8 @@ dependencies = [
  "boardstudio-web-ui-model",
  "dioxus",
  "dioxus-primitives",
- "dioxus-web",
- "gloo-timers",
- "js-sys",
  "serde_json",
  "strum",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

@@ -7,28 +7,14 @@ use crate::ui::icons::{Check, ChevronDown};
 use boardstudio_application::Durability;
 use boardstudio_web_ui_model::state::{AppearanceState, PreferenceStorageWarning, ThemeState};
 use dioxus::prelude::*;
-use wasm_bindgen::JsCast;
-use web_sys::HtmlElement;
 
 pub fn close_project_menu() {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+    let Some(menu) = crate::dom::query("details[data-project-menu]") else {
         return;
     };
-    let Some(menu) = document
-        .query_selector("details[data-project-menu]")
-        .ok()
-        .flatten()
-    else {
-        return;
-    };
-    let _ = menu.remove_attribute("open");
-    if let Some(summary) = menu
-        .query_selector("summary")
-        .ok()
-        .flatten()
-        .and_then(|element| element.dyn_into::<HtmlElement>().ok())
-    {
-        let _ = summary.focus();
+    crate::dom::remove_attribute(&menu, "open");
+    if let Some(summary) = crate::dom::query_in(&menu, "summary") {
+        crate::dom::focus(&summary);
     }
 }
 

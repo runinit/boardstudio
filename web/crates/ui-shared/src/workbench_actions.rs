@@ -14,8 +14,8 @@ use boardstudio_web_ui_model::{
 };
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::Rc};
-use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::HtmlElement;
+
+use crate::dom;
 
 /// Stable project-scoped action callbacks provided via Dioxus context to every workspace.
 #[derive(Clone, Copy)]
@@ -121,65 +121,45 @@ pub fn design_consumer_view_mode_handler(
     })
 }
 
-fn query_html(doc: &web_sys::Document, selector: &str) -> Option<HtmlElement> {
-    doc.query_selector(selector)
-        .ok()
-        .flatten()
-        .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-}
-
 pub fn focus_first_inspector_control_on_next_frame(
     alive: Rc<Cell<bool>>,
     owner: finding_navigation::NavigationOwner,
     current_owner: impl Fn() -> finding_navigation::LiveNavigationOwner + 'static,
 ) {
-    let Some(window) = web_sys::window() else {
-        return;
-    };
     finding_navigation::queue_owner_focus(
         alive,
         owner,
         current_owner,
         || {
-            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-                if let Some(body) = query_html(&doc, "#m1-inspector-panel-content > div") {
-                    body.set_scroll_top(0);
-                }
-                if let Some(el) = query_html(
-                    &doc,
-                    "#m1-inspector-panel-content :is(button, input):not(:disabled)",
-                ) {
-                    let _ = el.focus();
-                }
+            if let Some(body) = dom::query("#m1-inspector-panel-content > div") {
+                dom::set_scroll_top(&body, 0);
+            }
+            if let Some(el) =
+                dom::query("#m1-inspector-panel-content :is(button, input):not(:disabled)")
+            {
+                dom::focus(&el);
             }
         },
-        move |task| {
-            let cb = Closure::once_into_js(task);
-            let _ = window.request_animation_frame(cb.unchecked_ref());
-        },
+        dom::request_frame,
     );
 }
 
 pub fn focus_layout_finding_return_destination() -> bool {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-        return false;
-    };
     for selector in [
         "#m1-inspector-panel-content .layout-inspector-tabs [role='tab'][aria-selected='true']",
         "#m1-inspector-panel-content [aria-label='Board Inspector'] :is(input, select, button):not(:disabled)",
         "#m1-inspector-panel-content [aria-label='Board outline'] :is(input, select, button):not(:disabled)",
     ] {
-        if let Some(element) = query_html(&document, selector) {
-            let _ = element.focus();
+        if let Some(element) = dom::query(selector) {
+            dom::focus(&element);
             return true;
         }
     }
-    if let Some(element) = query_html(
-        &document,
+    if let Some(element) = dom::query(
         "#m1-inspector-panel-content > div, #m1-inspector-panel-content [aria-label='Board Inspector'], #m1-inspector-panel-content [aria-label='Board outline']",
     ) {
-        let _ = element.set_attribute("tabindex", "-1");
-        let _ = element.focus();
+        dom::set_attribute(&element, "tabindex", "-1");
+        dom::focus(&element);
         return true;
     }
     false
@@ -204,29 +184,29 @@ pub fn InspectorActions(
                     pin_inspector_on_desktop(inspector_settings);
                     inspect_open.set(true);
                     spawn(async move {
-                        gloo_timers::future::TimeoutFuture::new(0).await;
+                        boardstudio_web_runtime::platform::sleep(0).await;
                         if workspace() != ws || *store.scope.peek() != sc { return; }
-                        let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(selector).ok().flatten()) else { return; };
-                        let mut anc = el.parent_element();
-                        let mut triggers = Vec::new();
+                        let Some(el) = dom::query(selector) else { return; };
+                        let mut anc = dom::parent_element(&el);
+                        let mut triggers: Vec<dom::Element> = Vec::new();
                         while let Some(p) = anc {
-                            if p.tag_name().eq_ignore_ascii_case("details") { let _ = p.set_attribute("open", ""); }
-                            if p.get_attribute("data-slot").as_deref() == Some("collapsible-content")
-                                && let Some(o) = p.parent_element()
-                                && let Ok(Some(t)) = o.query_selector(":scope > [data-slot='collapsible-trigger'][aria-expanded='false']")
-                                && let Ok(t) = t.dyn_into::<web_sys::HtmlElement>() { triggers.push(t); }
-                            anc = p.parent_element();
+                            if dom::tag_name(&p).eq_ignore_ascii_case("details") { dom::set_attribute(&p, "open", ""); }
+                            if dom::get_attribute(&p, "data-slot").as_deref() == Some("collapsible-content")
+                                && let Some(o) = dom::parent_element(&p)
+                                && let Some(t) = dom::query_in(&o, ":scope > [data-slot='collapsible-trigger'][aria-expanded='false']")
+                            {
+                                triggers.push(t);
+                            }
+                            anc = dom::parent_element(&p);
                         }
                         for t in triggers.into_iter().rev() {
-                            if workspace() != ws || *store.scope.peek() != sc || !el.is_connected() { return; }
-                            t.click();
-                            gloo_timers::future::TimeoutFuture::new(0).await;
+                            if workspace() != ws || *store.scope.peek() != sc || !dom::is_connected(&el) { return; }
+                            dom::click(&t);
+                            boardstudio_web_runtime::platform::sleep(0).await;
                         }
-                        if workspace() == ws && *store.scope.peek() == sc && el.is_connected()
-                            && let Ok(el) = el.dyn_into::<web_sys::HtmlElement>()
-                        {
-                            if activate { el.click(); }
-                            let _ = el.focus();
+                        if workspace() == ws && *store.scope.peek() == sc && dom::is_connected(&el) {
+                            if activate { dom::click(&el); }
+                            dom::focus(&el);
                         }
                     });
                 }, "{name}" }

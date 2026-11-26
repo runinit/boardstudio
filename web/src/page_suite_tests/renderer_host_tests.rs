@@ -4,7 +4,8 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
         .apply(receiver, &args.iter().collect::<Array>())
 }
 
-use boardstudio_web_host::renderer_host::RendererPageHost;
+use boardstudio_web_host::dom::Element;
+use boardstudio_web_host::renderer_host::{RendererModule, RendererPageHost};
 use gloo_timers::future::TimeoutFuture;
 use js_sys::{Array, Function, Object, Reflect};
 use std::rc::Rc;
@@ -65,9 +66,9 @@ impl Fixture {
 
     fn mount(&self) -> Result<RendererPageHost, String> {
         RendererPageHost::mount(
-            &self.module,
-            self.canvas.clone(),
-            Object::new().into(),
+            &RendererModule::for_tests(self.module.clone()),
+            Element::from(self.canvas.clone()),
+            serde_json::json!({}),
             1,
             Rc::new(|_| {}),
         )
@@ -118,7 +119,7 @@ async fn scene_sequences_are_monotonic_and_only_accepted_updates_draw() {
     let (f, host) = mounted("");
     settle().await;
     let renders = f.calls(1, "render").len();
-    let scene: JsValue = Object::new().into();
+    let scene = serde_json::json!({});
     let control = Reflect::get(&f.module, &"control".into()).unwrap();
     for (sequence, result) in [(2, false.into()), (3, JsValue::UNDEFINED)] {
         Reflect::set(&control, &"result".into(), &result).unwrap();
@@ -198,9 +199,9 @@ async fn lost_context_blocks_input_and_restoration_replays_latest_packets() {
     let (f, host) = mounted("");
     // Use the real WebGL context if available. The lifecycle still receives native DOM events.
     let gl = f.canvas.get_context("webgl2").unwrap();
-    assert!(host.submit_scene(Object::new().into(), 5).unwrap());
-    host.set_display_state(Object::new().into()).unwrap();
-    host.set_handles(Array::new().into()).unwrap();
+    assert!(host.submit_scene(serde_json::json!({}), 5).unwrap());
+    host.set_display_state(serde_json::json!({})).unwrap();
+    host.set_handles(serde_json::json!([])).unwrap();
     assert!(f.event("webglcontextlost").default_prevented());
     assert_eq!(f.state().as_deref(), Some("context-lost"));
     assert!(host.zoom(1.1).is_err());

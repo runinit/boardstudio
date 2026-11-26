@@ -59,6 +59,7 @@ fn host() -> Element {
     rsx! { crate::shell::notifications::NotificationProvider { Editor {} } }
 }
 
+use boardstudio_web_host::dom::{self, Element as DomElement};
 use boardstudio_web_ui_shared::{test_role::by_role_name, test_wait::wait_until};
 
 fn count(root: &web_sys::Element, selector: &str) -> u32 {
@@ -66,9 +67,9 @@ fn count(root: &web_sys::Element, selector: &str) -> u32 {
 }
 
 fn click(root: &web_sys::Element, name: &str) {
-    by_role_name(root, "button", name)
-        .unwrap_or_else(|| panic!("Button {name} is rendered"))
-        .click();
+    let found = by_role_name(&DomElement::from(root.clone()), "button", name)
+        .unwrap_or_else(|| panic!("Button {name} is rendered"));
+    dom::click(&found);
 }
 
 #[wasm_bindgen_test]
@@ -78,6 +79,7 @@ async fn switch_visibility_keeps_keycaps_independent() {
     let dom = VirtualDom::new(host);
     dom.provide_root_context(runtime.clone());
     let root = test_mount_helpers::mount(dom, None);
+    let queried = DomElement::from(root.clone());
     wait_until("the scene shows its keycap and switch", || {
         count(&root, "[data-geometry='keycap']") == 1
             && count(
@@ -94,17 +96,14 @@ async fn switch_visibility_keeps_keycaps_independent() {
         ),
         1
     );
-    let layer_trigger = by_role_name(&root, "button", "Canvas visibility").unwrap();
+    let layer_trigger = by_role_name(&queried, "button", "Canvas visibility").unwrap();
     assert_eq!(
-        layer_trigger.get_attribute("aria-expanded").as_deref(),
+        dom::get_attribute(&layer_trigger, "aria-expanded").as_deref(),
         Some("false"),
         "Layout layers start collapsed at the persistent bottom edge"
     );
     assert!(
-        layer_trigger
-            .closest("#m1-objects-panel")
-            .unwrap()
-            .is_some(),
+        dom::closest(&layer_trigger, "#m1-objects-panel").is_some(),
         "Layout visibility controls stay in the Objects dock"
     );
     assert_eq!(
@@ -117,7 +116,7 @@ async fn switch_visibility_keeps_keycaps_independent() {
     );
     click(&root, "Canvas visibility");
     wait_until("the layers menu offers Hide Switches", || {
-        by_role_name(&root, "button", "Hide Switches").is_some()
+        by_role_name(&queried, "button", "Hide Switches").is_some()
     })
     .await;
     click(&root, "Hide Switches");
@@ -128,7 +127,7 @@ async fn switch_visibility_keeps_keycaps_independent() {
                 &root,
                 "[data-geometry='scene-part'] [data-geometry='part-outline']",
             ) == 0
-                && by_role_name(&root, "button", "Show Switches").is_some()
+                && by_role_name(&queried, "button", "Show Switches").is_some()
         },
     )
     .await;
@@ -144,7 +143,7 @@ async fn switch_visibility_keeps_keycaps_independent() {
         ),
         0
     );
-    assert!(by_role_name(&root, "button", "Show Switches").is_some());
+    assert!(by_role_name(&queried, "button", "Show Switches").is_some());
     click(&root, "Hide Keycaps");
     wait_until(
         "hiding keycaps removes the keycaps and the scene part",

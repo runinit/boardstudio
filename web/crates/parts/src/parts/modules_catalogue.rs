@@ -371,4 +371,16 @@ pub fn ModuleInspector(
     }
 }
 
-use boardstudio_web_ui_shared::js_error;
+/// Browser `JsValue` error text, mirroring the canonical
+/// `boardstudio_web_host::dom::js_error`, kept local so `parts` stays free of
+/// `host` (presenters depend on ui-shared, never the reverse).
+fn js_error(error: wasm_bindgen::JsValue) -> String {
+    error
+        .as_string()
+        .or_else(|| {
+            js_sys::Reflect::get(&error, &wasm_bindgen::JsValue::from_str("message"))
+                .ok()
+                .and_then(|value| value.as_string())
+        })
+        .unwrap_or_else(|| format!("{error:?}"))
+}

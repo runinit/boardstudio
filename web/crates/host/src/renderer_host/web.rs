@@ -1,4 +1,6 @@
 //! Packaged renderer initialization and lifetime of a canvas attachment.
+use super::{RendererStatus, Status};
+use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Function, Object, Promise, Reflect};
 use std::{
     cell::{Cell, RefCell},
@@ -8,14 +10,6 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Event, EventTarget, HtmlCanvasElement, ResizeObserver, Window};
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum RendererStatus {
-    ContextLost,
-    ContextRestored,
-    Error(String),
-}
-
-type Status = Rc<dyn Fn(RendererStatus)>;
 type Callback = Closure<dyn FnMut(Event)>;
 type Observer = (ResizeObserver, Closure<dyn FnMut()>);
 type Frame = Closure<dyn FnMut()>;
@@ -56,15 +50,20 @@ impl Drop for Listener {
 impl RendererPageHost {
     /// Attach synchronously after loading the module, so the caller can use its latest scene.
     pub fn mount(
-        module: &JsValue,
-        element: HtmlCanvasElement,
-        input: JsValue,
+        module: &RendererModule,
+        element: crate::dom::Element,
+        input: serde_json::Value,
         sequence: u64,
         status: Status,
     ) -> Result<Self, String> {
-        let constructor = Reflect::get(module, &"Renderer".into())
+        let constructor = Reflect::get(&module.0, &"Renderer".into())
             .and_then(JsCast::dyn_into::<Function>)
             .map_err(js_error)?;
+        let element: HtmlCanvasElement = element
+            .as_web_sys()
+            .clone()
+            .dyn_into()
+            .map_err(|_| "3D canvas element is not a canvas".to_string())?;
         let window = web_sys::window().ok_or("Renderer window unavailable")?;
         let renderer = Reflect::construct(&constructor, &Array::of1(&element)).map_err(js_error)?;
         let host = Self(Rc::new(Canvas {
@@ -94,13 +93,14 @@ impl RendererPageHost {
         Ok(host)
     }
 
-    pub fn submit_scene(&self, input: JsValue, sequence: u64) -> Result<bool, String> {
+    pub fn submit_scene(&self, input: serde_json::Value, sequence: u64) -> Result<bool, String> {
         self.0.ensure_active()?;
         if sequence <= self.0.sequence.get() {
             return Err("Renderer scene sequence must increase".into());
         }
         self.0.sequence.set(sequence);
-        let packet = stamp_scene(&input, sequence).map_err(js_error)?;
+        let js = serde_wasm_bindgen::to_value(&input).map_err(|error| error.to_string())?;
+        let packet = stamp_scene(&js, sequence).map_err(js_error)?;
         let accepted = self
             .call("setScene", std::slice::from_ref(&packet))?
             .as_bool()
@@ -111,12 +111,14 @@ impl RendererPageHost {
         Ok(accepted)
     }
 
-    pub fn set_display_state(&self, state: JsValue) -> Result<(), String> {
+    pub fn set_display_state(&self, state: serde_json::Value) -> Result<(), String> {
+        let state = serde_wasm_bindgen::to_value(&state).map_err(|error| error.to_string())?;
         self.call("setState", std::slice::from_ref(&state))?;
         self.0.save(1, state)
     }
 
-    pub fn set_handles(&self, handles: JsValue) -> Result<(), String> {
+    pub fn set_handles(&self, handles: serde_json::Value) -> Result<(), String> {
+        let handles = serde_wasm_bindgen::to_value(&handles).map_err(|error| error.to_string())?;
         self.call("setHandles", std::slice::from_ref(&handles))?;
         self.0.save(2, handles)
     }
@@ -495,7 +497,25 @@ thread_local! {
     static RENDERER_MODULE: RefCell<Option<Promise>> = const { RefCell::new(None) };
 }
 
-pub async fn renderer_module() -> Result<JsValue, String> {
+/// Loaded renderer module namespace. Viewport code holds it opaquely;
+/// only the wasm backend unwraps it for `mount`.
+pub struct RendererModule(JsValue);
+
+impl RendererModule {
+    /// Test seam for the page suite's renderer tests, which mount a mock module.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_tests(module: JsValue) -> Self {
+        Self(module)
+    }
+}
+
+pub async fn renderer_module() -> Result<RendererModule, String> {
+    renderer_module_js().await.map(RendererModule)
+}
+
+/// Raw module namespace for `JsValue`-native consumers (model decoding);
+/// viewport code uses the opaque [`RendererModule`] instead.
+pub async fn renderer_module_js() -> Result<JsValue, String> {
     let promise = RENDERER_MODULE.with(|slot| {
         let mut slot = slot.borrow_mut();
         if let Some(promise) = slot.as_ref() {
@@ -541,5 +561,3 @@ fn resource_url(path: &str) -> Result<String, String> {
     };
     Ok(format!("{origin}{base}/{path}"))
 }
-
-pub use crate::browser::js_error;

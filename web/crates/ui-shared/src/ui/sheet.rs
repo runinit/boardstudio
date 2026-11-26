@@ -62,11 +62,9 @@ pub fn Sheet(
     });
     let trigger = use_signal(|| None::<Rc<MountedData>>);
     use_context_provider(|| SheetContext { id, open, trigger });
-    #[cfg(target_arch = "wasm32")]
     let escape_guard = use_signal(|| None::<crate::DomEventListener>);
     let was_open = use_hook(|| Rc::new(std::cell::Cell::new(false)));
     use_effect({
-        #[cfg(target_arch = "wasm32")]
         let mut escape_guard = escape_guard;
         move || {
             let is_open = open();
@@ -79,22 +77,11 @@ pub fn Sheet(
                 });
             }
             // Bubble after primitives' document listeners have consumed their own Escape.
-            #[cfg(target_arch = "wasm32")]
-            escape_guard.set(is_open.then(web_sys::window).flatten().and_then(|window| {
-                crate::DomEventListener::listen(
-                    &window,
-                    "keydown",
-                    false,
-                    move |event: web_sys::Event| {
-                        let event: web_sys::KeyboardEvent =
-                            wasm_bindgen::JsCast::unchecked_into(event);
-                        if event.key() == "Escape" && !event.default_prevented() {
-                            event.prevent_default();
-                            open.set(false);
-                        }
-                    },
-                )
-            }));
+            escape_guard.set(if is_open {
+                crate::dom::on_escape_key(move || open.set(false))
+            } else {
+                None
+            });
         }
     });
     rsx! { div { "data-slot": "sheet", class: "w-fit", {children} } }

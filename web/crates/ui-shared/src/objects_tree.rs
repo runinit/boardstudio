@@ -25,20 +25,14 @@ use dioxus::prelude::*;
 use std::{collections::BTreeSet, rc::Rc};
 
 pub fn stored_object_view() -> bool {
-    web_sys::window()
-        .and_then(|w| w.local_storage().ok().flatten())
-        .and_then(|s| s.get_item("boardstudio:v2:object-view").ok().flatten())
-        .as_deref()
-        == Some("part")
+    crate::dom::storage_get("boardstudio:v2:object-view").as_deref() == Some("part")
 }
 
 pub fn store_object_view(by_part: bool) {
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = storage.set_item(
-            "boardstudio:v2:object-view",
-            if by_part { "part" } else { "layout" },
-        );
-    }
+    crate::dom::storage_set(
+        "boardstudio:v2:object-view",
+        if by_part { "part" } else { "layout" },
+    );
 }
 
 pub fn tree_glyph(kind: TreeKind) -> Element {
