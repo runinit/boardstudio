@@ -15,7 +15,7 @@ pub use boardstudio_core_mechanical::{electrical, electrical_peripherals, mechan
 pub use boardstudio_model::case_readiness::{authored_case_geometry_ready, case_preparation_ready};
 pub use boardstudio_model::{electrical_jumpers, electrical_profiles, model};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", any(test, feature = "test-support")))]
 use model::ArchiveReply;
 /// Handle an artifact request without mutating the stateful document engine.
 ///
@@ -26,7 +26,9 @@ pub fn artifact_request(json: &str) -> String {
 }
 
 /// Archive payloads cross WASM as typed buffers, independently of JSON metadata.
-#[cfg(target_arch = "wasm32")]
+/// Test-only: production WASM uses typed `artifact::handle`, and native builds
+/// (even with `test-support`) never compile this `js_sys` entry point.
+#[cfg(all(target_arch = "wasm32", any(test, feature = "test-support")))]
 pub fn archive_request(metadata: &str, buffers: js_sys::Array) -> js_sys::Array {
     use wasm_bindgen::JsCast;
     let inputs: Result<Vec<Vec<u8>>, _> = buffers

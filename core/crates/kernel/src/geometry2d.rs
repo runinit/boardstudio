@@ -185,7 +185,7 @@ fn convex_hull_impl(
     dedup_tolerance: Option<f64>,
     keep_short: bool,
 ) -> Vec<Vec2> {
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     if let Some(tolerance) = dedup_tolerance {
         points.dedup_by(|a, b| within(*a, *b, tolerance));
     } else {

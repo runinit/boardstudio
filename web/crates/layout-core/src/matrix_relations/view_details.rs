@@ -390,7 +390,7 @@ impl View<'_> {
                 })
             })
             .collect();
-        anchored.sort_by(|a, b| a.id.cmp(&b.id));
+        anchored.sort_unstable_by(|a, b| a.id.cmp(&b.id));
         for part in anchored {
             structure.insert(
                 insert_at,

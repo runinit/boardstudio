@@ -34,7 +34,7 @@ fn generate_bundled_ergogen_models(output: &Path) {
             collect_model_files(&model_root, &mut files);
         }
     }
-    files.sort_by_key(|path| {
+    files.sort_unstable_by_key(|path| {
         path.strip_prefix(&vendor_root)
             .expect("model under vendor root")
             .to_string_lossy()

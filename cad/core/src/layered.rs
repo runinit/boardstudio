@@ -348,7 +348,7 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
         for f in &features {
             heights.extend([f.low, f.high]);
         }
-        heights.sort_by(f64::total_cmp);
+        heights.sort_unstable_by(f64::total_cmp);
         heights.dedup_by(|a, b| *a == *b);
         let frame = contours::frame(
             initial

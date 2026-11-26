@@ -42,8 +42,19 @@ fn nullable_field<T>(
     }
 }
 
+fn decode_json<T: serde::de::DeserializeOwned>(value: &JsValue) -> Result<T, String> {
+    // Both ends of the worker protocol are ours and nothing is persisted, so
+    // decode typed metadata through a JSON string instead of serde_wasm_bindgen.
+    // Binary channels (typed-array buffers) bypass this helper entirely.
+    let text = js_sys::JSON::stringify(value)
+        .map_err(js_message)?
+        .as_string()
+        .ok_or_else(|| "worker message is not JSON-serializable".to_string())?;
+    serde_json::from_str(&text).map_err(|error| error.to_string())
+}
+
 fn decode_loose<T: serde::de::DeserializeOwned>(value: JsValue) -> Result<T, String> {
-    serde_wasm_bindgen::from_value(value).map_err(|error| error.to_string())
+    decode_json(&value)
 }
 
 pub(super) fn collision_mesh_buffers(
@@ -339,7 +350,7 @@ pub fn strict_step_accuracy(value: JsValue) -> Result<CadStepAccuracy, String> {
 pub fn strict_metadata<T: serde::de::DeserializeOwned + Serialize>(
     value: JsValue,
 ) -> Result<T, String> {
-    let decoded: T = serde_wasm_bindgen::from_value(value.clone()).map_err(|e| e.to_string())?;
+    let decoded: T = decode_json(&value)?;
     let expected =
         js_sys::JSON::parse(&serde_json::to_string(&decoded).map_err(|e| e.to_string())?)
             .map_err(js_message)?;

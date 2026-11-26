@@ -311,10 +311,11 @@ pub fn build_tree(
             .entry(scene.matrix_id.as_str())
             .or_insert((index, scene));
     }
-    matrices.sort_by_key(|matrix| {
-        scene_order
-            .get(matrix.id.as_str())
-            .map_or(usize::MAX, |&(index, _)| index)
+    matrices.sort_unstable_by(|a, b| {
+        let rank = |id: &str| scene_order.get(id).map_or(usize::MAX, |&(index, _)| index);
+        rank(a.id.as_str())
+            .cmp(&rank(b.id.as_str()))
+            .then_with(|| a.id.cmp(&b.id))
     });
     let layouts: Vec<_> = document
         .layouts
@@ -1553,7 +1554,7 @@ pub fn grouped_part_tree(
         let Some(mut rows) = groups.remove(name) else {
             continue;
         };
-        rows.sort_by(|a, b| a.label.cmp(&b.label));
+        rows.sort_unstable_by(|a, b| a.label.cmp(&b.label).then_with(|| a.id.cmp(&b.id)));
         let id = format!("category:{name}");
         let open = expanded.contains(&id);
         result.push(TreeItem {

@@ -173,7 +173,7 @@ fn selection_outline(parts: &[Part], definitions: &[PartDefinition]) -> Vec<Vec2
             })
         })
         .collect::<Vec<_>>();
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     let cross = |a: Vec2, b: Vec2, c: Vec2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     let half = |ordered: Vec<Vec2>| {
         let mut result: Vec<Vec2> = Vec::new();

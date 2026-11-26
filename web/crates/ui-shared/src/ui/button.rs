@@ -168,7 +168,11 @@ fn button_attributes(
         }
     }
     // Dioxus diffs each completed spread as a name-sorted list.
-    attributes.sort_by_key(|attribute| attribute.name);
+    attributes.sort_unstable_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.namespace.cmp(&b.namespace))
+    });
     (id, attributes)
 }
 

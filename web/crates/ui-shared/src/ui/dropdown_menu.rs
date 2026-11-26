@@ -38,12 +38,18 @@ struct MenuContext {
 }
 
 fn menu_items(content: &dom::Element) -> Vec<dom::Element> {
-    let mut items: Vec<dom::Element> =
+    let items: Vec<dom::Element> =
         dom::query_all_in(content, "[role^=menuitem]:not([aria-disabled=true])");
-    items.sort_by_key(|item| {
-        dom::get_attribute(item, "data-menu-index").and_then(|index| index.parse::<usize>().ok())
+    // Unindexed items keep DOM order: tie-break by query position.
+    let mut indexed = items.into_iter().enumerate().collect::<Vec<_>>();
+    indexed.sort_unstable_by_key(|(index, item)| {
+        (
+            dom::get_attribute(item, "data-menu-index")
+                .and_then(|index| index.parse::<usize>().ok()),
+            *index,
+        )
     });
-    items
+    indexed.into_iter().map(|(_, item)| item).collect()
 }
 
 fn focus_item(items: &[dom::Element], index: usize) {

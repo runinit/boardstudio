@@ -226,12 +226,15 @@ fn pockets(path: &Path, maximum: f64) -> Vec<Path> {
             result.push(pocket);
         }
     }
-    result.sort_by(|a, b| {
+    // Equal-area pockets keep discovery order: tie-break by insertion index.
+    let mut indexed = result.into_iter().enumerate().collect::<Vec<_>>();
+    indexed.sort_unstable_by(|(a_index, a), (b_index, b)| {
         path_signed_area(b)
             .abs()
             .total_cmp(&path_signed_area(a).abs())
+            .then_with(|| a_index.cmp(b_index))
     });
-    result
+    indexed.into_iter().map(|(_, pocket)| pocket).collect()
 }
 
 pub(super) fn repair(

@@ -161,10 +161,11 @@ fn preview(doc: &ProjectDoc) -> Option<Preview> {
 }
 
 fn sort_saved(docs: &mut [ProjectDoc]) {
-    docs.sort_by(|l, r| {
+    docs.sort_unstable_by(|l, r| {
         project_display_name(l)
             .to_lowercase()
             .cmp(&project_display_name(r).to_lowercase())
+            .then_with(|| l.id.cmp(&r.id))
     });
 }
 

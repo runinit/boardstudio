@@ -72,11 +72,11 @@ pub fn order_placements_by_document_parts(
         .enumerate()
         .map(|(index, part)| (part.id.as_str(), index))
         .collect();
-    placements.sort_by_key(|placement| {
-        order
-            .get(placement.id.as_str())
-            .copied()
-            .unwrap_or(usize::MAX)
+    placements.sort_unstable_by(|a, b| {
+        let rank = |id: &str| order.get(id).copied().unwrap_or(usize::MAX);
+        rank(a.id.as_str())
+            .cmp(&rank(b.id.as_str()))
+            .then_with(|| a.id.cmp(&b.id))
     });
 }
 

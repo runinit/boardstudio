@@ -470,7 +470,7 @@ pub fn solid_representation_units(
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| format!("solid #{solid_id} is directly referenced by a representation without a resolved context"))?;
-        owners.sort_by_key(|(representation_id, _)| *representation_id);
+        owners.sort_unstable_by_key(|(representation_id, _)| *representation_id);
         if owners.is_empty() {
             return Err(format!(
                 "solid #{solid_id} has no direct shape representation owner; indirect/shared ownership is unsupported"

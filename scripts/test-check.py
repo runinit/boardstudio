@@ -223,6 +223,15 @@ class CheckTests(unittest.TestCase):
         self.assertEqual({env["MAKEFLAGS"] for lane in lanes for _, _, env in lane},
                          {"--jobserver-auth=fifo:/parent/fifo"})
 
+    def test_release_passes_wasm_budget_only_when_env_is_set(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("BOARDSTUDIO_MAX_PAGE_WASM_BYTES", None)
+            self.assertEqual(check.release_commands(), [["python3", "scripts/build-web.py"]])
+        with patch.dict(os.environ, {"BOARDSTUDIO_MAX_PAGE_WASM_BYTES": "12345"}):
+            self.assertEqual(check.release_commands(), [
+                ["python3", "scripts/build-web.py", "--max-page-wasm-bytes", "12345"],
+            ])
+
     def test_invalid_inherited_lock_is_refused_with_only_python(self):
         env = dict(os.environ, BOARDSTUDIO_BUILD_LOCK_FD="2")
         result = subprocess.run(["python3", "scripts/check.py", "repo"], cwd=check.ROOT,

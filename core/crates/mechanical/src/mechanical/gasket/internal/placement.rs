@@ -174,15 +174,18 @@ fn group(
     let mut options: Vec<_> = lengths
         .iter()
         .flat_map(|length| offsets.iter().map(move |offset| (*length, *offset)))
+        .enumerate()
         .collect();
-    options.sort_by(|(la, oa), (lb, ob)| {
-        if count > 1 {
+    options.sort_unstable_by(|(a_index, (la, oa)), (b_index, (lb, ob))| {
+        let primary = if count > 1 {
             oa.abs().total_cmp(&ob.abs()).then_with(|| lb.total_cmp(la))
         } else {
             (lb - 2. * ob.abs()).total_cmp(&(la - 2. * oa.abs()))
-        }
+        };
+        // Equal search priority keeps generation order (positive offsets first).
+        primary.then_with(|| a_index.cmp(b_index))
     });
-    for (length, offset) in options {
+    for (_, (length, offset)) in options {
         let slack = (cell - length) / 2. - margin;
         if slack < offset.abs() {
             continue;
@@ -216,9 +219,9 @@ pub(super) fn plan(
     fits: impl Fn(&Candidate, f64, &[(Candidate, f64)]) -> bool,
 ) -> Vec<(Candidate, f64)> {
     let limit = budget.unwrap_or(MAX_SUPPORTS.saturating_sub(pinned.len()));
-    let mut remaining = runs(region);
+    let mut remaining: Vec<(usize, Run)> = runs(region).into_iter().enumerate().collect();
     // A pinned support owns its run. It must not be silently moved or crowded.
-    remaining.retain(|run| {
+    remaining.retain(|(_, run)| {
         !pinned.iter().any(|p| {
             let anchor = if p.anchor < run.start {
                 p.anchor + 1.
@@ -231,7 +234,7 @@ pub(super) fn plan(
     let mut selected: Vec<(Run, Vec<(Candidate, f64)>)> = vec![];
     let mut covered: Vec<_> = pinned.iter().map(side).collect();
     while !remaining.is_empty() {
-        remaining.sort_by(|a, b| {
+        remaining.sort_unstable_by(|(a_index, a), (b_index, b)| {
             let covered_run = |run: &Run| {
                 on_track(region, ((run.start + run.end) / 2.).rem_euclid(1.))
                     .is_some_and(|c| covered.contains(&side(&c)))
@@ -239,8 +242,9 @@ pub(super) fn plan(
             covered_run(a)
                 .cmp(&covered_run(b))
                 .then_with(|| b.span.total_cmp(&a.span))
+                .then_with(|| a_index.cmp(b_index))
         });
-        let run = remaining.remove(0);
+        let (_, run) = remaining.remove(0);
         let occupied: Vec<_> = selected
             .iter()
             .flat_map(|(_, pads)| pads.iter().cloned())
@@ -265,9 +269,10 @@ pub(super) fn plan(
     // An explicit count subdivides the least-supported runs instead of filling a side quota.
     while budget.is_some() && selected.iter().map(|(_, pads)| pads.len()).sum::<usize>() < limit {
         let mut order: Vec<_> = (0..selected.len()).collect();
-        order.sort_by(|&a, &b| {
+        order.sort_unstable_by(|&a, &b| {
             (selected[b].0.span / (selected[b].1.len() + 1) as f64)
                 .total_cmp(&(selected[a].0.span / (selected[a].1.len() + 1) as f64))
+                .then_with(|| a.cmp(&b))
         });
         let mut added = false;
         for index in order {

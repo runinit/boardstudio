@@ -177,7 +177,7 @@ fn parameters(
             })
         })
         .collect::<Vec<_>>();
-    entries.sort_by(|left, right| left.key.cmp(&right.key));
+    entries.sort_unstable_by(|left, right| left.key.cmp(&right.key));
     entries
 }
 

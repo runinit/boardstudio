@@ -721,7 +721,7 @@ fn extract_drills(
             height: None,
         });
     }
-    round_drills.sort_by(|left, right| left.id.cmp(&right.id));
-    slots.sort_by(|left, right| left.id.cmp(&right.id));
+    round_drills.sort_unstable_by(|left, right| left.id.cmp(&right.id));
+    slots.sort_unstable_by(|left, right| left.id.cmp(&right.id));
     Ok(round_drills)
 }

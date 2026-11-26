@@ -80,6 +80,15 @@ def browser() -> list[Command]:
     return [DRAG_SMOKE, CAD_BROWSER, *PROVIDER_CHECKS, PAGE_SUITE]
 
 
+def release_commands() -> list[Command]:
+    # The page-wasm budget is opt-in: only pass it when the env var is set.
+    command = [PY, "scripts/build-web.py"]
+    budget = os.environ.get("BOARDSTUDIO_MAX_PAGE_WASM_BYTES")
+    if budget:
+        command += ["--max-page-wasm-bytes", budget]
+    return [command]
+
+
 WEB_WASM_LINT_PACKAGES = (
     "boardstudio-web", "boardstudio-web-host", "boardstudio-web-worker-host",
     "boardstudio-web-runtime", "boardstudio-web-ui-shared", "boardstudio-web-workspaces",
@@ -122,7 +131,7 @@ STEPS: dict[str, tuple[bool, list[Command]]] = {
     # The routine build skips wasm-opt and the optimized Dioxus build; `release` keeps both.
     "build": (True, [[PY, "scripts/build-web.py", "--fast"], *BROWSER_PREBUILDS]),
     "lint": (True, LINT),
-    "release": (False, [[PY, "scripts/build-web.py"]]),
+    "release": (False, release_commands()),
     "test": (True, [*CARGO_TESTS, CAD_TEST, KICAD_PARTS_TEST]),
     "typecheck": (False, typecheck()),
     "browser": (True, browser()),
