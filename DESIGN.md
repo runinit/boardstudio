@@ -1,6 +1,6 @@
 ---
-name: BoardStudio — The Keyboard Lab
-description: A cards-on-a-desk workbench with semantic Theme roles and distinct geometry colors.
+name: BoardStudio
+description: A calm, approachable keyboard design studio with semantic Theme roles and distinct geometry colors.
 colors:
   original-light-background: '#E9EEF2'
   original-light-card: '#FFFFFF'
@@ -19,25 +19,32 @@ colors:
   shadcn-dark-primary: 'oklch(0.922 0 0)'
   shadcn-dark-primary-foreground: 'oklch(0.205 0 0)'
 typography:
-  original-sans: "'Source Sans 3', 'Segoe UI', sans-serif"
-  original-mono: "'Source Code Pro', Consolas, monospace"
-  shadcn-sans: "'Inter Variable', system-ui, sans-serif"
-  shadcn-mono: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+  original-sans: "'Google Sans Flex', system-ui, sans-serif"
+  original-display: "'Cal Sans', 'Google Sans Flex', sans-serif"
+  shadcn-sans: "'Google Sans Flex', 'Inter Variable', system-ui, sans-serif"
+  shadcn-display: "'Cal Sans', 'Google Sans Flex', sans-serif"
 ---
 
 # Design System: BoardStudio
 
 ## Overview
 
-**Creative North Star: "The Keyboard Lab"**
+**Creative North Star: Calm, Approachable Keyboard Studio**
 
-The Keyboard Lab is a precise workspace for exploring and refining keyboard
-designs. A neutral desk holds rounded cards around a dominant drawing surface;
-color distinguishes actions, geometry and state. The working character is calm,
-compact and restrained, with independently scrolling dock content and anchored
-canvas controls.
+BoardStudio is a calm, compact, tactile studio for exploring and refining custom
+keyboard designs — the opposite of an intimidating, industrial-grade desktop CAD
+application. A quiet stage puts the keyboard front and center with a single
+collapsible right panel and a lightweight stationary top accordion toolbar.
+Color distinguishes actions, geometry, and state; precision is always available
+when needed without overwhelming the workspace.
 
-Original and shadcn are two Themes, each with light and dark Appearances.
+Both 2D and 3D views are first-class editing surfaces: every editor workspace
+except Case (which is always a centered 3D assembly preview) switches seamlessly
+between 2D and 3D, with 3D visually aligned to 2D and supporting direct layout
+editing with full tool parity.
+
+Original and shadcn are two Themes, each with light and dark Appearances
+(palette refinement is deferred while shell v2 and typography lock down).
 Both use the same shell and control metrics. The shipped Rust/Dioxus components
 and [Tailwind source](web/tailwind.css) are the implementation reference;
 the [theme contract](docs/plans/rust-ui-migration/theme-contract.md) explains
@@ -66,10 +73,10 @@ and Appearances, not an exhaustive palette. The authoritative values are in
 meaning and rationale. A Theme changes colors, fonts, radius, shadows and icon
 stroke, not the shared shell metrics.
 
-| Theme | Character | Sans / monospace | Radius / icon stroke |
+| Theme | Character | UI / Display fonts | Radius / icon stroke |
 | --- | --- | --- | --- |
-| Original (default) | Slate desk, white or charcoal card, blue primary | Source Sans 3 / Source Code Pro | 10px / 1.5 |
-| shadcn | Neutral oklch desk and cards, neutral primary | Inter / system monospace | 0.625rem / 2 |
+| Original (default) | Slate desk, white or charcoal card, blue primary | Google Sans Flex / Cal Sans | 10px / 1.5 |
+| shadcn | Neutral oklch desk and cards, neutral primary | Google Sans Flex / Cal Sans | 0.625rem / 2 |
 
 Appearance is light, dark or system; system follows the browser's color-scheme
 preference. The Settings/Theme menu offers separate Appearance and Theme
@@ -157,60 +164,94 @@ compliance beyond the gated pairs.
 
 ## Typography
 
-Original uses bundled Source Sans 3 for UI text and Source Code Pro for
-measurements and code. shadcn uses bundled Inter Variable and a system monospace
-stack. Font files use `font-display: swap`; provenance and licenses are in
-[the font record](web/assets/fonts/README.md). Body defaults are 16px / 1.45;
-individual components choose their own hierarchy and compact sizes.
+BoardStudio uses **Google Sans Flex** (SIL OFL-1.1) for UI text, controls,
+measurements, keycode labels, ZMK snippets, and 3D key legends — no monospace
+font stack anywhere. Numeric values, coordinates, dimensions, and revision
+numbers use `font-variant-numeric: tabular-nums` so numbers align cleanly
+without shifting into an industrial monospace aesthetic.
 
-**The Measurement Rule.** Keep values and units together, align measurements
-where practical, and keep precise values available alongside direct manipulation.
+**Cal Sans** (SIL OFL-1.1, regular weight `400` with `font-synthesis-weight: none`)
+provides expressive, calm geometric contrast for display titles:
+- Active project selector (`16px`)
+- Project Library heading (`28px`, `23px` on narrowest screens) and card titles (`15px`)
+- Export heading (`30px`, `23px` on narrowest screens)
+- Setup Guide title (`14px`) and Parts identity card (`17px`)
+
+Font files are bundled locally for offline-first builds with `font-display: swap`;
+provenance and licenses are tracked in [the font record](web/assets/fonts/README.md).
+Body defaults are 14px / 1.5; controls and labels typically use 11–12px, and
+brief supporting metadata can use 10px while keeping values attached to their
+units and avoiding clipped labels under text enlargement.
+
+**The Measurement Rule.** Keep values and units together with `tabular-nums`,
+align measurements where practical, and keep precise values available alongside
+direct manipulation.
 
 ## Layout
 
-The viewport is a desk with a 56px borderless header card, a flexible workspace
-card and, in the normal editor, Objects and Inspector docks on either side.
-The footer supplies workspace status and camera controls. The workspace center
-takes the remaining width; dock bodies scroll independently.
+The viewport is a full-bleed studio (`8px` outer inset and gap, `14px` stage
+and panel corners) with **no global topbar**:
+- **Canvas stage (left, dominant):** Full-height drawing and 3D preview area
+  with a **stationary 42px base toolbar** at top and a **single unified bottom
+  canvas dock** at bottom.
+  - **Stage toolbar:** One open tool group at a time, with **Undo and Redo fixed
+    at the right** outside the scrolling group. In **Layout**, opening a tool
+    group (`Select`, `Align`, `Transform`, `Snap`, `View`) reveals its options
+    in a **second, horizontally scrollable shelf** below the 42px base row;
+    non-Layout workspaces use inline horizontal lanes in the 42px row.
+  - **Canvas dock:** One coordinated bottom dock — accordion **Findings** and
+    (in Layout) **Anchor** readout on the left; **`2D | 3D` view mode** (hidden
+    on Case), **Zoom**, and **Fit** controls on the right. Status and viewport
+    controls never sit as independent, competing overlays.
+- **Single collapsible, resizable right panel (`360px` default, full height):**
+  - **Divider:** Supports both pointer drag and keyboard resizing (`Arrow` keys,
+    `Shift+Arrow`, `Home`, `End`); width persists in browser storage.
+  - **Panel Header (4 controls only):** `←` Project Library button, active
+    project selector (Cal Sans `16px`), Settings/Theme popover, and panel
+    collapse control. **No global Search, Command Palette, or `Cmd/Ctrl+K`
+    shortcut** (project search belongs in the Library).
+  - **Workspace Tabs:** `Layout | PCB | Keymap | Keycaps | Case | Parts` with
+    `aria-current="page"`.
+  - **Panel Body (`Objects | Inspect` segmented switcher):** Independently
+    scrolling contextual tree (+ `Add` in Layout/PCB/Keymap/Parts) and
+    Inspector, keeping inactive tab draft owners mounted via `hidden` + `inert`.
+  - **Sticky Panel Footer:** Local Save status (`Saved` / `Saving…` / `Save failed`)
+    beside the primary `Export` action.
 
-### Header and navigation
+### Stage 2D / 3D and shared state
 
-The header contains BoardStudio identity, the Project menu, workspace navigation,
-Search commands, local-save status, Undo/Redo, Settings/Theme and Export.
-Layout, PCB, Keymap, Keycaps, Case and Parts are chosen **in the header**, not
-in Objects; the current choice has `aria-current="page"` and a selected fill.
-Export is a separate action and page. Project actions include opening, naming
-and saving projects. Search opens the Command palette (Ctrl/Cmd+K).
+- Use one relative stage viewport with **mutually exclusive, full-bleed 2D and
+  3D layers** — never rendering 2D and 3D simultaneously. Resize the 3D WebGL
+  canvas and update its camera aspect on reveal and viewport resize, including
+  panel resizing and collapse.
+- **Layout, PCB, Keymap, Keycaps, and Parts** switch seamlessly between 2D and
+  3D. **Case is 3D-only**: hide the `2D | 3D` switch and keep the 3D assembly
+  front and center (no separate 2D stack diagram).
+- In **Layout**, 2D and 3D share one source of truth for geometry, selection,
+  tool state, and anchors. Hover, selection, preview, and apply remain distinct
+  states in both modes; switching modes never drops committed edits; Undo/Redo
+  restores the same geometry and Inspector values in either mode. The selection
+  handle rail stays attached to the visible selection in stage coordinates and
+  opens toward available room rather than covering the dock.
 
-At widths of 1250px and below, the Workbench menu contains workspace navigation,
-Search, history, panel controls when applicable, Theme and Export; the Project
-menu and save status remain in the header. The save label hides at 520px and
-below; the status control remains. The brand text appears from 1600px. The
-project browser hides workspace navigation until a project is open.
+### Narrow screens (`<= 980px`)
 
-### Docks and narrow screens
+Below `980px` the right panel becomes a **resizable, non-modal bottom sheet**
+(`min(45dvh, 400px)` default height, with a horizontal pointer- and
+keyboard-operable resize divider and no backdrop, scroll lock, or focus trap so
+the visible stage remains interactive and reserves space above the sheet):
+- At **`>= 600px` panel width**, `Objects` and `Inspect` sit **side by side**
+  in the sheet.
+- At **`< 600px` panel width**, the sheet uses the `Objects | Inspect`
+  segmented switcher.
+- Inactive tab contents stay mounted (`hidden` + `inert`), preserving active
+  draft owners. The Project Library and Export task screens do not display the
+  workbench panel.
 
-At 980px and wider the Sidenav-based Objects and Inspector are in-flow cards.
-Each can be pinned or collapsed to a 44px rail; opening the rail restores the
-dock. Auto-hide is not offered: a saved legacy auto-hide mode is read as pinned.
-Modes and widths persist per side in browser storage. Objects resizes between
-200–420px and Inspector between 280–480px, further limited by available space.
-Resize handles accept pointer drag, arrow keys, Shift+arrow, Home and End.
-
-Below 980px the regular editor uses one bottom, non-modal Sheet with Objects
-and Inspector tabs and a close control. Header menu controls open the requested
-tab; unavailable panels have disabled tabs. The Sheet is `min(45dvh, 400px)`
-high, with no backdrop, scroll lock or focus trap: the visible canvas remains
-interactive. Inactive tab contents stay mounted but hidden and inert, preserving
-their owners. The project library and Export do not display these docks. The
-setup guide is a separate left-side overlay in place of the normal docks, not a
-tab in the Sheet.
-
-Project → Setup guide opens the guide, whose Project, Layout, Wiring and Case
-sections remain freely navigable. Hide guide returns to the normal tree.
-In Case, Full settings opens the existing mechanical settings in the guide's
-left overlay; Back to guide returns without dismissing it. Guide state is a
-project-scoped browser preference, while completion derives from the document.
+Project → Setup guide opens the guide inside the panel, whose Project, Layout,
+Wiring and Case sections remain freely navigable. Hide guide returns to the
+normal workspace panel. Guide state is a project-scoped browser preference,
+while completion derives from the document.
 
 Objects holds the active workspace's contextual tree and view controls; Layout
 places Add beside its heading. Inspector presents the selected object's edits.
@@ -218,11 +259,8 @@ Visibility controls are view-only. Layout's Canvas visibility is in Objects,
 while Snap stays in the canvas toolbar. PCB, Case and Parts have their own layer
 or assembly visibility controls; Keymap layers are in the Keymap Objects list.
 
-Layout keeps two stationary strips above its canvas: a scope strip and a
-contextual action strip with Align and Transform. The strips are outside the
-transformed drawing and may wrap their controls when space is constrained.
-**The Stationary Controls Rule:** scope and snap controls stay anchored while
-world geometry pans and zooms.
+**The Stationary Controls Rule:** scope, tool, and snap controls stay anchored
+in the stage toolbar while world geometry pans and zooms.
 
 The Case action bar owns geometry readiness and its next action: configure,
 generate, wait/cancel, retry, review errors, or export. Export requires valid captured
@@ -440,20 +478,28 @@ previews use explicit text and a retry or import action instead of a perpetual
 loading state.
 
 Layout canvas chrome keeps fixed screen sizes at every zoom: technical labels
-(dimmed-half, spacing note, part names) draw at 11 px mono, and the anchor
-ring draws at 7 px violet, each mapped from screen pixels to canvas units for
-the current view. The badge label lives outside the canvas in a "Placed from"
-readout at the canvas's bottom left, in 11 px mono violet. Violet is only for
-anchoring — the ring, the tie, the readout and part outlines, with a selected
-part turning accent. Amber is only for keys that move — the field and drag
-previews — and the spacing note. Key hover is a 1.5 px accent stroke over a
-60% selection fill, and solid muted on the dimmed half.
+(dimmed-half, spacing note, part names) draw at 11 px Google Sans Flex with
+`tabular-nums`, and the anchor ring draws at 7 px violet, each mapped from
+screen pixels to canvas units for the current view. The badge label lives
+outside the canvas in a "Placed from" readout at the canvas's bottom left, in
+11 px violet (`tabular-nums`). Violet is only for anchoring — the ring, the tie,
+the readout and part outlines, with a selected part turning accent. Amber is
+only for keys that move — the field and drag previews — and the spacing note.
+Key hover is a 1.5 px accent stroke over a 60% selection fill, and solid muted
+on the dimmed half.
 
 ### Motion and browser surfaces
 
-Shared controls provide brief state feedback, and menus and other transient
-surfaces use component-specific transitions. Preserve reduced-motion handling
-where present and keep canvas interaction immediate.
+The primary motion timing token is `220ms cubic-bezier(.22,1,.36,1)` (`180–240ms`
+for common state changes). The Layout toolbar shelf and selection handle rail
+use a shorter `150ms` ease-in exit. Reserve longer movement for spatial context
+such as camera fits, and keep direct canvas manipulation immediate.
+
+Apply `prefers-reduced-motion` across both CSS and 3D (suppressing nonessential
+slides, pulses, and camera tweening). Closed shelves, inactive tabs, and
+collapsed panels must remain out of the keyboard path (`hidden` + `inert`), and
+coarse-pointer interactions enlarge touch targets (including `44px` targets on
+the selection handle rail).
 
 ## Do's and Don'ts
 
@@ -475,8 +521,10 @@ where present and keep canvas interaction immediate.
 
 ### Workbench typography and motion
 
-Use the active Theme's sans and monospace stacks. Keep values legible, preserve
-browser zoom, and avoid making canvas interaction depend on animation.
+Use Google Sans Flex (`tabular-nums` for numeric values) for UI text and
+measurements, and Cal Sans for expressive display headings — no monospace stack.
+Keep values legible, preserve browser zoom, and avoid making canvas interaction
+depend on animation.
 
 ### Workbench controls and review
 

@@ -8,23 +8,15 @@ web
 
 ## Users
 
-Experienced keyboard designers working with keyboard components, layouts,
-KiCad, and CAD tools. They need precise control and fast iteration without
-routine tasks being buried among rarely useful settings.
+Keyboard makers, enthusiasts, and designers of all skill levels — from someone designing their first custom split or macro pad to experienced builders exporting to KiCad, CAD tools, and firmware. They want a calm, approachable, tactile studio where experimenting feels effortless, without intimidating industrial CAD clutter or routine tasks buried in specialist menus.
 
 ## Product Purpose
 
-BoardStudio is a visual design workbench for arranging keys and components,
-deriving board and case geometry, authoring keymaps, and exporting coherent
-artifacts for downstream work. Success means a designer can iterate on a layout, understand its effect on
-the board and case, and carry a consistent design into KiCad, CAD tools, and firmware builds.
+BoardStudio is a visual, approachable design studio for shaping custom keyboards — arranging keys and components in 2D or 3D, deriving board and case geometry, authoring keymaps and keycaps, and exporting coherent artifacts for downstream fabrication. Success means anyone can iterate smoothly on a keyboard design, immediately see its physical effect on the board and case, and carry a consistent design into KiCad, 3D printing/CNC, and firmware builds.
 
 ## Positioning
 
-Direct manipulation works alongside parametric matrices, constraints, and shared
-geometry. The same resolved board contours feed the layout preview, PCB edges,
-outline exports, and case construction. Visual editing and generated geometry
-are parts of one workflow.
+Effortless direct manipulation in both 2D and 3D works alongside parametric matrices, constraints, and shared geometry. The same resolved board contours feed the layout preview, PCB edges, outline exports, and case construction. Visual editing and generated geometry are parts of one calm, unified studio — never an intimidating industrial desktop CAD interface.
 
 ## Operating Context
 
