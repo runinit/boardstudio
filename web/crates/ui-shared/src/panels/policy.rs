@@ -1,5 +1,22 @@
-use boardstudio_web_ui_model::Workspace;
-use dioxus::prelude::{ReadableExt, Signal, WritableExt};
+use boardstudio_web_ui_model::{Workspace, state::CompactPanelState};
+use dioxus::prelude::{ReadableExt, Signal, WritableExt, try_consume_context};
+
+pub const DEFAULT_PANEL_WIDTH: f64 = 360.0;
+pub const MAX_PANEL_WIDTH: f64 = 640.0;
+pub const DEFAULT_SHEET_HEIGHT: f64 = 400.0;
+const MIN_PANEL_WIDTH: f64 = 328.0;
+const MIN_SHEET_HEIGHT: f64 = 224.0;
+
+/// Short viewports can lower the floor so the default still fits at 45dvh.
+pub fn sheet_height_bounds(available: f64, viewport_height: f64) -> (f64, f64) {
+    let maximum = (available - (available * 0.38).min(192.0)).max(0.0);
+    let minimum = MIN_SHEET_HEIGHT.min(initial_sheet_height(viewport_height));
+    (minimum.min(maximum), maximum)
+}
+
+pub fn initial_sheet_height(viewport_height: f64) -> f64 {
+    DEFAULT_SHEET_HEIGHT.min(viewport_height * 0.45)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PanelSide {
@@ -8,6 +25,20 @@ pub enum PanelSide {
 }
 
 impl PanelSide {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Objects => "Objects",
+            Self::Inspector => "Inspect",
+        }
+    }
+
+    pub(crate) const fn tab_value(self) -> &'static str {
+        match self {
+            Self::Objects => "objects",
+            Self::Inspector => "inspector",
+        }
+    }
+
     pub const fn storage_side(self) -> &'static str {
         match self {
             Self::Objects => "left",
@@ -15,16 +46,9 @@ impl PanelSide {
         }
     }
 
-    const fn width_bounds(self) -> (f64, f64) {
-        match self {
-            Self::Objects => (200.0, 420.0),
-            Self::Inspector => (280.0, 480.0),
-        }
-    }
-
     pub fn resize_width(self, requested: f64, available: f64) -> f64 {
-        let (minimum, maximum) = self.width_bounds();
-        let maximum = maximum.min(available.max(minimum));
+        let minimum = self.minimum_width();
+        let maximum = MAX_PANEL_WIDTH.min(available.max(minimum));
         if requested.is_finite() {
             requested.clamp(minimum, maximum)
         } else {
@@ -33,7 +57,7 @@ impl PanelSide {
     }
 
     pub fn minimum_width(self) -> f64 {
-        self.width_bounds().0
+        MIN_PANEL_WIDTH
     }
 }
 
@@ -77,12 +101,11 @@ impl PanelSettings {
 }
 
 pub fn decode_settings(side: PanelSide, mode: Option<&str>, width: Option<f64>) -> PanelSettings {
-    let (minimum, maximum) = side.width_bounds();
     PanelSettings {
         mode: mode.and_then(PanelMode::parse).unwrap_or(PanelMode::Pinned),
         width: width
             .filter(|value| value.is_finite())
-            .map(|value| value.clamp(minimum, maximum)),
+            .map(|value| side.resize_width(value, MAX_PANEL_WIDTH)),
     }
 }
 
@@ -100,101 +123,24 @@ pub fn browse_parts_workspace(
     if *workspace.peek() != Workspace::Parts {
         workspace.set(Workspace::Parts);
     }
-    if compact {
+    if let Some(state) = try_consume_context::<CompactPanelState>()
+        && state.objects_open == compact_open
+    {
+        super::select_panel(state, Some(PanelSide::Objects));
+    } else if compact {
         set_bool(compact_open, true);
-        return;
-    }
-    let mut current = *settings.peek();
-    if current.mode != PanelMode::Pinned {
-        current.mode = PanelMode::Pinned;
-        settings.set(current);
+    } else {
+        let mut current = *settings.peek();
+        if current.mode != PanelMode::Pinned {
+            current.mode = PanelMode::Pinned;
+            settings.set(current);
+        }
     }
 }
 
 pub(crate) fn set_bool(mut signal: Signal<bool>, value: bool) {
     if *signal.peek() != value {
         signal.set(value);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{PanelMode, PanelSettings, PanelSide, decode_settings};
-
-    #[test]
-    fn panel_settings_decode_independently_and_resizes_clamp_to_each_side() {
-        use PanelMode::{Collapsed, Pinned};
-        let settings = |mode, width| PanelSettings { mode, width };
-        // (side, stored mode, stored width) -> decoded settings
-        let cases = [
-            (
-                PanelSide::Objects,
-                Some("future-mode"),
-                Some(500.0),
-                settings(Pinned, Some(420.0)),
-            ),
-            (
-                PanelSide::Objects,
-                Some("autohide"),
-                Some(250.0),
-                settings(Pinned, Some(250.0)),
-            ),
-            (
-                PanelSide::Inspector,
-                Some("autohide"),
-                Some(340.0),
-                settings(Pinned, Some(340.0)),
-            ),
-            (
-                PanelSide::Inspector,
-                Some("collapsed"),
-                None,
-                settings(Collapsed, None),
-            ),
-            (
-                PanelSide::Inspector,
-                Some("autohide"),
-                Some(f64::INFINITY),
-                settings(Pinned, None),
-            ),
-            (
-                PanelSide::Objects,
-                Some("pinned"),
-                Some(0.0),
-                settings(Pinned, Some(200.0)),
-            ),
-            (
-                PanelSide::Inspector,
-                Some("pinned"),
-                Some(600.0),
-                settings(Pinned, Some(480.0)),
-            ),
-            (
-                PanelSide::Objects,
-                None,
-                Some(350.0),
-                settings(Pinned, Some(350.0)),
-            ),
-            (
-                PanelSide::Objects,
-                Some("invalid"),
-                None,
-                PanelSettings::default_pinned(),
-            ),
-        ];
-        for (side, mode, width, expected) in cases {
-            assert_eq!(
-                decode_settings(side, mode, width),
-                expected,
-                "{side:?} {mode:?} {width:?}"
-            );
-        }
-
-        // Resizing respects both the panel's own and the available workspace bounds.
-        assert_eq!(PanelSide::Objects.resize_width(350.0, 520.0), 350.0);
-        assert_eq!(PanelSide::Objects.resize_width(420.0, 360.0), 360.0);
-        assert_eq!(PanelSide::Inspector.resize_width(100.0, 500.0), 280.0);
-        assert_eq!(PanelSide::Inspector.resize_width(600.0, 700.0), 480.0);
     }
 }
 

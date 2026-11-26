@@ -1,18 +1,19 @@
 use crate::ui::{
     button::{Button, ButtonVariant},
+    icons::ChevronDown,
     popover::{Popover, PopoverContent, PopoverTrigger},
-    sheet::{Sheet, SheetClose, SheetContent, SheetDirection},
-    sidenav::Sidenav,
+    sidenav::{PanelResizeHandle, ResizeEdge},
     tabs::{Tabs, TabsList, TabsTrigger},
 };
 use boardstudio_web_ui_model::{Workspace, state::CompactPanelState};
 use dioxus::prelude::*;
-pub use policy::{PanelMode, PanelSettings, PanelSide, browse_parts_workspace};
-use policy::{decode_settings, set_bool};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
+pub use policy::{
+    DEFAULT_PANEL_WIDTH, PanelMode, PanelSettings, PanelSide, browse_parts_workspace,
 };
+use policy::{
+    MAX_PANEL_WIDTH, decode_settings, initial_sheet_height, set_bool, sheet_height_bounds,
+};
+use std::{cell::Cell, rc::Rc};
 
 use crate::dom;
 
@@ -21,7 +22,7 @@ mod policy;
 #[derive(Clone, Copy)]
 pub struct RequestedWorkspacePanel(pub Signal<Option<Workspace>>);
 
-/// Project-scoped persisted settings for the Objects and Inspector dock panels.
+/// Compatibility settings accepted by workspace panel reveal actions.
 #[derive(Clone, Copy)]
 pub struct WorkspacePanelSettings {
     pub objects: Signal<PanelSettings>,
@@ -34,11 +35,9 @@ pub fn is_compact_viewport() -> bool {
 
 pub fn pin_inspector_on_desktop(mut settings: Signal<PanelSettings>) {
     if !is_compact_viewport() {
-        let mut cur = settings();
-        if cur.mode != PanelMode::Pinned {
-            cur.mode = PanelMode::Pinned;
-            settings.set(cur);
-        }
+        let mut current = *settings.peek();
+        current.mode = PanelMode::Pinned;
+        settings.set(current);
     }
 }
 
@@ -62,21 +61,83 @@ pub fn apply_workspace_panel_defaults(
     }
 }
 
-/// Header controls use the App-owned compact panel signals.
+/// Optional shell chrome for the mounted workspace panel.
+#[derive(Clone)]
+pub struct RightPanelChrome {
+    pub header: fn(EventHandler<()>) -> Element,
+    pub tabs: Element,
+    pub footer: Element,
+}
+
+/// One set of panel dimensions for the whole workbench session.
+#[derive(Clone, Copy)]
+pub struct RightPanelDimensions {
+    pub desktop: Signal<PanelSettings>,
+    pub sheet_height: Signal<Option<f64>>,
+}
+
+/// Adapt legacy pin requests to the same reveal signals used by workspace actions.
+pub fn use_workspace_panel_settings(state: CompactPanelState) -> WorkspacePanelSettings {
+    WorkspacePanelSettings {
+        objects: use_panel_reveal(state, PanelSide::Objects),
+        inspector: use_panel_reveal(state, PanelSide::Inspector),
+    }
+}
+
+fn use_panel_reveal(state: CompactPanelState, side: PanelSide) -> Signal<PanelSettings> {
+    let mut request = use_signal(|| PanelSettings {
+        mode: PanelMode::Collapsed,
+        width: None,
+    });
+    use_effect(move || {
+        if request().mode == PanelMode::Pinned {
+            select_panel(state, Some(side));
+            request.with_mut(|value| value.mode = PanelMode::Collapsed);
+        }
+    });
+    request
+}
+
+pub fn select_panel(state: CompactPanelState, side: Option<PanelSide>) {
+    set_bool(state.objects_open, side == Some(PanelSide::Objects));
+    set_bool(state.inspector_open, side == Some(PanelSide::Inspector));
+}
+
+fn requested_side(objects: bool, inspector: bool, last: PanelSide) -> Option<PanelSide> {
+    match (objects, inspector) {
+        (false, false) => None,
+        (true, false) => Some(PanelSide::Objects),
+        (false, true) => Some(PanelSide::Inspector),
+        // A workspace can reveal its pane by setting only its own signal.
+        (true, true) => Some(match last {
+            PanelSide::Objects => PanelSide::Inspector,
+            PanelSide::Inspector => PanelSide::Objects,
+        }),
+    }
+}
+
+/// Compatibility entry point for callers that provide their own panel shortcuts.
 #[component]
 pub fn CompactPanelControls() -> Element {
     let state = use_context::<CompactPanelState>();
-    let compact = use_compact_viewport();
+    let viewport = use_viewport_size();
     rsx! {
-        if compact() {
+        if viewport().0 < 980.0 {
             nav { class: "dock-controls", aria_label: "Panel visibility",
-                for (side, label) in [(PanelSide::Objects, "Objects"), (PanelSide::Inspector, "Inspector")] {
+                for side in [PanelSide::Objects, PanelSide::Inspector] {
                     Button {
-                        id: toggle_id(side), variant: ButtonVariant::Ghost, aria_label: label,
+                        id: if side == PanelSide::Objects { "objects-sheet-toggle" } else { "inspector-sheet-toggle" },
+                        variant: ButtonVariant::Ghost, aria_label: side.label(),
                         aria_expanded: match side { PanelSide::Objects => (state.objects_open)(), PanelSide::Inspector => (state.inspector_open)() },
-                        aria_haspopup: "dialog", aria_controls: "workspace-panel-sheet",
-                        onclick: move |_| toggle_compact_panel(state, side),
-                        "{label}"
+                        aria_controls: "workspace-panel-sheet",
+                        onclick: move |_| {
+                            let already_open = match side {
+                                PanelSide::Objects => *state.objects_open.peek(),
+                                PanelSide::Inspector => *state.inspector_open.peek(),
+                            };
+                            select_panel(state, (!already_open).then_some(side));
+                        },
+                        "{side.label()}"
                     }
                 }
             }
@@ -84,126 +145,178 @@ pub fn CompactPanelControls() -> Element {
     }
 }
 
-// A mobile menu can close/unmount its opener while the Sheet stays open.
-fn focus_return_candidates() -> Vec<dom::Element> {
-    let Some(active) = dom::document_active_element() else {
-        return Vec::new();
-    };
-    let mut candidates = vec![active.clone()];
-    if let Some(content) = dom::closest(&active, "[role=dialog]")
-        && !dom::id(&content).is_empty()
-    {
-        let content_id = dom::id(&content);
-        for control in dom::query_all("[aria-controls]") {
-            if dom::get_attribute(&control, "aria-controls")
-                .is_some_and(|ids| ids.split_whitespace().any(|id| id == content_id))
-            {
-                candidates.push(control);
-            }
-        }
-    }
-    candidates
-}
-
-fn focus_target_available(target: &dom::Element) -> bool {
-    dom::client_rect(target).is_some_and(|(_, _, width, height)| width > 0.0 && height > 0.0)
-        && dom::is_connected(target)
-        && dom::closest(target, "[hidden], [inert], [aria-hidden=true]").is_none()
-        && dom::is_visible(target)
-}
-
-fn toggle_compact_panel(state: CompactPanelState, side: PanelSide) {
-    let was_open = match side {
-        PanelSide::Objects => (state.objects_open)(),
-        PanelSide::Inspector => (state.inspector_open)(),
-    };
-    set_bool(state.objects_open, side == PanelSide::Objects && !was_open);
-    set_bool(
-        state.inspector_open,
-        side == PanelSide::Inspector && !was_open,
-    );
-}
-
-/// Canvas stays in the same child position while only the dock presentation changes.
 #[component]
 pub fn DockLayout(
     objects: Option<Element>,
     inspector: Option<Element>,
+    #[props(default)] guide: Option<Element>,
     children: Element,
 ) -> Element {
     let state = use_context::<CompactPanelState>();
-    let compact = use_compact_viewport();
-    let mut sheet_open = use_signal(|| false);
-    let requested_before = use_hook(|| Rc::new(std::cell::Cell::new(false)));
-    let opener = use_hook(|| Rc::new(RefCell::new(Vec::<dom::Element>::new())));
-    let has_panels = objects.is_some() || inspector.is_some();
-    use_effect(use_reactive((&has_panels,), move |(has_panels,)| {
-        let open = sheet_open();
-        let requested =
-            has_panels && compact() && ((state.objects_open)() || (state.inspector_open)());
-        let was_requested = requested_before.replace(requested);
-        if requested != was_requested {
-            if requested {
-                *opener.borrow_mut() = focus_return_candidates();
-            } else {
-                let active = dom::document_active_element();
-                let inside = active.as_ref().is_none_or(|active| {
-                    dom::tag_name(active) == "BODY"
-                        || dom::closest(active, "[role=dialog]")
-                            .is_some_and(|dialog| dom::id(&dialog) == "workspace-panel-sheet")
-                });
-                if (!open || inside)
-                    && let Some(target) = opener
-                        .borrow()
-                        .iter()
-                        .find(|target| focus_target_available(target))
-                {
-                    dom::focus(target);
-                }
-                opener.borrow_mut().clear();
+    let chrome = try_use_context::<RightPanelChrome>();
+    let dimensions = try_use_context::<RightPanelDimensions>();
+    let fallback_width = use_signal(PanelSettings::default_pinned);
+    let fallback_height = use_signal(|| None);
+    let mut dimensions = dimensions.unwrap_or(RightPanelDimensions {
+        desktop: fallback_width,
+        sheet_height: fallback_height,
+    });
+    let viewport = use_viewport_size();
+    let (viewport_width, viewport_height) = viewport();
+    let mut desk_size = use_signal(|| None);
+    let mut desk_observer = use_signal(|| None::<dom::ResizeObserver>);
+    let (desk_width, desk_height) = desk_size().unwrap_or((viewport_width, viewport_height));
+    let narrow = viewport_width < 980.0;
+    // The sheet spans the measured desk minus its two 8px insets.
+    let split = narrow && desk_width >= 616.0 && objects.is_some() && inspector.is_some();
+    let mut last = use_signal(|| PanelSide::Objects);
+    let active = requested_side(
+        (state.objects_open)(),
+        (state.inspector_open)(),
+        *last.peek(),
+    );
+    use_effect(move || {
+        let objects = (state.objects_open)();
+        let inspector = (state.inspector_open)();
+        let previous = *last.peek();
+        if let Some(side) = requested_side(objects, inspector, previous) {
+            if objects && inspector {
+                select_panel(state, Some(side));
             }
-            sheet_open.set(requested);
-        } else if requested && !open {
-            set_bool(state.objects_open, false);
-            set_bool(state.inspector_open, false);
-        }
-    }));
-    let active_tab = use_memo(move || {
-        if (state.inspector_open)() {
-            Some("inspector".to_owned())
-        } else {
-            Some("objects".to_owned())
+            if side != previous {
+                last.set(side);
+            }
         }
     });
+    let open = active.is_some();
+    let mut preview = use_signal(|| None::<(bool, f64)>);
+    use_effect(use_reactive((&narrow, &open), move |_| preview.set(None)));
+    let visible_preview = preview()
+        .filter(|(axis, _)| *axis == narrow)
+        .map(|(_, size)| size);
+    let side = PanelSide::Inspector;
+    let (min, max, preferred) = if narrow {
+        let (min, max) = sheet_height_bounds(desk_height - 24.0, viewport_height);
+        (
+            min,
+            max,
+            (dimensions.sheet_height)().unwrap_or(initial_sheet_height(viewport_height)),
+        )
+    } else {
+        (
+            side.minimum_width(),
+            MAX_PANEL_WIDTH,
+            (dimensions.desktop)().width.unwrap_or(DEFAULT_PANEL_WIDTH),
+        )
+    };
+    let size = visible_preview.unwrap_or(preferred).clamp(min, max);
+    let collapse = use_callback(move |()| {
+        select_panel(state, None);
+        dom::request_frame(|| focus_element("workspace-panel-expand"));
+    });
+    let guide_active = guide.is_some();
+    let shown = match active.unwrap_or(*last.peek()) {
+        PanelSide::Objects if objects.is_none() => PanelSide::Inspector,
+        PanelSide::Inspector if inspector.is_none() => PanelSide::Objects,
+        side => side,
+    };
     rsx! {
-        {children}
-        Sheet { open: sheet_open, id: "workspace-panel-sheet",
-            SheetContent { direction: SheetDirection::Bottom, aria_label: "Workspace panels", aria_describedby: "workspace-panel-description", class: "dock-sheet",
-                keep_mounted: true, inline: !compact(),
-                p { id: "workspace-panel-description", class: "sr-only", hidden: !compact(), "Objects and Inspector settings. The canvas remains interactive." }
-                div { class: "dock-sheet-heading",
-                    Tabs { value: active_tab, horizontal: true, class: "dock-tabs",
-                        on_value_change: move |value: String| {
-                            set_bool(state.objects_open, value == "objects");
-                            set_bool(state.inspector_open, value == "inspector");
-                        },
-                        TabsList { aria_label: "Workspace panels", hidden: !compact(), inert: (!compact()).then_some(""),
-                            TabsTrigger { id: "workspace-objects-tab", value: "objects", index: 0usize, disabled: objects.is_none(), aria_controls: "workspace-objects-content", "Objects" }
-                            TabsTrigger { id: "workspace-inspector-tab", value: "inspector", index: 1usize, disabled: inspector.is_none(), aria_controls: "workspace-inspector-content", "Inspector" }
+        div { class: "dock-desk", "data-narrow": narrow,
+            style: "--workspace-panel-size: {size}px",
+            onmounted: move |event| {
+                if let Some(element) = dom::mounted_element(&event.data()) {
+                    desk_observer.set(dom::observe_size(&element, move |width, height| {
+                        // A Library visit hides the editor while leaving the workspace mounted.
+                        if width > 0.0 && height > 0.0 && *desk_size.peek() != Some((width, height)) {
+                            desk_size.set(Some((width, height)));
                         }
-                        // The primitive's TabContent unmounts inactive domain owners.
-                        for (side, label, content) in [("objects", "Objects", objects), ("inspector", "Inspector", inspector)] {
-                            div { key: "{side}", class: "dock-tab-panel", id: "workspace-{side}-content",
-                                role: compact().then_some("tabpanel"), aria_label: compact().then_some(label),
-                                aria_labelledby: compact().then_some(format!("workspace-{side}-tab")),
-                                tabindex: compact().then_some(0),
-                                hidden: compact() && active_tab().as_deref() != Some(side),
-                                inert: (compact() && active_tab().as_deref() != Some(side)).then_some(""),
-                                {content}
+                    }));
+                }
+            },
+            {children}
+            if !open {
+                Button {
+                    id: "workspace-panel-expand", class: "workspace-panel-expand", variant: ButtonVariant::Secondary,
+                    aria_label: "Expand workspace panel", aria_controls: "workspace-panel-sheet", aria_expanded: false,
+                    onclick: move |_| {
+                        select_panel(state, Some(last()));
+                        dom::request_frame(|| focus_element("workspace-panel-collapse"));
+                    },
+                    ChevronDown { class: if narrow { "rotate-180" } else { "rotate-90" } }
+                }
+            }
+            div { class: "workspace-panel-track", "data-open": open,
+                if open {
+                    PanelResizeHandle {
+                        key: "{narrow}", edge: if narrow { ResizeEdge::Top } else { ResizeEdge::Left },
+                        controls: "workspace-panel-sheet", label: "Resize workspace panel", size, min, max,
+                        on_preview: move |next: Option<f64>| preview.set(next.map(|size| (narrow, size))),
+                        on_commit: move |next| {
+                            if narrow {
+                                dimensions.sheet_height.set(Some(next));
+                            } else {
+                                dimensions.desktop.with_mut(|settings| settings.width = Some(next));
                             }
+                        },
+                    }
+                }
+                aside {
+                    class: "workspace-right-panel", id: "workspace-panel-sheet",
+                    "data-state": if open { "open" } else { "closed" },
+                    role: if narrow { "dialog" } else { "complementary" },
+                    aria_label: "Workspace panel", aria_modal: narrow.then_some("false"),
+                    hidden: !open, inert: (!open).then_some(""),
+                    onkeydown: move |event: KeyboardEvent| {
+                        if narrow && event.key() == Key::Escape {
+                            event.prevent_default();
+                            collapse.call(());
+                        }
+                    },
+                    if let Some(chrome) = &chrome {
+                        {(chrome.header)(collapse)}
+                        {chrome.tabs.clone()}
+                    } else {
+                        header { class: "workspace-panel-header",
+                            Button { id: "workspace-panel-collapse", variant: ButtonVariant::Ghost,
+                                aria_label: "Collapse workspace panel", onclick: move |_| collapse.call(()), ChevronDown { class: if narrow { "" } else { "-rotate-90" } } }
                         }
                     }
-                    div { class: "dock-sheet-close", hidden: !compact(), inert: (!compact()).then_some(""), SheetClose { "Close panels" } }
+                    Tabs { value: Some(shown.tab_value().to_owned()), horizontal: true, class: "workspace-panel-body",
+                        on_value_change: move |value: String| {
+                            select_panel(state, Some(if value == "objects" { PanelSide::Objects } else { PanelSide::Inspector }));
+                        },
+                        div { class: "workspace-panel-switcher", hidden: split || guide_active,
+                            TabsList { aria_label: "Panel section",
+                                for (index, side, disabled) in [
+                                    (0usize, PanelSide::Objects, objects.is_none()),
+                                    (1usize, PanelSide::Inspector, inspector.is_none()),
+                                ] {
+                                    TabsTrigger { id: "workspace-{side.tab_value()}-tab", value: side.tab_value(), index, disabled,
+                                        aria_controls: "workspace-{side.tab_value()}-content", "{side.label()}" }
+                                }
+                            }
+                        }
+                        div { class: "workspace-panel-columns", "data-split": split, hidden: guide_active, inert: guide_active.then_some(""),
+                            // TabContent unmounts its child. These wrappers retain local workspace drafts.
+                            for (side, content) in [(PanelSide::Objects, objects), (PanelSide::Inspector, inspector)] {
+                                div { key: "{side.tab_value()}", class: "workspace-panel-column",
+                                    id: "workspace-{side.tab_value()}-content",
+                                    role: (!split).then_some("tabpanel"),
+                                    aria_labelledby: (!split).then_some(format!("workspace-{}-tab", side.tab_value())),
+                                    tabindex: (!split).then_some(0),
+                                    hidden: !split && shown != side,
+                                    inert: (!split && shown != side).then_some(""),
+                                    {content}
+                                }
+                            }
+                        }
+                        if let Some(guide) = guide {
+                            div { class: "workspace-panel-guide", {guide} }
+                        }
+                    }
+                    if let Some(chrome) = &chrome {
+                        {chrome.footer.clone()}
+                    }
                 }
             }
         }
@@ -322,15 +435,21 @@ pub fn ObjectsPanel(
     header_action: Option<Element>,
     children: Element,
 ) -> Element {
+    let _ = (compact_open, settings);
     let options = crate::object_options::use_object_options();
-    panel_frame(
-        PanelSide::Objects,
-        compact_open,
-        settings,
-        children,
-        Some(options),
-        header_action,
-    )
+    rsx! {
+        section { id: "m1-objects-panel", class: "dock-pane", aria_label: "Objects",
+            header { class: "dock-heading",
+                h2 { "Objects" }
+                Popover { is_modal: false, class: "dock-options",
+                    PopoverTrigger { aria_label: "Objects options", "Options" }
+                    PopoverContent { aria_label: "Objects panel options", {options} }
+                }
+            }
+            {header_action}
+            div { id: "m1-objects-panel-content", class: "dock-body", {children} }
+        }
+    }
 }
 
 #[component]
@@ -339,122 +458,12 @@ pub fn InspectorPanel(
     settings: Signal<PanelSettings>,
     children: Element,
 ) -> Element {
-    let body = rsx! { div { class: "flex-1 min-w-0 min-h-0 overflow-auto overscroll-contain max-[760px]:overflow-visible max-[760px]:overscroll-auto", {children} } };
-    panel_frame(
-        PanelSide::Inspector,
-        compact_open,
-        settings,
-        body,
-        None,
-        None,
-    )
-}
-
-fn panel_frame(
-    side: PanelSide,
-    _compact_open: Signal<bool>,
-    settings: Signal<PanelSettings>,
-    children: Element,
-    options: Option<Element>,
-    header_action: Option<Element>,
-) -> Element {
-    let viewport = use_viewport_width();
-    let compact = viewport() < 980.0;
-    let available = use_memo(move || {
-        (viewport() - 312.0)
-            * if side == PanelSide::Objects {
-                0.45
-            } else {
-                0.55
-            }
-    });
-    let label = if side == PanelSide::Objects {
-        "Objects"
-    } else {
-        "Inspector"
-    };
-    let action = if side == PanelSide::Objects {
-        "objects"
-    } else {
-        "inspector"
-    };
-    let mut focus_rail = use_signal(|| false);
-    let mut options_open = use_signal(|| false);
-    use_effect(move || {
-        if focus_rail() {
-            focus_rail.set(false);
-            focus_element(if settings().mode == PanelMode::Collapsed {
-                rail_id(side)
-            } else {
-                collapse_id(side)
-            });
-        }
-    });
-    let content = rsx! {
-        div { class: "dock-pane", "data-side": side.storage_side(),
-            header { class: "dock-heading",
-                h2 { "{label}" }
-                if let Some(options) = options {
-                    Popover { is_modal: false, class: "dock-options", open: options_open(), on_open_change: move |open| options_open.set(open),
-                        PopoverTrigger { aria_label: "Objects options", aria_expanded: options_open(), aria_haspopup: "dialog", "Options" }
-                        PopoverContent { aria_label: "Objects panel options", {options} }
-                    }
-                }
-                if !compact {
-                    Button { id: collapse_id(side), variant: ButtonVariant::Ghost, aria_label: "Collapse {action}",
-                        onclick: move |_| { set_panel_mode(settings, PanelMode::Collapsed); focus_rail.set(true); },
-                        "Collapse"
-                    }
-                }
-            }
-            {header_action}
-            div { class: "dock-body", id: match side { PanelSide::Objects => "m1-objects-panel-content", PanelSide::Inspector => "m1-inspector-panel-content" }, {children} }
-        }
-    };
-    let collapsed = !compact && settings().mode == PanelMode::Collapsed;
+    let _ = (compact_open, settings);
     rsx! {
-        div { class: "dock-slot", id: match side { PanelSide::Objects => "m1-objects-panel", PanelSide::Inspector => "m1-inspector-panel" },
-            "data-side": side.storage_side(), "data-mode": settings().mode.as_str(), aria_hidden: "false",
-            if collapsed {
-                div { class: "dock-rail",
-                    Button { id: rail_id(side), variant: ButtonVariant::Ghost, aria_label: "Show {action}",
-                        onclick: move |_| { set_panel_mode(settings, PanelMode::Pinned); focus_rail.set(true); }, "{label}"
-                    }
-                }
-            }
-            div { class: "dock-mount", hidden: collapsed, inert: collapsed.then_some(""),
-                Sidenav { side, settings, aria_label: label, available_width: available, class: "workbench-dock", {content} }
-            }
+        section { id: "m1-inspector-panel", class: "dock-pane", aria_label: "Inspector",
+            header { class: "dock-heading", h2 { "Inspect" } }
+            div { id: "m1-inspector-panel-content", class: "dock-body dock-inspector", {children} }
         }
-    }
-}
-
-fn set_panel_mode(mut settings: Signal<PanelSettings>, mode: PanelMode) {
-    let mut next = *settings.peek();
-    if next.mode != mode {
-        next.mode = mode;
-        settings.set(next);
-    }
-}
-
-fn collapse_id(side: PanelSide) -> &'static str {
-    match side {
-        PanelSide::Objects => "objects-dock-collapse",
-        PanelSide::Inspector => "inspector-dock-collapse",
-    }
-}
-
-fn rail_id(side: PanelSide) -> &'static str {
-    match side {
-        PanelSide::Objects => "objects-dock-rail",
-        PanelSide::Inspector => "inspector-dock-rail",
-    }
-}
-
-fn toggle_id(side: PanelSide) -> &'static str {
-    match side {
-        PanelSide::Objects => "objects-sheet-toggle",
-        PanelSide::Inspector => "inspector-sheet-toggle",
     }
 }
 
@@ -464,22 +473,66 @@ fn focus_element(id: &str) {
     }
 }
 
-fn use_viewport_width() -> Signal<f64> {
-    let read_width = || {
-        dom::viewport_size()
-            .map(|(width, _)| width)
-            .unwrap_or(1280.0)
-    };
-    let mut width = use_signal(read_width);
+fn use_viewport_size() -> Signal<(f64, f64)> {
+    let read_size = || dom::viewport_size().unwrap_or((1280.0, 800.0));
+    let mut size = use_signal(read_size);
     let _resize_guard = use_hook(|| {
         Rc::new(dom::listen_window("resize", false, move |_| {
-            width.set(read_width())
+            size.set(read_size());
         }))
     });
-    width
+    size
 }
 
-fn use_compact_viewport() -> Memo<bool> {
-    let width = use_viewport_width();
-    use_memo(move || width() < 980.0)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Fixture = (Rc<Cell<Option<CompactPanelState>>>, Rc<Cell<usize>>);
+
+    fn panel_fixture((signals, dropped): Fixture) -> Element {
+        let state = CompactPanelState {
+            objects_open: use_signal(|| true),
+            inspector_open: use_signal(|| false),
+        };
+        signals.set(Some(state));
+        use_context_provider(|| state);
+        rsx! {
+            DockLayout {
+                objects: Some(rsx! { DraftOwner { dropped: dropped.clone() } }),
+                inspector: Some(rsx! { DraftOwner { dropped } }),
+                div { "Canvas" }
+            }
+        }
+    }
+
+    #[component]
+    fn DraftOwner(dropped: Rc<Cell<usize>>) -> Element {
+        use_drop(move || dropped.set(dropped.get() + 1));
+        rsx! { input { value: "draft" } }
+    }
+
+    #[test]
+    fn switching_and_collapsing_the_panel_preserve_both_pane_owners() {
+        let signals = Rc::new(Cell::new(None));
+        let dropped = Rc::new(Cell::new(0));
+        let mut dom = VirtualDom::new_with_props(panel_fixture, (signals.clone(), dropped.clone()));
+        dom.rebuild_in_place();
+        let state = signals.get().expect("panel fixture signals");
+        for side in [Some(PanelSide::Inspector), None, Some(PanelSide::Objects)] {
+            select_panel(state, side);
+            dom.render_immediate_to_vec();
+            assert_eq!(dropped.get(), 0, "pane replaced while showing {side:?}");
+        }
+        drop(dom);
+        assert_eq!(dropped.get(), 2, "both draft owners had mounted");
+    }
+
+    #[test]
+    fn reveal_from_either_workspace_signal_replaces_the_active_pane() {
+        use PanelSide::{Inspector, Objects};
+        assert_eq!(requested_side(true, true, Inspector), Some(Objects));
+        assert_eq!(requested_side(true, true, Objects), Some(Inspector));
+        assert_eq!(requested_side(false, false, Inspector), None);
+    }
 }

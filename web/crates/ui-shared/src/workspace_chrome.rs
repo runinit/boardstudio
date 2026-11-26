@@ -5,9 +5,7 @@
 //! `canvas`, `layers`, `status`, plus optional header/overlay slots).
 use crate::findings_inspector::{FindingNavigator, LayoutFindingsInspector};
 use crate::layer_dock::LayerDockOutlet;
-use crate::panels::{
-    DockLayout, InspectorPanel, ObjectsPanel, WorkspacePanelSettings, is_compact_viewport,
-};
+use crate::panels::{DockLayout, InspectorPanel, ObjectsPanel, WorkspacePanelSettings};
 use crate::ui::toolbar::{Toolbar, ToolbarButton};
 use boardstudio_web_ui_model::{
     Workspace,
@@ -25,23 +23,6 @@ pub struct ChromeGuideSlots {
     pub panel: Option<Element>,
     pub project_preview: Option<Element>,
     pub empty_board: Option<Element>,
-}
-
-fn canvas_focus_handler(
-    mut objects_open: Signal<bool>,
-    mut inspect_open: Signal<bool>,
-    workspace: Signal<Workspace>,
-) -> impl FnMut(FocusEvent) + Clone + 'static {
-    move |_| {
-        if workspace() == Workspace::Case && is_compact_viewport() {
-            if objects_open() {
-                objects_open.set(false);
-            }
-            if inspect_open() {
-                inspect_open.set(false);
-            }
-        }
-    }
 }
 
 #[component]
@@ -62,11 +43,9 @@ pub fn WorkspaceChrome(
     let panel_settings = use_context::<WorkspacePanelSettings>();
     let navigator = try_use_context::<FindingNavigator>();
     let runtime = store.runtime();
-    let guide_none = !guide.active;
     let is_export = workspace == Workspace::Export;
-    let has_inspector = !is_export;
 
-    let objects_panel = if guide_none {
+    let objects_panel = if !is_export {
         Some(rsx! {
             ObjectsPanel {
                 compact_open: store.panels.objects_open,
@@ -86,7 +65,7 @@ pub fn WorkspaceChrome(
         None
     };
 
-    let inspector_panel = if has_inspector && guide_none {
+    let inspector_panel = if !is_export {
         let findings_override = navigator.as_ref().and_then(|nav| {
             if !(nav.findings_open)() {
                 return None;
@@ -133,46 +112,44 @@ pub fn WorkspaceChrome(
         None
     };
 
-    let desk_class = if is_export {
-        "dock-desk relative flex min-h-0 flex-1 flex-row gap-2 overflow-hidden bg-background p-2 [&_[id=workspace-panel-sheet]]:hidden!"
+    let stage_class = if is_export {
+        "workspace-stage workspace-export-stage"
+    } else if guide.active {
+        "workspace-stage [&>[data-workspace-toolbar]]:hidden"
     } else {
-        "dock-desk relative flex min-h-0 flex-1 flex-row gap-2 overflow-hidden bg-background p-2"
+        "workspace-stage"
     };
-    let panel_class = if guide.active {
-        "relative order-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border-0 bg-card shadow-sm [container:layout-canvas/inline-size] [&>[data-workspace-toolbar]]:hidden"
-    } else if is_export {
-        "relative order-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-auto rounded-xl border-0 bg-card shadow-sm"
+    let project_preview = if is_export {
+        None
     } else {
-        "relative order-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border-0 bg-card shadow-sm [container:layout-canvas/inline-size]"
+        guide.project_preview
     };
-
+    let stage = rsx! {
+        section {
+            class: stage_class,
+            role: "region",
+            id: "m1-workspace-panel",
+            aria_label: "{workspace} workspace",
+            {canvas_overlay}
+            if !is_export {
+                {toolbar}
+            }
+            if let Some(preview) = project_preview {
+                {preview}
+            } else {
+                {canvas}
+                {guide.empty_board}
+            }
+        }
+    };
     let undo_rt = runtime.clone();
     let redo_rt = runtime;
     rsx! {
         section { class: "flex min-h-0 flex-1 flex-col", "aria-label": "Keyboard editor",
-            div { class: desk_class,
-                DockLayout {
-                    objects: objects_panel,
-                    inspector: inspector_panel,
-                }
-                {guide.panel}
-                section {
-                    class: panel_class,
-                    role: "region",
-                    id: "m1-workspace-panel",
-                    aria_label: "{workspace} workspace",
-                    onfocusin: canvas_focus_handler(store.panels.objects_open, store.panels.inspector_open, store.workspace),
-                    {canvas_overlay}
-                    if !is_export {
-                        {toolbar}
-                    }
-                    if let Some(preview) = guide.project_preview {
-                        {preview}
-                    } else {
-                        {canvas}
-                        {guide.empty_board}
-                    }
-                }
+            if is_export {
+                {stage}
+            } else {
+                DockLayout { objects: objects_panel, inspector: inspector_panel, guide: guide.panel, {stage} }
             }
             footer { class: "shell-footer", hidden: is_export, aria_label: "Canvas status",
                 Toolbar { class: "shell-history", aria_label: "Footer edit history",
