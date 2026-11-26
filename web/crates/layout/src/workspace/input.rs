@@ -119,23 +119,23 @@ impl LayoutInput {
         self.interaction.sync_control(event.modifiers().ctrl());
     }
 
-    pub fn pointerup(self, event: PointerEvent) {
-        self.interaction.sync_control(event.modifiers().ctrl());
-    }
-
-    pub fn pointerdown(mut self, event: PointerEvent) {
+    pub fn pointerup(mut self, event: PointerEvent) {
         use dioxus::html::input_data::MouseButton;
         self.interaction.sync_control(event.modifiers().ctrl());
-        if event.trigger_button() != Some(MouseButton::Primary) {
-            return;
-        }
-        if self.menu.peek().is_some()
+        // Dismiss the open toolbar shelf on release rather than pointerdown so
+        // collapsing the 42px shelf never shifts the canvas under an active click or drag.
+        if event.trigger_button() == Some(MouseButton::Primary)
+            && self.menu.peek().is_some()
             && !dom::event_target(&event).is_some_and(|target| {
                 dom::closest(&target, "#m1-layout-command-pill, #m1-layout-toolbar-shelf").is_some()
             })
         {
             self.menu.set(None);
         }
+    }
+
+    pub fn pointerdown(self, event: PointerEvent) {
+        self.interaction.sync_control(event.modifiers().ctrl());
     }
 }
 

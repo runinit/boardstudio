@@ -341,7 +341,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let canvas_view = if instance_scope_pending {
         rsx! { p { role: "status", "Selecting physical assembly…" } }
     } else {
-        rsx! { crate::cad_presentation::CasePanel {} }
+        rsx! { crate::cad_presentation::CasePanel { show_inline_controls: guide.active } }
     };
     // Generation/export controls share `CasePanel`'s action state (no duplicate
     // generation effects) and stay hidden while the assembly is still resolving.

@@ -164,7 +164,7 @@ pub fn WorkspaceChrome(
             if show_stage_toolbar {
                 header {
                     class: "stage-toolbar",
-                    role: "toolbar",
+                    role: "region",
                     aria_label: "{workspace} tools",
                     "data-has-shelf": has_shelf,
                     "data-shelf-open": has_shelf.then_some(toolbar_shelf_open),
@@ -180,6 +180,7 @@ pub fn WorkspaceChrome(
                             class: "toolbar-history-btn",
                             aria_label: "Undo",
                             title: "Undo",
+                            onkeydown: crate::keyboard::stop_space_pan,
                             onclick: move |_| { let _ = undo_rt.undo(); },
                             "Undo"
                         }
@@ -188,6 +189,7 @@ pub fn WorkspaceChrome(
                             class: "toolbar-history-btn",
                             aria_label: "Redo",
                             title: "Redo",
+                            onkeydown: crate::keyboard::stop_space_pan,
                             onclick: move |_| { let _ = redo_rt.redo(); },
                             "Redo"
                         }

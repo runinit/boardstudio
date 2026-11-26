@@ -76,31 +76,49 @@ fn in_flow_toolbar(triggers: Element, shelf: Option<Element>, shelf_open: bool) 
 /// The stage's trigger row, optional shelf content, and open state, in that order.
 pub type LayoutToolbarParts = (Element, Option<Element>, bool);
 
-/// Layout's trigger row and shelf, or the same groups expanded inline for PCB.
-///
-/// The optional `render` callback receives `(triggers, shelf, shelf_open)`. The
-/// shelf contains the scroll region, ready for WorkspaceChrome's grid row.
-#[component]
-pub fn LayoutCommandPill(
-    command_label: String,
-    menu_owner_key: String,
-    mut open_menu: Signal<Option<LayoutCommandMenu>>,
-    selection_kind: LayoutSelectionKind,
-    snap_settings: ReadSignal<LayoutSnapSettings>,
-    transform: LayoutTransformActions,
-    align: LayoutAlignState,
-    show_relationships: bool,
-    on_selection_kind: EventHandler<LayoutSelectionKind>,
-    on_snap_intent: EventHandler<LayoutSnapIntent>,
-    has_selection_context: bool,
-    on_show_relationships: EventHandler<()>,
-    #[props(default)] on_open_inspector: Option<EventHandler<()>>,
-    #[props(default)] selection_summary: Option<String>,
-    #[props(default)] view_controls: Option<Element>,
-    #[props(default)] inline: bool,
-    #[props(default = true)] visible: bool,
-    #[props(default)] render: Option<Callback<LayoutToolbarParts, Element>>,
-) -> Element {
+/// Inputs for building Layout's 42px trigger row and scrollable second shelf.
+pub struct LayoutToolbarConfig {
+    pub command_label: String,
+    pub menu_owner_key: String,
+    pub open_menu: Signal<Option<LayoutCommandMenu>>,
+    pub selection_kind: LayoutSelectionKind,
+    pub snap_settings: ReadSignal<LayoutSnapSettings>,
+    pub transform: LayoutTransformActions,
+    pub align: LayoutAlignState,
+    pub show_relationships: bool,
+    pub on_selection_kind: EventHandler<LayoutSelectionKind>,
+    pub on_snap_intent: EventHandler<LayoutSnapIntent>,
+    pub has_selection_context: bool,
+    pub on_show_relationships: EventHandler<()>,
+    pub on_open_inspector: Option<EventHandler<()>>,
+    pub selection_summary: Option<String>,
+    pub view_controls: Option<Element>,
+    pub inline: bool,
+    pub visible: bool,
+}
+
+/// Build Layout's trigger row and optional shelf directly in a caller component
+/// without allocating a render-prop `Callback` per render.
+pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts {
+    let LayoutToolbarConfig {
+        command_label,
+        menu_owner_key,
+        mut open_menu,
+        selection_kind,
+        snap_settings,
+        transform,
+        align,
+        show_relationships,
+        on_selection_kind,
+        on_snap_intent,
+        has_selection_context,
+        on_show_relationships,
+        on_open_inspector,
+        selection_summary,
+        view_controls,
+        inline,
+        visible,
+    } = cfg;
     use_effect(use_reactive((&menu_owner_key, &visible), move |_| {
         if open_menu.peek().is_some() {
             open_menu.set(None);
@@ -196,16 +214,59 @@ pub fn LayoutCommandPill(
                 role: "group",
                 aria_labelledby: active.map(|group| group.trigger_meta().1),
                 onkeydown: move |event| toolbar_keydown(open_menu, event),
-                // The shelf may be a sibling of the trigger row in WorkspaceChrome.
+                // The shelf is a sibling of the trigger row in WorkspaceChrome.
                 onpointerdown: move |event: PointerEvent| event.stop_propagation(),
                 div { class: "toolbar-shelf-items", {contents} }
             }
         }
     });
-    match render {
-        Some(render) => render.call((triggers, shelf, shelf_open)),
-        None if inline => triggers,
-        None => in_flow_toolbar(triggers, shelf, shelf_open),
+    (triggers, shelf, shelf_open)
+}
+
+/// Component wrapper for PCB's inline toolbar and standalone toolbar examples.
+#[component]
+pub fn LayoutCommandPill(
+    command_label: String,
+    menu_owner_key: String,
+    open_menu: Signal<Option<LayoutCommandMenu>>,
+    selection_kind: LayoutSelectionKind,
+    snap_settings: ReadSignal<LayoutSnapSettings>,
+    transform: LayoutTransformActions,
+    align: LayoutAlignState,
+    show_relationships: bool,
+    on_selection_kind: EventHandler<LayoutSelectionKind>,
+    on_snap_intent: EventHandler<LayoutSnapIntent>,
+    has_selection_context: bool,
+    on_show_relationships: EventHandler<()>,
+    #[props(default)] on_open_inspector: Option<EventHandler<()>>,
+    #[props(default)] selection_summary: Option<String>,
+    #[props(default)] view_controls: Option<Element>,
+    #[props(default)] inline: bool,
+    #[props(default = true)] visible: bool,
+) -> Element {
+    let (triggers, shelf, shelf_open) = use_layout_toolbar_parts(LayoutToolbarConfig {
+        command_label,
+        menu_owner_key,
+        open_menu,
+        selection_kind,
+        snap_settings,
+        transform,
+        align,
+        show_relationships,
+        on_selection_kind,
+        on_snap_intent,
+        has_selection_context,
+        on_show_relationships,
+        on_open_inspector,
+        selection_summary,
+        view_controls,
+        inline,
+        visible,
+    });
+    if inline {
+        triggers
+    } else {
+        in_flow_toolbar(triggers, shelf, shelf_open)
     }
 }
 
@@ -256,9 +317,6 @@ fn selection_icon(kind: LayoutSelectionKind) -> Element {
         }
     }
 }
-
-// The objects module still exports this name until the toolbar lanes merge.
-pub use LayoutSnapControls as LayoutSnapDock;
 
 #[component]
 pub fn LayoutSnapControls(

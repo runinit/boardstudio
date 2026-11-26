@@ -47,13 +47,12 @@ pub use layout_rail::{
     LayoutRailOverlay, LayoutTransformRuntime, LayoutTransformTool, RailTarget, ToolActivation,
     activate_transform_tool,
 };
-pub use layout_rail_menu::{
-    LayoutContextActionToolbar, LayoutTransformActions, LayoutTransformToolbar,
-};
+pub use layout_rail_menu::{LayoutTransformActions, LayoutTransformToolbar};
 pub use layout_toolbar::{
-    GestureSnapInputs, LayoutCanvasGridStyle, LayoutCommandMenu, LayoutCommandPill, LayoutSnapDock,
-    LayoutSnapIntent, LayoutSnapSettings, TreeCellAnchor, context_for_selection_kind,
-    gesture_snap_inputs, layout_canvas_grid_style, snap_label as layout_snap_label,
+    GestureSnapInputs, LayoutCanvasGridStyle, LayoutCommandMenu, LayoutCommandPill,
+    LayoutSnapIntent, LayoutSnapSettings, LayoutToolbarConfig, TreeCellAnchor,
+    context_for_selection_kind, gesture_snap_inputs, layout_canvas_grid_style,
+    snap_label as layout_snap_label, use_layout_toolbar_parts,
 };
 pub use matrix_inspector::{MatrixInspector, MatrixInspectorHandle, use_matrix_inspector};
 pub use matrix_preset::{

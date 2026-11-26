@@ -55,6 +55,9 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     let automatic_generation = case_generation.automatic;
 
     // Targeted subscriptions replacing the blanket runtime-version read.
+    let _document = store.document.read().clone();
+    let _scene = store.scene.read().clone();
+    let _cad_scene_slice = store.previews.cad_scene.read().clone();
     let durability = (store.durability)();
     let generation_status = (store.generation)();
     let current_scope = (store.scope)();
@@ -264,7 +267,10 @@ pub fn CaseToolbar() -> Element {
 }
 
 #[component]
-pub fn CasePanel(#[props(default)] generation_ready: Option<bool>) -> Element {
+pub fn CasePanel(
+    #[props(default)] generation_ready: Option<bool>,
+    #[props(default)] show_inline_controls: bool,
+) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
     // Targeted subscriptions replacing the blanket runtime-version read. Session
@@ -383,6 +389,11 @@ pub fn CasePanel(#[props(default)] generation_ready: Option<bool>) -> Element {
                 }
             }
             {viewport}
+            if show_inline_controls {
+                div { class: "order-10 flex flex-none items-center border-t border-border bg-card px-3 py-1.5",
+                    CaseToolbar {}
+                }
+            }
         }
     }
 }

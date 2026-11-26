@@ -17,8 +17,9 @@ use crate::layout_matrix_relations::{
 use crate::matrix_relations::MatrixRelations;
 use crate::matrix_transform_operation::MatrixTransformFields;
 use crate::objects::{
-    self, LayoutAlignState, LayoutCommandPill, LayoutInspectorTab, LayoutSnapIntent,
+    self, LayoutAlignState, LayoutInspectorTab, LayoutSnapIntent, LayoutToolbarConfig,
     LayoutTransformActions, LayoutWorkspaceState, TreeContext, TreeSelectRequest, use_key_size,
+    use_layout_toolbar_parts,
 };
 use crate::outline::OutlineVersionInspector;
 use crate::part_placement::PartPlacementSession;
@@ -188,8 +189,6 @@ fn LayoutWorkspaceBody(
         gesture_host: None,
         workspace_bounds: None,
         selection_bounds: None,
-        // The toolbar consumes its own row above the measured canvas.
-        toolbar_height: || 0.0,
     });
 
     let ctx = use_layout_view(
@@ -341,46 +340,45 @@ fn LayoutWorkspaceBody(
         }
     };
 
-    let canvas = rsx! {
-        {canvas_element}
-        {pills}
-    };
-    rsx! {
-        LayoutCommandPill {
-            command_label: "Layout commands",
+    let (toolbar_triggers, toolbar_shelf, toolbar_shelf_open) =
+        use_layout_toolbar_parts(LayoutToolbarConfig {
+            command_label: "Layout commands".to_owned(),
             menu_owner_key: format!("{owner:?}"),
             open_menu: layout_state.command_menu(),
             selection_kind: layout_state.selection_kind()(),
-            snap_settings: layout_state.snap_settings(),
+            snap_settings: layout_state.snap_settings().into(),
             selection_summary,
             transform: ctx.transform.clone(),
             align: ctx.layout_align.clone(),
-            view_controls: Some(rsx! { LayoutViewControls { handles: layout_state.transform_handles() } }),
+            view_controls: Some(
+                rsx! { LayoutViewControls { handles: layout_state.transform_handles() } },
+            ),
             on_selection_kind: ctx.on_selection_kind,
             on_snap_intent: ctx.on_snap_intent,
             has_selection_context,
             show_relationships: true,
             on_show_relationships: ctx.on_open_inspector,
             on_open_inspector: Some(ctx.on_open_inspector),
+            inline: false,
             visible: !assembly_3d && !guide.active,
-            render: Some(Callback::new(move |(triggers, shelf, shelf_open)| {
-                rsx! {
-                    WorkspaceChrome {
-                        workspace: Workspace::Layout,
-                        objects: Some(objects.clone()),
-                        objects_header_action: Some(objects_header_action.clone()),
-                        layers: layers.clone(),
-                        inspector: Some(inspector.clone()),
-                        toolbar: Some(triggers),
-                        toolbar_shelf: shelf,
-                        toolbar_shelf_open: shelf_open,
-                        canvas: canvas.clone(),
-                        canvas_overlay: Some(canvas_overlay.clone()),
-                        status: Some(dock.clone()),
-                        guide: guide.clone(),
-                    }
-                }
-            })),
+        });
+    rsx! {
+        WorkspaceChrome {
+            workspace: Workspace::Layout,
+            objects: Some(objects),
+            objects_header_action: Some(objects_header_action),
+            layers,
+            inspector: Some(inspector),
+            toolbar: Some(toolbar_triggers),
+            toolbar_shelf,
+            toolbar_shelf_open,
+            canvas: rsx! {
+                {canvas_element}
+                {pills}
+            },
+            canvas_overlay: Some(canvas_overlay),
+            status: Some(dock),
+            guide,
         }
     }
 }

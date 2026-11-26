@@ -242,20 +242,34 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let parts_summary = assembly_selection()
         .map(assembly_preset_label)
         .map(str::to_owned)
-        .or_else(|| selected().map(|(_, id)| id.strip_prefix("module:").unwrap_or(&id).to_owned()));
+        .or_else(|| {
+            selected().and_then(|(_, id)| {
+                let target = id.strip_prefix("module:").unwrap_or(&id);
+                snapshot
+                    .document
+                    .definitions
+                    .iter()
+                    .find(|def| def.id == target)
+                    .map(|def| def.name.clone())
+            })
+        });
+    let controller_back = (bridge.controller_back)();
     let toolbar = rsx! {
         div { class: "flex min-w-0 flex-1 flex-nowrap items-center gap-2", "data-workspace-toolbar": "parts",
-            if let Some(on_back) = (bridge.controller_back)() {
+            if let Some(on_back) = controller_back {
                 Button { variant: ButtonVariant::Secondary, class: "flex-none whitespace-nowrap", onclick: move |_| on_back.call(()), "Back to PCB" }
             }
             if let Some(summary) = parts_summary {
-                div { role: "group", aria_label: "Parts preview controls", class: "flex min-w-0 flex-nowrap items-center gap-2",
-                    span { class: "truncate text-xs whitespace-nowrap text-muted-foreground", "{summary}" }
-                }
+                span { class: "truncate text-xs whitespace-nowrap text-muted-foreground", "{summary}" }
             }
         }
     };
     let canvas = rsx! {
+        if guide.active && let Some(on_back) = controller_back {
+            div { class: "flex flex-none items-center border-b border-border bg-card px-3 py-1.5",
+                Button { variant: ButtonVariant::Secondary, class: "flex-none whitespace-nowrap", onclick: move |_| on_back.call(()), "Back to PCB" }
+            }
+        }
         PartsPreviewWorkspace {
             snapshot,
             scope: Some(scope),

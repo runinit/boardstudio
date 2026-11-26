@@ -23,8 +23,7 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     canvas_surface::{
-        CanvasGestureHost, WorkspaceCanvasInput, default_toolbar_height, svg_canvas_viewport,
-        use_workspace_canvas,
+        CanvasGestureHost, WorkspaceCanvasInput, svg_canvas_viewport, use_workspace_canvas,
     },
     inspector_fields::InspectorSection,
     objects_tree::SharedObjectsTree,
@@ -116,7 +115,6 @@ fn PcbWorkspaceBody(
         gesture_host: Some(&gesture_host),
         workspace_bounds: pcb_bounds(&snapshot, &render_scope),
         selection_bounds: None,
-        toolbar_height: default_toolbar_height,
     });
     let pcb_wiring_source = pcb_source(store, &model, layout_owner.scope.clone(), &snapshot);
     let resolution = wiring.current_resolution(&runtime, true);

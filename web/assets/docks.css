@@ -81,7 +81,7 @@
 .workspace-panel-expand[data-slot] {
   position: absolute;
   z-index: 11;
-  top: 56px;
+  top: 96px;
   right: 16px;
   padding-inline: 8px;
   box-shadow: var(--theme-shadow-sm);
@@ -162,81 +162,6 @@
 .toolbar-history-btn:disabled {
   opacity: 0.45;
   pointer-events: none;
-}
-
-.lane-trigger {
-  height: 28px;
-  min-height: 28px;
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.lane-trigger:hover,
-.lane-trigger[aria-expanded="true"] {
-  background: var(--selected);
-  color: var(--selected-foreground);
-}
-
-.lane-trigger:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
-.lane-trigger svg {
-  transition: transform 220ms cubic-bezier(.22, 1, .36, 1);
-}
-
-.lane-trigger[aria-expanded="true"] svg {
-  transform: rotate(90deg);
-}
-
-.lane {
-  flex: 0 0 auto;
-  display: grid;
-  grid-template-columns: 0fr;
-  opacity: 0;
-  overflow: hidden;
-  transition:
-    grid-template-columns 150ms ease-in,
-    opacity 150ms ease-in;
-}
-
-.lane.open {
-  grid-template-columns: 1fr;
-  opacity: 1;
-  transition:
-    grid-template-columns 220ms cubic-bezier(.22, 1, .36, 1),
-    opacity 160ms cubic-bezier(.22, 1, .36, 1);
-}
-
-.lane-inner {
-  min-width: 0;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: nowrap;
-  padding: 0 2px;
-}
-
-.lane-sep {
-  width: 1px;
-  height: 18px;
-  flex: 0 0 auto;
-  margin: 0 2px;
-  background: var(--toolbar-border);
 }
 
 .toolbar-shelf {
@@ -515,7 +440,6 @@
   .panel-resize-handle[data-edge="right"] { width: 24px; }
   .stage-toolbar { grid-template-rows: minmax(var(--control-touch), auto) auto; }
   .toolbar-history-btn,
-  .lane-trigger,
   .stage-toolbar .toolbar-shelf-items :is(button, [data-slot="toggle-group-item"]) {
     min-height: var(--control-touch);
     min-width: var(--control-touch);
@@ -524,10 +448,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .workspace-panel-track,
-  .lane,
-  .lane-trigger svg,
   .toolbar-shelf,
-  .toolbar-shelf-scroll {
+  .toolbar-shelf.is-open,
+  .toolbar-shelf-scroll,
+  .toolbar-shelf.is-open .toolbar-shelf-scroll {
     transition: none;
     animation: none;
   }

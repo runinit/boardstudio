@@ -31,8 +31,7 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     canvas_surface::{
-        CanvasGestureHost, WorkspaceCanvasInput, default_toolbar_height, svg_canvas_viewport,
-        use_workspace_canvas,
+        CanvasGestureHost, WorkspaceCanvasInput, svg_canvas_viewport, use_workspace_canvas,
     },
     dom,
     findings_inspector::{FindingNavigator, current_case_layer_ids},
@@ -206,7 +205,6 @@ fn KeycapsWorkspaceBody(
             .as_deref()
             .and_then(|view| keycaps_bounds(view, &contours)),
         selection_bounds: None,
-        toolbar_height: default_toolbar_height,
     });
     let selected_part_ids = store.selection.read().part_ids.clone();
     let (toolbar, on_view_mode) = design_toolbar(

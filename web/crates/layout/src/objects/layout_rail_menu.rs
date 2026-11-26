@@ -85,8 +85,6 @@ fn context_tools(
     tools
 }
 
-pub use LayoutTransformToolbar as LayoutContextActionToolbar;
-
 #[component]
 pub fn LayoutTransformToolbar(
     actions: LayoutTransformActions,

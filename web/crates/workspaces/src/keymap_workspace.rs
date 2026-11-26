@@ -23,8 +23,7 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     canvas_surface::{
-        CanvasGestureHost, WorkspaceCanvasInput, default_toolbar_height, svg_canvas_viewport,
-        use_workspace_canvas,
+        CanvasGestureHost, WorkspaceCanvasInput, svg_canvas_viewport, use_workspace_canvas,
     },
     panels::WorkspacePanelSettings,
     pcb_wiring::SharedPcbWiring,
@@ -199,7 +198,6 @@ fn KeymapWorkspaceBody(
         selection_bounds: view
             .as_deref()
             .and_then(|view| crate::keymap::selected_bounds(view, &selected_ids)),
-        toolbar_height: default_toolbar_height,
     });
     let (toolbar, on_view_mode) = design_toolbar(
         store,

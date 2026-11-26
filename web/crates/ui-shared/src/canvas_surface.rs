@@ -255,14 +255,6 @@ impl SceneBounds {
     }
 }
 
-pub fn default_toolbar_height() -> f64 {
-    dom::query("[role='group'][aria-label='Keymap commands']")
-        .and_then(|toolbar| dom::client_rect(&toolbar))
-        .map(|(_, _, _, height)| height)
-        .filter(|height| height.is_finite() && *height > 0.0)
-        .unwrap_or(42.0)
-}
-
 #[derive(Clone, Copy)]
 pub struct CameraActions {
     pub fit_board: EventHandler<()>,
@@ -285,7 +277,6 @@ fn fit_2d_camera_handler(
     svg: SvgRef,
     canvas_bounds: (f64, f64, f64, f64),
     target: FitCameraTarget,
-    toolbar_height: fn() -> f64,
 ) -> EventHandler<()> {
     use_callback(move |_| {
         if current_layout_owner(&runtime, workspace) != owner {
@@ -321,12 +312,9 @@ fn fit_2d_camera_handler(
         else {
             return;
         };
-        if let Some(camera) = layout_camera::fit_camera(
-            canvas_bounds,
-            target_bounds,
-            (rect.2, rect.3),
-            toolbar_height(),
-        ) {
+        if let Some(camera) =
+            layout_camera::fit_camera(canvas_bounds, target_bounds, (rect.2, rect.3), 0.0)
+        {
             let _ = runtime.set_camera(camera.center, camera.zoom);
         }
     })
@@ -418,7 +406,6 @@ pub struct WorkspaceCanvasInput<'a> {
     pub gesture_host: Option<&'a CanvasGestureHost>,
     pub workspace_bounds: Option<(f64, f64, f64, f64)>,
     pub selection_bounds: Option<(f64, f64, f64, f64)>,
-    pub toolbar_height: fn() -> f64,
 }
 
 pub struct CanvasDockState {
@@ -482,7 +469,6 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         gesture_host,
         workspace_bounds,
         selection_bounds,
-        toolbar_height,
     } = input;
     let runtime = store.runtime();
     let visible =
@@ -625,7 +611,6 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             svg_surface.svg.clone(),
             footer_camera_bounds,
             FitCameraTarget::Board(footer_board_bounds),
-            toolbar_height,
         ),
         fit_selection: fit_2d_camera_handler(
             layout_owner.clone(),
@@ -634,7 +619,6 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             svg_surface.svg.clone(),
             footer_camera_bounds,
             FitCameraTarget::Selection(model.selected_part_ids.clone(), footer_selection_bounds),
-            toolbar_height,
         ),
         zoom_out: {
             let mut zoom = zoom_fn.clone();
