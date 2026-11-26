@@ -179,3 +179,6 @@ mod tests {
         assert!(!is_inspector_visible(&display, "pcb"));
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

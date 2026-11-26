@@ -12,3 +12,6 @@ pub fn resolve_board_layer(layer: &str, side: &Side) -> String {
     }
     layer.to_owned()
 }
+
+#[cfg(test)]
+mod behavior_tests;

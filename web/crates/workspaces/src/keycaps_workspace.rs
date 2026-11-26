@@ -487,3 +487,6 @@ fn use_projection(
     .read()
     .clone()
 }
+
+#[cfg(test)]
+mod behavior_tests;

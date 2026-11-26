@@ -197,3 +197,6 @@ mod tests {
         assert_eq!(PanelSide::Inspector.resize_width(600.0, 700.0), 480.0);
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

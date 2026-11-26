@@ -399,3 +399,6 @@ pub fn next_component_reference(document: &ProjectDoc, kind: &PartKind) -> Strin
         .unwrap_or(1);
     format!("{prefix}{next}")
 }
+
+#[cfg(test)]
+mod behavior_tests;

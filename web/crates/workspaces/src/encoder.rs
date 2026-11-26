@@ -80,3 +80,6 @@ pub(crate) fn encoder_choices(
     }
     rows
 }
+
+#[cfg(test)]
+mod behavior_tests;

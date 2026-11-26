@@ -496,3 +496,6 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
         empty_board: None,
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

@@ -382,3 +382,6 @@ mod wheel_coalescing_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;
