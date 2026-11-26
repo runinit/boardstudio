@@ -1,6 +1,9 @@
 //! Pure conversion from a resolved Parts recipe into an editable assembly draft.
 use boardstudio_model::model::{AssemblyDefinition, AssemblyMember, AssemblyModelMode, Pose2};
 
+#[cfg(test)]
+mod behavior_tests;
+
 pub fn from_recipe(
     id: String,
     name: String,

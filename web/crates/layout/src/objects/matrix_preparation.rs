@@ -280,4 +280,14 @@ mod tests {
             "a nonexistent physical instance must not admit logical board creation"
         );
     }
+
+    #[test]
+    fn matrix_creation_budget_rejects_empty_and_oversized_dimensions() {
+        assert!(!matrix_dimensions_valid(0, 4));
+        assert!(!matrix_dimensions_valid(4, 0));
+        assert!(matrix_dimensions_valid(1, 1));
+        assert!(matrix_dimensions_valid(64, 64));
+        assert!(!matrix_dimensions_valid(65, 64));
+        assert!(!matrix_dimensions_valid(u32::MAX, 2));
+    }
 }
