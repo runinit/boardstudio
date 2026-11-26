@@ -224,7 +224,7 @@ fn direct_board_source_preserves_nested_islands_and_nearest_hole_owners() {
         r#"(gr_circle (center 10 20) (end 12 20) (layer "Edge.Cuts") (tstamp island))"#,
         r#"(gr_circle (center 10 20) (end 15 20) (layer "Edge.Cuts") (tstamp moat))"#,
     ];
-    for (_index, flipped) in [false, true].into_iter().enumerate() {
+    for flipped in [false, true] {
         let mut ordered = loops;
         if flipped {
             ordered.reverse();

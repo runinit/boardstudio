@@ -766,7 +766,8 @@ mod tests {
     }
     #[test]
     fn rejects_invalid_scan_configurations() {
-        let cases: &[(&str, fn(&mut FirmwareRequest))] = &[
+        type Case<'a> = (&'a str, fn(&mut FirmwareRequest));
+        let cases: &[Case<'_>] = &[
             ("unresolved gpio", |r| r.rows[0].gpio = "P99.99".into()),
             ("invalid scan shape", |r| r.keys[0].row = 2),
             ("duplicate gpio", |r| {

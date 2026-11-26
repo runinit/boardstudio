@@ -584,14 +584,8 @@ mod reflection_tests {
             at: Vec2::default(),
             rotation: 0.0,
         };
-        assert_eq!(
-            retune_driven_constraint(&mut doc, "missing", zero_pose, None).unwrap(),
-            false
-        );
-        assert_eq!(
-            retune_driven_constraint(&mut doc, "dst", zero_pose, None).unwrap(),
-            false
-        );
+        assert!(!retune_driven_constraint(&mut doc, "missing", zero_pose, None).unwrap());
+        assert!(!retune_driven_constraint(&mut doc, "dst", zero_pose, None).unwrap());
         doc.constraints.push(Constraint::Offset {
             id: "off".into(),
             source_part_id: "src".into(),
@@ -599,7 +593,7 @@ mod reflection_tests {
             offset: Vec2::default(),
             rotation: 0.0,
         });
-        assert_eq!(
+        assert!(
             retune_driven_constraint(
                 &mut doc,
                 "dst",
@@ -609,8 +603,7 @@ mod reflection_tests {
                 },
                 None,
             )
-            .unwrap(),
-            true
+            .unwrap()
         );
         doc.constraints[0] = Constraint::Mirror {
             id: "mir".into(),
