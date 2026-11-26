@@ -4,7 +4,13 @@
 use crate::support::fixture::{
     self, matrix_document as matrix_doc, part_at as at, scene_and_document as scene,
 };
-use crate::support::session::{commit_edit, open_engine};
+use crate::support::session::{
+    builders::{
+        companion_fixture as shared_companion_fixture, set_column_offsets, set_column_splay,
+        set_column_splay_origins, set_column_stagger, set_row_offsets,
+    },
+    commit_edit, open_engine,
+};
 use boardstudio_core::{CoreEngine, EditOutcome, model::*};
 
 fn snapshot(engine: &mut CoreEngine) -> ProjectDoc {
@@ -145,31 +151,7 @@ fn companion_matrix() -> Matrix {
 }
 
 fn companion_fixture() -> (CoreEngine, ProjectDoc) {
-    let mut doc = ProjectDoc::empty("companions", "Companions");
-    doc.definitions = fixture::companion_definitions();
-    doc.parts.push(fixture::part("anchor", "switch", "ANCHOR"));
-    let (mut engine, _, doc) = open_engine(doc);
-    let (_, mut doc) = commit_edit(&mut engine, &doc, fixture::set_matrix(companion_matrix()));
-    doc.constraints.push(Constraint::Offset {
-        id: "sensor-anchor".into(),
-        source_part_id: "anchor".into(),
-        target_part_id: companion("main", 0, 0, "sensor"),
-        offset: Vec2 { x: 1.0, y: -4.0 },
-        rotation: 0.0,
-    });
-    let (mut engine, _, doc) = open_engine(doc);
-    // Author the LED away from its generated offset; the property is what makes
-    // the companion authored, and the relative pose is what must survive.
-    let (_, doc) = commit_edit(
-        &mut engine,
-        &doc,
-        EditOperation::MoveParts {
-            positions: vec![Position {
-                id: companion("main", 0, 0, "led"),
-                at: Vec2 { x: -10.0, y: 8.0 },
-            }],
-        },
-    );
+    let (engine, _, doc) = shared_companion_fixture();
     (engine, doc)
 }
 

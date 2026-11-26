@@ -621,3 +621,241 @@ pub(super) fn carrier_offset(doc: &ProjectDoc, layout: &Layout) -> Option<Vec2> 
         y: 0.0,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board(id: &str, part_ids: Vec<&str>) -> Board {
+        Board {
+            id: id.into(),
+            name: id.into(),
+            outline_ids: vec![],
+            part_ids: part_ids.into_iter().map(str::to_owned).collect(),
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        }
+    }
+
+    fn part(id: &str, x: f64, y: f64) -> Part {
+        Part {
+            id: id.into(),
+            definition_id: "switch".into(),
+            reference: id.into(),
+            pose: Pose2 {
+                at: Vec2 { x, y },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            anchor: None,
+            keycap: None,
+            outline: None,
+            locked: None,
+            properties: None,
+            generator_parameters: None,
+        }
+    }
+
+    fn matrix(id: &str, origin_x: f64, mirror: Option<Mirror>, cell_offset_x: Option<f64>) -> Matrix {
+        Matrix {
+            id: id.into(),
+            name: None,
+            rows: 1,
+            columns: 1,
+            pitch: Vec2 { x: 19.0, y: 19.0 },
+            origin: Vec2 { x: origin_x, y: 0.0 },
+            definition_id: "switch".into(),
+            part_ids: vec![format!("matrix/{id}/r0c0"), format!("matrix/{id}/r0c0/diode")],
+            board_id: Some("board".into()),
+            mirror,
+            rotation: None,
+            edge_gap: None,
+            diode_direction: None,
+            row_layout: vec![],
+            column_layout: vec![],
+            anchor: None,
+            cells: vec![MatrixCell {
+                row: 0,
+                column: 0,
+                enabled: true,
+                deleted: false,
+                shift: None,
+                bend: None,
+                definition_id: None,
+                variant: None,
+                offset: cell_offset_x.map(|x| Vec2 { x, y: 0.0 }),
+                rotation: None,
+                assemblies: vec![MatrixAssembly {
+                    id: "diode".into(),
+                    definition_id: "diode".into(),
+                    offset: Vec2 { x: 2.0, y: 5.0 },
+                    rotation: Some(15.0),
+                    side: None,
+                }],
+                assemblies_local: None,
+            }],
+        }
+    }
+
+    fn synced_doc() -> ProjectDoc {
+        let mut doc = ProjectDoc::empty("reflect", "Reflect");
+        doc.definitions = vec![
+            PartDefinition {
+                id: "switch".into(),
+                name: "Switch".into(),
+                kind: PartKind::Switch,
+                hardware_profile: None,
+                input_profile: None,
+                mechanical_profile: None,
+                keycap: None,
+                envelope_source: None,
+                kicad_source: None,
+                terminals: Default::default(),
+                matrix_terminals: None,
+                envelope_notice: None,
+                courtyard: vec![],
+                pads: vec![],
+                models: None,
+                generator: None,
+            },
+            PartDefinition {
+                id: "diode".into(),
+                name: "Diode".into(),
+                kind: PartKind::Passive,
+                hardware_profile: None,
+                input_profile: None,
+                mechanical_profile: None,
+                keycap: None,
+                envelope_source: None,
+                kicad_source: None,
+                terminals: Default::default(),
+                matrix_terminals: None,
+                envelope_notice: None,
+                courtyard: vec![],
+                pads: vec![],
+                models: None,
+                generator: None,
+            },
+        ];
+        doc.boards.push(board(
+            "board",
+            vec![
+                "matrix/left_m/r0c0",
+                "matrix/left_m/r0c0/diode",
+                "matrix/right_m/r0c0",
+                "matrix/right_m/r0c0/diode",
+            ],
+        ));
+        doc.matrices = vec![
+            matrix("left_m", 10.0, None, Some(3.0)),
+            matrix("right_m", 90.0, Some(Mirror::X), Some(9.0)),
+        ];
+        doc.parts = vec![
+            part("matrix/left_m/r0c0", 13.0, 0.0),
+            part("matrix/left_m/r0c0/diode", 15.0, 5.0),
+            part("matrix/right_m/r0c0", 81.0, 0.0),
+            part("matrix/right_m/r0c0/diode", 79.0, 5.0),
+        ];
+        doc.layouts = vec![
+            Layout {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                matrix_ids: vec!["left_m".into()],
+                part_ids: vec![],
+                mirror_link: None,
+            },
+            Layout {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "board".into(),
+                matrix_ids: vec!["right_m".into()],
+                part_ids: vec![],
+                mirror_link: Some(LayoutMirrorLink {
+                    source_id: "left".into(),
+                    axis_x: 50.0,
+                    split_gap: None,
+                    spacing: None,
+                    correspondences: vec![LayoutLinkPair {
+                        kind: MirroredItemKind::Matrix,
+                        source_id: "left_m".into(),
+                        mirror_id: "right_m".into(),
+                    }],
+                    exceptions: vec![],
+                }),
+            },
+        ];
+        doc
+    }
+
+    #[test]
+    fn remap_anchor_target_maps_both_directions_and_errors_when_counterpart_missing() {
+        let correspondences = vec![LayoutLinkPair {
+            kind: MirroredItemKind::Matrix,
+            source_id: "left_m".into(),
+            mirror_id: "right_m".into(),
+        }];
+        assert_eq!(
+            remap_anchor_target(&correspondences, "left_m", true, "right").unwrap(),
+            "right_m"
+        );
+        assert_eq!(
+            remap_anchor_target(&correspondences, "right_m", false, "left").unwrap(),
+            "left_m"
+        );
+        let err = remap_anchor_target(&correspondences, "orphan_m", true, "right").unwrap_err();
+        assert!(err.contains("orphan_m") && err.contains("right"), "{err}");
+    }
+
+    #[test]
+    fn sync_reflects_source_matrix_companions_and_preserves_local_member_offset() {
+        let mut doc = synced_doc();
+        doc.layouts[1].mirror_link.as_mut().unwrap().exceptions.push(MirroredException {
+            kind: MirroredItemKind::Part,
+            mirror_id: "matrix/right_m/r0c0".into(),
+            state: MirroredExceptionState::Local,
+        });
+        sync(&mut doc, "left_m").unwrap();
+        // Local member preserves its own cell offset (9.0) instead of copying source's 3.0.
+        assert_eq!(
+            doc.matrices[1].cells[0].offset,
+            Some(Vec2 { x: 9.0, y: 0.0 })
+        );
+        // Removing the Local exception lets sync overwrite with source's cell offset.
+        doc.layouts[1].mirror_link.as_mut().unwrap().exceptions.clear();
+        sync(&mut doc, "left_m").unwrap();
+        assert_eq!(
+            doc.matrices[1].cells[0].offset,
+            Some(Vec2 { x: 3.0, y: 0.0 })
+        );
+        assert_eq!(
+            doc.matrices[1].cells[0].assemblies[0].offset,
+            Vec2 { x: -2.0, y: 5.0 }
+        );
+    }
+
+    #[test]
+    fn refresh_existing_updates_following_members_and_preserves_local_and_overridden() {
+        let mut doc = synced_doc();
+        doc.parts[0].pose.at = Vec2 { x: 999.0, y: 999.0 };
+        doc.parts[2].pose.at = Vec2 { x: 777.0, y: 777.0 };
+        doc.parts[3].properties = Some(BTreeMap::from([(
+            matrix::OVERRIDE.into(),
+            serde_json::json!(1),
+        )]));
+        doc.parts[3].pose.at = Vec2 { x: 555.0, y: 555.0 };
+        doc.layouts[1].mirror_link.as_mut().unwrap().exceptions.push(MirroredException {
+            kind: MirroredItemKind::Part,
+            mirror_id: "matrix/right_m/r0c0".into(),
+            state: MirroredExceptionState::Local,
+        });
+
+        refresh_existing(&mut doc).unwrap();
+
+        assert_ne!(doc.parts[0].pose.at, Vec2 { x: 999.0, y: 999.0 });
+        assert_eq!(doc.parts[2].pose.at, Vec2 { x: 777.0, y: 777.0 });
+        assert_eq!(doc.parts[3].pose.at, Vec2 { x: 555.0, y: 555.0 });
+    }
+}

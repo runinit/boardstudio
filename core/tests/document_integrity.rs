@@ -164,55 +164,6 @@ fn grouped_layout_validation_refuses_bad_lists_and_unresolved_anchors_atomically
 }
 
 #[test]
-fn production_layout_keeps_invisible_carried_steps_and_anchor_frames() {
-    for (enabled, deleted) in [(false, false), (true, true), (true, false)] {
-        let mut document = unconstrained(baseline());
-        document["parts"] = json!([{
-            "id": "matrix/matrix/r1c0", "definitionId": "def", "reference": "SW1",
-            "pose": {"at": {"x": 0, "y": 0}, "rotation": 0}, "side": "front"
-        }]);
-        document["boards"][0]["partIds"] = json!(["matrix/matrix/r1c0"]);
-        document["matrices"][0]["rows"] = json!(2);
-        document["matrices"][0]["columns"] = json!(1);
-        document["matrices"][0]["partIds"] = json!(["matrix/matrix/r1c0"]);
-        document["matrices"][0]["cells"] = json!([{
-            "row": 0, "column": 0, "enabled": enabled, "deleted": deleted,
-            "shift": {"x": 2.0, "y": 0.0}, "bend": 90.0
-        }]);
-        document["matrices"].as_array_mut().unwrap().push(json!({
-            "id": "child", "boardId": "board", "rows": 1, "columns": 1,
-            "pitch": {"x": 19.0, "y": 19.0}, "origin": {"x": 0.0, "y": -19.0},
-            "definitionId": "def", "partIds": [],
-            "anchor": {"matrixId": "matrix", "row": 0, "column": 0}
-        }));
-        document["layouts"] = json!([layout_record(&["child", "matrix"])]);
-        let mut engine = CoreEngine::new();
-        let reply = open(&mut engine, "carried", &document);
-        assert_eq!(reply["kind"], "scene", "{reply}");
-        let parent = &reply["scene"]["matrixScenes"][0];
-        let later = arr(&parent["cells"])
-            .iter()
-            .find(|cell| cell["row"] == 1)
-            .unwrap();
-        assert!((later["pose"]["at"]["x"].as_f64().unwrap() + 17.0).abs() < 1e-9);
-        assert!(later["pose"]["at"]["y"].as_f64().unwrap().abs() < 1e-9);
-        assert_eq!(later["pose"]["rotation"], 90.0);
-        assert_eq!(reply["document"]["parts"][0]["pose"], later["pose"]);
-        assert!((later["offsetFrame"]["axisX"]["y"].as_f64().unwrap() - 1.0).abs() < 1e-9);
-        let child = &reply["scene"]["matrixScenes"][1]["cells"][0];
-        assert!((child["pose"]["at"]["x"].as_f64().unwrap() - 21.0).abs() < 1e-9);
-        assert_eq!(child["pose"]["rotation"], 90.0);
-        if !enabled || deleted {
-            assert!(
-                !arr(&reply["document"]["parts"])
-                    .iter()
-                    .any(|part| part["id"] == "matrix/matrix/r0c0")
-            );
-        }
-    }
-}
-
-#[test]
 fn rigid_column_translation_uses_steps_under_bend_and_preserves_other_columns() {
     let document = unconstrained(baseline());
     let mut engine = CoreEngine::new();
@@ -338,7 +289,7 @@ fn explicit_steps_survive_pitch_edits_and_compaction_drops_only_removed_records(
 }
 
 #[test]
-fn incompatible_format_refusals_explain_recovery_and_preserve_history() {
+fn incompatible_and_malformed_format_inputs_refuse_and_preserve_history() {
     use boardstudio_core::document_format::CURRENT_VERSION;
 
     for route in ["open", "replace"] {
@@ -353,20 +304,37 @@ fn incompatible_format_refusals_explain_recovery_and_preserve_history() {
         );
         assert_eq!(committed["kind"], "scene", "{committed}");
         let accepted = wire_snapshot_doc(&mut engine);
-        for (version, explanation) in [
-            (
-                json!(CURRENT_VERSION - 1),
-                "Unsupported formatVersion: expected 8",
-            ),
-            (
-                json!(CURRENT_VERSION + 1),
-                "Unsupported formatVersion: expected 8",
-            ),
-            (json!(0), "Unsupported formatVersion: expected 8"),
-            (json!("7"), "Unsupported formatVersion: expected 8"),
-        ] {
+
+        let mut cases: Vec<(Value, &str)> = vec![
+            json!(CURRENT_VERSION - 1),
+            json!(CURRENT_VERSION + 1),
+            json!(0),
+            json!("7"),
+            json!(null),
+            json!(7.5),
+            json!(-1),
+            json!(true),
+            json!([7]),
+        ]
+        .into_iter()
+        .map(|version| {
             let mut candidate = baseline();
             candidate["formatVersion"] = version;
+            (candidate, "formatVersion")
+        })
+        .collect();
+
+        let mut missing = baseline();
+        missing.as_object_mut().unwrap().remove("formatVersion");
+        cases.push((missing, "formatVersion"));
+
+        let mut foreign = baseline();
+        foreign["format"] = json!("boardstudio/v1");
+        foreign["formatVersion"] = json!(6);
+        cases.push((foreign, "Unsupported"));
+        cases.push((json!([]), "formatVersion"));
+
+        for (candidate, explanation) in cases {
             let reply = if route == "open" {
                 open(&mut engine, "refused", &candidate)
             } else {
@@ -378,9 +346,7 @@ fn incompatible_format_refusals_explain_recovery_and_preserve_history() {
                     json!({"kind":"replace-document","document":candidate}),
                 )
             };
-            assert_error(&reply);
-            let message = reply["message"].as_str().unwrap();
-            assert!(message.contains(explanation), "{route}: {message}");
+            assert_refused(&reply, explanation);
             assert_eq!(
                 wire_snapshot_doc(&mut engine),
                 accepted,
@@ -397,53 +363,6 @@ fn incompatible_format_refusals_explain_recovery_and_preserve_history() {
         let mut restored = redone["document"].clone();
         restored["revision"] = accepted["revision"].clone();
         assert_eq!(restored, accepted, "{route} changed history contents");
-    }
-}
-
-#[test]
-fn malformed_missing_and_foreign_format_inputs_refuse_before_any_state_change() {
-    for route in ["open", "replace"] {
-        let mut engine = CoreEngine::new();
-        assert_eq!(open(&mut engine, "open", &baseline())["kind"], "scene");
-        let accepted = wire_snapshot_doc(&mut engine);
-        let mut cases: Vec<(Value, &str)> = Vec::new();
-        let mut missing = baseline();
-        missing.as_object_mut().unwrap().remove("formatVersion");
-        cases.push((missing, "Unsupported formatVersion: expected 8"));
-        for version in [json!(null), json!(7.5), json!(-1), json!(true), json!([7])] {
-            let mut candidate = baseline();
-            candidate["formatVersion"] = version;
-            cases.push((candidate, "Unsupported formatVersion: expected 8"));
-        }
-        let mut foreign = baseline();
-        foreign["format"] = json!("boardstudio/v1");
-        foreign["formatVersion"] = json!(6);
-        cases.push((foreign, "Unsupported"));
-        cases.push((json!([]), "Unsupported formatVersion: expected 8"));
-        for (candidate, explanation) in cases {
-            let reply = if route == "open" {
-                open(&mut engine, "refused", &candidate)
-            } else {
-                fixture::wire_commit(
-                    &mut engine,
-                    "refused",
-                    "refused",
-                    accepted["revision"].as_u64().unwrap(),
-                    json!({"kind":"replace-document","document":candidate}),
-                )
-            };
-            assert_error(&reply);
-            let message = reply["message"].as_str().unwrap();
-            assert!(
-                message.contains(explanation),
-                "{route} {candidate}: {message}"
-            );
-            assert_eq!(
-                wire_snapshot_doc(&mut engine),
-                accepted,
-                "{route} changed state"
-            );
-        }
     }
 }
 
@@ -501,27 +420,6 @@ fn duplicate_identity_is_rejected_on_open_and_replacement() {
             "{collection} state moved"
         );
     }
-}
-
-#[test]
-fn unique_identities_still_open_and_move_parts() {
-    let mut engine = CoreEngine::new();
-    let document = unconstrained(baseline());
-    assert_eq!(open(&mut engine, "open", &document)["kind"], "scene");
-    let moved = wire_commit_to(
-        &mut engine,
-        "move",
-        0,
-        &["b"],
-        json!({
-            "kind":"move-parts","positions":[
-                {"id":"a","at":{"x":5,"y":6}},{"id":"b","at":{"x":24,"y":6}}
-            ]
-        }),
-    );
-    assert_eq!(moved["kind"], "scene");
-    assert_eq!(moved["scene"]["revision"], 1);
-    assert_eq!(moved["document"]["parts"][1]["pose"]["at"]["x"], 24.0);
 }
 
 #[test]

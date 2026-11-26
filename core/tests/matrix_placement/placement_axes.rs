@@ -8,50 +8,13 @@ fn stagger_axis_matches_location() {
     axis_case("mirror_x", |matrix| matrix.mirror = Some(Mirror::X));
     axis_case("mirror_y", |matrix| matrix.mirror = Some(Mirror::Y));
     axis_case("default splay origins", |matrix| {
-        let values = vec![10.0, -15.0, 5.0];
-        matrix.column_layout.resize_with(
-            values.len().max(matrix.column_layout.len()),
-            Default::default,
-        );
-        for record in &mut matrix.column_layout {
-            record.splay = 0.0;
-        }
-        for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-            record.splay = value;
-        }
+        set_column_splay(matrix, vec![10.0, -15.0, 5.0]);
     });
     // A custom origin on column 1 is "on the column itself" for column 1, "on a
     // later column" for column 0 and "on an earlier column" for column 2.
     axis_case("custom origin on column 1", |matrix| {
-        {
-            let values = vec![10.0, -15.0, 5.0];
-            matrix.column_layout.resize_with(
-                values.len().max(matrix.column_layout.len()),
-                Default::default,
-            );
-            for record in &mut matrix.column_layout {
-                record.splay = 0.0;
-            }
-            for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-                record.splay = value;
-            }
-        }
-        {
-            let values = (vec![None, Some(Vec2 { x: 25.0, y: -12.0 }), None])
-                .into_iter()
-                .map(|value| value.unwrap_or_default())
-                .collect::<Vec<_>>();
-            matrix.column_layout.resize_with(
-                values.len().max(matrix.column_layout.len()),
-                Default::default,
-            );
-            for record in &mut matrix.column_layout {
-                record.splay_origin = Vec2::default();
-            }
-            for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-                record.splay_origin = value;
-            }
-        }
+        set_column_splay(matrix, vec![10.0, -15.0, 5.0]);
+        set_column_splay_origins(matrix, vec![None, Some(Vec2 { x: 25.0, y: -12.0 }), None]);
     });
 }
 
@@ -59,19 +22,7 @@ fn stagger_axis_matches_location() {
 fn column_stagger_moves_this_and_following_columns() {
     let (mut engine, _, doc) = fixture(1, 3);
     let mut matrix = doc.matrices[0].clone();
-    {
-        let values = vec![0.0, 2.0, -1.0];
-        matrix.column_layout.resize_with(
-            values.len().max(matrix.column_layout.len()),
-            Default::default,
-        );
-        for record in &mut matrix.column_layout {
-            record.stagger = 0.0;
-        }
-        for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-            record.stagger = value;
-        }
-    }
+    set_column_stagger(&mut matrix, vec![0.0, 2.0, -1.0]);
     let (_, doc) = commit_edit(&mut engine, &doc, fixture::set_matrix(matrix));
     let before: Vec<_> = (0..3)
         .map(|column| at(&doc, &member("main", 0, column)))
@@ -97,75 +48,55 @@ fn column_stagger_moves_this_and_following_columns() {
 }
 
 #[test]
-fn column_offset_moves_only_its_column() {
-    let (mut engine, _, doc) = fixture(2, 3);
-    let before: Vec<_> = (0..2u32)
-        .flat_map(|row| (0..3u32).map(move |column| (row, column)))
-        .map(|(row, column)| at(&doc, &member("main", row, column)))
-        .collect();
-    let (_, after) = commit_edit(
-        &mut engine,
-        &doc,
-        EditOperation::SetMatrixPlacement {
-            matrix_id: "main".into(),
-            change: MatrixPlacementChange::ColumnOffset {
+fn axis_offset_moves_only_its_selected_axis() {
+    for (row_axis, change, expected) in [
+        (
+            false,
+            MatrixPlacementChange::ColumnOffset {
                 column: 1,
                 value: Vec2 { x: 4.0, y: -2.0 },
             },
-        },
-    );
-    let mut index = 0;
-    for row in 0..2u32 {
-        for column in 0..3u32 {
-            let moved = delta(before[index], at(&after, &member("main", row, column)));
-            index += 1;
-            if column == 1 {
-                assert!(close(moved, Vec2 { x: 4.0, y: -2.0 }), "{row}/{column}");
-            } else {
-                assert!(close(moved, Vec2::default()), "{row}/{column}");
-            }
-        }
-    }
-    assert_eq!(
-        after.matrices[0].column_layout[1].offset,
-        Vec2 { x: 4.0, y: -2.0 }
-    );
-}
-
-#[test]
-fn row_offset_moves_only_its_row() {
-    let (mut engine, _, doc) = fixture(2, 3);
-    let before: Vec<_> = (0..2u32)
-        .flat_map(|row| (0..3u32).map(move |column| (row, column)))
-        .map(|(row, column)| at(&doc, &member("main", row, column)))
-        .collect();
-    let (_, after) = commit_edit(
-        &mut engine,
-        &doc,
-        EditOperation::SetMatrixPlacement {
-            matrix_id: "main".into(),
-            change: MatrixPlacementChange::RowOffset {
+            Vec2 { x: 4.0, y: -2.0 },
+        ),
+        (
+            true,
+            MatrixPlacementChange::RowOffset {
                 row: 1,
                 value: Vec2 { x: 3.0, y: 5.0 },
             },
-        },
-    );
-    let mut index = 0;
-    for row in 0..2u32 {
-        for column in 0..3u32 {
-            let moved = delta(before[index], at(&after, &member("main", row, column)));
-            index += 1;
-            if row == 1 {
-                assert!(close(moved, Vec2 { x: 3.0, y: 5.0 }), "{row}/{column}");
-            } else {
-                assert!(close(moved, Vec2::default()), "{row}/{column}");
+            Vec2 { x: 3.0, y: 5.0 },
+        ),
+    ] {
+        let (mut engine, _, doc) = fixture(2, 3);
+        let before: Vec<_> = (0..2u32)
+            .flat_map(|row| (0..3u32).map(move |column| (row, column)))
+            .map(|(row, column)| at(&doc, &member("main", row, column)))
+            .collect();
+        let (_, after) = commit_edit(
+            &mut engine,
+            &doc,
+            EditOperation::SetMatrixPlacement {
+                matrix_id: "main".into(),
+                change,
+            },
+        );
+        let mut index = 0;
+        for row in 0..2u32 {
+            for column in 0..3u32 {
+                let moved = delta(before[index], at(&after, &member("main", row, column)));
+                index += 1;
+                let selected = if row_axis { row == 1 } else { column == 1 };
+                let target = if selected { expected } else { Vec2::default() };
+                assert!(close(moved, target), "{row}/{column}");
             }
         }
+        let stored = if row_axis {
+            after.matrices[0].row_layout[1].offset
+        } else {
+            after.matrices[0].column_layout[1].offset
+        };
+        assert_eq!(stored, expected);
     }
-    assert_eq!(
-        after.matrices[0].row_layout[1].offset,
-        Vec2 { x: 3.0, y: 5.0 }
-    );
 }
 
 #[test]
@@ -317,32 +248,11 @@ fn changed_ids_are_precise() {
 #[test]
 fn convert_preserves_poses_on_an_unsplayed_column() {
     let matrix = convert_case("middle", 1, |matrix| {
-        {
-            let values = vec![Vec2::default(), Vec2 { x: 1.5, y: -9.525 }, Vec2::default()];
-            matrix.column_layout.resize_with(
-                values.len().max(matrix.column_layout.len()),
-                Default::default,
-            );
-            for record in &mut matrix.column_layout {
-                record.offset = Vec2::default();
-            }
-            for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-                record.offset = value;
-            }
-        }
-        {
-            let values = vec![0.0, 2.0, 1.0];
-            matrix.column_layout.resize_with(
-                values.len().max(matrix.column_layout.len()),
-                Default::default,
-            );
-            for record in &mut matrix.column_layout {
-                record.stagger = 0.0;
-            }
-            for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-                record.stagger = value;
-            }
-        }
+        set_column_offsets(
+            matrix,
+            vec![Vec2::default(), Vec2 { x: 1.5, y: -9.525 }, Vec2::default()],
+        );
+        set_column_stagger(matrix, vec![0.0, 2.0, 1.0]);
     });
     assert_eq!(
         matrix
@@ -358,17 +268,10 @@ fn convert_preserves_poses_on_an_unsplayed_column() {
 #[test]
 fn convert_preserves_poses_on_the_last_column_and_a_custom_origin() {
     let matrix = convert_case("last", 2, |matrix| {
-        let values = vec![Vec2::default(), Vec2::default(), Vec2 { x: 0.0, y: 4.0 }];
-        matrix.column_layout.resize_with(
-            values.len().max(matrix.column_layout.len()),
-            Default::default,
+        set_column_offsets(
+            matrix,
+            vec![Vec2::default(), Vec2::default(), Vec2 { x: 0.0, y: 4.0 }],
         );
-        for record in &mut matrix.column_layout {
-            record.offset = Vec2::default();
-        }
-        for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-            record.offset = value;
-        }
     });
     assert_eq!(
         matrix
@@ -381,76 +284,19 @@ fn convert_preserves_poses_on_the_last_column_and_a_custom_origin() {
     convert_case("custom origin with preceding splay", 1, |matrix| {
         matrix.rotation = Some(20.0);
         matrix.mirror = Some(Mirror::X);
-        {
-            let values = vec![10.0, 0.0, 5.0];
-            matrix.column_layout.resize_with(
-                values.len().max(matrix.column_layout.len()),
-                Default::default,
-            );
-            for record in &mut matrix.column_layout {
-                record.splay = 0.0;
-            }
-            for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-                record.splay = value;
-            }
-        }
-        {
-            let values = (vec![None, Some(Vec2 { x: 25.0, y: -12.0 }), None])
-                .into_iter()
-                .map(|value| value.unwrap_or_default())
-                .collect::<Vec<_>>();
-            matrix.column_layout.resize_with(
-                values.len().max(matrix.column_layout.len()),
-                Default::default,
-            );
-            for record in &mut matrix.column_layout {
-                record.splay_origin = Vec2::default();
-            }
-            for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-                record.splay_origin = value;
-            }
-        }
-        {
-            let values = vec![Vec2::default(), Vec2 { x: 0.5, y: 3.0 }, Vec2::default()];
-            matrix.column_layout.resize_with(
-                values.len().max(matrix.column_layout.len()),
-                Default::default,
-            );
-            for record in &mut matrix.column_layout {
-                record.offset = Vec2::default();
-            }
-            for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-                record.offset = value;
-            }
-        }
+        set_column_splay(matrix, vec![10.0, 0.0, 5.0]);
+        set_column_splay_origins(matrix, vec![None, Some(Vec2 { x: 25.0, y: -12.0 }), None]);
+        set_column_offsets(
+            matrix,
+            vec![Vec2::default(), Vec2 { x: 0.5, y: 3.0 }, Vec2::default()],
+        );
     });
     // Converting column 1: a splayed default-origin neighbour (column 2) must not move.
     convert_case("splay on a later column only", 1, |matrix| {
-        {
-            let values = vec![0.0, 0.0, 12.0];
-            matrix.column_layout.resize_with(
-                values.len().max(matrix.column_layout.len()),
-                Default::default,
-            );
-            for record in &mut matrix.column_layout {
-                record.splay = 0.0;
-            }
-            for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-                record.splay = value;
-            }
-        }
-        {
-            let values = vec![Vec2::default(), Vec2 { x: 0.0, y: -2.0 }, Vec2::default()];
-            matrix.column_layout.resize_with(
-                values.len().max(matrix.column_layout.len()),
-                Default::default,
-            );
-            for record in &mut matrix.column_layout {
-                record.offset = Vec2::default();
-            }
-            for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-                record.offset = value;
-            }
-        }
+        set_column_splay(matrix, vec![0.0, 0.0, 12.0]);
+        set_column_offsets(
+            matrix,
+            vec![Vec2::default(), Vec2 { x: 0.0, y: -2.0 }, Vec2::default()],
+        );
     });
 }

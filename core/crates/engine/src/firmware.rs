@@ -765,29 +765,26 @@ mod tests {
         assert!(p.files["config/boards/shields/boardstudio/boardstudio.keymap"].contains("&none"));
     }
     #[test]
-    fn rejects_unresolved_gpio() {
-        let mut r = request();
-        r.rows[0].gpio = "P99.99".into();
-        assert!(generate(&r).is_err());
-    }
-    #[test]
-    fn rejects_invalid_scan_shape() {
-        let mut r = request();
-        r.keys[0].row = 2;
-        assert!(generate(&r).is_err());
-    }
-    #[test]
-    fn rejects_duplicate_gpio_and_matrix_address() {
-        let mut r = request();
-        r.columns[0].gpio = r.rows[0].gpio.clone();
-        assert!(generate(&r).is_err());
-        let mut r = request();
-        r.keys.push(FirmwareKey {
-            id: "k2".into(),
-            row: 0,
-            column: 0,
-        });
-        assert!(generate(&r).is_err());
+    fn rejects_invalid_scan_configurations() {
+        let cases: &[(&str, fn(&mut FirmwareRequest))] = &[
+            ("unresolved gpio", |r| r.rows[0].gpio = "P99.99".into()),
+            ("invalid scan shape", |r| r.keys[0].row = 2),
+            ("duplicate gpio", |r| {
+                r.columns[0].gpio = r.rows[0].gpio.clone()
+            }),
+            ("duplicate matrix address", |r| {
+                r.keys.push(FirmwareKey {
+                    id: "k2".into(),
+                    row: 0,
+                    column: 0,
+                })
+            }),
+        ];
+        for (label, mutate) in cases {
+            let mut r = request();
+            mutate(&mut r);
+            assert!(generate(&r).is_err(), "{label}");
+        }
     }
     #[test]
     fn emits_direction_specific_pull_flags() {
@@ -797,7 +794,7 @@ mod tests {
         assert!(overlay.contains("GPIO_ACTIVE_HIGH | 0"));
     }
     #[test]
-    fn direct_mode_does_not_require_matrix_dimensions() {
+    fn direct_mode_emits_gpio_direct_with_active_low_pullups() {
         let mut r = request();
         r.mode = FirmwareScanMode::Direct;
         r.rows.clear();
@@ -811,20 +808,6 @@ mod tests {
         let overlay = &p.files["config/boards/shields/boardstudio/boardstudio.overlay"];
         assert!(overlay.contains("zmk,kscan-gpio-direct"));
         assert!(!overlay.contains(", &gpio"));
-    }
-    #[test]
-    fn direct_inputs_are_active_low_pullups() {
-        let mut r = request();
-        r.mode = FirmwareScanMode::Direct;
-        r.rows.clear();
-        r.columns.clear();
-        r.keys.clear();
-        r.direct_pins = vec![ScanPin {
-            terminal: "P21".into(),
-            gpio: "P0.31".into(),
-        }];
-        let p = generate(&r).unwrap();
-        let overlay = &p.files["config/boards/shields/boardstudio/boardstudio.overlay"];
         assert!(overlay.contains("GPIO_ACTIVE_LOW | GPIO_PULL_UP"));
     }
     #[test]

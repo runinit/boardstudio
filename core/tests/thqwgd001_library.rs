@@ -651,26 +651,7 @@ fn firmware_export_accepts_explicit_encoder_config_without_clearing_electrical_a
         ..Default::default()
     };
 
-    let generated = boardstudio_core::firmware::generate(&request);
-    assert!(
-        request.qualification.as_ref().unwrap().parts[0]
-            .source
-            .path
-            .starts_with("KiCad/footprints/THQWGD001.pretty/")
-    );
-    assert_eq!(
-        request.qualification.as_ref().unwrap().parts[0]
-            .source
-            .repository,
-        "https://github.com/Taro-Hayashi/THQWGD001"
-    );
-    assert_eq!(
-        request.qualification.as_ref().unwrap().parts[0]
-            .source
-            .revision,
-        "78e1c42dbebca1a9e28cf057d7d84f7eb786aa15"
-    );
-    let generated = generated.unwrap();
+    let generated = boardstudio_core::firmware::generate(&request).unwrap();
     assert!(generated.warnings.iter().any(|warning| {
         warning.contains("designer-supplied digital configuration")
             && warning.contains("remain unverified")

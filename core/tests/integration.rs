@@ -17,8 +17,6 @@ mod constraint_depth;
 mod contracts;
 #[path = "core.rs"]
 mod core_engine;
-#[path = "current_schema.rs"]
-mod current_schema;
 #[path = "document_integrity.rs"]
 mod document_integrity;
 #[path = "firmware_hardware.rs"]

@@ -5,32 +5,11 @@ use crate::support::fixture;
 fn convert_errors_on_a_splayed_default_origin_and_changes_nothing() {
     let (mut engine, _, doc) = fixture(1, 3);
     let mut matrix = doc.matrices[0].clone();
-    {
-        let values = vec![0.0, 15.0, 0.0];
-        matrix.column_layout.resize_with(
-            values.len().max(matrix.column_layout.len()),
-            Default::default,
-        );
-        for record in &mut matrix.column_layout {
-            record.splay = 0.0;
-        }
-        for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-            record.splay = value;
-        }
-    }
-    {
-        let values = vec![Vec2::default(), Vec2 { x: 0.0, y: 3.0 }, Vec2::default()];
-        matrix.column_layout.resize_with(
-            values.len().max(matrix.column_layout.len()),
-            Default::default,
-        );
-        for record in &mut matrix.column_layout {
-            record.offset = Vec2::default();
-        }
-        for (record, value) in matrix.column_layout.iter_mut().zip(values) {
-            record.offset = value;
-        }
-    }
+    set_column_splay(&mut matrix, vec![0.0, 15.0, 0.0]);
+    set_column_offsets(
+        &mut matrix,
+        vec![Vec2::default(), Vec2 { x: 0.0, y: 3.0 }, Vec2::default()],
+    );
     let (_, before) = commit_edit(&mut engine, &doc, fixture::set_matrix(matrix));
     let reason = "Converting requires zero Splay, Column rotation and carried Bend";
     assert_eq!(
@@ -60,47 +39,19 @@ fn placement_survives_save_and_reopen_unnormalized() {
     let mut configured = companion_matrix();
     configured.rows = 2;
     configured.columns = 3;
-    {
-        let values = vec![0.0, 4.5, -2.0];
-        configured.column_layout.resize_with(
-            values.len().max(configured.column_layout.len()),
-            Default::default,
-        );
-        for record in &mut configured.column_layout {
-            record.stagger = 0.0;
-        }
-        for (record, value) in configured.column_layout.iter_mut().zip(values) {
-            record.stagger = value;
-        }
-    }
-    {
-        let values = vec![
+    set_column_stagger(&mut configured, vec![0.0, 4.5, -2.0]);
+    set_column_offsets(
+        &mut configured,
+        vec![
             Vec2::default(),
             Vec2 { x: 0.0, y: -9.525 },
             Vec2 { x: 1.5, y: 0.0 },
-        ];
-        configured.column_layout.resize_with(
-            values.len().max(configured.column_layout.len()),
-            Default::default,
-        );
-        for record in &mut configured.column_layout {
-            record.offset = Vec2::default();
-        }
-        for (record, value) in configured.column_layout.iter_mut().zip(values) {
-            record.offset = value;
-        }
-    }
-    {
-        let values = vec![Vec2::default(), Vec2 { x: 2.0, y: 1.0 }];
-        let count = values.len().max(configured.row_layout.len());
-        configured.row_layout.resize_with(count, Default::default);
-        for record in &mut configured.row_layout {
-            record.offset = Vec2::default();
-        }
-        for (record, value) in configured.row_layout.iter_mut().zip(values) {
-            record.offset = value;
-        }
-    }
+        ],
+    );
+    set_row_offsets(
+        &mut configured,
+        vec![Vec2::default(), Vec2 { x: 2.0, y: 1.0 }],
+    );
     configured.cells[0].offset = Some(Vec2 { x: 0.75, y: -0.5 });
     configured.cells[0].rotation = Some(5.0);
     let (_, laid_out) = commit_edit(&mut engine, &doc, fixture::set_matrix(configured));

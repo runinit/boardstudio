@@ -18,8 +18,6 @@ mod finding_locations;
 mod key_move_assemblies;
 #[path = "kicad_integration.rs"]
 mod kicad_integration;
-#[path = "legacy_archive_migration.rs"]
-mod legacy_archive_migration;
 #[path = "mixed_project_acceptance.rs"]
 mod mixed_project_acceptance;
 #[path = "module_board_supports.rs"]

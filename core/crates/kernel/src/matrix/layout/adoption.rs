@@ -345,3 +345,201 @@ pub fn evaluated_part<'a>(doc: &ProjectDoc, part: &'a Part) -> Cow<'a, Part> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn board(id: &str, part_ids: Vec<&str>) -> Board {
+        Board {
+            id: id.into(),
+            name: id.into(),
+            outline_ids: vec![],
+            part_ids: part_ids.into_iter().map(str::to_owned).collect(),
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        }
+    }
+
+    fn matrix(id: &str, origin_x: f64, anchor: Option<MatrixAnchor>) -> Matrix {
+        Matrix {
+            id: id.into(),
+            name: None,
+            rows: 1,
+            columns: 1,
+            pitch: Vec2 { x: 19.0, y: 19.0 },
+            origin: Vec2 { x: origin_x, y: 0.0 },
+            definition_id: "switch".into(),
+            part_ids: vec![format!("matrix/{id}/r0c0")],
+            board_id: Some("board".into()),
+            mirror: None,
+            rotation: None,
+            edge_gap: None,
+            diode_direction: None,
+            row_layout: vec![],
+            column_layout: vec![],
+            anchor,
+            cells: vec![],
+        }
+    }
+
+    fn part(id: &str, x: f64, y: f64) -> Part {
+        Part {
+            id: id.into(),
+            definition_id: "switch".into(),
+            reference: id.into(),
+            pose: Pose2 {
+                at: Vec2 { x, y },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            anchor: None,
+            keycap: None,
+            outline: None,
+            locked: None,
+            properties: None,
+            generator_parameters: None,
+        }
+    }
+
+    fn linked_pair_doc() -> ProjectDoc {
+        let mut doc = ProjectDoc::empty("adopt", "Adopt");
+        doc.boards.push(board("board", vec!["matrix/left_m/r0c0", "matrix/right_m/r0c0"]));
+        doc.matrices.push(matrix("left_m", 0.0, None));
+        let mut right_m = matrix("right_m", 200.0, None);
+        right_m.mirror = Some(Mirror::X);
+        doc.matrices.push(right_m);
+        doc.parts.push(part("matrix/left_m/r0c0", 0.0, 0.0));
+        doc.parts.push(part("matrix/right_m/r0c0", 200.0, 0.0));
+        doc.layouts = vec![
+            Layout {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                matrix_ids: vec!["left_m".into()],
+                part_ids: vec![],
+                mirror_link: None,
+            },
+            Layout {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "board".into(),
+                matrix_ids: vec!["right_m".into()],
+                part_ids: vec![],
+                mirror_link: Some(LayoutMirrorLink {
+                    source_id: "left".into(),
+                    axis_x: 100.0,
+                    split_gap: None,
+                    spacing: None,
+                    correspondences: vec![LayoutLinkPair {
+                        kind: MirroredItemKind::Matrix,
+                        source_id: "left_m".into(),
+                        mirror_id: "right_m".into(),
+                    }],
+                    exceptions: vec![],
+                }),
+            },
+        ];
+        doc
+    }
+
+    #[test]
+    fn adopt_half_frames_sets_implied_gap_reframes_unanchored_matrices_and_skips_anchored() {
+        let mut doc = linked_pair_doc();
+        // Anchored pair has no unanchored source matrix -> skipped.
+        doc.matrices[0].anchor = Some(MatrixAnchor {
+            matrix_id: "right_m".into(),
+            row: 0,
+            column: 0,
+            follow: Follow::default(),
+            aggregate: None,
+        });
+        assert!(adopt_half_frames(&mut doc).unwrap().is_empty());
+        assert!(doc.layouts[1].mirror_link.as_ref().unwrap().split_gap.is_none());
+
+        // Unanchored source adopts implied gap (2*(100-0) - (19-1) = 182) and reframes origins.
+        doc.matrices[0].anchor = None;
+        let changed = adopt_half_frames(&mut doc).unwrap();
+        assert!(changed.contains(&"left_m".into()));
+        assert!(changed.contains(&"right_m".into()));
+        assert!(changed.contains(&"right".into()));
+        assert_eq!(doc.layouts[1].mirror_link.as_ref().unwrap().split_gap, Some(182.0));
+        assert_eq!(doc.matrices[0].origin.x, -9.0);
+        assert_eq!(doc.matrices[1].origin.x, 9.0);
+        assert_eq!(super::super::half_offset(&doc, "left_m"), Some(Vec2 { x: 9.0, y: 0.0 }));
+        assert_eq!(super::super::half_offset(&doc, "right_m"), Some(Vec2 { x: 191.0, y: 0.0 }));
+    }
+
+    #[test]
+    fn adopt_pair_parts_reframes_independent_parts_while_preserving_evaluated_poses() {
+        let mut doc = linked_pair_doc();
+        doc.parts.push(part("p_left", 15.0, 5.0));
+        doc.parts.push(part("p_right", 185.0, 5.0));
+        doc.parts.push(part("matrix/left_m/r0c0/diode", 2.0, 3.0));
+        doc.boards[0]
+            .part_ids
+            .extend(["p_left".into(), "p_right".into(), "matrix/left_m/r0c0/diode".into()]);
+        doc.layouts[0]
+            .part_ids
+            .extend(["p_left".into(), "matrix/left_m/r0c0/diode".into()]);
+        doc.layouts[1].part_ids.push("p_right".into());
+
+        adopt_half_frames(&mut doc).unwrap();
+
+        let left = doc.parts.iter().find(|p| p.id == "p_left").unwrap();
+        let right = doc.parts.iter().find(|p| p.id == "p_right").unwrap();
+        let companion = doc
+            .parts
+            .iter()
+            .find(|p| p.id == "matrix/left_m/r0c0/diode")
+            .unwrap();
+        assert_eq!(left.pose.at, Vec2 { x: 6.0, y: 5.0 });
+        assert_eq!(right.pose.at, Vec2 { x: -6.0, y: 5.0 });
+        assert_eq!(companion.pose.at, Vec2 { x: 2.0, y: 3.0 });
+        assert_eq!(evaluated_part_pose(&doc, left).at, Vec2 { x: 15.0, y: 5.0 });
+        assert_eq!(evaluated_part_pose(&doc, right).at, Vec2 { x: 185.0, y: 5.0 });
+        assert!(matches!(evaluated_part(&doc, left), Cow::Owned(_)));
+        assert!(matches!(evaluated_part(&doc, companion), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn adopt_half_frames_migrates_unrecorded_mirror_pairs_and_keeps_substitutes_local() {
+        let mut doc = linked_pair_doc();
+        let mut mirrored = part("p_right", 185.0, 0.0);
+        mirrored.properties = Some(BTreeMap::from([(
+            MIRRORED_COMPONENT_SOURCE.into(),
+            serde_json::json!("p_left"),
+        )]));
+        let mut substitute = part("sub_right", 170.0, 0.0);
+        substitute.properties = Some(BTreeMap::from([
+            (MIRRORED_COMPONENT_SOURCE.into(), serde_json::json!("sub_left")),
+            (MIRRORED_COMPONENT_SUBSTITUTE.into(), serde_json::json!(true)),
+        ]));
+        doc.parts.extend([
+            part("p_left", 15.0, 0.0),
+            mirrored,
+            part("sub_left", 30.0, 0.0),
+            substitute,
+        ]);
+        doc.layouts[0].part_ids.extend(["p_left".into(), "sub_left".into()]);
+        doc.layouts[1].part_ids.extend(["p_right".into(), "sub_right".into()]);
+
+        adopt_half_frames(&mut doc).unwrap();
+
+        let link = doc.layouts[1].mirror_link.as_ref().unwrap();
+        assert!(link.correspondences.contains(&LayoutLinkPair {
+            kind: MirroredItemKind::Part,
+            source_id: "p_left".into(),
+            mirror_id: "p_right".into(),
+        }));
+        assert!(!link.correspondences.iter().any(|c| c.source_id == "sub_left"));
+        let right = doc.parts.iter().find(|p| p.id == "p_right").unwrap();
+        assert!(!right
+            .properties
+            .as_ref()
+            .is_some_and(|p| p.contains_key(MIRRORED_COMPONENT_SUBSTITUTE)));
+    }
+}

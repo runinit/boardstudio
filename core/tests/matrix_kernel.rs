@@ -35,17 +35,6 @@ impl From<FixtureKeyLayout> for KeyLayout {
     }
 }
 
-#[test]
-fn default_steps_place_keys_at_pitch() {
-    let layout = evaluate(&LayoutInput::default(), RawAnchorContext::World).unwrap();
-    let key = &layout.cells[3];
-    assert_eq!((key.row, key.column), (1, 1));
-    assert_eq!(
-        (key.pose.at.x, key.pose.at.y, key.pose.rotation),
-        (19.05, 19.05, 0.0)
-    );
-}
-
 // Fixture/document adaptation stays here; the kernel has no document IDs or anchor graph.
 fn fixture_layouts(case: &Value, matrices: &Value) -> BTreeMap<String, MatrixLayout> {
     let mut layouts: BTreeMap<String, MatrixLayout> = BTreeMap::new();

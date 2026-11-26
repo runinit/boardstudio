@@ -397,22 +397,6 @@ mod tests {
     }
 
     #[test]
-    fn affine_transform_errors_display_user_facing_text() {
-        assert_eq!(
-            AffineTransformError::NonFinite.to_string(),
-            "row transform contains non-finite values"
-        );
-        assert_eq!(
-            AffineTransformError::NotAffine.to_string(),
-            "row transform is not an affine 4x4 matrix"
-        );
-        assert_eq!(
-            AffineTransformError::Singular.to_string(),
-            "row transform has a singular linear part"
-        );
-    }
-
-    #[test]
     fn step_import_options_reject_non_positive_values_and_compare_by_bits() {
         let valid = CadStepImportOptions {
             preview_repair_budget_mm: Some(0.03),

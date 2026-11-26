@@ -552,4 +552,132 @@ mod reflection_tests {
         assert_eq!(cell.assemblies[0].offset, Vec2 { x: -3.0, y: 4.0 });
         assert_eq!(cell.assemblies[0].rotation, Some(-30.0));
     }
+
+    fn part(id: &str, anchored: bool, locked: Option<bool>) -> Part {
+        Part {
+            id: id.into(),
+            definition_id: "switch".into(),
+            reference: id.into(),
+            pose: Pose2 {
+                at: Vec2 { x: 10.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            anchor: anchored.then(|| PartAnchor {
+                matrix_id: "m".into(),
+                ..Default::default()
+            }),
+            keycap: None,
+            outline: None,
+            locked,
+            properties: None,
+            generator_parameters: None,
+        }
+    }
+
+    #[test]
+    fn retune_driven_constraint_handles_unconstrained_offset_and_mirror_refusal() {
+        let mut doc = ProjectDoc::empty("retune", "Retune");
+        doc.parts.push(part("src", false, None));
+        doc.parts.push(part("dst", false, None));
+        let zero_pose = Pose2 {
+            at: Vec2::default(),
+            rotation: 0.0,
+        };
+        assert_eq!(
+            retune_driven_constraint(&mut doc, "missing", zero_pose, None).unwrap(),
+            false
+        );
+        assert_eq!(
+            retune_driven_constraint(&mut doc, "dst", zero_pose, None).unwrap(),
+            false
+        );
+        doc.constraints.push(Constraint::Offset {
+            id: "off".into(),
+            source_part_id: "src".into(),
+            target_part_id: "dst".into(),
+            offset: Vec2::default(),
+            rotation: 0.0,
+        });
+        assert_eq!(
+            retune_driven_constraint(
+                &mut doc,
+                "dst",
+                Pose2 {
+                    at: Vec2 { x: 15.0, y: 3.0 },
+                    rotation: 0.0,
+                },
+                None,
+            )
+            .unwrap(),
+            true
+        );
+        doc.constraints[0] = Constraint::Mirror {
+            id: "mir".into(),
+            source_part_id: "src".into(),
+            target_part_id: "dst".into(),
+            axis: MirrorAxis::Vertical,
+            coordinate: 0.0,
+        };
+        let err = retune_driven_constraint(&mut doc, "dst", zero_pose, None).unwrap_err();
+        assert!(err.contains("mirror"), "{err}");
+    }
+
+    #[test]
+    fn set_detached_part_rotation_updates_independent_part_and_refuses_invalid_targets() {
+        let mut doc = ProjectDoc::empty("rot", "Rot");
+        doc.matrices.push(Matrix {
+            id: "m".into(),
+            name: None,
+            rows: 1,
+            columns: 1,
+            pitch: Vec2 { x: 19.0, y: 19.0 },
+            origin: Vec2::default(),
+            definition_id: "switch".into(),
+            part_ids: vec!["matrix/m/r0c0".into()],
+            board_id: None,
+            mirror: None,
+            rotation: None,
+            edge_gap: None,
+            diode_direction: None,
+            row_layout: vec![],
+            column_layout: vec![],
+            anchor: None,
+            cells: vec![],
+        });
+        doc.parts = vec![
+            part("free", false, None),
+            part("locked", false, Some(true)),
+            part("anchored", true, None),
+            part("driven", false, None),
+            part("matrix/m/r0c0", false, None),
+        ];
+        doc.constraints.push(Constraint::Offset {
+            id: "c".into(),
+            source_part_id: "free".into(),
+            target_part_id: "driven".into(),
+            offset: Vec2::default(),
+            rotation: 0.0,
+        });
+
+        assert_eq!(
+            set_detached_part_rotation(&mut doc, "free", 45.0).unwrap(),
+            vec!["free"]
+        );
+        assert_eq!(doc.parts[0].pose.rotation, 45.0);
+
+        for (id, rotation) in [
+            ("free", f64::NAN),
+            ("missing", 10.0),
+            ("locked", 10.0),
+            ("matrix/m/r0c0", 10.0),
+            ("anchored", 10.0),
+            ("driven", 10.0),
+        ] {
+            assert!(
+                set_detached_part_rotation(&mut doc, id, rotation).is_err(),
+                "expected refusal for ({id}, {rotation})"
+            );
+        }
+    }
 }

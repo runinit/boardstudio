@@ -352,121 +352,89 @@ fn invalid_board_standoff_endpoint_is_blocked_without_guessing_a_host_drill() {
 }
 
 #[test]
-fn missing_board_mount_configuration_blocks_mechanical_and_pcb_fabrication() {
-    let mut doc = document();
-    doc["modules"][0]["mountSupports"] = json!([]);
-    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, host_outline());
-    let assembly = &resolved["assembly"];
-    assert_eq!(
-        assembly["generationBlocked"], true,
-        "{}",
-        assembly["diagnostics"]
-    );
-    assert!(
-        assembly["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| {
-                finding["id"] == "module/module-1/board-support/mh1" && finding["scope"] == "pcb"
-            }),
-        "{}",
-        assembly["diagnostics"]
-    );
-    assert!(
-        !assembly["case"]["bodies"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|body| { body["body"]["id"] == "module-standoff/module-1/mh1" })
-    );
-
-    let project: ProjectDoc = serde_json::from_value(doc).unwrap();
-    let plan = artifact::kicad::prepare_export(PrepareExportRequest {
-        snapshot_token: "missing-module-support".into(),
-        expected_revision: 0,
-        document: project,
-        target: ExportTarget::Board {
-            board_id: "host".into(),
-        },
-        contours: host_outline(),
-        model_paths: Default::default(),
-    })
-    .unwrap();
-    let preview = finish_board_preview(&plan);
-    assert_eq!(preview["kind"], "preview-board", "{preview}");
-    assert!(
-        preview["result"]["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|diagnostic| {
-                diagnostic
-                    .as_str()
+fn missing_or_partial_board_mount_configuration_blocks_pcb_fabrication() {
+    for (partial, expected_holes) in [(false, 0usize), (true, 1usize)] {
+        let mut doc = document();
+        if partial {
+            doc["moduleDefinitions"][0]["mounts"] = json!([
+                {"sourceId":"mh1","at":{"x":5,"y":-5},"diameter":2.2},
+                {"sourceId":"mh2","at":{"x":-5,"y":5},"diameter":2.2}
+            ]);
+        } else {
+            doc["modules"][0]["mountSupports"] = json!([]);
+            let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, host_outline());
+            let assembly = &resolved["assembly"];
+            assert_eq!(
+                assembly["generationBlocked"], true,
+                "{}",
+                assembly["diagnostics"]
+            );
+            assert!(
+                assembly["diagnostics"]
+                    .as_array()
                     .unwrap()
-                    .contains("omits 1 unconfigured source mounting drill")
-            }),
-        "{}",
-        preview["result"]["diagnostics"]
-    );
-    assert!(
-        preview["result"]["holes"].as_array().unwrap().is_empty(),
-        "preview must omit the nonexistent host drill"
-    );
-    let error = artifact::kicad::finish_export(FinishExportRequest {
-        plan,
-        results: vec![],
-    })
-    .expect_err("a source-mounted board module cannot silently omit its host drills");
-    assert!(error.message.contains("Every source mount"), "{error:?}");
-}
-
-#[test]
-fn partial_board_mount_configuration_blocks_pcb_fabrication() {
-    let mut doc = document();
-    doc["moduleDefinitions"][0]["mounts"] = json!([
-        {"sourceId":"mh1","at":{"x":5,"y":-5},"diameter":2.2},
-        {"sourceId":"mh2","at":{"x":-5,"y":5},"diameter":2.2}
-    ]);
-    let project: ProjectDoc = serde_json::from_value(doc).unwrap();
-    let plan = artifact::kicad::prepare_export(PrepareExportRequest {
-        snapshot_token: "partial-module-support".into(),
-        expected_revision: 0,
-        document: project,
-        target: ExportTarget::Board {
-            board_id: "host".into(),
-        },
-        contours: host_outline(),
-        model_paths: Default::default(),
-    })
-    .unwrap();
-    let preview = finish_board_preview(&plan);
-    assert_eq!(preview["kind"], "preview-board", "{preview}");
-    assert!(
-        preview["result"]["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|diagnostic| {
-                diagnostic
-                    .as_str()
+                    .iter()
+                    .any(|finding| {
+                        finding["id"] == "module/module-1/board-support/mh1"
+                            && finding["scope"] == "pcb"
+                    }),
+                "{}",
+                assembly["diagnostics"]
+            );
+            assert!(
+                !assembly["case"]["bodies"]
+                    .as_array()
                     .unwrap()
-                    .contains("omits 1 unconfigured source mounting drill")
-            }),
-        "{}",
-        preview["result"]["diagnostics"]
-    );
-    assert_eq!(
-        preview["result"]["holes"].as_array().unwrap().len(),
-        1,
-        "preview includes its configured host drill and omits the missing one"
-    );
-    let error = artifact::kicad::finish_export(FinishExportRequest {
-        plan,
-        results: vec![],
-    })
-    .expect_err("a source-mounted board module cannot export a partial host-drill pattern");
-    assert!(error.message.contains("Every source mount"), "{error:?}");
+                    .iter()
+                    .any(|body| { body["body"]["id"] == "module-standoff/module-1/mh1" })
+            );
+        }
+
+        let project: ProjectDoc = serde_json::from_value(doc).unwrap();
+        let plan = artifact::kicad::prepare_export(PrepareExportRequest {
+            snapshot_token: if partial {
+                "partial-module-support"
+            } else {
+                "missing-module-support"
+            }
+            .into(),
+            expected_revision: 0,
+            document: project,
+            target: ExportTarget::Board {
+                board_id: "host".into(),
+            },
+            contours: host_outline(),
+            model_paths: Default::default(),
+        })
+        .unwrap();
+        let preview = finish_board_preview(&plan);
+        assert_eq!(preview["kind"], "preview-board", "{preview}");
+        assert!(
+            preview["result"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| {
+                    diagnostic
+                        .as_str()
+                        .unwrap()
+                        .contains("omits 1 unconfigured source mounting drill")
+                }),
+            "{}",
+            preview["result"]["diagnostics"]
+        );
+        assert_eq!(
+            preview["result"]["holes"].as_array().unwrap().len(),
+            expected_holes,
+            "preview includes only configured host drills (partial={partial})"
+        );
+        let error = artifact::kicad::finish_export(FinishExportRequest {
+            plan,
+            results: vec![],
+        })
+        .expect_err("a source-mounted board module cannot export an incomplete host-drill pattern");
+        assert!(error.message.contains("Every source mount"), "{error:?}");
+    }
 }
 
 /// Plans without generator jobs need no rendering before the preview is assembled.

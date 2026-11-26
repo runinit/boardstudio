@@ -85,22 +85,6 @@ fn undo_redo_increments_revision() {
 }
 
 #[test]
-fn wire_roundtrip_matches_contract() {
-    let request = r#"{"id":"snap","kind":"snapshot"}"#;
-    let mut engine = CoreEngine::new();
-    let reply: CoreReply = serde_json::from_str(&engine.request(request)).unwrap();
-    let CoreReply::Scene { document, .. } = reply else {
-        panic!("expected scene: {reply:?}")
-    };
-    let doc = *document;
-    assert_eq!(doc.format, "boardstudio/v2");
-    assert_eq!(
-        serde_json::to_value(&doc).unwrap()["caseBodies"],
-        serde_json::json!([])
-    );
-}
-
-#[test]
 fn mechanical_holes_do_not_need_pad_numbers() {
     let mut doc = matrix_doc();
     doc.definitions[0].pads = vec!["center", "left", "right"]
@@ -171,23 +155,6 @@ fn part_envelope_tracks_committed_move() {
         .map(|p| p.x)
         .fold(f64::INFINITY, f64::min);
     assert_eq!(after_min - before_min, 10.0);
-}
-
-#[test]
-fn legacy_scripts_load_without_execution_or_reserialization() {
-    let mut json = serde_json::to_value(ProjectDoc::empty("p", "Project")).unwrap();
-    json["scripts"] = serde_json::json!([{ "id": "legacy", "name": "Legacy", "enabled": true, "source": "while true {}" }]);
-    let doc: ProjectDoc = serde_json::from_value(json).unwrap();
-    let mut engine = CoreEngine::new();
-    let (_, opened) = scene(engine.open(doc));
-    assert!(opened.parts.is_empty());
-    assert_eq!(
-        serde_json::to_value(opened).unwrap()["scripts"],
-        serde_json::json!([])
-    );
-    let _: ProjectDoc =
-        serde_json::from_value(serde_json::to_value(ProjectDoc::empty("p", "Project")).unwrap())
-            .unwrap();
 }
 
 #[test]

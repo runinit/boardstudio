@@ -21,7 +21,6 @@ use boardstudio_core::model::{
     MechanicalConstructionOwnership, MechanicalFeatureKind, Mount, MountKind, Operation,
     PartDefinition, PhysicalBoardInstance, Pose2, PrepareExportRequest, ProjectDoc, Vec2,
 };
-use boardstudio_core::{CoreEngine, document_format};
 use serde_json::{Value, json};
 
 const SOURCE: &str = "ceoloide/mounting_hole_npth";
@@ -274,51 +273,4 @@ fn a_boss_diameter_that_is_not_a_clean_decimal_renders_on_a_flipped_linked_pair(
     );
     assert_numeric_parameters(&document);
     assert_renders_previews_and_exports(&document);
-}
-
-/// A project saved by the string writer: format version 3 with its closure holes as text.
-/// Browser storage and archive import migrate it, Core opens it, and it exports.
-#[test]
-fn a_version_3_closure_project_is_refused_and_current_numeric_parameters_export() {
-    let mut document = document();
-    document.mechanical.as_mut().unwrap().closure_mounts = None;
-    apply(
-        &mut document,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::WallThickness,
-            value: 3.0,
-        },
-    );
-    let mut saved = serde_json::to_value(&document).unwrap();
-    saved["formatVersion"] = json!(3);
-    for definition in saved["definitions"].as_array_mut().unwrap() {
-        if !definition["id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("assembly-closure/definition/"))
-        {
-            continue;
-        }
-        let parameters = definition["generator"]["parameters"]
-            .as_object_mut()
-            .unwrap();
-        for name in ["hole_drill", "hole_size"] {
-            let number = parameters[name]
-                .as_f64()
-                .expect("a numeric closure parameter");
-            parameters.insert(name.into(), Value::String(number.to_string()));
-        }
-    }
-    assert!(saved.to_string().contains("\"hole_drill\":\""));
-
-    let original = saved.to_string();
-    let error = document_format::require_current_value(&saved).unwrap_err();
-    assert!(error == "Unsupported formatVersion: expected 8", "{error}");
-    assert_eq!(saved.to_string(), original);
-    let mut engine = CoreEngine::new();
-    let reply = engine.open(serde_json::from_value(saved).unwrap());
-    assert!(reply.is_err());
-    // The current authored numeric document still opens and exports without conversion.
-    assert!(engine.open(document.clone()).is_ok());
-    let migrated = document;
-    assert_renders_previews_and_exports(&migrated);
 }

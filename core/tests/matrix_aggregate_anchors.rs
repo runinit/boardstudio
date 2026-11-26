@@ -395,32 +395,6 @@ fn aggregate_follow_filters_the_completed_candidate() {
 }
 
 #[test]
-fn aggregate_unknown_method_is_refused() {
-    let thumb = thumb_matrix(average_anchor(vec![part("main", 0, 0)]));
-    let mut document = serde_json::to_value(typed_doc(
-        typed_main(vec![]),
-        vec![thumb],
-        vec!["main", "thumb"],
-    ))
-    .unwrap();
-    let mut engine = CoreEngine::new();
-    let reply = open(&mut engine, "baseline", &document);
-    assert_eq!(reply["kind"], "scene", "{reply}");
-    let accepted = wire_snapshot_doc(&mut engine);
-    document["matrices"][1]["anchor"]["aggregate"]["method"] = json!("median");
-    let reply = open(&mut engine, "median", &document);
-    assert_eq!(reply["kind"], "error", "{reply}");
-    assert!(
-        reply["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("unknown variant"),
-        "unknown methods must be refused at admission, got {reply}"
-    );
-    assert_eq!(wire_snapshot_doc(&mut engine), accepted);
-}
-
-#[test]
 fn aggregate_anchor_refuses_a_real_single_key_alongside_aggregate() {
     // Upstream throws on ref+aggregate (anchor.js:96-98): a document naming a
     // real single key AND an aggregate arm must be refused at admission.

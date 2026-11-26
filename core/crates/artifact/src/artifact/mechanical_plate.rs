@@ -153,6 +153,33 @@ mod tests {
         );
     }
     #[test]
+    fn export_requires_mechanical_configuration() {
+        let (mut doc, contours) = fixture();
+        doc.mechanical = None;
+        let error = export(&doc, &contours).unwrap_err();
+        assert_eq!(error.code, ArtifactErrorCode::Validation);
+        assert!(error.message.contains("mechanical"), "{}", error.message);
+    }
+    #[test]
+    fn export_skips_duplicate_contour_vertices_and_formats_npth_mounts() {
+        let (doc, mut contours) = fixture();
+        let first = contours[0].points[0];
+        contours[0].points.insert(1, first);
+        let result = export(&doc, &contours).unwrap();
+        assert_eq!(result.snapshot_token, "mechanical:plate-test:0");
+        let board = &result.files[0].content;
+        // Duplicate vertex on outer perimeter is skipped, keeping the exact 68 edge segments.
+        assert_eq!(board.matches("(gr_line ").count(), 68);
+        assert!(board.contains("(at 4.000000 -4.000000)"));
+        assert!(board.contains("(drill 2.200000)"));
+        let fab = result
+            .files
+            .iter()
+            .find(|f| f.filename == "FABRICATION.md")
+            .unwrap();
+        assert!(fab.content.contains("1.5 mm"));
+    }
+    #[test]
     #[ignore = "requires KiCad CLI 10; run explicitly for manufacturing export validation"]
     fn kicad_10_exports_actual_gerber_and_npth_drill() {
         let version = kicad_cli().arg("--version").output().unwrap();

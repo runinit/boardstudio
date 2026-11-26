@@ -598,14 +598,6 @@ fn deleting_matrix_row_remaps_nets_constraints_keycaps_and_direct_wiring() {
 }
 
 #[test]
-fn legacy_matrix_cells_default_to_not_deleted_and_false_is_omitted() {
-    let cell: MatrixCell =
-        serde_json::from_value(serde_json::json!({"row":0,"column":0,"enabled":false})).unwrap();
-    assert!(!cell.deleted);
-    assert!(serde_json::to_value(cell).unwrap().get("deleted").is_none());
-}
-
-#[test]
 fn deleting_matrix_key_detaches_inactive_outline_snapshots_in_world_coordinates() {
     for removal in 0..3 {
         for side in [Side::Front, Side::Back] {

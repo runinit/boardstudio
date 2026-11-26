@@ -95,30 +95,6 @@ fn generated_document() -> ProjectDoc {
     document
 }
 
-fn placed_native_document(side: Side) -> ProjectDoc {
-    let mut document = board_document();
-    let definition = asymmetric_definition();
-    document.boards[0].part_ids.push("placed".into());
-    document.definitions.push(definition);
-    document.parts.push(Part {
-        id: "placed".into(),
-        definition_id: "asym".into(),
-        reference: "U1".into(),
-        pose: Pose2 {
-            at: Vec2 { x: 11.0, y: 13.0 },
-            rotation: 37.0,
-        },
-        side,
-        anchor: None,
-        keycap: None,
-        outline: None,
-        locked: None,
-        properties: None,
-        generator_parameters: None,
-    });
-    document
-}
-
 fn asymmetric_definition() -> PartDefinition {
     PartDefinition {
         hardware_profile: None,
@@ -331,41 +307,6 @@ fn imported_source_rejects_nets_bound_to_removed_pad_ids() {
             .message
             .contains("Net references missing pad on part imported-part")
     );
-}
-
-#[test]
-fn native_board_output_can_be_written_for_kicad_cli_oracle() {
-    let Some(base_path) = std::env::var_os("BOARDSTUDIO_KICAD_ORACLE_PATH") else {
-        return;
-    };
-    let base_path = std::path::PathBuf::from(base_path);
-    for (suffix, side) in [("front", Side::Front), ("back", Side::Back)] {
-        let document = placed_native_document(side);
-        let plan = prepare_export(PrepareExportRequest {
-            snapshot_token: format!("oracle-{suffix}"),
-            expected_revision: document.revision,
-            document,
-            target: ExportTarget::Board {
-                board_id: "board".into(),
-            },
-            contours: contour(),
-            model_paths: BTreeMap::new(),
-        })
-        .unwrap();
-        let artifact = finish_export(FinishExportRequest {
-            plan,
-            results: vec![],
-        })
-        .unwrap();
-        let path = base_path.with_file_name(format!(
-            "{}-{suffix}.kicad_pcb",
-            base_path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or("boardstudio-oracle")
-        ));
-        std::fs::write(path, &artifact.files[0].content).unwrap();
-    }
 }
 
 #[test]

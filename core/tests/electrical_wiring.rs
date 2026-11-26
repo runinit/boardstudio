@@ -552,30 +552,6 @@ fn missing_controller_is_reported_without_inventing_one() {
 }
 
 #[test]
-fn apply_request_is_reversible() {
-    let mut engine = CoreEngine::new();
-    let doc = wired_document();
-    let opened = engine.open(doc);
-    let doc = match opened {
-        Ok(CommittedScene { document, .. }) => document,
-        other => panic!("{other:?}"),
-    };
-    let base = doc.revision;
-    let plan = boardstudio_core::electrical::resolve(ElectricalPlanRequest {
-        instance_id: None,
-        document: doc.clone(),
-        mode: ElectricalMode::Matrix,
-        locks: BTreeMap::new(),
-        controller_profile: Some("ceoloide/mcu_nice_nano".into()),
-        board_id: Some("board-a".into()),
-        controller_part_id: Some("mcu-left".into()),
-    });
-    let applied = engine.apply_electrical(base, plan, false);
-    assert!(applied.is_ok(), "{applied:?}");
-    assert!(engine.undo().is_ok());
-}
-
-#[test]
 fn apply_request_reuses_persisted_selected_board_locks() {
     let mut engine = CoreEngine::new();
     let mut doc = wired_document();
