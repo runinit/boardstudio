@@ -143,6 +143,24 @@ class GeneratorContractTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             generate.js_json({'a': object()})
 
+    def test_catalogue_json_matches_javascript(self):
+        # Expected numeric spellings come from JavaScript Number-to-string conversion.
+        for number, expected in (
+            (1.0, "1"), (0.5, "0.5"), (100.0, "100"), (1e300, "1e+300"),
+            (0.00001, "0.00001"), (1.23e-6, "0.00000123"), (1.5e-10, "1.5e-10"),
+            (123456789012345680000.0, "123456789012345680000"), (12345.678, "12345.678"),
+        ):
+            with self.subTest(number=number):
+                self.assertEqual(generate.catalogue_json.number(number), expected)
+
+    def test_integer_like_keys_come_first_in_ascending_order(self):
+        text = generate.catalogue_json.dumps({"b": 1, "10": 2, "2": 3, "a": 4, "01": 5})
+        self.assertEqual(text, '{\n  "2": 3,\n  "10": 2,\n  "b": 1,\n  "a": 4,\n  "01": 5\n}')
+
+    def test_layout_matches_json_stringify(self):
+        self.assertEqual(generate.catalogue_json.dumps({"a": [1, 2.0, {"b": None}], "c": {}, "d": [], "é": True}),
+                         '{\n  "a": [\n    1,\n    2,\n    {\n      "b": null\n    }\n  ],\n  "c": {},\n  "d": [],\n  "é": true\n}')
+
     def test_pin_minimal_lock_and_install_policy(self):
         package_root = generate.ROOT / 'scripts/ergogen-parity'
         self.assertEqual(json.loads((package_root / 'package.json').read_text())['dependencies'], generate.SOURCE['dependencies'])

@@ -43,7 +43,7 @@ TOOLING_TESTS = (
     "scripts/test-build-web.py", "scripts/test-build-patched-wasm-bindgen.py",
     "scripts/test-chrome-for-testing.py",
     "scripts/test-check-native-tests.py", "scripts/test-verify-no-node.py",
-    "scripts/test-catalogue-tools.py", "scripts/test-run-drag-browser.py",
+    "scripts/test-run-drag-browser.py",
     "scripts/test-serve-web.py",
 )
 KICAD_PARTS_TEST = [PY, "scripts/test-import-kicad-parts.py"]
