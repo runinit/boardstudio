@@ -13,23 +13,9 @@ CAD = Path(__file__).resolve().parents[1]
 ROOT = CAD.parent
 TESTS = CAD / 'wasm/tests'
 SUITES = {
-    'provider-support-controls': ['truth', 'equal', 'deepEqual', 'match', 'throws', 'rejects'],
     'collision-analysis': ['main'],
     'step-face-completeness': ['sliver'],
-    'step-repair-accounting': ['main'],
-    'step-zero-repair': [
-        'actual WASM integer cuboid reports complete zero and unchanged default/provenance',
-        'independently authored shifted cuboid and reversed native senses qualify',
-        'explicit precision, budget and refinement remain separate from zero movement',
-        'rounded source lexemes, inconsistent native LINE and selected PCurves stay null',
-        'mixed asset cannot borrow a supported cuboid proof',
-        'existing tetra plane-gap default and explicit budget policy stays unchanged',
-        'unretained styled finite curve and alternate presentation roots explicitly refuse',
-        'styles of retained finite geometry preserve complete mixed and surface assets',
-    ],
-    'step-projected-line-repair': ['main'],
-    'step-planar-seam-repair': ['main'],
-    'step-complete-surface-preview': ['main'],
+    'step-zero-repair': ['main'],
     'qualified-analysis': ['main'],
     'measure-cad-worker': [
         'preview', 'step', 'import', 'validation', 'malformed', 'null', 'missing', 'identity', 'epoch',
