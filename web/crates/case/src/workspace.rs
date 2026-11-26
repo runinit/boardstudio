@@ -343,14 +343,11 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     } else {
         rsx! { crate::cad_presentation::CasePanel {} }
     };
-    let findings_count = snapshot.as_ref().map_or(0, |snap| {
-        presented_findings(&snap.scene.findings, &snap.document).len()
-    });
-    let status = StatusFooter {
-        count: findings_count,
-        part_position: None,
-    }
-    .summary(1.0);
+    let presented = snapshot
+        .as_ref()
+        .map(|snap| presented_findings(&snap.scene.findings, &snap.document))
+        .unwrap_or_default();
+    let status = StatusFooter::from_findings(&presented).summary(100.0, None, None);
 
     rsx! {
         WorkspaceChrome {

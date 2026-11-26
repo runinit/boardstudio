@@ -124,43 +124,45 @@ pub fn WorkspaceChrome(
     } else {
         guide.project_preview
     };
+    let panel_open = (store.panels.objects_open)() || (store.panels.inspector_open)();
+    let workspace_slug = workspace.as_str().to_ascii_lowercase();
+    let undo_rt = runtime.clone();
+    let redo_rt = runtime;
     let stage = rsx! {
         section {
             class: stage_class,
             role: "region",
             id: "m1-workspace-panel",
+            "data-workspace": workspace_slug,
+            "data-panel-open": panel_open,
             aria_label: "{workspace} workspace",
             {canvas_overlay}
             if !is_export {
                 {toolbar}
+            }
+            if !is_export && !guide.active {
+                Toolbar { class: "stage-history-toolbar", aria_label: "Edit history",
+                    ToolbarButton { index: 0usize, aria_label: "Undo", on_click: move |_| { let _ = undo_rt.undo(); }, "Undo" }
+                    ToolbarButton { index: 1usize, aria_label: "Redo", on_click: move |_| { let _ = redo_rt.redo(); }, "Redo" }
+                }
             }
             if let Some(preview) = project_preview {
                 {preview}
             } else {
                 {canvas}
                 {guide.empty_board}
+                if !is_export {
+                    {status}
+                }
             }
         }
     };
-    let undo_rt = runtime.clone();
-    let redo_rt = runtime;
     rsx! {
         section { class: "flex min-h-0 flex-1 flex-col", "aria-label": "Keyboard editor",
             if is_export {
                 {stage}
             } else {
                 DockLayout { objects: objects_panel, inspector: inspector_panel, guide: guide.panel, {stage} }
-            }
-            footer { class: "shell-footer", hidden: is_export, aria_label: "Canvas status",
-                Toolbar { class: "shell-history", aria_label: "Footer edit history",
-                    ToolbarButton { index: 0usize, aria_label: "Undo", on_click: move |_| { let _ = undo_rt.undo(); }, "Undo" }
-                    ToolbarButton { index: 1usize, aria_label: "Redo", on_click: move |_| { let _ = redo_rt.redo(); }, "Redo" }
-                }
-                if let Some(status) = status {
-                    {status}
-                } else {
-                    crate::canvas_status_footer::ZoomReadout { scale_ratio: 1.0, fallback_percent: 100.0 }
-                }
             }
         }
     }

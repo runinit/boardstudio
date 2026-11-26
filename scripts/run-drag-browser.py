@@ -16,7 +16,7 @@ SITE = Path(__file__).resolve().parents[1] / "web/target/site"
 CONTROL = "\ue009"
 ESCAPE = "\ue00c"
 ARROW_LEFT = "\ue012"
-SAVED = "document.querySelector('.header-save')?.dataset.state === 'saved'"
+SAVED = "document.querySelector('.workspace-save-trigger')?.dataset.state === 'saved'"
 SCENE = """[...document.querySelectorAll('[data-geometry="scene-part"]')]
     .map(el => [el.dataset.partId, el.getAttribute('transform')]).sort()"""
 PART = '[data-geometry="scene-part"][data-part-id^="matrix/"][data-part-id$="/r1c1"]'
@@ -232,7 +232,7 @@ class Smoke:
             # Release Ctrl just after pointerdown so the movement tests the latched parameter.
             start.append(pause)
             keys.append(input_source("key", pause, pause, {"type": "keyUp", "value": CONTROL}))
-        steps = [move(x + dx, y + dy, 40) for dx, dy in ((8, 5), (17, 10), (26, 16), (36, 22))]
+        steps = [move(x + dx, y + dy, 40) for dx, dy in ((12, 8), (24, 16), (36, 26), (48, 36))]
         self.browser.actions({"actions": [input_source("pointer", *start, *steps), *keys]})
         wait_for(lambda: self.evaluate(SCENE) != scene, f"{name} live preview", 10)
         captured = self.evaluate("""(() => {

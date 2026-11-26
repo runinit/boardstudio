@@ -417,6 +417,41 @@ pub struct WorkspaceCanvasInput<'a> {
     pub toolbar_height: fn() -> f64,
 }
 
+pub struct CanvasDockState {
+    footer: crate::canvas_status_footer::StatusFooter,
+    assembly_3d: bool,
+    selection_available: bool,
+    zoom_percent: f64,
+    zoom_scale_ratio: f64,
+    snap_guide: Option<String>,
+    actions: CameraActions,
+}
+
+impl CanvasDockState {
+    pub fn render(
+        &self,
+        anchor: Option<crate::canvas_status_footer::AnchorStatus>,
+        view_mode: Option<bool>,
+        on_view_mode: Option<EventHandler<bool>>,
+    ) -> Element {
+        if self.assembly_3d {
+            self.footer
+                .summary(self.zoom_percent, view_mode, on_view_mode)
+        } else {
+            self.footer.dock(
+                self.selection_available,
+                self.zoom_percent,
+                self.zoom_scale_ratio,
+                self.snap_guide.clone(),
+                anchor,
+                view_mode,
+                on_view_mode,
+                self.actions,
+            )
+        }
+    }
+}
+
 pub struct WorkspaceCanvasOutput {
     pub svg: SvgRef,
     pub surface_size: Signal<(f64, f64)>,
@@ -424,6 +459,7 @@ pub struct WorkspaceCanvasOutput {
     pub scene_bounds: SceneBounds,
     pub handlers: Option<CanvasEventHandlers>,
     pub status: Element,
+    pub dock_state: CanvasDockState,
     pub commands: Vec<crate::ui::command::Command>,
 }
 
@@ -449,19 +485,6 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
     let visible =
         boardstudio_web_ui_model::tree::board_visible_parts(&document, &model.active_board_id);
     let visible_positions = boardstudio_web_ui_model::tree::visible_positions(&visible);
-    let active_part_position = model.selected_part_ids.first().and_then(|selected_id| {
-        visible
-            .iter()
-            .find(|part| part.id == *selected_id)
-            .map(|part| {
-                scene
-                    .transforms
-                    .iter()
-                    .find(|transform| transform.id == part.id)
-                    .map(|transform| transform.pose.at)
-                    .unwrap_or(part.pose.at)
-            })
-    });
     let (svg_surface, mount) = use_svg_surface(runtime.clone(), false);
 
     let accepted_canvas_source = CanvasSceneSource {
@@ -644,21 +667,22 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
             .as_ref()
             .map(|preview| preview.findings.as_slice()),
     );
-    let status_footer = crate::canvas_status_footer::StatusFooter {
-        count: finding_navigation::presented_findings(&findings, &document).len(),
-        part_position: active_part_position,
+    let presented = finding_navigation::presented_findings(&findings, &document);
+    let status_footer = crate::canvas_status_footer::StatusFooter::from_findings(&presented);
+    let dock_state = CanvasDockState {
+        footer: status_footer,
+        assembly_3d: assembly_3d(),
+        selection_available: footer_selection_bounds.is_some(),
+        zoom_percent: if assembly_3d() {
+            model.camera.zoom * 100.0
+        } else {
+            scene_bounds.zoom_percent
+        },
+        zoom_scale_ratio: scene_bounds.keymap_scale_ratio,
+        snap_guide: model.snap_guide.as_ref().map(|guide| guide.label.clone()),
+        actions: cam_actions,
     };
-    let status = if assembly_3d() {
-        status_footer.summary(model.camera.zoom)
-    } else {
-        status_footer.controls(
-            footer_selection_bounds.is_some(),
-            scene_bounds.zoom_percent,
-            scene_bounds.keymap_scale_ratio,
-            model,
-            cam_actions,
-        )
-    };
+    let status = dock_state.render(None, None, None);
     type HandlerFn<E> = Rc<dyn Fn(E)>;
     fn use_slot_cb<E: 'static>(
         slot: &Rc<RefCell<Option<RawCanvasHandlers>>>,
@@ -715,6 +739,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         scene_bounds,
         handlers,
         status,
+        dock_state,
         commands,
     }
 }

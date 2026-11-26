@@ -62,8 +62,6 @@ use boardstudio_web_ui_shared::{
         command::{Command, use_commands},
         icons::ChevronDown,
         tabs::{Tabs, TabsContent, TabsList, TabsTrigger},
-        toggle_group::{ToggleGroup, ToggleItem},
-        tooltip::{Tooltip, TooltipContent, TooltipTrigger},
     },
     workbench_actions::WorkbenchActions,
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
@@ -296,12 +294,7 @@ fn LayoutWorkspaceBody(
         canvas_aria_label: ctx.canvas_aria_label,
         visible: &visible,
     });
-    let pills = canvas_status_pills(
-        &document,
-        &bundle.part_placement,
-        &ctx.selection,
-        layout_state,
-    );
+    let pills = canvas_status_pills(&document, &bundle.part_placement, layout_state);
     let mut commands = use_view_commands(
         ctx.on_view_mode,
         ctx.on_toggle_footprints,
@@ -313,9 +306,29 @@ fn LayoutWorkspaceBody(
     commands.extend(canvas_out.commands);
     use_commands(commands);
 
-    let toolbar = layout_toolbar(&owner, &bundle, &ctx, layout_state, store);
+    let toolbar = layout_toolbar(&owner, &bundle, &ctx, layout_state);
     let assembly_3d = layout_state.assembly_3d()();
     let on_snap_intent = ctx.on_snap_intent;
+    let anchor_status = (!assembly_3d)
+        .then(|| {
+            ctx.selection.canvas_anchor_badge.as_ref().map(|badge| {
+                let short = badge
+                    .label
+                    .split(" · ")
+                    .next()
+                    .unwrap_or(&badge.label)
+                    .to_owned();
+                boardstudio_web_ui_shared::canvas_status_footer::AnchorStatus {
+                    label: short,
+                    detail: anchor_readout_text(&badge.label),
+                }
+            })
+        })
+        .flatten();
+    let dock =
+        canvas_out
+            .dock_state
+            .render(anchor_status, Some(assembly_3d), Some(ctx.on_view_mode));
     let inspector_data = LayoutInspectorData(Rc::new(ctx));
 
     let objects = rsx! {
@@ -350,7 +363,7 @@ fn LayoutWorkspaceBody(
                 {pills}
             },
             canvas_overlay: Some(canvas_overlay),
-            status: Some(canvas_out.status),
+            status: Some(dock),
             guide,
         }
     }
@@ -386,13 +399,8 @@ fn layout_toolbar(
     bundle: &LayoutRuntimeBundle,
     ctx: &LayoutView,
     layout_state: LayoutWorkspaceState,
-    store: AppStore,
 ) -> Element {
     let assembly_3d = layout_state.assembly_3d()();
-    let footprints_pressed =
-        (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
-    let on_view_mode = ctx.on_view_mode;
-    let on_toggle_footprints = ctx.on_toggle_footprints;
     let has_selection_context =
         bundle.matrix_transform_inspector.is_active() || ctx.component_inspector.is_some();
     rsx! {
@@ -416,80 +424,6 @@ fn layout_toolbar(
                         show_relationships: true,
                         on_show_relationships: ctx.on_show_relationships,
                         snap_in_dock: true,
-                    }
-                }
-            }
-            div { class: "absolute bottom-3 left-3 z-[11] flex gap-1 rounded-[8px] border border-border bg-toolbar p-1 shadow-sm",
-                ToggleGroup {
-                    aria_label: "Design view",
-                    horizontal: true,
-                    pressed: Some(HashSet::from([if assembly_3d { 1usize } else { 0usize }])),
-                    on_pressed_change: move |next: HashSet<usize>| {
-                        if next.contains(&0) {
-                            on_view_mode.call(false);
-                        } else if next.contains(&1) {
-                            on_view_mode.call(true);
-                        }
-                    },
-                    Tooltip {
-                        TooltipTrigger {
-                            r#as: move |attributes: Vec<Attribute>| rsx! {
-                                ToggleItem {
-                                    index: 0usize,
-                                    aria_label: "2D",
-                                    class: "min-h-9 min-w-9",
-                                    attributes,
-                                    svg { class: "size-[18px] fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 20 20", "aria-hidden": "true",
-                                        rect { x: "3", y: "3", width: "14", height: "14", rx: "2" }
-                                        path { d: "M3 8h14M8 3v14" }
-                                    }
-                                    span { class: "sr-only", "2D" }
-                                }
-                            },
-                        }
-                        TooltipContent { "2D layout" }
-                    }
-                    Tooltip {
-                        TooltipTrigger {
-                            r#as: move |attributes: Vec<Attribute>| rsx! {
-                                ToggleItem {
-                                    index: 1usize,
-                                    aria_label: "3D assembly",
-                                    class: "min-h-9 min-w-9",
-                                    attributes,
-                                    svg { class: "size-[18px] fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 20 20", "aria-hidden": "true",
-                                        path { d: "m10 2 7 4v8l-7 4-7-4V6ZM3 6l7 4 7-4M10 10v8" }
-                                    }
-                                    span { class: "sr-only", "3D assembly" }
-                                }
-                            },
-                        }
-                        TooltipContent { "3D assembly" }
-                    }
-                }
-                if !assembly_3d {
-                    ToggleGroup {
-                        aria_label: "Footprints visibility",
-                        pressed: Some(if footprints_pressed { HashSet::from([0usize]) } else { HashSet::new() }),
-                        on_pressed_change: move |_| on_toggle_footprints.call(()),
-                        Tooltip {
-                            TooltipTrigger {
-                                r#as: move |attributes: Vec<Attribute>| rsx! {
-                                    ToggleItem {
-                                        index: 0usize,
-                                        aria_label: "Footprints",
-                                        class: "min-h-9 min-w-9",
-                                        attributes,
-                                        svg { class: "size-[18px] fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 20 20", "aria-hidden": "true",
-                                            rect { x: "5", y: "4", width: "10", height: "12", rx: "1" }
-                                            path { d: "M2 7h3M2 13h3M15 7h3M15 13h3" }
-                                        }
-                                        span { class: "sr-only", "Footprints" }
-                                    }
-                                },
-                            }
-                            TooltipContent { "Footprints" }
-                        }
                     }
                 }
             }
@@ -1309,7 +1243,6 @@ pub(crate) fn anchor_readout_text(label: &str) -> String {
 fn canvas_status_pills(
     document: &ProjectDoc,
     part_placement: &PartPlacementSession,
-    selection: &crate::workspace::scene::CanvasSelectionState,
     layout_state: LayoutWorkspaceState,
 ) -> Element {
     let field_preview = use_context::<boardstudio_web_ui_model::state::FieldPreview>().0;
@@ -1354,15 +1287,6 @@ fn canvas_status_pills(
                 role: "status",
                 "data-field-preview-hint": "",
                 "{state.hint}"
-            }
-        }
-        if !(layout_state.assembly_3d())()
-            && let Some(badge) = selection.canvas_anchor_badge.as_ref()
-        {
-            div {
-                class: "pointer-events-none absolute bottom-[62px] left-3 flex items-center gap-1.5 rounded border border-border bg-card px-2 py-1.5 font-mono text-[11px] text-geometry-part shadow-sm",
-                "data-canvas-anchor-readout": "",
-                "{anchor_readout_text(&badge.label)}"
             }
         }
     }

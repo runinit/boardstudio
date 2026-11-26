@@ -1,42 +1,19 @@
 /* Shell presentation only; viewport, document and focus owners stay in Rust. */
-.shell-footer {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 12px;
-  min-height: var(--control-height);
-  padding: 0 12px;
-  border: 0;
-  background: var(--card);
-  color: var(--muted-foreground);
-  font-size: 14px;
-}
-.shell-footer[hidden] { display: none; }
-.shell-footer [data-slot='toolbar'] { background: transparent; box-shadow: none; padding: 0; flex-shrink: 0; }
-.shell-footer [data-slot='toolbar-button'], .shell-footer [data-slot='button'] { min-height: var(--control-compact); padding: 0 6px; color: var(--foreground); }
-.shell-footer [data-slot='toolbar-button']:hover:not(:disabled), .shell-footer [data-slot='button']:hover:not(:disabled) { background: var(--accent); }
-.shell-footer .shell-history { display: none; }
-.shell-camera-toolbar { order: -1; margin-right: auto; }
-.shell-coordinates { display: flex; align-items: center; gap: 7px; margin-left: auto; white-space: nowrap; }
-.shell-coordinates b { color: var(--foreground); font-variant-numeric: tabular-nums; font-weight: 500; }
 .shell-zoom-label { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; color: var(--foreground); }
 .shell-empty { position: absolute; top: 50%; left: 50%; width: min(460px, calc(100% - 32px)); box-sizing: border-box; transform: translate(-50%, -49%); padding: 16px; color: var(--foreground); pointer-events: none; }
 .shell-empty > * { pointer-events: auto; }
-@media (max-width: 1100px) {
-  .shell-footer .shell-history { display: flex; }
-}
-@media (max-width: 760px) {
-  .shell-footer { position: static; order: 4; flex-wrap: wrap; gap: 4px; padding: 4px 6px; }
-  .shell-coordinates { display: none; }
-}
-@media (pointer: coarse) {
-  .shell-footer [data-slot='toolbar-button'], .shell-footer [data-slot='button'] { min-height: var(--control-touch); }
-}
+
+/* Stage history pill (Undo/Redo); Wave 2 integrates this into the stationary 42px stage toolbar. */
+.stage-history-toolbar[data-slot='toolbar'] { position: absolute; top: 12px; right: 12px; z-index: 15; display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); box-shadow: var(--theme-shadow-sm); }
+.workspace-stage[data-panel-open='false'] .stage-history-toolbar[data-slot='toolbar'] { right: 56px; }
+.stage-history-toolbar [data-slot='toolbar-button'] { min-height: 28px; padding: 0 8px; border-radius: 6px; color: var(--foreground); font-size: 12px; font-weight: 500; }
+.stage-history-toolbar [data-slot='toolbar-button']:hover:not(:disabled) { background: var(--selected); color: var(--selected-foreground); }
 
 /* Unified bottom canvas dock: single flex row pinned inside the stage bottom.
  * The wrapper ignores pointer events while both groups accept them, so status
  * and viewport controls never overlap or fight each other. */
 .canvas-bottom-dock { position: absolute; left: 14px; right: 14px; bottom: 14px; z-index: 20; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; pointer-events: none; }
+.workspace-stage[data-workspace='case'] .canvas-bottom-dock { position: static; flex: none; padding: 6px 12px 8px; }
 .canvas-bottom-dock[hidden] { display: none; }
 .status-accordion, .canvas-dock-pill { pointer-events: auto; }
 

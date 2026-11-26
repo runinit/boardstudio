@@ -1,4 +1,5 @@
-//! In-flow Sidenav adapted from rust-ui at `7120636e` (MIT, see
+//! In-flow Sidenav adapted from rust-ui `app_crates/registry/src/ui/sidenav.rs`
+//! at `7120636e68556ddd023a4ec8e083663c7b745318` (MIT, see
 //! `web/assets/licenses/rust-ui-MIT.txt`). The caller owns layout and preferences.
 
 use crate::dom;

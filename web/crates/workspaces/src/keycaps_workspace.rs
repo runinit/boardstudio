@@ -210,7 +210,7 @@ fn KeycapsWorkspaceBody(
     });
     boardstudio_web_ui_shared::ui::command::use_commands(canvas_setup.commands);
     let selected_part_ids = store.selection.read().part_ids.clone();
-    let toolbar = design_toolbar(
+    let (toolbar, on_view_mode) = design_toolbar(
         store,
         layout_owner,
         assembly_3d,
@@ -345,7 +345,7 @@ fn KeycapsWorkspaceBody(
             inspector: Some(inspector_view),
             toolbar: Some(toolbar),
             canvas: canvas_view,
-            status: Some(canvas_setup.status),
+            status: Some(canvas_setup.dock_state.render(None, Some(assembly_3d()), Some(on_view_mode))),
             guide,
         }
     }

@@ -1,21 +1,15 @@
-//! Shared 2D coordinates, camera controls, and findings trigger for workspace status footers.
+//! Shared unified bottom canvas dock, findings summary, and camera controls.
 use crate::canvas_surface::CameraActions;
 use crate::findings_inspector::FindingNavigator;
-use crate::ui::{
-    badge::{Badge, BadgeVariant},
-    button::{Button, ButtonVariant},
-    toggle_group::{ToggleGroup, ToggleItem},
-    toolbar::{Toolbar, ToolbarButton},
-};
-use boardstudio_application::ReadModel;
-use boardstudio_model::model::Vec2;
+use crate::ui::toggle_group::{ToggleGroup, ToggleItem};
+use boardstudio_model::model::{Finding, Severity};
 use dioxus::prelude::*;
 use std::collections::HashSet;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StatusFooter {
-    pub count: usize,
-    pub part_position: Option<Vec2>,
+    pub errors: usize,
+    pub warnings: usize,
 }
 
 #[component]
@@ -29,108 +23,65 @@ pub fn ZoomReadout(scale_ratio: f64, fallback_percent: f64) -> Element {
 }
 
 impl StatusFooter {
-    pub fn controls(
+    #[must_use]
+    pub fn from_findings(findings: &[Finding]) -> Self {
+        let mut errors = 0;
+        let mut warnings = 0;
+        for finding in findings {
+            if finding.severity == Severity::Error {
+                errors += 1;
+            } else {
+                warnings += 1;
+            }
+        }
+        Self { errors, warnings }
+    }
+
+    pub fn summary(
         &self,
-        selection_available: bool,
         zoom_percent: f64,
-        zoom_scale_ratio: f64,
-        model: &ReadModel,
-        actions: CameraActions,
+        view_mode: Option<bool>,
+        on_view_mode: Option<EventHandler<bool>>,
     ) -> Element {
         rsx! {
-            CanvasStatusFooter {
-                active_part_position: self.part_position,
-                board_available: true,
-                selection_available,
+            CanvasBottomDock {
+                findings_errors: self.errors,
+                findings_warnings: self.warnings,
+                view_mode,
+                on_view_mode,
                 zoom_percent,
-                zoom_scale_ratio,
-                findings_count: Some(self.count),
-                on_fit_board: actions.fit_board,
-                on_fit_selection: actions.fit_selection,
-                on_zoom_out: actions.zoom_out,
-                on_zoom_in: actions.zoom_in,
-            }
-            if let Some(guide) = model.snap_guide.as_ref() {
-                span { class: "ml-auto max-w-[min(35vw,340px)] truncate", role: "status", "{guide.label}" }
             }
         }
     }
 
-    pub fn summary(&self, zoom: f64) -> Element {
-        rsx! {
-            ZoomReadout { scale_ratio: 1.0, fallback_percent: zoom * 100.0 }
-            FindingsButton { count: self.count }
-        }
-    }
-
-    /// Bridge onto the unified [`CanvasBottomDock`]: same inputs as [`StatusFooter::controls`],
-    /// rendered as the single bottom dock Pass 1D wires into `WorkspaceChrome`.
+    #[allow(clippy::too_many_arguments)]
     pub fn dock(
         &self,
         selection_available: bool,
         zoom_percent: f64,
         zoom_scale_ratio: f64,
-        model: &ReadModel,
+        snap_guide: Option<String>,
+        anchor: Option<AnchorStatus>,
+        view_mode: Option<bool>,
+        on_view_mode: Option<EventHandler<bool>>,
         actions: CameraActions,
     ) -> Element {
         rsx! {
             CanvasBottomDock {
-                findings_warnings: self.count,
-                snap_guide: model.snap_guide.as_ref().map(|guide| guide.label.clone()),
-                zoom_percent: zoom_percent,
-                zoom_scale_ratio: zoom_scale_ratio,
-                selection_available: selection_available,
+                findings_errors: self.errors,
+                findings_warnings: self.warnings,
+                anchor,
+                snap_guide,
+                view_mode,
+                on_view_mode,
+                zoom_percent,
+                zoom_scale_ratio,
+                selection_available,
                 on_zoom_out: Some(actions.zoom_out),
                 on_zoom_in: Some(actions.zoom_in),
                 on_fit_board: Some(actions.fit_board),
                 on_fit_selection: Some(actions.fit_selection),
             }
-        }
-    }
-}
-
-#[component]
-pub fn CanvasStatusFooter(
-    active_part_position: Option<Vec2>,
-    board_available: bool,
-    selection_available: bool,
-    zoom_percent: f64,
-    #[props(default = 1.0)] zoom_scale_ratio: f64,
-    findings_count: Option<usize>,
-    on_fit_board: EventHandler<()>,
-    on_fit_selection: EventHandler<()>,
-    on_zoom_out: EventHandler<()>,
-    on_zoom_in: EventHandler<()>,
-) -> Element {
-    let (x, y) = active_part_position.map_or((0.0, 0.0), |p| (p.x, p.y));
-    rsx! {
-        div { class: "shell-coordinates", aria_label: "Selected part coordinates",
-            span { "mm" } span { "X " b { "{x:.2}" } } span { "Y " b { "{y:.2}" } }
-        }
-        Toolbar { class: "shell-camera-toolbar", aria_label: "Canvas view controls",
-            ToolbarButton { index: 0usize, disabled: !board_available, aria_label: "Fit board", on_click: move |_| on_fit_board.call(()), "Fit board" }
-            ToolbarButton { index: 1usize, disabled: !selection_available, aria_label: "Fit selection", on_click: move |_| on_fit_selection.call(()), "Fit selection" }
-            ToolbarButton { index: 2usize, aria_label: "Zoom out", on_click: move |_| on_zoom_out.call(()), "−" }
-            ZoomReadout { scale_ratio: zoom_scale_ratio, fallback_percent: zoom_percent }
-            ToolbarButton { index: 3usize, aria_label: "Zoom in", on_click: move |_| on_zoom_in.call(()), "+" }
-        }
-        if let Some(count) = findings_count { FindingsButton { count } }
-    }
-}
-
-#[component]
-pub fn FindingsButton(count: usize) -> Element {
-    let findings = try_use_context::<FindingNavigator>();
-    rsx! {
-        Button { id: "m1-layout-findings-trigger", class: "ml-auto", variant: ButtonVariant::Ghost, aria_label: "Layout findings: {count}",
-            button_type: "button",
-            onkeydown: crate::keyboard::stop_space_pan,
-            onclick: move |_| {
-                if let Some(nav) = &findings {
-                    nav.toggle_layout_findings();
-                }
-            },
-            "Layout findings: " Badge { variant: BadgeVariant::Warning, "{count}" }
         }
     }
 }
@@ -294,6 +245,11 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
     let findings_nav = try_use_context::<FindingNavigator>();
     let on_review_findings = props.on_review_findings;
     let show_switch = show_view_switch(props.view_mode, props.on_view_mode.is_some());
+    let has_right_controls = show_switch
+        || props.on_zoom_out.is_some()
+        || props.on_zoom_in.is_some()
+        || props.on_fit_board.is_some()
+        || props.on_fit_selection.is_some();
     let view_3d = props.view_mode == Some(true);
     let on_view_mode = props.on_view_mode;
 
@@ -369,92 +325,94 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                     span { class: "canvas-dock-snap", role: "status", "{guide}" }
                 }
             }
-            div { class: "canvas-dock-pill", role: "group", aria_label: "Canvas view controls",
-                if show_switch {
-                    ToggleGroup {
-                        aria_label: "View mode",
-                        pressed: Some(if view_3d { [1].into_iter().collect() } else { [0].into_iter().collect() }),
-                        on_pressed_change: move |next: HashSet<usize>| {
-                            if let Some(handler) = &on_view_mode {
-                                if next.contains(&1) {
-                                    handler.call(true);
-                                } else if next.contains(&0) {
-                                    handler.call(false);
-                                }
-                            }
-                        },
-                        ToggleItem { index: 0usize, "2D" }
-                        ToggleItem { index: 1usize, "3D" }
-                    }
-                }
-                if props.on_zoom_out.is_some() || props.on_zoom_in.is_some() {
+            if has_right_controls {
+                div { class: "canvas-dock-pill", role: "group", aria_label: "Canvas view controls",
                     if show_switch {
-                        span { class: "ctrl-sep", aria_hidden: "true" }
-                    }
-                    if let Some(zoom_out) = props.on_zoom_out {
-                        button {
-                            class: "dock-ctrl",
-                            r#type: "button",
-                            aria_label: "Zoom out",
-                            onkeydown: crate::keyboard::stop_space_pan,
-                            onclick: move |_| zoom_out.call(()),
-                            "−"
+                        ToggleGroup {
+                            aria_label: "View mode",
+                            pressed: Some(if view_3d { [1].into_iter().collect() } else { [0].into_iter().collect() }),
+                            on_pressed_change: move |next: HashSet<usize>| {
+                                if let Some(handler) = &on_view_mode {
+                                    if next.contains(&1) {
+                                        handler.call(true);
+                                    } else if next.contains(&0) {
+                                        handler.call(false);
+                                    }
+                                }
+                            },
+                            ToggleItem { index: 0usize, "2D" }
+                            ToggleItem { index: 1usize, "3D" }
                         }
                     }
-                    if let Some(zoom_reset) = props.on_zoom_reset {
-                        button {
-                            class: "dock-ctrl dock-zoom-reset",
-                            r#type: "button",
-                            aria_label: "Reset zoom",
-                            onkeydown: crate::keyboard::stop_space_pan,
-                            onclick: move |_| zoom_reset.call(()),
+                    if props.on_zoom_out.is_some() || props.on_zoom_in.is_some() {
+                        if show_switch {
+                            span { class: "ctrl-sep", aria_hidden: "true" }
+                        }
+                        if let Some(zoom_out) = props.on_zoom_out {
+                            button {
+                                class: "dock-ctrl",
+                                r#type: "button",
+                                aria_label: "Zoom out",
+                                onkeydown: crate::keyboard::stop_space_pan,
+                                onclick: move |_| zoom_out.call(()),
+                                "−"
+                            }
+                        }
+                        if let Some(zoom_reset) = props.on_zoom_reset {
+                            button {
+                                class: "dock-ctrl dock-zoom-reset",
+                                r#type: "button",
+                                aria_label: "Reset zoom",
+                                onkeydown: crate::keyboard::stop_space_pan,
+                                onclick: move |_| zoom_reset.call(()),
+                                ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
+                            }
+                        } else {
                             ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
                         }
-                    } else {
-                        ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
-                    }
-                    if let Some(zoom_in) = props.on_zoom_in {
-                        button {
-                            class: "dock-ctrl",
-                            r#type: "button",
-                            aria_label: "Zoom in",
-                            onkeydown: crate::keyboard::stop_space_pan,
-                            onclick: move |_| zoom_in.call(()),
-                            "+"
+                        if let Some(zoom_in) = props.on_zoom_in {
+                            button {
+                                class: "dock-ctrl",
+                                r#type: "button",
+                                aria_label: "Zoom in",
+                                onkeydown: crate::keyboard::stop_space_pan,
+                                onclick: move |_| zoom_in.call(()),
+                                "+"
+                            }
                         }
                     }
-                }
-                if props.on_fit_board.is_some() || props.on_fit_selection.is_some() {
-                    if show_switch || props.on_zoom_out.is_some() || props.on_zoom_in.is_some() {
-                        span { class: "ctrl-sep", aria_hidden: "true" }
-                    }
-                    if let Some(fit_board) = props.on_fit_board {
-                        button {
-                            class: "dock-ctrl",
-                            r#type: "button",
-                            aria_label: "Fit board",
-                            disabled: !props.board_available,
-                            onkeydown: crate::keyboard::stop_space_pan,
-                            onclick: move |_| fit_board.call(()),
-                            svg { class: "dock-icon", view_box: "0 0 16 16", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                                path { d: "M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" }
-                            }
-                            span { class: "ctrl-label", "Fit" }
+                    if props.on_fit_board.is_some() || props.on_fit_selection.is_some() {
+                        if show_switch || props.on_zoom_out.is_some() || props.on_zoom_in.is_some() {
+                            span { class: "ctrl-sep", aria_hidden: "true" }
                         }
-                    }
-                    if let Some(fit_selection) = props.on_fit_selection {
-                        button {
-                            class: "dock-ctrl",
-                            r#type: "button",
-                            aria_label: "Fit selection",
-                            disabled: !props.selection_available,
-                            onkeydown: crate::keyboard::stop_space_pan,
-                            onclick: move |_| fit_selection.call(()),
-                            svg { class: "dock-icon", view_box: "0 0 16 16", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                                rect { x: "4", y: "4", width: "8", height: "8", rx: "1", stroke_dasharray: "2.5 2" }
-                                circle { cx: "8", cy: "8", r: "1.25", fill: "currentColor", stroke: "none" }
+                        if let Some(fit_board) = props.on_fit_board {
+                            button {
+                                class: "dock-ctrl",
+                                r#type: "button",
+                                aria_label: "Fit board",
+                                disabled: !props.board_available,
+                                onkeydown: crate::keyboard::stop_space_pan,
+                                onclick: move |_| fit_board.call(()),
+                                svg { class: "dock-icon", view_box: "0 0 16 16", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                                    path { d: "M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" }
+                                }
+                                span { class: "ctrl-label", "Fit" }
                             }
-                            span { class: "ctrl-label", "Fit selection" }
+                        }
+                        if let Some(fit_selection) = props.on_fit_selection {
+                            button {
+                                class: "dock-ctrl",
+                                r#type: "button",
+                                aria_label: "Fit selection",
+                                disabled: !props.selection_available,
+                                onkeydown: crate::keyboard::stop_space_pan,
+                                onclick: move |_| fit_selection.call(()),
+                                svg { class: "dock-icon", view_box: "0 0 16 16", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                                    rect { x: "4", y: "4", width: "8", height: "8", rx: "1", stroke_dasharray: "2.5 2" }
+                                    circle { cx: "8", cy: "8", r: "1.25", fill: "currentColor", stroke: "none" }
+                                }
+                                span { class: "ctrl-label", "Fit selection" }
+                            }
                         }
                     }
                 }

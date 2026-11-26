@@ -81,7 +81,7 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual([event["type"] for event in pointer["actions"]],
                          ["pointerMove", "pointerDown", "pause", *["pointerMove"] * 4])
         self.assertEqual([(event["x"], event["y"]) for event in pointer["actions"][3:]],
-                         [(108, 105), (117, 110), (126, 116), (136, 122)])
+                         [(112, 108), (124, 116), (136, 126), (148, 136)])
         self.assertEqual(keyboard["id"], "key")
         self.assertEqual([event["type"] for event in keyboard["actions"]], ["pause", "pause", "keyUp"])
         self.assertEqual(keyboard["actions"][2]["value"], "\ue009")
