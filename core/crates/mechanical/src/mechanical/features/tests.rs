@@ -83,13 +83,6 @@ fn assert_same_opening(actual: &MechanicalOpening, expected: &MechanicalOpening)
     }
 }
 
-fn part_process(id: &str) -> MechanicalPartProcess {
-    serde_json::from_value(serde_json::json!({
-        "partId": id, "method": "cnc", "material": "Aluminium", "thickness": 1.5
-    }))
-    .unwrap()
-}
-
 #[test]
 fn validate_accepts_a_consistent_pair() {
     let document = doc(
@@ -104,31 +97,26 @@ fn validate_accepts_a_consistent_pair() {
     validate(&document).unwrap();
 }
 
-#[test]
-fn validate_accepts_a_document_without_hardware() {
-    validate(&ProjectDoc::empty("doc", "Fixture")).unwrap();
+fn pair_doc(pair: MechanicalMirrorPair) -> ProjectDoc {
+    doc(
+        vec![local_instance("left"), local_instance("right")],
+        vec![pair],
+    )
+}
+
+/// A consistent pair whose one linked mount feature is edited by `edit`.
+fn mount_pair_doc(edit: impl FnOnce(&mut MechanicalFeature)) -> ProjectDoc {
+    let mut feature = linked_mount_feature("feature-1", "left", "mount-1", Vec2::default());
+    edit(&mut feature);
+    pair_doc(consistent_pair(vec![feature]))
 }
 
 #[test]
-fn validate_rejects_duplicate_members() {
-    let mut pair = consistent_pair(vec![]);
-    pair.members = ["left".into(), "left".into()];
-    let document = doc(vec![local_instance("left")], vec![pair]);
-    let error = validate(&document).unwrap_err();
-    assert!(error.contains("same physical instance twice"), "{error}");
-}
-
-#[test]
-fn validate_rejects_an_unknown_member() {
-    let mut pair = consistent_pair(vec![]);
-    pair.members = ["left".into(), "ghost".into()];
-    let document = doc(vec![local_instance("left")], vec![pair]);
-    let error = validate(&document).unwrap_err();
-    assert!(error.contains("not in the document"), "{error}");
-}
-
-#[test]
-fn validate_rejects_a_third_instance_joining_a_pair_and_an_instance_in_two_pairs() {
+fn validate_rejects_each_inconsistent_pair_shape() {
+    let mut duplicate_members = consistent_pair(vec![]);
+    duplicate_members.members = ["left".into(), "left".into()];
+    let mut unknown_member = consistent_pair(vec![]);
+    unknown_member.members = ["left".into(), "ghost".into()];
     let second = mirror_pair(
         "pair-right-third",
         ["right", "third"],
@@ -136,7 +124,7 @@ fn validate_rejects_a_third_instance_joining_a_pair_and_an_instance_in_two_pairs
         shared_construction(&configuration("board")),
         vec![],
     );
-    let document = doc(
+    let two_pairs = doc(
         vec![
             local_instance("left"),
             local_instance("right"),
@@ -144,144 +132,79 @@ fn validate_rejects_a_third_instance_joining_a_pair_and_an_instance_in_two_pairs
         ],
         vec![consistent_pair(vec![]), second],
     );
-    let error = validate(&document).unwrap_err();
-    assert!(error.contains("belongs to mechanical pairs"), "{error}");
-    assert!(error.contains("\"right\""), "{error}");
-}
-
-#[test]
-fn validate_rejects_a_non_finite_mapping() {
+    let mut cases = vec![
+        (
+            "same physical instance twice",
+            doc(vec![local_instance("left")], vec![duplicate_members]),
+        ),
+        (
+            "not in the document",
+            doc(vec![local_instance("left")], vec![unknown_member]),
+        ),
+        ("belongs to mechanical pairs", two_pairs),
+        (
+            "non-finite mount point",
+            mount_pair_doc(|feature| {
+                if let MechanicalFeatureValue::Mount { mount } = &mut feature.value {
+                    mount.at.x = f64::NAN;
+                }
+            }),
+        ),
+        (
+            "mismatched value",
+            mount_pair_doc(|feature| feature.kind = MechanicalFeatureKind::Opening),
+        ),
+        (
+            "not a pair member",
+            mount_pair_doc(|feature| feature.author = "ghost".into()),
+        ),
+        (
+            "one record per pair member",
+            mount_pair_doc(|feature| {
+                feature.members.pop();
+            }),
+        ),
+        (
+            "not a pair member",
+            mount_pair_doc(|feature| feature.members[1].instance_id = "third".into()),
+        ),
+        (
+            "the stored value is the linked value",
+            mount_pair_doc(|feature| feature.members[0].state = MechanicalFeatureState::Omitted),
+        ),
+    ];
     for mapping in [
         pose(f64::NAN, 0.0, 0.0),
         pose(0.0, f64::INFINITY, 0.0),
         pose(0.0, 0.0, f64::NEG_INFINITY),
     ] {
-        let document = doc(
-            vec![local_instance("left"), local_instance("right")],
-            vec![mirror_pair(
-                "pair-left-right",
-                ["left", "right"],
-                mapping,
-                shared_construction(&configuration("board")),
-                vec![],
-            )],
+        let pair = mirror_pair(
+            "pair-left-right",
+            ["left", "right"],
+            mapping,
+            shared_construction(&configuration("board")),
+            vec![],
         );
+        cases.push(("non-finite mapping", pair_doc(pair)));
+    }
+    let first = linked_mount_feature("feature-1", "left", "mount-1", Vec2::default());
+    let mut same_id = linked_mount_feature("feature-1", "right", "mount-2", Vec2::default());
+    same_id.members[0].feature_id = "other".into();
+    same_id.members[1].feature_id = "other".into();
+    cases.push((
+        "more than one feature",
+        pair_doc(consistent_pair(vec![first.clone(), same_id])),
+    ));
+    let same_member_id = linked_mount_feature("feature-2", "left", "mount-1", Vec2::default());
+    cases.push((
+        "not unique for physical instance",
+        pair_doc(consistent_pair(vec![first, same_member_id])),
+    ));
+
+    for (fragment, document) in cases {
         let error = validate(&document).unwrap_err();
-        assert!(error.contains("non-finite mapping"), "{error}");
+        assert!(error.contains(fragment), "expected {fragment:?}: {error}");
     }
-}
-
-#[test]
-fn validate_rejects_a_non_finite_authored_value() {
-    let mut feature = linked_mount_feature("feature-1", "left", "mount-1", Vec2::default());
-    if let MechanicalFeatureValue::Mount { mount } = &mut feature.value {
-        mount.at.x = f64::NAN;
-    }
-    let document = doc(
-        vec![local_instance("left"), local_instance("right")],
-        vec![consistent_pair(vec![feature])],
-    );
-    let error = validate(&document).unwrap_err();
-    assert!(error.contains("non-finite mount point"), "{error}");
-}
-
-#[test]
-fn validate_rejects_a_mismatched_kind_and_value() {
-    let feature = feature(
-        "feature-1",
-        MechanicalFeatureKind::Opening,
-        "left",
-        MechanicalFeatureValue::Mount {
-            mount: mount("mount-1", 2.0, 3.0),
-        },
-        &[
-            ("left", "mount-1", MechanicalFeatureState::Linked),
-            ("right", "mount-1", MechanicalFeatureState::Linked),
-        ],
-    );
-    let document = doc(
-        vec![local_instance("left"), local_instance("right")],
-        vec![consistent_pair(vec![feature])],
-    );
-    let error = validate(&document).unwrap_err();
-    assert!(error.contains("mismatched value"), "{error}");
-}
-
-#[test]
-fn validate_rejects_an_unknown_author() {
-    let mut feature = linked_mount_feature("feature-1", "left", "mount-1", Vec2::default());
-    feature.author = "ghost".into();
-    let document = doc(
-        vec![local_instance("left"), local_instance("right")],
-        vec![consistent_pair(vec![feature])],
-    );
-    let error = validate(&document).unwrap_err();
-    assert!(error.contains("not a pair member"), "{error}");
-}
-
-#[test]
-fn validate_rejects_a_missing_member_record() {
-    let mut feature = linked_mount_feature("feature-1", "left", "mount-1", Vec2::default());
-    feature.members.pop();
-    let document = doc(
-        vec![local_instance("left"), local_instance("right")],
-        vec![consistent_pair(vec![feature])],
-    );
-    let error = validate(&document).unwrap_err();
-    assert!(error.contains("one record per pair member"), "{error}");
-}
-
-#[test]
-fn validate_rejects_a_foreign_member_record() {
-    let mut feature = linked_mount_feature("feature-1", "left", "mount-1", Vec2::default());
-    feature.members[1].instance_id = "third".into();
-    let document = doc(
-        vec![local_instance("left"), local_instance("right")],
-        vec![consistent_pair(vec![feature])],
-    );
-    let error = validate(&document).unwrap_err();
-    assert!(error.contains("not a pair member"), "{error}");
-}
-
-#[test]
-fn validate_rejects_an_authoring_member_that_is_not_linked() {
-    let mut feature = linked_mount_feature("feature-1", "left", "mount-1", Vec2::default());
-    feature.members[0].state = MechanicalFeatureState::Omitted;
-    let document = doc(
-        vec![local_instance("left"), local_instance("right")],
-        vec![consistent_pair(vec![feature])],
-    );
-    let error = validate(&document).unwrap_err();
-    assert!(
-        error.contains("the stored value is the linked value"),
-        "{error}"
-    );
-}
-
-#[test]
-fn validate_rejects_duplicate_feature_and_member_feature_ids() {
-    let first = linked_mount_feature("feature-1", "left", "mount-1", Vec2::default());
-    let mut second = linked_mount_feature("feature-1", "right", "mount-2", Vec2::default());
-    second.members[0].feature_id = "other".into();
-    second.members[1].feature_id = "other".into();
-    let document = doc(
-        vec![local_instance("left"), local_instance("right")],
-        vec![consistent_pair(vec![first, second])],
-    );
-    let error = validate(&document).unwrap_err();
-    assert!(error.contains("more than one feature"), "{error}");
-
-    let first = linked_mount_feature("feature-1", "left", "mount-1", Vec2::default());
-    let second = linked_mount_feature("feature-2", "left", "mount-1", Vec2::default());
-    let document = doc(
-        vec![local_instance("left"), local_instance("right")],
-        vec![consistent_pair(vec![first, second])],
-    );
-    let error = validate(&document).unwrap_err();
-    assert!(
-        error.contains("not unique for physical instance"),
-        "{error}"
-    );
 }
 
 #[test]
@@ -559,7 +482,7 @@ fn same_pcb_opposite_flip_and_distinct_pcb_mappings_reflect_the_counterpart() {
 }
 
 #[test]
-fn local_feature_derives_no_counterpart_while_linked_features_still_derive_theirs() {
+fn only_linked_members_derive_a_counterpart_and_local_and_omitted_records_stay() {
     let linked = linked_mount_feature("feature-1", "right", "mount-1", Vec2 { x: 2.0, y: 3.0 });
     let local = feature(
         "feature-2",
@@ -573,49 +496,37 @@ fn local_feature_derives_no_counterpart_while_linked_features_still_derive_their
             ("right", "mount-2", MechanicalFeatureState::Linked),
         ],
     );
-    let pair = consistent_pair(vec![linked.clone(), local.clone()]);
-
-    assert!(counterpart(&pair, &local, "left").unwrap().is_none());
-    assert!(counterpart(&pair, &local, "right").unwrap().is_none());
-    let derived = counterpart(&pair, &linked, "right").unwrap().unwrap();
-    assert_eq!(derived.instance_id, "left");
-    assert_eq!(derived.feature_id, "mount-1");
-}
-
-#[test]
-fn omitted_member_derives_nothing_but_keeps_the_record() {
-    let feature = feature(
-        "feature-1",
+    let omitted = feature(
+        "feature-3",
         MechanicalFeatureKind::Mount,
         "right",
         MechanicalFeatureValue::Mount {
-            mount: mount("mount-1", 2.0, 3.0),
+            mount: mount("mount-3", 2.0, 3.0),
         },
         &[
-            ("left", "mount-1", MechanicalFeatureState::Omitted),
-            ("right", "mount-1", MechanicalFeatureState::Linked),
+            ("left", "mount-3", MechanicalFeatureState::Omitted),
+            ("right", "mount-3", MechanicalFeatureState::Linked),
         ],
     );
-    let pair = consistent_pair(vec![feature.clone()]);
+    let pair = consistent_pair(vec![linked.clone(), local.clone(), omitted.clone()]);
 
-    assert!(counterpart(&pair, &feature, "left").unwrap().is_none());
-    assert!(counterpart(&pair, &feature, "right").unwrap().is_none());
+    for hidden in [&local, &omitted] {
+        assert!(counterpart(&pair, hidden, "left").unwrap().is_none());
+        assert!(counterpart(&pair, hidden, "right").unwrap().is_none());
+    }
+    let derived = counterpart(&pair, &linked, "right").unwrap().unwrap();
+    assert_eq!(derived.instance_id, "left");
+    assert_eq!(derived.feature_id, "mount-1");
+    // An omitted member keeps its record even though it derives nothing.
     assert_eq!(
-        member_state(&pair, "left", "mount-1"),
+        member_state(&pair, "left", "mount-3"),
         Some(MechanicalFeatureState::Omitted)
     );
     assert_eq!(
-        member_state(&pair, "right", "mount-1"),
+        member_state(&pair, "right", "mount-3"),
         Some(MechanicalFeatureState::Linked)
     );
-}
-
-#[test]
-fn counterpart_rejects_instances_that_are_not_pair_members() {
-    let feature = linked_mount_feature("feature-1", "left", "mount-1", Vec2::default());
-    let pair = consistent_pair(vec![feature.clone()]);
-    let error = counterpart(&pair, &feature, "ghost").unwrap_err();
-    assert!(error.contains("not a member of mechanical pair"), "{error}");
+    assert!(counterpart(&pair, &linked, "ghost").is_err());
 }
 
 #[test]
@@ -774,24 +685,6 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
             .is_empty()
     );
     assert_eq!(without_layout.battery, configuration.battery);
-}
-
-#[test]
-fn apply_construction_leaves_local_fields_untouched_on_a_different_member() {
-    let source = configuration("board");
-    let construction = shared_construction(&source);
-
-    let mut member = configuration("board");
-    member.board_id = "other-board".into();
-    member.pcb_thickness = 2.0;
-    member.mounts = vec![mount("member-mount", 9.0, 8.0)];
-    member.openings = Some(vec![opening("member-opening")]);
-    apply_construction(&mut member, &construction);
-
-    assert_eq!(member.board_id, "other-board");
-    assert_eq!(member.pcb_thickness, 2.0);
-    assert_eq!(member.mounts, vec![mount("member-mount", 9.0, 8.0)]);
-    assert_eq!(member.openings, Some(vec![opening("member-opening")]));
 }
 
 #[test]

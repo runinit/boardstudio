@@ -143,3 +143,129 @@ pub fn apply_edit(doc: &mut ProjectDoc, change: &KeymapChange) -> Result<Vec<Str
     doc.keymap = Some(map);
     Ok(targets)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tap(keycode: &str) -> MacroStep {
+        MacroStep::Tap {
+            binding: KeyBinding::KeyPress {
+                keycode: keycode.into(),
+            },
+        }
+    }
+
+    fn macro_value(id: &str, steps: Vec<MacroStep>) -> KeymapMacro {
+        KeymapMacro {
+            id: id.into(),
+            name: id.into(),
+            steps,
+            tap_ms: 30,
+            wait_ms: 30,
+        }
+    }
+
+    fn keymap(doc: &ProjectDoc) -> &KeymapConfiguration {
+        doc.keymap.as_ref().expect("stored keymap")
+    }
+
+    #[test]
+    fn macro_step_edits_address_by_index_and_reject_stale_targets_atomically() {
+        let mut doc = ProjectDoc::empty("doc", "Fixture");
+        let save = |value| KeymapChange::SaveMacro { value };
+        apply_edit(&mut doc, &save(macro_value("hello", vec![tap("A")]))).unwrap();
+        // Saving an existing id replaces it instead of appending a second record.
+        apply_edit(&mut doc, &save(macro_value("hello", vec![tap("B")]))).unwrap();
+        assert_eq!(keymap(&doc).macros.len(), 1);
+        let edit = |change| KeymapChange::EditMacro {
+            macro_id: "hello".into(),
+            change,
+        };
+        apply_edit(&mut doc, &edit(MacroChange::AddStep { value: tap("C") })).unwrap();
+        apply_edit(
+            &mut doc,
+            &edit(MacroChange::Step {
+                index: 0,
+                value: tap("D"),
+            }),
+        )
+        .unwrap();
+        assert_eq!(keymap(&doc).macros[0].steps, [tap("D"), tap("C")]);
+
+        let before = doc.clone();
+        for change in [
+            edit(MacroChange::Step {
+                index: 2,
+                value: tap("E"),
+            }),
+            edit(MacroChange::RemoveStep { index: 2 }),
+            KeymapChange::EditMacro {
+                macro_id: "ghost".into(),
+                change: MacroChange::TapMs { value: 1 },
+            },
+        ] {
+            assert!(apply_edit(&mut doc, &change).is_err(), "{change:?}");
+            assert_eq!(doc, before, "a rejected edit must not mutate the document");
+        }
+
+        apply_edit(&mut doc, &edit(MacroChange::RemoveStep { index: 0 })).unwrap();
+        assert_eq!(keymap(&doc).macros[0].steps, [tap("C")]);
+        // A macro must keep at least one step, so emptying it is refused.
+        assert!(apply_edit(&mut doc, &edit(MacroChange::RemoveStep { index: 0 })).is_err());
+        assert_eq!(keymap(&doc).macros[0].steps.len(), 1);
+        apply_edit(&mut doc, &KeymapChange::RemoveMacro { id: "hello".into() }).unwrap();
+        assert!(keymap(&doc).macros.is_empty());
+    }
+
+    #[test]
+    fn layer_edits_protect_the_base_layer_and_referenced_layer_ids() {
+        let mut doc = ProjectDoc::empty("doc", "Fixture");
+        let add = |id: &str| KeymapChange::AddLayer {
+            id: id.into(),
+            name: id.into(),
+        };
+        apply_edit(&mut doc, &add("nav")).unwrap();
+        apply_edit(
+            &mut doc,
+            &KeymapChange::RenameLayer {
+                id: "nav".into(),
+                name: "Navigation".into(),
+            },
+        )
+        .unwrap();
+        let ids: Vec<_> = keymap(&doc).layers.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["base", "nav"]);
+        assert_eq!(keymap(&doc).layers[1].name, "Navigation");
+
+        // A binding that names the layer by id resolves through its index.
+        keymap_with_binding(&mut doc, "nav");
+        let before = doc.clone();
+        for change in [
+            add("nav"),
+            KeymapChange::RemoveLayer { id: "base".into() },
+            KeymapChange::RemoveLayer { id: "nav".into() },
+            KeymapChange::RenameLayer {
+                id: "ghost".into(),
+                name: "Ghost".into(),
+            },
+        ] {
+            assert!(apply_edit(&mut doc, &change).is_err(), "{change:?}");
+            assert_eq!(doc, before, "a rejected edit must not mutate the document");
+        }
+
+        doc.keymap.as_mut().unwrap().layers[0].bindings.clear();
+        apply_edit(&mut doc, &KeymapChange::RemoveLayer { id: "nav".into() }).unwrap();
+        assert_eq!(keymap(&doc).layers.len(), 1);
+    }
+
+    /// Points a base-layer binding at `layer_id`, so removing that layer is refused.
+    fn keymap_with_binding(doc: &mut ProjectDoc, layer_id: &str) {
+        doc.keymap.as_mut().unwrap().layers[0].bindings.insert(
+            "key".into(),
+            KeyBinding::MomentaryLayer {
+                layer_id: layer_id.into(),
+            },
+        );
+    }
+}

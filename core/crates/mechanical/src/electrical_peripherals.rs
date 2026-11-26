@@ -176,58 +176,38 @@ mod tests {
     use std::collections::BTreeMap;
     fn doc(source: &str, params: BTreeMap<String, serde_json::Value>) -> ProjectDoc {
         let mut d = ProjectDoc::empty("p", "p");
-        d.definitions.push(PartDefinition {
-            hardware_profile: None,
-            input_profile: None,
-            id: "peripheral".into(),
-            name: "Peripheral".into(),
-            kind: PartKind::Utility,
-            keycap: None,
-            envelope_source: None,
-            kicad_source: None,
-            terminals: BTreeMap::new(),
-            matrix_terminals: None,
-            envelope_notice: None,
-            courtyard: vec![],
-            pads: vec![],
-            models: None,
-            generator: Some(PartGenerator {
-                source: source.into(),
-                version: "test".into(),
-                parameters: BTreeMap::new(),
-            }),
-            mechanical_profile: None,
-        });
+        d.definitions.push(definition(
+            "peripheral",
+            "utility",
+            Some((source, serde_json::json!({}))),
+        ));
         let mut part = part_full("p1", "peripheral", "J1", 0.0, 0.0, 0.0, Side::Front);
         part.generator_parameters = Some(params);
         d.parts.push(part);
         d.boards.push(board("b", vec!["p1".into()], 1.6));
         d
     }
+
     #[test]
-    fn encoder_push_can_be_disabled() {
-        let mut p = BTreeMap::new();
-        p.insert(
-            "include_momentary_switch_pads".into(),
+    fn generators_describe_gpio_and_fixed_terminals_and_unknown_sources_are_omitted() {
+        let no_push = BTreeMap::from([(
+            "include_momentary_switch_pads".to_string(),
             serde_json::json!(false),
-        );
-        let r = describe(&doc("ceoloide/rotary_encoder_ec11_ec12", p), "b");
-        assert_eq!(r[0].gpio_terminals.len(), 2);
-    }
-    #[test]
-    fn battery_is_fixed_power_not_gpio() {
-        let r = describe(
+        )]);
+        let encoder = describe(&doc("ceoloide/rotary_encoder_ec11_ec12", no_push), "b");
+        assert_eq!(encoder[0].gpio_terminals.len(), 2);
+
+        let battery = describe(
             &doc("ceoloide/battery_connector_jst_ph_2", BTreeMap::new()),
             "b",
         );
-        assert!(r[0].gpio_terminals.is_empty());
+        assert!(battery[0].gpio_terminals.is_empty());
         assert!(
-            r[0].fixed_terminals
+            battery[0]
+                .fixed_terminals
                 .contains(&("BAT_P".into(), "BAT_P".into()))
         );
-    }
-    #[test]
-    fn unknown_source_is_omitted_for_review() {
+
         assert!(describe(&doc("custom/unknown", BTreeMap::new()), "b").is_empty());
     }
 }

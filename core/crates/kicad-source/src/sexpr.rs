@@ -351,26 +351,21 @@ mod tests {
     }
 
     #[test]
-    fn kicad_escape_decoder_handles_c_escapes_and_unicode() {
-        let source =
-            r#"(property "Value" "quote: \" slash: \\ newline: \n tab: \t \x41 \101 café")"#;
-        let doc = kiutils_sexpr::parse_one(source).expect("valid source");
-        let node = &items(&doc.nodes[0]).expect("root")[2];
-        assert_eq!(
-            kicad_quoted(source, span(node)).as_deref(),
-            Some("quote: \" slash: \\ newline: \n tab: \t A A café")
-        );
-    }
-
-    #[test]
-    fn kicad_escape_decoder_reads_json_unicode_escapes() {
-        let source = r#"(property "Value" "control: \u0001 accent: \u00e9")"#;
-        let doc = kiutils_sexpr::parse_one(source).expect("valid source");
-        let node = &items(&doc.nodes[0]).expect("root")[2];
-        assert_eq!(
-            kicad_quoted(source, span(node)).as_deref(),
-            Some("control: \u{1} accent: é")
-        );
+    fn kicad_escape_decoder_handles_c_and_json_unicode_escapes() {
+        for (source, expected) in [
+            (
+                r#"(property "Value" "quote: \" slash: \\ newline: \n tab: \t \x41 \101 café")"#,
+                "quote: \" slash: \\ newline: \n tab: \t A A café",
+            ),
+            (
+                r#"(property "Value" "control: \u0001 accent: \u00e9")"#,
+                "control: \u{1} accent: é",
+            ),
+        ] {
+            let doc = kiutils_sexpr::parse_one(source).expect("valid source");
+            let node = &items(&doc.nodes[0]).expect("root")[2];
+            assert_eq!(kicad_quoted(source, span(node)).as_deref(), Some(expected));
+        }
     }
 
     #[test]
