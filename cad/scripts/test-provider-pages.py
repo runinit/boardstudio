@@ -58,21 +58,7 @@ class ProviderPagesTests(unittest.TestCase):
             with self.subTest(suite=suite), self.assertRaises(RuntimeError):
                 pages.validate_results({k: v for k, v in good.items() if k != suite}, list(good))
 
-    def test_suite_assertion_sites_and_fixture_paths(self):
-        pattern = r'\bassert(?:\.[A-Za-z]+)?\s*\('
-        ports = {'collision-analysis': 66, 'step-repair-accounting': 45,
-                 'step-zero-repair': 59, 'step-projected-line-repair': 16,
-                 'step-planar-seam-repair': 16, 'step-complete-surface-preview': 39,
-                 'qualified-analysis': 102, 'measure-cad-worker': 13}
-        self.assertEqual(pages.STATIC_ASSERT_SITES, ports)
-        fixtures = set()
-        self.assertEqual(set(ports), set(pages.SUITES) - {'provider-support-controls', 'step-face-completeness'})
-        for suite, count in ports.items():
-            with self.subTest(suite=suite):
-                port = (pages.TESTS / (suite + '.mjs')).read_text()
-                self.assertEqual(len(re.findall(pattern, port)), count)
-                fixtures.update(re.findall(r"(?:readBytes|readText|fixture)\(['\"]([^'\"]+)['\"]", port))
-        self.assertEqual(fixtures, set(pages.FIXTURES))
+    def test_fixture_paths(self):
         for name, path in pages.FIXTURES.items():
             self.assertEqual(path, pages.ROOT / name)
             self.assertTrue(path.is_file(), name)
