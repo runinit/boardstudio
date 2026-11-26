@@ -6,7 +6,11 @@ use boardstudio_web_runtime::test_support::{TestDoc, block_on};
 const SWITCH_GENERATOR: &str = "ceoloide/switch_mx";
 
 fn generated_switch() -> PartDefinition {
-    let mut definition = TestDoc::new("d").switch_definition().build().definitions.remove(0);
+    let mut definition = TestDoc::new("d")
+        .switch_definition()
+        .build()
+        .definitions
+        .remove(0);
     definition.generator = Some(PartGenerator {
         source: SWITCH_GENERATOR.into(),
         version: "bundled-1".into(),
@@ -45,9 +49,15 @@ fn non_generated_or_unknown_parts_have_no_generator_drawings() {
     let mut manual = plain;
     manual.generator = None;
     for definition in [unknown, manual] {
-        assert_eq!(block_on(generator_drawings(definition, None, None)), Ok(None));
+        assert_eq!(
+            block_on(generator_drawings(definition, None, None)),
+            Ok(None)
+        );
     }
-    assert_eq!(block_on(generator_preview_defaults("nobody/unknown")), Ok(None));
+    assert_eq!(
+        block_on(generator_preview_defaults("nobody/unknown")),
+        Ok(None)
+    );
 }
 
 #[test]
@@ -59,11 +69,17 @@ fn generator_drawings_are_rendered_once_per_parameter_set() {
     let again = block_on(generator_drawings(generated_switch(), None, None))
         .unwrap()
         .unwrap();
-    assert!(Rc::ptr_eq(&first, &again), "the second request is served from the cache");
+    assert!(
+        Rc::ptr_eq(&first, &again),
+        "the second request is served from the cache"
+    );
     let with_keycap = block_on(generator_drawings(generated_switch(), None, Some(true)))
         .unwrap()
         .unwrap();
-    assert!(!Rc::ptr_eq(&first, &with_keycap), "changed parameters render separately");
+    assert!(
+        !Rc::ptr_eq(&first, &with_keycap),
+        "changed parameters render separately"
+    );
     let defaults = block_on(generator_preview_defaults(SWITCH_GENERATOR)).unwrap();
     assert!(defaults.is_some());
 }

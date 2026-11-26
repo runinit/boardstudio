@@ -16,8 +16,15 @@ fn saved_units_size_a_keycap_before_part_or_definition_envelopes() {
     assert!((sized.y - (19.05 - 0.85)).abs() < 1e-9);
     let mut enveloped = part.clone();
     enveloped.keycap = Some(Vec2 { x: 30.0, y: 12.0 });
-    assert_eq!(keycap_size(&enveloped, None, None), Vec2 { x: 30.0, y: 12.0 });
-    assert_eq!(keycap_size(&enveloped, None, Some(&settings)), sized, "saved units win");
+    assert_eq!(
+        keycap_size(&enveloped, None, None),
+        Vec2 { x: 30.0, y: 12.0 }
+    );
+    assert_eq!(
+        keycap_size(&enveloped, None, Some(&settings)),
+        sized,
+        "saved units win"
+    );
 }
 
 #[test]

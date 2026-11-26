@@ -2,13 +2,12 @@ use super::*;
 use boardstudio_model::model::{Side, Vec2};
 
 fn recipe_member(id: &str) -> crate::parts_preview::PartsPreviewRecipeMember {
-    let definition: boardstudio_model::model::PartDefinition = serde_json::from_value(
-        serde_json::json!({
+    let definition: boardstudio_model::model::PartDefinition =
+        serde_json::from_value(serde_json::json!({
             "id": "fixture", "name": "Fixture", "kind": "switch",
             "courtyard": [], "pads": []
-        }),
-    )
-    .unwrap();
+        }))
+        .unwrap();
     crate::parts_preview::PartsPreviewRecipeMember {
         id: id.into(),
         definition,

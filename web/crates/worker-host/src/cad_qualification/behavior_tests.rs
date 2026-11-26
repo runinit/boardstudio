@@ -15,7 +15,11 @@ fn directed_arithmetic_never_rounds_below_the_exact_result() {
     assert!(mul_up(0.1, 0.1) <= inexact_product.next_up());
     // The subnormal path compares integer significands instead of using FMA.
     let tiny = f64::from_bits(1);
-    assert_eq!(mul_up(tiny, 0.5), tiny, "a product rounded to zero is lifted to the next value");
+    assert_eq!(
+        mul_up(tiny, 0.5),
+        tiny,
+        "a product rounded to zero is lifted to the next value"
+    );
     assert_eq!(mul_up(tiny, 2.0), 2.0 * tiny);
     assert_eq!(mul_up(f64::MAX, 2.0), f64::INFINITY);
 }

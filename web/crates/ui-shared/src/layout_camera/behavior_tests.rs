@@ -16,8 +16,17 @@ fn fit_camera_centres_on_the_target_and_zooms_to_the_tighter_axis() {
     assert!(close(fit.center.y, 20.0 * 240.0 / expected_zoom / 600.0));
 
     let smaller = fit_camera(bounds, (-10.0, 10.0, -10.0, 10.0), (800.0, 600.0), 40.0).unwrap();
-    assert!(smaller.zoom > fit.zoom, "a smaller target is zoomed in further");
-    let tiny = fit_camera((0.0, 0.0, 0.0, 0.0), (0.0, 1e9, 0.0, 1e9), (800.0, 600.0), 0.0).unwrap();
+    assert!(
+        smaller.zoom > fit.zoom,
+        "a smaller target is zoomed in further"
+    );
+    let tiny = fit_camera(
+        (0.0, 0.0, 0.0, 0.0),
+        (0.0, 1e9, 0.0, 1e9),
+        (800.0, 600.0),
+        0.0,
+    )
+    .unwrap();
     assert_eq!(tiny.zoom, 0.01, "zoom never drops below the floor");
 }
 

@@ -7,11 +7,18 @@ fn model() -> PcbModel {
         id: "m".into(),
         reference: "U1".into(),
         path: "m.step".into(),
-        pose: Pose2 { at: Vec2::default(), rotation: 0.0 },
+        pose: Pose2 {
+            at: Vec2::default(),
+            rotation: 0.0,
+        },
         side: Side::Front,
         offset: Vec3::default(),
         rotation: Vec3::default(),
-        scale: Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+        scale: Vec3 {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        },
     }
 }
 
@@ -22,7 +29,11 @@ fn display_preferences_follow_grouped_ids() {
     assert_eq!(preference_ids("pcb").len(), 6);
     // Both sides of a gasket support share one preference, whichever side is named.
     for id in ["gasket:s1", "gasket:s1:upper", "gasket:s1:lower"] {
-        assert_eq!(preference_ids(id), ["gasket:s1:lower", "gasket:s1:upper"], "{id}");
+        assert_eq!(
+            preference_ids(id),
+            ["gasket:s1:lower", "gasket:s1:upper"],
+            "{id}"
+        );
     }
 }
 
@@ -33,7 +44,10 @@ fn colours_apply_to_every_alias_and_an_empty_value_clears_them() {
     display.set_color("pcb", "#ff0000");
     assert!(display.has_color("pcb"));
     assert_eq!(display.color("pcb"), Some("#ff0000"));
-    assert_eq!(display.colors.get("Copper").map(String::as_str), Some("#ff0000"));
+    assert_eq!(
+        display.colors.get("Copper").map(String::as_str),
+        Some("#ff0000")
+    );
     display.set_color("pcb", "");
     assert!(display.colors.is_empty());
 }
@@ -74,5 +88,8 @@ fn storage_keys_are_per_document_and_per_instance_or_board() {
         display_storage_key(&scope(None)),
         display_storage_key(&scope(Some("left")))
     );
-    assert_eq!(display_storage_key(&scope(None)), display_storage_key(&scope(None)));
+    assert_eq!(
+        display_storage_key(&scope(None)),
+        display_storage_key(&scope(None))
+    );
 }

@@ -9,8 +9,16 @@ fn gasket_layers_are_the_group_or_a_known_support_side() {
     assert_eq!(gasket_group(&["s1"]), Some("gaskets"));
     let supports = ["s1".to_owned(), "s2".to_owned()];
     assert!(is_gasket_layer("gaskets", &supports, String::as_str));
-    assert!(is_gasket_layer("gasket:s2:upper", &supports, String::as_str));
-    assert!(!is_gasket_layer("gasket:s3:upper", &supports, String::as_str));
+    assert!(is_gasket_layer(
+        "gasket:s2:upper",
+        &supports,
+        String::as_str
+    ));
+    assert!(!is_gasket_layer(
+        "gasket:s3:upper",
+        &supports,
+        String::as_str
+    ));
     assert!(!is_gasket_layer("gaskets", &[], String::as_str));
 }
 
@@ -37,7 +45,12 @@ fn a_saved_gasket_anchor_is_user_placed_with_its_measured_size() {
     };
     let anchor = gasket_anchor(&support);
     assert_eq!(
-        (anchor.id.as_str(), anchor.anchor, anchor.length, anchor.width),
+        (
+            anchor.id.as_str(),
+            anchor.anchor,
+            anchor.length,
+            anchor.width
+        ),
         ("s1", 0.25, Some(6.0), Some(2.0))
     );
     assert_eq!(anchor.placement, Some(GasketPlacement::User));
@@ -51,7 +64,9 @@ fn only_rejoin_and_mirror_link_patches_are_reviewed_link_actions() {
         instance_id: "i".into(),
         source_instance_id: "j".into(),
     };
-    assert!(is_reviewed_link(&MechanicalSettingsEdit::Change(link.clone())));
+    assert!(is_reviewed_link(&MechanicalSettingsEdit::Change(
+        link.clone()
+    )));
     assert!(is_reviewed_link(&MechanicalSettingsEdit::Reviewed {
         change: link,
         fingerprint: "fp".into()

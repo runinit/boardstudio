@@ -64,7 +64,10 @@ fn collision_observations_must_be_finite_and_name_triangles_inside_the_checked_m
     assert!(ok(separated(2.0, pair(0, 0))));
     assert!(!ok(separated(-1.0, pair(0, 0))));
     assert!(!ok(separated(f64::NAN, pair(0, 0))));
-    assert!(!ok(separated(2.0, pair(1, 0))), "left triangle outside the mesh");
+    assert!(
+        !ok(separated(2.0, pair(1, 0))),
+        "left triangle outside the mesh"
+    );
     assert!(validate_collision_observation(None, &separated(2.0, pair(9, 9))).is_ok());
     assert!(!ok(CadCollisionObservation::Uncertain {
         reason: " ".into(),

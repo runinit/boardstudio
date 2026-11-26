@@ -28,7 +28,10 @@ fn stored_panel_modes_and_widths_decode_defensively() {
     assert_eq!(PanelMode::parse("autohide"), Some(PanelMode::Pinned));
     assert_eq!(PanelMode::parse("sideways"), None);
     let decoded = decode_settings(PanelSide::Objects, Some("collapsed"), Some(9000.0));
-    assert_eq!((decoded.mode, decoded.width), (PanelMode::Collapsed, Some(420.0)));
+    assert_eq!(
+        (decoded.mode, decoded.width),
+        (PanelMode::Collapsed, Some(420.0))
+    );
     let fallback = decode_settings(PanelSide::Inspector, Some("junk"), Some(f64::NAN));
     assert_eq!((fallback.mode, fallback.width), (PanelMode::Pinned, None));
     assert_eq!(

@@ -37,11 +37,20 @@ fn case_roots_are_hardware_instances_or_else_boards() {
     let split = case_roots(&split_document());
     let ids: Vec<_> = split
         .iter()
-        .map(|root| (root.id.as_str(), root.instance_id.as_deref(), root.board_id.as_str()))
+        .map(|root| {
+            (
+                root.id.as_str(),
+                root.instance_id.as_deref(),
+                root.board_id.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         ids,
-        [("left", Some("left"), "main"), ("right", Some("right"), "main")]
+        [
+            ("left", Some("left"), "main"),
+            ("right", Some("right"), "main")
+        ]
     );
     let single = case_roots(&TestDoc::new("d").board("main", &[]).build());
     assert_eq!(
@@ -69,15 +78,22 @@ fn selecting_an_inactive_assembly_navigates_to_it() {
             instance_id: instance.map(str::to_owned),
         })
     };
-    assert!(inactive_assembly_navigation(&select(scope("main", Some("left")), "main", Some("left"))).is_none());
-    let navigate = inactive_assembly_navigation(&select(scope("main", Some("left")), "main", Some("right")));
+    assert!(
+        inactive_assembly_navigation(&select(scope("main", Some("left")), "main", Some("left")))
+            .is_none()
+    );
+    let navigate =
+        inactive_assembly_navigation(&select(scope("main", Some("left")), "main", Some("right")));
     assert!(matches!(
         navigate,
         Some(TreeAction::NavigateAssembly { board_id, instance_id, .. })
             if board_id == "main" && instance_id.as_deref() == Some("right")
     ));
     assert!(inactive_assembly_navigation(&None).is_none());
-    let body = Some(TreeAction::SelectBody { scope: scope("main", None), body_id: "b".into() });
+    let body = Some(TreeAction::SelectBody {
+        scope: scope("main", None),
+        body_id: "b".into(),
+    });
     assert!(inactive_assembly_navigation(&body).is_none());
 }
 
@@ -128,7 +144,12 @@ fn gasket_sides_follow_the_dominant_normal_axis() {
         gasket_side(&support)
     };
     assert_eq!(
-        [side(1.0, 0.2), side(-1.0, 0.2), side(0.2, 1.0), side(0.2, -1.0)],
+        [
+            side(1.0, 0.2),
+            side(-1.0, 0.2),
+            side(0.2, 1.0),
+            side(0.2, -1.0)
+        ],
         ["Right", "Left", "Top", "Bottom"]
     );
 }

@@ -46,7 +46,11 @@ fn locked_and_matrix_driven_parts_cannot_be_moved() {
     assert_eq!(part_locked_or_generated_reason(&document, "a"), None);
     assert_eq!(part_locked_or_generated_reason(&document, "missing"), None);
     document.parts[0].locked = Some(true);
-    assert!(part_locked_or_generated_reason(&document, "a").unwrap().contains("Locked"));
+    assert!(
+        part_locked_or_generated_reason(&document, "a")
+            .unwrap()
+            .contains("Locked")
+    );
 }
 
 #[test]
@@ -54,7 +58,10 @@ fn moving_parts_shifts_every_selected_part_by_the_anchor_delta() {
     match resolve(two_parts(), &["a", "b"], "board", 3.0, 4.0) {
         Resolution::Submit(command) => match command.operation {
             EditOperation::MoveParts { positions } => {
-                let at: Vec<_> = positions.iter().map(|p| (p.id.as_str(), p.at.x, p.at.y)).collect();
+                let at: Vec<_> = positions
+                    .iter()
+                    .map(|p| (p.id.as_str(), p.at.x, p.at.y))
+                    .collect();
                 assert_eq!(at, [("a", 3.0, 4.0), ("b", 13.0, 9.0)]);
             }
             other => panic!("unexpected operation {other:?}"),
@@ -70,8 +77,20 @@ fn moving_parts_shifts_every_selected_part_by_the_anchor_delta() {
 #[test]
 fn moves_are_retired_when_their_targets_are_gone_foreign_or_locked() {
     let retired = |resolution| matches!(resolution, Resolution::Retire(_));
-    assert!(retired(resolve(two_parts(), &["missing"], "board", 1.0, 1.0)));
-    assert!(retired(resolve(two_parts(), &["a"], "other-board", 1.0, 1.0)));
+    assert!(retired(resolve(
+        two_parts(),
+        &["missing"],
+        "board",
+        1.0,
+        1.0
+    )));
+    assert!(retired(resolve(
+        two_parts(),
+        &["a"],
+        "other-board",
+        1.0,
+        1.0
+    )));
     let mut document = two_parts();
     document.boards[0].part_ids.retain(|id| id != "b");
     assert!(retired(resolve(document, &["a", "b"], "board", 1.0, 1.0)));
