@@ -1,5 +1,7 @@
 use super::*;
-use crate::mechanical::change::{MechanicalChange, MechanicalFeatureCorrespondence};
+use crate::mechanical::change::{
+    MechanicalChange, MechanicalDimension, MechanicalFeatureCorrespondence,
+};
 use crate::mechanical::features;
 use crate::model::{
     HardwareTransport, MechanicalConfiguration, MechanicalConstructionOwnership,
@@ -235,6 +237,97 @@ fn reflected_feature_installation_preserves_each_members_identity() {
             "reinstallation replaces the same member"
         );
     }
+}
+
+#[test]
+fn a_removed_opening_or_vertex_retires_a_later_queued_edit_without_redirecting_it() {
+    // An earlier queued edit addressed to a surviving vertex must still hit
+    // that vertex after a different opening was removed before it.
+    let mut doc = document();
+    apply_change(&mut doc, MechanicalChange::AddOpening).unwrap();
+    apply_change(&mut doc, MechanicalChange::AddOpening).unwrap();
+    assert_eq!(
+        stored(&doc)
+            .openings
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|opening| opening.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["opening-1", "opening-2"]
+    );
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetOpeningDimension {
+            opening_id: "opening-2".into(),
+            vertex_id: Some("vertex-1".into()),
+            field: MechanicalDimension::OpeningPointX,
+            value: 4.0,
+        },
+    )
+    .unwrap();
+    apply_change(
+        &mut doc,
+        MechanicalChange::RemoveOpening {
+            opening_id: "opening-1".into(),
+        },
+    )
+    .unwrap();
+    // The surviving opening keeps its durable id even though it is now index 0.
+    assert_eq!(stored(&doc).openings.as_ref().unwrap().len(), 1);
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetOpeningDimension {
+            opening_id: "opening-2".into(),
+            vertex_id: Some("vertex-1".into()),
+            field: MechanicalDimension::OpeningPointX,
+            value: 9.0,
+        },
+    )
+    .unwrap();
+    let opening = &stored(&doc).openings.as_ref().unwrap()[0];
+    assert_eq!(opening.id, "opening-2");
+    assert_eq!(opening.vertices[0].id, "vertex-1");
+    assert_eq!(opening.vertices[0].point.x, 9.0);
+
+    // An edit whose addressed vertex was removed is a Core error and mutates nothing.
+    apply_change(
+        &mut doc,
+        MechanicalChange::RemoveOpeningVertex {
+            opening_id: "opening-2".into(),
+            vertex_id: "vertex-1".into(),
+        },
+    )
+    .unwrap();
+    let before = stored(&doc).clone();
+    assert!(
+        apply_change(
+            &mut doc,
+            MechanicalChange::SetOpeningDimension {
+                opening_id: "opening-2".into(),
+                vertex_id: Some("vertex-1".into()),
+                field: MechanicalDimension::OpeningPointX,
+                value: 5.0,
+            },
+        )
+        .is_err(),
+        "a removed vertex id is no longer a valid target"
+    );
+    assert_eq!(stored(&doc), &before);
+    assert!(
+        apply_change(
+            &mut doc,
+            MechanicalChange::SetOpeningDimension {
+                opening_id: "opening-1".into(),
+                vertex_id: Some("vertex-1".into()),
+                field: MechanicalDimension::OpeningPointX,
+                value: 5.0,
+            },
+        )
+        .is_err(),
+        "a removed opening id is no longer a valid target"
+    );
+    assert_eq!(stored(&doc), &before);
 }
 
 /// Case 1: absent closure mounts initialize from the resolved assembly, and an
@@ -501,6 +594,46 @@ fn linking_an_already_paired_instance_errors_and_mutates_nothing() {
         "{error}"
     );
     assert_eq!(doc, before);
+}
+
+#[test]
+fn unlinking_keeps_geometry_and_localizes_ownership() {
+    let mut doc = linked_document();
+    // A pair-shared construction edit, as a linked settings change produces.
+    doc.hardware.as_mut().unwrap().pairs[0]
+        .construction
+        .plate_thickness = 2.5;
+    let before_right = visible_mount(&doc, "right", "mount-1");
+    let before_left = visible_mount(&doc, "left", "mount-1");
+    let changed = apply(
+        &mut doc,
+        &[],
+        &lifecycle_edit(MechanicalChange::UnlinkMirrorPair {
+            instance_id: "right".into(),
+        }),
+    )
+    .unwrap();
+    assert_eq!(changed, vec!["pair-left-right", "left", "right"]);
+    assert!(pairs(&doc).is_empty());
+    assert_eq!(
+        ownership(&doc, "left"),
+        MechanicalConstructionOwnership::Local
+    );
+    assert_eq!(
+        ownership(&doc, "right"),
+        MechanicalConstructionOwnership::Local
+    );
+    // The pair construction is materialized, and neither mount moved.
+    assert_eq!(stored_instance(&doc, "left").plate_thickness, 2.5);
+    assert_eq!(stored_instance(&doc, "right").plate_thickness, 2.5);
+    assert_point(
+        mount_at(stored_instance(&doc, "right"), "mount-1"),
+        before_right,
+    );
+    assert_point(
+        mount_at(stored_instance(&doc, "left"), "mount-1"),
+        before_left,
+    );
 }
 
 #[test]

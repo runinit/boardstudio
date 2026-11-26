@@ -369,6 +369,40 @@ mod tests {
     }
 
     #[test]
+    fn quoting_round_trips_through_the_decoder_and_unknown_escapes_keep_their_slash() {
+        let decode = |token: &str| {
+            kicad_quoted(
+                token,
+                Span {
+                    start: 0,
+                    end: token.len(),
+                },
+            )
+        };
+        let every_escape = "q\" s\\ \u{7}\u{8}\u{c}\n\r\t\u{b} plain";
+        assert_eq!(decode(&quote(every_escape)).as_deref(), Some(every_escape));
+        for (token, expected) in [(r#""\uZZ""#, "uZZ"), (r#""\xZ""#, "xZ"), (r#""\q""#, "\\q")] {
+            assert_eq!(decode(token).as_deref(), Some(expected), "{token}");
+        }
+        assert_eq!(decode(r#""trailing\"#), None);
+    }
+
+    #[test]
+    fn decimals_use_six_digits_trim_zeros_and_keep_the_sign() {
+        for (value, expected) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1.5, "1.5"),
+            (2.0, "2"),
+            (-0.25, "-0.25"),
+            (1.0 / 3.0, "0.333333"),
+            (-1e-9, "-0"),
+        ] {
+            assert_eq!(format_decimal(value), expected, "{value}");
+        }
+    }
+
+    #[test]
     fn unchanged_source_spans_remain_byte_identical() {
         let source = "(footprint \"café\"\n  (property \"Value\" \"custom\\nvalue\")\n  (unknown \"keep me\")\n)";
         let doc = kiutils_sexpr::parse_one(source).expect("valid source");

@@ -775,6 +775,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_arc_center_end_angle_projects_as_a_curve() {
+        let source = "(fp_arc (start 0 0) (end 2 0) (angle 90) (layer \"F.SilkS\") (width 0.15))";
+        let p = project(source).unwrap();
+        assert!(!p.conservative_bounds.is_empty());
+        let doc = kiutils_sexpr::parse_one(source).unwrap();
+        let flattened = flatten_arc(&doc.nodes[0]).unwrap();
+        let midpoint = flattened[flattened.len() / 2];
+        assert!(midpoint.y < -1.4, "{midpoint:?}");
+    }
+
+    #[test]
+    fn graphics_supply_fallback_bounds_without_pads() {
+        let p = project("(fp_rect (start -4 -2) (end 4 2) (layer \"F.SilkS\"))").unwrap();
+        assert!(p.courtyard.is_empty());
+        assert_eq!(p.conservative_bounds.len(), 4);
+        assert!(p.conservative_bounds.iter().any(|point| point.x <= -4.5));
+    }
+
+    #[test]
     fn nested_modern_stroke_width_expands_fallback_bounds() {
         let p = project(
             "(fp_line (start 0 0) (end 4 0) (stroke (width 2) (type solid)) (layer \"F.SilkS\"))",
