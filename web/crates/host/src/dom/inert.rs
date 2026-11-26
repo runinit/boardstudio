@@ -257,11 +257,6 @@ pub fn random_uuid() -> Option<String> {
     None
 }
 
-/// Unavailable natively; there is no browser to fetch from.
-pub async fn fetch_bytes(_url: &str) -> Result<Vec<u8>, String> {
-    Err("resource fetches are unavailable outside the browser".into())
-}
-
 /// Percent-encode one URI path segment (`encodeURIComponent` semantics):
 /// `A-Za-z0-9 - _ . ! ~ * ' ( )` pass through, every other UTF-8 byte
 /// becomes uppercase `%XX`.

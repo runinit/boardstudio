@@ -562,24 +562,6 @@ pub fn random_uuid() -> Option<String> {
     random_uuid.call0(&crypto).ok()?.as_string()
 }
 
-/// Fetch `url` as bytes; `Err` carries displayable text.
-pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
-    let window = web_sys::window().ok_or("Browser window is unavailable.")?;
-    let response: web_sys::Response =
-        wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
-            .await
-            .map_err(js_error)?
-            .dyn_into()
-            .map_err(|_| format!("{url} unavailable"))?;
-    if !response.ok() {
-        return Err(format!("{url} unavailable ({})", response.status()));
-    }
-    let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(js_error)?)
-        .await
-        .map_err(js_error)?;
-    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
-}
-
 /// Percent-encode one URI path segment (`encodeURIComponent` semantics).
 pub fn encode_uri_component(segment: &str) -> String {
     js_sys::encode_uri_component(segment)
