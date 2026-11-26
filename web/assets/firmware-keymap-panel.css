@@ -60,7 +60,8 @@
 .firmware-keymap-preview-row code {
   overflow: hidden;
   color: var(--foreground);
-  font: 11px var(--theme-font-mono, monospace);
+  font: 11px var(--theme-font-sans);
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

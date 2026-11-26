@@ -51,7 +51,7 @@
   --grid-small: #d8e1e8; --grid-large: #b0c0cd;
   --keycap-face: #252A32; --keycap-ink: #EDF1F7; --keycap-rule: #7d8a99;
   --radius: 10px; --icon-stroke: 1.5;
-  --theme-font-sans: 'Source Sans 3', 'Segoe UI', sans-serif; --theme-font-mono: 'Source Code Pro', Consolas, monospace;
+  --theme-font-sans: 'Google Sans Flex', system-ui, sans-serif; --theme-font-display: 'Cal Sans', 'Google Sans Flex', sans-serif; --theme-font-mono: var(--theme-font-sans);
   --theme-shadow-xs: 0 1px 2px 0 rgb(24 35 49 / 6%);
   --theme-shadow-sm: 0 1px 3px 0 rgb(24 35 49 / 8%), 0 1px 2px -1px rgb(24 35 49 / 8%);
   --theme-shadow-md: 0 8px 22px rgb(0 0 0 / 20%);
@@ -109,7 +109,7 @@
   --grid-small: oklch(0.93 0 0); --grid-large: oklch(0.86 0 0);
   --keycap-face: oklch(0.25 0 0); --keycap-ink: oklch(0.985 0 0); --keycap-rule: oklch(0.56 0 0);
   --radius: 0.625rem; --icon-stroke: 2;
-  --theme-font-sans: 'Inter Variable', system-ui, sans-serif; --theme-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --theme-font-sans: 'Google Sans Flex', 'Inter Variable', system-ui, sans-serif; --theme-font-display: 'Cal Sans', 'Google Sans Flex', sans-serif; --theme-font-mono: var(--theme-font-sans);
   /* Tailwind's default shadow scale. */
   --theme-shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --theme-shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
@@ -225,6 +225,7 @@
   --color-keycap-ink: var(--keycap-ink);
   --color-keycap-rule: var(--keycap-rule);
   --font-sans: var(--theme-font-sans);
+  --font-display: var(--theme-font-display);
   --font-mono: var(--theme-font-mono);
   --shadow-xs: var(--theme-shadow-xs);
   --shadow-sm: var(--theme-shadow-sm);
