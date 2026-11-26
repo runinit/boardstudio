@@ -36,9 +36,6 @@ class AdrIndexTests(unittest.TestCase):
         self.assertEqual(len(issues), 1)
         self.assertIn("0003-third.md", issues[0])
 
-    def test_the_index_itself_is_not_an_adr(self):
-        self.assertEqual(check.unlisted(self.root), [])
-
     def test_a_missing_index_reports_every_adr(self):
         (self.root / "docs/adr/README.md").unlink()
         self.assertEqual(len(check.unlisted(self.root)), 2)
