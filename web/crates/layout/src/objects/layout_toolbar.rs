@@ -1,311 +1,238 @@
-//! Private Layout selection and snap controls plus their shared value adapters.
-// Pure value adapters live in `layout_toolbar_logic` so they run under `cargo test`.
-// The toolbar delegates to that production module (no duplicate predicates).
-pub(super) use boardstudio_web_layout_core::layout_toolbar_logic::SNAP_STEPS;
+//! Layout toolbar composition and the shared PCB inline controls.
+
+use boardstudio_web_layout_core::layout_toolbar_logic::SNAP_STEPS;
 pub use boardstudio_web_layout_core::layout_toolbar_logic::{
     GestureSnapInputs, LayoutCanvasGridStyle, LayoutSnapIntent, context_for_selection_kind,
     gesture_snap_inputs, layout_canvas_grid_style, snap_label,
 };
-use boardstudio_web_ui_model::Workspace;
 pub use boardstudio_web_ui_model::state::{LayoutSnapSettings, TreeCellAnchor};
-use boardstudio_web_ui_shared::dom;
-use boardstudio_web_ui_shared::inspector_fields::{SelectField, ToggleField};
-use boardstudio_web_ui_shared::ui::{
-    button::{Button, ButtonVariant},
-    callout::Callout,
-    checkbox::{Checkbox, CheckboxState},
-    collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
-    command::{Command, use_commands},
-    input::InputType,
-    input_group::{InputGroup, InputGroupInput},
-    label::Label,
-    popover::{Popover, PopoverContent, PopoverTrigger},
-    toggle_group::{ToggleGroup, ToggleItem},
-    toolbar::Toolbar,
-    tooltip::{Tooltip, TooltipContent, TooltipTrigger},
+use boardstudio_web_ui_shared::{
+    dom,
+    keyboard::stop_space_pan,
+    ui::{
+        icons::ChevronDown,
+        toggle_group::{ToggleGroup, ToggleItem},
+    },
 };
 use dioxus::prelude::*;
+use std::collections::HashSet;
 
+use super::layout_align::{LayoutAlignState, LayoutAlignToolbar};
+use super::layout_rail_menu::{LayoutTransformActions, LayoutTransformToolbar};
 pub use super::workspace_state::LayoutCommandMenu;
 pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 
+const SHELF_ID: &str = "m1-layout-toolbar-shelf";
+
 impl LayoutCommandMenu {
-    const fn meta(self) -> (&'static str, &'static str) {
+    const fn trigger_meta(self) -> (&'static str, &'static str) {
         match self {
-            Self::Select => ("select", "m1-layout-select-trigger"),
-            Self::Transform => ("transform", "m1-layout-transform-trigger"),
-            Self::Align => ("align", "m1-layout-align-trigger"),
-            Self::Snap => ("snap", "m1-layout-snap-trigger"),
+            Self::Select => ("Select", "m1-layout-select-trigger"),
+            Self::Align => ("Align", "m1-layout-align-trigger"),
+            Self::Transform => ("Transform", "m1-layout-transform-trigger"),
+            Self::Snap => ("Snap", "m1-layout-snap-trigger"),
+            Self::View => ("View", "m1-layout-view-trigger"),
         }
     }
 }
 
-pub fn close_layout_command_menu(
-    mut open_menu: Signal<Option<LayoutCommandMenu>>,
-    menu: LayoutCommandMenu,
-) {
-    let menu = open_menu().unwrap_or(menu);
-    open_menu.set(None);
-    restore_layout_command_focus(menu);
-}
-
-fn popup_header(
-    label: String,
-    close_label: String,
-    open_menu: Signal<Option<LayoutCommandMenu>>,
-    menu: LayoutCommandMenu,
-) -> Element {
-    let aria = close_label.clone();
-    rsx! {
-        div { class: "layout-popup-heading",
-            strong { "{label}" }
-            Tooltip {
-                TooltipTrigger { r#as: move |attributes: Vec<Attribute>| rsx! {
-                    Button { attributes, variant: ButtonVariant::Ghost, class: "layout-popup-close", aria_label: aria.clone(), onclick: move |_| close_layout_command_menu(open_menu, menu), span { aria_hidden: true, "×" } }
-                } }
-                TooltipContent { "{close_label}" }
-            }
-        }
-    }
-}
-
-fn restore_layout_command_focus(menu: LayoutCommandMenu) {
-    let target = (menu == LayoutCommandMenu::Select)
-        .then(|| dom::query(".layout-scope-trigger[aria-pressed='true']"))
-        .flatten()
-        .or_else(|| dom::get_element_by_id(menu.meta().1));
-    if let Some(el) = target {
-        dom::focus(&el);
-    }
-}
-
-fn focus_layout_popup(id: &str) {
-    let Some(el) = dom::get_element_by_id(id) else {
-        return;
-    };
-    if dom::get_attribute(&el, "data-state").as_deref() != Some("open")
-        || dom::has_attribute(&el, "inert")
+pub(super) fn close_layout_command_menu(mut open_menu: Signal<Option<LayoutCommandMenu>>) {
+    if let Some(menu) = *open_menu.peek()
+        && let Some(trigger) = dom::get_element_by_id(menu.trigger_meta().1)
     {
-        return;
+        dom::focus(&trigger);
     }
-    let sel = "input:not(:disabled), [data-slot=select-trigger]:not(:disabled), [data-slot=toolbar-button]:not(:disabled)";
-    let ctrl = dom::query_in(&el, sel).or_else(|| dom::query_in(&el, "button:not(:disabled)"));
-    if let Some(ctrl) = ctrl {
-        dom::focus(&ctrl);
-    }
+    open_menu.set(None);
 }
 
-fn dismiss_layout_popup(
-    mut open_menu: Signal<Option<LayoutCommandMenu>>,
-    menu: LayoutCommandMenu,
-    id: &str,
-) {
-    let active = dom::document_active_element();
-    let restore = active.is_none()
-        || active == dom::body()
-        || dom::get_element_by_id(id)
-            .is_some_and(|c| active.as_ref().is_some_and(|a| dom::contains(&c, a)));
-    if restore {
-        close_layout_command_menu(open_menu, menu);
+fn toolbar_keydown(open_menu: Signal<Option<LayoutCommandMenu>>, event: KeyboardEvent) {
+    if event.key() == Key::Escape && open_menu.peek().is_some() {
+        event.prevent_default();
+        event.stop_propagation();
+        dom::raw_stop_propagation(&event);
+        close_layout_command_menu(open_menu);
     } else {
-        open_menu.set(None);
+        stop_space_pan(event);
     }
 }
 
-fn use_layout_palette_commands(
-    mut open_menu: Signal<Option<LayoutCommandMenu>>,
-    on_kind: EventHandler<LayoutSelectionKind>,
-    on_snap: EventHandler<LayoutSnapIntent>,
-    snap: ReadSignal<LayoutSnapSettings>,
-    t: &super::layout_rail_menu::LayoutTransformActions,
-) {
-    use LayoutCommandMenu as M;
-    use LayoutSelectionKind as K;
-    let mut raw: Vec<(String, Option<String>, EventHandler<()>)> = K::ALL
-        .into_iter()
-        .map(|k| {
-            let cb = use_callback(move |()| {
-                on_kind.call(k);
-                open_menu.set(Some(M::Select));
-            });
-            (format!("Select {}", k.label()), None, cb)
-        })
-        .collect();
-    for (label, target) in [
-        ("Snap settings", M::Snap),
-        ("Align", M::Align),
-        ("Transform", M::Transform),
-    ] {
-        let cb = use_callback(move |()| {
-            open_menu.set(Some(target));
-            if target == M::Snap {
-                restore_layout_command_focus(target);
+fn in_flow_toolbar(triggers: Element, shelf: Option<Element>, shelf_open: bool) -> Element {
+    rsx! {
+        div { class: "layout-toolbar", "data-workspace-toolbar": "layout",
+            {triggers}
+            if let Some(shelf) = shelf {
+                div {
+                    class: "layout-toolbar-shelf",
+                    "data-open": shelf_open,
+                    hidden: !shelf_open,
+                    inert: (!shelf_open).then_some(""),
+                    {shelf}
+                }
             }
-        });
-        raw.push((label.into(), None, cb));
+        }
     }
-    let c_geo =
-        use_callback(move |()| on_snap.call(LayoutSnapIntent::GeometrySnap(!snap().geometry_snap)));
-    let c_co = use_callback(move |()| on_kind.call(K::Column));
-    let c_ro = use_callback(move |()| on_kind.call(K::Row));
-    let ws = try_use_context::<boardstudio_web_ui_model::state::WorkspaceState>();
-    let commands = if ws.is_some_and(|w| w.0() == Workspace::Layout) {
-        let m =
-            "Select a matrix, row, column, key or part to open its current transform properties.";
-        let r = |ok: bool| (!ok).then(|| m.to_owned());
-        raw.push(("Geometry snap".into(), None, c_geo));
-        raw.push((
-            "Position & rotation".into(),
-            r(t.properties_available),
-            t.on_show_properties,
-        ));
-        raw.push((
-            "Stagger or offset column".into(),
-            r(t.column_available),
-            c_co,
-        ));
-        raw.push(("Offset row".into(), r(t.row_available), c_ro));
-        raw.into_iter()
-            .map(|(l, r, on)| Command {
-                group: "Current Workspace",
-                label: l,
-                reason: r,
-                hint: None,
-                on_select: on,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    use_commands(commands);
 }
 
+/// The stage's trigger row, optional shelf content, and open state, in that order.
+pub type LayoutToolbarParts = (Element, Option<Element>, bool);
+
+/// Layout's trigger row and shelf, or the same groups expanded inline for PCB.
+///
+/// The optional `render` callback receives `(triggers, shelf, shelf_open)`. The
+/// shelf contains the scroll region, ready for WorkspaceChrome's grid row.
 #[component]
 pub fn LayoutCommandPill(
     command_label: String,
     menu_owner_key: String,
-    open_menu: Signal<Option<LayoutCommandMenu>>,
+    mut open_menu: Signal<Option<LayoutCommandMenu>>,
     selection_kind: LayoutSelectionKind,
     snap_settings: ReadSignal<LayoutSnapSettings>,
-    transform: super::layout_rail_menu::LayoutTransformActions,
-    align: super::layout_align::LayoutAlignState,
+    transform: LayoutTransformActions,
+    align: LayoutAlignState,
     show_relationships: bool,
     on_selection_kind: EventHandler<LayoutSelectionKind>,
     on_snap_intent: EventHandler<LayoutSnapIntent>,
     has_selection_context: bool,
     on_show_relationships: EventHandler<()>,
-    #[props(default)] snap_in_dock: bool,
+    #[props(default)] on_open_inspector: Option<EventHandler<()>>,
+    #[props(default)] selection_summary: Option<String>,
+    #[props(default)] view_controls: Option<Element>,
+    #[props(default)] inline: bool,
+    #[props(default = true)] visible: bool,
+    #[props(default)] render: Option<Callback<LayoutToolbarParts, Element>>,
 ) -> Element {
-    let settings = snap_settings();
-    let geometry_snap = settings.geometry_snap;
-    let t = &transform;
-    use_layout_palette_commands(
-        open_menu,
-        on_selection_kind,
-        on_snap_intent,
-        snap_settings,
-        t,
-    );
-    let generation = crate::use_owner_generation(&menu_owner_key);
-    let mut last_owner = use_hook(|| CopyValue::new(None));
-    use_effect(use_reactive(
-        (&generation, &selection_kind),
-        move |(generation, kind)| {
-            let menu = open_menu();
-            if *last_owner.read() != Some(generation) {
-                last_owner.set(Some(generation));
-                open_menu.set(None);
-            } else if menu == Some(LayoutCommandMenu::Select) {
-                focus_layout_popup(&format!("m1-layout-scope-panel-{}", kind.label()));
-            }
-        },
-    ));
-    let has_actions = t.properties_available || t.column_available || t.row_available;
-    let idx = LayoutSelectionKind::ALL
-        .iter()
-        .position(|k| *k == selection_kind)
-        .unwrap_or(0);
+    use_effect(use_reactive((&menu_owner_key, &visible), move |_| {
+        if open_menu.peek().is_some() {
+            open_menu.set(None);
+        }
+    }));
 
-    rsx! {
-        div { id: "m1-layout-command-pill", class: "layout-toolbar-strips", role: "group", aria_label: "{command_label}",
-            onkeydown: move |event: KeyboardEvent| {
-                if event.key().to_string() == " "
-                    && dom::event_target(&event).is_some_and(|t| {
-                        dom::id(&t) == "m1-layout-snap-trigger" || (dom::tag_name(&t) == "BUTTON"
-                            && dom::closest(&t, "#m1-layout-command-pill").is_some()
-                            && dom::matches(&t, ".layout-scope-trigger, .layout-action-control, .layout-geometry-control, .layout-popup-close, .layout-menu-actions [data-slot=popover-trigger], .layout-menu-actions [data-slot=dropdown-menu-trigger], .layout-scope-popup [data-slot=button], .layout-settings-popup [data-slot=button], .layout-settings-popup [data-slot=checkbox][aria-label='Geometry snap'], .layout-settings-popup [data-slot=checkbox][aria-label='Envelope gap']"))
-                    })
-                {
-                    // Native control activation must not become the canvas's Space-pan shortcut.
-                    event.stop_propagation();
-                    dom::raw_stop_propagation(&event);
+    use LayoutCommandMenu as Menu;
+    let active = if visible { open_menu() } else { None };
+    let shelf_open = LayoutCommandMenu::shelf_open(active);
+    let settings = snap_settings();
+    let include_view = view_controls.is_some();
+    let contents = match active {
+        Some(Menu::Select) => {
+            let summary = selection_summary.as_deref().unwrap_or("No selection");
+            rsx! {
+                {scope_choices(selection_kind, on_selection_kind)}
+                button {
+                    r#type: "button", class: "layout-toolbar-control",
+                    disabled: on_open_inspector.is_none() && !transform.properties_available,
+                    onclick: move |_| {
+                        close_layout_command_menu(open_menu);
+                        on_open_inspector.unwrap_or(transform.on_show_properties).call(());
+                    },
+                    "Open Inspector"
                 }
-            },
-            div { class: "layout-scope-strip",
-                Toolbar { class: "layout-scope-toolbar", aria_label: "Selection scope",
-                    ToggleGroup { aria_label: "Selection scope choices", horizontal: true, pressed: Some([idx].into()),
-                        for (index, kind) in LayoutSelectionKind::ALL.into_iter().enumerate() {
-                            Popover {
-                                open: open_menu() == Some(LayoutCommandMenu::Select) && kind == selection_kind, is_modal: false,
-                                on_open_change: move |next| {
-                                    if next { on_selection_kind.call(kind); open_menu.set(Some(LayoutCommandMenu::Select)); }
-                                    else if open_menu() == Some(LayoutCommandMenu::Select) && kind == selection_kind { dismiss_layout_popup(open_menu, LayoutCommandMenu::Select, &format!("m1-layout-scope-panel-{}", kind.label())); }
-                                },
-                                ToggleItem {
-                                    index, class: "layout-scope-trigger", id: format!("m1-layout-scope-{}", kind.label()),
-                                    aria_label: format!("Select {}", kind.label()), aria_haspopup: "dialog",
-                                    aria_expanded: open_menu() == Some(LayoutCommandMenu::Select) && kind == selection_kind,
-                                    aria_controls: (open_menu() == Some(LayoutCommandMenu::Select) && kind == selection_kind).then(|| format!("m1-layout-scope-panel-{}", kind.label())),
-                                    attributes: vec![onclick(move |_| { let was = open_menu() == Some(LayoutCommandMenu::Select) && kind == selection_kind; on_selection_kind.call(kind); open_menu.set((!was).then_some(LayoutCommandMenu::Select)); })],
-                                    {selection_icon(kind)}
-                                    span { "{kind.label()}" }
-                                }
-                                PopoverContent {
-                                    id: format!("m1-layout-scope-panel-{}", kind.label()), class: "layout-scope-popup", role: "dialog",
-                                    aria_label: format!("{} actions", kind.label()), aria_labelledby: Option::<String>::None,
-                                    inert: (!(open_menu() == Some(LayoutCommandMenu::Select) && kind == selection_kind)).then_some(""),
-                                    attributes: vec![onmounted(move |_| if open_menu() == Some(LayoutCommandMenu::Select) && kind == selection_kind { focus_layout_popup(&format!("m1-layout-scope-panel-{}", kind.label())); })],
-                                    {popup_header(format!("{} actions", kind.label()), format!("Close {} actions", kind.label()), open_menu, LayoutCommandMenu::Select)}
-                                    if has_actions {
-                                        super::layout_rail_menu::LayoutContextActionToolbar { actions: transform.clone(), open_menu, selection_kind: kind }
-                                    } else {
-                                        Callout { "Select a {kind.label().to_lowercase()} on the canvas to edit it." }
-                                        Button { variant: ButtonVariant::Secondary, onclick: { let t = transform.clone(); move |_| { t.on_show_properties.call(()); close_layout_command_menu(open_menu, LayoutCommandMenu::Select); } }, "Open Inspector" }
+                span { class: "layout-toolbar-note", "{summary}" }
+            }
+        }
+        Some(Menu::Align) => rsx! {
+            LayoutAlignToolbar { align, open_menu, show_relationships, has_selection_context, on_show_relationships }
+        },
+        Some(Menu::Transform) => rsx! {
+            LayoutTransformToolbar { actions: transform, open_menu, selection_kind }
+        },
+        Some(Menu::Snap) => rsx! {
+            LayoutSnapControls { settings: settings.clone(), on_snap_intent }
+        },
+        Some(Menu::View) => view_controls.unwrap_or_else(|| rsx! {}),
+        None => rsx! {},
+    };
+    let triggers = if visible {
+        rsx! {
+            div {
+                // The workbench's outside-pointer handler uses this id.
+                id: "m1-layout-command-pill", class: "layout-toolbar-triggers",
+                role: "group", aria_label: command_label,
+                onkeydown: move |event| toolbar_keydown(open_menu, event),
+                for group in [Menu::Select, Menu::Align, Menu::Transform, Menu::Snap, Menu::View] {
+                    if group != Menu::View || include_view {
+                        {
+                            let (label, id) = group.trigger_meta();
+                            let expanded = active == Some(group);
+                            let summary = match group {
+                                Menu::Select => Some(selection_kind.label()),
+                                Menu::Snap => Some(snap_label(settings.snap_fraction)),
+                                _ => None,
+                            };
+                            rsx! {
+                                button {
+                                    key: "{id}",
+                                    id, r#type: "button", class: "layout-toolbar-trigger layout-toolbar-control",
+                                    aria_label: label,
+                                    "aria-description": summary,
+                                    aria_expanded: expanded,
+                                    aria_controls: (!inline || expanded).then_some(SHELF_ID),
+                                    onclick: move |_| {
+                                        let next = Menu::toggle(*open_menu.peek(), group);
+                                        open_menu.set(next);
+                                    },
+                                    span { "{label}" }
+                                    if let Some(value) = summary {
+                                        small { class: "layout-toolbar-summary", "{value}" }
                                     }
+                                    ChevronDown { class: "layout-toolbar-chevron" }
+                                }
+                                if inline && expanded {
+                                    div { id: SHELF_ID, class: "pcb-toolbar-lane", role: "group", aria_labelledby: id, {contents.clone()} }
                                 }
                             }
                         }
                     }
                 }
             }
-            div { class: "layout-context-strip",
-                div { class: "layout-action-slot",
-                    if has_selection_context {
-                        super::layout_rail_menu::LayoutContextActionToolbar { actions: transform.clone(), open_menu, selection_kind }
-                    }
+        }
+    } else {
+        rsx! {}
+    };
+    let shelf = (visible && !inline).then(|| {
+        rsx! {
+            div {
+                id: SHELF_ID,
+                class: "toolbar-shelf-scroll",
+                role: "group",
+                aria_labelledby: active.map(|group| group.trigger_meta().1),
+                onkeydown: move |event| toolbar_keydown(open_menu, event),
+                // The shelf may be a sibling of the trigger row in WorkspaceChrome.
+                onpointerdown: move |event: PointerEvent| event.stop_propagation(),
+                div { class: "toolbar-shelf-items", {contents} }
+            }
+        }
+    });
+    match render {
+        Some(render) => render.call((triggers, shelf, shelf_open)),
+        None => in_flow_toolbar(triggers, shelf, shelf_open),
+    }
+}
+
+fn scope_choices(
+    selected: LayoutSelectionKind,
+    on_selection_kind: EventHandler<LayoutSelectionKind>,
+) -> Element {
+    let selected_index = LayoutSelectionKind::ALL
+        .iter()
+        .position(|kind| *kind == selected)
+        .unwrap_or_default();
+    rsx! {
+        ToggleGroup {
+            class: "layout-toolbar-controls", aria_label: "Selection scope", horizontal: true,
+            pressed: Some(HashSet::from([selected_index])),
+            on_pressed_change: move |pressed: HashSet<usize>| {
+                if let Some(kind) = pressed.iter().find_map(|index| LayoutSelectionKind::ALL.get(*index)) {
+                    on_selection_kind.call(*kind);
                 }
-                div { class: "layout-menu-actions", role: "group", aria_label: "Selection actions",
-                    super::layout_align::LayoutAlignToolbar {
-                        align, open_menu, show_relationships, has_selection_context, on_show_relationships,
-                    }
-                    super::layout_rail_menu::LayoutTransformToolbar { open_menu, actions: transform, selection_kind }
-                    if !snap_in_dock {
-                        LayoutCommandPopup {
-                            open_menu, menu: LayoutCommandMenu::Snap, label: "Snap settings",
-                            trigger: rsx! { span { "Snap" } small { "{snap_label(settings.snap_fraction)}" } },
-                            {snap_options(settings, on_snap_intent)}
-                        }
-                        Tooltip {
-                            TooltipTrigger { r#as: move |attributes: Vec<Attribute>| rsx! {
-                                Button { attributes, variant: ButtonVariant::Ghost, class: "layout-geometry-control",
-                                    aria_label: "Geometry snap", aria_pressed: geometry_snap,
-                                    onclick: move |_| on_snap_intent.call(LayoutSnapIntent::GeometrySnap(!geometry_snap)),
-                                    svg { view_box: "0 0 20 20", "aria-hidden": "true", path { d: "M5 3v8a5 5 0 0 0 10 0V3h-4v7a1 1 0 0 1-2 0V3ZM5 6h4M11 6h4" } }
-                                }
-                            } }
-                            TooltipContent { "Geometry snap" }
-                        }
-                    }
+            },
+            for (index, kind) in LayoutSelectionKind::ALL.into_iter().enumerate() {
+                ToggleItem {
+                    index,
+                    id: format!("m1-layout-scope-{}", kind.label()),
+                    class: "layout-toolbar-control layout-scope-trigger",
+                    aria_label: format!("Select {}", kind.label()),
+                    {selection_icon(kind)}
+                    "{kind.label()}"
                 }
             }
         }
@@ -329,90 +256,55 @@ fn selection_icon(kind: LayoutSelectionKind) -> Element {
     }
 }
 
-/// Always-visible snapping preferences; the existing intent owner remains authoritative.
-/// The Canvas handles checkbox below them flips workspace view state only: hiding
-/// handles never submits an edit and never touches document or history.
+// The objects module still exports this name until the toolbar lanes merge.
+pub use LayoutSnapControls as LayoutSnapDock;
+
 #[component]
-pub fn LayoutSnapDock(
+pub fn LayoutSnapControls(
     settings: LayoutSnapSettings,
-    open_menu: Signal<Option<LayoutCommandMenu>>,
     on_snap_intent: EventHandler<LayoutSnapIntent>,
-    #[props(default = true)] handles_visible: bool,
-    #[props(default)] on_toggle_handles: EventHandler<bool>,
 ) -> Element {
-    let mut snap_open = use_signal(|| false);
+    let gap = settings.gap_override.trim();
+    let invalid_gap = !gap.is_empty()
+        && !gap
+            .parse::<f64>()
+            .is_ok_and(|value| value.is_finite() && value >= 0.0);
     rsx! {
-        Collapsible { class: "relative left-0 w-full min-w-0 flex-none border-t border-border bg-card p-0",
-            open: Some(snap_open()), on_open_change: move |open| snap_open.set(open),
-            CollapsibleTrigger { id: "m1-layout-snap-trigger", aria_label: "Snap",
-                class: "flex w-full min-h-control-touch items-center justify-start gap-2 rounded-none border-0 bg-transparent px-3 py-2.5 text-left text-foreground hover:bg-accent",
-                attributes: vec![dioxus::events::onkeydown(super::stop_space_pan)],
-                svg { class: "size-[18px] fill-none stroke-current stroke-[1.5]", view_box: "0 0 20 20", "aria-hidden": "true", path { d: "M5 3v8a5 5 0 0 0 10 0V3h-4v7a1 1 0 0 1-2 0V3ZM5 6h4M11 6h4" } }
-                span { "Snap" } small { class: "ml-auto text-muted-foreground", "{snap_label(settings.snap_fraction)}" }
-            }
-            CollapsibleContent {
-                {snap_options(settings, on_snap_intent)}
-                div { class: "flex items-center gap-2 px-3 py-2 text-sm",
-                    Checkbox { aria_label: "Canvas handles", checked: Some(if handles_visible { CheckboxState::Checked } else { CheckboxState::Unchecked }), on_checked_change: move |v: CheckboxState| on_toggle_handles.call(v.into()) }
-                    span { "Canvas handles" }
+        div { class: "layout-toolbar-controls", role: "group", aria_label: "Snap increment",
+            for (fraction, key, label) in SNAP_STEPS {
+                button {
+                    key: "{key}",
+                    r#type: "button", class: "layout-toolbar-control",
+                    aria_pressed: settings.snap_fraction == fraction,
+                    onclick: move |_| on_snap_intent.call(LayoutSnapIntent::Fraction(fraction)),
+                    "{label}"
                 }
             }
         }
-    }
-}
-
-/// Free-form settings use Popover; action-only menus use DropdownMenu.
-#[component]
-pub(super) fn LayoutCommandPopup(
-    mut open_menu: Signal<Option<LayoutCommandMenu>>,
-    menu: LayoutCommandMenu,
-    label: String,
-    trigger: Element,
-    children: Element,
-) -> Element {
-    let (key, trigger_id) = menu.meta();
-    let menu_id = move || format!("m1-layout-{key}-menu");
-    let is_open = open_menu() == Some(menu);
-    let close = if menu == LayoutCommandMenu::Snap {
-        "Close Snap".into()
-    } else {
-        format!("Close {label}")
-    };
-    use_effect(move || {
-        if open_menu() == Some(menu) {
-            focus_layout_popup(&menu_id());
-        }
-    });
-    rsx! {
-        Popover { open: is_open, is_modal: false,
-            on_open_change: move |next| if next { open_menu.set(Some(menu)); } else if open_menu() == Some(menu) { dismiss_layout_popup(open_menu, menu, &menu_id()); },
-            PopoverTrigger { id: trigger_id, aria_label: label.clone(), aria_haspopup: "dialog", aria_expanded: is_open, aria_controls: is_open.then(menu_id), {trigger} }
-            PopoverContent { id: menu_id(), class: "layout-settings-popup", role: "dialog", aria_label: label.clone(), inert: (!is_open).then_some(""),
-                attributes: vec![onmounted(move |_| if open_menu() == Some(menu) { focus_layout_popup(&menu_id()); })],
-                {popup_header(label, close, open_menu, menu)}
-                {children}
+        div { class: "lane-custom",
+            label {
+                input {
+                    r#type: "checkbox", checked: settings.geometry_snap,
+                    onchange: move |event: FormEvent| on_snap_intent.call(LayoutSnapIntent::GeometrySnap(event.checked())),
+                }
+                "Geometry snap"
+            }
+            label { title: (!settings.geometry_snap).then_some("Enable geometry snap first"),
+                input {
+                    r#type: "checkbox", checked: settings.gap_snap, disabled: !settings.geometry_snap,
+                    onchange: move |event: FormEvent| on_snap_intent.call(LayoutSnapIntent::GapSnap(event.checked())),
+                }
+                "Envelope gap"
+            }
+            label { r#for: "layout-snap-gap", "Gap (mm)" }
+            input {
+                id: "layout-snap-gap", r#type: "number", min: "0", step: "any",
+                aria_label: "Snap gap", aria_invalid: invalid_gap,
+                value: settings.gap_override,
+                title: "Use a non-negative gap in mm. Leave blank for the selected matrix's gap.",
+                oninput: move |event: FormEvent| on_snap_intent.call(LayoutSnapIntent::GapOverride(event.value())),
             }
         }
-    }
-}
-
-fn snap_options(
-    settings: LayoutSnapSettings,
-    on_snap_intent: EventHandler<LayoutSnapIntent>,
-) -> Element {
-    let scope_id = dioxus::core::current_scope_id().0;
-    rsx! {
-        div { class: "layout-snap-fields",
-            SelectField::<String> {
-                label: "Snap increment", aria_label: "Snap increment", value: settings.snap_fraction.to_string(),
-                options: SNAP_STEPS.iter().map(|(_, v, l)| (v.to_string(), (*l).into())).collect(),
-                on_commit: move |next: String| if let Ok(v) = next.parse::<f64>() && v.is_finite() && SNAP_STEPS.iter().any(|(s, _, _)| *s == v) { on_snap_intent.call(LayoutSnapIntent::Fraction(v)); },
-            }
-            ToggleField { id: format!("m1-layout-snap-geometry-{scope_id}"), aria_label: "Geometry snap", label: "Geometry snap", checked: settings.geometry_snap, on_commit: move |v| on_snap_intent.call(LayoutSnapIntent::GeometrySnap(v)) }
-            ToggleField { id: format!("m1-layout-snap-envelope-gap-{scope_id}"), aria_label: "Envelope gap", label: "Envelope gap", checked: settings.gap_snap, disabled_reason: (!settings.geometry_snap).then(|| "Enable geometry snap first".into()), on_commit: move |v| on_snap_intent.call(LayoutSnapIntent::GapSnap(v)) }
-            Label { html_for: "layout-snap-gap", "Gap (mm)" }
-            InputGroup { InputGroupInput { id: "layout-snap-gap", r#type: InputType::Number, min: "0", step: "any", aria_label: "Snap gap", value: settings.gap_override, oninput: move |e: FormEvent| on_snap_intent.call(LayoutSnapIntent::GapOverride(e.value())) } }
-            Callout { "Shared by Layout, drawing and perimeter editing. Unit steps use matrix pitch; mm steps use world coordinates. Hold Alt to bypass snapping." }
-        }
+        span { class: "layout-toolbar-note", "Hold Alt to bypass snapping." }
     }
 }

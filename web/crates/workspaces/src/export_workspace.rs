@@ -21,7 +21,6 @@ use boardstudio_web_ui_shared::{
         badge::{Badge, BadgeVariant},
         button::{Button, ButtonSize, ButtonVariant},
         callout::{Callout, CalloutVariant},
-        command::{Command, use_commands},
         item::{Item, ItemContent, ItemDescription},
     },
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
@@ -268,24 +267,6 @@ struct ExportRow {
 
 #[component]
 fn ExportRowView(row: ExportRow, zmk_firmware: Option<ZmkFirmwareExportPanelInput>) -> Element {
-    let fw_owned = row.label == "ZMK firmware" && zmk_firmware.is_some();
-    let on_export = row.on_export;
-    let on_select = use_callback(move |()| {
-        if let Some(cb) = on_export {
-            cb.call(());
-        }
-    });
-    use_commands(if fw_owned {
-        vec![]
-    } else {
-        vec![Command {
-            group: "Current Workspace",
-            label: format!("Export {}", row.label),
-            reason: (!row.ready).then(|| row.reason.unwrap_or(row.status).to_owned()),
-            hint: None,
-            on_select,
-        }]
-    });
     if let (true, Some(fw)) = (row.label == "ZMK firmware", zmk_firmware) {
         return rsx! { ZmkFirmwareExportRow { ready: fw.ready, on_export: fw.on_export } };
     }

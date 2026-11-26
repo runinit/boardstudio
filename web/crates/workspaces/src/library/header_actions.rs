@@ -1,6 +1,5 @@
 //! Header presentation of Library operations.
 use super::*;
-use boardstudio_web_ui_shared::ui::command::{Command, use_commands};
 use boardstudio_web_ui_shared::ui::dropdown_menu::{
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 };
@@ -56,6 +55,8 @@ pub fn ProjectHeaderMenu(
         }));
         browser.set(false);
     });
+    // Former palette commands, now menu items: the Library still consumes
+    // `ProjectToolRequest` to open rename/demo UI.
     let rename_project = use_callback(move |()| {
         let Some(mut req) = tool_request else {
             return;
@@ -77,33 +78,6 @@ pub fn ProjectHeaderMenu(
             browser.set(true);
         }
     });
-    let no_proj = (!has_current).then(|| "Open a project first.".into());
-    let cmd = |group, label: &str, reason, on_select| Command {
-        group,
-        label: label.into(),
-        reason,
-        hint: None,
-        on_select,
-    };
-    let mut commands = vec![
-        cmd(
-            "Project",
-            "New project",
-            pending_new()
-                .is_some()
-                .then(|| "A new keyboard is being created.".into()),
-            new_project,
-        ),
-        cmd("Project", "Open project…", None, open_project),
-        cmd("Project", "Save project copy…", no_proj.clone(), save_copy),
-        cmd("Go to", "Setup guide", no_proj.clone(), setup),
-        cmd("Project", "Workspace settings", None, on_settings),
-    ];
-    if tool_request.is_some() {
-        commands.push(cmd("Project", "Rename project", no_proj, rename_project));
-        commands.push(cmd("Project", "Open demo", None, open_demo));
-    }
-    use_commands(commands);
     rsx! {
         DropdownMenu {
             DropdownMenuTrigger { class: "header-project-trigger", aria_label: "Project",
@@ -124,6 +98,10 @@ pub fn ProjectHeaderMenu(
                 DropdownMenuItem::<()> { value: (), index: 7usize, disabled: !has_current, on_select: move |_| on_redo.call(()), "Redo" }
                 DropdownMenuItem::<()> { value: (), index: 8usize, on_select: move |_| on_export.call(()), "Export" }
                 DropdownMenuItem::<()> { value: (), index: 9usize, on_select: move |_| on_settings.call(()), "Workspace settings" }
+                if tool_request.is_some() {
+                    DropdownMenuItem::<()> { value: (), index: 10usize, disabled: !has_current, on_select: move |_| rename_project.call(()), "Rename project" }
+                    DropdownMenuItem::<()> { value: (), index: 11usize, on_select: move |_| open_demo.call(()), "Open demo" }
+                }
             }
         }
         input { id: "header-open-project", r#type: "file", hidden: true, accept: ".boardstudio",

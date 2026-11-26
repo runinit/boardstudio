@@ -14,14 +14,7 @@ use boardstudio_web_layout_core::layout_align_logic::{make_edit, workspace_route
 use boardstudio_web_layout_core::matrix_by_id;
 use boardstudio_web_layout_core::mirror_links::{layout_for_matrix, partner_layout};
 use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_shared::ui::{
-    button::{Button, ButtonSize, ButtonVariant},
-    callout::Callout,
-    combobox::{Combobox, ComboboxOption},
-    label::Label,
-    select::{Select, SelectOption},
-    toast::{ToastOptions, use_toast},
-};
+use boardstudio_web_ui_shared::ui::toast::{ToastOptions, use_toast};
 use dioxus::prelude::*;
 use std::{collections::BTreeSet, rc::Rc};
 
@@ -180,51 +173,49 @@ pub fn LayoutAlignToolbar(
     has_selection_context: bool,
     on_show_relationships: EventHandler<()>,
 ) -> Element {
-    let selected_reference = use_memo(use_reactive((&align.selected_reference,), |(v,)| v));
-    let on_ref = move |v: Option<String>| {
-        if let Some(v) = v {
-            align.on_reference.call(v);
-        }
-    };
+    let reference = align.selected_reference.as_deref().unwrap_or_default();
     rsx! {
-        super::layout_toolbar::LayoutCommandPopup {
-            open_menu, menu: LayoutCommandMenu::Align, label: "Align", trigger: rsx! { span { "Align" } },
-            Label { "Reference part" }
-            if align.references.len() > 12 {
-                Combobox {
-                    aria_label: "Alignment reference", list_aria_label: "Alignment reference",
-                    value: Some(selected_reference.into()), on_value_change: on_ref,
-                    for (index, part) in align.references.iter().enumerate() {
-                        ComboboxOption { index, value: part.id.clone(), text_value: part.label.clone(), "{part.label}" }
-                    }
+        label { class: "layout-toolbar-reference",
+            "Reference part"
+            select {
+                class: "layout-toolbar-control",
+                aria_label: "Alignment reference",
+                disabled: align.references.is_empty(), value: reference,
+                onchange: move |event: FormEvent| align.on_reference.call(event.value()),
+                if reference.is_empty() {
+                    option { value: "", disabled: true, selected: true, "None" }
                 }
-            } else {
-                Select {
-                    aria_label: "Alignment reference", value: Some(selected_reference.into()),
-                    disabled: align.references.is_empty(), on_value_change: on_ref,
-                    for (index, part) in align.references.iter().enumerate() {
-                        SelectOption { index, value: part.id.clone(), text_value: part.label.clone(), "{part.label}" }
-                    }
+                for part in &align.references {
+                    option { key: "{part.id}", value: "{part.id}", selected: part.id == reference, "{part.label}" }
                 }
             }
-            if let Some(reason) = align.disabled_reason.as_ref() { Callout { "{reason}" } }
-            div { class: "layout-alignment-actions", role: "group", aria_label: "Align selection",
-                for command in AlignCommand::ALL {
-                    Button {
-                        key: "{command.label()}", size: ButtonSize::Sm, variant: ButtonVariant::Secondary,
-                        disabled: !align.enabled || align.selected_reference.is_none(),
-                        onclick: move |_| { align.on_align.call(command); close_layout_command_menu(open_menu, LayoutCommandMenu::Align); },
-                        "{command.label()}"
-                    }
+        }
+        div { class: "layout-toolbar-controls", role: "group", aria_label: "Align selection",
+            for command in AlignCommand::ALL {
+                button {
+                    key: "{command.label()}",
+                    r#type: "button", class: "layout-toolbar-control",
+                    disabled: !align.enabled || align.selected_reference.is_none(),
+                    onclick: move |_| {
+                        close_layout_command_menu(open_menu);
+                        align.on_align.call(command);
+                    },
+                    "{command.label()}"
                 }
             }
-            if show_relationships {
-                Button {
-                    size: ButtonSize::Sm, variant: ButtonVariant::Secondary, disabled: !has_selection_context,
-                    onclick: move |_| { on_show_relationships.call(()); close_layout_command_menu(open_menu, LayoutCommandMenu::Align); },
-                    "Relationships"
-                }
+        }
+        if show_relationships {
+            button {
+                r#type: "button", class: "layout-toolbar-control", disabled: !has_selection_context,
+                onclick: move |_| {
+                    close_layout_command_menu(open_menu);
+                    on_show_relationships.call(());
+                },
+                "Relationships"
             }
+        }
+        if let Some(reason) = align.disabled_reason.as_deref() {
+            span { class: "layout-toolbar-note", "{reason}" }
         }
     }
 }

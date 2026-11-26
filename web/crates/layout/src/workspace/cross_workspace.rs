@@ -87,7 +87,7 @@ pub fn ExportObjects(
     }
 }
 
-/// Top command pill mounted inside the PCB workspace toolbar slot.
+/// Single-row command groups mounted inside the PCB workspace toolbar slot.
 #[component]
 pub fn PcbCommandToolbar() -> Element {
     let store = use_app_store();
@@ -165,6 +165,7 @@ pub fn PcbCommandToolbar() -> Element {
             align: toolbar.align,
             selection_kind: layout_state.selection_kind()(),
             snap_settings: layout_state.snap_settings(),
+            inline: true,
             on_selection_kind: toolbar.on_selection_kind,
             on_snap_intent: toolbar.on_snap_intent,
             has_selection_context: false,

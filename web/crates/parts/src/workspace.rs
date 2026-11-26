@@ -61,6 +61,10 @@ impl PartsWorkspaceState {
         self.selected
     }
 
+    pub fn assembly_selection(self) -> Signal<Option<MatrixPresetId>> {
+        self.assembly_selection
+    }
+
     pub fn assembly_orientation(self) -> Signal<SwitchOrientation> {
         self.assembly_orientation
     }
@@ -233,10 +237,25 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             on_module_attached,
         }
     };
-    let canvas = rsx! {
-        if let Some(on_back) = (bridge.controller_back)() {
-            Button { variant: ButtonVariant::Secondary, onclick: move |_| on_back.call(()), "Back to PCB" }
+    let assembly_selection = state.assembly_selection();
+    let selected = state.selected();
+    let parts_summary = assembly_selection()
+        .map(assembly_preset_label)
+        .map(str::to_owned)
+        .or_else(|| selected().map(|(_, id)| id.strip_prefix("module:").unwrap_or(&id).to_owned()));
+    let toolbar = rsx! {
+        div { class: "flex min-w-0 flex-1 flex-nowrap items-center gap-2", "data-workspace-toolbar": "parts",
+            if let Some(on_back) = (bridge.controller_back)() {
+                Button { variant: ButtonVariant::Secondary, class: "flex-none whitespace-nowrap", onclick: move |_| on_back.call(()), "Back to PCB" }
+            }
+            if let Some(summary) = parts_summary {
+                div { role: "group", aria_label: "Parts preview controls", class: "flex min-w-0 flex-nowrap items-center gap-2",
+                    span { class: "truncate text-xs whitespace-nowrap text-muted-foreground", "{summary}" }
+                }
+            }
         }
+    };
+    let canvas = rsx! {
         PartsPreviewWorkspace {
             snapshot,
             scope: Some(scope),
@@ -250,8 +269,22 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             workspace: Workspace::Parts,
             objects,
             inspector,
+            toolbar,
             canvas,
             guide,
         }
+    }
+}
+
+fn assembly_preset_label(preset: MatrixPresetId) -> &'static str {
+    match preset {
+        MatrixPresetId::MxSolder => "MX Solder",
+        MatrixPresetId::MxHotswap => "MX Hotswap",
+        MatrixPresetId::ChocSolder => "Choc V1 Solder",
+        MatrixPresetId::ChocHotswap => "Choc V1 Hotswap",
+        MatrixPresetId::MxRgb => "MX RGB",
+        MatrixPresetId::ChocRgb => "Choc V1 RGB",
+        MatrixPresetId::MxHotswapRgb => "MX Hotswap RGB",
+        MatrixPresetId::ChocHotswapRgb => "Choc V1 Hotswap RGB",
     }
 }

@@ -19,9 +19,47 @@ pub type TransformToolOwner = (Option<Scope>, u64, Option<String>, Workspace, bo
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutCommandMenu {
     Select,
-    Transform,
     Align,
+    Transform,
     Snap,
+    View,
+}
+
+impl LayoutCommandMenu {
+    pub fn toggle(current: Option<Self>, clicked: Self) -> Option<Self> {
+        (current != Some(clicked)).then_some(clicked)
+    }
+
+    pub const fn shelf_open(current: Option<Self>) -> bool {
+        current.is_some()
+    }
+}
+
+#[cfg(test)]
+mod command_menu_tests {
+    use super::LayoutCommandMenu::{self, *};
+
+    #[test]
+    fn clicking_a_group_replaces_the_previous_group_or_closes_it() {
+        let mut open = None;
+        for group in [Select, Align, Transform, Snap, View] {
+            open = LayoutCommandMenu::toggle(open, group);
+            assert_eq!(open, Some(group));
+            assert_eq!(LayoutCommandMenu::toggle(open, group), None);
+        }
+    }
+
+    #[test]
+    fn shelf_follows_the_open_group() {
+        let mut open = None;
+        assert!(!LayoutCommandMenu::shelf_open(open));
+        open = LayoutCommandMenu::toggle(open, Snap);
+        assert!(LayoutCommandMenu::shelf_open(open));
+        open = LayoutCommandMenu::toggle(open, View);
+        assert!(LayoutCommandMenu::shelf_open(open));
+        open = LayoutCommandMenu::toggle(open, View);
+        assert!(!LayoutCommandMenu::shelf_open(open));
+    }
 }
 
 /// The selection a transform edit or armed canvas pick belongs to.
