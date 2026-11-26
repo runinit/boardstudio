@@ -240,7 +240,6 @@ impl RendererPageHost {
 impl RendererPageHost {
     /// Test seam for the page suite's renderer tests: the DPR media query listener,
     /// so tests can replace it without reaching into the private host tuple field.
-    #[cfg(feature = "test-support")]
     pub fn dpr_media_query(&self) -> Option<web_sys::MediaQueryList> {
         self.0
             .dpr
@@ -503,7 +502,6 @@ pub struct RendererModule(JsValue);
 
 impl RendererModule {
     /// Test seam for the page suite's renderer tests, which mount a mock module.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn for_tests(module: JsValue) -> Self {
         Self(module)
     }
