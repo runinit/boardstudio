@@ -404,8 +404,7 @@ fn navigate_keycaps_finding(
     let navigation_owner = admitted.owner;
     let source_basis = if (store.workspace)() == Workspace::Keycaps {
         navigator.svg.borrow().as_ref().and_then(|surface| {
-            let (_, _, width, height) =
-                dom::client_rect(&dom::Element::from(surface.clone()))?;
+            let (_, _, width, height) = dom::client_rect(&dom::Element::from(surface.clone()))?;
             layout_camera_basis(
                 &snapshot.document,
                 &snapshot.scene,

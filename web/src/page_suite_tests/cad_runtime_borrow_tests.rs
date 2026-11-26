@@ -1,7 +1,9 @@
 use boardstudio_application::{Durability, Session};
 use boardstudio_core::model::ProjectDoc;
 use boardstudio_web_runtime::runtime::{KeycapsPreviewInput, test_hooks};
-use boardstudio_web_runtime::test_support::{in_process_support, project_name_test_support as support};
+use boardstudio_web_runtime::test_support::{
+    in_process_support, project_name_test_support as support,
+};
 use futures_channel::oneshot;
 use std::task::{Context, Poll, Waker};
 use std::{cell::RefCell, future::Future, rc::Rc};

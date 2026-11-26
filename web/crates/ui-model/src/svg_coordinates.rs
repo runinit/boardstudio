@@ -17,8 +17,7 @@ pub fn coordinates(
     width: f64,
     height: f64,
 ) -> Option<Vec2> {
-    coordinates_at_with_scale(svg, client_x, client_y, x, y, width, height)
-        .map(|(world, _)| world)
+    coordinates_at_with_scale(svg, client_x, client_y, x, y, width, height).map(|(world, _)| world)
 }
 
 pub fn coordinates_at(
@@ -30,8 +29,7 @@ pub fn coordinates_at(
     width: f64,
     height: f64,
 ) -> Option<Vec2> {
-    coordinates_at_with_scale(svg, client_x, client_y, x, y, width, height)
-        .map(|(world, _)| world)
+    coordinates_at_with_scale(svg, client_x, client_y, x, y, width, height).map(|(world, _)| world)
 }
 
 pub fn coordinates_with_scale(
