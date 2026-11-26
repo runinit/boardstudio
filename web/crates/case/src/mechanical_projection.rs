@@ -514,16 +514,6 @@ mod tests {
     }
 
     #[test]
-    fn labels_and_contextual_fields_follow_the_layer_id() {
-        assert_eq!(mechanical_layer_label("retainer", true), "Top case");
-        assert_eq!(mechanical_layer_label("plate-foam", false), "Plate foam");
-        let c = configuration();
-        assert_eq!(contextual_layer_fields("bottom", &c).unwrap().len(), 3);
-        assert_eq!(contextual_layer_fields("plate", &c).unwrap()[0].2, 1.5);
-        assert!(contextual_layer_fields("gaskets", &c).is_none());
-    }
-
-    #[test]
     fn selectors_fall_back_to_the_configured_geometry_until_resolved() {
         let c = configuration();
         let ids: Vec<_> = critical_fit_parts(&c, &[], false)

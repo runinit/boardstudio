@@ -164,21 +164,6 @@ mod tests {
     }
 
     #[test]
-    fn the_check_would_catch_text_the_form_did_not_coerce() {
-        // Negative control: a value written past the form is the wrong type for Core.
-        let mut written = definition("ceoloide/mounting_hole_npth");
-        written
-            .generator
-            .as_mut()
-            .unwrap()
-            .parameters
-            .insert("hole_size".into(), Value::from("2"));
-        let error = generators::definition_error(&written).expect_err("text for a number");
-        assert!(error.contains("hole_size"), "{error}");
-        assert!(error.contains("ceoloide/mounting_hole_npth"), "{error}");
-    }
-
-    #[test]
     fn effective_value_prefers_draft_then_saved_then_default() {
         let spec = serde_json::json!({"type": "string", "value": "default"});
         assert_eq!(

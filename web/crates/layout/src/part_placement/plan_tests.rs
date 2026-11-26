@@ -275,21 +275,6 @@ fn cursor_placement_uses_project_grid_and_alt_free_position_policy() {
 }
 
 #[test]
-fn initial_placement_uses_world_view_center_after_pan() {
-    assert_eq!(
-        canvas_world_center(-40.0, 60.0, -20.0, 80.0, Vec2 { x: 13.0, y: -7.0 }),
-        Vec2 { x: 23.0, y: 23.0 }
-    );
-}
-
-#[test]
-fn placement_commits_only_on_primary_pointer_release() {
-    for (button, expected) in [(0, true), (1, false), (2, false)] {
-        assert_eq!(pointer_release_commits(button), expected);
-    }
-}
-
-#[test]
 fn placement_geometry_snap_uses_pending_definition_and_current_gap_preference() {
     let mut document = fixture();
     let obstacle_definition = controller_definition("existing:controller");

@@ -752,31 +752,6 @@ pub fn FilePickerButton(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn declarative_molecules_render_short_long_select_and_sections_on_host() {
-        fn fixture() -> Element {
-            let long: Vec<_> = (0..14)
-                .map(|i| (format!("v{i}"), format!("Opt {i}")))
-                .collect();
-            rsx! {
-                InspectorSection { title: "Geometry", badge: "Custom", on_reset: move |_| {},
-                    NumericField { label: "Width", unit: "mm", value: 19.05, min: Some(1.0), max: Some(50.0), on_commit: |_| {} }
-                    SelectField { label: "Side", value: "front".to_owned(), options: vec![("front".into(), "Front".into())], on_commit: |_| {} }
-                    SelectField { label: "Preset", value: "".to_owned(), placeholder: "Choose...", options: long, on_commit: |_| {} }
-                    ToggleField { label: "Enabled", checked: true, on_commit: |_| {} }
-                    TextCommitField { label: "Name", value: "Main", on_commit: |_| {} }
-                }
-            }
-        }
-        let mut dom = VirtualDom::new(fixture);
-        dom.rebuild_in_place();
-    }
-}
-
 /// Commit-row behavior: dirty-gated idempotent commits, Escape revert, and
 /// inline `FieldError` refusal. Behavior runs through the real commit
 /// functions; error wiring renders through a real `VirtualDom`.
@@ -906,6 +881,34 @@ mod commit_field_tests {
         static PROBE_VAL: RefCell<Option<Signal<String>>> = const { RefCell::new(None) };
     }
 
+    /// Text and attribute values written by `edits`, so assertions read the
+    /// rendered contract instead of pinning `Debug` output.
+    fn mutation_values(edits: &[dioxus_core::Mutation]) -> Vec<String> {
+        use dioxus_core::{AttributeValue, Mutation};
+        edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Mutation::SetText { value, .. } => Some(value.clone()),
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => Some(value.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn mutation_names(edits: &[dioxus_core::Mutation]) -> Vec<String> {
+        use dioxus_core::Mutation;
+        edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Mutation::SetAttribute { name, .. } => Some((*name).to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn external_error_renders_field_error_wiring_and_tracks_accepted() {
         #[component]
@@ -933,18 +936,18 @@ mod commit_field_tests {
             .set("Updated".to_owned());
         let mut mutations = dioxus_core::Mutations::default();
         dom.render_immediate(&mut mutations);
-        let rendered = format!("{mutations:?}");
         assert!(
-            rendered.contains("Updated"),
-            "unfocused field with external error must track accepted updates: {rendered}"
+            mutation_values(&mutations.edits).contains(&"Updated".to_owned()),
+            "unfocused field with external error must track accepted updates"
         );
-        let dom_view = format!("{:?}", dom.rebuild_to_vec());
+        let rebuilt = dom.rebuild_to_vec();
+        let names = mutation_names(&rebuilt.edits);
         assert!(
-            dom_view.contains("aria-invalid"),
+            names.contains(&"aria-invalid".to_owned()),
             "error flags aria-invalid"
         );
         assert!(
-            dom_view.contains("probe-text-error"),
+            mutation_values(&rebuilt.edits).contains(&"probe-text-error".to_owned()),
             "error links describedby"
         );
     }
@@ -1065,19 +1068,5 @@ mod commit_field_tests {
         let epoch4 = STATE.take().expect("epoch4").epoch;
         assert_ne!(epoch4, epoch3);
         assert_ne!(*state.failed_epoch.peek(), Some(epoch4));
-    }
-
-    #[test]
-    fn field_error_marks_data_slot() {
-        let node = FieldError(crate::ui::field::FieldErrorProps {
-            class: None,
-            children: None,
-            errors: Some(vec!["boom".into()]),
-        });
-        let rendered = format!("{node:?}");
-        assert!(
-            rendered.contains("field-error"),
-            "FieldError marks data-slot: {rendered}"
-        );
     }
 }

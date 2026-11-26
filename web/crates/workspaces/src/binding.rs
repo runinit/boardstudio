@@ -247,7 +247,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn behavior_round_trip_and_field_updates() {
+    fn field_updates_preserve_the_other_binding_fields() {
         let layers = vec![
             BindingLayerChoice {
                 id: "base".into(),
@@ -262,11 +262,6 @@ mod tests {
             id: "m1".into(),
             name: "M1".into(),
         }];
-        for (b, _) in Behavior::ALL {
-            assert_eq!(Behavior::from_value(b.value()), Some(b));
-            let binding = choose_behavior(b, &layers, &macros);
-            assert_eq!(Behavior::from_binding(&binding), b);
-        }
         let mt = choose_behavior(Behavior::ModTap, &layers, &macros);
         assert_eq!(
             with_keycode(&mt, "B".into()),

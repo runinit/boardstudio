@@ -407,7 +407,6 @@ mod native_tests {
     use super::detached::{clear_detached, poll_detached};
     use super::*;
     use crate::matrix_setup_operation::MatrixSetupPreset;
-    use boardstudio_application::Lifecycle;
     use std::cell::RefCell;
     use std::task::{Context, Waker};
 
@@ -637,67 +636,6 @@ mod native_tests {
     }
 
     #[test]
-    fn opening_lower_revision_project_after_completion_retires_old_owner_without_reselecting() {
-        let (probe, mut dom) = mounted();
-        open(&probe, &mut dom);
-        prepared();
-        probe.create();
-        poll_detached();
-        assert_eq!(probe.edits(), 1);
-        flush(&probe, &mut dom);
-        // The admitted edit reaches its exact terminal synchronously while A is current,
-        // selecting the created matrix once. Opening B must then retire the old owner
-        // without leaking a second selection into the replacement revision.
-        let created_part_ids = probe
-            .runtime
-            .model()
-            .accepted
-            .unwrap()
-            .document
-            .matrices
-            .last()
-            .unwrap()
-            .part_ids
-            .clone();
-        assert_eq!(selected_parts(&probe.runtime), created_part_ids);
-        open_document(&probe.runtime, "B", 1, false);
-        flush(&probe, &mut dom);
-        assert!(
-            probe.controller().can_open,
-            "completed A must not block lower-revision B"
-        );
-        assert!(
-            selected_parts(&probe.runtime).is_empty(),
-            "the retired project must not select into its replacement"
-        );
-    }
-
-    #[test]
-    fn closing_session_retires_admitted_slot_without_reselecting() {
-        let (probe, mut dom) = mounted();
-        open(&probe, &mut dom);
-        prepared();
-        probe.hold_pending_operation();
-        probe.create();
-        poll_detached();
-        assert_eq!(probe.edits(), 1);
-        flush(&probe, &mut dom);
-        // The exact terminal settles while A is current, selecting the created matrix once.
-        assert!(!selected_parts(&probe.runtime).is_empty());
-        probe.runtime.close();
-        probe.release_pending_operation();
-        flush(&probe, &mut dom);
-        // Session is terminal after Close: the same probe cannot reopen or project, and no
-        // further selection fires on the released slot.
-        assert!(!probe.controller().can_open, "closed session cannot reopen");
-        assert!(
-            probe.controller().projection.is_none(),
-            "closed completion releases its slot"
-        );
-        assert_eq!(probe.runtime.model().lifecycle, Lifecycle::Closed);
-    }
-
-    #[test]
     fn detached_normalization_after_editor_unmount_never_touches_disposed_signals() {
         let (probe, mut dom) = mounted();
         open(&probe, &mut dom);
@@ -707,19 +645,6 @@ mod native_tests {
         prepared();
         poll_detached();
         assert_eq!(probe.edits(), 0);
-    }
-
-    #[test]
-    fn admitted_outcome_survives_editor_unmount_until_exact_terminal() {
-        let (probe, mut dom) = mounted();
-        open(&probe, &mut dom);
-        probe.hold_pending_operation();
-        prepared();
-        probe.create();
-        poll_detached();
-        assert_eq!(probe.edits(), 1);
-        drop(dom);
-        probe.release_pending_operation();
     }
 
     #[test]

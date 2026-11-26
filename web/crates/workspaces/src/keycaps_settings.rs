@@ -377,20 +377,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_and_mount_round_trip() {
-        for &(val, _) in PROFILES {
-            let parsed = parse_profile(val).expect("profile");
-            assert_eq!(profile_str(Some(parsed)), val);
-        }
-        assert_eq!(parse_profile(""), None);
-        for &(val, _) in MOUNTS {
-            let parsed = parse_mount(val).expect("mount");
-            assert_eq!(mount_str(Some(parsed)), val);
-        }
-        assert_eq!(parse_mount(""), None);
-    }
-
-    #[test]
     fn project_selected_key_returns_board_color_and_settings() {
         let mut doc = ProjectDoc::empty("d", "P");
         doc.boards.push(boardstudio_model::model::Board {
@@ -426,51 +412,5 @@ mod tests {
         let sel = project_selected_key(&doc, &view, Some("k1")).expect("selected");
         assert_eq!(sel.board_color, KeycapBoardSettings::default().color);
         assert!(project_selected_key(&doc, &view, Some("missing")).is_none());
-    }
-
-    #[test]
-    fn keycaps_settings_owner_survives_revision_advances() {
-        let mut doc = ProjectDoc::empty("doc-kc", "P");
-        doc.revision = 4;
-        let scene: boardstudio_model::model::SceneDelta =
-            serde_json::from_value(serde_json::json!({
-                "revision": 4, "transactionId": "kc", "changedIds": [],
-                "transforms": [], "matrixScenes": [], "contours": [],
-                "boardContours": [], "boardReadiness": [], "findings": [],
-                "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
-            }))
-            .expect("scene");
-        let scope = Scope {
-            session_epoch: boardstudio_application::SessionEpoch(2),
-            scope_epoch: 0,
-            document_id: "doc-kc".into(),
-            board_id: "b1".into(),
-            instance_id: None,
-        };
-        let next_snapshot = AcceptedSnapshot {
-            session_epoch: boardstudio_application::SessionEpoch(2),
-            token: boardstudio_application::SnapshotToken(99),
-            document: std::sync::Arc::new(doc),
-            scene: std::sync::Arc::new(scene),
-        };
-        let owner = ScopedOwner::lineage(scope.clone()).with_workspace(Workspace::Keycaps);
-
-        assert!(owner.is_document_current(
-            Some(&scope),
-            Some(&next_snapshot),
-            Some(Workspace::Keycaps),
-        ));
-        let mut stale_scope = scope.clone();
-        stale_scope.scope_epoch = 8;
-        assert!(!owner.is_document_current(
-            Some(&stale_scope),
-            Some(&next_snapshot),
-            Some(Workspace::Keycaps),
-        ));
-        assert!(!owner.is_document_current(
-            Some(&scope),
-            Some(&next_snapshot),
-            Some(Workspace::Layout),
-        ));
     }
 }

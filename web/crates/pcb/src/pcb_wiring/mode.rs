@@ -226,14 +226,148 @@ pub(super) fn pcb_source(runtime: &Runtime) -> Option<(AcceptedSnapshot, PcbWiri
 }
 
 #[cfg(test)]
-mod board_mode_tests {
+pub(super) mod test_support {
+    use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
+    use boardstudio_core_mechanical::electrical::ElectricalPlan;
+    use boardstudio_model::model::{Board, ProjectDoc, SceneDelta};
+    use std::sync::Arc;
+
+    pub(in crate::pcb_wiring) const BOARD: &str = "left";
+
+    pub(in crate::pcb_wiring) fn document() -> ProjectDoc {
+        let mut document = ProjectDoc::empty("wiring", "Wiring");
+        document.boards.push(Board {
+            id: BOARD.into(),
+            name: "Left".into(),
+            outline_ids: vec![],
+            part_ids: vec![],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
+        document
+    }
+
+    pub(in crate::pcb_wiring) fn scope() -> Scope {
+        Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: "wiring".into(),
+            board_id: BOARD.into(),
+            instance_id: None,
+        }
+    }
+
+    pub(in crate::pcb_wiring) fn snapshot(document: ProjectDoc) -> AcceptedSnapshot {
+        let scene: SceneDelta = serde_json::from_value(serde_json::json!({
+            "revision": document.revision, "transactionId": "wiring", "changedIds": [],
+            "transforms": [], "matrixScenes": [], "contours": [], "boardContours": [],
+            "boardReadiness": [], "findings": [],
+            "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
+        }))
+        .expect("scene delta fixture");
+        AcceptedSnapshot {
+            session_epoch: SessionEpoch(1),
+            token: SnapshotToken(1),
+            document: Arc::new(document),
+            scene: Arc::new(scene),
+        }
+    }
+
+    /// A current matrix plan for `BOARD` carrying the given diagnostic severities.
+    pub(in crate::pcb_wiring) fn plan(severities: &[&str]) -> ElectricalPlan {
+        let diagnostics: Vec<_> = severities
+            .iter()
+            .map(|severity| {
+                serde_json::json!({
+                    "code": "fixture", "severity": severity, "message": "fixture", "keyId": null
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "mode": "matrix", "boardId": BOARD, "revision": 0, "assignments": [],
+            "rowPins": ["P0"], "columnPins": ["P1"], "freePins": ["P2"],
+            "diagnostics": diagnostics, "fingerprint": "", "nets": [], "diodeDirection": "",
+            "jumpers": [], "moduleAliases": {}, "peripherals": [], "peripheralPins": {},
+            "peripheralTerminals": {}
+        }))
+        .expect("plan fixture")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{BOARD, document, plan, scope, snapshot};
     use super::*;
+    use boardstudio_model::model::ElectricalBoardConfiguration;
 
     #[test]
-    fn a_board_without_configuration_is_a_matrix_and_mode_text_round_trips() {
-        let document = boardstudio_model::model::ProjectDoc::empty("project", "Mode text");
-        assert_eq!(board_mode(&document, "left"), ElectricalMode::Matrix);
-        assert_eq!(mode_text(ElectricalMode::Matrix), "matrix");
-        assert_eq!(mode_text(ElectricalMode::Direct), "direct");
+    fn mode_resolver_retires_deleted_boards_skips_no_ops_and_submits_changes() {
+        let accepted = snapshot(document());
+        assert!(matches!(
+            mode_resolver("gone".into(), ElectricalMode::Direct).resolve(&accepted),
+            Resolution::Retire(_)
+        ));
+        // ADR-0005: the board is already a matrix, so the edit settles Unchanged.
+        assert!(matches!(
+            mode_resolver(BOARD.into(), ElectricalMode::Matrix).resolve(&accepted),
+            Resolution::Unchanged
+        ));
+        let Resolution::Submit(command) =
+            mode_resolver(BOARD.into(), ElectricalMode::Direct).resolve(&accepted)
+        else {
+            panic!("a real mode change submits");
+        };
+        assert_eq!(command.target_ids, [BOARD]);
+        assert!(matches!(
+            command.operation,
+            EditOperation::SetWiringMode {
+                mode: ElectricalMode::Direct,
+                ..
+            }
+        ));
+
+        let mut configured = document();
+        configured.hardware = Some(Default::default());
+        configured
+            .hardware
+            .as_mut()
+            .unwrap()
+            .boards
+            .push(ElectricalBoardConfiguration {
+                board_id: BOARD.into(),
+                mode: ElectricalMode::Direct,
+                ..Default::default()
+            });
+        assert!(matches!(
+            mode_resolver(BOARD.into(), ElectricalMode::Direct).resolve(&snapshot(configured)),
+            Resolution::Unchanged
+        ));
+    }
+
+    #[test]
+    fn apply_plan_blocks_error_diagnostics_unless_releasing_reviewed_connections() {
+        let accepted = snapshot(document());
+        let source = PcbWiringSource::new(&accepted, &scope(), &scope(), None)
+            .expect("the board is in scope");
+        let current = |severities: &[&str]| PcbWiringResolution::Current {
+            identity: source.identity.clone(),
+            plan: Rc::new(plan(severities)),
+        };
+
+        assert!(apply_plan(&source, &current(&["warning"]), false).is_some());
+        assert!(
+            apply_plan(&source, &current(&["warning", "error"]), false).is_none(),
+            "an error diagnostic blocks Apply"
+        );
+        assert!(
+            apply_plan(&source, &current(&["error"]), true).is_some(),
+            "releasing reviewed connections ignores plan errors"
+        );
+        assert!(
+            apply_plan(&source, &PcbWiringResolution::Idle, false).is_none(),
+            "a plan that is not current for this source never applies"
+        );
     }
 }

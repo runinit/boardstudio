@@ -287,7 +287,7 @@ mod tests {
     use boardstudio_application::SessionEpoch;
     use boardstudio_model::model::{EnvelopeSource, Side};
     #[test]
-    fn stale_async_result_cannot_reclaim_same_definition_after_selection_round_trip() {
+    fn stale_async_result_and_hidden_layers_never_cross_definitions() {
         let input_a = PreviewInput {
             selection_generation: 1,
             scope: Some(Scope {
@@ -327,28 +327,39 @@ mod tests {
         assert_eq!(scoped_owner.generation, 4);
         assert_eq!(returned_a.generation, 5);
         assert!(!owner_is_current(&scoped_owner, &returned_a));
+
+        // Layer visibility is one (definition, hidden) pair: another definition sees nothing.
+        let stored_a = Visibility {
+            definition_id: "a".into(),
+            hidden: BTreeSet::from(["drills".into()]),
+        };
+        assert_eq!(
+            visible_hidden("a", &stored_a),
+            BTreeSet::from(["drills".into()])
+        );
+        assert!(visible_hidden("b", &stored_a).is_empty());
     }
 
     #[test]
-    fn generated_keycap_uses_retained_dimensions_unless_the_envelope_is_authored() {
-        let defaults = (Some(18.0), Some(18.0), Some(true));
+    fn keycap_dimensions_and_visibility_prefer_generator_then_retained_defaults() {
+        let defaults = (Some(18.0), Some(18.0), Some(false));
         let mut definition = definition();
+        assert!(!include_keycap(&definition, defaults));
+        let generator = definition.generator.as_mut().unwrap();
+        generator
+            .parameters
+            .insert("include_keycap".into(), serde_json::Value::Bool(true));
+        generator
+            .parameters
+            .insert("keycap_width".into(), serde_json::Value::from(19.0));
+        generator
+            .parameters
+            .insert("keycap_height".into(), serde_json::Value::from(20.0));
         definition.envelope_source = Some(EnvelopeSource {
             courtyard: None,
             keycap: Some(EnvelopeOrigin::Generated),
         });
-        definition
-            .generator
-            .as_mut()
-            .unwrap()
-            .parameters
-            .insert("keycap_width".into(), serde_json::Value::from(19.0));
-        definition
-            .generator
-            .as_mut()
-            .unwrap()
-            .parameters
-            .insert("keycap_height".into(), serde_json::Value::from(20.0));
+        assert!(include_keycap(&definition, defaults));
         assert_eq!(
             keycap_size(&definition, defaults),
             Some(Vec2 { x: 19.0, y: 20.0 })
@@ -363,74 +374,24 @@ mod tests {
     }
 
     #[test]
-    fn keycap_visibility_prefers_generator_value_then_retained_default() {
-        let defaults = (None, None, Some(false));
-        let mut definition = definition();
-        assert!(!include_keycap(&definition, defaults));
-        definition
-            .generator
-            .as_mut()
-            .unwrap()
-            .parameters
-            .insert("include_keycap".into(), serde_json::Value::Bool(true));
-        assert!(include_keycap(&definition, defaults));
-    }
-
-    #[test]
-    fn non_plated_drills_keep_the_mechanical_hole_class() {
-        use crate::footprint_graphics::pad_drill_class;
-        let mut mechanical = pad("NPTH", Side::Front, Some(1.0));
-        mechanical.plated = Some(false);
-        let plated = pad("PTH", Side::Front, Some(1.0));
-        assert!(
-            pad_drill_class(&mechanical)
-                .split_whitespace()
-                .any(|class| class == "is-mechanical")
-        );
-        assert!(
-            !pad_drill_class(&plated)
-                .split_whitespace()
-                .any(|class| class == "is-mechanical")
-        );
-    }
-
-    #[test]
-    fn visibility_is_one_definition_pair_like_the_reference_workspace() {
-        let stored_a = Visibility {
-            definition_id: "a".into(),
-            hidden: BTreeSet::from(["drills".into()]),
-        };
-        assert_eq!(
-            visible_hidden("a", &stored_a),
-            BTreeSet::from(["drills".into()])
-        );
-        assert!(visible_hidden("b", &stored_a).is_empty());
-        let after_b_toggle = Visibility {
-            definition_id: "b".into(),
-            hidden: BTreeSet::from(["copper:F.Cu".into()]),
-        };
-        assert!(visible_hidden("a", &after_b_toggle).is_empty());
-        assert_eq!(
-            visible_hidden("b", &after_b_toggle),
-            BTreeSet::from(["copper:F.Cu".into()])
-        );
-    }
-
-    #[test]
-    fn mx_preview_layer_options_follow_geometry_and_retained_source_layers() {
-        let definition = definition();
-        let drawings = vec![Graphic {
-            layer: "B.SilkS".into(),
+    fn preview_layer_options_follow_toggleable_geometry_and_source_layers() {
+        let silk = |layer: &str| Graphic {
+            layer: layer.into(),
             shape: Shape::Line(
                 crate::footprint_graphics::Point(-2.0, -3.0),
                 crate::footprint_graphics::Point(2.0, -3.0),
             ),
-        }];
+        };
         let outline = PreviewOutline {
             label: "Keycap",
             points: crate::footprint_graphics::rectangle_points(Vec2 { x: 18.0, y: 18.0 }),
         };
-        let layers = preview_layers(&definition, &drawings, Some(&outline), &Side::Front);
+        let layers = preview_layers(
+            &definition(),
+            &[silk("B.SilkS")],
+            Some(&outline),
+            &Side::Front,
+        );
         assert_eq!(
             layers
                 .iter()
@@ -446,84 +407,80 @@ mod tests {
                 ("part:0", "MX switch", "Parts"),
             ]
         );
-    }
 
-    #[test]
-    fn mx_view_box_contains_the_source_envelope_and_rendered_graphics() {
-        let definition = definition();
-        let drawings = vec![Graphic {
-            layer: "B.SilkS".into(),
-            shape: Shape::Line(
-                crate::footprint_graphics::Point(-11.0, -14.0),
-                crate::footprint_graphics::Point(11.0, -14.0),
-            ),
-        }];
-        let outline = PreviewOutline {
-            label: "Keycap",
-            points: crate::footprint_graphics::rectangle_points(Vec2 { x: 18.0, y: 18.0 }),
-        };
-        let member = PreviewGeometry {
-            definition,
-            drawings: Rc::new(drawings),
-            outline: Some(outline),
-            at: Vec2::default(),
-            rotation: 0.0,
-            side: Side::Front,
-        };
-        assert_eq!(
-            recipe_view_box(&[member]).as_deref(),
-            Some("-14.000 -12.000 28.000 29.000")
-        );
-    }
-
-    #[test]
-    fn view_box_keeps_the_reference_origin_for_one_sided_graphics() {
-        let mut definition = definition();
-        definition.pads.clear();
-        definition.courtyard.clear();
-        let drawings = vec![Graphic {
-            layer: "F.SilkS".into(),
-            shape: Shape::Line(
-                crate::footprint_graphics::Point(5.0, 4.0),
-                crate::footprint_graphics::Point(8.0, 7.0),
-            ),
-        }];
-        let member = PreviewGeometry {
-            definition,
-            drawings: Rc::new(drawings),
-            outline: None,
-            at: Vec2::default(),
-            rotation: 0.0,
-            side: Side::Front,
-        };
-        assert_eq!(
-            recipe_view_box(&[member]).as_deref(),
-            Some("-3.000 -10.000 14.000 13.000")
-        );
-    }
-
-    #[test]
-    fn layer_options_omit_source_shapes_that_cannot_be_toggled() {
-        let mut definition = definition();
-        definition.pads = vec![pad("1", Side::Front, None)];
-        definition.keycap = None;
-        definition.courtyard.clear();
-        let drawings = vec![Graphic {
-            layer: "B.SilkS".into(),
-            shape: Shape::Line(
-                crate::footprint_graphics::Point(0.0, 0.0),
-                crate::footprint_graphics::Point(1.0, -1.0),
-            ),
-        }];
-        let layers = preview_layers(&definition, &drawings, None, &Side::Front);
-        let ids = layers
+        let mut bare = definition();
+        bare.pads = vec![pad("1", Side::Front, None)];
+        bare.keycap = None;
+        bare.courtyard.clear();
+        let ids = preview_layers(&bare, &[silk("B.SilkS")], None, &Side::Front)
             .iter()
-            .map(|layer| layer.id.as_str())
+            .map(|layer| layer.id.clone())
             .collect::<Vec<_>>();
         assert_eq!(
             ids,
             ["copper:F.Cu", "graphics:B.SilkS", "pad-labels", "part:0"]
         );
+    }
+
+    /// `recipe_view_box` as `[min_x, min_y, max_x, max_y]`, so the contract is
+    /// containment of the rendered geometry rather than exact formatting or margin.
+    fn view_box_bounds(member: PreviewGeometry) -> [f64; 4] {
+        let view_box = recipe_view_box(&[member]).expect("a view box for rendered geometry");
+        let [x, y, w, h]: [f64; 4] = view_box
+            .split_whitespace()
+            .map(|number| number.parse().expect("numeric view box"))
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("four view box numbers");
+        [x, y, x + w, y + h]
+    }
+
+    #[test]
+    fn view_box_contains_the_source_envelope_and_rendered_graphics() {
+        let line = |layer: &str, from: (f64, f64), to: (f64, f64)| {
+            Rc::new(vec![Graphic {
+                layer: layer.into(),
+                shape: Shape::Line(
+                    crate::footprint_graphics::Point(from.0, from.1),
+                    crate::footprint_graphics::Point(to.0, to.1),
+                ),
+            }])
+        };
+        let envelope = PreviewGeometry {
+            definition: definition(),
+            drawings: line("B.SilkS", (-11.0, -14.0), (11.0, -14.0)),
+            outline: Some(PreviewOutline {
+                label: "Keycap",
+                points: crate::footprint_graphics::rectangle_points(Vec2 { x: 18.0, y: 18.0 }),
+            }),
+            at: Vec2::default(),
+            rotation: 0.0,
+            side: Side::Front,
+        };
+        let [min_x, min_y, max_x, max_y] = view_box_bounds(envelope);
+        // The view box is in render space (Y may be flipped), so Y is asserted as a span.
+        assert!(min_x <= -11.0 && max_x >= 11.0, "graphics extents fit");
+        assert!(min_y <= -9.0 && max_y >= 9.0, "envelope and keycap fit");
+        assert!(max_y - min_y >= 23.0, "the offset graphic extends the span");
+
+        let mut definition = definition();
+        definition.pads.clear();
+        definition.courtyard.clear();
+        let one_sided = PreviewGeometry {
+            definition,
+            drawings: line("F.SilkS", (5.0, 4.0), (8.0, 7.0)),
+            outline: None,
+            at: Vec2::default(),
+            rotation: 0.0,
+            side: Side::Front,
+        };
+        let [min_x, min_y, max_x, max_y] = view_box_bounds(one_sided);
+        assert!(
+            min_x <= 0.0 && min_y <= 0.0 && max_y >= 0.0,
+            "the reference origin stays inside the view box"
+        );
+        assert!(max_x >= 8.0, "graphics extents fit");
+        assert!(max_y - min_y >= 7.0, "graphics span fits");
     }
 }
 

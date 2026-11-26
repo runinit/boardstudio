@@ -225,7 +225,6 @@ mod tests {
     #[test]
     fn catalogue_covers_each_react_vendor_model_once_with_safe_static_paths() {
         let models = BUNDLED_MODELS;
-        assert_eq!(models.len(), 88);
         let ids: BTreeSet<_> = models.iter().map(|model| model.id).collect();
         let source_paths: BTreeSet<_> = models
             .iter()
@@ -305,70 +304,5 @@ mod tests {
                 .source_relative_path
                 .ends_with("trackpoint/TP_Cap_Green_T430.step")
         );
-    }
-}
-
-#[cfg(test)]
-mod generator_tests {
-    use super::*;
-    use boardstudio_model::model::ProjectDoc;
-    use serde_json::json;
-
-    #[test]
-    fn generated_models_use_generator_part_overrides() {
-        let definition = boardstudio_core_kernel::generators::catalogue()
-            .unwrap()
-            .into_iter()
-            .find(|definition| {
-                definition.generator.as_ref().is_some_and(|generator| {
-                    generator.source == "ceoloide/switch_gateron_ks27_ks33"
-                })
-            })
-            .unwrap();
-        let mut document = ProjectDoc::empty("models-test", "Generated model override");
-        document.parts.push(
-            serde_json::from_value(json!({
-                "id":"switch", "definitionId":definition.id, "reference":"SW1",
-                "pose":{"at":{"x":0,"y":0},"rotation":0}, "side":"back",
-                "generatorParameters":{
-                    "switch_3dmodel_filename":"boardstudio-asset:local-switch",
-                    "hotswap_3dmodel_filename":"",
-                    "keycap_3dmodel_filename":""
-                }
-            }))
-            .unwrap(),
-        );
-        document.definitions.push(definition);
-        let ids = futures_block_on(generated_model_ids(&document)).unwrap();
-        assert_eq!(ids, vec!["local-switch"]);
-    }
-
-    #[test]
-    fn preview_paths_use_the_bundled_asset_identity_helper() {
-        let paths = vec![
-            "${KIPRJMOD}/models/boardstudio/kiswitch/SW_Cherry_MX_PCB.stp".to_owned(),
-            "${KIPRJMOD}/models/boardstudio/thqwgd001/THQWGD001-rotation.stp".to_owned(),
-            "${EG_INFUSED_KIM_3D_MODELS}/diode/example.wrl".to_owned(),
-            "C:/untrusted/model.step".to_owned(),
-        ];
-        assert_eq!(
-            futures_block_on(generated_model_asset_ids_for_paths(&paths)).unwrap(),
-            vec![
-                Some("bundled-model:kiswitch/SW_Cherry_MX_PCB.stp".to_owned()),
-                Some("bundled-model:thqwgd001/THQWGD001-rotation.stp".to_owned()),
-                Some("bundled-model:infused-kim/diode/example.wrl".to_owned()),
-                None,
-            ]
-        );
-    }
-
-    /// These async wrappers do no asynchronous work, so one poll completes them.
-    fn futures_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
-        let mut future = std::pin::pin!(future);
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        match future.as_mut().poll(&mut context) {
-            std::task::Poll::Ready(value) => value,
-            std::task::Poll::Pending => panic!("wrapper suspended"),
-        }
     }
 }

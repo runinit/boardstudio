@@ -1,5 +1,8 @@
 use super::*;
 use boardstudio_model::model::{Pose2, Side, Vec2, Vec3};
+use boardstudio_web_host::cad_jobs::{
+    CadCollisionObservation, CadTrianglePairProvenance, CadTriangleProvenance,
+};
 
 struct TestLease;
 
@@ -246,4 +249,130 @@ fn block_on<F: Future>(future: F) -> F::Output {
             std::task::Poll::Pending => std::thread::yield_now(),
         }
     }
+}
+
+fn unanalysed_subjects() -> [CadCollisionSubject; 2] {
+    [
+        CadCollisionSubject::VendorModel {
+            id: "left".into(),
+            reference: "SW1".into(),
+            row_transform_f64: IDENTITY_ROW_TRANSFORM_F64,
+            vendor_step: None,
+        },
+        CadCollisionSubject::GeneratedCaseBody {
+            id: "right".into(),
+            name: "Plate".into(),
+            row_transform_f64: IDENTITY_ROW_TRANSFORM_F64,
+            analysis: None,
+        },
+    ]
+}
+
+#[test]
+fn subjects_without_source_analysis_have_no_operand_mesh_or_qualification() {
+    for subject in unanalysed_subjects() {
+        assert!(subject.operand().is_err(), "no analysis mesh to query");
+        assert!(subject.mesh().is_none());
+        assert!(subject.source_qualification().is_none());
+    }
+}
+
+#[test]
+fn unqualified_observations_stay_unknown_and_never_claim_clear_or_violation() {
+    let [left, right] = unanalysed_subjects();
+    let triangle = |triangle_index| CadTriangleProvenance {
+        triangle_index,
+        face_occurrence_index: 0,
+    };
+    let observations = [
+        CadCollisionObservation::Uncertain {
+            reason: "mesh query gave up".into(),
+            partial_intersection: false,
+        },
+        CadCollisionObservation::SurfaceIntersecting {
+            intersection_triangles: CadTrianglePairProvenance {
+                left: triangle(0),
+                right: triangle(1),
+            },
+            contact_witness: None,
+        },
+    ];
+    for (observation, accuracy) in observations.into_iter().zip([None, Some(0.01)]) {
+        let result = assess_subject_collision_observation(
+            &left,
+            &right,
+            0.5,
+            accuracy,
+            None,
+            observation.clone(),
+        );
+        let CadCollisionAssessment::Unknown {
+            reasons,
+            refinement_requested,
+        } = &result.assessment
+        else {
+            panic!("without a validated qualifier the assessment cannot be a band");
+        };
+        assert!(
+            !reasons.is_empty(),
+            "the unknown assessment explains itself"
+        );
+        assert_eq!(*refinement_requested, accuracy.is_some());
+        assert_eq!(result.observation, Some(observation));
+        assert_eq!(result.source_interval_mm, None);
+        assert!(result.left_provenance.is_none() && result.right_provenance.is_none());
+    }
+}
+
+#[test]
+fn physical_model_transform_tracks_side_stack_and_enabled_reference_or_refuses() {
+    let translation = |matrix: [f64; 16]| [matrix[12], matrix[13], matrix[14]];
+    let mut placed = model("m", "SW1", "models/SW1.step");
+    placed.pose.at = Vec2 { x: 5.0, y: 6.0 };
+    let thickness = 1.6;
+    let transform = |model: &PcbModel, reference: Option<&BoardReference>, stack| {
+        physical_pcb_model_row_transform_f64(model, thickness, reference, stack)
+    };
+
+    // A front model sits on the board top; a mechanical stack re-bases Z to the board.
+    assert_eq!(
+        translation(transform(&placed, None, false).unwrap()),
+        [5.0, 6.0, thickness]
+    );
+    assert_eq!(
+        translation(transform(&placed, None, true).unwrap()),
+        [5.0, 6.0, 0.0]
+    );
+    placed.side = Side::Back;
+    assert_eq!(
+        translation(transform(&placed, None, false).unwrap()),
+        [5.0, 6.0, 0.0]
+    );
+
+    // Only an enabled board reference moves the PCB frame.
+    let mut reference = BoardReference {
+        id: "ref".into(),
+        board_id: "board".into(),
+        asset_id: "asset".into(),
+        enabled: false,
+        pose: Pose2 {
+            at: Vec2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+        },
+        elevation: 2.0,
+        model_assets: Default::default(),
+    };
+    let plain = transform(&placed, None, false).unwrap();
+    assert_eq!(transform(&placed, Some(&reference), false).unwrap(), plain);
+    reference.enabled = true;
+    assert_eq!(
+        translation(transform(&placed, Some(&reference), false).unwrap())[2],
+        2.0
+    );
+
+    // A non-finite or singular placement is refused instead of reaching CAD.
+    placed.scale.x = f64::NAN;
+    assert!(transform(&placed, None, false).is_err());
+    placed.scale.x = 0.0;
+    assert!(transform(&placed, None, false).is_err());
 }

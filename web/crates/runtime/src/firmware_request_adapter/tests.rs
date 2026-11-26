@@ -214,9 +214,18 @@ fn peripheral_helper_emits_source_verified_display_overlay_and_config() {
             "CONFIG_LVGL=y"
         ]
     );
-    assert!(request.peripheral_overlays[0].contains("ssd1306@3c"));
-    assert!(request.peripheral_overlays[0].contains("NRF_PSEL(TWIM_SDA, 0, 26)"));
-    assert!(request.peripheral_overlays[0].contains("NRF_PSEL(TWIM_SCL, 0, 27)"));
+    // The overlay wires the display node to the resolved pins; the devicetree
+    // spelling around them is the generator's, so assert the signal-to-pin pairing.
+    let overlay = &request.peripheral_overlays[0];
+    assert!(overlay.contains("ssd1306"));
+    let line_for = |signal: &str| {
+        overlay
+            .lines()
+            .find(|line| line.contains(signal))
+            .unwrap_or_else(|| panic!("overlay wires {signal}"))
+    };
+    assert!(line_for("TWIM_SDA").contains("26"));
+    assert!(line_for("TWIM_SCL").contains("27"));
 }
 
 #[test]
@@ -380,7 +389,14 @@ fn legacy_encoder_uses_resolved_c_terminal_and_shared_sensor_overlay_order() {
     );
     for overlays in [&request.peripheral_overlays, &peer.peripheral_overlays] {
         let text = overlays.join("\n");
-        assert!(text.contains("b-gpios = <&gpio0 3 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>"));
-        assert!(text.contains("status = \"disabled\""));
+        let b_pin = text
+            .lines()
+            .find(|line| line.contains("b-gpios"))
+            .expect("the sensor overlay wires the B pin");
+        assert!(b_pin.contains("GPIO_PULL_UP"), "the B pin is pulled up");
+        assert!(
+            text.contains("disabled"),
+            "the stock sensor node is disabled"
+        );
     }
 }

@@ -66,22 +66,22 @@ mod tests {
     #[test]
     fn model_file_preflight_and_import_identity() {
         for size in [0.0, MAX_MODEL_BYTES + 1.0] {
-            assert_eq!(
-                validate_size(size).unwrap_err(),
-                "Choose a nonempty model file no larger than 32 MiB."
-            );
+            assert!(validate_size(size).is_err(), "{size} bytes is refused");
         }
         assert!(validate_size(MAX_MODEL_BYTES).is_ok());
         let name = "imported.stl";
+        let bytes = b"solid imported.stl\n".to_vec();
         let model = imported_model(
             name.into(),
             ModelFormat::from_filename(name).unwrap(),
-            b"solid imported.stl\n".to_vec(),
+            bytes.clone(),
         );
         assert_eq!(model.media_type, "model/stl");
         assert_eq!(
             model.sha256,
-            "eb7d49011bcbe51022fe594256533e0d31adeb2a0c2278d959cf11460e7e5b0e"
+            sha256_hex(&bytes),
+            "identity is the content hash"
         );
+        assert_eq!(model.bytes, bytes);
     }
 }

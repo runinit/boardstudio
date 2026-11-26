@@ -269,3 +269,170 @@ pub fn dispatch_route_with_camera_basis(
         perform(RouteAction::FocusInspector);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_model::model::{Board, Finding, KeycapResolution, Scope as FindingScope};
+    use boardstudio_web_ui_model::finding_navigation::{
+        AcceptedFit, FindingNavigationRequest, FindingNavigationTarget as T, KeycapsFitSource,
+        KeycapsFitState,
+    };
+
+    fn scope() -> Scope {
+        Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: "doc".into(),
+            board_id: "board".into(),
+            instance_id: None,
+        }
+    }
+
+    fn source() -> KeycapsFitSource {
+        KeycapsFitSource {
+            scope: scope(),
+            token: SnapshotToken(4),
+            revision: 0,
+            case_preview_current: false,
+        }
+    }
+
+    fn request(target: T) -> FindingNavigationRequest {
+        FindingNavigationRequest {
+            source: source(),
+            finding: Finding {
+                id: "f1".into(),
+                severity: boardstudio_model::model::Severity::Warning,
+                scope: FindingScope::Outline,
+                message: "needs attention".into(),
+                target_ids: vec!["board".into()],
+            },
+            target,
+        }
+    }
+
+    #[test]
+    fn route_effects_send_each_finding_target_to_its_workspace_destination() {
+        let layout = |target: T, context: Option<TreeContext>| {
+            route_effects(&request(target.clone()), &target, context)
+        };
+        let board = || T::Board {
+            board_id: "board".into(),
+        };
+        let outline = layout(board(), None).expect("board target");
+        assert_eq!(
+            outline.destination,
+            Destination::Layout(TreeContext::Outline {
+                board_id: "board".into()
+            })
+        );
+        assert!(outline.fit_after_layout && !outline.focus_inspector_now);
+
+        let part = T::Part {
+            board_id: "board".into(),
+            part_id: "k1".into(),
+        };
+        assert!(
+            layout(part.clone(), None).is_none(),
+            "a part finding needs a resolvable tree context"
+        );
+        assert!(
+            layout(
+                part,
+                Some(TreeContext::Matrix {
+                    matrix_id: "m".into()
+                })
+            )
+            .is_some()
+        );
+
+        let body = layout(
+            T::Body {
+                board_id: "board".into(),
+                body_id: "body".into(),
+            },
+            None,
+        )
+        .expect("body target");
+        assert_eq!(body.destination, Destination::CaseBody("body".into()));
+        assert!(!body.fit_after_layout && body.focus_inspector_now);
+
+        assert!(
+            route_effects(
+                &request(board()),
+                &T::Outline {
+                    board_id: "board".into()
+                },
+                None
+            )
+            .is_none(),
+            "effects for a target other than the request's are refused"
+        );
+    }
+
+    #[test]
+    fn admission_requires_a_current_fit_state_for_the_request_source() {
+        let mut document = ProjectDoc::empty("doc", "Doc");
+        document.boards.push(Board {
+            id: "board".into(),
+            name: "Board".into(),
+            outline_ids: vec![],
+            part_ids: vec![],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
+        let request = request(T::Board {
+            board_id: "board".into(),
+        });
+        let accepted = AcceptedNavigationSource {
+            scope: scope(),
+            session_epoch: SessionEpoch(1),
+            token: SnapshotToken(4),
+            revision: 0,
+            active_board_id: "board".into(),
+        };
+        let owner = ScopedOwner::lineage(scope()).with_workspace(Workspace::Keycaps);
+        let admit = |fit_state: &KeycapsFitState| {
+            admit_accepted_request(
+                &request,
+                NavigationAdmission {
+                    current_workspace: Workspace::Keycaps,
+                    owner: &owner,
+                    live_scope: Some(&scope()),
+                    accepted: &accepted,
+                    fit_state,
+                    document: &document,
+                    live_mechanical_layers: None,
+                },
+                |_| None,
+            )
+        };
+
+        let mut fit_state = KeycapsFitState::begin(source(), None);
+        assert!(
+            admit(&fit_state).is_none(),
+            "a refreshing fit is not admitted"
+        );
+
+        fit_state.accepted = Some(AcceptedFit {
+            source: source(),
+            result: KeycapResolution {
+                revision: 0,
+                specs: vec![],
+                findings: vec![request.finding.clone()],
+            },
+        });
+        fit_state.refreshing = false;
+        let admitted = admit(&fit_state).expect("a current fit that presents the finding admits");
+        assert_eq!(admitted.target, request.target);
+
+        fit_state.accepted.as_mut().unwrap().result.findings.clear();
+        assert!(
+            admit(&fit_state).is_none(),
+            "a finding the accepted fit no longer presents is refused"
+        );
+    }
+}

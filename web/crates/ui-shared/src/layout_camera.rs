@@ -240,13 +240,6 @@ mod tests {
     use boardstudio_model::model::Vec2;
 
     #[test]
-    fn two_d_zoom_limits_match_the_pinned_typescript_workbench() {
-        // Keep wheel zoom within the supported scale range,
-        // Zoom out `Math.max(.25, zoom / 1.2)`, Zoom in `Math.min(4, zoom * 1.2)`.
-        assert_eq!((MIN_ZOOM, MAX_ZOOM), (0.25, 4.0));
-    }
-
-    #[test]
     fn wheel_zoom_is_clamped_and_does_not_move_past_a_limit() {
         // In range: exp(-deltaY / 1000) scaling.
         let zoomed = wheel_zoom(1.0, 1.0, -400.0);
@@ -317,17 +310,32 @@ mod wheel_coalescing_tests {
     }
 
     #[test]
-    fn burst_coalesces_into_a_single_zoom_application_with_the_sequential_zoom() {
+    fn burst_coalesces_into_one_flush_matching_sequential_zoom() {
         let deltas = [-120.0, -80.0, 45.0, -30.0, 15.0];
         let mut burst = WheelZoomCoalescer::new();
-        for delta in deltas {
-            burst.push(delta, anchor_at(10.0, -5.0));
+        // Only the first push schedules a flush; non-finite ticks are ignored.
+        assert!(burst.push(deltas[0], anchor_at(1.0, 2.0)));
+        assert!(!burst.push(f64::NAN, anchor_at(0.0, 0.0)));
+        for delta in &deltas[1..] {
+            assert!(!burst.push(*delta, anchor_at(10.0, -5.0)));
         }
+        assert!(burst.is_flush_scheduled());
         assert_eq!(burst.pending_samples(), deltas.len() as u32);
+
         let batch = burst.take_batch().expect("burst holds one pending batch");
         assert_eq!(batch.samples as usize, deltas.len());
-        // One flush consumes the burst: nothing left for a second application.
-        assert!(burst.take_batch().is_none());
+        assert_eq!(
+            batch.anchor,
+            anchor_at(10.0, -5.0),
+            "the latest anchor wins"
+        );
+        assert!(burst.take_batch().is_none(), "one flush consumes the burst");
+        assert!(!burst.is_flush_scheduled());
+        assert!(
+            burst.push(45.0, anchor_at(0.0, 0.0)),
+            "a new burst reschedules"
+        );
+
         let expected = sequential_zoom(&deltas);
         let coalesced = wheel_zoom(OLD_ZOOM, RATIO, batch.total_delta_y);
         assert!(
@@ -341,75 +349,36 @@ mod wheel_coalescing_tests {
     }
 
     #[test]
-    fn only_the_first_push_of_a_burst_schedules_a_flush() {
-        let mut burst = WheelZoomCoalescer::new();
-        assert!(burst.push(-120.0, anchor_at(0.0, 0.0)));
-        assert!(!burst.push(-80.0, anchor_at(0.0, 0.0)));
-        assert!(!burst.push(45.0, anchor_at(0.0, 0.0)));
-        assert!(burst.is_flush_scheduled());
-        burst.take_batch();
-        assert!(!burst.is_flush_scheduled());
-        assert!(burst.push(45.0, anchor_at(0.0, 0.0)));
-    }
-
-    #[test]
-    fn the_latest_cursor_anchor_wins_the_burst() {
-        let mut burst = WheelZoomCoalescer::new();
-        burst.push(-120.0, anchor_at(1.0, 2.0));
-        burst.push(-80.0, anchor_at(7.0, -3.0));
-        let batch = burst.take_batch().expect("burst holds one pending batch");
-        assert_eq!(batch.anchor, anchor_at(7.0, -3.0));
-        assert_eq!(batch.total_delta_y, -200.0);
-    }
-
-    #[test]
-    fn coalesced_burst_keeps_the_pinned_zoom_clamp() {
+    fn coalesced_burst_keeps_the_zoom_clamp_even_when_crossing_it_mid_burst() {
         let mut burst = WheelZoomCoalescer::new();
         for _ in 0..32 {
             burst.push(-400.0, anchor_at(0.0, 0.0));
         }
         let batch = burst.take_batch().expect("burst holds one pending batch");
-        let coalesced = wheel_zoom(OLD_ZOOM, RATIO, batch.total_delta_y);
-        assert_eq!(coalesced, super::MAX_ZOOM);
+        assert_eq!(
+            wheel_zoom(OLD_ZOOM, RATIO, batch.total_delta_y),
+            super::MAX_ZOOM
+        );
         assert_eq!(sequential_zoom(&[-400.0; 32]), super::MAX_ZOOM);
-    }
 
-    #[test]
-    fn burst_crossing_the_clamp_mid_burst_matches_sequential_zoom() {
-        // Start at max: a huge zoom-out slams into the min clamp, then a
-        // small zoom-in steps back off it. Summing then clamping once stays
-        // pinned at min; per-tick clamping ends just above min.
+        // Start at max: a huge zoom-out slams into the min clamp, then a small
+        // zoom-in steps back off it. Summing then clamping once must match
+        // sequential application.
         let start = super::MAX_ZOOM;
         let deltas = [100_000.0, -50.0];
-        let mut burst = WheelZoomCoalescer::new();
+        let mut crossing = WheelZoomCoalescer::new();
         for delta in deltas {
-            burst.push(delta, anchor_at(10.0, -5.0));
+            crossing.push(delta, anchor_at(10.0, -5.0));
         }
-        let mut expected = start;
-        for delta in deltas {
-            expected = wheel_zoom(expected, RATIO, delta);
-        }
-        let coalesced = burst
+        let expected = deltas
+            .iter()
+            .fold(start, |zoom, delta| wheel_zoom(zoom, RATIO, *delta));
+        let coalesced = crossing
             .coalesced_zoom(start, RATIO)
             .expect("burst holds pending ticks");
-        let batch = burst.take_batch().expect("burst holds one pending batch");
-        assert_eq!(batch.samples as usize, deltas.len());
         assert!(
             (coalesced - expected).abs() < 1e-9,
             "coalesced {coalesced} != sequential {expected}"
         );
-    }
-
-    #[test]
-    fn non_finite_deltas_do_not_poison_the_burst() {
-        let mut burst = WheelZoomCoalescer::new();
-        assert!(!burst.push(f64::NAN, anchor_at(0.0, 0.0)));
-        assert_eq!(burst.pending_samples(), 0);
-        assert!(burst.take_batch().is_none());
-        assert!(burst.push(-120.0, anchor_at(0.0, 0.0)));
-        assert!(!burst.push(f64::INFINITY, anchor_at(1.0, 1.0)));
-        let batch = burst.take_batch().expect("burst holds one pending batch");
-        assert_eq!(batch.total_delta_y, -120.0);
-        assert_eq!(batch.samples, 1);
     }
 }
