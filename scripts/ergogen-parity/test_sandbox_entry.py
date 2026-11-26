@@ -29,7 +29,7 @@ class OuterEntryTests(unittest.TestCase):
         self.stack.enter_context(mock.patch.dict(os.environ))
         self.stack.enter_context(mock.patch.object(sandbox, 'verified_chrome', return_value=Path('/chrome')))
         self.stack.enter_context(mock.patch.object(sandbox, 'locked_archives'))
-        self.build = self.stack.enter_context(mock.patch.object(sandbox.generate, 'build_driver', return_value=Path('/driver')))
+        self.stack.enter_context(mock.patch.object(sandbox, 'verified_chromedriver', return_value=Path('/driver')))
         self.stack.enter_context(mock.patch.object(sandbox, 'command', side_effect=lambda run, *args: run))
         self.stderr = io.StringIO()
         self.stack.enter_context(contextlib.redirect_stderr(self.stderr))
@@ -47,7 +47,7 @@ class OuterEntryTests(unittest.TestCase):
         self.git('commit', '-qm', 'initial')
         return self.git('rev-parse', 'HEAD')
 
-    def test_wrong_head_tracked_dirty_and_untracked_fail_before_build(self):
+    def test_wrong_head_tracked_dirty_and_untracked_fail_before_launch(self):
         pin = self.init_checkout()
         for case in ('wrong head', 'tracked dirty', 'untracked'):
             with self.subTest(case=case):
@@ -58,10 +58,11 @@ class OuterEntryTests(unittest.TestCase):
                 if case == 'untracked':
                     (self.checkout / 'tracked').write_text('original')
                     (self.checkout / 'untracked').write_text('unexpected')
-                with mock.patch.object(sandbox.verified_runtime, 'PIN', '0' * 40 if case == 'wrong head' else pin):
+                with mock.patch.object(sandbox.verified_runtime, 'PIN', '0' * 40 if case == 'wrong head' else pin), \
+                        mock.patch.object(sandbox, 'command') as command:
                     self.assertEqual(sandbox.main(), 1)
                 self.assertIn('pinned Ergogen commit' if case == 'wrong head' else 'tracked modifications', self.stderr.getvalue())
-                self.build.assert_not_called()
+                command.assert_not_called()
                 self.assertEqual(self.output.read_bytes(), b'original')
 
     def test_publication_failure_preserves_existing_output(self):

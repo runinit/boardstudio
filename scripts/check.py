@@ -45,6 +45,8 @@ TOOLING_TESTS = (
     "scripts/test-check-native-tests.py", "scripts/test-verify-no-node.py",
     "scripts/test-run-drag-browser.py",
     "scripts/test-serve-web.py",
+    "scripts/ergogen-parity/test_sandbox_entry.py",
+    "scripts/ergogen-parity/test_sandbox_output.py",
 )
 KICAD_PARTS_TEST = [PY, "scripts/test-import-kicad-parts.py"]
 CAD_TEST = [PY, "cad/scripts/test-cad.py"]
