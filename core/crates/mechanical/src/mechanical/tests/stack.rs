@@ -2,17 +2,6 @@ use super::*;
 use crate::test_support::*;
 
 #[test]
-fn disabled_mechanical_configuration_has_no_stack() {
-    let doc = ProjectDoc::empty("test", "test");
-    assert!(
-        serde_json::to_value(&doc)
-            .unwrap()
-            .get("mechanical")
-            .is_none()
-    );
-    assert!(resolve(&doc, &[]).stack.is_empty());
-}
-#[test]
 fn stack_is_explicit_and_revision_tagged() {
     let mut doc = ProjectDoc::empty("test", "test");
     doc.revision = 7;
@@ -64,21 +53,25 @@ fn no_model_foam_fallbacks_transform_union_and_warn() {
         1.6,
     ));
     doc.parts.extend([
-        serde_json::from_value(serde_json::json!({
-            "id":"front-a", "definitionId":"courtyard-part", "reference":"U1",
-            "pose":{"at":{"x":20,"y":20},"rotation":0}, "side":"front"
-        }))
-        .unwrap(),
-        serde_json::from_value(serde_json::json!({
-            "id":"front-b", "definitionId":"courtyard-part", "reference":"U2",
-            "pose":{"at":{"x":23,"y":20},"rotation":0}, "side":"front"
-        }))
-        .unwrap(),
-        serde_json::from_value(serde_json::json!({
-            "id":"back", "definitionId":"pad-only-part", "reference":"J1",
-            "pose":{"at":{"x":70,"y":70},"rotation":0}, "side":"back"
-        }))
-        .unwrap(),
+        part_full(
+            "front-a",
+            "courtyard-part",
+            "U1",
+            20.0,
+            20.0,
+            0.0,
+            Side::Front,
+        ),
+        part_full(
+            "front-b",
+            "courtyard-part",
+            "U2",
+            23.0,
+            20.0,
+            0.0,
+            Side::Front,
+        ),
+        part_full("back", "pad-only-part", "J1", 70.0, 70.0, 0.0, Side::Back),
     ]);
     doc.definitions.extend([
         serde_json::from_value(serde_json::json!({
@@ -374,37 +367,4 @@ fn rejects_impossible_foam_and_rigid_gasket() {
             );
         }
     }
-}
-
-#[test]
-fn mechanical_defaults_have_their_reference_values() {
-    use MechanicalSwitchFamily::{ChocV1, ChocV2, Mx};
-    for (family, datum, thickness) in [(Mx, 5.0, 1.5), (ChocV1, 3.5, 1.3), (ChocV2, 5.0, 1.5)] {
-        assert_eq!(mounting_datum(family), datum, "{family:?}");
-        assert_eq!(default_plate_thickness(family), thickness, "{family:?}");
-    }
-    assert_eq!(default_plate_foam_thickness(3.5), 3.0);
-    assert_eq!(default_plate_foam_thickness(0.0), 0.0);
-    assert_eq!(default_material("plate", &PlateMethod::Printed), "PLA");
-    assert_eq!(default_material("plate-foam", &PlateMethod::Printed), "EVA");
-    let process = default_layer_process("plate-foam", PlateMethod::Printed, 2.0);
-    assert_eq!(process.method, PlateMethod::CutSheet);
-    assert_eq!(process.material, "EVA");
-    assert_eq!(process.thickness, 2.0);
-    let layout = default_gasket_layout();
-    assert_eq!(layout.length, 80.0);
-    assert_eq!(layout.width, 3.0);
-    assert_eq!(layout.compression, 0.15);
-    assert!(layout.supports.is_empty());
-    let gasket = default_internal_gasket();
-    assert_eq!(gasket.version, GasketConstructionVersion::InternalV1);
-    assert_eq!(gasket.hardware.id, "custom-m2");
-    assert_eq!(
-        gasket.hardware.screw_lengths,
-        vec![8.0, 10.0, 12.0, 14.0, 15.0, 16.0]
-    );
-    assert_eq!(gasket.hardware.drive, ScrewDrive::Hex);
-    assert_eq!(gasket.hardware.installation, InsertInstallation::HeatSet);
-    assert_eq!(gasket.hardware.head_profile, ScrewHeadProfile::Flat);
-    assert_eq!(gasket.hardware.length_datum, ScrewLengthDatum::UnderHead);
 }

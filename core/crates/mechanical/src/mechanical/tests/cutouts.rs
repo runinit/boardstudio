@@ -21,7 +21,15 @@ fn duplicate_rings_ignore_winding_start_and_closure() {
 fn profiles_follow_rotation_and_back_side_mirror() {
     let mut doc = ProjectDoc::empty("test", "test");
     doc.boards.push(board("board", vec!["key".into()], 1.6));
-    doc.parts.push(serde_json::from_value(serde_json::json!({"id":"key","definitionId":"switch","reference":"SW1","pose":{"at":{"x":10,"y":20},"rotation":90},"side":"back"})).unwrap());
+    doc.parts.push(part_full(
+        "key",
+        "switch",
+        "SW1",
+        10.0,
+        20.0,
+        90.0,
+        Side::Back,
+    ));
     let mut configuration = config();
     configuration.profiles.push(MechanicalPartProfile {
         source_geometry: None,
@@ -62,7 +70,7 @@ fn profiles_follow_rotation_and_back_side_mirror() {
 fn combined_switch_stabilizer_deduplicates_and_regenerates_with_pose() {
     let mut doc = ProjectDoc::empty("test", "test");
     doc.boards.push(board("board", vec!["key".into()], 1.6));
-    doc.parts.push(serde_json::from_value(serde_json::json!({"id":"key","definitionId":"switch","reference":"SW1","pose":{"at":{"x":30,"y":30},"rotation":0},"side":"front"})).unwrap());
+    doc.parts.push(part_at("key", "switch", 30.0, 30.0));
     let mut c = config();
     let mut profile =
         builtin_profile("switch".into(), MechanicalBuiltinProfile::MxSwitch, 3.5).unwrap();

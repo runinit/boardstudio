@@ -159,6 +159,56 @@ pub(crate) fn mounting_hole_template() -> PartDefinition {
     .unwrap()
 }
 
+/// A part definition; `generator` is an optional `(source, parameters)` pair.
+pub(crate) fn definition(
+    id: &str,
+    kind: &str,
+    generator: Option<(&str, serde_json::Value)>,
+) -> PartDefinition {
+    let mut definition = json!({
+        "id": id, "name": id, "kind": kind, "courtyard": [], "pads": []
+    });
+    if let Some((source, parameters)) = generator {
+        definition["generator"] =
+            json!({ "source": source, "version": "1", "parameters": parameters });
+    }
+    serde_json::from_value(definition).unwrap()
+}
+
+pub(crate) fn generator_definition(
+    id: &str,
+    source: &str,
+    parameters: serde_json::Value,
+) -> PartDefinition {
+    definition(id, "switch", Some((source, parameters)))
+}
+
+/// A front switch part at (20, 20), optionally overriding generator parameters.
+pub(crate) fn switch_part(
+    id: &str,
+    definition_id: &str,
+    parameters: Option<serde_json::Value>,
+) -> Part {
+    let mut part = serde_json::to_value(part_at(id, definition_id, 20.0, 20.0)).unwrap();
+    if let Some(parameters) = parameters {
+        part["generatorParameters"] = parameters;
+    }
+    serde_json::from_value(part).unwrap()
+}
+
+/// A one-board document holding exactly `parts` and `definitions`.
+pub(crate) fn switch_document(parts: Vec<Part>, definitions: Vec<PartDefinition>) -> ProjectDoc {
+    let mut doc = ProjectDoc::empty("family", "family");
+    doc.boards.push(board(
+        "board",
+        parts.iter().map(|part| part.id.clone()).collect(),
+        1.6,
+    ));
+    doc.parts = parts;
+    doc.definitions = definitions;
+    doc
+}
+
 pub(crate) fn instance(
     id: &str,
     board_id: &str,
@@ -192,6 +242,13 @@ pub(crate) fn hardware(
         shared_construction: shared,
         pairs: vec![],
     }
+}
+
+pub(crate) fn part_process(id: &str) -> MechanicalPartProcess {
+    serde_json::from_value(json!({
+        "partId": id, "method": "cnc", "material": "Aluminium", "thickness": 1.5
+    }))
+    .unwrap()
 }
 
 pub(crate) fn mount(id: &str, x: f64, y: f64) -> Mount {
