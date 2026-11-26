@@ -1,18 +1,10 @@
-//! The contextual action toolbar and the Transform command menu.
+//! Contextual transform controls for the Layout shelf and the PCB inline lane.
 use super::layout_rail::LayoutTransformTool;
 use super::layout_toolbar::{LayoutCommandMenu, close_layout_command_menu};
 use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
-use boardstudio_web_ui_shared::dom;
-use boardstudio_web_ui_shared::ui::{
-    callout::Callout,
-    dropdown_menu::{DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger},
-    kbd::Kbd,
-    toolbar::{Toolbar, ToolbarButton},
-    tooltip::{Tooltip, TooltipContent, TooltipTrigger},
-};
 use dioxus::prelude::*;
 
-/// What the Transform menu and the contextual strip need from the workspace.
+/// Workspace authority for Inspector access and canvas-tool activation.
 #[derive(Clone, PartialEq)]
 pub struct LayoutTransformActions {
     pub properties_available: bool,
@@ -29,343 +21,71 @@ pub struct LayoutTransformActions {
     pub on_transform_tool: EventHandler<LayoutTransformTool>,
 }
 
-/// One contextual pointer tool: the shared source data both the menu-item and the toolbar
-/// presentations render, so their labels, names and order cannot drift.
-struct ContextToolSpec {
-    tool: LayoutTransformTool,
-    label: &'static str,
-    accessible_label: String,
-    disabled: bool,
-}
-
-/// The Properties shortcut beside the tools, when the selection offers one.
-struct ContextPropertySpec {
-    label: &'static str,
-    accessible_label: String,
-}
-
-fn context_selection_label(selection_kind: LayoutSelectionKind) -> &'static str {
-    match selection_kind {
-        LayoutSelectionKind::Matrix => "Matrix",
-        LayoutSelectionKind::Row => "Row",
-        LayoutSelectionKind::Column => "Column",
-        LayoutSelectionKind::Key => "Key",
-        LayoutSelectionKind::Part => "Part",
-    }
-}
-
-fn context_property_spec(
-    selection_kind: LayoutSelectionKind,
-    selection_label: &str,
+fn context_tools(
+    kind: LayoutSelectionKind,
     actions: &LayoutTransformActions,
-) -> Option<ContextPropertySpec> {
-    let offers = actions.pointer_tools_visible
-        && actions.properties_available
-        && (matches!(
-            selection_kind,
-            LayoutSelectionKind::Matrix
-                | LayoutSelectionKind::Column
-                | LayoutSelectionKind::Key
-                | LayoutSelectionKind::Part
-        ) || (selection_kind == LayoutSelectionKind::Row && actions.row_available));
-    if !offers {
-        return None;
-    }
-    if selection_kind == LayoutSelectionKind::Row {
-        Some(ContextPropertySpec {
-            label: "Row offsets",
-            accessible_label: "Open Row offsets properties for Row".to_owned(),
-        })
-    } else {
-        Some(ContextPropertySpec {
-            label: "Position",
-            accessible_label: format!(
-                "Open Position and rotation properties for {selection_label}"
-            ),
-        })
-    }
-}
-
-/// The Stagger/Offset/Spread column parameters every retargeting selection shares:
-/// (tool, label). The accessible label derives as `Activate {label}; selection
-/// changes to Column`, so the triple is written once.
-const RETARGET_COLUMN_PARAMS: [(LayoutTransformTool, &str); 3] = [
-    (LayoutTransformTool::Stagger, "Stagger column"),
-    (LayoutTransformTool::Offset, "Offset column"),
-    (LayoutTransformTool::Spread, "Spread column"),
-];
-
-/// The Column selection's own parameters: (tool, label, short name). The accessible
-/// label derives as `Activate {short} for the selected column`.
-const SELECTED_COLUMN_PARAMS: [(LayoutTransformTool, &str, &str); 3] = [
-    (LayoutTransformTool::Stagger, "Stagger column", "Stagger"),
-    (LayoutTransformTool::Offset, "Offset column", "Offset"),
-    (LayoutTransformTool::Spread, "Spread column", "Spread"),
-];
-
-/// One retargeting column parameter: choosing it changes the selection to its Column.
-fn retarget_spec(tool: LayoutTransformTool, label: &'static str) -> ContextToolSpec {
-    ContextToolSpec {
-        tool,
-        label,
-        accessible_label: format!("Activate {label}; selection changes to Column"),
-        disabled: false,
-    }
-}
-
-/// The visible pointer tools for one selection in canonical order, with Splay last.
-/// Availability filters a row out; disabled keeps it visible but inert. Hidden or
-/// unavailable pointer tools hide the whole strip, Splay included.
-fn context_tool_specs(
-    selection_kind: LayoutSelectionKind,
-    actions: &LayoutTransformActions,
-    rotate_accessible_label: &str,
-) -> Vec<ContextToolSpec> {
+) -> Vec<(LayoutTransformTool, &'static str, bool)> {
+    use LayoutSelectionKind as Kind;
+    use LayoutTransformTool as Tool;
     if !(actions.pointer_tools_visible && actions.pointer_tools_available) {
         return Vec::new();
     }
-    let mut specs = Vec::new();
-    if selection_kind == LayoutSelectionKind::Matrix {
-        specs.push(ContextToolSpec {
-            tool: LayoutTransformTool::Move,
-            label: "Move matrix",
-            accessible_label: "Activate Move for the selected matrix".to_owned(),
-            disabled: false,
-        });
-        specs.push(ContextToolSpec {
-            tool: LayoutTransformTool::Rotate,
-            label: "Rotate matrix",
-            accessible_label: rotate_accessible_label.to_owned(),
-            disabled: !actions.matrix_rotate_followed.unwrap_or(true),
-        });
+    let mut tools = Vec::new();
+    if kind == Kind::Matrix {
+        tools.push((Tool::Move, "Activate Move for the selected matrix", true));
+        let rotate = actions.matrix_rotate_followed.unwrap_or(true);
+        let label = if rotate {
+            "Activate Rotate for the selected matrix"
+        } else {
+            "Rotate matrix (unavailable: Follow rotation is off)"
+        };
+        tools.push((Tool::Rotate, label, rotate));
     }
-    if selection_kind == LayoutSelectionKind::Row && actions.row_available {
-        specs.push(ContextToolSpec {
-            tool: LayoutTransformTool::Offset,
-            label: "Offset row",
-            accessible_label: "Activate Offset for the selected row".to_owned(),
-            disabled: false,
-        });
+    if kind == Kind::Row && actions.row_available {
+        tools.push((Tool::Offset, "Activate Offset for the selected row", true));
+    }
+    if matches!(kind, Kind::Row | Kind::Key) {
+        tools.push((Tool::Shift, "Activate Shift for the selection", true));
+        tools.push((Tool::Bend, "Activate Bend for the selection", true));
     }
     if actions.column_available {
-        match selection_kind {
-            LayoutSelectionKind::Column => {
-                specs.extend(SELECTED_COLUMN_PARAMS.iter().map(|(tool, label, short)| {
-                    ContextToolSpec {
-                        tool: *tool,
-                        label,
-                        accessible_label: format!("Activate {short} for the selected column"),
-                        disabled: false,
-                    }
-                }))
-            }
-            LayoutSelectionKind::Matrix | LayoutSelectionKind::Key | LayoutSelectionKind::Part => {
-                specs.extend(
-                    RETARGET_COLUMN_PARAMS
-                        .iter()
-                        .map(|(tool, label)| retarget_spec(*tool, label)),
-                );
-            }
-            // A Row keeps its own Offset above and only retargets Stagger and Spread.
-            LayoutSelectionKind::Row => {
-                specs.push(retarget_spec(
-                    LayoutTransformTool::Stagger,
-                    "Stagger column",
-                ));
-                specs.push(retarget_spec(LayoutTransformTool::Spread, "Spread column"));
-            }
+        let column = kind == Kind::Column;
+        let label = |direct, retarget| if column { direct } else { retarget };
+        tools.push((
+            Tool::Stagger,
+            label(
+                "Activate Stagger for the selected column",
+                "Activate Stagger column; selection changes to Column",
+            ),
+            true,
+        ));
+        if kind != Kind::Row {
+            tools.push((
+                Tool::Offset,
+                label(
+                    "Activate Offset for the selected column",
+                    "Activate Offset column; selection changes to Column",
+                ),
+                true,
+            ));
         }
-        if matches!(
-            selection_kind,
-            LayoutSelectionKind::Column | LayoutSelectionKind::Matrix
-        ) {
-            specs.push(ContextToolSpec {
-                tool: LayoutTransformTool::Splay,
-                label: "Splay",
-                accessible_label: "Activate Splay for the selected column".to_owned(),
-                disabled: false,
-            });
+        tools.push((
+            Tool::Spread,
+            label(
+                "Activate Spread for the selected column",
+                "Activate Spread column; selection changes to Column",
+            ),
+            true,
+        ));
+        if matches!(kind, Kind::Column | Kind::Matrix) {
+            tools.push((Tool::Splay, "Activate Splay for the selected column", true));
         }
+        tools.push((Tool::Origin, "Activate Origin for the column", true));
     }
-    specs
+    tools
 }
 
-/// The toolbar's short visible label for one full menu label.
-fn short_action_label(label: &str) -> &str {
-    match label {
-        "Stagger column" => "Stagger",
-        "Offset column" | "Offset row" => "Offset",
-        "Spread column" => "Spread",
-        "Move matrix" => "Move",
-        "Rotate matrix" => "Rotate",
-        _ => label,
-    }
-}
-
-#[component]
-pub fn LayoutContextActionToolbar(
-    actions: LayoutTransformActions,
-    open_menu: Signal<Option<LayoutCommandMenu>>,
-    selection_kind: LayoutSelectionKind,
-    #[props(default)] menu_items: bool,
-) -> Element {
-    let selection_label = context_selection_label(selection_kind);
-    let rotate_followed = actions.matrix_rotate_followed.unwrap_or(true);
-    let rotate_accessible_label = if rotate_followed {
-        "Activate Rotate for the selected matrix"
-    } else {
-        "Rotate matrix (unavailable: Follow rotation is off)"
-    };
-    let property = context_property_spec(selection_kind, selection_label, &actions);
-    let property_action = property.is_some();
-    let visible_tools = context_tool_specs(selection_kind, &actions, rotate_accessible_label);
-    if !property_action && visible_tools.is_empty() {
-        return rsx! {};
-    }
-    let on_show_properties = actions.on_show_properties;
-    let on_selection_kind = actions.on_selection_kind;
-    let position_menu = open_menu;
-    let (property_label, property_accessible_label) = property
-        .map_or(("", String::new()), |property| {
-            (property.label, property.accessible_label)
-        });
-
-    rsx! {
-        if menu_items {
-            if property_action {
-                DropdownMenuItem::<()> {
-                    index: 0usize, value: (), aria_label: property_accessible_label,
-                    on_select: move |_| {
-                        on_show_properties.call(());
-                        if selection_kind == LayoutSelectionKind::Row { on_selection_kind.call(LayoutSelectionKind::Row); }
-                        close_layout_command_menu(position_menu, LayoutCommandMenu::Transform);
-                    },
-                    "{property_label}"
-                }
-            }
-            for (index, spec) in visible_tools.into_iter().enumerate() {
-                DropdownMenuItem {
-                    index: index + usize::from(property_action), value: spec.tool,
-                    role: "menuitemradio", aria_checked: actions.active_tool == Some(spec.tool),
-                    aria_label: spec.accessible_label, disabled: spec.disabled,
-                    on_select: move |_: LayoutTransformTool| {
-                        actions.on_transform_tool.call(spec.tool);
-                        close_layout_command_menu(open_menu, LayoutCommandMenu::Transform);
-                    },
-                    "{spec.label}"
-                }
-            }
-        } else {
-        Toolbar {
-            class: "layout-action-strip",
-            aria_label: "Actions for {selection_label}",
-            if property_action {
-                ToolbarButton {
-                    index: 0usize,
-                    class: "layout-action-control",
-                    aria_label: property_accessible_label.clone(),
-                    on_click: move |_| {
-                        on_show_properties.call(());
-                        if selection_kind == LayoutSelectionKind::Row {
-                            on_selection_kind.call(LayoutSelectionKind::Row);
-                        }
-                        close_layout_command_menu(position_menu, LayoutCommandMenu::Transform);
-                    },
-                    svg { view_box: "0 0 20 20", "aria-hidden": "true",
-                        path { d: "M10 2v16M2 10h16M7 5l3-3 3 3M7 15l3 3 3-3M5 7l-3 3 3 3M15 7l3 3-3 3" }
-                    }
-                    span { "{property_label}" }
-                }
-            }
-            for (index, spec) in visible_tools.into_iter().enumerate() {
-                LayoutContextToolButton {
-                    index: index + usize::from(property_action),
-                    actions: actions.clone(),
-                    open_menu,
-                    tool: spec.tool,
-                    label: spec.label.to_owned(),
-                    accessible_label: spec.accessible_label,
-                    pressed: actions.active_tool == Some(spec.tool),
-                    disabled: spec.disabled,
-                }
-            }
-        }
-        }
-    }
-}
-
-#[component]
-fn LayoutContextToolButton(
-    index: usize,
-    actions: LayoutTransformActions,
-    open_menu: Signal<Option<LayoutCommandMenu>>,
-    tool: LayoutTransformTool,
-    label: String,
-    accessible_label: String,
-    pressed: bool,
-    #[props(default)] disabled: bool,
-) -> Element {
-    let on_transform_tool = actions.on_transform_tool;
-    let glyph = match tool {
-        LayoutTransformTool::Stagger => "M10 2v16M6 6l4-4 4 4M6 14l4 4 4-4",
-        LayoutTransformTool::Spread => "M2 10h16M4 6l-2 4 2 4M16 6l2 4-2 4",
-        LayoutTransformTool::Offset => "M2 10h16M6 6l-4 4 4 4M14 6l4 4-4 4",
-        // Ticket 05: Shift shares the four-way arrow; Bend is a curved arrow.
-        // The Row/Key context bars do not list them yet (rail-only ticket).
-        LayoutTransformTool::Shift => "M10 2v16M2 10h16M7 5l3-3 3 3M7 15l3 3 3-3",
-        LayoutTransformTool::Bend => "M4 16C4 9 8 5 15 5M12 2l3 3-3 3",
-        LayoutTransformTool::Splay => "M4 16h13M4 16l8-12M7 16a7 7 0 0 0 3-6",
-        LayoutTransformTool::Origin => "M10 1v18M1 10h18M5 5h10v10H5z",
-        LayoutTransformTool::Move => "M10 2v16M2 10h16M7 5l3-3 3 3M7 15l3 3 3-3",
-        LayoutTransformTool::Rotate => "M17 10a7 7 0 1 1-2-4.9M17 2v5h-5",
-        LayoutTransformTool::Anchor => {
-            "M0-2.5V5M-3-.5h6M-4.5 2.2a4.5 4.5 0 0 0 9 0M0-5.6a1.5 1.5 0 1 0 .01 0"
-        }
-    };
-    rsx! {
-        Tooltip {
-        TooltipTrigger { r#as: move |mut attributes: Vec<Attribute>| {
-            // The toolbar owns its single tab stop; the tooltip supplies only description/events.
-            attributes.retain(|attribute| attribute.name != "tabindex");
-            rsx! {
-        ToolbarButton {
-            index,
-            attributes,
-            "data-slot": "toolbar-button",
-            class: "layout-action-control",
-            aria_label: accessible_label.clone(),
-            aria_pressed: pressed,
-            disabled,
-            on_click: move |_| {
-                on_transform_tool.call(tool);
-                close_layout_command_menu(open_menu, LayoutCommandMenu::Transform);
-            },
-            svg { view_box: "0 0 20 20", "aria-hidden": "true", path { d: glyph } }
-            span { {short_action_label(label.as_str())} }
-        }
-        } } }
-        TooltipContent { class: "layout-tool-hint",
-            Kbd { "Alt" } " bypass snapping · " Kbd { "Shift" } " coarser steps"
-            if tool == LayoutTransformTool::Stagger { " · " Kbd { "Ctrl" } " quick offset" }
-        }
-        }
-    }
-}
-
-fn focus_empty_transform_menu(content: &dom::Element) {
-    let rect = dom::client_rect(content).unwrap_or((0.0, 0.0, 0.0, 0.0));
-    if dom::get_element_by_id("m1-layout-transform-menu").as_ref() == Some(content)
-        && dom::is_connected(content)
-        && dom::get_attribute(content, "data-state").as_deref() == Some("open")
-        && dom::closest(content, "[hidden], [inert], [aria-hidden=true]").is_none()
-        && rect.2 > 0.0
-        && rect.3 > 0.0
-        && dom::is_visible(content)
-        && dom::query_in(content, "[role^=menuitem]:not([aria-disabled=true])").is_none()
-    {
-        dom::focus(content);
-    }
-}
+pub use LayoutTransformToolbar as LayoutContextActionToolbar;
 
 #[component]
 pub fn LayoutTransformToolbar(
@@ -373,47 +93,53 @@ pub fn LayoutTransformToolbar(
     open_menu: Signal<Option<LayoutCommandMenu>>,
     selection_kind: LayoutSelectionKind,
 ) -> Element {
-    use_effect(move || {
-        if open_menu() == Some(LayoutCommandMenu::Transform)
-            && let Some(content) = dom::get_element_by_id("m1-layout-transform-menu")
-        {
-            focus_empty_transform_menu(&content);
-        }
-    });
-    let on_menu_item_mounted = move |event: MountedEvent| {
-        if open_menu() == Some(LayoutCommandMenu::Transform)
-            && let Some(content) = dom::mounted_element(&event.data())
-                .and_then(|item| dom::closest(&item, "#m1-layout-transform-menu"))
-        {
-            focus_empty_transform_menu(&content);
-        }
+    let tools = context_tools(selection_kind, &actions);
+    let position_available = actions.properties_available
+        && (selection_kind != LayoutSelectionKind::Row || actions.row_available);
+    let position_label = if selection_kind == LayoutSelectionKind::Row {
+        "Row offsets"
+    } else {
+        "Position & rotation"
     };
+
     rsx! {
-        DropdownMenu {
-            open: Some(open_menu() == Some(LayoutCommandMenu::Transform)),
-            on_open_change: move |next: bool| {
-                let mut open_menu = open_menu;
-                if next { open_menu.set(Some(LayoutCommandMenu::Transform)); }
-                else if open_menu() == Some(LayoutCommandMenu::Transform) { open_menu.set(None); }
-            },
-            DropdownMenuTrigger { id: "m1-layout-transform-trigger", aria_label: "Transform", "Transform" }
-            DropdownMenuContent { id: "m1-layout-transform-menu", tabindex: "-1",
-                LayoutContextActionToolbar { actions: actions.clone(), open_menu, selection_kind, menu_items: true }
-                DropdownMenuItem {
-                        index: 10usize, value: LayoutTransformTool::Origin,
-                        attributes: vec![onmounted(on_menu_item_mounted)],
-                        role: "menuitemradio", aria_checked: actions.active_tool == Some(LayoutTransformTool::Origin),
-                        disabled: !actions.pointer_tools_available || !actions.column_available,
-                        on_select: move |_: LayoutTransformTool| {
-                            actions.on_transform_tool.call(LayoutTransformTool::Origin);
-                            close_layout_command_menu(open_menu, LayoutCommandMenu::Transform);
-                        },
-                        "Origin"
+        div { class: "layout-toolbar-controls", role: "group", aria_label: "Actions for {selection_kind.label()}",
+            button {
+                r#type: "button", class: "layout-toolbar-control",
+                aria_label: "Open {position_label} properties for {selection_kind.label()}",
+                disabled: !position_available,
+                onclick: move |_| {
+                    close_layout_command_menu(open_menu);
+                    actions.on_show_properties.call(());
+                    if selection_kind == LayoutSelectionKind::Row {
+                        actions.on_selection_kind.call(LayoutSelectionKind::Row);
                     }
-                if !actions.properties_available {
-                    Callout { "Select a matrix, row, column, key or part to open its current transform properties." }
+                },
+                "{position_label}"
+            }
+            for (tool, label, enabled) in tools {
+                button {
+                    key: "{tool.label()}",
+                    r#type: "button", class: "layout-toolbar-control",
+                    aria_label: label, aria_pressed: actions.active_tool == Some(tool),
+                    disabled: !enabled,
+                    title: if tool == LayoutTransformTool::Stagger {
+                        "Alt bypasses snapping · Shift uses coarser steps · Ctrl offsets"
+                    } else if enabled {
+                        "Alt bypasses snapping · Shift uses coarser steps"
+                    } else {
+                        label
+                    },
+                    onclick: move |_| {
+                        close_layout_command_menu(open_menu);
+                        actions.on_transform_tool.call(tool);
+                    },
+                    "{tool.label()}"
                 }
             }
+        }
+        if !position_available && actions.pointer_tools_visible {
+            span { class: "layout-toolbar-note", "Select a matrix, row, column, key or part to edit its transform." }
         }
     }
 }

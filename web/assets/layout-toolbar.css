@@ -1,40 +1,244 @@
-/* Layout owns these two strips; their controls stay outside the transformed canvas. */
-.layout-toolbar-strips { pointer-events: none; }
-.layout-scope-strip, .layout-action-strip, .layout-menu-actions { pointer-events: auto; }
-.layout-toolbar-strips { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; min-width: 0; container-type: inline-size; }
-.layout-scope-strip, .layout-context-strip { position: relative; display: flex; align-items: center; justify-content: center; gap: 4px; max-width: 100%; box-sizing: border-box; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--toolbar); color: var(--foreground); box-shadow: var(--theme-shadow-sm); }
-.layout-context-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; box-sizing: border-box; width: 100%; gap: 6px; padding: 0; border: 0; background: transparent; box-shadow: none; }
-.layout-action-slot { display: flex; align-items: center; justify-content: center; min-height: calc(var(--control-height) + 6px); }
-.layout-action-slot:empty { display: none; }
-.layout-menu-actions { display: flex; align-items: center; justify-content: center; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--toolbar); box-shadow: var(--theme-shadow-sm); }
-.layout-menu-actions { position: relative; }
-.layout-menu-actions > [data-slot=popover] { position: static; }
-.layout-scope-toolbar[data-slot], .layout-action-strip[data-slot] { display: flex; flex-wrap: nowrap; gap: 2px; padding: 0; background: transparent; box-shadow: none; }
-.layout-action-slot > .layout-action-strip[data-slot] { padding: 3px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--toolbar); box-shadow: var(--theme-shadow-sm); }
-.layout-scope-toolbar[data-slot], .layout-action-strip[data-slot] { min-width: 0; max-width: 100%; }
-.layout-scope-toolbar > [data-slot=toggle-group] { flex-wrap: wrap; justify-content: center; min-width: 0; gap: 2px; padding: 0; background: transparent; }
-.layout-action-slot > .layout-action-strip[data-slot] { flex-wrap: wrap; justify-content: center; box-sizing: border-box; }
-/* Keep modifier hints above their bounded action group, including wrapped rows. */
-.layout-action-strip[data-slot] { position: relative; }
-.layout-action-strip > [data-slot=tooltip] { position: static; }
-.layout-action-strip .layout-tool-hint[data-slot=tooltip-content] { width: max-content; max-width: 100%; box-sizing: border-box; white-space: normal; }
-.layout-scope-toolbar > [data-slot=toggle-group] > [data-slot=popover] { position: static; }
-.layout-toolbar-strips span { padding: 0; }
-.layout-scope-trigger[data-slot], .layout-action-control[data-slot], .layout-menu-actions [data-slot=popover-trigger], .layout-menu-actions [data-slot=dropdown-menu-trigger], .layout-geometry-control[data-slot], .layout-popup-close[data-slot] { display: inline-flex; align-items: center; justify-content: center; gap: 5px; box-sizing: border-box; height: 32px; min-height: 32px; padding: 4px 8px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent; color: inherit; font: inherit; font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
-.layout-scope-trigger[data-slot][aria-pressed=true], .layout-action-control[data-slot][aria-pressed=true], .layout-geometry-control[data-slot][aria-pressed=true] { background: var(--selected); color: var(--selected-foreground); }
-.layout-toolbar-strips [data-slot]:is(button):hover { background-color: var(--accent); color: var(--accent-foreground); }
-.layout-toolbar-strips [data-slot]:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.layout-toolbar-strips svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
-.layout-settings-popup, .layout-scope-popup { box-sizing: border-box; width: 276px; max-width: calc(100vw - 32px); }
-.layout-scope-popup .layout-action-strip[data-slot] { flex-wrap: wrap; max-width: 100%; }
-.layout-popup-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.layout-popup-close[data-slot] { width: var(--control-height); }
-.layout-snap-fields { display: grid; gap: 8px; }
-.layout-alignment-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.layout-toolbar {
+  flex: none;
+  min-width: 0;
+}
+
+.layout-toolbar-triggers,
+.toolbar-shelf-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.layout-toolbar-triggers {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+  box-sizing: border-box;
+  height: 42px;
+  padding: 0 8px;
+  background: var(--toolbar);
+  scrollbar-width: none;
+}
+
+.layout-toolbar-shelf {
+  display: grid;
+  grid-template-rows: 0fr;
+  overflow: hidden;
+  background: var(--toolbar);
+}
+
+.layout-toolbar-shelf[data-open='true'] {
+  grid-template-rows: 1fr;
+}
+
+.layout-toolbar-shelf[hidden] {
+  display: none;
+}
+
+.toolbar-shelf-scroll {
+  min-height: 0;
+}
+
+.toolbar-shelf-items {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-width: max-content;
+  min-height: 42px;
+  padding: 4px 8px;
+  border-top: 1px solid var(--toolbar-border);
+}
+
+.pcb-toolbar-lane,
+.layout-toolbar-controls,
+.lane-custom {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+}
+
+.pcb-toolbar-lane {
+  padding-inline: 4px;
+  border-inline: 1px solid var(--toolbar-border);
+}
+
+.layout-toolbar-controls[data-slot='toggle-group'] {
+  padding: 0;
+  background: transparent;
+}
+
+.layout-toolbar-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.layout-toolbar-control:is(button, select):enabled {
+  cursor: pointer;
+}
+
+.layout-toolbar-control:hover:enabled,
+.layout-toolbar-control[aria-expanded='true'],
+.layout-toolbar-control[aria-pressed='true'] {
+  background: var(--selected);
+  color: var(--selected-foreground);
+}
+
+.layout-toolbar-control[aria-pressed='true'] {
+  border-color: var(--selected-foreground);
+}
+
+.layout-toolbar-control:disabled {
+  opacity: 0.55;
+}
+
+.layout-toolbar-trigger {
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.layout-toolbar-summary {
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.layout-toolbar-chevron {
+  width: 13px;
+  height: 13px;
+}
+
+.layout-toolbar-trigger[aria-expanded='true'] .layout-toolbar-chevron {
+  transform: rotate(180deg);
+}
+
+.layout-toolbar-note,
+.layout-toolbar-reference,
+.lane-custom label {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.layout-toolbar-reference,
+.lane-custom label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.layout-toolbar-reference select,
+.lane-custom input[type='number'] {
+  border: 1px solid var(--input);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.layout-toolbar-reference select {
+  max-width: 16rem;
+}
+
+.lane-custom input[type='number'] {
+  width: 68px;
+  min-height: 28px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.lane-custom input:is(:invalid, [aria-invalid='true']) {
+  border-color: var(--destructive);
+}
+
+.lane-custom input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  appearance: auto;
+  accent-color: var(--primary);
+}
+
+.layout-toolbar-control:focus-visible,
+.lane-custom input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* The Wave 1 PCB slot still supplies two absolute-positioned wrappers. */
+.workspace-stage [data-workspace-toolbar='pcb'].absolute,
+.workspace-stage [data-workspace-toolbar='pcb'].absolute > .absolute {
+  position: static;
+  flex: none;
+  pointer-events: auto;
+}
+
+/* Reserve the right side for Wave 1's history controls until the shared header owns it. */
+.workspace-stage > .layout-toolbar,
+.workspace-stage > [data-workspace-toolbar='pcb'].absolute {
+  background: var(--toolbar);
+}
+
+.workspace-stage > .layout-toolbar > .layout-toolbar-triggers,
+.workspace-stage > [data-workspace-toolbar='pcb'].absolute .layout-toolbar-triggers {
+  margin-right: 116px;
+}
+
+.workspace-stage[data-panel-open='false'] > .layout-toolbar > .layout-toolbar-triggers,
+.workspace-stage[data-panel-open='false'] > [data-workspace-toolbar='pcb'].absolute .layout-toolbar-triggers {
+  margin-right: 160px;
+}
+
+.workspace-stage:is([data-workspace='layout'], [data-workspace='pcb']) > .stage-history-toolbar {
+  top: 3px;
+}
+
 @media (pointer: coarse) {
-  .layout-action-slot { min-height: calc(var(--control-touch) + 8px); }
-  @container (max-width: 22rem) {
-    .layout-action-slot { min-height: calc(2 * var(--control-touch) + 10px); }
+  .layout-toolbar-triggers {
+    height: var(--control-touch);
   }
-  .layout-toolbar-strips [data-slot]:is(button) { min-width: var(--control-touch); height: var(--control-touch); min-height: var(--control-touch); }
+
+  .layout-toolbar-control,
+  .lane-custom label,
+  .lane-custom input[type='number'] {
+    min-width: var(--control-touch);
+    min-height: var(--control-touch);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .layout-toolbar-shelf {
+    transition: grid-template-rows 150ms ease-in, display 150ms allow-discrete;
+  }
+
+  .layout-toolbar-shelf[data-open='true'] {
+    transition: grid-template-rows 220ms cubic-bezier(.22,1,.36,1), display 220ms allow-discrete;
+  }
+
+  @starting-style {
+    .layout-toolbar-shelf[data-open='true'] {
+      grid-template-rows: 0fr;
+    }
+  }
+
+  .layout-toolbar-chevron {
+    transition: transform 220ms cubic-bezier(.22,1,.36,1);
+  }
 }

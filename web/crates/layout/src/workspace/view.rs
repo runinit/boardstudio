@@ -50,16 +50,13 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     canvas_layers::{CanvasLayers, layout_groups},
     canvas_navigation::CanvasNavigationState,
-    canvas_surface::{
-        SceneBounds, WorkspaceCanvasInput, default_toolbar_height, use_workspace_canvas,
-    },
+    canvas_surface::{SceneBounds, WorkspaceCanvasInput, use_workspace_canvas},
     findings_inspector::FindingNavigator,
     keyboard::stop_space_pan,
-    panels::{PanelMode, PanelSettings, WorkspacePanelSettings, is_compact_viewport},
+    panels::{WorkspacePanelSettings, pin_inspector_on_desktop},
     ui::{
         button::{Button, ButtonVariant},
         collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
-        command::{Command, use_commands},
         icons::ChevronDown,
         tabs::{Tabs, TabsContent, TabsList, TabsTrigger},
     },
@@ -85,10 +82,9 @@ struct LayoutView {
     canvas_aria_label: &'static str,
     transform: LayoutTransformActions,
     on_view_mode: EventHandler<bool>,
-    on_toggle_footprints: EventHandler<()>,
     on_selection_kind: EventHandler<objects::LayoutSelectionKind>,
     on_snap_intent: EventHandler<LayoutSnapIntent>,
-    on_show_relationships: EventHandler<()>,
+    on_open_inspector: EventHandler<()>,
     on_component_inspector_action: EventHandler<LayoutComponentInspectorAction>,
     on_companion_placement_action: EventHandler<CompanionPlacementAction>,
 }
@@ -192,7 +188,8 @@ fn LayoutWorkspaceBody(
         gesture_host: None,
         workspace_bounds: None,
         selection_bounds: None,
-        toolbar_height: default_toolbar_height,
+        // The toolbar consumes its own row above the measured canvas.
+        toolbar_height: || 0.0,
     });
 
     let ctx = use_layout_view(
@@ -295,20 +292,7 @@ fn LayoutWorkspaceBody(
         visible: &visible,
     });
     let pills = canvas_status_pills(&document, &bundle.part_placement, layout_state);
-    let mut commands = use_view_commands(
-        ctx.on_view_mode,
-        ctx.on_toggle_footprints,
-        layout_state,
-        store.panels.objects_open,
-        store.panels.inspector_open,
-        panels.objects,
-    );
-    commands.extend(canvas_out.commands);
-    use_commands(commands);
-
-    let toolbar = layout_toolbar(&owner, &bundle, &ctx, layout_state);
     let assembly_3d = layout_state.assembly_3d()();
-    let on_snap_intent = ctx.on_snap_intent;
     let anchor_status = (!assembly_3d)
         .then(|| {
             ctx.selection.canvas_anchor_badge.as_ref().map(|badge| {
@@ -329,7 +313,16 @@ fn LayoutWorkspaceBody(
         canvas_out
             .dock_state
             .render(anchor_status, Some(assembly_3d), Some(ctx.on_view_mode));
-    let inspector_data = LayoutInspectorData(Rc::new(ctx));
+    let ctx = Rc::new(ctx);
+    let inspector_data = LayoutInspectorData(ctx.clone());
+    let selection_summary = ctx.context_summary.as_ref().map(|summary| {
+        summary.detail.as_ref().map_or_else(
+            || summary.title.clone(),
+            |detail| format!("{} · {detail}", summary.title),
+        )
+    });
+    let has_selection_context =
+        bundle.matrix_transform_inspector.is_active() || ctx.component_inspector.is_some();
 
     let objects = rsx! {
         ExportObjects {
@@ -340,7 +333,6 @@ fn LayoutWorkspaceBody(
     let inspector = rsx! { LayoutInspector { data: inspector_data } };
     let objects_header_action = add_object_header_action(layout_state.add_object_menu_open());
     let layers = (!assembly_3d).then(canvas_layers);
-    let objects_footer = (!assembly_3d).then(|| snap_dock(layout_state, on_snap_intent));
     let canvas_overlay = rsx! {
         objects::AddMatrixSurface {
             matrix_setup: bundle.matrix_setup.clone(),
@@ -349,12 +341,33 @@ fn LayoutWorkspaceBody(
         }
     };
 
+    // Pass 2D will use LayoutCommandPill's render slots to pass shelf and
+    // shelf_open to WorkspaceChrome's toolbar_shelf and toolbar_shelf_open.
+    let toolbar = rsx! {
+        LayoutCommandPill {
+            command_label: "Layout commands",
+            menu_owner_key: format!("{owner:?}"),
+            open_menu: layout_state.command_menu(),
+            selection_kind: layout_state.selection_kind()(),
+            snap_settings: layout_state.snap_settings(),
+            selection_summary,
+            transform: ctx.transform.clone(),
+            align: ctx.layout_align.clone(),
+            view_controls: Some(rsx! { LayoutViewControls { handles: layout_state.transform_handles() } }),
+            on_selection_kind: ctx.on_selection_kind,
+            on_snap_intent: ctx.on_snap_intent,
+            has_selection_context,
+            show_relationships: true,
+            on_show_relationships: ctx.on_open_inspector,
+            on_open_inspector: Some(ctx.on_open_inspector),
+            visible: !assembly_3d && !guide.active,
+        }
+    };
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Layout,
             objects: Some(objects),
             objects_header_action: Some(objects_header_action),
-            objects_footer,
             layers,
             inspector: Some(inspector),
             toolbar: Some(toolbar),
@@ -394,38 +407,43 @@ fn add_object_header_action(mut menu_open: Signal<bool>) -> Element {
     }
 }
 
-fn layout_toolbar(
-    owner: &LayoutOwnerIdentity,
-    bundle: &LayoutRuntimeBundle,
-    ctx: &LayoutView,
-    layout_state: LayoutWorkspaceState,
-) -> Element {
-    let assembly_3d = layout_state.assembly_3d()();
-    let has_selection_context =
-        bundle.matrix_transform_inspector.is_active() || ctx.component_inspector.is_some();
+#[component]
+fn LayoutViewControls(mut handles: Signal<bool>) -> Element {
+    let layers = use_app_store().layers;
+    let mut hidden = layers.hidden;
+    let mut footprints = layers.footprints;
+    let handles_visible = handles();
     rsx! {
-        div {
-            class: "pointer-events-none absolute inset-0 z-[12] [container:layout-toolbar/inline-size] [&>*]:pointer-events-auto",
-            "data-workspace-toolbar": "layout",
-            onkeydown: stop_space_pan,
-            div { class: "pointer-events-none! absolute inset-x-3 top-3 max-[760px]:inset-x-2 max-[760px]:top-2",
-                if !assembly_3d {
-                    LayoutCommandPill {
-                        command_label: "Layout commands".to_owned(),
-                        menu_owner_key: format!("{owner:?}"),
-                        open_menu: layout_state.command_menu(),
-                        transform: ctx.transform.clone(),
-                        align: ctx.layout_align.clone(),
-                        selection_kind: layout_state.selection_kind()(),
-                        snap_settings: layout_state.snap_settings(),
-                        on_selection_kind: ctx.on_selection_kind,
-                        on_snap_intent: ctx.on_snap_intent,
-                        has_selection_context,
-                        show_relationships: true,
-                        on_show_relationships: ctx.on_show_relationships,
-                        snap_in_dock: true,
+        div { class: "layout-toolbar-controls", role: "group", aria_label: "Canvas visibility",
+            for layer in ["Keys", "Components", "Keycaps", "Footprints", "Board"] {
+                {
+                    let visible = !hidden.read().contains(layer)
+                        && (layer != "Footprints" || footprints());
+                    rsx! {
+                        button {
+                            key: "{layer}",
+                            r#type: "button", class: "layout-toolbar-control", aria_pressed: visible,
+                            onclick: move |_| {
+                                if layer == "Footprints" {
+                                    if !visible && hidden.peek().contains(layer) {
+                                        hidden.write().remove(layer);
+                                    }
+                                    footprints.set(!visible);
+                                } else if visible {
+                                    hidden.write().insert(layer.to_owned());
+                                } else {
+                                    hidden.write().remove(layer);
+                                }
+                            },
+                            "{layer}"
+                        }
                     }
                 }
+            }
+            button {
+                r#type: "button", class: "layout-toolbar-control", aria_pressed: handles_visible,
+                onclick: move |_| handles.set(!handles_visible),
+                "Canvas handles"
             }
         }
     }
@@ -915,11 +933,15 @@ fn use_layout_view(
         properties_available,
         Workspace::Layout,
     );
-    let mut footprints = store.layers.footprints;
-    let on_toggle_footprints = use_callback(move |()| footprints.set(!footprints()));
-    let on_show_relationships = {
+    let on_open_inspector = {
+        let inspector_settings = panels.inspector;
+        let mut objects_open = store.panels.objects_open;
         let mut inspect_open = inspect_open;
-        use_callback(move |()| inspect_open.set(true))
+        use_callback(move |()| {
+            pin_inspector_on_desktop(inspector_settings);
+            objects_open.set(false);
+            inspect_open.set(true);
+        })
     };
     let on_view_mode = {
         let runtime = runtime.clone();
@@ -1055,10 +1077,9 @@ fn use_layout_view(
         canvas_aria_label,
         transform,
         on_view_mode,
-        on_toggle_footprints,
         on_selection_kind,
         on_snap_intent: toolbar.on_snap_intent,
-        on_show_relationships,
+        on_open_inspector,
         on_component_inspector_action,
         on_companion_placement_action,
     }
@@ -1168,45 +1189,6 @@ fn build_layout_keyboard_handlers(
     (keyboard, key_up)
 }
 
-fn use_view_commands(
-    on_layout_view_mode: EventHandler<bool>,
-    toggle_footprints: EventHandler<()>,
-    layout_state: LayoutWorkspaceState,
-    mut objects_open: Signal<bool>,
-    mut inspect_open: Signal<bool>,
-    mut objects_panel_settings: Signal<PanelSettings>,
-) -> Vec<Command> {
-    let on_2d = use_callback(move |()| on_layout_view_mode.call(false));
-    let on_3d = use_callback(move |()| on_layout_view_mode.call(true));
-    let mut add_open = layout_state.add_object_menu_open();
-    let on_add_object = use_callback(move |()| {
-        if is_compact_viewport() {
-            inspect_open.set(false);
-            objects_open.set(true);
-        } else {
-            let mut current = objects_panel_settings();
-            current.mode = PanelMode::Pinned;
-            objects_panel_settings.set(current);
-        }
-        add_open.set(true);
-    });
-    [
-        ("View", "2D", on_2d),
-        ("View", "3D assembly", on_3d),
-        ("View", "Footprints", toggle_footprints),
-        ("Current Workspace", "Add object", on_add_object),
-    ]
-    .into_iter()
-    .map(|(group, label, on_select)| Command {
-        group,
-        label: label.into(),
-        reason: None,
-        hint: None,
-        on_select,
-    })
-    .collect()
-}
-
 fn canvas_layers() -> Element {
     rsx! {
         CanvasLayers {
@@ -1215,21 +1197,6 @@ fn canvas_layers() -> Element {
             trigger_id: String::from("m1-layers-trigger"),
             list_id: String::from("m1-layers-list"),
             groups: layout_groups(),
-        }
-    }
-}
-
-fn snap_dock(
-    layout_state: LayoutWorkspaceState,
-    layout_snap_intent: EventHandler<LayoutSnapIntent>,
-) -> Element {
-    rsx! {
-        objects::LayoutSnapDock {
-            settings: layout_state.snap_settings().read().clone(),
-            open_menu: layout_state.command_menu(),
-            on_snap_intent: layout_snap_intent,
-            handles_visible: layout_state.transform_handles()(),
-            on_toggle_handles: EventHandler::new(move |visible| layout_state.transform_handles().set(visible)),
         }
     }
 }
