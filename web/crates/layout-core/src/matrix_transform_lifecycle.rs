@@ -1,6 +1,6 @@
 //! Private transform selection-retention policy, shared by the mounted controller
 //! and native regressions. Draft merging remains field-local in the inspector.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 use boardstudio_application::SnapshotToken;
 
 #[derive(Default)]
@@ -154,7 +154,7 @@ impl<K: Clone + PartialEq> SelectionRetention<K> {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod selection_retention_tests {
     use super::*;
     use boardstudio_application::{MatrixCellSelection, Resolution, Scope, SelectionMode};

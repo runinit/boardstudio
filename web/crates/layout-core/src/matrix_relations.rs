@@ -629,5 +629,5 @@ fn mm(value: f64) -> String {
     text.replacen('-', "\u{2212}", 1)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests;

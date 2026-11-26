@@ -196,7 +196,7 @@ pub fn MatrixInspector(matrix: MatrixInspectorHandle) -> Element {
     let mut preset_draft = use_signal(|| preset.unwrap_or(MatrixPreset::MxSolder));
     let mut orientation_draft = use_signal(|| orientation.unwrap_or(SwitchOrientation::South));
     use_hook(move || {
-        wasm_bindgen_futures::spawn_local(async move {
+        spawn(async move {
             if let Ok(definitions) = crate::presentation::parts::load_matrix_templates(false).await
             {
                 let _ = templates.try_write().map(|mut slot| *slot = definitions);
@@ -342,7 +342,7 @@ pub fn MatrixInspector(matrix: MatrixInspectorHandle) -> Element {
                     move |_| {
                         let (runtime, matrix_id, board_id) = (runtime.clone(), matrix_id.clone(), board_id.clone());
                         busy.set(true);
-                        wasm_bindgen_futures::spawn_local(async move {
+                        spawn(async move {
                             let result = apply_preset(&runtime, &matrix_id, &board_id, *preset_draft.peek(), *orientation_draft.peek()).await;
                             let _ = busy.try_write().map(|mut slot| *slot = false);
                             let _ = error.try_write().map(|mut slot| *slot = result.err());
@@ -354,7 +354,7 @@ pub fn MatrixInspector(matrix: MatrixInspectorHandle) -> Element {
                     move |_| {
                         let (runtime, matrix_id, Some(scope)) = (runtime.clone(), matrix_id.clone(), scope.clone()) else { return };
                         busy.set(true);
-                        wasm_bindgen_futures::spawn_local(async move {
+                        spawn(async move {
                             let result = duplicate_variant(runtime.clone(), &scope, &matrix_id, *preset_draft.peek(), *orientation_draft.peek()).await;
                             let _ = busy.try_write().map(|mut slot| *slot = false);
                             if let Err(message) = result { runtime.report(message); }

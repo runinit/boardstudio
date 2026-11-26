@@ -91,6 +91,29 @@ where
     }
 }
 
+/// Target element behind a Dioxus event; `None` when unavailable or not an element.
+pub fn event_target<T>(event: &dioxus::prelude::Event<T>) -> Option<Element>
+where
+    T: dioxus_web::WebEventExt + 'static,
+    T::WebEvent: wasm_bindgen::JsCast,
+{
+    let raw = event.data().try_as_web_event()?;
+    let base: &web_sys::Event = raw.unchecked_ref();
+    base.target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .map(Element::from)
+}
+
+/// Freshly focused element behind a Dioxus focus event; `None` when it is not
+/// an element.
+pub fn focus_related_target(event: &dioxus::prelude::FocusEvent) -> Option<Element> {
+    use dioxus_web::WebEventExt;
+    let raw: web_sys::FocusEvent = event.data().try_as_web_event()?;
+    raw.related_target()
+        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        .map(Element::from)
+}
+
 pub fn try_capture_pointer(element: &Element, pointer_id: i32) -> Result<(), String> {
     element.0.set_pointer_capture(pointer_id).map_err(js_error)
 }
@@ -122,6 +145,14 @@ pub fn focus_prevent_scroll(element: &Element) {
         let _ = html.focus_with_options(&options);
     } else if let Some(svg) = element.0.dyn_ref::<web_sys::SvgElement>() {
         let _ = svg.focus_with_options(&options);
+    }
+}
+
+pub fn blur(element: &Element) {
+    if let Some(html) = element.0.dyn_ref::<web_sys::HtmlElement>() {
+        let _ = html.blur();
+    } else if let Some(svg) = element.0.dyn_ref::<web_sys::SvgElement>() {
+        let _ = svg.blur();
     }
 }
 
@@ -234,6 +265,11 @@ pub fn closest(element: &Element, selector: &str) -> Option<Element> {
         .ok()
         .flatten()
         .map(Element::from)
+}
+
+/// Whether the element matches `selector`; `false` when the query is rejected.
+pub fn matches(element: &Element, selector: &str) -> bool {
+    element.0.matches(selector).unwrap_or(false)
 }
 
 pub fn owner_active_element(element: &Element) -> Option<Element> {
@@ -450,6 +486,10 @@ pub fn capture_pointer(element: &Element, pointer_id: i32) {
 
 pub fn release_pointer(element: &Element, pointer_id: i32) {
     let _ = element.0.release_pointer_capture(pointer_id);
+}
+
+pub fn has_pointer_capture(element: &Element, pointer_id: i32) -> bool {
+    element.0.has_pointer_capture(pointer_id)
 }
 
 /// Stop propagation on an already-downcast raw event. UI code with a Dioxus

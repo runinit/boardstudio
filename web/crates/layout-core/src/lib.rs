@@ -10,13 +10,13 @@ pub mod companion_placement;
 pub mod component_inspector;
 pub use component_inspector::layout_component_edits;
 pub mod component_offset;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod constraint_edit_tests;
 #[cfg(test)]
 mod engine_test_support;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod inspector_fixture;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod inspector_projection_tests;
 pub mod inspector_types;
 pub mod interaction;

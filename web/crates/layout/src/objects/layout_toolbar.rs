@@ -8,6 +8,7 @@ pub use boardstudio_web_layout_core::layout_toolbar_logic::{
 };
 use boardstudio_web_ui_model::Workspace;
 pub use boardstudio_web_ui_model::state::{LayoutSnapSettings, TreeCellAnchor};
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, ToggleField};
 use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonVariant},
@@ -24,9 +25,6 @@ use boardstudio_web_ui_shared::ui::{
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
 };
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
-use wasm_bindgen::JsCast;
-use web_sys::HtmlElement;
 
 pub use super::workspace_state::LayoutCommandMenu;
 pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
@@ -71,40 +69,29 @@ fn popup_header(
     }
 }
 
-fn doc() -> Option<web_sys::Document> {
-    web_sys::window().and_then(|w| w.document())
-}
-
 fn restore_layout_command_focus(menu: LayoutCommandMenu) {
-    let Some(doc) = doc() else { return };
     let target = (menu == LayoutCommandMenu::Select)
-        .then(|| {
-            doc.query_selector(".layout-scope-trigger[aria-pressed='true']")
-                .ok()
-                .flatten()
-        })
+        .then(|| dom::query(".layout-scope-trigger[aria-pressed='true']"))
         .flatten()
-        .or_else(|| doc.get_element_by_id(menu.meta().1));
-    if let Some(el) = target.and_then(|e| e.dyn_into::<HtmlElement>().ok()) {
-        let _ = el.focus();
+        .or_else(|| dom::get_element_by_id(menu.meta().1));
+    if let Some(el) = target {
+        dom::focus(&el);
     }
 }
 
 fn focus_layout_popup(id: &str) {
-    let Some(el) = doc().and_then(|d| d.get_element_by_id(id)) else {
+    let Some(el) = dom::get_element_by_id(id) else {
         return;
     };
-    if el.get_attribute("data-state").as_deref() != Some("open") || el.has_attribute("inert") {
+    if dom::get_attribute(&el, "data-state").as_deref() != Some("open")
+        || dom::has_attribute(&el, "inert")
+    {
         return;
     }
     let sel = "input:not(:disabled), [data-slot=select-trigger]:not(:disabled), [data-slot=toolbar-button]:not(:disabled)";
-    let ctrl = el
-        .query_selector(sel)
-        .ok()
-        .flatten()
-        .or_else(|| el.query_selector("button:not(:disabled)").ok().flatten());
-    if let Some(el) = ctrl.as_ref().and_then(|c| c.dyn_ref::<HtmlElement>()) {
-        let _ = el.focus();
+    let ctrl = dom::query_in(&el, sel).or_else(|| dom::query_in(&el, "button:not(:disabled)"));
+    if let Some(ctrl) = ctrl {
+        dom::focus(&ctrl);
     }
 }
 
@@ -113,13 +100,11 @@ fn dismiss_layout_popup(
     menu: LayoutCommandMenu,
     id: &str,
 ) {
-    let restore = doc().is_some_and(|d| {
-        let active = d.active_element();
-        active.is_none()
-            || active == d.body().map(Into::into)
-            || d.get_element_by_id(id)
-                .is_some_and(|c| c.contains(active.as_ref().map(|e| e.as_ref())))
-    });
+    let active = dom::document_active_element();
+    let restore = active.is_none()
+        || active == dom::body()
+        || dom::get_element_by_id(id)
+            .is_some_and(|c| active.as_ref().is_some_and(|a| dom::contains(&c, a)));
     if restore {
         close_layout_command_menu(open_menu, menu);
     } else {
@@ -245,16 +230,15 @@ pub fn LayoutCommandPill(
         div { id: "m1-layout-command-pill", class: "layout-toolbar-strips", role: "group", aria_label: "{command_label}",
             onkeydown: move |event: KeyboardEvent| {
                 if event.key().to_string() == " "
-                    && let Some(raw) = event.data().try_as_web_event()
-                    && raw.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).is_some_and(|t| {
-                        t.id() == "m1-layout-snap-trigger" || (t.tag_name() == "BUTTON"
-                            && t.closest("#m1-layout-command-pill").ok().flatten().is_some()
-                            && t.matches(".layout-scope-trigger, .layout-action-control, .layout-geometry-control, .layout-popup-close, .layout-menu-actions [data-slot=popover-trigger], .layout-menu-actions [data-slot=dropdown-menu-trigger], .layout-scope-popup [data-slot=button], .layout-settings-popup [data-slot=button], .layout-settings-popup [data-slot=checkbox][aria-label='Geometry snap'], .layout-settings-popup [data-slot=checkbox][aria-label='Envelope gap']").unwrap_or(false))
+                    && dom::event_target(&event).is_some_and(|t| {
+                        dom::id(&t) == "m1-layout-snap-trigger" || (dom::tag_name(&t) == "BUTTON"
+                            && dom::closest(&t, "#m1-layout-command-pill").is_some()
+                            && dom::matches(&t, ".layout-scope-trigger, .layout-action-control, .layout-geometry-control, .layout-popup-close, .layout-menu-actions [data-slot=popover-trigger], .layout-menu-actions [data-slot=dropdown-menu-trigger], .layout-scope-popup [data-slot=button], .layout-settings-popup [data-slot=button], .layout-settings-popup [data-slot=checkbox][aria-label='Geometry snap'], .layout-settings-popup [data-slot=checkbox][aria-label='Envelope gap']"))
                     })
                 {
                     // Native control activation must not become the canvas's Space-pan shortcut.
                     event.stop_propagation();
-                    raw.stop_propagation();
+                    dom::raw_stop_propagation(&event);
                 }
             },
             div { class: "layout-scope-strip",

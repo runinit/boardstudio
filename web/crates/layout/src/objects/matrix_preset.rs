@@ -10,6 +10,7 @@ pub use boardstudio_web_layout_core::matrix_preset_logic::{
     MatrixPreset, SwitchOrientation, is_reversible, matrix_preset, matrix_with_preset,
     missing_definitions, switch_choices,
 };
+use boardstudio_web_runtime::platform;
 use std::rc::Rc;
 
 struct Prepared {
@@ -121,7 +122,7 @@ async fn wait_saved(
             }
             return Ok(accepted);
         }
-        gloo_timers::future::TimeoutFuture::new(25).await;
+        platform::sleep(25).await;
     }
     Err("The project operation did not settle.".into())
 }

@@ -2,6 +2,7 @@
 use super::layout_rail::LayoutTransformTool;
 use super::layout_toolbar::{LayoutCommandMenu, close_layout_command_menu};
 use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::ui::{
     callout::Callout,
     dropdown_menu::{DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger},
@@ -10,7 +11,6 @@ use boardstudio_web_ui_shared::ui::{
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
 };
 use dioxus::prelude::*;
-use wasm_bindgen::JsCast;
 
 /// What the Transform menu and the contextual strip need from the workspace.
 #[derive(Clone, PartialEq)]
@@ -352,36 +352,18 @@ fn LayoutContextToolButton(
     }
 }
 
-fn focus_empty_transform_menu(content: &web_sys::Element) {
-    let Some(document) = content.owner_document() else {
-        return;
-    };
-    let rect = content.get_bounding_client_rect();
-    if document
-        .get_element_by_id("m1-layout-transform-menu")
-        .as_ref()
-        == Some(content)
-        && content.is_connected()
-        && content.get_attribute("data-state").as_deref() == Some("open")
-        && content
-            .closest("[hidden], [inert], [aria-hidden=true]")
-            .ok()
-            .flatten()
-            .is_none()
-        && rect.width() > 0.0
-        && rect.height() > 0.0
-        && document
-            .default_view()
-            .and_then(|window| window.get_computed_style(content).ok().flatten())
-            .is_some_and(|style| style.get_property_value("visibility").as_deref() == Ok("visible"))
-        && content
-            .query_selector("[role^=menuitem]:not([aria-disabled=true])")
-            .ok()
-            .flatten()
-            .is_none()
-        && let Some(content) = content.dyn_ref::<web_sys::HtmlElement>()
+fn focus_empty_transform_menu(content: &dom::Element) {
+    let rect = dom::client_rect(content).unwrap_or((0.0, 0.0, 0.0, 0.0));
+    if dom::get_element_by_id("m1-layout-transform-menu").as_ref() == Some(content)
+        && dom::is_connected(content)
+        && dom::get_attribute(content, "data-state").as_deref() == Some("open")
+        && dom::closest(content, "[hidden], [inert], [aria-hidden=true]").is_none()
+        && rect.2 > 0.0
+        && rect.3 > 0.0
+        && dom::is_visible(content)
+        && dom::query_in(content, "[role^=menuitem]:not([aria-disabled=true])").is_none()
     {
-        let _ = content.focus();
+        dom::focus(content);
     }
 }
 
@@ -393,19 +375,15 @@ pub fn LayoutTransformToolbar(
 ) -> Element {
     use_effect(move || {
         if open_menu() == Some(LayoutCommandMenu::Transform)
-            && let Some(content) = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.get_element_by_id("m1-layout-transform-menu"))
+            && let Some(content) = dom::get_element_by_id("m1-layout-transform-menu")
         {
             focus_empty_transform_menu(&content);
         }
     });
     let on_menu_item_mounted = move |event: MountedEvent| {
         if open_menu() == Some(LayoutCommandMenu::Transform)
-            && let Some(content) = event
-                .data()
-                .downcast::<web_sys::Element>()
-                .and_then(|item| item.closest("#m1-layout-transform-menu").ok().flatten())
+            && let Some(content) = dom::mounted_element(&event.data())
+                .and_then(|item| dom::closest(&item, "#m1-layout-transform-menu"))
         {
             focus_empty_transform_menu(&content);
         }

@@ -12,9 +12,73 @@ pub use boardstudio_web_layout_core::interaction::{
 use boardstudio_web_layout_core::outline_snapping;
 use boardstudio_web_ui_model::selection::ScopedDrag;
 use boardstudio_web_ui_model::transform_feedback::FeedbackDelta;
+use boardstudio_web_ui_shared::dom;
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use std::rc::Rc;
-use web_sys::PointerEvent;
+
+/// Platform-neutral pointer sample derived from a Dioxus pointer event.
+/// Accessors mirror the raw pointer-event surface gesture code used.
+#[derive(Clone, Copy, Debug)]
+pub struct PointerSample {
+    pointer_id: i32,
+    client: (f64, f64),
+    button: i16,
+    control: bool,
+    shift: bool,
+    alt: bool,
+    meta: bool,
+}
+
+impl PointerSample {
+    pub fn from_event(event: &PointerEvent) -> Self {
+        let point = event.client_coordinates();
+        let modifiers = event.modifiers();
+        Self {
+            pointer_id: event.pointer_id(),
+            client: (point.x, point.y),
+            button: event
+                .trigger_button()
+                .map_or(-1, MouseButton::into_web_code),
+            control: modifiers.ctrl(),
+            shift: modifiers.shift(),
+            alt: modifiers.alt(),
+            meta: modifiers.meta(),
+        }
+    }
+
+    pub fn pointer_id(&self) -> i32 {
+        self.pointer_id
+    }
+
+    pub fn client_x(&self) -> i32 {
+        self.client.0 as i32
+    }
+
+    pub fn client_y(&self) -> i32 {
+        self.client.1 as i32
+    }
+
+    pub fn button(&self) -> i16 {
+        self.button
+    }
+
+    pub fn ctrl_key(&self) -> bool {
+        self.control
+    }
+
+    pub fn shift_key(&self) -> bool {
+        self.shift
+    }
+
+    pub fn alt_key(&self) -> bool {
+        self.alt
+    }
+
+    pub fn meta_key(&self) -> bool {
+        self.meta
+    }
+}
 
 type PointerGesture = Rc<dyn Fn(&PointerEvent, bool)>;
 
@@ -173,8 +237,8 @@ impl LayoutInteraction {
         client: (f64, f64),
         control: bool,
         seed: GestureSeed,
-        capture: &web_sys::SvgElement,
-        focus: Option<&web_sys::SvgElement>,
+        capture: &dom::SvgElement,
+        focus: Option<&dom::Element>,
     ) -> bool {
         // Modifiers can be stale when callers stop propagation before workbench handlers see them.
         self.sync_control(control);
@@ -188,11 +252,15 @@ impl LayoutInteraction {
         {
             return false;
         }
-        if capture.set_pointer_capture(id).is_err() {
+        let handle = dom::Element::from(capture.clone());
+        if dom::try_capture_pointer(&handle, id).is_err() {
             self.end(mode);
             return false;
         }
-        focus_svg(focus.unwrap_or(capture));
+        match focus {
+            Some(target) => dom::focus_prevent_scroll(target),
+            None => dom::focus_prevent_scroll(&handle),
+        }
         true
     }
 
@@ -258,11 +326,11 @@ impl LayoutInteraction {
     }
 
     /// Captured rail and outline input is delivered by the mounted SVG.
-    pub fn route_pointer(self, pointer: &PointerEvent, released: bool) -> bool {
+    pub fn route_pointer(self, event: &PointerEvent, released: bool) -> bool {
         let gesture = self.gesture.peek().clone();
         let Some(gesture) = gesture else { return false };
-        if self.pointer() == Some(pointer.pointer_id()) {
-            gesture(pointer, released);
+        if self.pointer() == Some(event.pointer_id()) {
+            gesture(event, released);
         }
         true
     }
@@ -308,21 +376,20 @@ impl LayoutInteraction {
     }
 }
 
-pub fn client_point(pointer: &web_sys::PointerEvent) -> (f64, f64) {
-    (f64::from(pointer.client_x()), f64::from(pointer.client_y()))
+pub fn client_point(sample: &PointerSample) -> (f64, f64) {
+    sample.client
 }
 
-pub fn focus_svg(surface: &web_sys::SvgElement) {
-    let options = web_sys::FocusOptions::new();
-    options.set_prevent_scroll(true);
-    let _ = surface.focus_with_options(&options);
+pub fn focus_svg(surface: &dom::SvgElement) {
+    dom::focus_prevent_scroll(&dom::Element::from(surface.clone()));
 }
 
-pub fn release_capture(surface: &std::cell::RefCell<Option<web_sys::SvgElement>>, pointer_id: i32) {
-    if let Some(capture) = surface.borrow().as_ref()
-        && capture.has_pointer_capture(pointer_id)
-    {
-        let _ = capture.release_pointer_capture(pointer_id);
+pub fn release_capture(surface: &std::cell::RefCell<Option<dom::SvgElement>>, pointer_id: i32) {
+    if let Some(capture) = surface.borrow().as_ref() {
+        let handle = dom::Element::from(capture.clone());
+        if dom::has_pointer_capture(&handle, pointer_id) {
+            dom::release_pointer(&handle, pointer_id);
+        }
     }
 }
 

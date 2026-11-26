@@ -34,6 +34,10 @@ pub fn capture_pointer(_element: &Element, _pointer_id: i32) {}
 
 pub fn release_pointer(_element: &Element, _pointer_id: i32) {}
 
+pub fn has_pointer_capture(_element: &Element, _pointer_id: i32) -> bool {
+    false
+}
+
 pub fn try_capture_pointer(_element: &Element, _pointer_id: i32) -> Result<(), String> {
     Ok(())
 }
@@ -52,6 +56,16 @@ pub fn raw_stop_propagation_event<T>(_: &dioxus::prelude::Event<T>) {}
 /// No-op natively; the wasm backend downcasts the raw event.
 pub fn raw_prevent_default_event<T>(_: &dioxus::prelude::Event<T>) {}
 
+/// No target natively; always `None`.
+pub fn event_target<T>(_: &dioxus::prelude::Event<T>) -> Option<Element> {
+    None
+}
+
+/// No focus natively; always `None`.
+pub fn focus_related_target(_: &dioxus::prelude::FocusEvent) -> Option<Element> {
+    None
+}
+
 /// No mount data natively; always `None`.
 pub fn mounted_element(_data: &dioxus::prelude::MountedData) -> Option<Element> {
     None
@@ -65,6 +79,8 @@ pub fn mounted_svg_element(_data: &dioxus::prelude::MountedData) -> Option<SvgEl
 pub fn focus(_element: &Element) {}
 
 pub fn focus_prevent_scroll(_element: &Element) {}
+
+pub fn blur(_element: &Element) {}
 
 pub fn click(_element: &Element) {}
 
@@ -126,6 +142,10 @@ pub fn is_connected(_element: &Element) -> bool {
 
 pub fn closest(_element: &Element, _selector: &str) -> Option<Element> {
     None
+}
+
+pub fn matches(_element: &Element, _selector: &str) -> bool {
+    false
 }
 
 pub fn owner_active_element(_element: &Element) -> Option<Element> {

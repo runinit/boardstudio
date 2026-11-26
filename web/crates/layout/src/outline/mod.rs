@@ -9,43 +9,32 @@ pub use boardstudio_web_layout_core::outline::{
     outline_state, outline_version, target_ids, version_geometry,
 };
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) mod inspector;
-#[cfg(target_arch = "wasm32")]
 pub(crate) mod overlays;
 
-#[cfg(target_arch = "wasm32")]
 pub use inspector::OutlineVersionInspector;
-#[cfg(target_arch = "wasm32")]
 pub use overlays::{OutlineDraftCanvasOverlay, OutlinePointCanvasOverlay, OutlineRuntimeHandle};
 
-#[cfg(target_arch = "wasm32")]
 #[allow(unused_imports)]
 // Child presentation modules import these shared layout modules through `super::*`.
 pub(crate) use crate::{coordinates, objects, selection};
 
-#[cfg(target_arch = "wasm32")]
 use crate::{
     outline_settings::{OutlineEdit, envelope_margin, generated_feature, generated_settings},
     runtime::Runtime,
 };
-#[cfg(target_arch = "wasm32")]
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
 };
-#[cfg(target_arch = "wasm32")]
 use boardstudio_model::model::{
     Contour, EditOperation, OutlineConnection, OutlineFeature, OutlineGap, OutlineRepairSettings,
     OutlineSettings, Part, Vec2,
 };
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_model::Workspace;
-#[cfg(target_arch = "wasm32")]
+use boardstudio_web_ui_shared::dom;
 use dioxus::prelude::*;
-#[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct OutlineVersionUi {
     pub feedback: Option<OutlineFeedback>,
@@ -53,7 +42,6 @@ pub struct OutlineVersionUi {
     pub version_name_failure: Option<String>,
 }
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, Default, PartialEq)]
 pub struct OutlineCanvasUi {
     pub selected_point: usize,
@@ -62,7 +50,6 @@ pub struct OutlineCanvasUi {
     pub selected_connection_id: Option<String>,
 }
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy, PartialEq)]
 pub struct OutlineUiState {
     pub editing_points: Signal<bool>,
@@ -71,7 +58,6 @@ pub struct OutlineUiState {
     pub canvas_ui: Signal<OutlineCanvasUi>,
 }
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, PartialEq)]
 pub struct OutlineSession {
     pub runtime: OutlineRuntimeHandle,
@@ -89,7 +75,6 @@ pub struct OutlineSession {
     pub(super) generation: u64,
 }
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, PartialEq)]
 pub struct OutlineVersionsView {
     pub version_name: String,
@@ -98,7 +83,6 @@ pub struct OutlineVersionsView {
     pub versions: Vec<OutlineVersionChoice>,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl OutlineVersionsView {
     pub fn has_linked_active_version(&self) -> bool {
         self.active_version_id.as_ref().is_some_and(|vid| {
@@ -109,7 +93,6 @@ impl OutlineVersionsView {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, PartialEq)]
 pub struct OutlineGeometryData {
     pub contours: Vec<Contour>,
@@ -121,7 +104,6 @@ pub struct OutlineGeometryData {
     pub(super) outline_parts: Vec<Part>,
 }
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, PartialEq)]
 pub struct OutlineSettingsData {
     pub settings: OutlineSettings,
@@ -131,7 +113,6 @@ pub struct OutlineSettingsData {
     pub gaps: Vec<OutlineGap>,
 }
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, PartialEq)]
 pub struct OutlineInspectorData {
     pub session: OutlineSession,
@@ -140,7 +121,6 @@ pub struct OutlineInspectorData {
     pub settings: OutlineSettingsData,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl OutlineSession {
     pub fn canvas_edit_key(&self, active_version_id: Option<&str>) -> String {
         format!(
@@ -177,7 +157,6 @@ impl OutlineSession {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn outline_action_is_current(
     action: &OutlineAction,
     runtime: &Runtime,
@@ -191,7 +170,6 @@ pub fn outline_action_is_current(
     )
 }
 
-#[cfg(target_arch = "wasm32")]
 fn board_id_for_context(context: &crate::objects::TreeContext) -> Option<&str> {
     match context {
         crate::objects::TreeContext::Outline { board_id }
@@ -200,7 +178,6 @@ fn board_id_for_context(context: &crate::objects::TreeContext) -> Option<&str> {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn use_outline_state(
     runtime: &Rc<Runtime>,
     selected_context: Signal<Option<crate::objects::ScopedTreeContext>>,
@@ -269,7 +246,6 @@ pub fn use_outline_state(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn project_outline_inspector(
     runtime: &Rc<Runtime>,
     ui: OutlineUiState,
@@ -429,7 +405,6 @@ pub fn project_outline_inspector(
     })
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn focus_outline_gap(
     runtime: &Rc<Runtime>,
     snapshot: &AcceptedSnapshot,
@@ -443,16 +418,15 @@ pub fn focus_outline_gap(
     ) else {
         return;
     };
-    let size = web_sys::window().and_then(|w| w.document())
-        .and_then(|d| d.query_selector("[role='group'][aria-label^='Keyboard layout;'], [role='group'][aria-label^='Matrix placement canvas.']").ok().flatten())
-        .map(|s| { let b = s.get_bounding_client_rect(); (b.width().max(1.0), b.height().max(1.0)) })
+    let size = dom::query("[role='group'][aria-label^='Keyboard layout;'], [role='group'][aria-label^='Matrix placement canvas.']")
+        .and_then(|s| dom::client_rect(&s))
+        .map(|(_, _, w, h)| (w.max(1.0), h.max(1.0)))
         .unwrap_or((800.0, 600.0));
     if let Some((center, zoom)) = gap_focus_camera(snapshot, board_id, gap_id, size, bounds) {
         let _ = runtime.set_camera(center, zoom);
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn record_outline_error(
     ui: OutlineUiState,
     action: &OutlineAction,
@@ -473,7 +447,6 @@ fn record_outline_error(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn preview_outline_perimeter(
     runtime: &Rc<Runtime>,
     ui: OutlineUiState,
@@ -503,7 +476,6 @@ pub fn preview_outline_perimeter(
     Some(operation)
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn commit_outline_action(
     runtime: &Rc<Runtime>,
     ui: OutlineUiState,

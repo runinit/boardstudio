@@ -1,122 +1,82 @@
-#[cfg(target_arch = "wasm32")]
 use crate::runtime::Runtime;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_layout_core::mirror_links;
-#[cfg(target_arch = "wasm32")]
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::objects_tree::SharedObjectsTree;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonVariant},
     collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     icons::ChevronDown,
     item::Item,
 };
-#[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
-#[cfg(target_arch = "wasm32")]
 use existing_half::use_existing_half;
-#[cfg(target_arch = "wasm32")]
 use std::{collections::BTreeSet, rc::Rc};
 
-#[cfg(target_arch = "wasm32")]
 mod add_matrix_surface;
-#[cfg(target_arch = "wasm32")]
 mod existing_half;
-#[cfg(target_arch = "wasm32")]
 mod keycap_size;
-#[cfg(target_arch = "wasm32")]
 mod layout_align;
-#[cfg(target_arch = "wasm32")]
 mod layout_anchor_pick;
-#[cfg(target_arch = "wasm32")]
 mod layout_rail;
-#[cfg(target_arch = "wasm32")]
 mod layout_rail_chrome;
-#[cfg(target_arch = "wasm32")]
 mod layout_rail_menu;
 mod workspace_state;
 pub use workspace_state::{
     ComponentInspectorDraftEntry, ComponentInspectorDraftOwner, ComponentInspectorDrafts,
     LayoutInspectorTab, LayoutWorkspaceState, use_layout_workspace_state,
 };
-#[cfg(target_arch = "wasm32")]
 mod layout_toolbar;
-#[cfg(target_arch = "wasm32")]
 mod matrix_inspector;
-#[cfg(any(target_arch = "wasm32", test))]
 mod matrix_preparation;
-#[cfg(target_arch = "wasm32")]
 mod matrix_preset;
-#[cfg(target_arch = "wasm32")]
 mod matrix_setup;
-#[cfg(any(target_arch = "wasm32", test))]
 mod matrix_setup_controller;
-#[cfg(target_arch = "wasm32")]
 mod matrix_setup_fields;
-#[cfg(target_arch = "wasm32")]
 mod matrix_transform;
-#[cfg(target_arch = "wasm32")]
 mod mirrored_pair;
-#[cfg(target_arch = "wasm32")]
 pub use add_matrix_surface::{AddMatrixMode, AddMatrixSurface};
 pub use boardstudio_web_layout_core::layout_rail_tool::transform_tools;
 pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 use boardstudio_web_ui_model::tree;
-#[cfg(target_arch = "wasm32")]
 pub use existing_half::{ExistingHalfController, ExistingHalfSetup};
-#[cfg(target_arch = "wasm32")]
 pub use keycap_size::{KeySizeControls, KeySizeState, use_key_size};
-#[cfg(target_arch = "wasm32")]
 pub use layout_align::{AlignCommand, AlignReference, LayoutAlignState, use_canvas_align};
-#[cfg(target_arch = "wasm32")]
 pub use layout_anchor_pick::{AnchorPickOwner, LayoutAnchorPickOverlay};
-#[cfg(target_arch = "wasm32")]
 pub use layout_rail::{
     LayoutRailOverlay, LayoutTransformRuntime, LayoutTransformTool, RailTarget, ToolActivation,
     activate_transform_tool,
 };
-#[cfg(target_arch = "wasm32")]
 pub use layout_rail_menu::{
     LayoutContextActionToolbar, LayoutTransformActions, LayoutTransformToolbar,
 };
-#[cfg(target_arch = "wasm32")]
 pub use layout_toolbar::{
     GestureSnapInputs, LayoutCanvasGridStyle, LayoutCommandMenu, LayoutCommandPill, LayoutSnapDock,
     LayoutSnapIntent, LayoutSnapSettings, TreeCellAnchor, context_for_selection_kind,
     gesture_snap_inputs, layout_canvas_grid_style, snap_label as layout_snap_label,
 };
-#[cfg(target_arch = "wasm32")]
 pub use matrix_inspector::{MatrixInspector, MatrixInspectorHandle, use_matrix_inspector};
-#[cfg(target_arch = "wasm32")]
 pub use matrix_preset::{
     MatrixPreset, SwitchOrientation as MatrixSwitchOrientation, matrix_with_preset,
 };
-#[cfg(target_arch = "wasm32")]
 pub use matrix_setup::{
     MatrixPlacementInput, MatrixPlacementMove, MatrixPlacementSession, MatrixPlacementSource,
     MatrixSetup, MatrixSetupController, MatrixSetupCreateRequest, MatrixSetupOwner,
     MatrixSetupProjection, use_matrix_placement,
 };
-#[cfg(target_arch = "wasm32")]
 pub use matrix_setup_controller::use_matrix_setup;
-#[cfg(target_arch = "wasm32")]
 pub use matrix_transform::{
     DepartureControl, MatrixTransformController, MatrixTransformInspector,
     MatrixTransformInspectorOwner, MatrixTransformProjection, SelectionDeleteControl,
     use_workspace_matrix_transform,
 };
-#[cfg(target_arch = "wasm32")]
 pub use mirrored_pair::{
     MirroredPairCanvasOverlay, MirroredPairCreated, MirroredPairMove, MirroredPairSession,
     use_mirrored_pair,
 };
-#[cfg(all(not(target_arch = "wasm32"), test))]
-pub use tree::resolve_selection;
 pub use tree::{ScopedTreeContext, TreeContext};
 
-#[cfg(all(not(target_arch = "wasm32"), test))]
+#[cfg(test)]
 mod test_fixtures {
     use crate::runtime::Runtime;
     use boardstudio_core::model::{Board, ProjectDoc};
@@ -159,7 +119,6 @@ mod test_fixtures {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 impl From<TreeSelectRequest> for super::selection::ContextRequest {
     fn from(request: TreeSelectRequest) -> Self {
         Self {
@@ -170,7 +129,6 @@ impl From<TreeSelectRequest> for super::selection::ContextRequest {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeSelectRequest {
     pub scope: Scope,
@@ -179,25 +137,20 @@ pub struct TreeSelectRequest {
     pub outline_action: Option<super::outline_lifecycle::OutlineAction>,
 }
 
-#[cfg(target_arch = "wasm32")]
 pub use boardstudio_web_ui_model::tree::TreeNudgeRequest;
 
-#[cfg(target_arch = "wasm32")]
 pub fn resolve_selection(model: &ReadModel, context: &TreeContext) -> Option<Vec<String>> {
     tree::resolve_selection(model, context)
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn context_for_part(model: &ReadModel, part_id: &str) -> Option<TreeContext> {
     tree::context_for_part(model, part_id)
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn component_context_for_finding_part(model: &ReadModel, part_id: &str) -> Option<TreeContext> {
     tree::component_context_for_finding_part(model, part_id)
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn context_for_cell(
     model: &ReadModel,
     matrix_id: &str,
@@ -209,7 +162,6 @@ pub fn context_for_cell(
 
 /// The matrix a tree selection belongs to, when it names one. Matrix, row,
 /// column, key and component selections all carry their matrix identity.
-#[cfg(target_arch = "wasm32")]
 pub fn matrix_id_for_context(context: &TreeContext) -> Option<&str> {
     match context {
         TreeContext::Matrix { matrix_id }
@@ -224,15 +176,12 @@ pub fn matrix_id_for_context(context: &TreeContext) -> Option<&str> {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub use boardstudio_web_ui_model::tree::matrix_visible_on_board;
 
-#[cfg(target_arch = "wasm32")]
 pub fn context_label(model: &ReadModel, context: &TreeContext) -> Option<String> {
     tree::context_label(model, context)
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 pub fn Objects(
     selected_context: Signal<Option<ScopedTreeContext>>,
@@ -423,7 +372,6 @@ pub fn Objects(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 fn AddObjectEntry(
     menu_open: bool,
@@ -643,7 +591,6 @@ fn AddObjectEntry(
 
 /// One Add-menu collapsible section: identical trigger/content chrome; only the
 /// title, open state and entries vary.
-#[cfg(target_arch = "wasm32")]
 #[component]
 fn AddMenuSection(
     heading: String,
@@ -668,7 +615,6 @@ fn AddMenuSection(
 
 /// One Add-menu entry: identical Secondary button chrome; only the label, hint,
 /// availability and press action vary.
-#[cfg(target_arch = "wasm32")]
 #[component]
 fn AddMenuEntry(
     label: String,
@@ -694,23 +640,15 @@ fn AddMenuEntry(
 
 /// Keep Space activation on controls from starting canvas pan: native control
 /// activation must not become the canvas's Space-pan shortcut.
-#[cfg(target_arch = "wasm32")]
 pub use boardstudio_web_ui_shared::keyboard::stop_space_pan;
 
-#[cfg(target_arch = "wasm32")]
 fn focus_add_object() {
-    use wasm_bindgen::JsCast;
-    if let Some(element) = web_sys::window()
-        .and_then(|window| window.document())
-        .and_then(|document| document.get_element_by_id("m1-add-object-trigger"))
-        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
-    {
-        let _ = element.focus();
+    if let Some(element) = dom::get_element_by_id("m1-add-object-trigger") {
+        dom::focus(&element);
     }
 }
 
 /// Branch ids a just-created mirrored pair expands.
-#[cfg(target_arch = "wasm32")]
 fn pair_expansion_ids(created: &MirroredPairCreated) -> [String; 4] {
     [
         format!("half:{}", created.left_layout_id),
@@ -724,7 +662,6 @@ fn pair_expansion_ids(created: &MirroredPairCreated) -> [String; 4] {
 /// user just made. Guarded like the selection handler (current session scope
 /// plus current context) so a stale row never publishes; runs in event
 /// callbacks, never during render.
-#[cfg(target_arch = "wasm32")]
 pub fn publish_layout_target(
     runtime: &Runtime,
     layout_target: Option<Signal<Option<String>>>,
@@ -756,5 +693,4 @@ pub fn publish_layout_target(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_model::tree::AcceptedSource;

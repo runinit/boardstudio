@@ -25,7 +25,6 @@ use std::{
     collections::{BTreeSet, HashSet},
     rc::Rc,
 };
-use wasm_bindgen_futures::spawn_local;
 
 mod canvas_overlay;
 pub use canvas_overlay::MirroredPairCanvasOverlay;
@@ -674,7 +673,7 @@ fn start_preview(
         s.status = Some("Preparing mirrored pair definitions…".into());
     }
     let (rt, alive, acc, owner) = (rt.clone(), alive.clone(), snap.clone(), req.owner.clone());
-    spawn_local(async move {
+    spawn(async move {
         let cur = || {
             alive.get()
                 && ui.with(|s| s.open.as_ref() == Some(&owner))

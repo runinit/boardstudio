@@ -19,11 +19,11 @@ use boardstudio_web_ui_shared::ui::checkbox::{Checkbox, CheckboxState};
 use boardstudio_web_ui_shared::ui::label::Label;
 use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
 
+use boardstudio_web_runtime::platform;
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::field::FieldError;
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
-use wasm_bindgen::JsCast;
 
 mod board;
 mod vec2_fields;
@@ -127,8 +127,8 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
                                         let focus_context = selected_context;
                                         let focus_scope = scope.clone();
                                         let focus_board_id = board_id.clone();
-                                        wasm_bindgen_futures::spawn_local(async move {
-                                            gloo_timers::future::TimeoutFuture::new(0).await;
+                                        spawn(async move {
+                                            platform::sleep(0).await;
                                             if !focus_context
                                                 .read()
                                                 .as_ref()
@@ -143,19 +143,11 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
                                             {
                                                 return;
                                             }
-                                            let Some(input) = web_sys::window()
-                                                .and_then(|window| window.document())
-                                                .and_then(|document| {
-                                                    document
-                                                        .query_selector("input[aria-label='Board name']")
-                                                        .ok()
-                                                        .flatten()
-                                                })
-                                                .and_then(|input| input.dyn_into::<web_sys::HtmlElement>().ok())
-                                            else {
-                                                return;
-                                            };
-                                            let _ = input.focus();
+                                            if let Some(input) =
+                                                dom::query("input[aria-label='Board name']")
+                                            {
+                                                dom::focus(&input);
+                                            }
                                         });
                                     }
                                 },

@@ -672,7 +672,7 @@ pub fn outline_action_matches_saved_owner(
         && model.gesture.is_none()
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::outline::OutlineActionEnvelope;

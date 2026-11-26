@@ -1,6 +1,6 @@
 use crate::canvas_interaction::{
     ActivePan, ActivePartDrag, CanvasEvent, CanvasMode, GestureSeed, LayoutInteraction,
-    begin_body_drag, client_point, focus_svg, release_capture, submit_gesture_step,
+    PointerSample, begin_body_drag, client_point, focus_svg, release_capture, submit_gesture_step,
 };
 use crate::matrix_transform_operation::MatrixTransformFields as Fields;
 use crate::objects::{
@@ -42,7 +42,6 @@ use boardstudio_web_ui_shared::{
     layout_camera::WheelZoomCoalescer,
 };
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
 use std::{cell::RefCell, rc::Rc};
 
 pub(crate) type AnchorRef = Rc<RefCell<Option<OwnedTreeCellAnchor>>>;
@@ -133,21 +132,19 @@ fn use_cancel_callback(
     lost: bool,
 ) -> EventHandler<PointerEvent> {
     use_callback(move |e: PointerEvent| {
-        if let Some(p) = e.data().try_as_web_event() {
-            let id = p.pointer_id();
-            let ev = if lost {
-                CanvasEvent::LostPointerCapture(id)
-            } else {
-                CanvasEvent::PointerCancel(id)
-            };
-            if inp
-                .dispatch(ev)
-                .iter()
-                .any(|x| matches!(x, InteractionEffect::Cancel(_)))
-                && let Some(mut v) = ver
-            {
-                v += 1;
-            }
+        let id = e.pointer_id();
+        let ev = if lost {
+            CanvasEvent::LostPointerCapture(id)
+        } else {
+            CanvasEvent::PointerCancel(id)
+        };
+        if inp
+            .dispatch(ev)
+            .iter()
+            .any(|x| matches!(x, InteractionEffect::Cancel(_)))
+            && let Some(mut v) = ver
+        {
+            v += 1;
         }
     })
 }
@@ -198,13 +195,11 @@ pub(crate) fn make_canvas_gesture_host(
                 let cancel = |lost: bool| -> Rc<dyn Fn(PointerEvent)> {
                     let (rt, svg_ref, sc) = (runtime.clone(), svg.clone(), scope.clone());
                     Rc::new(move |e: PointerEvent| {
-                        if let Some(p) = e.data().try_as_web_event()
-                            && interaction.pointer() == Some(p.pointer_id())
-                        {
+                        if interaction.pointer() == Some(e.pointer_id()) {
                             let ev = if lost {
-                                CanvasEvent::LostPointerCapture(p.pointer_id())
+                                CanvasEvent::LostPointerCapture(e.pointer_id())
                             } else {
-                                CanvasEvent::PointerCancel(p.pointer_id())
+                                CanvasEvent::PointerCancel(e.pointer_id())
                             };
                             input.dispatch(ev);
                             if let Some(d) = interaction.take_canceled_drag() {
@@ -280,7 +275,7 @@ pub(crate) fn build_canvas_pointer(
 }
 
 impl CanvasSurface {
-    fn world_pt(&self, p: &web_sys::PointerEvent) -> Option<Vec2> {
+    fn world_pt(&self, p: &PointerSample) -> Option<Vec2> {
         let (x, y, w, h) = self.bounds.0;
         let borrowed = self.svg.borrow();
         let element = borrowed
@@ -289,7 +284,7 @@ impl CanvasSurface {
         coordinates(element.as_ref(), p.client_x(), p.client_y(), x, y, w, h)
     }
 
-    fn world_scaled(&self, p: &web_sys::PointerEvent) -> Option<(Vec2, f64)> {
+    fn world_scaled(&self, p: &PointerSample) -> Option<(Vec2, f64)> {
         let (x, y, w, h) = self.bounds.0;
         let borrowed = self.svg.borrow();
         let element = borrowed
@@ -302,14 +297,17 @@ impl CanvasSurface {
         self.runtime.scope().as_ref() == Some(&self.scope)
     }
 
-    fn preempt(&self, ptr: &web_sys::PointerEvent, up: bool) -> bool {
-        self.interaction.sync_control(ptr.ctrl_key());
-        let id = ptr.pointer_id();
-        self.interaction.route_pointer(ptr, up)
-            || self.interaction.pointer().is_some_and(|p| p != id)
+    fn preempt(&self, event: &PointerEvent, up: bool) -> bool {
+        let sample = PointerSample::from_event(event);
+        self.interaction.sync_control(sample.ctrl_key());
+        self.interaction.route_pointer(event, up)
+            || self
+                .interaction
+                .pointer()
+                .is_some_and(|p| p != sample.pointer_id())
     }
 
-    fn pan(&self, p: &web_sys::PointerEvent) -> bool {
+    fn pan(&self, p: &PointerSample) -> bool {
         let start_camera = self.runtime.with_model(|m| m.camera.center);
         let (scope, generation) = (self.scope.clone(), self.scope.scope_epoch);
         let seed = GestureSeed::Pan {
@@ -328,23 +326,24 @@ impl CanvasSurface {
         )
     }
 
-    fn try_splay_pick(&self, ptr: &web_sys::PointerEvent, focus: bool) -> bool {
+    fn try_splay_pick(&self, event: &PointerEvent, focus: bool) -> bool {
         let Some(ins) = self.transform_inspector.as_ref() else {
             return false;
         };
+        let ptr = PointerSample::from_event(event);
         let mut pend = self.layout_state.pending_splay_origin_pick();
-        let (Some(_), Some(pt)) = (pend.peek().as_ref(), self.world_pt(ptr)) else {
+        let (Some(_), Some(pt)) = (pend.peek().as_ref(), self.world_pt(&ptr)) else {
             return false;
         };
         if focus {
-            prevent_and_focus(ptr, &self.svg);
+            prevent_and_focus(event, &self.svg);
         }
         self.interaction.end(Mode::PickingSplayOrigin);
         let own = (&*self.runtime, self.workspace, &self.adapter, &self.owner);
         apply_pending_splay_origin_pick(own, &mut pend, ins, (pt, ptr.ctrl_key()))
     }
 
-    fn try_anchor_pick(&self, ptr: &web_sys::PointerEvent, hit: &CanvasHit) -> bool {
+    fn try_anchor_pick(&self, event: &PointerEvent, hit: &CanvasHit) -> bool {
         let Some(ins) = self.transform_inspector.as_ref() else {
             return false;
         };
@@ -365,7 +364,7 @@ impl CanvasSurface {
         if pend.peek().is_none() {
             return false;
         }
-        prevent_and_focus(ptr, &self.svg);
+        prevent_and_focus(event, &self.svg);
         if ins.projection().is_some_and(
             |p| matches!(&p.fields, Fields::Matrix { anchor: Some(a), .. } if a.aggregate.is_some()),
         ) {
@@ -423,7 +422,7 @@ impl CanvasSurface {
     fn select_hit(
         &self,
         cur: &ReadModel,
-        ptr: &web_sys::PointerEvent,
+        ptr: &PointerSample,
         hit: &CanvasHit,
         hit_context: &TreeContext,
     ) -> Option<SelectionMode> {
@@ -525,35 +524,36 @@ impl CanvasSurface {
             CanvasHit::Matrix(r) => (&r.event, false),
             CanvasHit::Part(r) => (&r.event, true),
         };
-        let Some(ptr) = ev.data().try_as_web_event().filter(|p| p.button() == 0) else {
+        let ptr = PointerSample::from_event(ev);
+        if ptr.button() != 0 {
             return;
-        };
+        }
         self.interaction.sync_control(ptr.ctrl_key());
         let ready = !is_part || (self.scope_ok() && self.runtime.model().gesture.is_none());
         let mode = self.interaction.current();
-        if mode == Some(Mode::PickingMatrixAnchor) && self.try_anchor_pick(&ptr, &hit) {
+        if mode == Some(Mode::PickingMatrixAnchor) && self.try_anchor_pick(ev, &hit) {
             return;
         }
         if mode == Some(Mode::PickingSplayOrigin) {
             if ready {
-                let _ = self.try_splay_pick(&ptr, true);
+                let _ = self.try_splay_pick(ev, true);
             }
             return;
         }
         if mode.is_none() && self.interaction.space_down() {
             if is_part && ready {
-                prevent_and_focus(&ptr, &self.svg);
+                prevent_and_focus(ev, &self.svg);
                 self.pan(&ptr);
             }
             return;
         }
         if !matches!(mode, Some(Mode::PickingMatrixAnchor) | None)
             || !ready
-            || self.try_splay_pick(&ptr, true)
+            || self.try_splay_pick(ev, true)
         {
             return;
         }
-        prevent_and_focus(&ptr, &self.svg);
+        prevent_and_focus(ev, &self.svg);
         let cur = self.runtime.model();
         let (origin, hit_ctx) = match &hit {
             CanvasHit::Matrix(r) => (None, context_for_cell(&cur, &r.matrix_id, r.row, r.column)),
@@ -614,7 +614,7 @@ impl CanvasAdapter {
         (s.workspace)() == Workspace::Layout && s.runtime.scope().as_ref() == Some(scope)
     }
 
-    fn place_pointer(&self, mode: Mode, ptr: &web_sys::PointerEvent, commit: bool) {
+    fn place_pointer(&self, mode: Mode, ptr: &PointerSample, commit: bool) {
         let Some(pl) = self.placement.as_ref() else {
             return;
         };
@@ -657,13 +657,11 @@ impl CanvasAdapter {
     }
 
     fn handle_move(&self, event: PointerEvent) {
-        let Some(ptr) = event.data().try_as_web_event() else {
-            return;
-        };
         let s = &self.surface;
-        if s.preempt(&ptr, false) {
+        if s.preempt(&event, false) {
             return;
         }
+        let ptr = PointerSample::from_event(&event);
         if let Some(m) = s.interaction.current().filter(|m| m.is_placing()) {
             self.place_pointer(m, &ptr, false);
             return;
@@ -678,7 +676,7 @@ impl CanvasAdapter {
         }
     }
 
-    fn begin_part_drag(&self, cur: &ActivePartDrag, ptr: &web_sys::PointerEvent, sc: f64) -> bool {
+    fn begin_part_drag(&self, cur: &ActivePartDrag, ptr: &PointerSample, sc: f64) -> bool {
         let s = &self.surface;
         let ev = CanvasEvent::PointerMove {
             id: ptr.pointer_id(),
@@ -721,21 +719,19 @@ impl CanvasAdapter {
     }
 
     fn handle_end(&self, event: PointerEvent) {
-        let Some(ptr) = event.data().try_as_web_event() else {
-            return;
-        };
         let s = &self.surface;
-        if s.preempt(&ptr, true) {
+        if s.preempt(&event, true) {
             return;
         }
+        let ptr = PointerSample::from_event(&event);
         let id = ptr.pointer_id();
         if let Some(m) = s.interaction.current().filter(|m| m.is_placing()) {
             if s.interaction.pointer() != Some(id) {
                 return;
             }
             s.interaction.pointer_up(id);
-            ptr.prevent_default();
-            ptr.stop_propagation();
+            event.prevent_default();
+            event.stop_propagation();
             if (m == Mode::PlacingMatrix && ptr.button() == 0)
                 || (m == Mode::PlacingPart && pointer_release_commits(ptr.button()))
             {
@@ -785,13 +781,12 @@ impl CanvasAdapter {
     }
 
     fn handle_start_pan(&self, event: PointerEvent) {
-        let Some(ptr) = event
-            .data()
-            .try_as_web_event()
-            .filter(|p| !p.default_prevented() && p.button() == 0)
-        else {
+        // No native pointerdown listener prevents default, so the synthetic
+        // flag covers every prevention this handler can observe.
+        let ptr = PointerSample::from_event(&event);
+        if !event.default_action_enabled() || ptr.button() != 0 {
             return;
-        };
+        }
         let s = &self.surface;
         s.interaction.sync_control(ptr.ctrl_key());
         let no_g = s.runtime.with_model(|m| m.gesture.is_none());
@@ -803,7 +798,7 @@ impl CanvasAdapter {
                 && idle
                 && s.pan(&ptr)
             {
-                ptr.prevent_default();
+                event.prevent_default();
             }
             return;
         }
@@ -813,7 +808,7 @@ impl CanvasAdapter {
         }
         match s.interaction.current() {
             Some(Mode::PickingSplayOrigin) => {
-                s.try_splay_pick(&ptr, false);
+                s.try_splay_pick(&event, false);
             }
             Some(m) => {
                 s.interaction
@@ -827,7 +822,7 @@ impl CanvasAdapter {
             }
             None => return,
         }
-        ptr.prevent_default();
+        event.prevent_default();
     }
 }
 
@@ -889,7 +884,7 @@ pub(crate) fn matrix_snap_parameters(
 
 pub(crate) fn capture_selected_part_drag(
     interaction: LayoutInteraction,
-    ptr: &web_sys::PointerEvent,
+    ptr: &PointerSample,
     scope: &Scope,
     origin_mm: Vec2,
     runtime: &Rc<Runtime>,
@@ -969,9 +964,9 @@ fn step_parts(rt: &Rc<Runtime>, cur: &ActivePartDrag, (pt, sc, alt): (Vec2, f64,
     submit_gesture_step(rt, cur.pointer_id, pos, sc, alt, end);
 }
 
-fn prevent_and_focus(ptr: &web_sys::PointerEvent, svg: &SvgRef) {
-    ptr.prevent_default();
-    ptr.stop_propagation();
+fn prevent_and_focus(event: &PointerEvent, svg: &SvgRef) {
+    event.prevent_default();
+    event.stop_propagation();
     if let Some(s) = svg.borrow().as_ref() {
         focus_svg(s);
     }
