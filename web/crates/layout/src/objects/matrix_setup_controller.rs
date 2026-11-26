@@ -494,7 +494,7 @@ mod native_tests {
         clear_detached();
         clear_test_templates();
         let probe = Probe {
-            runtime: Runtime::new(),
+            runtime: Runtime::new().unwrap(),
             version: Rc::default(),
             workspace: Rc::new(Cell::new(Workspace::Layout)),
             latest: Rc::default(),

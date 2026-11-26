@@ -315,25 +315,11 @@ impl Runtime {
                 ))
             },
         );
-        #[cfg(target_arch = "wasm32")]
         let decode_stl = Rc::new(|bytes: VerifiedModelBytes| -> ModelFuture<MeshArrays> {
-            Box::pin(
-                async move { crate::renderer_host_page::decode_stl(bytes.bytes().to_vec()).await },
-            )
+            Box::pin(async move { crate::platform::decode_stl(bytes.bytes().to_vec()).await })
         });
-        #[cfg(target_arch = "wasm32")]
         let decode_wrl = Rc::new(|bytes: VerifiedModelBytes| -> ModelFuture<MeshArrays> {
-            Box::pin(
-                async move { crate::renderer_host_page::decode_wrl(bytes.bytes().to_vec()).await },
-            )
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        let decode_stl = Rc::new(|_: VerifiedModelBytes| -> ModelFuture<MeshArrays> {
-            Box::pin(async move { Err("renderer unavailable natively".into()) })
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        let decode_wrl = Rc::new(|_: VerifiedModelBytes| -> ModelFuture<MeshArrays> {
-            Box::pin(async move { Err("renderer unavailable natively".into()) })
+            Box::pin(async move { crate::platform::decode_wrl(bytes.bytes().to_vec()).await })
         });
         let weak = Rc::downgrade(self);
         let read_step = Rc::new(

@@ -1,10 +1,6 @@
 //! Project lifecycle: creating, opening, importing, deleting and recovering saved projects.
 use super::*;
 use crate::operation_outcomes::OutcomeSlot;
-#[cfg(target_arch = "wasm32")]
-use js_sys::Uint8Array;
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen_futures::JsFuture;
 
 const PROJECT_OPEN_BLOCKED: &str =
     "Wait for the saved keyboard deletion to finish before opening another project.";
@@ -178,9 +174,10 @@ impl Runtime {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn import_file(self: &Rc<Self>, file: web_sys::File) {
-        if file.size() > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES as f64 {
+    pub fn import_file(self: &Rc<Self>, file: platform::UploadedFile) {
+        if platform::file_byte_length(&file)
+            > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES as f64
+        {
             self.apply_report(
                 RuntimeReport::status("Project archive exceeds the 128 MiB size limit.")
                     .transient_error(),
@@ -195,13 +192,11 @@ impl Runtime {
             }
         };
         self.spawn_project_open(move |this| async move {
-            let buffer = JsFuture::from(file.array_buffer()).await;
+            let bytes = platform::read_file_bytes(file).await;
             if this.storage.open_sequence.get() != sequence {
                 return;
             }
-            let result = buffer
-                .map_err(|error| format!("Import read failed: {error:?}"))
-                .and_then(|buffer| this.import_archive(Uint8Array::new(&buffer).to_vec()));
+            let result = bytes.and_then(|bytes| this.import_archive(bytes));
             if let Err(error) = result {
                 this.apply_report(RuntimeReport::status(error).transient_error());
             }
@@ -379,39 +374,8 @@ impl Runtime {
         });
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn confirm_project_replacement(&self, _document: &ProjectDoc) -> Result<(), String> {
-        Ok(())
-    }
-
-    #[cfg(target_arch = "wasm32")]
     pub(super) fn confirm_project_replacement(&self, document: &ProjectDoc) -> Result<(), String> {
-        CoreEngine::validate_open(document)?;
-        let model = self.model();
-        if matches!(model.durability, Durability::Saving { .. }) {
-            return Err("Save the current keyboard before switching projects.".into());
-        }
-        let save_failed = matches!(model.durability, Durability::Failed { .. });
-        if model.accepted.is_none() && !save_failed {
-            return Ok(());
-        }
-        let message = if save_failed {
-            format!(
-                r#"Open "{}"? Your latest edits could not be saved and will be discarded."#,
-                document.name
-            )
-        } else {
-            format!(
-                r#"Open "{}"? Uncommitted form drafts will be discarded."#,
-                document.name
-            )
-        };
-        let confirmed = web_sys::window()
-            .and_then(|window| window.confirm_with_message(&message).ok())
-            .unwrap_or(false);
-        confirmed
-            .then_some(())
-            .ok_or_else(|| "Project switch canceled; your current work was kept.".into())
+        platform::confirm_project_replacement(document, &self.model())
     }
 
     pub(super) async fn pack_archive(

@@ -16,10 +16,7 @@ pub fn installed(runtime: &Runtime) -> Rc<dyn InstalledAdapters> {
 }
 
 pub fn new_runtime() -> Result<Rc<Runtime>, String> {
-    #[cfg(target_arch = "wasm32")]
-    return Runtime::new_with_restoration(false);
-    #[cfg(not(target_arch = "wasm32"))]
-    return Ok(Runtime::new());
+    Runtime::new_with_restoration(false)
 }
 
 pub fn store(runtime: &Runtime) -> DocumentStore {

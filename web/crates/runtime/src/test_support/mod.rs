@@ -11,7 +11,7 @@ pub mod project_name_test_support;
 /// Module re-exports preserved from `boardstudio-web-test-runtime`.
 pub use crate::{gate_driver, runtime};
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn new_native_runtime() -> std::rc::Rc<crate::runtime::Runtime> {
     crate::runtime::Runtime::new()
+        .unwrap_or_else(|error| panic!("native runtime fixture initializes: {error}"))
 }

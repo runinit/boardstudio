@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn configured_board_instance_can_open_matrix_setup() {
-        let runtime = Runtime::new();
+        let runtime = Runtime::new().unwrap();
         open_document(&runtime, "A", 10, true);
         let _ = runtime.navigate("board".into(), Some("primary".into()));
         let model = runtime.model();
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn nonexistent_physical_instance_cannot_open_matrix_setup() {
-        let runtime = Runtime::new();
+        let runtime = Runtime::new().unwrap();
         open_document(&runtime, "A", 10, true);
         // Session rejects navigation to an unknown instance, so a scope naming one can only
         // arise from a stale owner. Admission must still refuse it.

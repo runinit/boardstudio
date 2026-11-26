@@ -1,10 +1,8 @@
 //! Ticket 015: the production strips with observable owner callbacks, without a CAD runtime.
-#[cfg(target_arch = "wasm32")]
+#![allow(dead_code)]
 use boardstudio_web_layout::objects::*;
-#[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
 
-#[cfg(target_arch = "wasm32")]
 fn fixture() -> Element {
     let mut kind = use_signal(|| LayoutSelectionKind::Key);
     let mut tool = use_signal(|| None::<LayoutTransformTool>);
@@ -78,12 +76,8 @@ fn fixture() -> Element {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn main() {
+    // The fixture only launches in the browser; native builds keep a stub main.
+    #[cfg(target_arch = "wasm32")]
     dioxus_web::launch::launch_virtual_dom(VirtualDom::new(fixture), dioxus_web::Config::new());
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn main() {
-    panic!("the toolbar fixture requires wasm32-unknown-unknown");
 }

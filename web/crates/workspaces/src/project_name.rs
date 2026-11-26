@@ -52,7 +52,7 @@ mod tests {
     use std::rc::Rc;
 
     fn open(id: &str, name: &str) -> Rc<Runtime> {
-        let runtime = Runtime::new();
+        let runtime = Runtime::new().unwrap();
         let _ = runtime.open_project(ProjectDoc::empty(id, name));
         runtime
     }

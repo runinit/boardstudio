@@ -1,8 +1,7 @@
 //! Mounts the actual standalone Objects Add entry; the Editor covers its shell sibling.
-#[cfg(target_arch = "wasm32")]
+#![allow(dead_code)]
 use dioxus::prelude::*;
 
-#[cfg(target_arch = "wasm32")]
 fn fixture() -> Element {
     use boardstudio_model::model::{Board, ProjectDoc};
     use boardstudio_web_runtime::test_support::project_name_test_support as support;
@@ -85,10 +84,8 @@ fn fixture() -> Element {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn main() {
+    // The fixture only launches in the browser; native builds keep a stub main.
+    #[cfg(target_arch = "wasm32")]
     dioxus::launch(fixture);
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-fn main() {}

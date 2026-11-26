@@ -4,9 +4,8 @@ use boardstudio_application::Session;
 
 pub(super) struct StorageState {
     pub(super) persistence: RefCell<Rc<dyn DocumentPersistence>>,
-    /// Browser storage lease guard; only the wasm constructor installs one.
-    #[cfg(target_arch = "wasm32")]
-    pub(super) storage_session: RefCell<Option<StorageSession>>,
+    /// Storage lease guard; only the restoring constructor installs one.
+    pub(super) storage_session: RefCell<Option<platform::StorageSession>>,
     pub(super) storage_initializing: Cell<bool>,
     pub(super) storage_error: RefCell<Option<String>>,
     pub(super) before_unload: RefCell<Option<platform::BeforeUnload>>,
@@ -19,7 +18,6 @@ impl StorageState {
     pub(super) fn new(store: &DocumentStore, restore_active_project: bool) -> Self {
         Self {
             persistence: RefCell::new(Rc::new(store.clone())),
-            #[cfg(target_arch = "wasm32")]
             storage_session: RefCell::default(),
             storage_initializing: Cell::new(restore_active_project),
             storage_error: RefCell::new(None),

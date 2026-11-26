@@ -840,7 +840,7 @@ mod reactive {
                 traces: vec![],
                 vias: vec![],
             });
-            let rt = Runtime::new();
+            let rt = Runtime::new().unwrap();
             let _ = rt.open_project(doc);
             let counts = RenderCounts::default();
 
@@ -983,7 +983,7 @@ mod reactive {
 
         #[test]
         fn reentrant_subscriber_update_does_not_panic_or_lose_selection() {
-            let rt = Runtime::new();
+            let rt = Runtime::new().unwrap();
             let _ = rt.open_project(test_doc());
             let selected_seen = Rc::new(Cell::new(0usize));
 

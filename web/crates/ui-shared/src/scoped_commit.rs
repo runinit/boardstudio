@@ -202,7 +202,7 @@ mod tests {
     }
 
     fn open_project(id: &str, name: &str) -> Rc<Runtime> {
-        let runtime = Runtime::new();
+        let runtime = Runtime::new().unwrap();
         let _ = runtime.open_project(ProjectDoc::empty(id, name));
         runtime
     }

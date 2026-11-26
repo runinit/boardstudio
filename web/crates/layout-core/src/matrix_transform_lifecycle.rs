@@ -241,7 +241,7 @@ mod selection_retention_tests {
         use boardstudio_application::{GestureView, SessionEpoch};
         use std::{cell::Cell, rc::Rc, sync::Arc};
 
-        let runtime = boardstudio_web_runtime::runtime::Runtime::new();
+        let runtime = boardstudio_web_runtime::runtime::Runtime::new().unwrap();
         let _ = runtime.open_project(matrix_fixture());
         let mut model = runtime.model();
         assert!(
@@ -324,7 +324,7 @@ mod selection_retention_tests {
 
     #[test]
     fn core_disable_then_undo_restores_scoped_key_selection() {
-        let runtime = boardstudio_web_runtime::runtime::Runtime::new();
+        let runtime = boardstudio_web_runtime::runtime::Runtime::new().unwrap();
         let _ = runtime.open_project(matrix_fixture());
         let matrix = Matrix {
             id: "matrix-main".into(),

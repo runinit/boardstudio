@@ -268,7 +268,7 @@ mod tests {
         use std::rc::Rc;
 
         fn open_document(document: ProjectDoc) -> Rc<Runtime> {
-            let runtime = Runtime::new();
+            let runtime = Runtime::new().unwrap();
             let _ = runtime.open_project(document);
             assert!(runtime.model().accepted.is_some());
             runtime

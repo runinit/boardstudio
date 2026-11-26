@@ -1,14 +1,11 @@
 //! Trusted browser fixture for the shared layer controls; no production shell entry point.
-#[cfg(target_arch = "wasm32")]
+#![allow(dead_code)]
 use boardstudio_web_ui_model::state::LayerVisibility;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_shared::{
     canvas_layers::{CanvasLayer, CanvasLayerGroup, CanvasLayers, LayerPanel, LayerToggleButton},
     ui::{button::Button, input::Input, label::Label},
 };
-#[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
-#[cfg(target_arch = "wasm32")]
 #[component]
 fn RetainedDraft() -> Element {
     let mut draft = use_signal(|| "Local draft".to_owned());
@@ -22,7 +19,6 @@ fn RetainedDraft() -> Element {
         }
     }
 }
-#[cfg(target_arch = "wasm32")]
 fn fixture() -> Element {
     let hidden = use_signal(std::collections::BTreeSet::new);
     let modules_hidden = use_signal(std::collections::BTreeSet::new);
@@ -84,11 +80,8 @@ fn fixture() -> Element {
         output { role: "status", aria_label: "Disabled callbacks", "{disabled_calls}" }
     }
 }
-#[cfg(target_arch = "wasm32")]
 fn main() {
+    // The fixture only launches in the browser; native builds keep a stub main.
+    #[cfg(target_arch = "wasm32")]
     dioxus_web::launch::launch_virtual_dom(VirtualDom::new(fixture), dioxus_web::Config::new());
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn main() {
-    panic!("the layer fixture requires wasm32-unknown-unknown");
 }

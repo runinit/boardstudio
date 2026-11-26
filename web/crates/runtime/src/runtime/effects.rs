@@ -1,6 +1,6 @@
 //! Session commands and effect execution. The same `Rc`-receiver facade and
 //! effect executor run on both targets; browser-only work fans out to the
-//! `platform` ports or the small `cfg` helpers below.
+//! `platform` ports.
 use super::*;
 use crate::runtime_report::persist_report;
 use boardstudio_application::{
@@ -8,8 +8,7 @@ use boardstudio_application::{
     MatrixCellSelection, Resolution, SelectionMode, SessionStep,
 };
 use boardstudio_model::model::{EditOperation, Position, Vec2};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::{JsCast, closure::Closure};
+use boardstudio_web_host::dom;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(super) const SESSION_SLICES: DirtySlices = DirtySlices::DOCUMENT
@@ -487,68 +486,46 @@ impl Runtime {
 }
 
 impl Runtime {
-    #[cfg(target_arch = "wasm32")]
     fn pointer_effect(&self, capture: bool, pointer_id: i64) {
         if let (Some(surface), Ok(pointer)) =
             (self.surface.borrow().as_ref(), i32::try_from(pointer_id))
         {
-            let svg = surface.as_web_sys();
             if capture {
-                if let Err(error) = svg.set_pointer_capture(pointer) {
-                    self.report(format!("Pointer capture failed: {error:?}"));
+                if let Err(error) = dom::try_capture_pointer(surface, pointer) {
+                    self.report(format!("Pointer capture failed: {error}"));
                 }
-            } else if svg.has_pointer_capture(pointer) {
-                let _ = svg.release_pointer_capture(pointer);
+            } else if dom::has_pointer_capture(surface, pointer) {
+                dom::release_pointer(surface, pointer);
             }
         }
     }
 
-    /// No pointer capture natively; the old stub ignored these effects too.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn pointer_effect(&self, _capture: bool, _pointer_id: i64) {}
-
-    #[cfg(target_arch = "wasm32")]
     fn request_frame(self: &Rc<Self>, generation: u64) {
-        if !self.frames.borrow().contains_key(&generation) {
-            let weak = Rc::downgrade(self);
-            let callback = Closure::<dyn FnMut(f64)>::new(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.gesture_frame(generation);
-                    // Drop the executing callback after the browser returns from it.
-                    let runtime = this.clone();
-                    this.scheduler.spawn(async move {
-                        runtime.frames.borrow_mut().remove(&generation);
-                    });
-                }
-            });
-            match web_sys::window()
-                .ok_or_else(|| "window unavailable".to_owned())
-                .and_then(|window| {
-                    window
-                        .request_animation_frame(callback.as_ref().unchecked_ref())
-                        .map_err(|e| format!("{e:?}"))
-                }) {
-                Ok(handle) => {
-                    self.frames
-                        .borrow_mut()
-                        .insert(generation, platform::Frame { handle, callback });
-                }
-                Err(error) => self.report(error),
+        if self.frames.borrow().contains_key(&generation) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        match platform::request_frame(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.gesture_frame(generation);
+                // Drop the executing callback after the browser returns from it.
+                let runtime = this.clone();
+                this.scheduler.spawn(async move {
+                    runtime.frames.borrow_mut().remove(&generation);
+                });
             }
+        }) {
+            Ok(Some(frame)) => {
+                self.frames.borrow_mut().insert(generation, frame);
+            }
+            Ok(None) => {}
+            Err(error) => self.report(error),
         }
     }
 
-    /// No animation frames natively; tests drive `gesture_frame` explicitly.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn request_frame(self: &Rc<Self>, _generation: u64) {}
-
-    #[cfg(target_arch = "wasm32")]
     fn cancel_frame(&self, generation: u64) {
         if let Some(frame) = self.frames.borrow_mut().remove(&generation) {
             frame.cancel();
         }
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn cancel_frame(&self, _generation: u64) {}
 }

@@ -8,13 +8,12 @@ use crate::portable_archive::pack_files;
 use boardstudio_application::{AcceptedSnapshot, OperationId};
 use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::{ExportTarget, PrepareExportRequest};
-use boardstudio_web_host::host::BrowserStore;
 use std::collections::BTreeMap;
 
 pub struct ExportSource<'a> {
     pub operation_id: OperationId,
     pub snapshot: &'a AcceptedSnapshot,
-    pub store: &'a BrowserStore,
+    pub store: &'a crate::platform::DocumentStore,
 }
 
 pub async fn build_zip(
@@ -106,7 +105,7 @@ pub async fn build_zip(
 
 async fn load_model_files(
     document: &boardstudio_model::model::ProjectDoc,
-    store: &BrowserStore,
+    store: &crate::platform::DocumentStore,
     model_ids: &[String],
     is_current: &impl Fn() -> Result<(), String>,
 ) -> Result<(BTreeMap<String, String>, Vec<(String, Vec<u8>)>), String> {

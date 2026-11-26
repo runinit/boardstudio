@@ -403,13 +403,13 @@ mod native_preview_pick_tests {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod capture_error_tests {
     use super::*;
 
     #[test]
     fn missing_board_source_only_reports_to_the_captured_owner() {
-        let runtime = crate::runtime::Runtime::new();
+        let runtime = crate::runtime::Runtime::new().unwrap();
         let (mut document, _) = super::native_preview_pick_tests::source();
         document.parts.clear();
         document.boards[0].part_ids.clear();

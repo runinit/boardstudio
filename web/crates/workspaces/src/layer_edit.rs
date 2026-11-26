@@ -101,7 +101,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        let rt = Runtime::new();
+        let rt = Runtime::new().unwrap();
         let _ = rt.open_project(doc);
         let mut scope = rt.scope().unwrap();
         scope.board_id = "board".into();

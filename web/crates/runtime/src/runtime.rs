@@ -38,8 +38,6 @@ use boardstudio_model::model::{
     Severity,
 };
 
-#[cfg(target_arch = "wasm32")]
-use crate::platform::StorageSession;
 use crate::platform::{
     self, CadWorker, DocumentStore, Files as _, SaveError, SavedProject, Scheduler as _,
     StorageToken,
@@ -51,17 +49,8 @@ use boardstudio_web_host::cad_jobs::{
     prepare_captured_case, validate_reply,
 };
 
-#[cfg(target_arch = "wasm32")]
 fn new_cad_worker() -> Result<Rc<CadWorker>, String> {
-    let url = resource_url("assets/cad-worker/entry.js")?;
-    CadWorker::new(&url)
-        .map(Rc::new)
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn new_cad_worker() -> Result<Rc<CadWorker>, String> {
-    Err("CAD unavailable natively".into())
+    platform::new_cad_worker().map(Rc::new)
 }
 
 fn prepared_cad_request(
@@ -135,8 +124,6 @@ pub struct KeycapsCadPreview {
     pub bodies: Vec<boardstudio_web_host::cad_jobs::CadBodyMesh>,
 }
 
-#[cfg(target_arch = "wasm32")]
-use js_sys::Reflect;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -144,8 +131,6 @@ use std::{
     pin::Pin,
     rc::{Rc, Weak},
 };
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 pub type DirtyNotifier = Rc<dyn Fn(DirtySlices)>;
 fn terminal_report(outcome: TerminalOutcome, export: Option<&ExportKind>) -> Option<RuntimeReport> {
@@ -180,7 +165,6 @@ fn terminal_report(outcome: TerminalOutcome, export: Option<&ExportKind>) -> Opt
     })
 }
 
-#[cfg(target_arch = "wasm32")]
 fn pcb_wiring_is_applied(document: &ProjectDoc, plan: &ElectricalPlan) -> bool {
     let Some(board_id) = plan.board_id.as_deref() else {
         return false;
@@ -567,15 +551,8 @@ impl Runtime {
             .map_err(|error| error.to_string())
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub fn new() -> Result<Rc<Self>, String> {
-        Self::new_with_restoration(true)
-    }
-
-    /// Native tests build the real `Runtime` over in-memory ports; nothing restores.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn new() -> Rc<Self> {
-        Self::new_with_parts(DocumentStore::new(), false)
+        Self::new_with_restoration(platform::RESTORE_ACTIVE_PROJECT)
     }
 
     fn new_with_parts(store: DocumentStore, restore_active_project: bool) -> Rc<Self> {
@@ -604,25 +581,12 @@ impl Runtime {
         })
     }
 
-    #[cfg(target_arch = "wasm32")]
     fn new_with_restoration(restore_active_project: bool) -> Result<Rc<Self>, String> {
-        let prefix = deployment_prefix()?;
-        let store = if restore_active_project {
-            DocumentStore::scoped(if prefix == "/" { "root" } else { "boardstudio" })
-        } else {
-            DocumentStore::new(format!("boardstudio-test-{}", platform::new_unique_id()?))
-        }
-        .map_err(|e| e.to_string())?;
-        Self::new_with_store(restore_active_project, store)
+        let store = platform::open_document_store(restore_active_project)?;
+        Ok(Self::new_with_store(restore_active_project, store))
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn new_with_store(
-        restore_active_project: bool,
-        store: DocumentStore,
-    ) -> Result<Rc<Self>, String> {
-        #[cfg(not(any(test, feature = "test-support")))]
-        let prefix = deployment_prefix()?;
+    fn new_with_store(restore_active_project: bool, store: DocumentStore) -> Rc<Self> {
         let runtime = Self::new_with_parts(store, restore_active_project);
         // Storage cleanup finishes before any editor, import, or restored history can use assets.
         if restore_active_project {
@@ -651,41 +615,29 @@ impl Runtime {
         // Test servers do not serve the release service worker, so registering it only races
         // a 404 report against whatever status the test is observing.
         #[cfg(not(any(test, feature = "test-support")))]
-        let weak = Rc::downgrade(&runtime);
-        #[cfg(not(any(test, feature = "test-support")))]
-        runtime.scheduler.spawn(async move {
-            if let Err(error) = boardstudio_web_host::host::register_offline(prefix).await
-                && let Some(runtime) = weak.upgrade()
-            {
-                runtime.report(format!("Offline setup failed; this keyboard still needs an online connection: {error:?}"));
-            }
-        });
-        if restore_active_project && let Some(window) = web_sys::window() {
-            let runtime_ref = Rc::downgrade(&runtime);
-            let listener =
-                Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-                    if runtime_ref.upgrade().is_some_and(|runtime| {
-                        runtime.with_model(|model| {
-                            matches!(
-                                model.durability,
-                                Durability::Saving { .. } | Durability::Failed { .. }
-                            )
-                        })
-                    }) {
-                        event.prevent_default();
-                        let _ = Reflect::set(event.as_ref(), &"returnValue".into(), &JsValue::TRUE);
-                    }
-                });
-            if window
-                .add_event_listener_with_callback("beforeunload", listener.as_ref().unchecked_ref())
-                .is_ok()
-            {
-                *runtime.storage.before_unload.borrow_mut() = Some(listener);
-            }
+        if let Ok(prefix) = platform::deployment_prefix() {
+            let weak = Rc::downgrade(&runtime);
+            platform::spawn_offline_registration(&runtime.scheduler, prefix, move |error| {
+                if let Some(runtime) = weak.upgrade() {
+                    runtime.report(format!("Offline setup failed; this keyboard still needs an online connection: {error}"));
+                }
+            });
         }
-        Ok(runtime)
+        if restore_active_project {
+            let runtime_ref = Rc::downgrade(&runtime);
+            platform::arm_before_unload(&runtime.storage.before_unload, move || {
+                runtime_ref.upgrade().is_some_and(|runtime| {
+                    runtime.with_model(|model| {
+                        matches!(
+                            model.durability,
+                            Durability::Saving { .. } | Durability::Failed { .. }
+                        )
+                    })
+                })
+            });
+        }
+        runtime
     }
-    #[cfg(target_arch = "wasm32")]
     fn restore_active_project(self: &Rc<Self>) {
         match self.store.active_project_id("") {
             Ok(project_id) if !project_id.is_empty() => self.open_saved(project_id),
@@ -773,7 +725,6 @@ impl Runtime {
         }
         session.project_matrices(base_revision, matrices)
     }
-    #[cfg(target_arch = "wasm32")]
     fn storage_initialization_failed(&self, error: &str) {
         let message =
             format!("Storage could not be initialized safely. Reload this page to retry. {error}");
@@ -876,30 +827,31 @@ impl Runtime {
     }
 }
 
-/// Native one-shot save gates; the old stub's test surface over the memory store.
-/// Mounted browser tests gate saves through the in-process adapters instead.
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+/// One-shot save gates over the platform store; the memory backend parks saves
+/// while the browser backend panics, since mounted browser tests gate saves
+/// through the in-process adapters instead.
+#[cfg(any(test, feature = "test-support"))]
 impl Runtime {
     pub fn hold_next_save(&self) {
-        self.store.hold_next_save();
+        platform::hold_next_save(&self.store);
     }
 
     pub fn fail_next_save(&self, reason: impl Into<String>) {
-        self.store.fail_next_save(reason);
+        platform::fail_next_save(&self.store, reason.into());
     }
 
     /// Whether the held save has reached the in-memory store.
     pub fn save_entered(&self) -> bool {
-        self.store.save_entered()
+        platform::save_entered(&self.store)
     }
 
     pub fn release_save(&self) {
-        self.store.release_save();
+        platform::release_save(&self.store);
         self.scheduler.pump();
     }
 
     pub fn saved_document(&self, project_id: &str) -> Option<ProjectDoc> {
-        self.store.saved_document(project_id)
+        platform::saved_document(&self.store, project_id)
     }
 }
 
@@ -916,40 +868,12 @@ mod collision_check;
 
 pub use collision_check::{CollisionCheckInput, CollisionCheckReport};
 
-#[cfg(target_arch = "wasm32")]
 pub fn deployment_prefix() -> Result<&'static str, String> {
-    let path = web_sys::window()
-        .ok_or("window unavailable")?
-        .location()
-        .pathname()
-        .map_err(|e| format!("{e:?}"))?;
-    Ok(
-        if path == "/boardstudio" || path.starts_with("/boardstudio/") {
-            "/boardstudio/"
-        } else {
-            "/"
-        },
-    )
+    platform::deployment_prefix()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn deployment_prefix() -> Result<&'static str, String> {
-    Ok("/")
-}
-
-#[cfg(target_arch = "wasm32")]
 pub fn resource_url(path: &str) -> Result<String, String> {
-    let origin = web_sys::window()
-        .ok_or("window unavailable")?
-        .location()
-        .origin()
-        .map_err(|e| format!("{e:?}"))?;
-    Ok(format!("{origin}{}{path}", deployment_prefix()?))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn resource_url(_path: &str) -> Result<String, String> {
-    Err("resource URLs are unavailable outside the browser".into())
+    platform::resource_url(path)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -960,14 +884,14 @@ pub fn resource_url(_path: &str) -> Result<String, String> {
 #[path = "test_hooks.rs"]
 pub mod test_hooks;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod native_parity_tests {
     use super::*;
     use boardstudio_model::model::Vec2;
 
     #[test]
     fn dirty_subscriber_can_reenter_the_session_and_no_op_commands_are_quiet() {
-        let runtime = Runtime::new();
+        let runtime = Runtime::new().unwrap();
         let observed = Rc::new(RefCell::new(Vec::new()));
         runtime.subscribe(Rc::new({
             let runtime = Rc::downgrade(&runtime);
@@ -993,7 +917,7 @@ mod native_parity_tests {
     fn held_save_parks_until_released_and_persists_synchronously() {
         use boardstudio_model::model::ProjectDoc;
 
-        let runtime = Runtime::new();
+        let runtime = Runtime::new().unwrap();
         let _ = runtime.open_project(ProjectDoc::empty("parity", "Parity"));
         assert_eq!(
             runtime
@@ -1031,7 +955,7 @@ mod native_parity_tests {
         use boardstudio_application::Durability;
         use boardstudio_model::model::ProjectDoc;
 
-        let runtime = Runtime::new();
+        let runtime = Runtime::new().unwrap();
         let _ = runtime.open_project(ProjectDoc::empty("parity-fail", "Parity"));
         runtime.fail_next_save("disk full");
         runtime

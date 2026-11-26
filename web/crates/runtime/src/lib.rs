@@ -34,16 +34,13 @@ pub mod platform;
 pub mod portable_archive;
 #[cfg(test)]
 mod qualification_assessment_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod source_pcb_export_tests;
 
 pub mod case_gesture_preview;
-#[cfg(target_arch = "wasm32")]
 pub mod export_footprints;
 pub mod firmware_request_adapter;
-#[cfg(target_arch = "wasm32")]
 pub mod pcb_handoff;
-#[cfg(target_arch = "wasm32")]
 pub mod renderer_host_page;
 pub mod runtime;
 #[cfg(any(test, feature = "test-support"))]

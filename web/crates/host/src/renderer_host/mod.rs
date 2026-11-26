@@ -21,6 +21,3 @@ pub enum RendererStatus {
 }
 
 pub(crate) type Status = std::rc::Rc<dyn Fn(RendererStatus)>;
-
-#[cfg(target_arch = "wasm32")]
-pub use crate::browser::js_error;

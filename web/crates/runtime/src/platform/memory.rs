@@ -259,6 +259,14 @@ impl DocumentStore {
         Ok(token)
     }
 
+    /// Session-startup mirror: the memory store needs no lease and has no
+    /// deferred cleanup, so there is never anything to hold or report.
+    pub async fn start_session(
+        &self,
+    ) -> Result<(Option<StorageSession>, Option<PersistError>), PersistError> {
+        Ok((None, None))
+    }
+
     pub async fn load_document_with_token(
         &self,
         project_id: String,
@@ -579,4 +587,108 @@ pub struct BeforeUnload;
 
 pub fn detach_before_unload(slot: &mut Option<BeforeUnload>) {
     *slot = None;
+}
+
+/// Native tests build a blank runtime; nothing restores.
+pub const RESTORE_ACTIVE_PROJECT: bool = false;
+
+/// Native tests serve no deployment base.
+pub fn deployment_prefix() -> Result<&'static str, String> {
+    Ok("/")
+}
+
+/// Staged-asset URLs need a page origin.
+pub fn resource_url(_path: &str) -> Result<String, String> {
+    Err("resource URLs are unavailable outside the browser".into())
+}
+
+/// The in-memory store is ready immediately; restoration is a no-op.
+pub fn open_document_store(_restore_active_project: bool) -> Result<DocumentStore, String> {
+    Ok(DocumentStore::new())
+}
+
+/// CAD is unavailable natively; construction fails fast like every request.
+pub fn new_cad_worker() -> Result<CadWorker, String> {
+    Err("CAD unavailable natively".into())
+}
+
+/// No unload guard natively.
+pub fn arm_before_unload(
+    _slot: &RefCell<Option<BeforeUnload>>,
+    _should_warn: impl Fn() -> bool + 'static,
+) {
+}
+
+/// No service worker natively.
+pub fn spawn_offline_registration(
+    _scheduler: &TaskScheduler,
+    _scope: &'static str,
+    _on_error: impl FnOnce(String) + 'static,
+) {
+}
+
+/// No animation frames natively; tests drive `gesture_frame` explicitly.
+pub fn request_frame(_callback: impl FnMut(f64) + 'static) -> Result<Option<Frame>, String> {
+    Ok(None)
+}
+
+/// Native tests switch projects without prompts or validation.
+pub fn confirm_project_replacement(
+    _document: &ProjectDoc,
+    _model: &boardstudio_application::ReadModel,
+) -> Result<(), String> {
+    Ok(())
+}
+
+/// File picking is browser-only; this handle is never constructed natively.
+pub struct UploadedFile;
+
+/// Byte length reported by a picked file, for the archive size guard.
+pub fn file_byte_length(_file: &UploadedFile) -> f64 {
+    0.0
+}
+
+/// File picking is browser-only.
+pub async fn read_file_bytes(_file: UploadedFile) -> Result<Vec<u8>, String> {
+    Err("file import is unavailable natively".into())
+}
+
+/// Model decoding needs the browser renderer.
+pub async fn decode_stl(_bytes: Vec<u8>) -> Result<crate::model_delivery::MeshArrays, String> {
+    Err("renderer unavailable natively".into())
+}
+
+/// Model decoding needs the browser renderer.
+pub async fn decode_wrl(_bytes: Vec<u8>) -> Result<crate::model_delivery::MeshArrays, String> {
+    Err("renderer unavailable natively".into())
+}
+
+/// Hold the next save at this store; mirrors the old stub's gate surface.
+#[cfg(any(test, feature = "test-support"))]
+pub fn hold_next_save(store: &DocumentStore) {
+    store.hold_next_save();
+}
+
+/// Fail the next save at this store; mirrors the old stub's gate surface.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_next_save(store: &DocumentStore, reason: String) {
+    store.fail_next_save(reason);
+}
+
+/// Whether a held save has reached the in-memory store.
+#[cfg(any(test, feature = "test-support"))]
+pub fn save_entered(store: &DocumentStore) -> bool {
+    store.save_entered()
+}
+
+/// Complete the parked save; panics when no save is parked like the old stub.
+#[cfg(any(test, feature = "test-support"))]
+pub fn release_save(store: &DocumentStore) {
+    store.release_save();
+}
+
+/// The copy a completed save left in the in-memory store.
+#[cfg(any(test, feature = "test-support"))]
+pub fn saved_document(store: &DocumentStore, project_id: &str) -> Option<ProjectDoc> {
+    store.saved_document(project_id)
 }

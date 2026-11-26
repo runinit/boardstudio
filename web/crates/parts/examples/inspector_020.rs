@@ -1,24 +1,17 @@
 //! Mount the public Inspector; ModuleAttachment retains its own connection draft and validation.
-#[cfg(target_arch = "wasm32")]
+#![allow(dead_code)]
 use boardstudio_model::model::*;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_parts::parts::*;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_runtime::runtime::Runtime;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_runtime::test_support::project_name_test_support as support;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     state::{CompactPanelState, InstanceSelection, LayerVisibility, WorkspaceState},
     store::ShellSignals,
 };
-#[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
-#[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
 
-#[cfg(target_arch = "wasm32")]
 fn fixture_document() -> ProjectDoc {
     let mut document = ProjectDoc::empty("inspector-020", "Inspector control check");
     document.boards.push(Board {
@@ -50,7 +43,6 @@ fn fixture_document() -> ProjectDoc {
     document
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 fn InspectorHost() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
@@ -117,7 +109,6 @@ fn InspectorHost() -> Element {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn fixture() -> Element {
     let runtime = use_hook(support::new_runtime);
     use_context_provider(|| runtime.clone());
@@ -134,11 +125,8 @@ fn fixture() -> Element {
     rsx! { InspectorHost {} }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn main() {
+    // The fixture only launches in the browser; native builds keep a stub main.
+    #[cfg(target_arch = "wasm32")]
     dioxus_web::launch::launch_virtual_dom(VirtualDom::new(fixture), dioxus_web::Config::new());
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn main() {
-    panic!("Inspector control check requires wasm32");
 }

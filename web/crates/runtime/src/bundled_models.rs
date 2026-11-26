@@ -206,40 +206,14 @@ pub async fn generated_model_asset_ids_for_paths(
     Ok(boardstudio_core_kernel::generators::model_asset_ids_for_paths(paths))
 }
 
-#[cfg(target_arch = "wasm32")]
 pub async fn bundled_model_bytes(id: &str) -> Result<Vec<u8>, String> {
-    use js_sys::Uint8Array;
-    use wasm_bindgen::JsCast;
-    use wasm_bindgen_futures::JsFuture;
+    use boardstudio_web_host::dom;
 
     let model = bundled_model(id).ok_or_else(|| format!("Bundled model is unavailable: {id}"))?;
-    let window = web_sys::window().ok_or_else(|| "window unavailable".to_owned())?;
-    let url = crate::runtime::resource_url(model.url_path)?;
-    let response = JsFuture::from(window.fetch_with_str(&url))
+    let url = dom::resource_url(model.url_path)?;
+    dom::fetch_bytes(&url)
         .await
-        .map_err(|error| format!("Could not load bundled model {}: {error:?}", model.filename))?
-        .dyn_into::<web_sys::Response>()
-        .map_err(|error| format!("Could not read bundled model {}: {error:?}", model.filename))?;
-    if !response.ok() {
-        return Err(format!(
-            "Could not load bundled model {} ({})",
-            model.filename,
-            response.status()
-        ));
-    }
-    let buffer =
-        JsFuture::from(response.array_buffer().map_err(|error| {
-            format!("Could not read bundled model {}: {error:?}", model.filename)
-        })?)
-        .await
-        .map_err(|error| format!("Could not read bundled model {}: {error:?}", model.filename))?;
-    Ok(Uint8Array::new(&buffer).to_vec())
-}
-
-/// Bundled bytes stay browser-only; native model delivery fails at this port.
-#[cfg(not(target_arch = "wasm32"))]
-pub async fn bundled_model_bytes(id: &str) -> Result<Vec<u8>, String> {
-    Err(format!("Bundled model is unavailable natively: {id}"))
+        .map_err(|error| format!("Could not load bundled model {}: {error}", model.filename))
 }
 
 #[cfg(test)]
