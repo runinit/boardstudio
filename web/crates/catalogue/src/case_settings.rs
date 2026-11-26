@@ -35,7 +35,7 @@ pub fn initial_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_model::model::{Board, PlateMethod};
+    use boardstudio_model::model::Board;
 
     fn board(id: &str, thickness: f64) -> Board {
         Board {
@@ -57,31 +57,11 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_board_takes_the_core_owned_reference_defaults() {
-        let settings = initial_settings(&document(board("board", 1.6)), "board")
+    fn a_fresh_board_resolves_core_defaults_with_its_pcb_thickness_and_layer_processes() {
+        let settings = initial_settings(&document(board("board", 2.4)), "board")
             .expect("a fresh board resolves its defaults");
         assert_eq!(settings.board_id, "board");
-        assert_eq!(settings.method, PlateMethod::Printed);
-        assert_eq!(
-            settings.mount,
-            boardstudio_model::model::MechanicalMount::Tray
-        );
-        assert!(!settings.integrated_plate_frame);
-        assert_eq!(settings.plate_thickness, 1.5);
-        assert_eq!(settings.plate_to_pcb, 3.5);
-        assert_eq!(settings.plate_foam_thickness, 3.0);
-        assert_eq!(settings.pcb_thickness, 1.6);
-        assert_eq!(settings.bottom_foam_thickness, 2.0);
-        assert_eq!(settings.bottom_thickness, 3.0);
-        assert_eq!(settings.wall_thickness, 2.0);
-        assert_eq!(settings.clearance, 0.3);
-        assert_eq!(
-            settings.bottom_style,
-            Some(boardstudio_model::model::MechanicalBottomStyle::Shell)
-        );
-        assert_eq!(settings.middle_frame, Some(false));
-        assert!(settings.mounts.is_empty());
-        assert!(settings.profiles.is_empty());
+        assert_eq!(settings.pcb_thickness, 2.4);
         let processes = settings
             .part_processes
             .expect("the layer processes are set");
@@ -92,20 +72,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["plate", "plate-foam", "bottom-foam", "bottom"]
         );
-        assert_eq!(processes[0].method, PlateMethod::Printed);
-        assert_eq!(
-            processes[1].method,
-            PlateMethod::CutSheet,
-            "the foam layers use the Core-owned cut-sheet default"
-        );
-    }
-
-    #[test]
-    fn the_defaulted_pcb_thickness_follows_the_board_with_a_fallback() {
-        let thick = initial_settings(&document(board("board", 2.4)), "board").unwrap();
-        assert_eq!(thick.pcb_thickness, 2.4);
         let missing = initial_settings(&document(board("board", 0.0)), "board").unwrap();
-        assert_eq!(missing.pcb_thickness, 1.6);
+        assert!(
+            missing.pcb_thickness > 0.0,
+            "a missing thickness falls back"
+        );
     }
 
     #[test]

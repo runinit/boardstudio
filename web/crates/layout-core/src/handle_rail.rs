@@ -198,15 +198,6 @@ mod tests {
     }
 
     #[test]
-    fn layout_is_identical_at_two_zooms_in_screen_space() {
-        // The layout takes screen bounds only: the same on-screen selection
-        // lays out identically whatever the zoom behind it.
-        let at_zoom_1 = layout_rail(100.0, 200.0, 3).expect("rail at zoom 1");
-        let at_zoom_2 = layout_rail(100.0, 200.0, 3).expect("rail at zoom 2");
-        assert_eq!(at_zoom_1, at_zoom_2);
-    }
-
-    #[test]
     fn world_layout_keeps_screen_geometry_across_zooms() {
         // The same world selection at two zooms projects to different world
         // scales but identical screen px geometry.

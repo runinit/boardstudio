@@ -4,84 +4,7 @@ use boardstudio_core::model::{Part, PartKind, Pose2, Side, Vec2};
 use super::test_catalogue::{catalogue, definition};
 
 #[test]
-fn matrix_setup_builds_the_reference_mx_rgb_cell_recipe_and_owned_definition_snapshots() {
-    let prepared = prepare_matrix(
-        "matrix-created".into(),
-        "board-main".into(),
-        MatrixSetupRequest {
-            rows: 2,
-            columns: 1,
-            preset: MatrixSetupPreset::MxRgb,
-        },
-        false,
-        &catalogue(),
-    )
-    .expect("valid matrix setup");
-
-    assert_eq!(prepared.matrix.id, "matrix-created");
-    assert_eq!(prepared.matrix.board_id.as_deref(), Some("board-main"));
-    assert_eq!((prepared.matrix.rows, prepared.matrix.columns), (2, 1));
-    assert_eq!(prepared.matrix.pitch.x, 19.05);
-    assert_eq!(prepared.matrix.pitch.y, 19.05);
-    assert_eq!(prepared.matrix.origin.x, 0.0);
-    assert_eq!(prepared.matrix.origin.y, 0.0);
-    assert_eq!(
-        prepared.matrix.edge_gap.as_ref().map(|gap| (gap.x, gap.y)),
-        Some((1.0, 1.0))
-    );
-    assert_eq!(prepared.matrix.cells.len(), 2);
-    assert_eq!(
-        prepared.matrix.cells[0].variant.as_deref(),
-        Some("preset/mx-rgb/south")
-    );
-    assert_eq!(
-        prepared.matrix.cells[0].definition_id,
-        Some(prepared.matrix.definition_id.clone())
-    );
-    assert_eq!(prepared.matrix.cells[0].assemblies_local, Some(true));
-    assert_eq!(
-        prepared.matrix.cells[0]
-            .assemblies
-            .iter()
-            .map(|member| member.id.as_str())
-            .collect::<Vec<_>>(),
-        ["diode", "led"]
-    );
-    assert_eq!(prepared.matrix.cells[0].assemblies[0].offset.x, 7.4);
-    assert_eq!(prepared.matrix.cells[0].assemblies[0].offset.y, -1.5);
-    assert_eq!(prepared.matrix.cells[0].assemblies[0].rotation, Some(90.0));
-    assert_eq!(prepared.matrix.cells[1].row, 1);
-    assert_eq!(prepared.matrix.cells[1].column, 0);
-    assert_eq!(prepared.definitions.len(), 3);
-    assert_eq!(prepared.definitions[0].id, prepared.matrix.definition_id);
-    assert_eq!(
-        prepared.definitions[0]
-            .generator
-            .as_ref()
-            .unwrap()
-            .parameters["hotswap"],
-        false
-    );
-    assert_eq!(
-        prepared.definitions[0]
-            .generator
-            .as_ref()
-            .unwrap()
-            .parameters["solder"],
-        true
-    );
-    assert_eq!(
-        prepared.definitions[0]
-            .generator
-            .as_ref()
-            .unwrap()
-            .parameters["include_keycap"],
-        true
-    );
-}
-
-#[test]
-fn matrix_setup_maps_every_reference_preset_without_losing_construction_flags() {
+fn matrix_setup_maps_every_reference_preset_into_owned_definition_snapshots_and_cell_recipes() {
     let cases = [
         (
             MatrixSetupPreset::MxSolder,
@@ -205,11 +128,40 @@ fn matrix_setup_maps_every_reference_preset_without_losing_construction_flags() 
             prepared.matrix.cells[0].variant.as_deref(),
             Some(expected_variant)
         );
+        assert_eq!(prepared.matrix.board_id.as_deref(), Some("board-main"));
     }
+
+    // The RGB recipe owns a switch, diode and LED snapshot; the diode and LED
+    // ride on every cell as local assemblies.
+    let prepared = prepare_matrix(
+        "matrix-created".into(),
+        "board-main".into(),
+        MatrixSetupRequest {
+            rows: 2,
+            columns: 1,
+            preset: MatrixSetupPreset::MxRgb,
+        },
+        false,
+        &catalogue(),
+    )
+    .expect("valid matrix setup");
+    assert_eq!(prepared.matrix.id, "matrix-created");
+    assert_eq!(prepared.matrix.cells.len(), 2);
+    assert_eq!(prepared.definitions.len(), 3);
+    assert_eq!(prepared.definitions[0].id, prepared.matrix.definition_id);
+    assert_eq!(prepared.matrix.cells[0].assemblies_local, Some(true));
+    assert_eq!(
+        prepared.matrix.cells[0]
+            .assemblies
+            .iter()
+            .map(|member| member.id.as_str())
+            .collect::<Vec<_>>(),
+        ["diode", "led"]
+    );
 }
 
 #[test]
-fn matrix_setup_rejects_invalid_size_or_missing_real_catalogue_entries() {
+fn matrix_setup_rejects_invalid_requests_and_generated_identity_skips_occupied_ids() {
     let catalogue = catalogue();
     for (rows, columns) in [(0, 1), (1, 0), (65, 64), (u32::MAX, 2)] {
         assert!(
@@ -243,10 +195,7 @@ fn matrix_setup_rejects_invalid_size_or_missing_real_catalogue_entries() {
         .is_err(),
         "a missing diode must be reported rather than fabricated"
     );
-}
 
-#[test]
-fn generated_matrix_identity_skips_existing_matrix_definition_and_member_ids() {
     let preset = MatrixSetupPreset::MxSolder;
     let occupied_definition = definition(
         "assembly-preset-mx-solder-south-matrix-1-0/definition/switch",

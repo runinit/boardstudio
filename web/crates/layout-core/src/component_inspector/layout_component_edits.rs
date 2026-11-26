@@ -758,3 +758,245 @@ pub fn commit_position_resolver(
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_application::{SessionEpoch, SnapshotToken};
+    use boardstudio_web_runtime::test_support::{TestDoc, empty_scene};
+    use std::sync::Arc;
+
+    fn snapshot(document: ProjectDoc) -> AcceptedSnapshot {
+        AcceptedSnapshot {
+            session_epoch: SessionEpoch(1),
+            token: SnapshotToken(1),
+            scene: empty_scene(document.revision),
+            document: Arc::new(document),
+        }
+    }
+
+    fn two_parts() -> ProjectDoc {
+        TestDoc::new("edits")
+            .board("board", &["a", "b"])
+            .part("a", 0.0, 0.0)
+            .part("b", 40.0, 0.0)
+            .build()
+    }
+
+    fn moved(resolution: Resolution) -> Vec<(String, Vec2)> {
+        let Resolution::Submit(command) = resolution else {
+            panic!("expected a submitted edit, got {resolution:?}")
+        };
+        let EditOperation::MoveParts { positions } = command.operation else {
+            panic!("expected MoveParts")
+        };
+        positions.into_iter().map(|p| (p.id, p.at)).collect()
+    }
+
+    fn retired(resolution: Resolution) -> bool {
+        matches!(resolution, Resolution::Retire(_))
+    }
+
+    #[test]
+    fn position_edits_set_one_axis_and_translate_the_whole_selection_by_the_same_delta() {
+        let snapshot = snapshot(two_parts());
+        let edit = |axis, value, selection: &[&str]| {
+            position_resolver(
+                "a".into(),
+                selection.iter().map(|id| (*id).to_owned()).collect(),
+                "board".into(),
+                axis,
+                value,
+            )
+            .resolve(&snapshot)
+        };
+        assert_eq!(
+            moved(edit(ComponentPositionAxis::X, 5.0, &["a", "b"])),
+            [
+                ("a".to_owned(), Vec2 { x: 5.0, y: 0.0 }),
+                ("b".to_owned(), Vec2 { x: 45.0, y: 0.0 })
+            ]
+        );
+        assert_eq!(
+            moved(edit(ComponentPositionAxis::Y, -2.0, &["a"])),
+            [("a".to_owned(), Vec2 { x: 0.0, y: -2.0 })]
+        );
+        assert_eq!(
+            edit(ComponentPositionAxis::X, 0.0, &["a"]),
+            Resolution::Unchanged
+        );
+        // The edited part must still lead the selection the user made the edit from.
+        assert!(retired(edit(ComponentPositionAxis::X, 5.0, &["b", "a"])));
+    }
+
+    #[test]
+    fn locked_driven_or_departed_parts_retire_position_nudge_and_commit_edits() {
+        let mut locked = two_parts();
+        locked.parts[1].locked = Some(true);
+        let mut driven = two_parts();
+        driven.constraints.push(Constraint::Offset {
+            id: "tie".into(),
+            source_part_id: "a".into(),
+            target_part_id: "b".into(),
+            offset: Vec2 { x: 40.0, y: 0.0 },
+            rotation: 0.0,
+        });
+        let mut off_board = two_parts();
+        off_board.boards[0].part_ids.retain(|id| id != "b");
+        let step = Vec2 { x: 1.0, y: 0.0 };
+        for (label, document) in [("locked", locked), ("driven", driven)] {
+            let snapshot = snapshot(document);
+            let part_ids = || vec!["a".to_owned(), "b".to_owned()];
+            assert!(
+                retired(nudge_resolver(part_ids(), "board".into(), step).resolve(&snapshot)),
+                "{label} part blocks the nudge"
+            );
+            assert!(
+                retired(
+                    position_resolver(
+                        "b".into(),
+                        vec!["b".into()],
+                        "board".into(),
+                        ComponentPositionAxis::X,
+                        1.0
+                    )
+                    .resolve(&snapshot)
+                ),
+                "{label} part blocks the typed position"
+            );
+        }
+        let snapshot = snapshot(off_board);
+        assert!(retired(
+            commit_position_resolver(
+                vec!["a".into(), "b".into()],
+                "board".into(),
+                Some(3.0),
+                None,
+                "t".into()
+            )
+            .resolve(&snapshot)
+        ));
+        assert!(retired(
+            nudge_resolver(vec!["gone".into()], "board".into(), step).resolve(&snapshot)
+        ));
+    }
+
+    #[test]
+    fn nudges_and_old_inspector_commits_move_from_the_accepted_positions() {
+        let snapshot = snapshot(two_parts());
+        let nudged = nudge_resolver(
+            vec!["a".into(), "b".into()],
+            "board".into(),
+            Vec2 { x: 0.5, y: -1.0 },
+        )
+        .resolve(&snapshot);
+        assert_eq!(
+            moved(nudged),
+            [
+                ("a".to_owned(), Vec2 { x: 0.5, y: -1.0 }),
+                ("b".to_owned(), Vec2 { x: 40.5, y: -1.0 })
+            ]
+        );
+
+        let committed = commit_position_resolver(
+            vec!["a".into(), "b".into()],
+            "board".into(),
+            Some(10.0),
+            None,
+            "preview-1".into(),
+        )
+        .resolve(&snapshot);
+        let Resolution::Submit(command) = &committed else {
+            panic!("expected a submitted edit, got {committed:?}")
+        };
+        assert_eq!(
+            command.transaction_id, "preview-1",
+            "the preview transaction is kept"
+        );
+        assert_eq!(
+            moved(committed),
+            [
+                ("a".to_owned(), Vec2 { x: 10.0, y: 0.0 }),
+                ("b".to_owned(), Vec2 { x: 50.0, y: 0.0 })
+            ]
+        );
+        assert_eq!(
+            commit_position_resolver(
+                vec!["a".into()],
+                "board".into(),
+                Some(0.0),
+                Some(0.0),
+                "t".into()
+            )
+            .resolve(&snapshot),
+            Resolution::Unchanged
+        );
+    }
+
+    #[test]
+    fn mirror_sync_layout_assignment_and_constraint_removal_check_the_accepted_document() {
+        let mut document = two_parts();
+        document.layouts = serde_json::from_value(serde_json::json!([
+            { "id": "left", "name": "Left", "boardId": "board", "matrixIds": [], "partIds": ["a"] },
+            { "id": "right", "name": "Right", "boardId": "board", "matrixIds": [], "partIds": [] }
+        ]))
+        .expect("layout fixtures");
+        document.constraints.push(Constraint::Offset {
+            id: "tie".into(),
+            source_part_id: "a".into(),
+            target_part_id: "b".into(),
+            offset: Vec2 { x: 40.0, y: 0.0 },
+            rotation: 0.0,
+        });
+        let snapshot = snapshot(document);
+
+        // The mirror toggle submits one typed flip per call and retires for a vanished part.
+        let Resolution::Submit(flip) = part_mirror_resolver("a".into(), true).resolve(&snapshot)
+        else {
+            panic!("a mirror toggle submits")
+        };
+        assert_eq!(
+            flip.operation,
+            EditOperation::SetMirroredPart {
+                part_id: "a".into(),
+                mirrored: true
+            }
+        );
+        assert!(retired(
+            part_mirror_resolver("gone".into(), true).resolve(&snapshot)
+        ));
+
+        // Assigning to the layout a part already belongs to changes nothing; another layout rewrites it.
+        let assign = |layout: Option<&str>| {
+            assign_layout_resolver("a".into(), "board".into(), layout.map(str::to_owned))
+                .resolve(&snapshot)
+        };
+        assert_eq!(assign(Some("left")), Resolution::Unchanged);
+        assert!(retired(assign(Some("elsewhere"))));
+        let Resolution::Submit(command) = assign(Some("right")) else {
+            panic!("moving layouts submits")
+        };
+        let EditOperation::ReplaceDocument { document } = command.operation else {
+            panic!("expected ReplaceDocument")
+        };
+        assert_eq!(document.layouts[0].part_ids, Vec::<String>::new());
+        assert_eq!(document.layouts[1].part_ids, ["a"]);
+
+        // Removing a relationship requires it to still drive the part.
+        let Resolution::Submit(removal) =
+            remove_constraint_resolver("b".into(), "tie".into()).resolve(&snapshot)
+        else {
+            panic!("the driving relationship can be removed")
+        };
+        assert_eq!(
+            removal.operation,
+            EditOperation::RemoveConstraint { id: "tie".into() }
+        );
+        assert!(retired(
+            remove_constraint_resolver("b".into(), "other".into()).resolve(&snapshot)
+        ));
+        assert!(retired(
+            remove_constraint_resolver("a".into(), "tie".into()).resolve(&snapshot)
+        ));
+    }
+}

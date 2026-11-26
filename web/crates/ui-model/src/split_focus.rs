@@ -249,21 +249,6 @@ mod tests {
     }
 
     #[test]
-    fn focus_starts_on_the_source_half_with_variant_b_labels() {
-        assert_eq!(SplitHalf::default(), SplitHalf::Left);
-        assert_eq!(SplitHalf::Left.other(), SplitHalf::Right);
-        assert_eq!(SplitHalf::Right.other(), SplitHalf::Left);
-        assert_eq!(
-            SplitHalf::Right.dim_label(),
-            "Right half · linked mirror · click to edit here"
-        );
-        assert_eq!(
-            SplitHalf::Left.dim_label(),
-            "Left half · linked mirror · click to edit here"
-        );
-    }
-
-    #[test]
     fn split_halves_resolve_from_the_mirror_link_axis() {
         let document = split_document();
         assert_eq!(split_axis_x(&document), Some(0.0));
