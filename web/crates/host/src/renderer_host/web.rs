@@ -1,5 +1,5 @@
 //! Packaged renderer initialization and lifetime of a canvas attachment.
-use super::{RendererStatus, Status};
+use super::{RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status};
 use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Function, Object, Promise, Reflect};
 use std::{
@@ -56,6 +56,18 @@ impl RendererPageHost {
         sequence: u64,
         status: Status,
     ) -> Result<Self, String> {
+        Self::mount_with_meshes(module, element, input, None, sequence, status)
+    }
+
+    /// Attach synchronously with typed `Float32Array` mesh buffers alongside the JSON metadata.
+    pub fn mount_with_meshes(
+        module: &RendererModule,
+        element: crate::dom::Element,
+        input: serde_json::Value,
+        meshes: Option<&SceneMeshBuffers>,
+        sequence: u64,
+        status: Status,
+    ) -> Result<Self, String> {
         let constructor = Reflect::get(&module.0, &"Renderer".into())
             .and_then(JsCast::dyn_into::<Function>)
             .map_err(js_error)?;
@@ -84,7 +96,7 @@ impl RendererPageHost {
             dpr: RefCell::new(None),
         }));
         host.0.install().map_err(js_error)?;
-        if !host.submit_scene(input, sequence)? {
+        if !host.submit_scene_with_meshes(input, meshes, sequence)? {
             return Err("The renderer rejected its initial scene".into());
         }
         host.0.resize().map_err(js_error)?;
@@ -94,6 +106,15 @@ impl RendererPageHost {
     }
 
     pub fn submit_scene(&self, input: serde_json::Value, sequence: u64) -> Result<bool, String> {
+        self.submit_scene_with_meshes(input, None, sequence)
+    }
+
+    pub fn submit_scene_with_meshes(
+        &self,
+        input: serde_json::Value,
+        meshes: Option<&SceneMeshBuffers>,
+        sequence: u64,
+    ) -> Result<bool, String> {
         self.0.ensure_active()?;
         if sequence <= self.0.sequence.get() {
             return Err("Renderer scene sequence must increase".into());
@@ -101,6 +122,9 @@ impl RendererPageHost {
         self.0.sequence.set(sequence);
         let js = serde_wasm_bindgen::to_value(&input).map_err(|error| error.to_string())?;
         let packet = stamp_scene(&js, sequence).map_err(js_error)?;
+        if let Some(meshes) = meshes {
+            attach_mesh_buffers(&packet, meshes).map_err(js_error)?;
+        }
         let accepted = self
             .call("setScene", std::slice::from_ref(&packet))?
             .as_bool()
@@ -475,6 +499,54 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
     Reflect::get(receiver, &name.into())?
         .dyn_into::<Function>()?
         .apply(receiver, &args.iter().collect::<Array>())
+}
+
+fn mesh_entry_to_js(entry: &SceneMeshEntry) -> Result<JsValue, JsValue> {
+    let mesh = Object::new();
+    Reflect::set(
+        &mesh,
+        &"positions".into(),
+        &Float32Array::from(entry.positions.as_ref()),
+    )?;
+    Reflect::set(
+        &mesh,
+        &"normals".into(),
+        &Float32Array::from(entry.normals.as_ref()),
+    )?;
+    if let Some(colors) = &entry.colors {
+        Reflect::set(
+            &mesh,
+            &"colors".into(),
+            &Float32Array::from(colors.as_ref()),
+        )?;
+    }
+    let obj = Object::new();
+    Reflect::set(&obj, &"id".into(), &JsValue::from_str(&entry.id))?;
+    Reflect::set(&obj, &"mesh".into(), &mesh)?;
+    if let Some(name) = &entry.name {
+        Reflect::set(&obj, &"name".into(), &JsValue::from_str(name))?;
+    }
+    if let Some(color) = &entry.color {
+        Reflect::set(&obj, &"color".into(), &JsValue::from_str(color))?;
+    }
+    if let Some(lines) = &entry.lines {
+        Reflect::set(&obj, &"lines".into(), &Float32Array::from(lines.as_ref()))?;
+    }
+    Ok(obj.into())
+}
+
+fn attach_mesh_buffers(packet: &Object, meshes: &SceneMeshBuffers) -> Result<(), JsValue> {
+    let bodies = Array::new_with_length(meshes.bodies.len() as u32);
+    for (idx, entry) in meshes.bodies.iter().enumerate() {
+        bodies.set(idx as u32, mesh_entry_to_js(entry)?);
+    }
+    Reflect::set(packet, &"bodies".into(), &bodies)?;
+    let models = Array::new_with_length(meshes.models.len() as u32);
+    for (idx, entry) in meshes.models.iter().enumerate() {
+        models.set(idx as u32, mesh_entry_to_js(entry)?);
+    }
+    Reflect::set(packet, &"models".into(), &models)?;
+    Ok(())
 }
 
 fn stamp_scene(input: &JsValue, sequence: u64) -> Result<Object, JsValue> {

@@ -141,6 +141,18 @@ pub fn use_svg_surface(
 
 pub type WheelCoalescerSlot = Rc<RefCell<layout_camera::WheelZoomCoalescer>>;
 
+pub fn camera_view_rect(
+    bounds: (f64, f64, f64, f64),
+    camera: &boardstudio_application::CameraState,
+) -> (f64, f64, f64, f64) {
+    let (min_x, max_x, min_y, max_y) = bounds;
+    let width = (max_x - min_x).max(50.0) / camera.zoom;
+    let height = (max_y - min_y).max(50.0) / camera.zoom;
+    let view_x = (min_x + max_x - width) * 0.5 + camera.center.x;
+    let view_y = -(min_y + max_y + height) * 0.5 - camera.center.y;
+    (view_x, view_y, width, height)
+}
+
 pub fn wheel_handler_with_coalescer(
     pending: WheelCoalescerSlot,
     runtime: Rc<Runtime>,
@@ -159,7 +171,8 @@ pub fn wheel_handler_with_coalescer(
             dioxus::html::geometry::WheelDelta::Pages(delta) => delta.y,
         };
         let point = event.client_coordinates();
-        let (vx, vy, vw, vh) = bounds.0;
+        let camera = runtime.with_model(|model| model.camera);
+        let (vx, vy, vw, vh) = camera_view_rect(bounds.2, &camera);
         let rect = svg.borrow().as_ref().and_then(|surface| {
             let element = dom::Element::from(surface.clone());
             dom::client_rect(&element)
@@ -180,7 +193,7 @@ pub fn wheel_handler_with_coalescer(
         let (pend, rt, sc) = (pending.clone(), runtime.clone(), scope.clone());
         dom::request_frame(move || {
             let mut p = pend.borrow_mut();
-            let start = rt.model().camera.zoom;
+            let start = rt.with_model(|model| model.camera.zoom);
             let zoom = p.coalesced_zoom(start, bounds.1).filter(|&z| z != start);
             if let (Some(zoom), Some(b)) = (zoom, p.take_batch())
                 && rt.scope().as_ref() == Some(&sc)
@@ -328,11 +341,7 @@ fn zoom_2d_handler(
     bounds: &SceneBounds,
 ) -> impl FnMut(f64) + Clone + 'static {
     let (token, revision) = (snapshot.token, snapshot.document.revision);
-    let (ratio, world_bounds, view) = (
-        bounds.keymap_scale_ratio,
-        bounds.bounds,
-        (bounds.view_x, bounds.view_y, bounds.width, bounds.height),
-    );
+    let (ratio, world_bounds) = (bounds.keymap_scale_ratio, bounds.bounds);
     move |direction: f64| {
         let current = runtime.model();
         if current_layout_owner(&runtime, workspace) != owner
@@ -363,7 +372,7 @@ fn zoom_2d_handler(
         let Some(rect) = dom::client_rect(&element) else {
             return;
         };
-        let (vx, vy, vw, vh) = view;
+        let (vx, vy, vw, vh) = camera_view_rect(world_bounds, &current.camera);
         let Some(loc) = pointer_location(
             rect,
             (cx * 0.5).round() as i32,
@@ -645,6 +654,7 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         status_footer.controls(
             footer_selection_bounds.is_some(),
             scene_bounds.zoom_percent,
+            scene_bounds.keymap_scale_ratio,
             model,
             cam_actions,
         )
@@ -709,18 +719,39 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
     }
 }
 
-/// Shared 2D SVG canvas shell with inverted-Y world group and pan/zoom/keyboard wiring.
-pub fn svg_canvas_viewport(
+#[derive(Clone)]
+struct ViewportHandlers(CanvasEventHandlers);
+
+impl PartialEq for ViewportHandlers {
+    fn eq(&self, _other: &Self) -> bool {
+        false
+    }
+}
+
+#[component]
+fn ReactiveSvgViewport(
     class: &'static str,
     aria_label: &'static str,
-    view_box: &str,
-    handlers: Option<CanvasEventHandlers>,
+    world_bounds: (f64, f64, f64, f64),
+    handlers: ViewportHandlers,
     on_extra_pointer_down: Option<EventHandler<PointerEvent>>,
     children: Element,
 ) -> Element {
-    let Some(h) = handlers else {
-        return rsx! {};
-    };
+    let view_box = boardstudio_web_ui_model::try_use_app_store()
+        .map(|store| {
+            let camera = store.camera.read();
+            let (vx, vy, vw, vh) = camera_view_rect(world_bounds, &camera);
+            format!("{vx} {vy} {vw} {vh}")
+        })
+        .unwrap_or_else(|| {
+            let (min_x, max_x, min_y, max_y) = world_bounds;
+            let width = (max_x - min_x).max(50.0);
+            let height = (max_y - min_y).max(50.0);
+            let vx = (min_x + max_x - width) * 0.5;
+            let vy = -(min_y + max_y + height) * 0.5;
+            format!("{vx} {vy} {width} {height}")
+        });
+    let h = handlers.0;
     rsx! {
         svg {
             class: "{class}",
@@ -744,6 +775,32 @@ pub fn svg_canvas_viewport(
             onkeyup: h.key_up,
             onwheel: h.wheel,
             g { transform: "scale(1,-1)", {children} }
+        }
+    }
+}
+
+/// Shared 2D SVG canvas shell with inverted-Y world group and pan/zoom/keyboard wiring.
+/// Isolates camera signal reads to the `<svg viewBox>` so zooming and panning do not
+/// re-render workspace chrome, trees, inspectors, or memoized canvas scenes.
+pub fn svg_canvas_viewport(
+    class: &'static str,
+    aria_label: &'static str,
+    world_bounds: (f64, f64, f64, f64),
+    handlers: Option<CanvasEventHandlers>,
+    on_extra_pointer_down: Option<EventHandler<PointerEvent>>,
+    children: Element,
+) -> Element {
+    let Some(h) = handlers else {
+        return rsx! {};
+    };
+    rsx! {
+        ReactiveSvgViewport {
+            class,
+            aria_label,
+            world_bounds,
+            handlers: ViewportHandlers(h),
+            on_extra_pointer_down,
+            {children}
         }
     }
 }

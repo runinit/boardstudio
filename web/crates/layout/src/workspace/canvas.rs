@@ -11,7 +11,7 @@ use crate::{
 use boardstudio_model::model::{MatrixScene, PartKind, Pose2, ProjectDoc, SceneDelta, Side, Vec2};
 use boardstudio_web_ui_model::split_focus::{self, SplitHalf};
 use boardstudio_web_ui_shared::footprint_graphics::{
-    FootprintGraphics, PadRenderStyle, render_pad_svg,
+    PadRenderStyle, render_footprint_graphics, render_pad_svg,
 };
 use dioxus::prelude::*;
 use std::{
@@ -474,7 +474,68 @@ pub fn LayoutCanvasScene(props: LayoutCanvasProps) -> Element {
                     "{dimmed.dim_label()}"
                 }
             }
-            for (part_index, part) in visible_indices.iter().zip(&visible) {
+            {
+                struct LayoutFootprintTemplate<'a> {
+                    index: usize,
+                    definition: &'a boardstudio_model::model::PartDefinition,
+                    parameters: &'a Option<BTreeMap<String, serde_json::Value>>,
+                }
+                let mut fp_index: std::collections::HashMap<(&str, Option<String>), usize> =
+                    std::collections::HashMap::new();
+                let mut fp_templates: Vec<LayoutFootprintTemplate<'_>> = Vec::new();
+                let mut part_fp_symbols: Vec<Option<String>> = Vec::with_capacity(visible.len());
+                if layers.footprints {
+                    for part in &visible {
+                        let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
+                            part_fp_symbols.push(None);
+                            continue;
+                        };
+                        let params_key = part
+                            .generator_parameters
+                            .as_ref()
+                            .filter(|params| !params.is_empty())
+                            .and_then(|params| serde_json::to_string(params).ok());
+                        let key = (definition.id.as_str(), params_key);
+                        let idx = *fp_index.entry(key).or_insert_with(|| {
+                            let next = fp_templates.len();
+                            fp_templates.push(LayoutFootprintTemplate {
+                                index: next,
+                                definition,
+                                parameters: &part.generator_parameters,
+                            });
+                            next
+                        });
+                        part_fp_symbols.push(Some(format!("layout-fp-{idx}")));
+                    }
+                } else {
+                    part_fp_symbols.resize(visible.len(), None);
+                }
+                rsx! {
+                    if !fp_templates.is_empty() {
+                        defs {
+                            for tpl in fp_templates {
+                                g { key: "layout-fp-{tpl.index}", id: "layout-fp-{tpl.index}",
+                                    {render_footprint_graphics(tpl.definition, tpl.parameters, None, None)}
+                                    for pad in &tpl.definition.pads {
+                                        {render_pad_svg(
+                                            pad,
+                                            PadRenderStyle {
+                                                show_copper: pad.plated != Some(false),
+                                                show_drill: true,
+                                                show_number: false,
+                                                copper_layer: None,
+                                                drill_layer: None,
+                                                rect_class: Some("fill-geometry-part stroke-none"),
+                                                drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1]",
+                                                require_positive_drill: false,
+                                            },
+                                        )}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for ((part_index, part), footprint_symbol) in visible_indices.iter().zip(&visible).zip(part_fp_symbols) {
                 {
                     let pose = projection
                         .part_transforms
@@ -542,12 +603,14 @@ pub fn LayoutCanvasScene(props: LayoutCanvasProps) -> Element {
                                         part_index: *part_index,
                                         definition_index: definition_indices.get(part.definition_id.as_str()).copied(),
                                     },
-                                    selected, dimmed, layer_visible, footprints_on, show_keycap, anchor_target,
+                                    selected, dimmed, layer_visible, footprints_on, footprint_symbol, show_keycap, anchor_target,
                                     hovered, label_font, part_label_y,
                                 }
                             }
                         }
                     }
+                }
+            }
                 }
             }
             if let Some(badge) = badge {
@@ -621,6 +684,7 @@ fn PartContents(
     dimmed: bool,
     layer_visible: bool,
     footprints_on: bool,
+    footprint_symbol: Option<String>,
     show_keycap: Option<Vec2>,
     #[props(default)] anchor_target: bool,
     #[props(default)] hovered: bool,
@@ -660,26 +724,8 @@ fn PartContents(
             }
         }
         if layer_visible && footprints_on {
-            if let Some(definition) = definition {
-                FootprintGraphics {
-                    definition: definition.clone(),
-                    parameters: part.generator_parameters.clone(),
-                }
-                for pad in &definition.pads {
-                    {render_pad_svg(
-                        pad,
-                        PadRenderStyle {
-                            show_copper: pad.plated != Some(false),
-                            show_drill: true,
-                            show_number: false,
-                            copper_layer: None,
-                            drill_layer: None,
-                            rect_class: Some("fill-geometry-part stroke-none"),
-                            drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1]",
-                            require_positive_drill: false,
-                        },
-                    )}
-                }
+            if let Some(symbol) = footprint_symbol {
+                r#use { href: "#{symbol}" }
             }
         }
         if let Some(size) = show_keycap {
@@ -709,7 +755,7 @@ fn PartContents(
         }
         if layer_visible && show_keycap.is_none() {
             text {
-                transform: "scale(1,-1)",
+                transform: if matches!(part.side, Side::Back) { "scale(-1,-1)" } else { "scale(1,-1)" },
                 text_anchor: "middle",
                 class: "pointer-events-none fill-geometry-label font-mono",
                 style: "font-size:{label_font}px",

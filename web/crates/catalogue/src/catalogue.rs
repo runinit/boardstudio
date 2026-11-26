@@ -114,17 +114,115 @@ struct CachedCatalogue {
     entries: Rc<Vec<CatalogEntry>>,
 }
 
+struct CachedImported {
+    source_hash: String,
+    definitions: Rc<Vec<PartDefinition>>,
+}
+
 thread_local! {
     static BUNDLED_CACHE: RefCell<Vec<CachedCatalogue>> = const { RefCell::new(Vec::new()) };
+    static IMPORTED_PARSED: RefCell<Option<CachedImported>> = const { RefCell::new(None) };
+    static RAW_GENERATORS: RefCell<Option<Rc<Vec<PartDefinition>>>> = const { RefCell::new(None) };
+    static GENERATED_CACHE: RefCell<HashMap<bool, Rc<Vec<PartDefinition>>>> = RefCell::new(HashMap::new());
+    static SINGLE_GENERATOR_CACHE: RefCell<HashMap<(String, bool), Rc<PartDefinition>>> = RefCell::new(HashMap::new());
+}
+
+fn raw_generators() -> Result<Rc<Vec<PartDefinition>>, String> {
+    if let Some(cached) = RAW_GENERATORS.with(|cache| cache.borrow().clone()) {
+        return Ok(cached);
+    }
+    let generated = Rc::new(generators::catalogue()?);
+    RAW_GENERATORS.with(|cache| {
+        *cache.borrow_mut() = Some(generated.clone());
+    });
+    Ok(generated)
+}
+
+pub fn load_generator_definition(
+    source: &str,
+    reversible: bool,
+) -> Result<Rc<PartDefinition>, String> {
+    let key = (source.to_owned(), reversible);
+    if let Some(cached) = SINGLE_GENERATOR_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return Ok(cached);
+    }
+    let raw = raw_generators()?;
+    let mut matches = raw.iter().filter(|definition| {
+        definition
+            .generator
+            .as_ref()
+            .is_some_and(|generator| generator.source == source)
+    });
+    let template = matches
+        .next()
+        .ok_or_else(|| format!("Bundled generator template {source} is unavailable."))?;
+    if matches.next().is_some() {
+        return Err(format!("Bundled generator template {source} is ambiguous."));
+    }
+    let (normalized, _) = construction_definition_with_support(template.clone(), reversible)?;
+    let definition = Rc::new(normalized);
+    SINGLE_GENERATOR_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, definition.clone());
+    });
+    Ok(definition)
+}
+
+pub fn load_bundled_generators(reversible: bool) -> Result<Rc<Vec<PartDefinition>>, String> {
+    if let Some(cached) = GENERATED_CACHE.with(|cache| cache.borrow().get(&reversible).cloned()) {
+        return Ok(cached);
+    }
+    let raw = raw_generators()?;
+    let generated: Result<Vec<PartDefinition>, String> = raw
+        .iter()
+        .cloned()
+        .map(|definition| {
+            construction_definition_with_support(definition, reversible).map(|(d, _)| d)
+        })
+        .collect();
+    let generated = Rc::new(generated?);
+    GENERATED_CACHE.with(|cache| {
+        cache.borrow_mut().insert(reversible, generated.clone());
+    });
+    Ok(generated)
 }
 
 fn imported_parts_hash(source: &str) -> String {
     sha256_hex(source.as_bytes())
 }
 
+fn parsed_imported_definitions(
+    imported_source: &str,
+) -> Result<(String, Rc<Vec<PartDefinition>>), String> {
+    if let Some(cached) = IMPORTED_PARSED.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .map(|c| (c.source_hash.clone(), c.definitions.clone()))
+    }) {
+        return Ok(cached);
+    }
+    let source_hash = imported_parts_hash(imported_source);
+    let imported: ImportedCatalogue = serde_json::from_str(imported_source)
+        .map_err(|error| format!("Imported component definitions are invalid: {error}"))?;
+    let definitions = Rc::new(
+        imported
+            .parts
+            .into_iter()
+            .map(|part| part.definition)
+            .collect::<Vec<_>>(),
+    );
+    IMPORTED_PARSED.with(|cache| {
+        *cache.borrow_mut() = Some(CachedImported {
+            source_hash: source_hash.clone(),
+            definitions: definitions.clone(),
+        });
+    });
+    Ok((source_hash, definitions))
+}
+
 pub async fn load_bundled(reversible: bool) -> Result<Rc<Vec<CatalogEntry>>, String> {
     let imported_source = imported_parts_json().await?;
-    let imported_source_hash = imported_parts_hash(&imported_source);
+    let (imported_source_hash, imported_raw) = parsed_imported_definitions(&imported_source)?;
     if let Some(entries) = BUNDLED_CACHE.with(|cache| {
         cache
             .borrow()
@@ -138,21 +236,18 @@ pub async fn load_bundled(reversible: bool) -> Result<Rc<Vec<CatalogEntry>>, Str
         return Ok(entries);
     }
 
-    let imported: ImportedCatalogue = serde_json::from_str(&imported_source)
-        .map_err(|error| format!("Imported component definitions are invalid: {error}"))?;
-    let imported = imported
-        .parts
-        .into_iter()
-        .map(|part| part.definition)
-        .collect::<Vec<_>>();
-    let generated = generators::catalogue()?;
-    let supported =
-        |definition| construction_definition_with_support(definition, reversible).map(|(d, _)| d);
-    let collect = |defs: Vec<PartDefinition>| -> Result<Vec<PartDefinition>, String> {
-        defs.into_iter().map(supported).collect()
-    };
-    let generated = collect(generated)?;
-    let imported = collect(imported)?;
+    let generated = load_bundled_generators(reversible)?;
+    let imported = imported_raw
+        .iter()
+        .cloned()
+        .map(|definition| {
+            if definition.generator.is_none() {
+                Ok(definition)
+            } else {
+                construction_definition_with_support(definition, reversible).map(|(d, _)| d)
+            }
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let entries = Rc::new(merge_bundled_sources(&generated, &imported));
     BUNDLED_CACHE.with(|cache| {
         cache.borrow_mut().push(CachedCatalogue {

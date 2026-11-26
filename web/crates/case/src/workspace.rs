@@ -350,7 +350,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         count: findings_count,
         part_position: None,
     }
-    .summary(store.camera.read().zoom);
+    .summary(1.0);
 
     rsx! {
         WorkspaceChrome {

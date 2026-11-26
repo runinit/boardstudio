@@ -1,28 +1,37 @@
 //! Layer inventory and visibility grouping for accepted host PCB scene geometry.
 use super::canvas_layers::{CanvasLayer, CanvasLayerGroup, CanvasLayers};
-use super::footprint_graphics::generator_drawings;
-use crate::pcb_layer_inventory::{
-    GeneratorLayerInventory, GeneratorLayerRequest, GeneratorLayerSource, current_generator_layers,
-    extend_generator_layers,
-};
+use super::footprint_graphics::generator_drawings_sync;
+use crate::pcb_layer_inventory::{GeneratorLayerSource, extend_generator_layers};
 use crate::pcb_layer_projection::pad_copper_layers;
 pub use crate::pcb_layer_projection::pad_is_visible;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::{Part, ProjectDoc};
+use boardstudio_web_ui_model::PtrArc;
 use dioxus::prelude::*;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-#[derive(Props, Clone, PartialEq)]
+#[derive(Props, Clone)]
 pub struct PcbLayerControlsProps {
     #[props(default)]
     initially_open: bool,
     snapshot: AcceptedSnapshot,
+    document: PtrArc<ProjectDoc>,
     scope: Scope,
+}
+
+impl PartialEq for PcbLayerControlsProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.initially_open == other.initially_open
+            && self.snapshot.token == other.snapshot.token
+            && self.snapshot.document.revision == other.snapshot.document.revision
+            && self.document == other.document
+            && self.scope == other.scope
+    }
 }
 
 #[component]
 pub fn PcbLayerControls(props: PcbLayerControlsProps) -> Element {
-    let groups = use_layer_groups(&props.snapshot, &props.scope);
+    let groups = use_layer_groups(&props.snapshot, &props.document.0, &props.scope);
     rsx! {
         CanvasLayers {
             initially_open: props.initially_open,
@@ -34,20 +43,22 @@ pub fn PcbLayerControls(props: PcbLayerControlsProps) -> Element {
     }
 }
 
-pub fn use_layer_groups(snapshot: &AcceptedSnapshot, scope: &Scope) -> Vec<CanvasLayerGroup> {
-    let request = GeneratorLayerRequest {
-        scope: scope.clone(),
-        sources: generator_sources(snapshot, scope),
-    };
-    let inventory = use_resource(use_reactive(&request, |request| async move {
-        collect_generator_layers(request).await
-    }));
-    let generated_layers = current_generator_layers(&request, inventory.read().as_ref());
-    if snapshot.session_epoch != scope.session_epoch {
+pub fn use_layer_groups(
+    snapshot: &AcceptedSnapshot,
+    document: &ProjectDoc,
+    scope: &Scope,
+) -> Vec<CanvasLayerGroup> {
+    if snapshot.session_epoch != scope.session_epoch || document.id != scope.document_id {
         return Vec::new();
     }
-    layer_groups_for_scene(
-        &snapshot.document,
+    let sources = generator_sources(document, scope);
+    let mut generated_layers = BTreeSet::new();
+    for source in &sources {
+        let result = generator_drawings_sync(&source.definition, &source.parameters, Some(false));
+        extend_generator_layers(&mut generated_layers, &source.side, result);
+    }
+    layer_groups_for_resolved_scene(
+        document,
         &snapshot.scene.board_contours,
         &snapshot.scene.contours,
         scope,
@@ -55,11 +66,7 @@ pub fn use_layer_groups(snapshot: &AcceptedSnapshot, scope: &Scope) -> Vec<Canva
     )
 }
 
-fn generator_sources(snapshot: &AcceptedSnapshot, scope: &Scope) -> Vec<GeneratorLayerSource> {
-    if snapshot.session_epoch != scope.session_epoch || snapshot.document.id != scope.document_id {
-        return Vec::new();
-    }
-    let document = boardstudio_application::resolved_document(&snapshot.document);
+fn generator_sources(document: &ProjectDoc, scope: &Scope) -> Vec<GeneratorLayerSource> {
     let Some(board) = document
         .boards
         .iter()
@@ -68,42 +75,49 @@ fn generator_sources(snapshot: &AcceptedSnapshot, scope: &Scope) -> Vec<Generato
         return Vec::new();
     };
     let members: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    document
-        .parts
+    let definitions: HashMap<&str, _> = document
+        .definitions
         .iter()
-        .filter_map(|part| {
-            if !members.contains(part.id.as_str()) {
-                return None;
-            }
-            let definition = document
-                .definitions
-                .iter()
-                .find(|definition| definition.id == part.definition_id)?;
-            definition.generator.as_ref()?;
-            Some(GeneratorLayerSource {
-                definition: definition.clone(),
-                parameters: part.generator_parameters.clone(),
-                side: part.side.clone(),
-            })
-        })
-        .collect()
-}
-
-async fn collect_generator_layers(request: GeneratorLayerRequest) -> GeneratorLayerInventory {
-    let mut layers = BTreeSet::new();
-    for source in &request.sources {
-        let result = generator_drawings(
-            source.definition.clone(),
-            source.parameters.clone(),
-            Some(false),
-        )
-        .await;
-        extend_generator_layers(&mut layers, &source.side, result);
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
+    let mut unique = Vec::new();
+    for part in &document.parts {
+        if !members.contains(part.id.as_str()) {
+            continue;
+        }
+        let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
+            continue;
+        };
+        if definition.generator.is_none() {
+            continue;
+        }
+        let candidate = GeneratorLayerSource {
+            definition: definition.clone(),
+            parameters: part.generator_parameters.clone(),
+            side: part.side.clone(),
+        };
+        if !unique.contains(&candidate) {
+            unique.push(candidate);
+        }
     }
-    GeneratorLayerInventory { request, layers }
+    unique
 }
 
 pub fn layer_groups_for_scene(
+    document: &ProjectDoc,
+    board_contours: &[boardstudio_model::model::BoardContours],
+    scene_contours: &[boardstudio_model::model::Contour],
+    scope: &Scope,
+    layers: BTreeSet<String>,
+) -> Vec<CanvasLayerGroup> {
+    if document.id != scope.document_id {
+        return Vec::new();
+    }
+    let document = boardstudio_application::resolved_document(document);
+    layer_groups_for_resolved_scene(&document, board_contours, scene_contours, scope, layers)
+}
+
+fn layer_groups_for_resolved_scene(
     document: &ProjectDoc,
     board_contours: &[boardstudio_model::model::BoardContours],
     scene_contours: &[boardstudio_model::model::Contour],
@@ -113,7 +127,6 @@ pub fn layer_groups_for_scene(
     if document.id != scope.document_id {
         return Vec::new();
     }
-    let document = boardstudio_application::resolved_document(document);
     let Some(board) = document
         .boards
         .iter()
@@ -129,6 +142,11 @@ pub fn layer_groups_for_scene(
         .unwrap_or_default();
     let has_edge_cuts = !contours.is_empty() || layers.contains("Edge.Cuts");
     let members: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
+    let definitions: HashMap<&str, _> = document
+        .definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
     let parts: Vec<&Part> = document
         .parts
         .iter()
@@ -139,11 +157,7 @@ pub fn layer_groups_for_scene(
         (false, false, false, false);
     for part in &parts {
         has_references |= !part.reference.is_empty();
-        if let Some(definition) = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-        {
+        if let Some(definition) = definitions.get(part.definition_id.as_str()).copied() {
             has_courtyards |= !definition.courtyard.is_empty();
             for pad in &definition.pads {
                 has_holes |= pad.drill.is_some();

@@ -182,7 +182,7 @@ pub fn WorkspaceChrome(
                 if let Some(status) = status {
                     {status}
                 } else {
-                    span { "{store.camera.read().zoom * 100.0:.0}%" }
+                    crate::canvas_status_footer::ZoomReadout { scale_ratio: 1.0, fallback_percent: 100.0 }
                 }
             }
         }

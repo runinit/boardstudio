@@ -52,15 +52,26 @@ pub(super) fn collect_part_geometry(
     let mut bottom_foam_clearances = Vec::new();
     let pcb_bottom = -config.pcb_thickness;
     let bottom_foam_z = pcb_bottom - config.bottom_foam_thickness;
+    let board_parts: std::collections::HashSet<&str> =
+        board.part_ids.iter().map(String::as_str).collect();
+    let definitions_by_id: std::collections::HashMap<&str, &PartDefinition> = document
+        .definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
+    let profiles_by_def: std::collections::HashMap<&str, &MechanicalPartProfile> = config
+        .profiles
+        .iter()
+        .map(|profile| (profile.definition_id.as_str(), profile))
+        .collect();
+    let mut verified_source_hashes: std::collections::HashMap<&str, bool> =
+        std::collections::HashMap::new();
     for part in document
         .parts
         .iter()
-        .filter(|part| board.part_ids.contains(&part.id))
+        .filter(|part| board_parts.contains(part.id.as_str()))
     {
-        let definition = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id);
+        let definition = definitions_by_id.get(part.definition_id.as_str()).copied();
         let is_switch = definition.is_some_and(|definition| is_switch_position(part, definition));
         if !part.pose.at.x.is_finite()
             || !part.pose.at.y.is_finite()
@@ -85,10 +96,7 @@ pub(super) fn collect_part_geometry(
             resolver,
             part_id: &part.id,
         };
-        let profile = config
-            .profiles
-            .iter()
-            .find(|p| p.definition_id == part.definition_id);
+        let profile = profiles_by_def.get(part.definition_id.as_str()).copied();
         let explicit_clearances = profile.is_some_and(|profile| {
             profile
                 .clearances
@@ -296,8 +304,10 @@ pub(super) fn collect_part_geometry(
             );
         }
         if let Some(source) = &profile.source_geometry {
-            let hash = sha256_hex(source.text.as_bytes());
-            if hash != source.sha256 {
+            let valid = *verified_source_hashes
+                .entry(profile.definition_id.as_str())
+                .or_insert_with(|| sha256_hex(source.text.as_bytes()) == source.sha256);
+            if !valid {
                 reporter.report(
                     "source-hash",
                     Severity::Error,

@@ -295,19 +295,21 @@ pub fn SharedObjectsTree(
                 Alert { variant: AlertVariant::Destructive, AlertDescription { "{error}" } }
             }
             if !hide_tree {
-                SelectField {
-                    label: "Group".to_owned(),
-                    value: grouping_choice(),
-                    options: vec![
-                        ("layout".to_owned(), "By layout".to_owned()),
-                        ("part".to_owned(), "By part".to_owned()),
-                    ],
-                    aria_label: "Group objects by",
-                    on_commit: move |choice: String| {
-                        let next = choice == "part";
-                        by_part.set(next);
-                        store_object_view(next);
-                    },
+                div { class: "border-b border-border px-2.5 py-2",
+                    SelectField {
+                        label: "Group".to_owned(),
+                        value: grouping_choice(),
+                        options: vec![
+                            ("layout".to_owned(), "By layout".to_owned()),
+                            ("part".to_owned(), "By part".to_owned()),
+                        ],
+                        aria_label: "Group objects by",
+                        on_commit: move |choice: String| {
+                            let next = choice == "part";
+                            by_part.set(next);
+                            store_object_view(next);
+                        },
+                    }
                 }
                 div { class: "flex min-h-0 flex-1 flex-col",
                     div {

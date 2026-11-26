@@ -37,7 +37,7 @@ use boardstudio_web_ui_shared::{
     canvas_navigation::CanvasNavigationState,
     canvas_surface::{
         CanvasBounds, CanvasEventHandlers, CanvasGestureHost, RawCanvasHandlers, SvgRef,
-        WheelCoalescerSlot, wheel_handler_with_coalescer,
+        WheelCoalescerSlot, camera_view_rect, wheel_handler_with_coalescer,
     },
     layout_camera::WheelZoomCoalescer,
 };
@@ -275,8 +275,13 @@ pub(crate) fn build_canvas_pointer(
 }
 
 impl CanvasSurface {
+    fn live_view_rect(&self) -> (f64, f64, f64, f64) {
+        let camera = self.runtime.with_model(|model| model.camera);
+        camera_view_rect(self.bounds.2, &camera)
+    }
+
     fn world_pt(&self, p: &PointerSample) -> Option<Vec2> {
-        let (x, y, w, h) = self.bounds.0;
+        let (x, y, w, h) = self.live_view_rect();
         let borrowed = self.svg.borrow();
         let element = borrowed
             .as_ref()
@@ -285,7 +290,7 @@ impl CanvasSurface {
     }
 
     fn world_scaled(&self, p: &PointerSample) -> Option<(Vec2, f64)> {
-        let (x, y, w, h) = self.bounds.0;
+        let (x, y, w, h) = self.live_view_rect();
         let borrowed = self.svg.borrow();
         let element = borrowed
             .as_ref()
@@ -748,13 +753,14 @@ impl CanvasAdapter {
         }
         match g {
             LiveGesture::Pan(p) => {
+                let (_, _, w, h) = s.live_view_rect();
                 self.navigation.finish_pan(
                     &s.runtime,
                     &s.svg,
                     p.start_camera,
                     p.origin_px,
                     client_point(&ptr),
-                    (s.bounds.0.2, s.bounds.0.3),
+                    (w, h),
                     id,
                 );
             }

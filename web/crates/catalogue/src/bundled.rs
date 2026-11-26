@@ -5,24 +5,7 @@ use std::rc::Rc;
 
 pub async fn load_mounting_hole_definition()
 -> Result<Rc<boardstudio_model::model::PartDefinition>, String> {
-    let entries = catalogue::load_bundled(false).await?;
-    let mut matches = entries.iter().filter(|entry| {
-        entry.source == catalogue::CatalogueSource::Generator
-            && entry
-                .definition
-                .generator
-                .as_ref()
-                .is_some_and(|generator| generator.source == "ceoloide/mounting_hole_npth")
-    });
-    let definition = matches
-        .next()
-        .ok_or_else(|| "Bundled mounting-hole template is unavailable.".to_string())?
-        .definition
-        .clone();
-    if matches.next().is_some() {
-        return Err("Bundled mounting-hole template is ambiguous.".into());
-    }
-    Ok(definition)
+    catalogue::load_generator_definition("ceoloide/mounting_hole_npth", false)
 }
 
 /// Narrow Parts-owned bridge for the Editor's physical-setup intent owner. Package loading and
@@ -75,12 +58,7 @@ pub async fn generator_parameter_schema(
 pub async fn load_matrix_templates(
     reversible: bool,
 ) -> Result<Vec<boardstudio_model::model::PartDefinition>, String> {
-    let entries = catalogue::load_bundled(reversible).await?;
-    Ok(entries
-        .iter()
-        .filter(|entry| entry.source == catalogue::CatalogueSource::Generator)
-        .map(|entry| (*entry.definition).clone())
-        .collect())
+    Ok((*catalogue::load_bundled_generators(reversible)?).clone())
 }
 
 /// Every bundled catalogue definition, for key-level assembly and attached-component choices.

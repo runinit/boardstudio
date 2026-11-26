@@ -251,14 +251,23 @@ fn use_shell_commands(
     let runtime = store.runtime();
     let render_scope = store.scope.read().clone();
     let token = (*store.snapshot_meta.read()).map(|meta| meta.token);
+    let has_editor_commands = matches!(
+        active_workspace,
+        Workspace::Layout
+            | Workspace::Pcb
+            | Workspace::Keycaps
+            | Workspace::Keymap
+            | Workspace::Case
+    );
     let object_commands = use_memo(use_reactive(
-        (&token, &render_scope, &active_workspace),
-        move |(_, scope, workspace)| {
+        (&token, &render_scope, &has_editor_commands),
+        move |(_, scope, has_commands)| {
             let Some(scope) = scope else {
                 return vec![];
             };
             let model = runtime.model();
-            command_palette::editor_commands(&model, workspace, &scope, on_select)
+            let resolved = store.resolved_document.read().as_ref().map(|d| d.0.clone());
+            command_palette::editor_commands(&model, resolved, has_commands, &scope, on_select)
         },
     ));
     let mut commands = object_commands();

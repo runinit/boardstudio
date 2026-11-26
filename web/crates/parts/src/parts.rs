@@ -71,10 +71,14 @@ fn PartsCatalogueCategory(label: String, reveal: bool, children: Element) -> Ele
         .filter(|(owner, _)| *owner == generation)
         .map_or(reveal, |(_, v)| v);
     rsx! {
-        Collapsible { class: "py-1", aria_label: label.clone(), keep_mounted: true,
+        Collapsible { class: "py-1", aria_label: label.clone(),
             open: Some(open), on_open_change: move |next| choice.set(Some((generation, next))),
             CollapsibleTrigger { class: TOUCH_CLS, "{label}" }
-            CollapsibleContent { class: "data-[open=false]:hidden", ItemGroup { {children} } }
+            CollapsibleContent { class: "data-[open=false]:hidden",
+                if open {
+                    ItemGroup { {children} }
+                }
+            }
         }
     }
 }
@@ -281,7 +285,7 @@ pub fn AddObjectComponentChooser(
             let groups = add_object_groups(&choices);
             rsx! {
                 for (label, items) in groups {
-                    Collapsible { key: "{label}", class: "py-1", default_open: label == "Components", keep_mounted: true,
+                    Collapsible { key: "{label}", class: "py-1", default_open: label == "Components",
                         CollapsibleTrigger { class: TOUCH_CLS, "{label}" }
                         CollapsibleContent { class: "data-[open=false]:hidden", ItemGroup { class: "gap-px",
                             for entry in items {

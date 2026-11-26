@@ -508,6 +508,12 @@ impl Runtime {
         expected_token: SnapshotToken,
         expected_revision: u64,
     ) -> Result<(), String> {
+        let _ =
+            self.accepted_for_preview(&expected_scope, expected_token, expected_revision, "Case")?;
+        if self.native_case_preview().is_some() || self.native_case_preview_pending() {
+            return Ok(());
+        }
+        crate::platform::yield_for_paint().await;
         let accepted =
             self.accepted_for_preview(&expected_scope, expected_token, expected_revision, "Case")?;
         if self.native_case_preview().is_some() || self.native_case_preview_pending() {

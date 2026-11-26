@@ -1,6 +1,8 @@
 //! Pure placement planning: part construction, snap policy and atomic document
 //! proposals. Compiles natively so its unit tests run under `cargo test`; the browser
 //! hook in `super::hook` is the only part that touches the canvas DOM.
+use boardstudio_model::mechanical::pair as mirror_pair_math;
+use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
     EditOperation, OutlineFeature, Part, PartDefinition, PartKind, Pose2, ProjectDoc, Side, Vec2,
 };
@@ -341,6 +343,135 @@ fn unique_native_pair_for_board<'a>(
     Ok(Some(pair))
 }
 
+pub(crate) fn same_board_mirror_pair_for_board<'a>(
+    document: &'a ProjectDoc,
+    board_id: &str,
+) -> Option<(&'a MirroredPair, &'a str, &'a str)> {
+    let mut matches = document.mirrored_pairs.iter().filter_map(|pair| {
+        let (
+            MirrorDestination::SameBoardLayout(source_id),
+            MirrorDestination::SameBoardLayout(dest_id),
+        ) = (&pair.source, &pair.destination)
+        else {
+            return None;
+        };
+        let source_ok = document
+            .layouts
+            .iter()
+            .any(|layout| layout.id == *source_id && layout.board_id == board_id);
+        let dest_ok = document
+            .layouts
+            .iter()
+            .any(|layout| layout.id == *dest_id && layout.board_id == board_id);
+        (source_ok && dest_ok).then_some((pair, source_id.as_str(), dest_id.as_str()))
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+pub(crate) fn default_mirrored_source_layout_id<'a>(
+    document: &'a ProjectDoc,
+    board_id: &str,
+) -> Option<&'a str> {
+    same_board_mirror_pair_for_board(document, board_id).map(|(_, source_id, _)| source_id)
+}
+
+fn source_layout_centroid(document: &ProjectDoc, source_layout_id: &str) -> Option<Vec2> {
+    let layout = document
+        .layouts
+        .iter()
+        .find(|layout| layout.id == source_layout_id)?;
+    let mut sum_x = 0.0;
+    let mut sum_y = 0.0;
+    let mut count = 0usize;
+    let mut include_part = |part_id: &str| {
+        if let Some(part) = document.parts.iter().find(|part| part.id == part_id) {
+            sum_x += part.pose.at.x;
+            sum_y += part.pose.at.y;
+            count += 1;
+        }
+    };
+    for part_id in &layout.part_ids {
+        include_part(part_id);
+    }
+    for matrix_id in &layout.matrix_ids {
+        if let Some(matrix) = document
+            .matrices
+            .iter()
+            .find(|matrix| matrix.id == *matrix_id)
+        {
+            for part_id in &matrix.part_ids {
+                include_part(part_id);
+            }
+        }
+    }
+    (count > 0).then(|| Vec2 {
+        x: sum_x / count as f64,
+        y: sum_y / count as f64,
+    })
+}
+
+fn is_on_mirror_side(
+    document: &ProjectDoc,
+    source_layout_id: &str,
+    mapping: Pose2,
+    at: Vec2,
+) -> bool {
+    let Some(source_center) = source_layout_centroid(document, source_layout_id) else {
+        return false;
+    };
+    let dest_center = mirror_pair_math::forward(mapping, source_center);
+    let dist_sq = |a: Vec2, b: Vec2| {
+        let dx = a.x - b.x;
+        let dy = a.y - b.y;
+        dx * dx + dy * dy
+    };
+    dist_sq(at, dest_center) + 1e-6 < dist_sq(at, source_center)
+}
+
+pub(crate) fn mirrored_preview_pose(
+    document: &ProjectDoc,
+    board_id: &str,
+    layout_id: Option<&str>,
+    at: Vec2,
+) -> Option<Vec2> {
+    let (pair, source_id, dest_id) = same_board_mirror_pair_for_board(document, board_id)?;
+    let layout_id = layout_id.unwrap_or(source_id);
+    if layout_id != source_id && layout_id != dest_id {
+        return None;
+    }
+    if layout_id == dest_id || is_on_mirror_side(document, source_id, pair.mapping, at) {
+        Some(mirror_pair_math::inverse(pair.mapping, at))
+    } else {
+        Some(mirror_pair_math::forward(pair.mapping, at))
+    }
+}
+
+fn normalize_same_board_mirror_drop(
+    document: &ProjectDoc,
+    board_id: &str,
+    layout_id: Option<&str>,
+    part: &Part,
+) -> (Option<String>, Part) {
+    let Some((pair, source_id, dest_id)) = same_board_mirror_pair_for_board(document, board_id)
+    else {
+        return (layout_id.map(str::to_owned), part.clone());
+    };
+    let effective = layout_id.unwrap_or(source_id);
+    if effective != source_id && effective != dest_id {
+        return (Some(effective.to_owned()), part.clone());
+    }
+    let mut normalized = part.clone();
+    let dropped_on_mirror_side =
+        effective == dest_id || is_on_mirror_side(document, source_id, pair.mapping, part.pose.at);
+    if dropped_on_mirror_side {
+        normalized.pose.at = mirror_pair_math::inverse(pair.mapping, normalized.pose.at);
+        normalized.pose.rotation =
+            mirror_pair_math::forward_angle(pair.mapping, normalized.pose.rotation);
+    }
+    (Some(source_id.to_owned()), normalized)
+}
+
 pub(crate) fn placement_operation_for_intent(
     accepted: &ProjectDoc,
     board_id: &str,
@@ -354,18 +485,25 @@ pub(crate) fn placement_operation_for_intent(
             placement_operation(accepted, board_id, definition, part, layout_id)
         }
         PlacementIntent::LinkedCatalogueDefault => {
-            match unique_native_pair_for_board(accepted, board_id, false)? {
-                Some(_) => {}
-                None => {
-                    return placement_operation(accepted, board_id, definition, part, layout_id);
-                }
+            if same_board_mirror_pair_for_board(accepted, board_id).is_some() {
+                let (resolved_layout_id, resolved_part) =
+                    normalize_same_board_mirror_drop(accepted, board_id, layout_id, part);
+                return Ok(EditOperation::AddPart {
+                    part: resolved_part,
+                    board_id: Some(board_id.to_owned()),
+                    definition: Some(definition.clone()),
+                    layout_id: resolved_layout_id,
+                });
             }
-            Ok(EditOperation::AddPart {
-                part: part.clone(),
-                board_id: Some(board_id.to_owned()),
-                definition: Some(definition.clone()),
-                layout_id: layout_id.map(str::to_owned),
-            })
+            if unique_native_pair_for_board(accepted, board_id, false)?.is_some() {
+                return Ok(EditOperation::AddPart {
+                    part: part.clone(),
+                    board_id: Some(board_id.to_owned()),
+                    definition: Some(definition.clone()),
+                    layout_id: layout_id.map(str::to_owned),
+                });
+            }
+            placement_operation(accepted, board_id, definition, part, layout_id)
         }
         PlacementIntent::MirrorOnly => {
             if unique_native_pair_for_board(accepted, board_id, true)?.is_none() {

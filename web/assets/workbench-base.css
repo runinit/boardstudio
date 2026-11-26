@@ -23,18 +23,22 @@
 
 :root { color-scheme: light; }
 :root[data-appearance='dark'] { color-scheme: dark; }
-* { box-sizing: border-box; }
-html, body, #main { width: 100%; height: 100%; margin: 0; }
-body { overflow: hidden; background: var(--background); color: var(--foreground); font: 16px/1.45 var(--theme-font-sans); }
-button:where(:not([data-slot])), input:where(:not([data-slot])), select:where(:not([data-slot])) { min-width: 0; color: inherit; border: 1px solid var(--input); border-radius: calc(var(--radius) - 2px); padding: 6px 9px; font: inherit; }
-button:where(:not([data-slot])) { min-height: 36px; border-color: transparent; background: var(--secondary); cursor: pointer; }
-input:where(:not([data-slot])), select:where(:not([data-slot])) { background: var(--field); }
-button:where(:not([data-slot])):disabled { opacity: .5; cursor: default; }
-button:where(:not([data-slot])):hover:not(:disabled) { border-color: transparent; background: var(--accent); }
-:focus-visible:where(:not([data-slot])) { outline: 2px solid var(--ring); outline-offset: 2px; }
-h1, h2, p { margin-top: 0; }
-h1 { font-size: 24px; line-height: 1.2; margin-bottom: 8px; }
-h2 { font-size: 18px; line-height: 1.3; margin: 0; font-weight: 650; }
+
+@layer base {
+  * { box-sizing: border-box; }
+  html, body, #main { width: 100%; height: 100%; margin: 0; }
+  body { overflow: hidden; background: var(--background); color: var(--foreground); font: 14px/1.45 var(--theme-font-sans); }
+  button:where(:not([data-slot])), input:where(:not([data-slot])), select:where(:not([data-slot])) { min-width: 0; color: inherit; border: 1px solid var(--input); border-radius: calc(var(--radius) - 2px); padding: 6px 9px; font: inherit; }
+  button:where(:not([data-slot])) { min-height: 36px; border-color: transparent; background: var(--secondary); cursor: pointer; }
+  input:where(:not([data-slot])), select:where(:not([data-slot])) { background: var(--field); }
+  button:where(:not([data-slot])):disabled { opacity: .5; cursor: default; }
+  button:where(:not([data-slot])):hover:not(:disabled) { border-color: transparent; background: var(--accent); }
+  :focus-visible:where(:not([data-slot])) { outline: 2px solid var(--ring); outline-offset: 2px; }
+  h1, h2, h3, p { margin-top: 0; }
+  h1 { font-size: 22px; line-height: 1.25; margin-bottom: 8px; font-weight: 650; }
+  h2 { font-size: 16px; line-height: 1.3; margin: 0; font-weight: 600; }
+  h3 { font-size: 13px; line-height: 1.35; margin: 0; font-weight: 600; }
+}
 
 /* A panic toast must not intercept subsequent toolbar hit tests. */
 #__dx-toast { pointer-events: none; }

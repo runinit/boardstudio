@@ -3,6 +3,7 @@ use crate::viewport_3d::geometry::{
     board_packet, keycap_style, layout_module_bodies, reference_packet, transformed_module_mesh,
     transformed_module_points,
 };
+use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
 use serde_json::{Value, json};
 
 pub(super) fn project_source(
@@ -13,7 +14,7 @@ pub(super) fn project_source(
     model_rows: Option<&ModelDeliveryRows>,
     keycaps_preview: Option<&KeycapsCadPreview>,
 ) -> Result<RendererSceneProjection, String> {
-    let mut bodies: Vec<Value> = Vec::new();
+    let mut bodies: Vec<SceneMeshEntry> = Vec::new();
     let mut layers = vec![("pcb".to_owned(), "PCB".to_owned())];
     let mut stack = &[][..];
     let mut module_bodies = Vec::new();
@@ -23,8 +24,12 @@ pub(super) fn project_source(
     let (thickness, contours, pcb) = match source {
         ViewportSource::Case(case) => {
             if let Some(scene) = &case.scene {
-                let document = captured_case_document(&scene.snapshot, &scene.scope)
-                    .map_err(|error| format!("Case scene projection failed: {error:?}"))?;
+                let captured = boardstudio_web_host::cad_jobs::captured_case_inputs_cached(
+                    &scene.snapshot,
+                    &scene.scope,
+                )
+                .map_err(|error| format!("Case scene projection failed: {error:?}"))?;
+                let document = &captured.0;
                 let board = document
                     .boards
                     .iter()
@@ -34,7 +39,7 @@ pub(super) fn project_source(
                     stack = &assembly.stack;
                 }
                 for body in &scene.result.bodies {
-                    bodies.push(body_value(body, None)?);
+                    bodies.push(body_entry(body, None));
                     if !layers.iter().any(|(id, _)| id == &body.id) {
                         layers.push((body.id.clone(), body.name.clone()));
                     }
@@ -95,11 +100,11 @@ pub(super) fn project_source(
             (board.thickness, &preview.contours, Some(&preview.preview))
         }
     };
-    let models = model_packets(&mut bodies, &mut layers, model_rows, layout_document)?;
+    let models = model_entries(&mut bodies, &mut layers, model_rows, layout_document);
     if !matches!(source, ViewportSource::Parts(..)) {
         append_keycap_bodies(&mut bodies, &mut layers, keycaps_preview, &identity)?;
     }
-    let mut input = json!({
+    let input = json!({
         "revision": identity.renderer_sequence,
         "kind": "assembly",
         "theme": theme,
@@ -112,11 +117,10 @@ pub(super) fn project_source(
         "mechanicalStack": stack,
         "moduleBodies": module_bodies
     });
-    input["bodies"] = Value::Array(bodies);
-    input["models"] = Value::Array(models);
     Ok(RendererSceneProjection {
         identity,
         input,
+        meshes: SceneMeshBuffers { bodies, models },
         layers,
     })
 }
@@ -131,39 +135,23 @@ pub(super) fn js_obj(
     Ok(Value::Object(object))
 }
 
-fn mesh_packet(
-    positions: &[f32],
-    normals: &[f32],
-    colors: Option<&[f32]>,
-) -> Result<Value, String> {
-    js_obj(
-        [
-            ("positions", Some(positions)),
-            ("normals", Some(normals)),
-            ("colors", colors),
-        ]
-        .into_iter()
-        .filter_map(|(key, values)| Some((key, json!(values?)))),
-    )
-}
-
-fn body_value(
+fn body_entry(
     body: &boardstudio_web_host::cad_jobs::CadBodyMesh,
     color: Option<&str>,
-) -> Result<Value, String> {
-    js_obj(
-        [
-            ("id", json!(body.id)),
-            ("name", json!(body.name)),
-            ("mesh", mesh_packet(&body.positions, &body.normals, None)?),
-        ]
-        .into_iter()
-        .chain(color.map(|color| ("color", json!(color)))),
-    )
+) -> SceneMeshEntry {
+    SceneMeshEntry {
+        id: body.id.clone(),
+        name: Some(body.name.clone()),
+        color: color.map(str::to_owned),
+        positions: Rc::from(body.positions.as_slice()),
+        normals: Rc::from(body.normals.as_slice()),
+        colors: None,
+        lines: None,
+    }
 }
 
 fn append_keycap_bodies(
-    bodies: &mut Vec<Value>,
+    bodies: &mut Vec<SceneMeshEntry>,
     layers: &mut Vec<(String, String)>,
     keycaps_preview: Option<&KeycapsCadPreview>,
     identity: &ViewerIdentity,
@@ -178,19 +166,19 @@ fn append_keycap_bodies(
         for body in &keycaps.bodies {
             let (color, label) = keycap_style(&body.id, &keycaps.specs)
                 .ok_or("Keycap preview body does not match its accepted specification")?;
-            bodies.push(body_value(body, Some(color))?);
+            bodies.push(body_entry(body, Some(color)));
             layers.push((body.id.clone(), label));
         }
     }
     Ok(())
 }
 
-fn model_packets(
-    bodies: &mut Vec<Value>,
+fn model_entries(
+    bodies: &mut Vec<SceneMeshEntry>,
     layers: &mut Vec<(String, String)>,
     rows: Option<&ModelDeliveryRows>,
     layout_document: Option<&boardstudio_model::model::ProjectDoc>,
-) -> Result<Vec<Value>, String> {
+) -> Vec<SceneMeshEntry> {
     let mut models = Vec::new();
     for model in rows.into_iter().flat_map(|rows| &rows.delivered) {
         let mesh = &model.mesh;
@@ -199,7 +187,7 @@ fn model_packets(
             .as_ref()
             .map(|step| step.line_render_positions.as_slice())
             .filter(|lines| !lines.is_empty());
-        let (target, mesh, lines, name) = if let Some(matrix) = model.matrix {
+        if let Some(matrix) = model.matrix {
             let Some((document, (module_id, _))) = layout_document.zip(
                 model
                     .id
@@ -223,30 +211,26 @@ fn model_packets(
             layers.push((model.id.clone(), name.clone()));
             let (positions, normals) =
                 transformed_module_mesh(&mesh.positions, &mesh.normals, &matrix);
-            (
-                &mut *bodies,
-                mesh_packet(&positions, &normals, mesh.colors.as_deref())?,
-                lines.map(|lines| transformed_module_points(lines, &matrix)),
-                Some(name),
-            )
+            bodies.push(SceneMeshEntry {
+                id: model.id.clone(),
+                name: Some(name),
+                color: Some("#8f9b9e".to_owned()),
+                positions: Rc::from(positions),
+                normals: Rc::from(normals),
+                colors: mesh.colors.clone(),
+                lines: lines.map(|lines| Rc::from(transformed_module_points(lines, &matrix))),
+            });
         } else {
-            (
-                &mut models,
-                mesh_packet(&mesh.positions, &mesh.normals, mesh.colors.as_deref())?,
-                lines.map(<[f32]>::to_vec),
-                None,
-            )
-        };
-        target.push(js_obj(
-            [("id", json!(model.id)), ("mesh", mesh)]
-                .into_iter()
-                .chain(lines.map(|lines| ("lines", json!(lines))))
-                .chain(
-                    name.as_deref()
-                        .into_iter()
-                        .flat_map(|name| [("name", json!(name)), ("color", json!("#8f9b9e"))]),
-                ),
-        )?);
+            models.push(SceneMeshEntry {
+                id: model.id.clone(),
+                name: None,
+                color: None,
+                positions: mesh.positions.clone(),
+                normals: mesh.normals.clone(),
+                colors: mesh.colors.clone(),
+                lines: lines.map(Rc::from),
+            });
+        }
     }
-    Ok(models)
+    models
 }

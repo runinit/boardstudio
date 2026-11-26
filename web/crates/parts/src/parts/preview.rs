@@ -465,7 +465,7 @@ pub(super) fn ControllerFootprintThumbnail(definition: Rc<PartDefinition>) -> El
                 None => rsx! { span { "Loading footprint…" } },
                 Some((_, Err(_))) => rsx! { span { "Footprint preview unavailable" } },
                 Some((_, Ok(content))) => rsx! {
-                    svg { view_box: "{content.view_box}", preserve_aspect_ratio: "xMidYMid meet",
+                    svg { class: "size-full", view_box: "{content.view_box}", preserve_aspect_ratio: "xMidYMid meet",
                         role: "img", "aria-label": "{definition.name} footprint",
                         g { transform: "scale(1,-1)",
                             for member in &content.members {

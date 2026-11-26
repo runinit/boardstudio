@@ -366,3 +366,128 @@ fn component_placement_snap_uses_the_selected_matrix_pitch() {
         Vec2 { x: 5.0, y: -5.0 }
     );
 }
+
+#[test]
+fn same_board_mirrored_split_places_controller_into_source_layout_and_reflects_right_drops() {
+    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+
+    let mut document = fixture();
+    let mut left_key = part("catalog:switch", "sw-left-1", "S1");
+    left_key.pose.at = Vec2 { x: -40.0, y: 10.0 };
+    document.parts.push(left_key);
+    document.boards[0].part_ids.push("sw-left-1".into());
+    document.layouts = vec![
+        boardstudio_model::model::Layout {
+            part_ids: vec!["sw-left-1".into()],
+            ..test_layout("layout-left", "matrix-left")
+        },
+        test_layout("layout-right", "matrix-right"),
+    ];
+    document.mirrored_pairs.push(MirroredPair {
+        id: "pair-split".into(),
+        source: MirrorDestination::SameBoardLayout("layout-left".into()),
+        destination: MirrorDestination::SameBoardLayout("layout-right".into()),
+        mapping: boardstudio_model::model::Pose2 {
+            at: Vec2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+        },
+        overrides: vec![],
+    });
+    // Mirror the wizard's ReuseBoard split hardware record where both halves
+    // reference the same canonical board.
+    document.hardware = Some(
+        serde_json::from_value(serde_json::json!({
+            "topology": "split",
+            "transport": "wireless",
+            "boards": [],
+            "instances": [
+                {
+                    "id": "instance-left", "name": "Left", "boardId": "board-main",
+                    "half": "left", "role": "central", "flipped": false,
+                    "controllerPartId": null, "mechanical": null
+                },
+                {
+                    "id": "instance-right", "name": "Right", "boardId": "board-main",
+                    "half": "right", "role": "peripheral", "flipped": false,
+                    "controllerPartId": null, "mechanical": null
+                }
+            ],
+            "pairs": [{
+                "id": "pair-hw",
+                "members": ["instance-left", "instance-right"],
+                "constructionSource": "instance-left",
+                "mapping": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 0.0 },
+                "construction": {
+                    "method": "printed", "mount": "rigid",
+                    "integratedPlateFrame": false, "plateThickness": 1.5,
+                    "plateFoamThickness": 0.0, "bottomFoamThickness": 0.0,
+                    "bottomThickness": 2.0, "plateToPcb": 3.5,
+                    "wallThickness": 2.0, "clearance": 0.2
+                },
+                "halves": {
+                    "sourceBoardId": "board-main",
+                    "mirrorBoardId": "board-main"
+                }
+            }]
+        }))
+        .unwrap(),
+    );
+
+    assert_eq!(
+        default_mirrored_source_layout_id(&document, "board-main"),
+        Some("layout-left")
+    );
+    assert_eq!(
+        mirrored_preview_pose(&document, "board-main", None, Vec2 { x: -20.0, y: 5.0 }),
+        Some(Vec2 { x: 20.0, y: 5.0 })
+    );
+
+    let definition = controller_definition("catalog:controller");
+    // Drop on the left (source) half with layout_id = None -> binds to source layout as-is.
+    let mut left_drop = part(&definition.id, "part-ctrl-l", "U1");
+    left_drop.pose.at = Vec2 { x: -18.0, y: 12.0 };
+    let op_left = placement_operation_for_intent(
+        &document,
+        "board-main",
+        &definition,
+        &left_drop,
+        None,
+        PlacementIntent::LinkedCatalogueDefault,
+    )
+    .expect("left-half controller placement");
+    assert_eq!(
+        op_left,
+        EditOperation::AddPart {
+            part: left_drop,
+            board_id: Some("board-main".into()),
+            definition: Some(definition.clone()),
+            layout_id: Some("layout-left".into()),
+        }
+    );
+
+    // Drop on the right (mirrored) half -> reflects into source layout frame so both halves land symmetrically.
+    let mut right_drop = part(&definition.id, "part-ctrl-r", "U2");
+    right_drop.pose.at = Vec2 { x: 24.0, y: 15.0 };
+    right_drop.pose.rotation = 10.0;
+    let op_right = placement_operation_for_intent(
+        &document,
+        "board-main",
+        &definition,
+        &right_drop,
+        None,
+        PlacementIntent::LinkedCatalogueDefault,
+    )
+    .expect("right-half controller placement");
+    match op_right {
+        EditOperation::AddPart {
+            part: stored,
+            layout_id,
+            ..
+        } => {
+            assert_eq!(layout_id.as_deref(), Some("layout-left"));
+            assert_eq!(stored.pose.at, Vec2 { x: -24.0, y: 15.0 });
+            assert_eq!(stored.pose.rotation, -10.0);
+        }
+        other => panic!("expected AddPart, got {other:?}"),
+    }
+}

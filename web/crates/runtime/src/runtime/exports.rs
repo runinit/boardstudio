@@ -325,6 +325,8 @@ impl Runtime {
             }
         };
         guard()?;
+        crate::platform::yield_for_paint().await;
+        guard()?;
         let job = format!("case-{}", job_id.0);
         let prepared = prepare_captured_case(snapshot, scope, false)?;
         guard()?;

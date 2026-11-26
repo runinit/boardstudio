@@ -1,14 +1,15 @@
 //! Read-only host scene projection for the currently accepted PCB board.
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
-use boardstudio_model::model::Side;
+use boardstudio_model::model::{ProjectDoc, Side};
+use boardstudio_web_ui_model::PtrArc;
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::footprint_graphics::{
-    FootprintGraphics, PadRenderStyle, pad_transform, points_rect, render_pad_contents,
+    PadRenderStyle, pad_transform, points_rect, render_footprint_graphics, render_pad_contents,
 };
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PcbPartHit {
@@ -33,16 +34,41 @@ pub struct PcbPartPointerDown {
     pub range: bool,
 }
 
+#[derive(Props, Clone)]
+pub struct PcbSceneProps {
+    pub snapshot: AcceptedSnapshot,
+    pub document: PtrArc<ProjectDoc>,
+    pub scope: Scope,
+    pub selected_ids: Vec<String>,
+    pub generation: u64,
+    pub on_part_hit: EventHandler<PcbPartHit>,
+    pub on_part_pointer_down: EventHandler<PcbPartPointerDown>,
+    pub on_module_select: EventHandler<String>,
+}
+
+impl PartialEq for PcbSceneProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.snapshot.token == other.snapshot.token
+            && self.snapshot.document.revision == other.snapshot.document.revision
+            && self.document == other.document
+            && self.scope == other.scope
+            && self.selected_ids == other.selected_ids
+            && self.generation == other.generation
+    }
+}
+
 #[component]
-pub fn PcbScene(
-    snapshot: AcceptedSnapshot,
-    scope: Scope,
-    selected_ids: Vec<String>,
-    generation: u64,
-    on_part_hit: EventHandler<PcbPartHit>,
-    on_part_pointer_down: EventHandler<PcbPartPointerDown>,
-    on_module_select: EventHandler<String>,
-) -> Element {
+pub fn PcbScene(props: PcbSceneProps) -> Element {
+    let PcbSceneProps {
+        snapshot,
+        document,
+        scope,
+        selected_ids,
+        generation,
+        on_part_hit,
+        on_part_pointer_down,
+        on_module_select,
+    } = props;
     let hidden_layers = (use_context::<super::LayerVisibility>().hidden)();
 
     if snapshot.session_epoch != scope.session_epoch || snapshot.document.id != scope.document_id {
@@ -51,7 +77,7 @@ pub fn PcbScene(
         };
     }
 
-    let document = boardstudio_application::resolved_document(&snapshot.document);
+    let document = &*document.0;
     let Some(board) = document
         .boards
         .iter()
@@ -71,9 +97,95 @@ pub fn PcbScene(
         .or_else(|| (document.boards.len() == 1).then_some(snapshot.scene.contours.as_slice()))
         .unwrap_or_default();
     let member_ids: BTreeSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    let scene_transforms = snapshot.scene.transforms.as_slice();
+    let definitions: HashMap<&str, _> = document
+        .definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
+    let transforms: HashMap<&str, _> = snapshot
+        .scene
+        .transforms
+        .iter()
+        .map(|transform| (transform.id.as_str(), transform.pose))
+        .collect();
+    let selected_set: BTreeSet<&str> = selected_ids.iter().map(String::as_str).collect();
+    let board_parts: Vec<_> = document
+        .parts
+        .iter()
+        .filter(|part| member_ids.contains(part.id.as_str()))
+        .collect();
+    // Deduplicate repeated part footprints + pads into SVG `<defs>` templates so large boards
+    // mount one `<use>` per part instead of thousands of identical SVG primitives.
+    type FootprintTemplateKey<'a> = (&'a str, Option<String>, bool);
+    struct PcbFootprintTemplate<'a> {
+        index: usize,
+        definition: &'a boardstudio_model::model::PartDefinition,
+        parameters: &'a Option<std::collections::BTreeMap<String, serde_json::Value>>,
+        side: &'a Side,
+    }
+    let mut template_index: HashMap<FootprintTemplateKey<'_>, usize> = HashMap::new();
+    let mut templates: Vec<PcbFootprintTemplate<'_>> = Vec::new();
+    let mut part_template_ids: Vec<Option<usize>> = Vec::with_capacity(board_parts.len());
+    for part in &board_parts {
+        let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
+            part_template_ids.push(None);
+            continue;
+        };
+        let params_key = part
+            .generator_parameters
+            .as_ref()
+            .filter(|params| !params.is_empty())
+            .and_then(|params| serde_json::to_string(params).ok());
+        let is_back = matches!(&part.side, Side::Back);
+        let key = (definition.id.as_str(), params_key, is_back);
+        let idx = *template_index.entry(key).or_insert_with(|| {
+            let next = templates.len();
+            templates.push(PcbFootprintTemplate {
+                index: next,
+                definition,
+                parameters: &part.generator_parameters,
+                side: &part.side,
+            });
+            next
+        });
+        part_template_ids.push(Some(idx));
+    }
     rsx! {
         g { "data-board-id": board_id, "data-scene-status": "ready",
+            defs {
+                for tpl in templates {
+                    g { key: "pcb-fp-{tpl.index}", id: "pcb-fp-{tpl.index}",
+                        if tpl.definition.generator.is_some() {
+                            {render_footprint_graphics(
+                                tpl.definition,
+                                tpl.parameters,
+                                Some(&hidden_layers),
+                                Some(tpl.side),
+                            )}
+                        }
+                        for pad in &tpl.definition.pads {
+                            {
+                                let transform = pad_transform(pad);
+                                rsx! {
+                                    g {
+                                        key: "pad-{tpl.index}-{pad.id}",
+                                        transform: "{transform}",
+                                        {render_pad_contents(pad, PadRenderStyle {
+                                            show_copper: super::pcb_layers::pad_is_visible(pad, tpl.side, &hidden_layers),
+                                            show_drill: !hidden_layers.contains("Holes"),
+                                            show_number: false,
+                                            copper_layer: Some("Pads"), drill_layer: Some("Holes"),
+                                            rect_class: Some("fill-geometry-part stroke-none"),
+                                            drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1]",
+                                            require_positive_drill: false,
+                                        })}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if !hidden_layers.contains("Edge.Cuts") {
                 for (index, contour) in contours.iter().enumerate() {
                     polygon {
@@ -84,16 +196,17 @@ pub fn PcbScene(
                     }
                 }
             }
-            for part in document.parts.iter().filter(|part| member_ids.contains(part.id.as_str())) {
+            for (part, template_id) in board_parts.into_iter().zip(part_template_ids) {
                 {
-                    let definition = document.definitions.iter().find(|definition| definition.id == part.definition_id);
-                    let pose = scene_transforms
-                        .iter()
-                        .find(|transform| transform.id == part.id)
-                        .map(|transform| transform.pose)
+                    let definition = definitions.get(part.definition_id.as_str()).copied();
+                    let pose = transforms
+                        .get(part.id.as_str())
+                        .copied()
                         .unwrap_or(part.pose);
-                    let side_transform = if matches!(&part.side, Side::Back) { "scale(-1 1)" } else { "" };
-                    let selected = selected_ids.iter().any(|id| id == &part.id);
+                    let is_back = matches!(&part.side, Side::Back);
+                    let side_transform = if is_back { "scale(-1 1)" } else { "" };
+                    let text_transform = if is_back { "scale(-1,-1)" } else { "scale(1,-1)" };
+                    let selected = selected_set.contains(part.id.as_str());
                     let part_id = part.id.clone();
                     let keyboard_id = part_id.clone();
                     let click_scope = scope.clone();
@@ -113,7 +226,6 @@ pub fn PcbScene(
                     let courtyard = polygon_points(courtyard_points);
                     // Preserve the missing-definition hit affordance without drawing a courtyard.
                     let hit_bounds = points_rect(courtyard_points).unwrap_or((-4.0, -4.0, 8.0, 8.0));
-                    let generator_parameters = part.generator_parameters.clone();
                     rsx! {
                         g {
                             key: "part-{part_id}",
@@ -181,38 +293,11 @@ pub fn PcbScene(
                             if !courtyard.is_empty() && !hidden_layers.contains("Courtyards") {
                                 polygon { points: "{courtyard}", "data-layer": "Courtyards", class: if selected { "fill-selected stroke-primary stroke-[0.8] cursor-grab" } else { "fill-geometry-body stroke-geometry-part stroke-[0.4] cursor-grab" } }
                             }
-                            if let Some(definition) = definition {
-                                if definition.generator.is_some() {
-                                    FootprintGraphics {
-                                        definition: definition.clone(),
-                                        parameters: generator_parameters.clone(),
-                                        hidden_layers: Some(hidden_layers.clone()),
-                                        part_side: Some(part.side.clone()),
-                                    }
-                                }
-                                for pad in &definition.pads {
-                                    {
-                                        let transform = pad_transform(pad);
-                                        rsx! {
-                                            g {
-                                                key: "pad-{part_id}-{pad.id}",
-                                                transform: "{transform}",
-                                                {render_pad_contents(pad, PadRenderStyle {
-                                                    show_copper: super::pcb_layers::pad_is_visible(pad, &part.side, &hidden_layers),
-                                                    show_drill: !hidden_layers.contains("Holes"),
-                                                    show_number: false,
-                                                    copper_layer: Some("Pads"), drill_layer: Some("Holes"),
-                                                    rect_class: Some("fill-geometry-part stroke-none"),
-                                                    drill_class: "fill-canvas stroke-geometry-outline stroke-[0.1]",
-                                                    require_positive_drill: false,
-                                                })}
-                                            }
-                                        }
-                                    }
-                                }
+                            if let Some(idx) = template_id {
+                                r#use { href: "#pcb-fp-{idx}" }
                             }
                             if !hidden_layers.contains("References") {
-                                text { transform: "scale(1,-1)", text_anchor: "middle", class: "font-mono text-[1.8px] fill-geometry-label pointer-events-none", "data-layer": "References", x: "0", y: "-5.2", "{reference}" }
+                                text { transform: "{text_transform}", text_anchor: "middle", class: "font-mono text-[1.8px] fill-geometry-label pointer-events-none", "data-layer": "References", x: "0", y: "-5.2", "{reference}" }
                             }
                             rect {
                                 class: "fill-transparent stroke-none [pointer-events:all] cursor-grab",

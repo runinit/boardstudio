@@ -54,6 +54,9 @@ pub async fn sleep(_ms: u32) {
     YieldOnce(false).await;
 }
 
+/// No-op natively so VirtualDom and runtime tests stay deterministic and synchronous.
+pub async fn yield_for_paint() {}
+
 thread_local! {
     static TASKS: RefCell<Vec<Pin<Box<dyn Future<Output = ()>>>>> = RefCell::default();
 }

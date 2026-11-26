@@ -541,7 +541,7 @@ pub fn InspectorSection(
     };
     rsx! {
         Collapsible {
-            keep_mounted: true, open: Some(is_open),
+            keep_mounted: false, open: Some(is_open),
             on_open_change: move |next| { local_open.set(next); if let Some(h) = on_open_change { h.call(next); } },
             div { class: "flex items-center justify-between gap-2",
                 CollapsibleTrigger { class: "flex-1 justify-start {TOUCH_CLS}", aria_label: "{title}",
@@ -552,7 +552,9 @@ pub fn InspectorSection(
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| reset.call(()), "Reset" }
                 }
             }
-            CollapsibleContent { class: "data-[open=false]:hidden data-[open=true]:overflow-visible", FieldGroup { {children} } }
+            CollapsibleContent { class: "data-[open=false]:hidden data-[open=true]:overflow-visible",
+                if is_open { FieldGroup { {children} } }
+            }
         }
     }
 }
@@ -688,7 +690,7 @@ pub fn TextareaField(
     rsx! {
         Field { invalid: has_error, disabled, class: "gap-1.5 min-w-0",
             FieldLabel { html_for: id.clone(), "{label}" }
-            textarea { id, class: "text-foreground placeholder:text-muted-foreground flex min-h-control w-full min-w-0 rounded-md bg-field px-3 py-2 text-base", rows: rows as i64, spellcheck, value: "{value}", disabled, aria_label, placeholder, aria_invalid: has_error, aria_describedby: described_by, oninput: move |e| oninput.call(e) }
+            textarea { id, class: "text-foreground placeholder:text-muted-foreground flex min-h-control w-full min-w-0 rounded-md bg-field px-3 py-2 text-base md:text-sm", rows: rows as i64, spellcheck, value: "{value}", disabled, aria_label, placeholder, aria_invalid: has_error, aria_describedby: described_by, oninput: move |e| oninput.call(e) }
             if let Some(description) = description { FieldDescription { "{description}" } }
             if let Some(error) = error { div { id: message_id, FieldError { "{error}" } } }
         }
@@ -712,9 +714,9 @@ pub fn CheckboxField(
         return rsx! { Label { html_for: id, {cb} "{label}" } };
     }
     rsx! {
-        Field { variant: FieldVariant::Horizontal, invalid: error.is_some(), disabled, {cb}
+        Field { variant: FieldVariant::Horizontal, invalid: error.is_some(), disabled, class: "items-center", {cb}
             FieldContent {
-                FieldLabel { html_for: id, class: "min-h-control-touch", "{label}" }
+                FieldLabel { html_for: id, class: "max-[760px]:min-h-control-touch", "{label}" }
                 if let Some(description) = description { FieldDescription { "{description}" } }
                 if let Some(error) = error { FieldError { "{error}" } }
             }

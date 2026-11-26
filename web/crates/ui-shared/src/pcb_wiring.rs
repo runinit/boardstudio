@@ -51,12 +51,26 @@ pub fn use_pcb_wiring_shared(runtime: Rc<Runtime>, enabled: bool) -> SharedPcbWi
         .flatten()
         .map(|(identity, _, _)| identity);
     let mut resolution = use_signal(|| PcbWiringResolution::Idle);
-    let resolve = use_callback(move |()| {
-        if enabled {
-            resolution.set(resolve_current_plan(&runtime));
+    let resolve = use_callback({
+        let runtime = runtime.clone();
+        move |()| {
+            if enabled {
+                resolution.set(resolve_current_plan(&runtime));
+            }
         }
     });
-    use_effect(use_reactive((&identity,), move |_| resolve.call(())));
+    use_effect(use_reactive((&identity,), move |(identity,)| {
+        let Some(target) = identity else {
+            return;
+        };
+        let already_current = matches!(
+            &*resolution.peek(),
+            PcbWiringResolution::Current { identity: resolved, .. } if resolved == &target
+        );
+        if !already_current {
+            resolve.call(());
+        }
+    }));
     SharedPcbWiring {
         resolution_signal: resolution,
         on_resolve: resolve,

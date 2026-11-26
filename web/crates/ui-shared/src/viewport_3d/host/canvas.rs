@@ -213,10 +213,11 @@ fn use_renderer_mount(
                 })
             };
             match loaded.and_then(|module| {
-                RendererPageHost::mount(
+                RendererPageHost::mount_with_meshes(
                     &module,
                     element,
                     projection.input.clone(),
+                    Some(&projection.meshes),
                     identity.renderer_sequence,
                     report,
                 )
@@ -291,9 +292,11 @@ fn use_renderer_updates(
                 let result = (|| {
                     if submitted.get() < identity.renderer_sequence {
                         submitted.set(identity.renderer_sequence);
-                        if host
-                            .submit_scene(projection.input.clone(), identity.renderer_sequence)?
-                        {
+                        if host.submit_scene_with_meshes(
+                            projection.input.clone(),
+                            Some(&projection.meshes),
+                            identity.renderer_sequence,
+                        )? {
                             *interaction.applied.borrow_mut() = Some(identity.clone());
                         }
                     }

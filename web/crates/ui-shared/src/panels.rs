@@ -394,7 +394,6 @@ fn panel_frame(
         div { class: "dock-pane", "data-side": side.storage_side(),
             header { class: "dock-heading",
                 h2 { "{label}" }
-                {header_action}
                 if let Some(options) = options {
                     Popover { is_modal: false, class: "dock-options", open: options_open(), on_open_change: move |open| options_open.set(open),
                         PopoverTrigger { aria_label: "Objects options", aria_expanded: options_open(), aria_haspopup: "dialog", "Options" }
@@ -408,6 +407,7 @@ fn panel_frame(
                     }
                 }
             }
+            {header_action}
             div { class: "dock-body", id: match side { PanelSide::Objects => "m1-objects-panel-content", PanelSide::Inspector => "m1-inspector-panel-content" }, {children} }
         }
     };

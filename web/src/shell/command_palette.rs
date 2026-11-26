@@ -258,71 +258,136 @@ pub(super) fn use_navigation_commands(
 
 pub(super) fn editor_commands(
     model: &ReadModel,
-    workspace: Workspace,
+    resolved_document: Option<std::sync::Arc<boardstudio_core::model::ProjectDoc>>,
+    has_editor_commands: bool,
     scope: &Scope,
     on_select: EventHandler<TreeSelectRequest>,
 ) -> Vec<Command> {
-    if !matches!(
-        workspace,
-        Workspace::Layout
-            | Workspace::Pcb
-            | Workspace::Keycaps
-            | Workspace::Keymap
-            | Workspace::Case
-    ) {
+    if !has_editor_commands {
         return vec![];
     }
     let Some(snapshot) = &model.accepted else {
         return vec![];
     };
-    let resolved = boardstudio_application::resolved_document(&snapshot.document);
-    let doc = resolved.as_ref();
-    let mut targets = Vec::new();
-    for m in doc
-        .matrices
+    let resolved_owned;
+    let doc: &boardstudio_core::model::ProjectDoc = match resolved_document.as_deref() {
+        Some(doc) => doc,
+        None => {
+            resolved_owned = boardstudio_application::resolved_document(&snapshot.document);
+            resolved_owned.as_ref()
+        }
+    };
+    let Some(board) = doc.boards.iter().find(|b| b.id == scope.board_id) else {
+        return vec![];
+    };
+    let board_parts: std::collections::HashSet<&str> =
+        board.part_ids.iter().map(String::as_str).collect();
+    let parts_by_id: std::collections::HashMap<&str, &boardstudio_core::model::Part> = doc
+        .parts
         .iter()
-        .filter(|m| tree::matrix_visible_on_board(doc, &scope.board_id, &m.id))
-    {
-        let ctx = TreeContext::Matrix {
-            matrix_id: m.id.clone(),
+        .map(|part| (part.id.as_str(), part))
+        .collect();
+    let matrix_scenes: std::collections::HashMap<&str, &boardstudio_core::model::MatrixScene> =
+        snapshot
+            .scene
+            .matrix_scenes
+            .iter()
+            .map(|scene| (scene.matrix_id.as_str(), scene))
+            .collect();
+    let visible_matrices = tree::visible_matrices(doc, &scope.board_id, &board_parts);
+    let mut matrix_owned: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut matrix_eligible: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut targets = Vec::new();
+    for m in &visible_matrices {
+        let lbl = tree::matrix_display_name(doc, m);
+        targets.push((
+            format!("Matrix {lbl}"),
+            TreeContext::Matrix {
+                matrix_id: m.id.clone(),
+            },
+        ));
+        let m_parts: std::collections::HashSet<&str> =
+            m.part_ids.iter().map(String::as_str).collect();
+        matrix_owned.extend(m_parts.iter().copied());
+        let Some(scene) = matrix_scenes.get(m.id.as_str()).copied() else {
+            continue;
         };
-        if let Some(lbl) = tree::context_label(model, &ctx) {
-            targets.push((format!("Matrix {lbl}"), ctx));
+        let configs: std::collections::HashMap<(u32, u32), &boardstudio_core::model::MatrixCell> =
+            m.cells
+                .iter()
+                .map(|cfg| ((cfg.row, cfg.column), cfg))
+                .collect();
+        let cells: std::collections::HashMap<(u32, u32), _> = scene
+            .cells
+            .iter()
+            .map(|cell| ((cell.row, cell.column), cell))
+            .collect();
+        for cell in scene.cells.iter().filter(|cell| cell.enabled) {
+            let Some(primary) = cell.member_id.as_deref() else {
+                continue;
+            };
+            if m_parts.contains(primary) {
+                matrix_eligible.insert(primary.to_owned());
+            }
+            if let Some(cfg) = configs.get(&(cell.row, cell.column)) {
+                for assembly in &cfg.assemblies {
+                    let companion = format!("{primary}/{}", assembly.id);
+                    if m_parts.contains(companion.as_str()) {
+                        matrix_eligible.insert(companion);
+                    }
+                }
+            }
         }
         for r in 0..m.rows {
             for c in 0..m.columns {
-                if let Some(ctx) = tree::context_for_cell(model, &m.id, r, c)
-                    && let Some(lbl) = tree::context_label(model, &ctx)
-                {
-                    targets.push((format!("Key {lbl}"), ctx));
+                if let Some(cell) = cells.get(&(r, c)) {
+                    let member = cell.enabled.then_some(cell.member_id.as_deref()).flatten();
+                    let lbl = member
+                        .and_then(|id| parts_by_id.get(id).map(|p| p.reference.clone()))
+                        .unwrap_or_else(|| format!("Empty slot · Key {}.{}", c + 1, r + 1));
+                    targets.push((
+                        format!("Key {lbl}"),
+                        TreeContext::Key {
+                            matrix_id: m.id.clone(),
+                            row: r,
+                            column: c,
+                        },
+                    ));
                 }
             }
         }
     }
-    if let Some(b) = doc.boards.iter().find(|b| b.id == scope.board_id) {
-        for id in &b.part_ids {
-            if let Some(ctx) = tree::component_context_for_finding_part(model, id)
-                && let Some(p) = doc.parts.iter().find(|p| p.id == *id)
-            {
-                targets.push((format!("Part {}", p.reference), ctx));
-            }
+    for id in &board.part_ids {
+        if let Some(p) = parts_by_id.get(id.as_str())
+            && (!matrix_owned.contains(id.as_str()) || matrix_eligible.contains(id.as_str()))
+        {
+            targets.push((
+                format!("Part {}", p.reference),
+                TreeContext::Component {
+                    part_id: Some(id.clone()),
+                    matrix_id: None,
+                    row: None,
+                    column: None,
+                    assembly_id: None,
+                },
+            ));
         }
-        targets.push((
-            format!("{} Outline", b.name),
-            TreeContext::Outline {
-                board_id: b.id.clone(),
-            },
-        ));
-        if let Some(o) = doc.board_outlines.iter().find(|o| o.board_id == b.id) {
-            for v in &o.versions {
-                targets.push((
-                    v.name.clone(),
-                    TreeContext::OutlineVersion {
-                        board_id: b.id.clone(),
-                        version_id: Some(v.id.clone()),
-                    },
-                ));
-            }
+    }
+    targets.push((
+        format!("{} Outline", board.name),
+        TreeContext::Outline {
+            board_id: board.id.clone(),
+        },
+    ));
+    if let Some(o) = doc.board_outlines.iter().find(|o| o.board_id == board.id) {
+        for v in &o.versions {
+            targets.push((
+                v.name.clone(),
+                TreeContext::OutlineVersion {
+                    board_id: board.id.clone(),
+                    version_id: Some(v.id.clone()),
+                },
+            ));
         }
     }
     targets

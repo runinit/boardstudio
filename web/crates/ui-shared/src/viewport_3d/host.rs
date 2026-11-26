@@ -13,7 +13,6 @@ use super::assembly_projection::{assembly_layers_with_stack, physical_component_
 use super::camera::ProjectionInputs;
 use crate::case_display::CaseDisplay;
 use boardstudio_application::{Scope, SnapshotToken};
-use boardstudio_web_host::cad_jobs::captured_case_document;
 use boardstudio_web_host::renderer_host::RendererPageHost;
 use boardstudio_web_runtime::case_preview::NativePreviewSnapshot;
 use boardstudio_web_runtime::layout_viewer_source::LayoutPreviewSnapshot;
@@ -171,6 +170,7 @@ struct ProjectionCache {
 struct RendererSceneProjection {
     identity: ViewerIdentity,
     input: serde_json::Value,
+    meshes: boardstudio_web_host::renderer_host::SceneMeshBuffers,
     layers: Vec<(String, String)>,
 }
 

@@ -20,4 +20,23 @@ pub enum RendererStatus {
     Error(String),
 }
 
+/// Typed mesh payload transferred to the 3D renderer as `Float32Array` buffers instead of
+/// JSON number arrays, avoiding per-coordinate JS/WASM boundary calls.
+#[derive(Clone, Default)]
+pub struct SceneMeshBuffers {
+    pub bodies: Vec<SceneMeshEntry>,
+    pub models: Vec<SceneMeshEntry>,
+}
+
+#[derive(Clone)]
+pub struct SceneMeshEntry {
+    pub id: String,
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub positions: std::rc::Rc<[f32]>,
+    pub normals: std::rc::Rc<[f32]>,
+    pub colors: Option<std::rc::Rc<[f32]>>,
+    pub lines: Option<std::rc::Rc<[f32]>>,
+}
+
 pub(crate) type Status = std::rc::Rc<dyn Fn(RendererStatus)>;

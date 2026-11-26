@@ -67,6 +67,18 @@ impl Runtime {
         Ok((assembly, configuration))
     }
 
+    /// Resolve mechanical settings directly against the accepted snapshot without cloning
+    /// a proposal document, reusing the cached mechanical resolution.
+    pub fn resolve_accepted_mechanical_settings(
+        &self,
+        accepted: AcceptedSnapshot,
+        scope: Scope,
+    ) -> Result<(Rc<MechanicalAssembly>, MechanicalConfiguration), String> {
+        self.ensure_keycaps_source_current(&accepted, &scope)?;
+        boardstudio_web_host::cad_jobs::resolved_mechanical_cached(&accepted, &scope)
+            .map_err(|error| format!("Could not resolve accepted mechanical settings: {error:?}"))
+    }
+
     /// Wiring is board-scoped even when a physical instance is selected.
     pub fn resolve_electrical_preview(
         &self,

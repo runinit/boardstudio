@@ -1,5 +1,6 @@
 //! Generator-layer inventory requests and their reuse rules, kept free of browser APIs so the
 //! rules run under native `cargo test`.
+#[cfg(test)]
 use boardstudio_application::Scope;
 use boardstudio_model::model::{PartDefinition, Side};
 use boardstudio_web_ui_shared::board_layer::resolve_board_layer;
@@ -12,18 +13,21 @@ pub(crate) struct GeneratorLayerSource {
     pub(crate) side: Side,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GeneratorLayerRequest {
     pub(crate) scope: Scope,
     pub(crate) sources: Vec<GeneratorLayerSource>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GeneratorLayerInventory {
     pub(crate) request: GeneratorLayerRequest,
     pub(crate) layers: BTreeSet<String>,
 }
 
+#[cfg(test)]
 pub(crate) fn current_generator_layers(
     request: &GeneratorLayerRequest,
     inventory: Option<&GeneratorLayerInventory>,

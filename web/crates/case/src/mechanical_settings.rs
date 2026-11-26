@@ -33,7 +33,6 @@ use boardstudio_model::model::{
     MechanicalConfiguration, MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalMount,
     Mount, MountKind, PartDefinition, PlateMethod, Severity,
 };
-use boardstudio_web_host::cad_jobs::captured_case_document;
 use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, ToggleField,
@@ -252,6 +251,7 @@ pub(crate) struct Source {
 
 fn project_source(
     runtime: &Runtime,
+    store: boardstudio_web_ui_model::AppStore,
     key: &SourceKey,
     hole: Option<Rc<PartDefinition>>,
 ) -> Option<Source> {
@@ -259,8 +259,10 @@ fn project_source(
     if accepted.token != key.token {
         return None;
     }
-    let effective = captured_case_document(&accepted, &key.scope).ok()?;
-    let resolved = boardstudio_application::resolved_document(&accepted.document);
+    let captured =
+        boardstudio_web_host::cad_jobs::captured_case_inputs_cached(&accepted, &key.scope).ok()?;
+    let effective = &captured.0;
+    let resolved = store.resolved_document_or(&accepted);
     let configuration = effective.mechanical.clone().map(Rc::new);
     let instance_id = key.scope.instance_id.as_deref();
     let contours = &accepted.scene.board_contours;
@@ -281,7 +283,7 @@ fn project_source(
     Some(Source {
         profiles: configuration
             .as_deref()
-            .map_or_else(Vec::new, |config| profile_choices(&effective, config))
+            .map_or_else(Vec::new, |config| profile_choices(effective, config))
             .into(),
         profile_targets: profile_targets(&resolved, &key.scope.board_id, configuration.as_deref())
             .into(),
@@ -374,18 +376,17 @@ pub fn use_mechanical_settings(
         });
     let source = use_memo(use_reactive((&key,), {
         let runtime = runtime.clone();
-        move |(key,)| project_source(&runtime, &key?, hole.peek().clone())
+        move |(key,)| project_source(&runtime, store, &key?, hole.peek().clone())
     }))();
     let resolution = use_memo(use_reactive((&key,), {
         let runtime = runtime.clone();
         move |(key,)| {
             let key = key?;
             let accepted = runtime.model().accepted?;
-            let proposed = accepted.document.as_ref().clone();
             let (assembly, _) = runtime
-                .resolve_mechanical_settings(accepted, key.scope, proposed)
+                .resolve_accepted_mechanical_settings(accepted, key.scope)
                 .ok()?;
-            Some(Rc::new(assembly))
+            Some(assembly)
         }
     }))();
     let configuration = source
@@ -531,7 +532,7 @@ pub fn use_mechanical_settings(
     }));
 
     let generation_ready = current.as_ref().is_some_and(|(accepted, scope)| {
-        let resolved = boardstudio_application::resolved_document(&accepted.document);
+        let resolved = store.resolved_document_or(accepted);
         admitted
             && crate::case_generation_admission::is_ready(
                 &resolved,

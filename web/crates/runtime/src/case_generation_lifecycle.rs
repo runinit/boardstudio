@@ -86,9 +86,9 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
     if !crate::model_delivery::accepted_matches_scope(snapshot, scope) {
         return None;
     }
-    let document = boardstudio_web_host::cad_jobs::captured_case_document(snapshot, scope).ok()?;
-    let scene = boardstudio_web_host::cad_jobs::captured_case_scene(snapshot, scope).ok()?;
-    case_fingerprint_for_inputs(&document, &scene, scope)
+    let captured =
+        boardstudio_web_host::cad_jobs::captured_case_inputs_cached(snapshot, scope).ok()?;
+    case_fingerprint_for_inputs(&captured.0, &captured.1, scope)
 }
 
 fn case_fingerprint_for_inputs(

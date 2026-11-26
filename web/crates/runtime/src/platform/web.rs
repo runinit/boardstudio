@@ -152,6 +152,42 @@ pub async fn sleep(ms: u32) {
     gloo_timers::future::TimeoutFuture::new(ms).await;
 }
 
+/// Yield past the next browser paint frame before starting heavy synchronous work
+/// (such as Case preview/CAD preparation) so newly mounted workspace chrome paints immediately.
+pub async fn yield_for_paint() {
+    struct RafGuard {
+        handle: Option<i32>,
+        _callback: Closure<dyn FnMut(f64)>,
+    }
+    impl Drop for RafGuard {
+        fn drop(&mut self) {
+            if let Some(handle) = self.handle.take()
+                && let Some(window) = web_sys::window()
+            {
+                let _ = window.cancel_animation_frame(handle);
+            }
+        }
+    }
+    if let Some(window) = web_sys::window() {
+        let (tx, rx) = futures_channel::oneshot::channel::<()>();
+        let tx = RefCell::new(Some(tx));
+        let callback = Closure::<dyn FnMut(f64)>::new(move |_ts: f64| {
+            if let Some(tx) = tx.borrow_mut().take() {
+                let _ = tx.send(());
+            }
+        });
+        if let Ok(handle) = window.request_animation_frame(callback.as_ref().unchecked_ref()) {
+            let mut guard = RafGuard {
+                handle: Some(handle),
+                _callback: callback,
+            };
+            let _ = rx.await;
+            guard.handle = None;
+        }
+    }
+    gloo_timers::future::TimeoutFuture::new(0).await;
+}
+
 /// Detached task spawn for UI hooks whose work must observe unmount itself:
 /// `spawn_local` here, the polled detached queue natively.
 pub fn spawn_detached(task: impl Future<Output = ()> + 'static) {

@@ -45,6 +45,34 @@ file holds the judgement calls that no check can make.
 - **Keep pre-paint theme and WCAG AA contrast in sync.** Any palette edit in `web/tailwind.css`
   must pass `scripts/check-theme-contrast.py` across all four Theme × Appearance combinations and
   keep `FIRST_PAINT_THEME_HEAD` (`--canvas`) aligned in `scripts/build-web.py`.
+- **Isolate high-frequency camera reactivity from workspace roots.** Keep `store.camera` reads
+  inside `<svg viewBox>` viewport shells (`ReactiveSvgViewport` / `LayoutSvgViewport`) and zoom
+  readouts, and compute live view rects via `camera_view_rect` inside pointer, wheel, and zoom
+  handlers so zoom/pan does not re-render docks, inspectors, or static scenes; only subscribe higher
+  when an active camera-dependent overlay requires it.
+- **Avoid eager hidden DOM trees, uncached projections, and cross-tab router churn.** Do not set
+  `keep_mounted: true` on collapsed `InspectorSection` / `Collapsible` containers that own no local
+  drafts. Never call `resolved_document`, `captured_case_*`, or `CoreEngine::resolve_mechanical`
+  inside per-part/per-cell loops or uncached across workspace mounts—reuse `store.resolved_document`
+  and the `Weak<ProjectDoc>`-verified host caches (`captured_case_inputs_cached`,
+  `resolved_mechanical_cached`), and gate router-level memos/layout bounds (`use_shell_commands`,
+  `use_layout_runtime_providers`) on whether the active workspace actually needs them instead of
+  keying on every `active_workspace` change.
+- **Pass 3D mesh and line geometry as typed `Float32Array` buffers.** Never serialize mesh
+  `positions`, `normals`, `colors`, or `lines` through `serde_json::Value` number arrays; route them
+  through `SceneMeshBuffers` (`Rc<[f32]>` → `Float32Array`) so they hit `renderer/src/wasm.rs`'s
+  single-copy fast path instead of per-coordinate JS/WASM boundary calls.
+- **Instance repeated 2D SVG footprints with `<defs>` / `<use>` and inline primitives.** On 2D PCB
+  and Layout canvases, deduplicate identical `(definition_id, generator_parameters, side)` footprints
+  and pads into `<defs>` templates rendered via plain inline helpers (`render_footprint_graphics`,
+  `render_graphic_element`) rather than per-primitive Dioxus components, referencing each template
+  with `<use href="#..." />` while keeping per-part dynamic elements (selection courtyard, hit rect,
+  reference label) on the instance `<g>`.
+- **Keep base CSS layered and SVG classes explicit.** Keep resets in
+  `web/assets/workbench-base.css` inside `@layer base` so Tailwind v4 `@layer utilities` win; give
+  standalone vector icons explicit `fill-none stroke-current` classes, and give non-icon `<svg>`s
+  inside `Button` an explicit `size-*` class (e.g., `size-full`) so `Button`'s
+  `[&_svg:not([class*='size-'])]:size-4` rule does not shrink them to 16px.
 
 ## Cargo & build performance
 

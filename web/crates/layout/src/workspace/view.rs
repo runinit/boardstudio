@@ -140,7 +140,6 @@ fn LayoutWorkspaceBody(
     let _ = store.document.read();
     let _ = store.scene.read();
     let _ = store.selection.read();
-    let _ = store.camera.read();
     let _ = store.display_preview.read();
     let _ = store.snap_guide.read();
     let _ = store.layers.hidden.read();
@@ -149,6 +148,16 @@ fn LayoutWorkspaceBody(
     let _ = store.panels.inspector_open.read();
 
     let bundle = use_context::<LayoutRuntimeHandle>().current();
+    // Subscribe to camera only when a camera-dependent interactive overlay
+    // (outline editor, part placement, or matrix/part rail) is mounted;
+    // otherwise LayoutSvgViewport handles zoom/pan directly with zero
+    // workspace or scene re-renders.
+    let needs_overlay_camera = bundle.outline_inspector.is_some()
+        || bundle.part_placement.projection.is_some()
+        || bundle.matrix_transform_inspector.is_active();
+    if needs_overlay_camera {
+        let _ = store.camera.read();
+    }
     let adapter = use_context::<SelectionAdapter>();
     let panels = use_context::<WorkspacePanelSettings>();
     let canvas_navigation = use_context::<CanvasNavigationState>();
@@ -410,7 +419,7 @@ fn layout_toolbar(
                     }
                 }
             }
-            div { class: "absolute bottom-2 left-3 z-[11] flex gap-0.5 rounded-[8px] bg-toolbar p-[3px]",
+            div { class: "absolute bottom-3 left-3 z-[11] flex gap-1 rounded-[8px] border border-border bg-toolbar p-1 shadow-sm",
                 ToggleGroup {
                     aria_label: "Design view",
                     horizontal: true,
@@ -428,9 +437,9 @@ fn layout_toolbar(
                                 ToggleItem {
                                     index: 0usize,
                                     aria_label: "2D",
-                                    class: "min-h-11 min-w-11",
+                                    class: "min-h-9 min-w-9",
                                     attributes,
-                                    svg { view_box: "0 0 20 20", "aria-hidden": "true",
+                                    svg { class: "size-[18px] fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 20 20", "aria-hidden": "true",
                                         rect { x: "3", y: "3", width: "14", height: "14", rx: "2" }
                                         path { d: "M3 8h14M8 3v14" }
                                     }
@@ -446,9 +455,9 @@ fn layout_toolbar(
                                 ToggleItem {
                                     index: 1usize,
                                     aria_label: "3D assembly",
-                                    class: "min-h-11 min-w-11",
+                                    class: "min-h-9 min-w-9",
                                     attributes,
-                                    svg { view_box: "0 0 20 20", "aria-hidden": "true",
+                                    svg { class: "size-[18px] fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 20 20", "aria-hidden": "true",
                                         path { d: "m10 2 7 4v8l-7 4-7-4V6ZM3 6l7 4 7-4M10 10v8" }
                                     }
                                     span { class: "sr-only", "3D assembly" }
@@ -469,9 +478,9 @@ fn layout_toolbar(
                                     ToggleItem {
                                         index: 0usize,
                                         aria_label: "Footprints",
-                                        class: "min-h-11 min-w-11",
+                                        class: "min-h-9 min-w-9",
                                         attributes,
-                                        svg { view_box: "0 0 20 20", "aria-hidden": "true",
+                                        svg { class: "size-[18px] fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 20 20", "aria-hidden": "true",
                                             rect { x: "5", y: "4", width: "10", height: "12", rx: "1" }
                                             path { d: "M2 7h3M2 13h3M15 7h3M15 13h3" }
                                         }
@@ -725,9 +734,9 @@ fn LayoutInspector(data: LayoutInspectorData) -> Element {
             if let Some(title) = context_title.as_ref() {
                 section {
                     class: if board_context_header {
-                        "border-b border-border bg-card px-4 pt-6 pb-4 [&_h2]:m-0 [&_h2]:text-2xl [&_h2]:leading-tight [&_p]:mt-1.5 [&_p]:text-muted-foreground"
+                        "border-b border-border bg-card px-4 pt-4 pb-3 [&_h2]:m-0 [&_h2]:text-lg [&_h2]:font-semibold [&_h2]:leading-tight [&_p]:mt-1 [&_p]:mb-0 [&_p]:text-xs [&_p]:text-muted-foreground"
                     } else {
-                        "border-b border-border bg-card px-4 pt-6 pb-4 [&_h2]:m-0 [&_h2]:text-xl [&_h2]:leading-tight [&_p]:mt-1.5 [&_p]:text-muted-foreground"
+                        "border-b border-border bg-card px-4 pt-4 pb-3 [&_h2]:m-0 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:leading-tight [&_p]:mt-1 [&_p]:mb-0 [&_p]:text-xs [&_p]:text-muted-foreground"
                     },
                     "aria-label": "Selected context",
                     h2 { "{title}" }
@@ -761,7 +770,7 @@ fn LayoutInspector(data: LayoutInspectorData) -> Element {
                 },
                 TabsList {
                     aria_label: "Inspector details",
-                    class: "layout-inspector-tabs",
+                    class: "layout-inspector-tabs mx-4 mt-3 mb-1 w-[calc(100%-2rem)]",
                     TabsTrigger { index: 0usize, value: "properties", "Properties" }
                     TabsTrigger { index: 1usize, value: "relations", "Relations" }
                 }

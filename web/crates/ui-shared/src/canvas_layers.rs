@@ -106,8 +106,8 @@ pub fn LayerToggleButton(
                     TooltipTrigger { r#as: {
                         let aria_label = aria_label.clone();
                         move |attributes: Vec<Attribute>| rsx! {
-                            ToggleItem { index: 0usize, aria_label: aria_label.clone(), class: "min-h-11 min-w-11", attributes,
-                                svg { view_box: "0 0 20 20", "aria-hidden": "true",
+                            ToggleItem { index: 0usize, aria_label: aria_label.clone(), class: "min-h-8 min-w-8", attributes,
+                                svg { class: "size-4 fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 20 20", "aria-hidden": "true",
                                     path { d: "M2 10q8-12 16 0-8 12-16 0Z" }
                                     circle { cx: "10", cy: "10", r: "2.5" }
                                     if !visible { path { d: "m3 17 14-14" } }
@@ -152,8 +152,12 @@ pub fn LayerPanel(
             class: "absolute z-[2] right-3.5 bottom-3.5 flex flex-col w-48 max-h-[min(420px,calc(100%-28px))] overflow-hidden border border-border-strong rounded-xl bg-card/95 text-foreground text-xs shadow-lg data-[open=false]:w-auto data-[open=false]:rounded-full max-[760px]:right-2 max-[760px]:bottom-2 max-[760px]:w-[min(240px,calc(100%-16px))] max-[760px]:max-h-[calc(100%-16px)] max-[760px]:data-[open=false]:w-[100px] [#m1-objects-panel_&]:relative [#m1-objects-panel_&]:left-0 [#m1-objects-panel_&]:right-auto [#m1-objects-panel_&]:bottom-auto [#m1-objects-panel_&]:w-full [#m1-objects-panel_&]:min-w-0 [#m1-objects-panel_&]:border-0 [#m1-objects-panel_&]:border-t [#m1-objects-panel_&]:border-border [#m1-objects-panel_&]:rounded-none [#m1-objects-panel_&]:bg-card [#m1-objects-panel_&]:shadow-none", keep_mounted: true,
             open: Some(open()), on_open_change: move |next| open.set(next),
             attributes: vec![dioxus::events::onkeydown(onkeydown)],
-            CollapsibleTrigger { id: trigger_id, aria_label: trigger_label.clone(), class: "min-h-11 px-3 py-2",
-                span { "{trigger_label}" }
+            CollapsibleTrigger { id: trigger_id, aria_label: trigger_label.clone(), class: "flex w-full min-h-control-touch items-center justify-start gap-2 rounded-none border-0 bg-transparent px-3 py-2 text-left text-sm font-medium text-foreground hover:bg-accent",
+                svg { class: "size-[18px] shrink-0 fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 20 20", "aria-hidden": "true",
+                    path { d: "M2 10q8-10 16 0-8 10-16 0Z" }
+                    circle { cx: "10", cy: "10", r: "2.5" }
+                }
+                span { class: "flex-1", "{trigger_label}" }
             }
             CollapsibleContent { id: list_id, class: "min-h-0 overflow-y-auto border-t border-border p-1 max-[760px]:max-h-[min(360px,50dvh)]", hidden: !open(), inert: (!open()).then_some(""),
                 {children}

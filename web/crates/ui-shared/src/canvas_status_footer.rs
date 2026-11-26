@@ -16,11 +16,22 @@ pub struct StatusFooter {
     pub part_position: Option<Vec2>,
 }
 
+#[component]
+pub fn ZoomReadout(scale_ratio: f64, fallback_percent: f64) -> Element {
+    let percent = boardstudio_web_ui_model::try_use_app_store().map_or(fallback_percent, |store| {
+        store.camera.read().zoom * scale_ratio * 100.0
+    });
+    rsx! {
+        span { class: "shell-zoom-label", "{percent:.0}%" }
+    }
+}
+
 impl StatusFooter {
     pub fn controls(
         &self,
         selection_available: bool,
         zoom_percent: f64,
+        zoom_scale_ratio: f64,
         model: &ReadModel,
         actions: CameraActions,
     ) -> Element {
@@ -30,6 +41,7 @@ impl StatusFooter {
                 board_available: true,
                 selection_available,
                 zoom_percent,
+                zoom_scale_ratio,
                 findings_count: Some(self.count),
                 on_fit_board: actions.fit_board,
                 on_fit_selection: actions.fit_selection,
@@ -44,7 +56,7 @@ impl StatusFooter {
 
     pub fn summary(&self, zoom: f64) -> Element {
         rsx! {
-            span { "{zoom * 100.0:.0}%" }
+            ZoomReadout { scale_ratio: 1.0, fallback_percent: zoom * 100.0 }
             FindingsButton { count: self.count }
         }
     }
@@ -56,6 +68,7 @@ pub fn CanvasStatusFooter(
     board_available: bool,
     selection_available: bool,
     zoom_percent: f64,
+    #[props(default = 1.0)] zoom_scale_ratio: f64,
     findings_count: Option<usize>,
     on_fit_board: EventHandler<()>,
     on_fit_selection: EventHandler<()>,
@@ -71,7 +84,7 @@ pub fn CanvasStatusFooter(
             ToolbarButton { index: 0usize, disabled: !board_available, aria_label: "Fit board", on_click: move |_| on_fit_board.call(()), "Fit board" }
             ToolbarButton { index: 1usize, disabled: !selection_available, aria_label: "Fit selection", on_click: move |_| on_fit_selection.call(()), "Fit selection" }
             ToolbarButton { index: 2usize, aria_label: "Zoom out", on_click: move |_| on_zoom_out.call(()), "−" }
-            span { class: "shell-zoom-label", "{zoom_percent:.0}%" }
+            ZoomReadout { scale_ratio: zoom_scale_ratio, fallback_percent: zoom_percent }
             ToolbarButton { index: 3usize, aria_label: "Zoom in", on_click: move |_| on_zoom_in.call(()), "+" }
         }
         if let Some(count) = findings_count { FindingsButton { count } }

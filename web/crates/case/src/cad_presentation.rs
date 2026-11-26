@@ -91,10 +91,11 @@ pub fn CasePanel(#[props(default)] generation_ready: Option<bool>) -> Element {
         GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }
     );
     let mechanical_export_configured = current_scope.as_ref().is_some_and(|scope| {
-        boardstudio_web_host::cad_jobs::captured_case_document(snapshot, scope)
+        boardstudio_web_host::cad_jobs::captured_case_inputs_cached(snapshot, scope)
             .ok()
-            .and_then(|document| {
-                document
+            .and_then(|captured| {
+                captured
+                    .0
                     .mechanical
                     .as_ref()
                     .map(|configuration| configuration.board_id == scope.board_id)
@@ -261,7 +262,7 @@ pub fn CasePanel(#[props(default)] generation_ready: Option<bool>) -> Element {
                 && let Some(rows) = model_rows
                 && (rows.delivered.len() != preview.preview.models.len() || !rows.failures.is_empty())
             {
-                Collapsible { class: "absolute top-[46px] right-3 z-[6] max-w-[min(420px,calc(100%-24px))] border border-border bg-card px-[9px] py-1.5 max-[760px]:top-14 max-[760px]:right-2 max-[760px]:max-w-[calc(100%-16px)]", keep_mounted: true, default_open: false,
+                Collapsible { class: "absolute top-[46px] right-3 z-[6] max-w-[min(420px,calc(100%-24px))] border border-border bg-card px-[9px] py-1.5 max-[760px]:top-14 max-[760px]:right-2 max-[760px]:max-w-[calc(100%-16px)]", default_open: false,
                     CollapsibleTrigger { class: "text-xs text-muted-foreground", aria_label: "Board models: {rows.delivered.len()} of {preview.preview.models.len()} decoded", "Board models: {rows.delivered.len()} of {preview.preview.models.len()} decoded" }
                     CollapsibleContent { class: "data-[open=false]:hidden",
                         for failure in rows.failures.iter() {

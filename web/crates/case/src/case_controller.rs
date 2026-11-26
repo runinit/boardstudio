@@ -86,7 +86,7 @@ pub fn CaseBodyInspector(on_show_configured_board: EventHandler<String>) -> Elem
                 let (token, scope) = (token?, scope?);
                 let snapshot = runtime.model().accepted?;
                 (snapshot.token == token && snapshot.document.id == scope.document_id).then(|| {
-                    boardstudio_web_host::cad_jobs::captured_case_document(&snapshot, &scope)
+                    boardstudio_web_host::cad_jobs::captured_case_inputs_cached(&snapshot, &scope)
                         .map_err(|error| format!("{error:?}"))
                 })
             }
@@ -110,8 +110,8 @@ pub fn CaseBodyInspector(on_show_configured_board: EventHandler<String>) -> Elem
             true,
         );
     };
-    let effective = match projected.read().clone() {
-        Some(Ok(document)) => document,
+    let effective_entry = match projected.read().clone() {
+        Some(Ok(captured)) => captured,
         Some(Err(message)) => {
             return notice(
                 &format!("Could not read the active Case projection: {message}"),
@@ -120,6 +120,7 @@ pub fn CaseBodyInspector(on_show_configured_board: EventHandler<String>) -> Elem
         }
         None => return notice("The active Case projection is not current.", true),
     };
+    let effective = &effective_entry.0;
     let configured = effective.mechanical.as_ref();
     let board_name = |id: &str| {
         snapshot

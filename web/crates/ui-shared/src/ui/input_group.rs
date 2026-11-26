@@ -174,7 +174,7 @@ pub fn InputGroupInput(
 ) -> Element {
     let merged = merge_classes!(
         "flex-1 rounded-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent",
-        "placeholder:text-muted-foreground h-control w-full min-w-0 px-3 py-1 text-base outline-none transition-[color,box-shadow]",
+        "placeholder:text-muted-foreground h-control w-full min-w-0 px-3 py-1 text-base md:text-sm outline-none transition-[color,box-shadow]",
         "disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50",
         class.as_deref().unwrap_or("")
     );
@@ -258,7 +258,7 @@ pub fn InputGroupTextarea(
 ) -> Element {
     let merged = merge_classes!(
         "flex-1 resize-none rounded-none border-0 bg-transparent py-3 shadow-none focus-visible:ring-0 dark:bg-transparent",
-        "placeholder:text-muted-foreground w-full min-w-0 px-3 text-base outline-none transition-[color,box-shadow]",
+        "placeholder:text-muted-foreground w-full min-w-0 px-3 text-base md:text-sm outline-none transition-[color,box-shadow]",
         "disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50",
         class.as_deref().unwrap_or("")
     );

@@ -71,7 +71,7 @@ fn finish(
             "Missing or extra Ergogen results",
         ));
     }
-    let mut completed = Vec::new();
+    let mut completed: Vec<Vec<String>> = Vec::with_capacity(plan.jobs.len());
     let mut current_nets = plan.reserved_nets.clone();
     for (job, result) in plan.jobs.iter().zip(request.results.iter()) {
         if result.snapshot_token != plan.snapshot_token || result.revision != plan.revision {
@@ -87,9 +87,11 @@ fn finish(
             ));
         }
         validate_net_transition(&current_nets, &result.nets)?;
-        validate_generated_forms(&result.source, &result.nets)?;
-        current_nets = result.nets.clone();
-        completed.push(result.source.clone());
+        let forms = validate_generated_forms(&result.source, &result.nets)?;
+        if result.nets.len() != current_nets.len() {
+            current_nets = result.nets.clone();
+        }
+        completed.push(forms);
     }
     let (files, skipped_utilities) = match &plan.target {
         ExportTarget::Board { board_id } => (
@@ -103,7 +105,7 @@ fn finish(
             Vec::new(),
         ),
         ExportTarget::StandaloneFootprints { definition_ids } => {
-            finish_standalone(&plan, definition_ids, &request.results)?
+            finish_standalone(&plan, definition_ids, &completed)?
         }
     };
     Ok(ExportArtifact {
@@ -125,6 +127,9 @@ fn validate_net_transition(
         return Err(validation(
             "Generated net table changed reserved net allocation",
         ));
+    }
+    if current.len() == previous.len() {
+        return Ok(());
     }
     let previous_names = previous
         .iter()
@@ -399,7 +404,7 @@ fn disambiguate_standalone_footprint(
 fn finish_standalone(
     plan: &ExportPlan,
     definition_ids: &[String],
-    results: &[RenderedJob],
+    results: &[Vec<String>],
 ) -> Result<(Vec<ArtifactFile>, Vec<String>), ArtifactError> {
     let definitions = plan
         .captured_document
@@ -424,13 +429,12 @@ fn finish_standalone(
     let mut result_index = 0;
     for (definition, output_name) in selected_definitions.iter().zip(output_names) {
         let content = if is_generated(definition) {
-            let result = results.get(result_index).ok_or_else(|| {
+            let forms = results.get(result_index).ok_or_else(|| {
                 err(
                     ArtifactErrorCode::MismatchedResults,
                     "Missing Ergogen result",
                 )
             })?;
-            let forms = validate_generated_forms(&result.source, &result.nets)?;
             result_index += 1;
             let footprints = forms
                 .iter()
@@ -521,7 +525,7 @@ fn finish_standalone(
 fn finish_board(
     plan: &ExportPlan,
     board_id: &str,
-    results: &[String],
+    results: &[Vec<String>],
     generated_nets: &[ReservedNet],
     allow_incomplete_module_supports: bool,
 ) -> Result<Vec<ArtifactFile>, ArtifactError> {
@@ -553,18 +557,18 @@ fn finish_board(
             .ok_or_else(|| validation(format!("Missing part or definition: {part_id}")))?;
         let scope = format!("{board_id}:part:{part_id}");
         if is_generated(definition) {
-            let forms = validate_generated_forms(&results[generated_result_index], generated_nets)?;
+            let forms = &results[generated_result_index];
             generated_result_index += 1;
             let mut board_objects_here = Vec::new();
             for form in forms {
                 if form.starts_with("(footprint ") || form.starts_with("(module ") {
                     footprints.push(override_models(
-                        normalize_generated_footprint(&form),
+                        normalize_generated_footprint(form),
                         definition,
                         &plan.model_paths,
                     )?);
                 } else {
-                    board_objects_here.push(form);
+                    board_objects_here.push(form.clone());
                 }
             }
             if !board_objects_here.is_empty() && part.pose.at != Vec2::default() {

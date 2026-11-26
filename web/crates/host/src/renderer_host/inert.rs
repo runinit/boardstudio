@@ -2,7 +2,7 @@
 //!
 //! Mounting always fails (there is no WebGL without a browser); the query
 //! methods return inert defaults so natively compiled viewport code links.
-use super::Status;
+use super::{SceneMeshBuffers, Status};
 
 /// Inert renderer module handle; [`renderer_module`] always fails natively.
 pub struct RendererModule;
@@ -28,7 +28,27 @@ impl RendererPageHost {
         Err("3D renderer is unavailable in this build".into())
     }
 
+    pub fn mount_with_meshes(
+        _module: &RendererModule,
+        _element: crate::dom::Element,
+        _input: serde_json::Value,
+        _meshes: Option<&SceneMeshBuffers>,
+        _sequence: u64,
+        _status: Status,
+    ) -> Result<Self, String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
     pub fn submit_scene(&self, _input: serde_json::Value, _sequence: u64) -> Result<bool, String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn submit_scene_with_meshes(
+        &self,
+        _input: serde_json::Value,
+        _meshes: Option<&SceneMeshBuffers>,
+        _sequence: u64,
+    ) -> Result<bool, String> {
         Err("3D renderer is unavailable in this build".into())
     }
 

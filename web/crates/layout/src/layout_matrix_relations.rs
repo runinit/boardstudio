@@ -453,7 +453,7 @@ fn BreadcrumbChip(
                     target, on_select,
                 }
             } else {
-                span { title: "{item.label} {item.value}", "{text}" }
+                span { class: "text-xs leading-snug text-foreground", title: "{item.label} {item.value}", "{text}" }
             }
         }
     }

@@ -11,7 +11,7 @@ use crate::pcb_wiring::{PcbWiringInspector, PcbWiringSource};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SnapshotToken};
 use boardstudio_web_ui_model::{
-    AppStore, Workspace,
+    AppStore, PtrArc, Workspace,
     handoffs::LayoutPlacementBridge,
     selection::{self, SelectionAdapter, active_board_scope_matches},
     state::{
@@ -67,7 +67,6 @@ fn PcbWorkspaceBody(
     let _ = store.snapshot_meta.read();
     let _ = store.document.read();
     let _ = store.selection.read();
-    let _ = store.camera.read();
     let _ = store.display_preview.read();
     let _ = store.snap_guide.read();
     let _ = store.layers.hidden.read();
@@ -103,6 +102,7 @@ fn PcbWorkspaceBody(
         workspace: (store.workspace)(),
     };
 
+    let resolved_doc = PtrArc(document.clone());
     let canvas_out = use_workspace_canvas(WorkspaceCanvasInput {
         store,
         model: &model,
@@ -217,12 +217,12 @@ fn PcbWorkspaceBody(
             {svg_canvas_viewport(
                 "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
                 "PCB layout; select a part with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-                &canvas_out.scene_bounds.view_box,
+                canvas_out.scene_bounds.bounds,
                 canvas_out.handlers,
                 Some(on_empty_hit),
                 rsx! {
                     PcbScene {
-                        snapshot: snapshot.clone(), scope: render_scope.clone(), selected_ids: model.selected_part_ids.clone(), generation: render_scope.scope_epoch,
+                        snapshot: snapshot.clone(), document: resolved_doc.clone(), scope: render_scope.clone(), selected_ids: model.selected_part_ids.clone(), generation: render_scope.scope_epoch,
                         on_part_hit, on_part_pointer_down, on_module_select: actions.select_module,
                     }
                 },
@@ -234,6 +234,7 @@ fn PcbWorkspaceBody(
         PcbLayerControls {
             initially_open: false,
             snapshot,
+            document: resolved_doc,
             scope: render_scope,
         }
     };
@@ -269,14 +270,14 @@ fn PcbWorkspaceBody(
 fn PcbInspector(selected: bool, children: Element) -> Element {
     let mut wiring = use_signal(|| true);
     rsx! {
-        section { aria_label: "PCB inspector",
-            ToggleGroup { class: "mb-4 flex gap-0 border-b border-border", aria_label: "PCB inspector mode", horizontal: true,
+        section { class: "px-3 py-2", aria_label: "PCB inspector",
+            ToggleGroup { class: "mb-3 flex w-full gap-1 border-b border-border pb-2", aria_label: "PCB inspector mode", horizontal: true,
                 pressed: Some([if wiring() { 1usize } else { 0usize }].into_iter().collect()),
                 on_pressed_change: move |p: HashSet<usize>| {
                     if p.contains(&1) { wiring.set(true); } else if p.contains(&0) && selected { wiring.set(false); }
                 },
-                ToggleItem { index: 0usize, disabled: !selected, "Selection" }
-                ToggleItem { index: 1usize, "Routing & nets" }
+                ToggleItem { index: 0usize, class: "flex-1 px-2 text-xs whitespace-nowrap", disabled: !selected, "Selection" }
+                ToggleItem { index: 1usize, class: "flex-1 px-2 text-xs whitespace-nowrap", "Routing & nets" }
             }
             div { hidden: wiring(), inert: wiring().then_some(""),
                 InspectorSection { title: "Position", default_open: true, PositionInspector {} }

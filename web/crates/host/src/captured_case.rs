@@ -1,13 +1,170 @@
 //! Case geometry and CAD preparation from the page's accepted snapshot.
 
 use boardstudio_application::CoreEngine;
-use boardstudio_application::{AcceptedSnapshot, Scope};
+use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
 use boardstudio_model::model::*;
 use boardstudio_web_worker_host::cad_jobs::CadJobError;
 use boardstudio_web_worker_host::cad_jobs::PreparedCadSnapshot;
 use boardstudio_web_worker_host::cad_jobs::{
     CadSnapshotIdentity, revision_supported_by_cad_boundary,
 };
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
+
+struct CapturedCaseCacheEntry {
+    doc_weak: Weak<ProjectDoc>,
+    token: SnapshotToken,
+    session_epoch: SessionEpoch,
+    doc_revision: u64,
+    scene_revision: u64,
+    scope: Scope,
+    value: Rc<(ProjectDoc, SceneDelta)>,
+}
+
+struct ResolvedMechanicalCacheEntry {
+    doc_weak: Weak<ProjectDoc>,
+    token: SnapshotToken,
+    session_epoch: SessionEpoch,
+    doc_revision: u64,
+    scene_revision: u64,
+    scope: Scope,
+    assembly: Rc<MechanicalAssembly>,
+    configuration: MechanicalConfiguration,
+}
+
+thread_local! {
+    static CAPTURED_CASE_CACHE: RefCell<VecDeque<CapturedCaseCacheEntry>> =
+        const { RefCell::new(VecDeque::new()) };
+    static RESOLVED_MECHANICAL_CACHE: RefCell<VecDeque<ResolvedMechanicalCacheEntry>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+/// Resolve and cache the accepted snapshot's mechanical assembly for `scope`, sharing one
+/// `CoreEngine::resolve_mechanical` computation across the Case inspector, CAD generation,
+/// and repeated workspace visits.
+pub fn resolved_mechanical_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+) -> Result<(Rc<MechanicalAssembly>, MechanicalConfiguration), CadJobError> {
+    check_scope_current(
+        snapshot,
+        scope,
+        "case scene scope or accepted revision changed",
+    )?;
+    if let Some(hit) = RESOLVED_MECHANICAL_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|entry| {
+                entry.token == snapshot.token
+                    && entry.session_epoch == snapshot.session_epoch
+                    && entry.doc_revision == snapshot.document.revision
+                    && entry.scene_revision == snapshot.scene.revision
+                    && entry.scope == *scope
+                    && entry
+                        .doc_weak
+                        .upgrade()
+                        .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.document))
+            })
+            .map(|entry| (entry.assembly.clone(), entry.configuration.clone()))
+    }) {
+        return Ok(hit);
+    }
+    let captured = captured_case_inputs_cached(snapshot, scope)?;
+    let (effective_document, effective_scene) = (&captured.0, &captured.1);
+    let configuration = effective_document
+        .mechanical
+        .clone()
+        .filter(|configuration| configuration.board_id == scope.board_id)
+        .ok_or_else(|| {
+            CadJobError::Blocked(
+                "The selected board has no effective mechanical configuration to resolve.".into(),
+            )
+        })?;
+    if effective_document.physical_instance_id != scope.instance_id {
+        return Err(CadJobError::Stale(
+            "The effective mechanical document resolved another physical instance.".into(),
+        ));
+    }
+    let contours = effective_scene
+        .board_contours
+        .iter()
+        .find(|entry| entry.board_id == scope.board_id)
+        .map(|entry| entry.contours.as_slice())
+        .unwrap_or_default();
+    let assembly = Rc::new(CoreEngine::resolve_mechanical(effective_document, contours));
+    RESOLVED_MECHANICAL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.retain(|entry| entry.doc_weak.strong_count() > 0);
+        if cache.len() >= 4 {
+            cache.pop_front();
+        }
+        cache.push_back(ResolvedMechanicalCacheEntry {
+            doc_weak: Arc::downgrade(&snapshot.document),
+            token: snapshot.token,
+            session_epoch: snapshot.session_epoch,
+            doc_revision: snapshot.document.revision,
+            scene_revision: snapshot.scene.revision,
+            scope: scope.clone(),
+            assembly: assembly.clone(),
+            configuration: configuration.clone(),
+        });
+    });
+    Ok((assembly, configuration))
+}
+
+/// Return cached consumer-owned effective document and scene for the selected physical board
+/// instance. Safe against proposal/ABA collisions via `Weak<ProjectDoc>` pointer identity.
+pub fn captured_case_inputs_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+) -> Result<Rc<(ProjectDoc, SceneDelta)>, CadJobError> {
+    check_scope_current(
+        snapshot,
+        scope,
+        "case scene scope or accepted revision changed",
+    )?;
+    if let Some(hit) = CAPTURED_CASE_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|entry| {
+                entry.token == snapshot.token
+                    && entry.session_epoch == snapshot.session_epoch
+                    && entry.doc_revision == snapshot.document.revision
+                    && entry.scene_revision == snapshot.scene.revision
+                    && entry.scope == *scope
+                    && entry
+                        .doc_weak
+                        .upgrade()
+                        .is_some_and(|arc| Arc::ptr_eq(&arc, &snapshot.document))
+            })
+            .map(|entry| entry.value.clone())
+    }) {
+        return Ok(hit);
+    }
+    let document = boardstudio_application::resolved_document(&snapshot.document);
+    let computed = Rc::new(effective_case_inputs(&document, &snapshot.scene, scope)?);
+    CAPTURED_CASE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.retain(|entry| entry.doc_weak.strong_count() > 0);
+        if cache.len() >= 4 {
+            cache.pop_front();
+        }
+        cache.push_back(CapturedCaseCacheEntry {
+            doc_weak: Arc::downgrade(&snapshot.document),
+            token: snapshot.token,
+            session_epoch: snapshot.session_epoch,
+            doc_revision: snapshot.document.revision,
+            scene_revision: snapshot.scene.revision,
+            scope: scope.clone(),
+            value: computed.clone(),
+        });
+    });
+    Ok(computed)
+}
 
 /// Return consumer-owned geometry for the selected physical board instance.
 /// The accepted snapshot remains immutable; callers use this scene alongside
@@ -16,7 +173,7 @@ pub fn captured_case_scene(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
 ) -> Result<SceneDelta, CadJobError> {
-    captured_case_inputs(snapshot, scope).map(|(_, scene)| scene)
+    captured_case_inputs_cached(snapshot, scope).map(|entry| entry.1.clone())
 }
 
 /// The snapshot still matches `scope`; anything else is stale, never partial.
@@ -47,7 +204,7 @@ pub fn captured_case_document(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
 ) -> Result<ProjectDoc, CadJobError> {
-    captured_case_inputs(snapshot, scope).map(|(document, _)| document)
+    captured_case_inputs_cached(snapshot, scope).map(|entry| entry.0.clone())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,13 +291,7 @@ fn captured_case_inputs(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
 ) -> Result<(ProjectDoc, SceneDelta), CadJobError> {
-    check_scope_current(
-        snapshot,
-        scope,
-        "case scene scope or accepted revision changed",
-    )?;
-    let document = boardstudio_application::resolved_document(&snapshot.document);
-    effective_case_inputs(&document, &snapshot.scene, scope)
+    captured_case_inputs_cached(snapshot, scope).map(|entry| (*entry).clone())
 }
 
 /// Prepare CAD from the selected accepted snapshot. STEP includes the nominal PCB body.
@@ -172,7 +323,10 @@ pub fn prepare_captured_case(
         return validate_prepared(identity, prepared, None);
     }
 
-    let assembly = CoreEngine::resolve_mechanical(&document, &contours);
+    let assembly = match resolved_mechanical_cached(snapshot, scope) {
+        Ok((cached, _)) => (*cached).clone(),
+        Err(_) => CoreEngine::resolve_mechanical(&document, &contours),
+    };
     if assembly.revision != identity.revision || assembly.case.revision != identity.revision {
         return Err(CadJobError::Stale(
             "core resolved another case revision".into(),

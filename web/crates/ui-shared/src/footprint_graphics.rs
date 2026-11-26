@@ -340,24 +340,35 @@ pub async fn generator_preview_defaults(
     )))
 }
 
-pub async fn generator_drawings(
-    source_definition: PartDefinition,
-    parameters: Option<BTreeMap<String, serde_json::Value>>,
+fn drawings_cache_key(
+    definition: &PartDefinition,
+    parameters: &Option<BTreeMap<String, serde_json::Value>>,
     include_keycap: Option<bool>,
-) -> Result<Option<Drawings>, String> {
-    let mut definition = source_definition;
-    let Some(generator) = definition.generator.as_mut() else {
-        return Ok(None);
-    };
-    generator.parameters.extend(parameters.unwrap_or_default());
+) -> Option<String> {
+    let generator = definition.generator.as_ref()?;
+    let mut merged = generator.parameters.clone();
+    if let Some(overrides) = parameters {
+        merged.extend(overrides.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
     if let Some(include_keycap) = include_keycap {
-        generator.parameters.insert(
+        merged.insert(
             "include_keycap".into(),
             serde_json::Value::Bool(include_keycap),
         );
     }
-    let source = generator.source.clone();
-    let key = serde_json::to_string(&definition).map_err(|e| e.to_string())?;
+    serde_json::to_string(&(&generator.source, &merged)).ok()
+}
+
+pub fn generator_drawings_sync(
+    source_definition: &PartDefinition,
+    parameters: &Option<BTreeMap<String, serde_json::Value>>,
+    include_keycap: Option<bool>,
+) -> Result<Option<Drawings>, String> {
+    let Some(generator) = source_definition.generator.as_ref() else {
+        return Ok(None);
+    };
+    let key = drawings_cache_key(source_definition, parameters, include_keycap)
+        .ok_or_else(|| "Failed to encode footprint generator cache key.".to_owned())?;
     if let Some(result) = CACHE.with(|cache| {
         cache
             .borrow()
@@ -367,19 +378,72 @@ pub async fn generator_drawings(
     }) {
         return Ok(Some(result));
     }
-    if !boardstudio_core_kernel::generators::is_generator(&source) {
+    let source = generator.source.as_str();
+    if !boardstudio_core_kernel::generators::is_generator(source) {
         return Ok(None);
+    }
+    let mut definition = source_definition.clone();
+    if let Some(generator) = definition.generator.as_mut() {
+        if let Some(overrides) = parameters {
+            generator
+                .parameters
+                .extend(overrides.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        if let Some(include_keycap) = include_keycap {
+            generator.parameters.insert(
+                "include_keycap".into(),
+                serde_json::Value::Bool(include_keycap),
+            );
+        }
     }
     let rendered = boardstudio_core_kernel::generators::render_forms(&definition, None)?;
     let result = Rc::new(project(&rendered));
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.len() >= 64 {
+        if cache.len() >= 128 {
             cache.pop_front();
         }
         cache.push_back((key, result.clone()));
     });
     Ok(Some(result))
+}
+
+pub async fn generator_drawings(
+    source_definition: PartDefinition,
+    parameters: Option<BTreeMap<String, serde_json::Value>>,
+    include_keycap: Option<bool>,
+) -> Result<Option<Drawings>, String> {
+    generator_drawings_sync(&source_definition, &parameters, include_keycap)
+}
+
+pub fn render_footprint_graphics(
+    definition: &PartDefinition,
+    parameters: &Option<BTreeMap<String, serde_json::Value>>,
+    hidden_layers: Option<&BTreeSet<String>>,
+    part_side: Option<&Side>,
+) -> Element {
+    let result = generator_drawings_sync(definition, parameters, Some(false));
+    match result {
+        Ok(Some(items)) => rsx! {
+            g { "data-status": "ready", "aria-hidden": "true",
+                for (index, graphic) in items.iter().enumerate() {
+                    if !hidden_layers
+                        .zip(part_side)
+                        .is_some_and(|(h, s)| h.contains(&resolve_board_layer(&graphic.layer, s)))
+                    {
+                        {render_graphic_element(graphic, index)}
+                    }
+                }
+            }
+        },
+        Ok(None) => rsx! { g { "data-status": "ready", "aria-hidden": "true" } },
+        Err(error) => rsx! {
+            g { class: "fill-destructive [font:1.5px_var(--theme-font-sans)] pointer-events-none", "data-status": "error",
+                title { "Footprint graphics unavailable: {error}. Toggle Footprints to retry." }
+                text { x: 0, y: 3, transform: "scale(1,-1)", "Graphics unavailable" }
+            }
+        },
+    }
 }
 
 #[component]
@@ -389,29 +453,35 @@ pub fn FootprintGraphics(
     #[props(default)] hidden_layers: Option<BTreeSet<String>>,
     #[props(default)] part_side: Option<Side>,
 ) -> Element {
-    let graphics = use_resource(use_reactive(
-        (&definition, &parameters),
-        |(definition, parameters)| generator_drawings(definition, parameters, Some(false)),
-    ));
-    match &*graphics.read() {
-        Some(Ok(Some(items))) => rsx! {
-            g { "data-status": "ready", "aria-hidden": "true",
-                for (index, graphic) in items.iter().enumerate() {
-                    {
-                        let hidden = hidden_layers.as_ref().zip(part_side.as_ref()).is_some_and(|(h, s)| h.contains(&resolve_board_layer(&graphic.layer, s)));
-                        rsx! { GraphicElement { key: "{index}", graphic: graphic.clone(), hidden } }
-                    }
-                }
-            }
-        },
-        Some(Ok(None)) => rsx! { g { "data-status": "ready", "aria-hidden": "true" } },
-        Some(Err(error)) => rsx! {
-            g { class: "fill-destructive [font:1.5px_var(--theme-font-sans)] pointer-events-none", "data-status": "error",
-                title { "Footprint graphics unavailable: {error}. Toggle Footprints to retry." }
-                text { x: 0, y: 3, transform: "scale(1,-1)", "Graphics unavailable" }
-            }
-        },
-        None => rsx! { g { "data-status": "loading" } },
+    render_footprint_graphics(
+        &definition,
+        &parameters,
+        hidden_layers.as_ref(),
+        part_side.as_ref(),
+    )
+}
+
+pub fn render_graphic_element(graphic: &Graphic, key_index: usize) -> Element {
+    let layer = graphic.layer.as_str();
+    match &graphic.shape {
+        Shape::Line(a, b) => {
+            rsx! { line { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": "{layer}", x1: a.0, y1: a.1, x2: b.0, y2: b.1 } }
+        }
+        Shape::Arc(a, m, b) => {
+            rsx! { path { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": "{layer}", d: format!("M {} {} Q {} {} {} {}", a.0, a.1, 2.0 * m.0 - (a.0 + b.0) / 2.0, 2.0 * m.1 - (a.1 + b.1) / 2.0, b.0, b.1) } }
+        }
+        Shape::Rect(a, b) => {
+            rsx! { rect { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": "{layer}", x: a.0.min(b.0), y: a.1.min(b.1), width: (b.0 - a.0).abs(), height: (b.1 - a.1).abs() } }
+        }
+        Shape::Circle(c, r) => {
+            rsx! { circle { key: "{key_index}", class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": "{layer}", cx: c.0, cy: c.1, r: *r } }
+        }
+        Shape::Polygon(pts, keepout) => {
+            rsx! { polygon { key: "{key_index}", class: if *keepout { "fill-none stroke-geometry-graphic [stroke-width:0.12] [stroke-dasharray:0.5_0.5] pointer-events-none" } else { "fill-geometry-zone stroke-geometry-graphic [stroke-width:0.12] pointer-events-none" }, "data-layer": "{layer}", points: pts.iter().map(|p| format!("{},{}", p.0, p.1)).collect::<Vec<_>>().join(" ") } }
+        }
+        Shape::Text(at, text) => {
+            rsx! { text { key: "{key_index}", class: "fill-geometry-label [font:0.8px_var(--theme-font-mono)] pointer-events-none", "data-layer": "{layer}", transform: "scale(1,-1)", x: at.0, y: -at.1, "{text}" } }
+        }
     }
 }
 
@@ -420,27 +490,7 @@ pub fn GraphicElement(graphic: Graphic, hidden: bool) -> Element {
     if hidden {
         return rsx! {};
     }
-    let layer = graphic.layer;
-    match graphic.shape {
-        Shape::Line(a, b) => {
-            rsx! { line { class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": layer, x1: a.0, y1: a.1, x2: b.0, y2: b.1 } }
-        }
-        Shape::Arc(a, m, b) => {
-            rsx! { path { class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": layer, d: format!("M {} {} Q {} {} {} {}", a.0, a.1, 2.0 * m.0 - (a.0 + b.0) / 2.0, 2.0 * m.1 - (a.1 + b.1) / 2.0, b.0, b.1) } }
-        }
-        Shape::Rect(a, b) => {
-            rsx! { rect { class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": layer, x: a.0.min(b.0), y: a.1.min(b.1), width: (b.0 - a.0).abs(), height: (b.1 - a.1).abs() } }
-        }
-        Shape::Circle(c, r) => {
-            rsx! { circle { class: "fill-none stroke-geometry-graphic [stroke-width:0.15] [stroke-linecap:round] [stroke-linejoin:round] pointer-events-none", "data-layer": layer, cx: c.0, cy: c.1, r } }
-        }
-        Shape::Polygon(pts, keepout) => {
-            rsx! { polygon { class: if keepout { "fill-none stroke-geometry-graphic [stroke-width:0.12] [stroke-dasharray:0.5_0.5] pointer-events-none" } else { "fill-geometry-zone stroke-geometry-graphic [stroke-width:0.12] pointer-events-none" }, "data-layer": layer, points: pts.iter().map(|p| format!("{},{}", p.0, p.1)).collect::<Vec<_>>().join(" ") } }
-        }
-        Shape::Text(at, text) => {
-            rsx! { text { class: "fill-geometry-label [font:0.8px_var(--theme-font-mono)] pointer-events-none", "data-layer": layer, transform: "scale(1,-1)", x: at.0, y: -at.1, "{text}" } }
-        }
-    }
+    render_graphic_element(&graphic, 0)
 }
 
 pub fn pad_transform(pad: &Pad) -> String {

@@ -74,7 +74,6 @@ fn KeymapWorkspaceBody(
     let _ = store.snapshot_meta.read();
     let _ = store.document.read();
     let _ = store.selection.read();
-    let _ = store.camera.read();
     let _ = store.layers.footprints.read();
     let _ = store.layers.hidden.read();
     let _ = store.instance_selection.0.read();
@@ -298,7 +297,7 @@ fn KeymapWorkspaceBody(
         svg_canvas_viewport(
             "block w-full h-full min-h-[250px] bg-canvas touch-none max-[760px]:h-[54svh] max-[760px]:min-h-[270px]",
             "Keymap layout; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-            &canvas_setup.scene_bounds.view_box,
+            canvas_setup.scene_bounds.bounds,
             canvas_setup.handlers,
             None,
             rsx! { KeymapCanvas { view, contours, selected_ids, on_select_key } },

@@ -620,7 +620,7 @@ mod browser {
                         wf,
                         false,
                         None,
-                        PlacementIntent::Existing,
+                        PlacementIntent::LinkedCatalogueDefault,
                     );
                 }
             }
@@ -1061,12 +1061,17 @@ mod browser {
             c.host.snap_settings.read().snap_fraction,
             pitch,
         );
-        let layout_id = (c.host.layout_target)().filter(|id| {
-            snap.document
-                .layouts
-                .iter()
-                .any(|l| l.id == *id && l.board_id == scope.board_id)
-        });
+        let layout_id = (c.host.layout_target)()
+            .filter(|id| {
+                snap.document
+                    .layouts
+                    .iter()
+                    .any(|l| l.id == *id && l.board_id == scope.board_id)
+            })
+            .or_else(|| {
+                super::plan::default_mirrored_source_layout_id(&snap.document, &scope.board_id)
+                    .map(str::to_owned)
+            });
         let Some(owner) = PlacementOwner::capture(
             snap,
             PlacementCapture {

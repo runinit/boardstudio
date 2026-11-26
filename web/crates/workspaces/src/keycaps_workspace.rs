@@ -107,7 +107,6 @@ fn KeycapsWorkspaceBody(
     let _ = store.snapshot_meta.read();
     let _ = store.document.read();
     let _ = store.selection.read();
-    let _ = store.camera.read();
     let _ = store.layers.footprints.read();
     let _ = store.layers.hidden.read();
     let _ = store.instance_selection.0.read();
@@ -321,7 +320,7 @@ fn KeycapsWorkspaceBody(
                 {svg_canvas_viewport(
                     "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
                     "Physical keycaps; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-                    &canvas_setup.scene_bounds.view_box,
+                    canvas_setup.scene_bounds.bounds,
                     canvas_setup.handlers,
                     None,
                     rsx! {

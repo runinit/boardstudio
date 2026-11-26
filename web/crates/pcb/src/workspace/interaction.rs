@@ -13,7 +13,9 @@ use boardstudio_web_ui_model::{
         update_tree_cell_anchor,
     },
 };
-use boardstudio_web_ui_shared::canvas_surface::{CanvasGestureHost, SceneBounds, SvgRef};
+use boardstudio_web_ui_shared::canvas_surface::{
+    CanvasGestureHost, SceneBounds, SvgRef, camera_view_rect,
+};
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
@@ -189,8 +191,7 @@ pub(super) fn part_pointer_down(
     let workspace = store.workspace;
     let instance_selection = store.instance_selection;
     let generation = scope.scope_epoch;
-    let (view_x, view_y, width, height) =
-        (bounds.view_x, bounds.view_y, bounds.width, bounds.height);
+    let world_bounds = bounds.bounds;
     use_callback(move |request: PcbPartPointerDown| {
         if request.scope != scope
             || request.token != accepted_token
@@ -206,6 +207,8 @@ pub(super) fn part_pointer_down(
         let element = borrowed
             .as_ref()
             .map(|surface| boardstudio_web_host::dom::Element::from(surface.clone()));
+        let (view_x, view_y, width, height) =
+            camera_view_rect(world_bounds, &runtime.with_model(|model| model.camera));
         let Some(origin) = coordinates_at(
             element.as_ref(),
             request.client_x,

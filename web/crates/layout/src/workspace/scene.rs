@@ -39,7 +39,7 @@ use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::{
 };
 use boardstudio_web_ui_shared::workbench_actions::WorkbenchActions;
 use boardstudio_web_ui_shared::{
-    canvas_surface::{CanvasEventHandlers, SceneBounds, SvgRef},
+    canvas_surface::{CanvasEventHandlers, SceneBounds, SvgRef, camera_view_rect},
     findings_inspector::FindingNavigator,
     footprint_graphics::FootprintGraphics,
 };
@@ -145,9 +145,7 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
         wheel,
         ..
     } = *input.handlers;
-    let view_box = &camera.view_box;
-    let (view_x, view_y, width, height) =
-        (camera.view_x, camera.view_y, camera.width, camera.height);
+    let width = camera.width;
     let layer_visibility = &input.store.layers;
     let runtime = input.store.runtime();
     let canvas_source = camera.canvas_source.clone();
@@ -198,7 +196,13 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
         camera,
         input.selection,
     );
-    let place_preview = placement_preview(&bundle.part_placement, width, input.zoom_surface_size);
+    let place_preview = placement_preview(
+        &bundle.part_placement,
+        &input.snapshot.document,
+        &input.scope.board_id,
+        width,
+        input.zoom_surface_size,
+    );
     let markers_draft = finding_marker_draft(
         &runtime,
         focused_keycaps_finding,
@@ -211,31 +215,44 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
         camera,
     );
 
+    let world_bounds = camera.bounds;
+    let stable_world_width = (world_bounds.1 - world_bounds.0).max(50.0);
+    let snap_settings = (input.layout_state.snap_settings())();
+    let grid_pitch = input
+        .selection
+        .selected_tree_context
+        .as_ref()
+        .and_then(|s| objects::matrix_id_for_context(&s.context))
+        .and_then(|id| {
+            input
+                .snapshot
+                .document
+                .matrices
+                .iter()
+                .find(|matrix| matrix.id == id)
+        })
+        .map(|matrix| matrix.pitch.x.min(matrix.pitch.y));
+
     rsx! {
-        svg {
-            class: "mt-[76px] block h-[calc(100%-120px)] min-h-0 w-full touch-none bg-canvas max-[760px]:mt-0 max-[760px]:h-full",
-            view_box: "{view_box}",
-            preserve_aspect_ratio: "xMidYMid meet",
-            tabindex: "0",
-            role: "group",
-            "aria-label": "{input.canvas_aria_label}",
-            onmounted: mount,
-            onpointerdown: start_pan,
-            onpointermove: move_pointer,
-            onpointerup: end_pointer,
-            onpointercancel: cancel_pointer,
-            onlostpointercapture: lost_capture,
-            onwheel: wheel,
-            defs {
-                pattern {
-                    id: "m1-layout-grid-small",
-                    width: "{canvas_grid.spacing_mm}",
-                    height: "{canvas_grid.spacing_mm}",
-                    pattern_units: "userSpaceOnUse",
-                    circle { cx: "0", cy: "0", r: "{canvas_grid.radius_mm}", fill: "var(--grid-large)", stroke: "none" }
-                }
-            }
-            rect { x: "{view_x}", y: "{view_y}", width: "{width}", height: "{height}", fill: "url(#m1-layout-grid-small)" }
+        LayoutSvgViewport {
+            aria_label: input.canvas_aria_label.to_owned(),
+            world_bounds,
+            surface_size: input.zoom_surface_size,
+            snap_fraction: snap_settings.snap_fraction,
+            grid_pitch,
+            outline_editing: outline_inspector.is_some(),
+            fallback_grid: *canvas_grid,
+            handlers: LayoutSvgHandlers(CanvasEventHandlers {
+                mount,
+                start_pan,
+                move_pointer,
+                end_pointer,
+                cancel_pointer,
+                lost_capture,
+                keyboard: input.handlers.keyboard,
+                key_up: input.handlers.key_up,
+                wheel,
+            }),
             g { transform: "scale(1,-1)",
                 {scene_boards}
                 {scene_previews}
@@ -251,8 +268,8 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
                         spacing_ghost: input.selection.spacing_ghost_prop.clone(),
                     },
                     viewport: SceneViewport {
-                        view_width_world: width,
-                        surface_width_px: (input.zoom_surface_size)().0,
+                        view_width_world: stable_world_width,
+                        surface_width_px: 1000.0,
                         focused_half,
                         anchor_badge: input.selection.canvas_anchor_badge.clone(),
                     },
@@ -271,6 +288,82 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
                 {place_preview}
                 {markers_draft}
             }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LayoutSvgHandlers(CanvasEventHandlers);
+
+impl PartialEq for LayoutSvgHandlers {
+    fn eq(&self, _other: &Self) -> bool {
+        false
+    }
+}
+
+#[component]
+fn LayoutSvgViewport(
+    aria_label: String,
+    world_bounds: (f64, f64, f64, f64),
+    surface_size: Signal<(f64, f64)>,
+    snap_fraction: f64,
+    grid_pitch: Option<f64>,
+    outline_editing: bool,
+    fallback_grid: objects::LayoutCanvasGridStyle,
+    handlers: LayoutSvgHandlers,
+    children: Element,
+) -> Element {
+    let (view_x, view_y, width, height) = boardstudio_web_ui_model::try_use_app_store()
+        .map(|store| {
+            let camera = store.camera.read();
+            camera_view_rect(world_bounds, &camera)
+        })
+        .unwrap_or_else(|| {
+            let (min_x, max_x, min_y, max_y) = world_bounds;
+            let w = (max_x - min_x).max(50.0);
+            let h = (max_y - min_y).max(50.0);
+            ((min_x + max_x - w) * 0.5, -(min_y + max_y + h) * 0.5, w, h)
+        });
+    let view_box = format!("{view_x} {view_y} {width} {height}");
+    let (surf_w, _) = surface_size();
+    let canvas_grid = if outline_editing && surf_w > 1.0 {
+        objects::layout_canvas_grid_style(
+            width,
+            surf_w,
+            grid_pitch.unwrap_or(19.05),
+            snap_fraction,
+            true,
+        )
+    } else {
+        fallback_grid
+    };
+    let h = handlers.0;
+    rsx! {
+        svg {
+            class: "block h-full min-h-0 w-full touch-none bg-canvas",
+            view_box: "{view_box}",
+            preserve_aspect_ratio: "xMidYMid meet",
+            tabindex: "0",
+            role: "group",
+            "aria-label": "{aria_label}",
+            onmounted: h.mount,
+            onpointerdown: h.start_pan,
+            onpointermove: h.move_pointer,
+            onpointerup: h.end_pointer,
+            onpointercancel: h.cancel_pointer,
+            onlostpointercapture: h.lost_capture,
+            onwheel: h.wheel,
+            defs {
+                pattern {
+                    id: "m1-layout-grid-small",
+                    width: "{canvas_grid.spacing_mm}",
+                    height: "{canvas_grid.spacing_mm}",
+                    pattern_units: "userSpaceOnUse",
+                    circle { cx: "0", cy: "0", r: "{canvas_grid.radius_mm}", fill: "var(--grid-large)", stroke: "none" }
+                }
+            }
+            rect { x: "{view_x}", y: "{view_y}", width: "{width}", height: "{height}", fill: "url(#m1-layout-grid-small)" }
+            {children}
         }
     }
 }
@@ -616,6 +709,8 @@ fn part_rail_overlay(
 
 fn placement_preview(
     part_placement: &PartPlacementSession,
+    document: &ProjectDoc,
+    board_id: &str,
     width: f64,
     zoom_surface_size: Signal<(f64, f64)>,
 ) -> Element {
@@ -624,6 +719,12 @@ fn placement_preview(
             {
                 let definition = placement.pending.definition.clone();
                 let at = placement.pending.part.pose.at;
+                let mirrored_at = crate::part_placement::plan::mirrored_preview_pose(
+                    document,
+                    board_id,
+                    placement.owner.layout_id.as_deref(),
+                    at,
+                );
                 let courtyard = polygon_points(&definition.courtyard);
                 let reference = placement.pending.part.reference.clone();
                 let preview_courtyard_top = definition
@@ -638,28 +739,36 @@ fn placement_preview(
                 };
                 let preview_label_font = px_to_world(11.0, width, zoom_surface_size().0);
                 let preview_label_y = preview_courtyard_top - px_to_world(12.0, width, zoom_surface_size().0);
-                rsx! {
-                    g {
-                        class: "pointer-events-none opacity-[0.68]",
-                        "data-placement-preview": "part",
-                        transform: "translate({at.x},{at.y})",
-                        "aria-hidden": "true",
-                        polygon { points: "{courtyard}", class: "fill-selected stroke-primary stroke-[0.7] [stroke-dasharray:2_1]" }
-                        FootprintGraphics {
-                            definition: definition.clone(),
-                            parameters: placement.pending.part.generator_parameters.clone(),
-                        }
-                        for pad in &definition.pads {
-                            g { transform: "translate({pad.at.x} {pad.at.y}) rotate({pad.rotation.unwrap_or(0.0)})",
-                                if pad.plated != Some(false) {
-                                    rect { class: "fill-geometry-part stroke-none", x: "{-pad.size.x / 2.0}", y: "{-pad.size.y / 2.0}", width: "{pad.size.x}", height: "{pad.size.y}" }
-                                }
-                                if let Some(drill) = pad.drill {
-                                    circle { class: "fill-canvas stroke-geometry-outline stroke-[0.1]", r: "{drill / 2.0}" }
+                let render_ghost = |pos: Vec2, preview_kind: &'static str| {
+                    rsx! {
+                        g {
+                            class: "pointer-events-none opacity-[0.68]",
+                            "data-placement-preview": preview_kind,
+                            transform: "translate({pos.x},{pos.y})",
+                            "aria-hidden": "true",
+                            polygon { points: "{courtyard}", class: "fill-selected stroke-primary stroke-[0.7] [stroke-dasharray:2_1]" }
+                            FootprintGraphics {
+                                definition: definition.clone(),
+                                parameters: placement.pending.part.generator_parameters.clone(),
+                            }
+                            for pad in &definition.pads {
+                                g { transform: "translate({pad.at.x} {pad.at.y}) rotate({pad.rotation.unwrap_or(0.0)})",
+                                    if pad.plated != Some(false) {
+                                        rect { class: "fill-geometry-part stroke-none", x: "{-pad.size.x / 2.0}", y: "{-pad.size.y / 2.0}", width: "{pad.size.x}", height: "{pad.size.y}" }
+                                    }
+                                    if let Some(drill) = pad.drill {
+                                        circle { class: "fill-canvas stroke-geometry-outline stroke-[0.1]", r: "{drill / 2.0}" }
+                                    }
                                 }
                             }
+                            text { transform: "scale(1,-1)", text_anchor: "middle", class: "pointer-events-none fill-geometry-label font-mono", style: "font-size:{preview_label_font}px", x: "0", y: "{preview_label_y}", "{reference}" }
                         }
-                        text { transform: "scale(1,-1)", text_anchor: "middle", class: "pointer-events-none fill-geometry-label font-mono", style: "font-size:{preview_label_font}px", x: "0", y: "{preview_label_y}", "{reference}" }
+                    }
+                };
+                rsx! {
+                    {render_ghost(at, "part")}
+                    if let Some(mirror_pos) = mirrored_at {
+                        {render_ghost(mirror_pos, "part-mirror")}
                     }
                 }
             }

@@ -1101,7 +1101,7 @@ fn matrix_for_board<'a>(
 }
 
 /// Tree-row and selection-label display name: trimmed stored name or `Matrix N`.
-fn matrix_display_name(document: &ProjectDoc, matrix: &Matrix) -> String {
+pub fn matrix_display_name(document: &ProjectDoc, matrix: &Matrix) -> String {
     let name = matrix.name.as_deref().map(str::trim).unwrap_or("");
     if !name.is_empty() {
         return name.to_owned();
