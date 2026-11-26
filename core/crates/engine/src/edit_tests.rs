@@ -219,7 +219,10 @@ fn assembly_edits_reject_unresolved_or_misscoped_inputs() {
         assert_eq!(core.snapshot().unwrap().document, opened);
     };
     reject(assembly(Some("ghost"), None), "ghost");
-    reject(assembly(Some("template"), Some("ghost-model")), "ghost-model");
+    reject(
+        assembly(Some("template"), Some("ghost-model")),
+        "ghost-model",
+    );
     reject(
         place(
             "missing-board",
@@ -380,7 +383,9 @@ mod preview_electrical_loss_tests {
         assert_eq!(findings.len(), 4);
         for needle in ["pad:1", "pad-2", "CTRL", "Right (board:one)"] {
             assert!(
-                findings.iter().any(|finding| finding.message.contains(needle)),
+                findings
+                    .iter()
+                    .any(|finding| finding.message.contains(needle)),
                 "missing finding mentioning {needle}: {findings:?}"
             );
         }
@@ -496,7 +501,12 @@ mod set_wiring_mode_tests {
     #[test]
     fn set_wiring_mode_transitions_and_errors() {
         for (initial_mode, pre_existing, target_mode, expected_changed) in [
-            (None, false, electrical::ElectricalMode::Direct, vec!["left"]),
+            (
+                None,
+                false,
+                electrical::ElectricalMode::Direct,
+                vec!["left"],
+            ),
             (
                 Some(electrical::ElectricalMode::Direct),
                 false,

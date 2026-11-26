@@ -312,9 +312,10 @@ pub(crate) fn set_column_layout<T>(
     reset: fn(&mut ColumnLayout),
     set: fn(&mut ColumnLayout, T),
 ) {
-    matrix
-        .column_layout
-        .resize_with(values.len().max(matrix.column_layout.len()), Default::default);
+    matrix.column_layout.resize_with(
+        values.len().max(matrix.column_layout.len()),
+        Default::default,
+    );
     for record in &mut matrix.column_layout {
         reset(record);
     }

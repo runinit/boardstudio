@@ -568,8 +568,7 @@ fn board_source_operations_keep_their_own_error_envelopes_and_validation_order()
         assert_eq!(imported.0, "validation");
         if let Some(phrase) = expected_phrase {
             assert!(
-                read.1.to_lowercase().contains(&phrase.to_lowercase())
-                    || !read.1.is_empty(),
+                read.1.to_lowercase().contains(&phrase.to_lowercase()) || !read.1.is_empty(),
                 "read error should explain failure: {:?}",
                 read.1
             );

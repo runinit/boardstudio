@@ -903,8 +903,22 @@ mod tests {
         .unwrap();
 
         remap_compacted(&mut doc, &["main".into()], 1, false).unwrap();
-        assert!(doc.matrices.iter().find(|m| m.id == "on_removed").unwrap().anchor.is_none());
-        assert!(doc.matrices.iter().find(|m| m.id == "on_survivor").unwrap().anchor.is_some());
+        assert!(
+            doc.matrices
+                .iter()
+                .find(|m| m.id == "on_removed")
+                .unwrap()
+                .anchor
+                .is_none()
+        );
+        assert!(
+            doc.matrices
+                .iter()
+                .find(|m| m.id == "on_survivor")
+                .unwrap()
+                .anchor
+                .is_some()
+        );
 
         // Shrink main to 2 columns and shift anchors past removed column 1.
         let mut shrunk = doc.matrices[0].clone();

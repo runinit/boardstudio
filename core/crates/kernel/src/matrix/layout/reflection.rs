@@ -658,16 +658,27 @@ mod tests {
         }
     }
 
-    fn matrix(id: &str, origin_x: f64, mirror: Option<Mirror>, cell_offset_x: Option<f64>) -> Matrix {
+    fn matrix(
+        id: &str,
+        origin_x: f64,
+        mirror: Option<Mirror>,
+        cell_offset_x: Option<f64>,
+    ) -> Matrix {
         Matrix {
             id: id.into(),
             name: None,
             rows: 1,
             columns: 1,
             pitch: Vec2 { x: 19.0, y: 19.0 },
-            origin: Vec2 { x: origin_x, y: 0.0 },
+            origin: Vec2 {
+                x: origin_x,
+                y: 0.0,
+            },
             definition_id: "switch".into(),
-            part_ids: vec![format!("matrix/{id}/r0c0"), format!("matrix/{id}/r0c0/diode")],
+            part_ids: vec![
+                format!("matrix/{id}/r0c0"),
+                format!("matrix/{id}/r0c0/diode"),
+            ],
             board_id: Some("board".into()),
             mirror,
             rotation: None,
@@ -812,11 +823,16 @@ mod tests {
     #[test]
     fn sync_reflects_source_matrix_companions_and_preserves_local_member_offset() {
         let mut doc = synced_doc();
-        doc.layouts[1].mirror_link.as_mut().unwrap().exceptions.push(MirroredException {
-            kind: MirroredItemKind::Part,
-            mirror_id: "matrix/right_m/r0c0".into(),
-            state: MirroredExceptionState::Local,
-        });
+        doc.layouts[1]
+            .mirror_link
+            .as_mut()
+            .unwrap()
+            .exceptions
+            .push(MirroredException {
+                kind: MirroredItemKind::Part,
+                mirror_id: "matrix/right_m/r0c0".into(),
+                state: MirroredExceptionState::Local,
+            });
         sync(&mut doc, "left_m").unwrap();
         // Local member preserves its own cell offset (9.0) instead of copying source's 3.0.
         assert_eq!(
@@ -824,7 +840,12 @@ mod tests {
             Some(Vec2 { x: 9.0, y: 0.0 })
         );
         // Removing the Local exception lets sync overwrite with source's cell offset.
-        doc.layouts[1].mirror_link.as_mut().unwrap().exceptions.clear();
+        doc.layouts[1]
+            .mirror_link
+            .as_mut()
+            .unwrap()
+            .exceptions
+            .clear();
         sync(&mut doc, "left_m").unwrap();
         assert_eq!(
             doc.matrices[1].cells[0].offset,
@@ -846,11 +867,16 @@ mod tests {
             serde_json::json!(1),
         )]));
         doc.parts[3].pose.at = Vec2 { x: 555.0, y: 555.0 };
-        doc.layouts[1].mirror_link.as_mut().unwrap().exceptions.push(MirroredException {
-            kind: MirroredItemKind::Part,
-            mirror_id: "matrix/right_m/r0c0".into(),
-            state: MirroredExceptionState::Local,
-        });
+        doc.layouts[1]
+            .mirror_link
+            .as_mut()
+            .unwrap()
+            .exceptions
+            .push(MirroredException {
+                kind: MirroredItemKind::Part,
+                mirror_id: "matrix/right_m/r0c0".into(),
+                state: MirroredExceptionState::Local,
+            });
 
         refresh_existing(&mut doc).unwrap();
 

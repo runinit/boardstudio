@@ -231,7 +231,11 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert!(second.effects.contains(&Effect::CancelJob { job_id: first_job }));
+        assert!(
+            second
+                .effects
+                .contains(&Effect::CancelJob { job_id: first_job })
+        );
         assert!(second.effects.contains(&Effect::Settled {
             operation_id: OperationId(10),
             outcome: TerminalOutcome::Cancelled,
@@ -281,13 +285,15 @@ mod tests {
             operation_id: OperationId(20),
             outcome: TerminalOutcome::Completed,
         }));
-        assert!(session
-            .complete(Completion::Export {
-                operation_id: OperationId(999),
-                result: Ok((token1, scope1.clone())),
-            })
-            .effects
-            .is_empty());
+        assert!(
+            session
+                .complete(Completion::Export {
+                    operation_id: OperationId(999),
+                    result: Ok((token1, scope1.clone())),
+                })
+                .effects
+                .is_empty()
+        );
 
         // retain_export(Some(retained)) cancels only non-retained exports in order.
         let _ = session.start_export(OperationId(21), scope1.clone());

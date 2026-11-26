@@ -371,7 +371,10 @@ mod tests {
             rows: 1,
             columns: 1,
             pitch: Vec2 { x: 19.0, y: 19.0 },
-            origin: Vec2 { x: origin_x, y: 0.0 },
+            origin: Vec2 {
+                x: origin_x,
+                y: 0.0,
+            },
             definition_id: "switch".into(),
             part_ids: vec![format!("matrix/{id}/r0c0")],
             board_id: Some("board".into()),
@@ -407,7 +410,10 @@ mod tests {
 
     fn linked_pair_doc() -> ProjectDoc {
         let mut doc = ProjectDoc::empty("adopt", "Adopt");
-        doc.boards.push(board("board", vec!["matrix/left_m/r0c0", "matrix/right_m/r0c0"]));
+        doc.boards.push(board(
+            "board",
+            vec!["matrix/left_m/r0c0", "matrix/right_m/r0c0"],
+        ));
         doc.matrices.push(matrix("left_m", 0.0, None));
         let mut right_m = matrix("right_m", 200.0, None);
         right_m.mirror = Some(Mirror::X);
@@ -458,7 +464,14 @@ mod tests {
             aggregate: None,
         });
         assert!(adopt_half_frames(&mut doc).unwrap().is_empty());
-        assert!(doc.layouts[1].mirror_link.as_ref().unwrap().split_gap.is_none());
+        assert!(
+            doc.layouts[1]
+                .mirror_link
+                .as_ref()
+                .unwrap()
+                .split_gap
+                .is_none()
+        );
 
         // Unanchored source adopts implied gap (2*(100-0) - (19-1) = 182) and reframes origins.
         doc.matrices[0].anchor = None;
@@ -466,11 +479,20 @@ mod tests {
         assert!(changed.contains(&"left_m".into()));
         assert!(changed.contains(&"right_m".into()));
         assert!(changed.contains(&"right".into()));
-        assert_eq!(doc.layouts[1].mirror_link.as_ref().unwrap().split_gap, Some(182.0));
+        assert_eq!(
+            doc.layouts[1].mirror_link.as_ref().unwrap().split_gap,
+            Some(182.0)
+        );
         assert_eq!(doc.matrices[0].origin.x, -9.0);
         assert_eq!(doc.matrices[1].origin.x, 9.0);
-        assert_eq!(super::super::half_offset(&doc, "left_m"), Some(Vec2 { x: 9.0, y: 0.0 }));
-        assert_eq!(super::super::half_offset(&doc, "right_m"), Some(Vec2 { x: 191.0, y: 0.0 }));
+        assert_eq!(
+            super::super::half_offset(&doc, "left_m"),
+            Some(Vec2 { x: 9.0, y: 0.0 })
+        );
+        assert_eq!(
+            super::super::half_offset(&doc, "right_m"),
+            Some(Vec2 { x: 191.0, y: 0.0 })
+        );
     }
 
     #[test]
@@ -479,9 +501,11 @@ mod tests {
         doc.parts.push(part("p_left", 15.0, 5.0));
         doc.parts.push(part("p_right", 185.0, 5.0));
         doc.parts.push(part("matrix/left_m/r0c0/diode", 2.0, 3.0));
-        doc.boards[0]
-            .part_ids
-            .extend(["p_left".into(), "p_right".into(), "matrix/left_m/r0c0/diode".into()]);
+        doc.boards[0].part_ids.extend([
+            "p_left".into(),
+            "p_right".into(),
+            "matrix/left_m/r0c0/diode".into(),
+        ]);
         doc.layouts[0]
             .part_ids
             .extend(["p_left".into(), "matrix/left_m/r0c0/diode".into()]);
@@ -500,7 +524,10 @@ mod tests {
         assert_eq!(right.pose.at, Vec2 { x: -6.0, y: 5.0 });
         assert_eq!(companion.pose.at, Vec2 { x: 2.0, y: 3.0 });
         assert_eq!(evaluated_part_pose(&doc, left).at, Vec2 { x: 15.0, y: 5.0 });
-        assert_eq!(evaluated_part_pose(&doc, right).at, Vec2 { x: 185.0, y: 5.0 });
+        assert_eq!(
+            evaluated_part_pose(&doc, right).at,
+            Vec2 { x: 185.0, y: 5.0 }
+        );
         assert!(matches!(evaluated_part(&doc, left), Cow::Owned(_)));
         assert!(matches!(evaluated_part(&doc, companion), Cow::Borrowed(_)));
     }
@@ -515,8 +542,14 @@ mod tests {
         )]));
         let mut substitute = part("sub_right", 170.0, 0.0);
         substitute.properties = Some(BTreeMap::from([
-            (MIRRORED_COMPONENT_SOURCE.into(), serde_json::json!("sub_left")),
-            (MIRRORED_COMPONENT_SUBSTITUTE.into(), serde_json::json!(true)),
+            (
+                MIRRORED_COMPONENT_SOURCE.into(),
+                serde_json::json!("sub_left"),
+            ),
+            (
+                MIRRORED_COMPONENT_SUBSTITUTE.into(),
+                serde_json::json!(true),
+            ),
         ]));
         doc.parts.extend([
             part("p_left", 15.0, 0.0),
@@ -524,8 +557,12 @@ mod tests {
             part("sub_left", 30.0, 0.0),
             substitute,
         ]);
-        doc.layouts[0].part_ids.extend(["p_left".into(), "sub_left".into()]);
-        doc.layouts[1].part_ids.extend(["p_right".into(), "sub_right".into()]);
+        doc.layouts[0]
+            .part_ids
+            .extend(["p_left".into(), "sub_left".into()]);
+        doc.layouts[1]
+            .part_ids
+            .extend(["p_right".into(), "sub_right".into()]);
 
         adopt_half_frames(&mut doc).unwrap();
 
@@ -535,11 +572,18 @@ mod tests {
             source_id: "p_left".into(),
             mirror_id: "p_right".into(),
         }));
-        assert!(!link.correspondences.iter().any(|c| c.source_id == "sub_left"));
+        assert!(
+            !link
+                .correspondences
+                .iter()
+                .any(|c| c.source_id == "sub_left")
+        );
         let right = doc.parts.iter().find(|p| p.id == "p_right").unwrap();
-        assert!(!right
-            .properties
-            .as_ref()
-            .is_some_and(|p| p.contains_key(MIRRORED_COMPONENT_SUBSTITUTE)));
+        assert!(
+            !right
+                .properties
+                .as_ref()
+                .is_some_and(|p| p.contains_key(MIRRORED_COMPONENT_SUBSTITUTE))
+        );
     }
 }

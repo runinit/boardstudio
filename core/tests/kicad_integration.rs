@@ -372,10 +372,7 @@ fn native_source_import_retains_extended_pad_and_courtyard_features() {
                 )
                 .into_owned(),
         ),
-        (
-            "broken",
-            source.replacen("(end 7 7)", "(end 8 7)", 1),
-        ),
+        ("broken", source.replacen("(end 7 7)", "(end 8 7)", 1)),
         (
             "arc",
             re(r"\n  \)\s*$")

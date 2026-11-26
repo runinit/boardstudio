@@ -1,9 +1,9 @@
 mod common;
 
 use boardstudio_application::{
-    CommitOutcome, DirtySlices, Durability, Effect, ExportCommitOutcome,
-    ExportCommitRequest, GenerationStatus, MatrixCellSelection, OperationId, Resolution,
-    SaveResult, SelectionMode, Session, SnapshotToken, TerminalOutcome,
+    CommitOutcome, DirtySlices, Durability, Effect, ExportCommitOutcome, ExportCommitRequest,
+    GenerationStatus, MatrixCellSelection, OperationId, Resolution, SaveResult, SelectionMode,
+    Session, SnapshotToken, TerminalOutcome,
 };
 use boardstudio_core::model::{Position, ProjectDoc, Vec2};
 use boardstudio_model::electrical::{ElectricalMode, ElectricalPlan};
