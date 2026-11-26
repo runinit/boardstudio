@@ -109,11 +109,15 @@ file holds the judgement calls that no check can make.
     `ui-model` contracts through re-export proxies, upper `web/` crates, or `page_suite_tests`).
   - **Collapse repetitions and reuse builders:** Three or more cases differing only by input belong
     in one table-driven `#[test]`; build fixtures through crate test support (`core/tests/support`,
-    `web/crates/test-runtime`, `cad/core/src/test_support.rs`) rather than cloning JSON literals.
+    `web/crates/runtime/src/test_support`, `cad/core/src/test_support.rs`) rather than cloning JSON literals.
   - **Assert contracts, not internals:** Never pin `Debug` formatting, internal vertex/entity IDs,
     heuristic cache numbers, global catalogue lengths, wall-clock timings, or exact UI/error prose.
   - **Delete on retirement:** Removing a legacy path or async ceremony removes its tombstones in
     the same commit; every test file under `scripts/` must be registered in `scripts/check.py`.
+  - **Keep Python strictly as thin stdlib orchestration — domain tests belong in Rust:** Never test
+    geometry, CAD, footprint, or catalogue logic in Python/JS scripts; reserve Python tests for
+    silent-failure and security contracts (lockfile audit, CI policy, mutation restore, path-escape
+    and build-lock safety) rather than 1:1 mocks of internal build-script choreography.
 
 - **Match surrounding tests and isolate shared browser state with RAII.** Follow sibling fixture
   shape and naming. Because `wasm-bindgen-test-runner` shares one document and WASM memory per
