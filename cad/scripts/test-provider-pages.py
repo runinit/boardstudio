@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Hermetic checks for the provider-page runner."""
+"""Hermetic checks for the provider-page runner + packaged gate (merged).
+
+ProviderPagesTests cover the preflight/inventory/fixture/server checks;
+ProviderGateTests check that the packaged gate batches every regression,
+including sliver.
+"""
 import argparse
 import hashlib
 from pathlib import Path
@@ -7,6 +12,7 @@ import re
 import tempfile
 import unittest
 from unittest import mock
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -105,6 +111,27 @@ class ProviderPagesTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pages.run(suites)
             preflight.assert_not_called()
+
+
+class ProviderGateTests(unittest.TestCase):
+    def test_full_inventory_uses_one_provider_invocation(self):
+        def run_page(url, suites, *, timeout):
+            self.assertEqual(suites, list(pages.SUITES))
+            self.assertEqual(timeout, 900)
+            with urlopen(url + 'tests/step-face-completeness.mjs') as response:
+                source = response.read().decode()
+            self.assertIn('every source face keeps analysis coverage', source)
+            self.assertIn("case: 'sliver'", source)
+            return {suite: [dict(suite=suite, case=case, ok=True) for case in pages.SUITES[suite]]
+                    for suite in suites}
+
+        with tempfile.TemporaryDirectory() as directory:
+            artifact = Path(directory) / 'pkg'
+            artifact.touch()
+            with patch.object(pages, 'preflight', return_value=(artifact, artifact)), \
+                    patch.object(pages.browser_tools, 'run_provider_page', side_effect=run_page) as run:
+                pages.run()
+            run.assert_called_once()
 
 
 if __name__ == '__main__':

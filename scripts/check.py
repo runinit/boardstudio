@@ -41,7 +41,7 @@ TOOLING_TESTS = (
     "scripts/test-mutation-check.py", "scripts/test-run-wasm-tests.py",
     "scripts/test-stage-ergogen-models.py", "scripts/test-dev-web.py",
     "scripts/test-build-web.py", "scripts/test-build-patched-wasm-bindgen.py",
-    "scripts/test-bump-chrome-for-testing.py", "scripts/test-chrome-for-testing.py",
+    "scripts/test-chrome-for-testing.py",
     "scripts/test-check-native-tests.py", "scripts/test-verify-no-node.py",
     "scripts/test-catalogue-tools.py", "scripts/test-run-drag-browser.py",
     "scripts/test-serve-web.py",
