@@ -86,6 +86,26 @@ else:
                 self.assertEqual(RUNNER.cached_wasm_tests(env, root, True), ["custom"])
                 self.assertEqual(listing.call_count, 3)
 
+    def test_path_attr_modules_maps_existing_targets_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "web/src").mkdir(parents=True)
+            (root / "web/crates/runtime/src").mkdir(parents=True)
+            target = root / "web/crates/runtime/src/fixture.rs"
+            target.write_text("// shared fixture\n")
+            (root / "web/src/tests.rs").write_text(
+                '#[path = "../crates/runtime/src/fixture.rs"]\n'
+                "mod fixture;\n"
+                '#[path = "../missing.rs"]\n'
+                "mod missing;\n"
+            )
+            self.assertEqual(RUNNER.path_attr_modules(root), {
+                "web/crates/runtime/src/fixture.rs": ("web/src/tests.rs", "fixture"),
+            })
+            self.assertEqual(
+                RUNNER.module_filter("web/src/tests.rs", RUNNER.path_attr_modules(root)),
+                "tests::")
+
     def test_build_only_generates_css_before_cargo(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

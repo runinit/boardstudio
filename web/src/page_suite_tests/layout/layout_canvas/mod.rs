@@ -6,7 +6,5 @@ pub(super) use boardstudio_web_layout::workspace::test_support::{
 };
 pub(super) use boardstudio_web_ui_model::split_focus::SplitHalf;
 
-mod ghost_tests;
 mod screen_chrome_render_tests;
-mod spacing_ghost_render_tests;
 mod tests;

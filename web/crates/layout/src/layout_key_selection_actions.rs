@@ -33,10 +33,45 @@ struct Targets {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Action {
+pub(crate) enum Action {
     Enable,
     Disable,
     Delete,
+}
+
+/// Native-test probe: when provided, the component stashes its latest action
+/// dispatcher plus the projected bulk targets, so tests drive the real
+/// commit/retained path and assert on probe state without DOM clicks.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct SelectedKeysActionsProbe {
+    slot: Rc<RefCell<Option<EventHandler<Action>>>>,
+    projection: Rc<Cell<Option<(usize, usize)>>>,
+}
+
+#[cfg(test)]
+impl SelectedKeysActionsProbe {
+    pub(crate) fn act(&self, action: Action) {
+        self.slot
+            .borrow()
+            .as_ref()
+            .expect("mounted actions dispatcher")
+            .call(action);
+    }
+
+    /// The projected (matrices, keys) of the latest render, if the bulk
+    /// actions stand. The Enable/Disable/Delete buttons render exactly then.
+    pub(crate) fn projected(&self) -> Option<(usize, usize)> {
+        self.projection.get()
+    }
+}
+
+#[cfg(test)]
+fn stash_probe(dispatcher: Option<EventHandler<Action>>, projection: Option<(usize, usize)>) {
+    if let Some(probe) = try_use_context::<SelectedKeysActionsProbe>() {
+        *probe.slot.borrow_mut() = dispatcher;
+        probe.projection.set(projection);
+    }
 }
 
 fn owner(
@@ -205,10 +240,14 @@ pub fn SelectedKeysActions() -> Element {
         })
         .filter(|selection| selection.cells.len() > 1);
     let (Some(current_owner), Some(projected)) = (current_owner, projected) else {
+        #[cfg(test)]
+        stash_probe(None, None);
         return rsx! {};
     };
     let count = projected.cells.values().map(Vec::len).sum::<usize>();
     let matrix_count = projected.cells.len();
+    #[cfg(test)]
+    let projected_counts = Some((matrix_count, count));
     let on_action = EventHandler::new({
         let commit = commit.clone();
         move |action: Action| {
@@ -288,6 +327,8 @@ pub fn SelectedKeysActions() -> Element {
             }
         }
     });
+    #[cfg(test)]
+    stash_probe(Some(on_action), projected_counts);
     rsx! {
         section {
             class: "grid content-start gap-3 min-w-0 px-4 pt-3 pb-5 text-foreground",

@@ -71,16 +71,6 @@ pub(in crate::page_suite_tests::layout) fn one_key_scene(
     })
 }
 
-pub(in crate::page_suite_tests::layout) fn column_at_origin() -> Value {
-    json!({
-        "column": 0, "base": {"x": 0.0, "y": 0.0}, "rotation": 0.0,
-        "relativeOrigin": {"x": 0.0, "y": 0.0},
-        "splayOrigin": {"x": 0.0, "y": 0.0}, "splayAngle": 0.0, "customOrigin": false,
-        "axisX": {"x": 1.0, "y": 0.0}, "axisY": {"x": 0.0, "y": 1.0},
-        "staggerAxis": {"x": 0.0, "y": 1.0}
-    })
-}
-
 pub(in crate::page_suite_tests::layout) fn scene(matrix_scenes: &[Value]) -> Arc<SceneDelta> {
     Arc::new(
         serde_json::from_value(json!({

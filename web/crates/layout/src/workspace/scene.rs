@@ -54,6 +54,21 @@ pub(crate) fn polygon_points(points: &[Vec2]) -> String {
         .join(" ")
 }
 
+/// The canvas layer flags behind a `LayerVisibility` state: each entry of the
+/// hidden set switches one scene layer off, and footprints need both their
+/// toggle and a visible layer.
+pub(crate) fn scene_layers(
+    hidden: &std::collections::BTreeSet<String>,
+    footprints: bool,
+) -> SceneLayers {
+    SceneLayers {
+        keys: !hidden.contains("Keys"),
+        components: !hidden.contains("Components"),
+        keycaps: !hidden.contains("Keycaps"),
+        footprints: footprints && !hidden.contains("Footprints"),
+    }
+}
+
 pub(crate) struct LayoutCanvasInputs<'a> {
     pub store: AppStore,
     pub layout_state: LayoutWorkspaceState,
@@ -241,13 +256,10 @@ pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
                         focused_half,
                         anchor_badge: input.selection.canvas_anchor_badge.clone(),
                     },
-                    layers: SceneLayers {
-                        keys: !(layer_visibility.hidden)().contains("Keys"),
-                        components: !(layer_visibility.hidden)().contains("Components"),
-                        keycaps: !(layer_visibility.hidden)().contains("Keycaps"),
-                        footprints: (layer_visibility.footprints)()
-                            && !(layer_visibility.hidden)().contains("Footprints"),
-                    },
+                    layers: scene_layers(
+                        &(layer_visibility.hidden)(),
+                        (layer_visibility.footprints)(),
+                    ),
                     selected_ids: input.model.selected_part_ids.clone(),
                     selected_context: input.selection.selected_tree_context.clone(),
                     on_matrix_pointer_down: input.pointer.matrix_pointer_down,

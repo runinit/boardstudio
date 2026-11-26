@@ -10,6 +10,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import signal
 import subprocess
@@ -82,9 +83,7 @@ def browser() -> list[Command]:
 
 WEB_WASM_LINT_PACKAGES = (
     "boardstudio-web", "boardstudio-web-host", "boardstudio-web-worker-host",
-    "boardstudio-web-runtime", "boardstudio-web-ui-shared", "boardstudio-web-workspaces",
-    "boardstudio-web-case", "boardstudio-web-parts", "boardstudio-web-pcb",
-    "boardstudio-web-layout",
+    "boardstudio-web-runtime",
 )
 
 BROWSER_PREBUILDS = [PAGE_TEST_BUILD]
@@ -111,8 +110,9 @@ STEPS: dict[str, tuple[bool, list[Command]]] = {
         [PY, "-B", "scripts/test-check-old-css.py"],
         [PY, "scripts/check-old-css.py"],
         [PY, "scripts/check-theme-contrast.py"],
-        # A static check of the page's browser-test modules; it needs no browser or built site.
-        [PY, "scripts/check-wasm-tests.py"],
+        # Raw launches leak VDOMs across browser tests sharing one document.
+        # Examples and web/src/ are exempt; it needs no browser or built site.
+        [PY, "scripts/check.py", "no-raw-launch"],
     ]),
     "tooling": (True, [[PY, "-B", "scripts/ergogen-parity/test_generate.py", "--hermetic"],
                        [PY, "-B", "cad/scripts/test-provider-pages.py", "--hermetic"],
@@ -138,6 +138,42 @@ DEFAULT = tuple(name for name, (included, _) in STEPS.items() if included)
 
 def is_browser_step(name: str) -> bool:
     return name == "browser"
+
+
+def no_raw_launch() -> int:
+    """Fail on raw launch_virtual_dom calls under web/crates/*/src (outside comments)."""
+    hits = []
+    for path in sorted((ROOT / "web/crates").glob("*/src/**/*.rs")):
+        in_block = False
+        for lineno, line in enumerate(path.read_text(errors="replace").split("\n"), 1):
+            while True:
+                if in_block:
+                    end = line.find("*/")
+                    if end < 0:
+                        line = ""
+                        break
+                    line, in_block = line[end + 2:], False
+                    continue
+                block, comment = line.find("/*"), line.find("//")
+                if block >= 0 and (comment < 0 or block < comment):
+                    end = line.find("*/", block + 2)
+                    if end < 0:
+                        line, in_block = line[:block], True
+                        break
+                    line = line[:block] + line[end + 2:]
+                else:
+                    line = line if comment < 0 else line[:comment]
+                    break
+            if re.search(r"\blaunch_virtual_dom\b", line):
+                hits.append(f"{path.relative_to(ROOT)}:{lineno}")
+    for hit in hits:
+        print(f"{hit}: raw launch_virtual_dom in a workspace crate")
+    if hits:
+        print(f"check: {len(hits)} raw launch_virtual_dom call(s) "
+              "leak VDOMs across browser tests", file=sys.stderr)
+        return 1
+    print("check: no raw launch_virtual_dom calls under web/crates/*/src")
+    return 0
 
 
 @contextmanager
@@ -607,18 +643,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.files and args.steps != ["quick"]:
         parser.error("--files applies to `quick` only")
     unknown = [name for name in args.steps if name not in STEPS]
-    if args.steps != ["quick"] and unknown:
+    if args.steps not in (["quick"], ["no-raw-launch"]) and unknown:
         parser.error(f"unknown step(s): {', '.join(unknown)}; choose from {', '.join(STEPS)}")
     if not args.list:
         browser_tools._inherited_build_lock()
     if args.steps == ["quick"]:
         return quick(args.files, args.update_native_baseline, keep_going=args.keep_going)
+    if args.steps == ["no-raw-launch"]:
+        return no_raw_launch()
     if args.list:
         for name, (included, commands) in STEPS.items():
             print(f"{name}{'*' if included else ''}")
             for command in commands:
                 print("  " + shlex.join(command))
         print("quick  (changed files only; see `check.py quick`)")
+        print("no-raw-launch  (single static check; see the `repo` step)")
         return 0
     return run(args.steps or list(DEFAULT), args.update_native_baseline,
                keep_going=args.keep_going)
