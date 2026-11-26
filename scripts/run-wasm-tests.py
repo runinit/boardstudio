@@ -93,6 +93,7 @@ def wasm_bindgen_dir(root=ROOT):
 
 
 def runner_environment(root=ROOT):
+    browser_tools.prune_stale_browser_tmp()
     env = os.environ.copy()
     env.setdefault("WASM_BINDGEN_TEST_TIMEOUT", "120")
     env.setdefault("CARGO_PROFILE_DEV_DEBUG", "false")
@@ -131,17 +132,18 @@ def build_page_test(root, env):
 
 def run_page_runner(args, env, root):
     override = os.environ.get(RUNNER_ENV)
+    fd = browser_tools._inherited_build_lock()
     if override:
         command = shlex.split(override)
-        cwd = root
-    else:
-        command = [wasm_bindgen_tools.TEST_RUNNER, env[PAGE_ARTIFACT]]
-        # wasm-pack launched from the page package. The runner serves its relative assets here.
-        cwd = Path(root) / "web"
-        env = dict(env, RAYON_NUM_THREADS="1")
-    fd = browser_tools._inherited_build_lock()
-    return subprocess.run([*command, *args], cwd=cwd, env=env, text=True, capture_output=True,
-                          pass_fds=() if fd is None else (fd,))
+        return subprocess.run([*command, *args], cwd=root, env=env, text=True, capture_output=True,
+                              pass_fds=() if fd is None else (fd,))
+    command = [wasm_bindgen_tools.TEST_RUNNER, env[PAGE_ARTIFACT]]
+    # wasm-pack launched from the page package. The runner serves its relative assets here.
+    cwd = Path(root) / "web"
+    with TemporaryDirectory(prefix="bs-wt-", dir=browser_tools.session_tmpdir_root("bs-wt-")) as tmpdir:
+        run_env = dict(env, RAYON_NUM_THREADS="1", TMPDIR=tmpdir)
+        return subprocess.run([*command, *args], cwd=cwd, env=run_env, text=True, capture_output=True,
+                              pass_fds=() if fd is None else (fd,))
 
 
 @contextmanager

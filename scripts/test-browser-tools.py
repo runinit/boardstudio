@@ -161,6 +161,78 @@ class BrowserToolsTests(unittest.TestCase):
             mock.call("POST", "/session/control/actions", {"actions": [{"id": "mouse"}]}),
         ])
 
+    def test_session_tmpdir_root_respects_socket_budget(self):
+        with mock.patch.object(browser_tools, "shallow_browser_tmpdir", return_value=Path("/tmp/bs-short")):
+            self.assertEqual(browser_tools.session_tmpdir_root("bs-wd-"), Path("/tmp/bs-short"))
+        with mock.patch.object(browser_tools, "shallow_browser_tmpdir", return_value=Path("/tmp/" + "x" * 35)):
+            self.assertEqual(browser_tools.session_tmpdir_root("bs-wd-"), Path("/tmp"))
+
+    def test_prune_stale_browser_tmp_only_removes_aged_browser_entries(self):
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stale_dir = root / "org.chromium.Chromium.scoped_dir.old123"
+            stale_file = root / ".org.chromium.Chromium.old456"
+            stale_wd = root / "bs-wd-old789"
+            fresh_dir = root / "org.chromium.Chromium.scoped_dir.new123"
+            unrelated = root / "boardstudio-build.lock"
+            stale_dir.mkdir()
+            (stale_dir / "Cache").write_text("x")
+            stale_file.write_text("y")
+            stale_wd.mkdir()
+            fresh_dir.mkdir()
+            unrelated.write_text("lock")
+            old_ts = time.time() - 7200
+            for path in (stale_dir, stale_file, stale_wd, unrelated):
+                os.utime(path, (old_ts, old_ts))
+
+            removed = browser_tools.prune_stale_browser_tmp(root, max_age_seconds=3600)
+            self.assertEqual(removed, 3)
+            self.assertFalse(stale_dir.exists())
+            self.assertFalse(stale_file.exists())
+            self.assertFalse(stale_wd.exists())
+            self.assertTrue(fresh_dir.exists())
+            self.assertTrue(unrelated.exists())
+
+    def test_webdriver_session_isolates_and_cleans_tmpdir(self):
+        captured = {}
+
+        class FakeDriver:
+            pid = 999999
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_popen(cmd, **kwargs):
+            captured["env"] = kwargs["env"]
+            scoped = Path(kwargs["env"]["TMPDIR"]) / "org.chromium.Chromium.scoped_dir.test12"
+            scoped.mkdir()
+            (scoped / "data").write_text("junk")
+            return FakeDriver()
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(browser_tools, "session_tmpdir_root", return_value=Path(tmp)), \
+                mock.patch.object(browser_tools, "prune_stale_browser_tmp"), \
+                mock.patch.object(browser_tools.subprocess, "Popen", side_effect=fake_popen), \
+                mock.patch.object(browser_tools.os, "killpg"), \
+                mock.patch.object(browser_tools.WebDriverSession, "_request", side_effect=[
+                    {"ready": True},
+                    {"sessionId": "sid-1"},
+                    None,
+                    None,
+                ]):
+            with browser_tools.WebDriverSession(chrome="/chrome", driver="/chromedriver"):
+                session_dir = Path(captured["env"]["TMPDIR"])
+                self.assertEqual(session_dir.parent, Path(tmp))
+                self.assertTrue(session_dir.name.startswith("bs-wd-"))
+                self.assertTrue((session_dir / "org.chromium.Chromium.scoped_dir.test12").exists())
+            self.assertFalse(session_dir.exists())
+
 
 class PilotTests(unittest.TestCase):
     def test_exact_inventory(self):

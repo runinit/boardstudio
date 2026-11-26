@@ -126,6 +126,38 @@ else:
             self.assertEqual([call.args[0] for call in run.call_args_list], [["tailwind"], RUNNER.PAGE_BUILD])
             self.assertEqual(run.call_args.kwargs["env"]["CARGO_TARGET_DIR"], str(root / "target/wasm-tests"))
 
+    def test_run_page_runner_isolates_and_cleans_tmpdir(self):
+        captured = {}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "web").mkdir()
+            tmp_root = root / "tmp"
+            tmp_root.mkdir()
+
+            def fake_run(cmd, **kwargs):
+                captured["env"] = kwargs["env"]
+                scoped = Path(kwargs["env"]["TMPDIR"]) / "org.chromium.Chromium.scoped_dir.abc123"
+                scoped.mkdir()
+                (scoped / "Cache").write_text("payload")
+                result = unittest.mock.MagicMock()
+                result.returncode = 0
+                result.stdout = ""
+                result.stderr = ""
+                return result
+
+            with patch.dict(os.environ, {}, clear=False), \
+                    patch.object(RUNNER.browser_tools, "session_tmpdir_root", return_value=tmp_root), \
+                    patch.object(RUNNER.browser_tools, "_inherited_build_lock", return_value=None), \
+                    patch.object(RUNNER.subprocess, "run", side_effect=fake_run):
+                os.environ.pop(RUNNER.RUNNER_ENV, None)
+                RUNNER.run_page_runner(["--list"], {RUNNER.PAGE_ARTIFACT: "/app.wasm"}, root)
+
+            runner_tmp = Path(captured["env"]["TMPDIR"])
+            self.assertEqual(runner_tmp.parent, tmp_root)
+            self.assertTrue(runner_tmp.name.startswith("bs-wt-"))
+            self.assertEqual(captured["env"]["RAYON_NUM_THREADS"], "1")
+            self.assertFalse(runner_tmp.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

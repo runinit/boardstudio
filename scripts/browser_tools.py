@@ -20,6 +20,15 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 
 MAX_BROWSER_TMPDIR_BYTES = 45
+MAX_SESSION_TMPDIR_BYTES = 50
+STALE_BROWSER_TMP_PREFIXES = (
+    "bs-wd-",
+    "bs-wt-",
+    "bs-wasm-",
+    "org.chromium.Chromium.",
+    ".org.chromium.Chromium.",
+)
+STALE_BROWSER_TMP_AGE_SECONDS = 6 * 3600
 
 
 def shallow_browser_tmpdir() -> Path:
@@ -29,6 +38,42 @@ def shallow_browser_tmpdir() -> Path:
         candidate = Path("/tmp")
     candidate.mkdir(parents=True, exist_ok=True)
     return candidate
+
+
+def session_tmpdir_root(prefix: str = "bs-wd-") -> Path:
+    """Pick a parent so `<root>/<prefix>XXXXXXXX/org.chromium.Chromium.scoped_dir.XXXXXX/SingletonSocket` fits 107 bytes."""
+    candidate = shallow_browser_tmpdir()
+    if len(os.fsencode(candidate)) + 1 + len(os.fsencode(prefix)) + 8 > MAX_SESSION_TMPDIR_BYTES:
+        candidate = Path("/tmp")
+        candidate.mkdir(parents=True, exist_ok=True)
+    return candidate
+
+
+def prune_stale_browser_tmp(root: Path | None = None, *, max_age_seconds: float = STALE_BROWSER_TMP_AGE_SECONDS) -> int:
+    """Remove abandoned Chrome/WebDriver temp entries older than `max_age_seconds`."""
+    target = shallow_browser_tmpdir() if root is None else Path(root)
+    if not target.is_dir():
+        return 0
+    cutoff = time.time() - max_age_seconds
+    removed = 0
+    try:
+        entries = list(os.scandir(target))
+    except OSError:
+        return 0
+    for entry in entries:
+        if not entry.name.startswith(STALE_BROWSER_TMP_PREFIXES):
+            continue
+        try:
+            if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, ignore_errors=True)
+            else:
+                os.unlink(entry.path)
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def browser_env(base_env=None, *, chrome=None, **extra) -> dict[str, str]:
@@ -143,7 +188,8 @@ class WebDriverSession:
 
     def __enter__(self):
         self.deadline = time.monotonic() + self.timeout
-        self.directory = tempfile.TemporaryDirectory(prefix="bs-wd-", dir=shallow_browser_tmpdir())
+        prune_stale_browser_tmp()
+        self.directory = tempfile.TemporaryDirectory(prefix="bs-wd-", dir=session_tmpdir_root("bs-wd-"))
         try:
             if threading.current_thread() is threading.main_thread():
                 self.previous_sigterm = signal.signal(signal.SIGTERM, _exit_on_sigterm)
@@ -156,7 +202,7 @@ class WebDriverSession:
             self.driver = subprocess.Popen(
                 [self.driver_binary, f"--port={port}", "--allowed-ips=127.0.0.1", f"--log-path={log}"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                env=browser_env(chrome=self.chrome),
+                env=browser_env(chrome=self.chrome, TMPDIR=self.directory.name),
             )
             startup = min(self.deadline, time.monotonic() + 30)
             while True:
