@@ -1,3 +1,11 @@
+/// Opt-in update adoption protocol: posted to a waiting worker with a reply
+/// port to ask it to take over immediately. The worker checks its live window
+/// clients at that moment: it answers `ADOPT_DECLINED` when any other window is
+/// open, and otherwise calls `skipWaiting` and answers `ADOPT_ACCEPTED`.
+pub const ADOPT_WAITING_MESSAGE: &str = "boardstudio-adopt-waiting-v1";
+pub const ADOPT_ACCEPTED: &str = "boardstudio-adopt-accepted-v1";
+pub const ADOPT_DECLINED: &str = "boardstudio-adopt-declined-v1";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OfflineManifest {
     pub version: String,

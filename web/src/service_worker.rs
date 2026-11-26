@@ -1,14 +1,20 @@
-use boardstudio_web_worker_host::offline::{OfflineManifest, scope_cache_prefix};
+use boardstudio_web_worker_host::offline::{
+    ADOPT_ACCEPTED, ADOPT_DECLINED, ADOPT_WAITING_MESSAGE, OfflineManifest, scope_cache_prefix,
+};
 use js_sys::{Array, Function, Promise};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::{
-    Cache, ExtendableEvent, FetchEvent, Request, RequestDestination, Response,
-    ServiceWorkerGlobalScope,
+    Cache, Client, ClientQueryOptions, ClientType, ExtendableEvent, ExtendableMessageEvent,
+    FetchEvent, MessagePort, Request, RequestDestination, Response, ServiceWorkerGlobalScope,
 };
 
 thread_local! {
     static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The window whose Update Now request made this worker skip waiting. Set only
+    /// by the opt-in adoption message and consumed by the next activation, so
+    /// ordinary delayed activation never sees it.
+    static ADOPTER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 struct FinishWait(Option<Function>);
@@ -23,6 +29,22 @@ impl Drop for FinishWait {
 
 fn global() -> ServiceWorkerGlobalScope {
     js_sys::global().unchecked_into()
+}
+
+/// Whether `source_id` is the only window client of this registration,
+/// uncontrolled legacy windows included.
+async fn only_window(source_id: &str) -> Result<bool, JsValue> {
+    let options = ClientQueryOptions::new();
+    options.set_include_uncontrolled(true);
+    options.set_type(ClientType::Window);
+    let clients =
+        Array::from(&JsFuture::from(global().clients().match_all_with_options(&options)).await?);
+    Ok(clients.length() == 1
+        && clients.iter().all(|client| {
+            client
+                .dyn_into::<Client>()
+                .is_ok_and(|client| client.id() == source_id)
+        }))
 }
 
 async fn open_cache(name: &str) -> Result<Cache, JsValue> {
@@ -41,8 +63,15 @@ async fn activate_policy(prefix: String, active_name: String) -> Result<JsValue,
     let global = global();
     let cache_storage = global.caches()?;
     let names = Array::from(&JsFuture::from(cache_storage.keys()).await?);
+    // An adopted activation skips cleanup if another window appeared after the
+    // adoption decision: that editor may still need the old build's cache.
+    let keep_old_caches = match ADOPTER.with(|adopter| adopter.borrow_mut().take()) {
+        Some(adopter) => !only_window(&adopter).await?,
+        None => false,
+    };
     for name in names.iter() {
         if let Some(name) = name.as_string()
+            && !keep_old_caches
             && name.starts_with(&prefix)
             && name != active_name
         {
@@ -139,6 +168,37 @@ pub fn start_offline_worker(
     });
     global.set_onactivate(Some(activate.as_ref().unchecked_ref()));
     activate.forget();
+
+    let message =
+        Closure::<dyn FnMut(ExtendableMessageEvent)>::new(|event: ExtendableMessageEvent| {
+            if event.data().as_string().as_deref() != Some(ADOPT_WAITING_MESSAGE) {
+                return;
+            }
+            let Some(source) = event
+                .source()
+                .and_then(|source| source.dyn_into::<Client>().ok())
+            else {
+                return;
+            };
+            let port = event.ports().get(0).dyn_into::<MessagePort>().ok();
+            let reply = move |answer: &str| match &port {
+                Some(port) => port.post_message(&JsValue::from_str(answer)),
+                None => Ok(()),
+            };
+            let promise = future_to_promise(async move {
+                if only_window(&source.id()).await? {
+                    ADOPTER.with(|adopter| *adopter.borrow_mut() = Some(source.id()));
+                    reply(ADOPT_ACCEPTED)?;
+                    JsFuture::from(self::global().skip_waiting()?).await?;
+                } else {
+                    reply(ADOPT_DECLINED)?;
+                }
+                Ok(JsValue::UNDEFINED)
+            });
+            let _ = event.wait_until(&promise);
+        });
+    global.set_onmessage(Some(message.as_ref().unchecked_ref()));
+    message.forget();
 
     let fetch = Closure::<dyn FnMut(FetchEvent)>::new(move |event: FetchEvent| {
         let request = event.request();
