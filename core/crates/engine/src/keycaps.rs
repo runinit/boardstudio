@@ -675,4 +675,10 @@ mod tests {
         assert!(cap.iter().all(|point| polygon_contains(&cavity, *point)));
         assert!(!polygon_contains_envelope(&cavity, &cap, 0.0));
     }
+    #[test]
+    fn legends_follow_binding_with_blank_supported() {
+        assert_eq!(binding_legend("&kp N5"), "5");
+        assert_eq!(binding_legend("&kp A"), "A");
+        assert_eq!(binding_legend("&none"), "");
+    }
 }
