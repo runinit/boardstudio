@@ -4,7 +4,7 @@ use crate::runtime::Runtime;
 use boardstudio_application::{Scope, SnapshotToken};
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
-use boardstudio_web_test_runtime::spawn_local;
+use boardstudio_web_runtime::test_support::spawn_local;
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -90,7 +90,7 @@ mod native_tests {
     //! detached queue instead of the browser microtask queue.
     use super::*;
     use boardstudio_application::SessionEpoch;
-    use boardstudio_web_test_runtime::{pending_detached, poll_detached};
+    use boardstudio_web_runtime::test_support::{pending_detached, poll_detached};
     use std::task::{Context, Poll};
 
     pub fn use_native_case_preview<R: CasePreviewPort + 'static>(

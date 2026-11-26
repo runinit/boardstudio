@@ -1,17 +1,17 @@
-//! Session commands and browser effect execution.
-#[cfg(target_arch = "wasm32")]
+//! Session commands and effect execution. The same `Rc`-receiver facade and
+//! effect executor run on both targets; browser-only work fans out to the
+//! `platform` ports or the small `cfg` helpers below.
 use super::*;
-#[cfg(target_arch = "wasm32")]
 use crate::runtime_report::persist_report;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_application::{
     CommandOutcome, CommitOutcome, EditResolver, GestureBegin, GestureEndOutcome,
     MatrixCellSelection, Resolution, SelectionMode, SessionStep,
 };
-#[cfg(target_arch = "wasm32")]
 use boardstudio_model::model::{EditOperation, Position, Vec2};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::{JsCast, closure::Closure};
 
-#[cfg(all(target_arch = "wasm32", any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) const SESSION_SLICES: DirtySlices = DirtySlices::DOCUMENT
     .union(DirtySlices::SCENE)
     .union(DirtySlices::SELECTION)
@@ -161,10 +161,6 @@ macro_rules! typed_commands {
     };
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) use typed_commands;
-
-#[cfg(target_arch = "wasm32")]
 impl Runtime {
     typed_commands!(self, self: &Rc<Self>);
 
@@ -276,13 +272,14 @@ impl Runtime {
             self.test.in_process_drives.borrow_mut().push(receive);
             finished
         });
-        spawn_local(async move {
+        let task = this.clone();
+        this.scheduler.spawn(async move {
             while let Some(effect) = effects.pop_front() {
-                effects.extend(this.run(effect).await);
+                effects.extend(task.run(effect).await);
             }
-            if this.with_model(|model| model.lifecycle == Lifecycle::Closed) {
-                this.cancel_frames();
-                this.workers.close_all();
+            if task.with_model(|model| model.lifecycle == Lifecycle::Closed) {
+                task.cancel_frames();
+                task.workers.close_all();
             }
             #[cfg(any(test, feature = "test-support"))]
             if let Some(finished) = finished {
@@ -350,53 +347,17 @@ impl Runtime {
                     }
                 }
             }
-            Effect::CapturePointer { pointer_id } | Effect::ReleasePointer { pointer_id } => {
-                if let (Some(svg), Ok(pointer)) =
-                    (self.surface.borrow().as_ref(), i32::try_from(pointer_id))
-                {
-                    if matches!(effect, Effect::CapturePointer { .. }) {
-                        if let Err(error) = svg.set_pointer_capture(pointer) {
-                            self.report(format!("Pointer capture failed: {error:?}"));
-                        }
-                    } else if svg.has_pointer_capture(pointer) {
-                        let _ = svg.release_pointer_capture(pointer);
-                    }
-                }
+            Effect::CapturePointer { pointer_id } => {
+                self.pointer_effect(true, pointer_id);
+            }
+            Effect::ReleasePointer { pointer_id } => {
+                self.pointer_effect(false, pointer_id);
             }
             Effect::RequestFrame { generation } => {
-                if !self.frames.borrow().contains_key(&generation) {
-                    let weak = Rc::downgrade(self);
-                    let callback = Closure::<dyn FnMut(f64)>::new(move |_| {
-                        if let Some(this) = weak.upgrade() {
-                            this.gesture_frame(generation);
-                            // Drop the executing callback after the browser returns from it.
-                            spawn_local(async move {
-                                this.frames.borrow_mut().remove(&generation);
-                            });
-                        }
-                    });
-                    match web_sys::window()
-                        .ok_or_else(|| "window unavailable".to_owned())
-                        .and_then(|window| {
-                            window
-                                .request_animation_frame(callback.as_ref().unchecked_ref())
-                                .map_err(|e| format!("{e:?}"))
-                        }) {
-                        Ok(handle) => {
-                            self.frames
-                                .borrow_mut()
-                                .insert(generation, (handle, callback));
-                        }
-                        Err(error) => self.report(error),
-                    }
-                }
+                self.request_frame(generation);
             }
             Effect::CancelFrame { generation } => {
-                if let Some((handle, _)) = self.frames.borrow_mut().remove(&generation)
-                    && let Some(window) = web_sys::window()
-                {
-                    let _ = window.cancel_animation_frame(handle);
-                }
+                self.cancel_frame(generation);
             }
             Effect::RunExport {
                 operation_id,
@@ -523,4 +484,71 @@ impl Runtime {
         }
         Vec::new()
     }
+}
+
+impl Runtime {
+    #[cfg(target_arch = "wasm32")]
+    fn pointer_effect(&self, capture: bool, pointer_id: i64) {
+        if let (Some(surface), Ok(pointer)) =
+            (self.surface.borrow().as_ref(), i32::try_from(pointer_id))
+        {
+            let svg = surface.as_web_sys();
+            if capture {
+                if let Err(error) = svg.set_pointer_capture(pointer) {
+                    self.report(format!("Pointer capture failed: {error:?}"));
+                }
+            } else if svg.has_pointer_capture(pointer) {
+                let _ = svg.release_pointer_capture(pointer);
+            }
+        }
+    }
+
+    /// No pointer capture natively; the old stub ignored these effects too.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pointer_effect(&self, _capture: bool, _pointer_id: i64) {}
+
+    #[cfg(target_arch = "wasm32")]
+    fn request_frame(self: &Rc<Self>, generation: u64) {
+        if !self.frames.borrow().contains_key(&generation) {
+            let weak = Rc::downgrade(self);
+            let callback = Closure::<dyn FnMut(f64)>::new(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.gesture_frame(generation);
+                    // Drop the executing callback after the browser returns from it.
+                    let runtime = this.clone();
+                    this.scheduler.spawn(async move {
+                        runtime.frames.borrow_mut().remove(&generation);
+                    });
+                }
+            });
+            match web_sys::window()
+                .ok_or_else(|| "window unavailable".to_owned())
+                .and_then(|window| {
+                    window
+                        .request_animation_frame(callback.as_ref().unchecked_ref())
+                        .map_err(|e| format!("{e:?}"))
+                }) {
+                Ok(handle) => {
+                    self.frames
+                        .borrow_mut()
+                        .insert(generation, platform::Frame { handle, callback });
+                }
+                Err(error) => self.report(error),
+            }
+        }
+    }
+
+    /// No animation frames natively; tests drive `gesture_frame` explicitly.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn request_frame(self: &Rc<Self>, _generation: u64) {}
+
+    #[cfg(target_arch = "wasm32")]
+    fn cancel_frame(&self, generation: u64) {
+        if let Some(frame) = self.frames.borrow_mut().remove(&generation) {
+            frame.cancel();
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cancel_frame(&self, _generation: u64) {}
 }

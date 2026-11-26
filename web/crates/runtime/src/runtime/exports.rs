@@ -261,7 +261,7 @@ impl Runtime {
             adapters.deliver(bytes, filename, media_type);
             return Ok(());
         }
-        deliver(bytes, filename, media_type)
+        self.files.download(filename, bytes, media_type)
     }
     pub(super) async fn generate(
         self: &Rc<Self>,

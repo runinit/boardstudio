@@ -28,8 +28,10 @@ js-sys = "=0.3.106"
 futures-channel = "=0.3.34"
 web-sys = { workspace = true }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures-channel = "=0.3.34"
+futures-executor = "=0.3.34"
+futures-task = "=0.3.34"
 
 [build-dependencies]
 sha2 = { version = "=0.11.0", default-features = false }

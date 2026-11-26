@@ -236,6 +236,12 @@ pub async fn bundled_model_bytes(id: &str) -> Result<Vec<u8>, String> {
     Ok(Uint8Array::new(&buffer).to_vec())
 }
 
+/// Bundled bytes stay browser-only; native model delivery fails at this port.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn bundled_model_bytes(id: &str) -> Result<Vec<u8>, String> {
+    Err(format!("Bundled model is unavailable natively: {id}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{BUNDLED_MODELS, BundledModel, bundled_model};

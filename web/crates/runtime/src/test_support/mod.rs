@@ -1,9 +1,17 @@
-//! Shared runtime fixtures and detached task support for web tests.
+//! Shared runtime fixtures and detached task support for web tests, folded from
+//! the former `boardstudio-web-test-runtime` crate. Cross-target: native
+//! `VirtualDom` tests and mounted browser tests share these helpers.
+pub mod firmware_export_test_support;
+pub mod in_process_support;
 pub mod layout_fixtures;
+pub mod project_name_test_support;
+
+/// Module re-exports preserved from `boardstudio-web-test-runtime`.
+pub use crate::{gate_driver, runtime};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn new_native_runtime() -> std::rc::Rc<boardstudio_web_runtime::runtime::Runtime> {
-    boardstudio_web_runtime::runtime::Runtime::new()
+pub fn new_native_runtime() -> std::rc::Rc<crate::runtime::Runtime> {
+    crate::runtime::Runtime::new()
 }
 
 thread_local! {
@@ -38,10 +46,3 @@ pub fn pending_detached() -> usize {
 pub fn clear_detached() {
     TASKS.with_borrow_mut(Vec::clear);
 }
-
-#[cfg(target_arch = "wasm32")]
-pub use boardstudio_web_runtime::{gate_driver, runtime};
-#[cfg(target_arch = "wasm32")]
-mod fixtures;
-#[cfg(target_arch = "wasm32")]
-pub use fixtures::{firmware_export_test_support, in_process_support, project_name_test_support};

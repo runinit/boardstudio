@@ -60,10 +60,7 @@ pub fn position_edit_document() -> ProjectDoc {
     document
 }
 
-pub fn part_position(
-    runtime: &boardstudio_web_runtime::runtime::Runtime,
-    id: &str,
-) -> Option<Vec2> {
+pub fn part_position(runtime: &crate::runtime::Runtime, id: &str) -> Option<Vec2> {
     runtime
         .model()
         .accepted?

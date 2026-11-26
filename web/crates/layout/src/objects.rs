@@ -121,6 +121,7 @@ mod test_fixtures {
     use crate::runtime::Runtime;
     use boardstudio_core::model::{Board, ProjectDoc};
     pub use boardstudio_web_catalogue::matrix_setup_operation::test_catalogue::catalogue;
+    use std::rc::Rc;
 
     /// An empty saved document with one board, optionally carrying the
     /// single configured physical instance the setup owners admit.
@@ -148,7 +149,12 @@ mod test_fixtures {
     }
 
     /// Open `board_document` on the headless test Runtime.
-    pub fn open_board_document(runtime: &Runtime, id: &str, revision: u64, with_instance: bool) {
+    pub fn open_board_document(
+        runtime: &Rc<Runtime>,
+        id: &str,
+        revision: u64,
+        with_instance: bool,
+    ) {
         let _ = runtime.open_project(board_document(id, revision, with_instance));
     }
 }

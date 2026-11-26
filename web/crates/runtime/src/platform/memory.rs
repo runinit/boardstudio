@@ -1,61 +1,503 @@
-//! Native platform backends: in-memory or unavailable.
+//! Native platform backends: in-memory or unavailable. Renderer and CAD effects
+//! stay browser-only; persistence, downloads, identity and task spawning work
+//! in memory so native tests drive the real `Runtime`.
 use super::{CadTransport, Files, Scheduler, Store};
-use std::{cell::RefCell, collections::HashMap, future::Future};
+#[cfg(any(test, feature = "test-support"))]
+use crate::gate_driver::{GateDriver, OneShotBehavior};
+use boardstudio_model::model::{KeycapSpec, ProjectDoc};
+use boardstudio_web_host::cad_jobs::{CadReply, CadRequest, CadResult, CadSnapshotIdentity};
+use futures_executor::{LocalPool, LocalSpawner};
+use futures_task::{LocalFutureObj, LocalSpawn as _};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap},
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+    task::{Context, Poll},
+};
 
-/// In-memory key-value store.
-pub struct MemoryStore {
-    inner: RefCell<HashMap<String, String>>,
+/// Same conflict message as the browser store so native and mounted runs agree.
+const CONFLICT: &str =
+    "This keyboard was changed or deleted in another tab. Your pending edits have been preserved.";
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+/// Process-unique identity for native tests (the browser uses `crypto.randomUUID`).
+pub fn new_unique_id() -> Result<String, String> {
+    Ok(format!(
+        "native-{}",
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    ))
 }
 
-impl MemoryStore {
-    pub fn new() -> Self {
-        Self {
-            inner: RefCell::new(HashMap::new()),
+/// Yield once so pool tasks interleave; wall-clock sleeping would stall native tests.
+pub async fn sleep(_ms: u32) {
+    struct YieldOnce(bool);
+
+    impl Future for YieldOnce {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.0 {
+                Poll::Ready(())
+            } else {
+                self.0 = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    YieldOnce(false).await;
+}
+
+/// Native save token; content-derived in the browser, a nonce in memory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StorageToken(String);
+
+fn fresh_token() -> StorageToken {
+    StorageToken(format!(
+        "memory-token-{}",
+        NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+impl StorageToken {
+    pub fn for_document(_document: &ProjectDoc) -> Result<Self, PersistError> {
+        Ok(fresh_token())
+    }
+}
+
+/// Native persistence failure; same variants as the browser store.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SaveError {
+    Conflict,
+    Storage(String),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict => f.write_str(CONFLICT),
+            Self::Storage(message) => f.write_str(message),
         }
     }
 }
 
-impl Default for MemoryStore {
+impl From<PersistError> for SaveError {
+    fn from(error: PersistError) -> Self {
+        Self::Storage(error.0)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PersistError(pub String);
+
+impl std::fmt::Display for PersistError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PersistError {}
+
+#[derive(Clone, Debug)]
+pub struct SavedProject {
+    pub document: ProjectDoc,
+    pub token: StorageToken,
+}
+
+/// Native storage needs no lease; the session guard is a placeholder.
+pub struct StorageSession;
+
+#[cfg(any(test, feature = "test-support"))]
+struct ParkedSave {
+    document: ProjectDoc,
+    assets: BTreeMap<String, Vec<u8>>,
+    done: futures_channel::oneshot::Sender<StorageToken>,
+}
+
+struct MemoryDatabase {
+    documents: BTreeMap<String, ProjectDoc>,
+    assets: BTreeMap<String, Vec<u8>>,
+    tokens: BTreeMap<String, StorageToken>,
+    active: String,
+    strings: HashMap<String, String>,
+    #[cfg(any(test, feature = "test-support"))]
+    gates: GateDriver,
+    #[cfg(any(test, feature = "test-support"))]
+    save_entered: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    parked: Option<ParkedSave>,
+}
+
+/// In-memory document store with the `BrowserStore` surface `Runtime` uses.
+/// Clones share one database like the browser store's shared IndexedDB handle.
+#[derive(Clone)]
+pub struct DocumentStore {
+    inner: Rc<RefCell<MemoryDatabase>>,
+}
+
+impl DocumentStore {
+    pub fn new() -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(MemoryDatabase {
+                documents: BTreeMap::new(),
+                assets: BTreeMap::new(),
+                tokens: BTreeMap::new(),
+                active: String::new(),
+                strings: HashMap::new(),
+                #[cfg(any(test, feature = "test-support"))]
+                gates: GateDriver::default(),
+                #[cfg(any(test, feature = "test-support"))]
+                save_entered: false,
+                #[cfg(any(test, feature = "test-support"))]
+                parked: None,
+            })),
+        }
+    }
+
+    pub fn observed_token(&self, id: &str) -> Option<StorageToken> {
+        self.inner.borrow().tokens.get(id).cloned()
+    }
+
+    pub fn observe_token(&self, id: String, token: StorageToken) {
+        self.inner.borrow_mut().tokens.insert(id, token);
+    }
+
+    pub async fn save_document_expected(
+        &self,
+        document: &ProjectDoc,
+        assets: &BTreeMap<String, Vec<u8>>,
+        expected: Option<&StorageToken>,
+    ) -> Result<StorageToken, SaveError> {
+        #[cfg(any(test, feature = "test-support"))]
+        let behavior = self.inner.borrow_mut().gates.take_save();
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(behavior) = behavior {
+            match behavior {
+                OneShotBehavior::Fail(reason) => return Err(SaveError::Storage(reason)),
+                OneShotBehavior::Hold => {
+                    let (done, wait) = futures_channel::oneshot::channel();
+                    {
+                        let mut inner = self.inner.borrow_mut();
+                        inner.save_entered = true;
+                        inner.parked = Some(ParkedSave {
+                            document: document.clone(),
+                            assets: assets.clone(),
+                            done,
+                        });
+                    }
+                    return wait
+                        .await
+                        .map_err(|_| SaveError::Storage("held save was abandoned".into()));
+                }
+            }
+        }
+        self.commit_save(document, assets, expected)
+    }
+
+    fn commit_save(
+        &self,
+        document: &ProjectDoc,
+        assets: &BTreeMap<String, Vec<u8>>,
+        expected: Option<&StorageToken>,
+    ) -> Result<StorageToken, SaveError> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.tokens.get(&document.id) != expected {
+            return Err(SaveError::Conflict);
+        }
+        let token = StorageToken::for_document(document)?;
+        inner
+            .documents
+            .insert(document.id.clone(), document.clone());
+        inner.assets.extend(
+            assets
+                .iter()
+                .map(|(sha, bytes)| (sha.clone(), bytes.clone())),
+        );
+        inner.tokens.insert(document.id.clone(), token.clone());
+        inner.active = document.id.clone();
+        Ok(token)
+    }
+
+    pub async fn load_document_with_token(
+        &self,
+        project_id: String,
+    ) -> Result<Option<SavedProject>, PersistError> {
+        let inner = self.inner.borrow();
+        Ok(inner
+            .documents
+            .get(&project_id)
+            .cloned()
+            .and_then(|document| {
+                inner
+                    .tokens
+                    .get(&project_id)
+                    .cloned()
+                    .map(|token| SavedProject { document, token })
+            }))
+    }
+
+    pub async fn list_documents(&self) -> Result<Vec<ProjectDoc>, PersistError> {
+        Ok(self.inner.borrow().documents.values().cloned().collect())
+    }
+
+    pub async fn load_asset(&self, sha256: String) -> Result<Option<Vec<u8>>, PersistError> {
+        Ok(self.inner.borrow().assets.get(&sha256).cloned())
+    }
+
+    pub async fn delete_project_expected(
+        &self,
+        project_id: String,
+        expected: Option<&StorageToken>,
+    ) -> Result<(), PersistError> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.tokens.get(&project_id) != expected {
+            return Err(PersistError(CONFLICT.into()));
+        }
+        inner.documents.remove(&project_id);
+        inner.tokens.remove(&project_id);
+        Ok(())
+    }
+
+    pub fn active_project_id(&self, fallback: &str) -> Result<String, PersistError> {
+        let active = self.inner.borrow().active.clone();
+        Ok(if active.is_empty() {
+            fallback.to_owned()
+        } else {
+            active
+        })
+    }
+
+    /// Hold the next save at this store; mirrors the old stub's gate surface.
+    /// Tests observe it through `Runtime::{hold_next_save, save_entered, release_save}`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_next_save(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.save_entered = false;
+        inner.gates.hold_next_save();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_save(&self, reason: impl Into<String>) {
+        self.inner.borrow_mut().gates.fail_next_save(reason);
+    }
+
+    /// Whether a held save has reached this store and is still parked.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn save_entered(&self) -> bool {
+        self.inner.borrow().save_entered
+    }
+
+    /// Complete the parked save; panics when no save is parked like the old stub.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn release_save(&self) {
+        let parked = self.inner.borrow_mut().parked.take();
+        let Some(parked) = parked else {
+            panic!("no parked save");
+        };
+        self.inner.borrow_mut().save_entered = false;
+        let token = fresh_token();
+        let mut inner = self.inner.borrow_mut();
+        let id = parked.document.id.clone();
+        inner.documents.insert(id.clone(), parked.document);
+        inner.assets.extend(parked.assets);
+        inner.tokens.insert(id.clone(), token.clone());
+        inner.active = id;
+        let _ = parked.done.send(token);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn saved_document(&self, project_id: &str) -> Option<ProjectDoc> {
+        self.inner.borrow().documents.get(project_id).cloned()
+    }
+}
+
+impl Default for DocumentStore {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Store for MemoryStore {
+impl Store for DocumentStore {
     fn load(&self, key: &str) -> Option<String> {
-        self.inner.borrow().get(key).cloned()
+        self.inner.borrow().strings.get(key).cloned()
     }
 
     fn save(&self, key: &str, value: &str) {
         self.inner
             .borrow_mut()
+            .strings
             .insert(key.to_owned(), value.to_owned());
     }
 }
 
-/// CAD is unavailable natively (renderer/CAD stay browser-only).
-pub struct UnavailableCad;
+/// CAD is unavailable natively; construction and every request fail fast.
+pub struct CadWorker;
 
-impl CadTransport for UnavailableCad {
+impl CadWorker {
+    pub fn new(_url: &str) -> Result<Self, String> {
+        Err("CAD unavailable natively".into())
+    }
+
+    pub fn is_closed(&self) -> bool {
+        true
+    }
+
+    pub async fn ready(&self) -> Result<(), String> {
+        Err("CAD unavailable natively".into())
+    }
+
+    pub async fn request(
+        &self,
+        _request: impl std::borrow::Borrow<CadRequest>,
+    ) -> Result<CadReply, String> {
+        Err("CAD unavailable natively".into())
+    }
+
+    pub async fn request_packaged_step(&self, _request: CadRequest) -> Result<CadReply, String> {
+        Err("CAD unavailable natively".into())
+    }
+
+    pub async fn request_keycaps_preview(
+        &self,
+        _request_id: String,
+        _job_id: String,
+        _identity: CadSnapshotIdentity,
+        _specs: Vec<KeycapSpec>,
+    ) -> Result<CadResult, String> {
+        Err("CAD unavailable natively".into())
+    }
+
+    pub async fn request_keycaps_print(
+        &self,
+        _request_id: String,
+        _job_id: String,
+        _identity: CadSnapshotIdentity,
+        _specs: Vec<KeycapSpec>,
+    ) -> Result<CadResult, String> {
+        Err("CAD unavailable natively".into())
+    }
+
+    pub fn cancel(&self, _job_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn close(&self) {}
+}
+
+impl CadTransport for CadWorker {
     fn is_available(&self) -> bool {
         false
     }
 }
 
-/// Native scheduler stub; A2 drives this with a `LocalPool`.
-pub struct MemoryScheduler;
+/// `LocalPool` scheduler. `spawn` also pumps the pool so native commands
+/// settle synchronously; nested spawns reenter through the outer pump.
+pub struct TaskScheduler {
+    pool: RefCell<LocalPool>,
+    spawner: LocalSpawner,
+    pumping: Cell<bool>,
+}
 
-impl Scheduler for MemoryScheduler {
-    fn spawn<F>(&self, _task: F)
-    where
-        F: Future<Output = ()> + 'static,
-    {
+impl TaskScheduler {
+    pub fn new() -> Self {
+        let pool = LocalPool::new();
+        let spawner = pool.spawner();
+        Self {
+            pool: RefCell::new(pool),
+            spawner,
+            pumping: Cell::new(false),
+        }
     }
 }
 
-/// Native file sink; downloads are browser-only.
-pub struct MemoryFiles;
+impl Default for TaskScheduler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
-impl Files for MemoryFiles {
-    fn download(&self, _filename: &str, _bytes: &[u8]) {}
+impl Scheduler for TaskScheduler {
+    fn spawn<F>(&self, task: F)
+    where
+        F: Future<Output = ()> + 'static,
+    {
+        // The pool is owned by this scheduler and never shuts down, so
+        // spawning cannot fail; a dropped task would hide a settled effect.
+        let _ = self
+            .spawner
+            .spawn_local_obj(LocalFutureObj::new(Box::new(task)));
+        self.pump();
+    }
+
+    fn pump(&self) {
+        if self.pumping.get() {
+            return;
+        }
+        self.pumping.set(true);
+        self.pool.borrow_mut().run_until_stalled();
+        self.pumping.set(false);
+    }
+}
+
+/// A download recorded natively; delivery is browser-only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedDownload {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+    pub media_type: Option<String>,
+}
+
+/// Native download sink; deliveries are recorded for tests.
+pub struct FileSink {
+    downloads: RefCell<Vec<RecordedDownload>>,
+}
+
+impl FileSink {
+    pub fn new() -> Self {
+        Self {
+            downloads: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl Default for FileSink {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Files for FileSink {
+    fn download(
+        &self,
+        filename: &str,
+        bytes: &[u8],
+        media_type: Option<&str>,
+    ) -> Result<(), String> {
+        self.downloads.borrow_mut().push(RecordedDownload {
+            filename: filename.to_owned(),
+            bytes: bytes.to_vec(),
+            media_type: media_type.map(str::to_owned),
+        });
+        Ok(())
+    }
+}
+
+/// No animation frames natively; gesture frames are driven explicitly.
+pub struct Frame;
+
+impl Frame {
+    pub fn cancel(self) {}
+}
+
+/// No unload guard natively.
+pub struct BeforeUnload;
+
+pub fn detach_before_unload(slot: &mut Option<BeforeUnload>) {
+    *slot = None;
 }

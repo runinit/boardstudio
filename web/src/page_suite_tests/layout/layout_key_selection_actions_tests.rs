@@ -8,7 +8,7 @@ use crate::page_suite_tests::layout::{
 use boardstudio_application::SelectionMode;
 use boardstudio_core::model::*;
 use boardstudio_web_runtime::runtime::Runtime;
-use boardstudio_web_test_runtime::project_name_test_support as support;
+use boardstudio_web_runtime::test_support::project_name_test_support as support;
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::test_wait::wait_until;
 use std::{cell::RefCell, rc::Rc};

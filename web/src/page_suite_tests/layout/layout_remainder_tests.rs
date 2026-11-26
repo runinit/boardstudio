@@ -2,8 +2,8 @@
 use crate::page_suite_tests::layout::test_mount_helpers;
 use boardstudio_core::model::Vec2;
 use boardstudio_web_runtime::runtime::Runtime;
-use boardstudio_web_test_runtime::layout_fixtures::{part_position, position_edit_document};
-use boardstudio_web_test_runtime::project_name_test_support as support;
+use boardstudio_web_runtime::test_support::layout_fixtures::{part_position, position_edit_document};
+use boardstudio_web_runtime::test_support::project_name_test_support as support;
 use boardstudio_web_ui_shared::test_wait::{wait_until, wait_until_step};
 use std::rc::Rc;
 use wasm_bindgen_test::*;

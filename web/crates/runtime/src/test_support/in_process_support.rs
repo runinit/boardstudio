@@ -4,19 +4,22 @@
 //! production browser-store port or into memory. Each port accepts gates that hold or fail
 //! the next reply or save, so tests control completion timing without feature-named branches
 //! in Runtime itself.
+//!
+//! Cross-target: the store port is the [`crate::platform`] document store, so the
+//! same adapter saves through IndexedDB on wasm and through memory natively.
 
+use crate::platform::{DocumentStore, SaveError, StorageToken};
 use crate::runtime::{DocumentPersistence, test_hooks::InstalledAdapters};
 use boardstudio_application::{
     AcceptedSnapshot, Completion, Effect, OperationId, SaveResult, Scope, Session,
 };
 use boardstudio_model::model::{Board, ProjectDoc};
-use boardstudio_web_host::host::{BrowserStore, SaveError, StorageToken};
 use futures_channel::oneshot;
 use std::{cell::RefCell, collections::BTreeMap, pin::Pin, rc::Rc};
 
 #[derive(Clone)]
 enum PersistTarget {
-    Store(BrowserStore),
+    Store(DocumentStore),
     Memory(Rc<RefCell<BTreeMap<String, MemorySave>>>),
 }
 
@@ -35,7 +38,7 @@ pub struct TestPersistence {
 }
 
 impl TestPersistence {
-    fn through_store(store: BrowserStore) -> Self {
+    fn through_store(store: DocumentStore) -> Self {
         Self {
             target: RefCell::new(PersistTarget::Store(store)),
             observed: RefCell::default(),
@@ -62,7 +65,9 @@ impl TestPersistence {
     }
 
     pub fn saved_document(&self, project_id: &str) -> Option<ProjectDoc> {
-        let saves = self.memory_saves().expect("memory saves are not installed");
+        let saves = self
+            .memory_saves()
+            .unwrap_or_else(|| panic!("memory saves are not installed"));
         saves
             .borrow()
             .get(project_id)
@@ -143,7 +148,7 @@ pub struct InProcessAdapters {
 }
 
 impl InProcessAdapters {
-    pub fn new(store: BrowserStore) -> Self {
+    pub fn new(store: DocumentStore) -> Self {
         Self {
             persistence: Rc::new(TestPersistence::through_store(store)),
             deliveries: RefCell::new(Vec::new()),
@@ -208,8 +213,14 @@ pub fn opened_session() -> (Session, AcceptedSnapshot, Scope) {
             );
         }
     }
-    let accepted = session.read_model().accepted.clone().unwrap();
-    let scope = session.scope().unwrap();
+    let accepted = session
+        .read_model()
+        .accepted
+        .clone()
+        .unwrap_or_else(|| panic!("the opened session accepts its document"));
+    let scope = session
+        .scope()
+        .unwrap_or_else(|| panic!("the opened session has a scope"));
     (session, accepted, scope)
 }
 

@@ -5,7 +5,6 @@
 //! model-batch liveness is independent of the renderer's scene sequence.
 
 use crate::layout_viewer_source::LayoutPreviewSnapshot;
-#[cfg(any(test, target_arch = "wasm32"))]
 use boardstudio_application::SnapshotToken;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core_kernel::hash::sha256_hex;
@@ -296,7 +295,6 @@ pub(crate) fn capture_board_contours(
     Ok(picked)
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn reuse_worker_slot<K: Clone + PartialEq, W>(
     slot: &RefCell<Option<(K, Rc<W>)>>,
     scope: &K,
@@ -420,13 +418,11 @@ pub type ModelFuture<T> = Pin<Box<dyn Future<Output = Result<T, String>> + 'stat
 /// sequence while remaining attached to this exact Case projection.
 #[derive(Clone)]
 pub struct ModelOwnerIdentity {
-    #[cfg(any(test, target_arch = "wasm32"))]
     token: SnapshotToken,
     source: Weak<dyn ModelSourceLease>,
 }
 
 impl ModelOwnerIdentity {
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn capture(token: SnapshotToken, source: Rc<dyn ModelSourceLease>) -> Self {
         Self {
             token,
@@ -434,7 +430,6 @@ impl ModelOwnerIdentity {
         }
     }
 
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn is_current(&self, token: SnapshotToken) -> bool {
         self.token == token && self.is_active()
     }
@@ -506,7 +501,6 @@ pub fn select_model_asset(
 pub struct VerifiedModelBytes {
     bytes: Rc<[u8]>,
     sha256: String,
-    #[cfg(target_arch = "wasm32")]
     packaged: bool,
 }
 
@@ -522,18 +516,15 @@ impl VerifiedModelBytes {
         Ok(Self {
             bytes: Rc::from(bytes),
             sha256: actual,
-            #[cfg(target_arch = "wasm32")]
             packaged: false,
         })
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn with_packaged_source(mut self) -> Self {
         self.packaged = true;
         self
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn is_packaged(&self) -> bool {
         self.packaged
     }
@@ -723,7 +714,6 @@ pub struct ModelDeliveryRows {
 }
 
 impl ModelDeliveryRows {
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn extend(&mut self, other: Self) {
         self.delivered.extend(other.delivered);
         self.pending.extend(other.pending);

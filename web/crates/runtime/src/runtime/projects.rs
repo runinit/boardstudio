@@ -1,14 +1,20 @@
 //! Project lifecycle: creating, opening, importing, deleting and recovering saved projects.
 use super::*;
 use crate::operation_outcomes::OutcomeSlot;
+#[cfg(target_arch = "wasm32")]
+use js_sys::Uint8Array;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsValue;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_futures::JsFuture;
 
 const PROJECT_OPEN_BLOCKED: &str =
     "Wait for the saved keyboard deletion to finish before opening another project.";
 
 fn new_keyboard() -> Result<ProjectDoc, String> {
-    let project_id = browser_uuid()?;
-    let board_id = browser_uuid()?;
-    let outline_id = browser_uuid()?;
+    let project_id = platform::new_unique_id()?;
+    let board_id = platform::new_unique_id()?;
+    let outline_id = platform::new_unique_id()?;
     let mut document = ProjectDoc::empty(&project_id, "Untitled keyboard");
     document.outline.push(OutlineFeature::PartEnvelope {
         connections: Vec::new(),
@@ -50,7 +56,7 @@ impl Runtime {
 
     pub fn open_demo_copy(self: &Rc<Self>, mut document: ProjectDoc) -> Result<(), String> {
         self.storage.begin_open()?;
-        document.id = browser_uuid()?;
+        document.id = platform::new_unique_id()?;
         document.revision = 0;
         self.confirm_project_replacement(&document)?;
         self.open_project(document).ok_or(PROJECT_OPEN_BLOCKED)?;
@@ -144,7 +150,7 @@ impl Runtime {
         expected_sequence: u64,
     ) -> Result<AcceptedSnapshot, String> {
         for _ in 0..1_200 {
-            #[cfg(all(any(test, feature = "test-support"), target_arch = "wasm32"))]
+            #[cfg(any(test, feature = "test-support"))]
             test_hooks::run_pending(self).await;
             if let Some(result) = outcome.borrow_mut().take() {
                 if result != TerminalOutcome::Completed {
@@ -160,7 +166,7 @@ impl Runtime {
                     })
                     .ok_or_else(|| "A newer project open superseded the replacement.".into());
             }
-            TimeoutFuture::new(25).await;
+            platform::sleep(25).await;
         }
         Err(
             "The replacement keyboard did not finish saving; the original keyboard was kept."
@@ -169,12 +175,12 @@ impl Runtime {
     }
 
     pub(super) fn cancel_frames(&self) {
-        if let Some(window) = web_sys::window() {
-            for (_, (handle, _)) in std::mem::take(&mut *self.frames.borrow_mut()) {
-                let _ = window.cancel_animation_frame(handle);
-            }
+        for (_, frame) in std::mem::take(&mut *self.frames.borrow_mut()) {
+            frame.cancel();
         }
     }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn import_file(self: &Rc<Self>, file: web_sys::File) {
         if file.size() > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES as f64 {
             self.apply_report(
@@ -204,6 +210,7 @@ impl Runtime {
         });
     }
 
+    #[cfg(target_arch = "wasm32")]
     fn import_archive(self: &Rc<Self>, bytes: Vec<u8>) -> Result<(), String> {
         let (metadata, mut buffers) =
             boardstudio_core::archive::request("{\"kind\":\"unpack-project\"}", &[bytes]);
@@ -268,7 +275,7 @@ impl Runtime {
             .as_ref()
             .and_then(|adapters| adapters.take_open_observer());
         let work = open(self.clone());
-        spawn_local(async move {
+        self.scheduler.spawn(async move {
             work.await;
             #[cfg(any(test, feature = "test-support"))]
             if let Some(done) = observer {
@@ -320,20 +327,22 @@ impl Runtime {
         saved.document
     }
 
+    #[cfg(target_arch = "wasm32")]
     pub fn download_raw_project(self: &Rc<Self>, key: JsValue) {
         let this = self.clone();
-        spawn_local(async move {
-            let result = match this.store.raw_project(&key).await {
-                Ok(Some((json, _))) => deliver(
-                    json.as_bytes(),
+        let task = this.clone();
+        this.scheduler.spawn(async move {
+            let result = match task.store.raw_project(&key).await {
+                Ok(Some((json, _))) => task.files.download(
                     "boardstudio-unreadable-project.json",
+                    json.as_bytes(),
                     Some("application/json"),
                 ),
                 Ok(None) => Err("The saved record is no longer available.".into()),
                 Err(error) => Err(error.to_string()),
             };
             if let Err(error) = result {
-                this.apply_report(
+                task.apply_report(
                     RuntimeReport::status(format!(
                         "Raw saved data could not be downloaded: {error}"
                     ))
@@ -343,6 +352,12 @@ impl Runtime {
         });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn confirm_project_replacement(&self, _document: &ProjectDoc) -> Result<(), String> {
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(super) fn confirm_project_replacement(&self, document: &ProjectDoc) -> Result<(), String> {
         CoreEngine::validate_open(document)?;
         let model = self.model();

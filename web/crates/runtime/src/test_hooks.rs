@@ -16,10 +16,13 @@ pub fn installed(runtime: &Runtime) -> Rc<dyn InstalledAdapters> {
 }
 
 pub fn new_runtime() -> Result<Rc<Runtime>, String> {
-    Runtime::new_with_restoration(false)
+    #[cfg(target_arch = "wasm32")]
+    return Runtime::new_with_restoration(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    return Ok(Runtime::new());
 }
 
-pub fn store(runtime: &Runtime) -> BrowserStore {
+pub fn store(runtime: &Runtime) -> DocumentStore {
     runtime.store.clone()
 }
 pub fn cache_asset(runtime: &Runtime, sha256: String, bytes: Vec<u8>) {

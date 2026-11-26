@@ -1,6 +1,7 @@
 //! PCB handoff, physical STEP assembly and mechanical package exports.
 use super::*;
 
+#[cfg(target_arch = "wasm32")]
 fn reject_plan_errors(plan: &ElectricalPlan, draft: bool) -> Result<(), String> {
     if draft {
         return Ok(());
@@ -19,6 +20,19 @@ fn reject_plan_errors(plan: &ElectricalPlan, draft: bool) -> Result<(), String> 
 }
 
 impl Runtime {
+    /// KiCad handoff stays browser-only this wave (`pcb_handoff` is `cfg(wasm32)`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) async fn pcb_handoff_bytes(
+        self: &Rc<Self>,
+        _operation_id: OperationId,
+        _initial_snapshot: &AcceptedSnapshot,
+        _scope: &Scope,
+        _draft: bool,
+    ) -> Result<(Vec<u8>, SnapshotToken), String> {
+        Err("PCB handoff is unavailable natively".into())
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(super) async fn pcb_handoff_bytes(
         self: &Rc<Self>,
         operation_id: OperationId,
@@ -410,6 +424,7 @@ impl Runtime {
         crate::portable_archive::pack_files(files)
     }
 
+    #[cfg(target_arch = "wasm32")]
     pub(super) fn resolve_pcb_handoff_plan(
         &self,
         operation_id: OperationId,
@@ -430,6 +445,7 @@ impl Runtime {
         plan
     }
 
+    #[cfg(target_arch = "wasm32")]
     fn commit_pcb_handoff(
         self: &Rc<Self>,
         export_operation_id: OperationId,
@@ -470,6 +486,18 @@ impl Runtime {
         Ok(updated)
     }
 
+    /// Footprint export stays browser-only this wave (`export_footprints` is `cfg(wasm32)`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) async fn footprint_export_bytes(
+        self: &Rc<Self>,
+        _operation_id: OperationId,
+        _snapshot: &AcceptedSnapshot,
+        _scope: &Scope,
+    ) -> Result<Vec<u8>, String> {
+        Err("footprint export is unavailable natively".into())
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(super) async fn footprint_export_bytes(
         self: &Rc<Self>,
         operation_id: OperationId,

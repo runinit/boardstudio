@@ -339,7 +339,6 @@ dependencies = [
  "boardstudio-web-parts",
  "boardstudio-web-pcb",
  "boardstudio-web-runtime",
- "boardstudio-web-test-runtime",
  "boardstudio-web-ui-model",
  "boardstudio-web-ui-shared",
  "boardstudio-web-worker-host",
@@ -377,7 +376,6 @@ dependencies = [
  "boardstudio-web-catalogue",
  "boardstudio-web-host",
  "boardstudio-web-runtime",
- "boardstudio-web-test-runtime",
  "boardstudio-web-ui-model",
  "boardstudio-web-ui-shared",
  "dioxus",
@@ -435,7 +433,6 @@ dependencies = [
  "boardstudio-web-layout-core",
  "boardstudio-web-parts",
  "boardstudio-web-runtime",
- "boardstudio-web-test-runtime",
  "boardstudio-web-ui-model",
  "boardstudio-web-ui-shared",
  "boardstudio_core",
@@ -459,7 +456,6 @@ dependencies = [
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-runtime",
- "boardstudio-web-test-runtime",
  "boardstudio-web-ui-model",
  "boardstudio_core",
  "serde_json",
@@ -475,7 +471,6 @@ dependencies = [
  "boardstudio-model",
  "boardstudio-web-catalogue",
  "boardstudio-web-runtime",
- "boardstudio-web-test-runtime",
  "boardstudio-web-ui-model",
  "boardstudio-web-ui-shared",
  "dioxus",
@@ -524,6 +519,8 @@ dependencies = [
  "boardstudio-web-host",
  "boardstudio_core",
  "futures-channel",
+ "futures-executor",
+ "futures-task",
  "gloo-timers",
  "js-sys",
  "serde",
@@ -532,18 +529,6 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
-]
-
-[[package]]
-name = "boardstudio-web-test-runtime"
-version = "0.1.0"
-dependencies = [
- "boardstudio-application",
- "boardstudio-model",
- "boardstudio-web-host",
- "boardstudio-web-runtime",
- "boardstudio_core",
- "futures-channel",
 ]
 
 [[package]]

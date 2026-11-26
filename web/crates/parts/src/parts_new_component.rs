@@ -298,7 +298,7 @@ mod tests {
                 .clone()
         }
 
-        fn create(runtime: &Runtime, base: &str) -> Result<AcceptedSnapshot, String> {
+        fn create(runtime: &Rc<Runtime>, base: &str) -> Result<AcceptedSnapshot, String> {
             runtime.commit("parts-new-component", new_component_resolver(base.into()))
         }
 

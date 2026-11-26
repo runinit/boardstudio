@@ -19,7 +19,6 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 [dev-dependencies]
 boardstudio_core = { path = "../../../core" }
 boardstudio-web-catalogue = { path = "../catalogue", features = ["test-support"] }
-boardstudio-web-test-runtime = { path = "../test-runtime" }
 boardstudio-web-runtime = { path = "../runtime", features = ["test-support"] }
 
 [lints]
