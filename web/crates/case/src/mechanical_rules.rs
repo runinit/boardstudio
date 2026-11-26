@@ -155,3 +155,6 @@ mod tests {
         assert!(parse_screw_lengths("").is_err());
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

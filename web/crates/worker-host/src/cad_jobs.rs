@@ -1406,3 +1406,6 @@ mod generated_collision_identity_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

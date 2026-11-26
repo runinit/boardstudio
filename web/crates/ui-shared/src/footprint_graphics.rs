@@ -612,3 +612,6 @@ mod tests {
         assert!(matches!(res[4].shape, Shape::Polygon(ref pts, true) if pts.len() == 3));
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

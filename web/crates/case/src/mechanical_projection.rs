@@ -559,3 +559,6 @@ mod tests {
         assert!(stabilizer_fits(&doc, &c).is_empty());
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

@@ -197,3 +197,6 @@ pub fn PositionInspector() -> Element {
         }
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

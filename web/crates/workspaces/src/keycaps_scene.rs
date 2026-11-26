@@ -302,3 +302,6 @@ fn foreground_color(color: &str) -> &'static str {
         "#ffffff"
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

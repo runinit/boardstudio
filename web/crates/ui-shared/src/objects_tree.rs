@@ -437,3 +437,6 @@ pub fn SharedObjectsTree(
         }
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

@@ -669,3 +669,6 @@ fn toggle_tree(mut expanded: Signal<BTreeSet<String>>, id: &str) {
         s.insert(id.to_owned());
     }
 }
+
+#[cfg(test)]
+mod tests;

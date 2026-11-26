@@ -26,3 +26,6 @@ pub fn selected_bounds(
     }
     bounds
 }
+
+#[cfg(test)]
+mod behavior_tests;

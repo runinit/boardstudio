@@ -117,3 +117,6 @@ impl CanvasNavigationState {
         )
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

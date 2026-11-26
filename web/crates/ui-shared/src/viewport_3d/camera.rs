@@ -153,3 +153,6 @@ fn only_a_provisional_geometry_change_can_carry_a_drag() {
         ..next
     }));
 }
+
+#[cfg(test)]
+mod behavior_tests;

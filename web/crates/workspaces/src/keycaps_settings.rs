@@ -414,3 +414,6 @@ mod tests {
         assert!(project_selected_key(&doc, &view, Some("missing")).is_none());
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;
