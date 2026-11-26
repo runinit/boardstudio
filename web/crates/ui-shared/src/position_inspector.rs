@@ -56,7 +56,10 @@ fn part_locked_or_generated_reason(document: &ProjectDoc, part_id: &str) -> Opti
     None
 }
 
-fn move_parts_resolver(
+/// The single-commit resolver behind the position inspector's Apply: both
+/// axes land as one undo entry, with the non-anchor parts following the
+/// anchor's delta. Shared with native layout tests covering the same path.
+pub fn move_parts_resolver(
     part_ids: Vec<String>,
     board_id: String,
     x: f64,

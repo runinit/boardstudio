@@ -27,6 +27,8 @@ pub use boardstudio_web_layout_core::{
 #[cfg(test)]
 mod findings_return;
 pub mod outline;
+#[cfg(test)]
+mod ported_suite;
 
 pub mod board_inspector;
 pub mod component_dispatch;

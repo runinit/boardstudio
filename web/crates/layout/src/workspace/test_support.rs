@@ -1,4 +1,4 @@
-//! Canvas scene fixtures & render counters gated behind `#[cfg(feature = "test-support")]`.
+//! Canvas scene fixtures & render counters for unit tests and the page WASM test binary.
 
 pub use crate::workspace::canvas::{
     LayoutCanvasScene, MatrixPointerDown, PartPointerDown, SceneHighlights, SceneLayers,

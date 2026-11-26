@@ -120,7 +120,7 @@ pub struct SceneViewport {
     pub anchor_badge: Option<anchor_badge::AnchorBadge>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneLayers {
     pub keys: bool,
     pub components: bool,
@@ -183,7 +183,7 @@ pub fn LayoutCanvasScene(props: LayoutCanvasProps) -> Element {
         on_matrix_pointer_down,
         on_part_pointer_down,
     } = props;
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     SCENE_RENDERS.with(|count| count.set(count.get() + 1));
 
     let document = &source.document;
@@ -627,7 +627,7 @@ fn PartContents(
     label_font: f64,
     part_label_y: f64,
 ) -> Element {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     PART_CONTENT_RENDERS.with(|count| count.set(count.get() + 1));
 
     let part = &source.document.parts[source.part_index];
@@ -730,23 +730,23 @@ fn polygon_points(points: &[Vec2]) -> String {
         .join(" ")
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static SCENE_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PART_CONTENT_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub fn render_count() -> usize {
     SCENE_RENDERS.with(std::cell::Cell::get)
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub fn part_content_render_count() -> usize {
     PART_CONTENT_RENDERS.with(std::cell::Cell::get)
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub fn reset_render_count() {
     SCENE_RENDERS.with(|count| count.set(0));
     PART_CONTENT_RENDERS.with(|count| count.set(0));

@@ -12,7 +12,7 @@ mod scene;
 mod selection_handlers;
 mod view;
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
 pub use crate::part_placement::ComponentPlacementAction;
@@ -24,4 +24,8 @@ pub use cross_workspace::{
 pub use empty_board::EmptyBoardCanvas;
 pub use input::{LayoutInput, focus_workbench_if_body, use_layout_input};
 pub use runtime_providers::{LayoutRuntimeBundle, use_layout_runtime_providers};
+#[cfg(test)]
+pub(crate) use scene::scene_layers;
 pub use view::LayoutWorkspace;
+#[cfg(test)]
+pub(crate) use view::anchor_readout_text;
