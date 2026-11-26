@@ -289,6 +289,28 @@ mod tests {
     }
 
     #[test]
+    fn setup_reveal_keeps_only_one_panel_open_on_compact_surfaces() {
+        for (intent, compact, expected) in [
+            (GuideReveal::Guide, false, (true, false, true, false)),
+            (GuideReveal::Settings, false, (true, true, false, true)),
+            (GuideReveal::Guide, true, (true, false, false, false)),
+            (GuideReveal::Settings, true, (false, true, false, false)),
+        ] {
+            let reveal = panel_reveal(intent, compact);
+            assert_eq!(
+                (
+                    reveal.objects_open,
+                    reveal.inspector_open,
+                    reveal.pin_objects,
+                    reveal.pin_inspector
+                ),
+                expected,
+                "{intent:?}, compact={compact}"
+            );
+        }
+    }
+
+    #[test]
     fn stage_readiness_advances_from_project_to_layout_and_case_and_regresses_on_errors() {
         use boardstudio_model::model::{
             BoardReadiness, ElectricalBoardConfiguration, Finding, HardwareConfiguration,

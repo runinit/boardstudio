@@ -220,13 +220,33 @@ mod tests {
             Workspace::Parts
         ));
 
+        let mut model = ReadModel {
+            accepted: Some(snap.clone()),
+            active_board_id: sc.board_id.clone(),
+            ..ReadModel::default()
+        };
+        assert!(owner.matches_model(&model, Some(&sc), Some(Workspace::Parts)));
+        model.active_board_id = "board-b".into();
+        assert!(!owner.matches_model(&model, Some(&sc), Some(Workspace::Parts)));
+
         // The document-level owner outlives revision advances within one
         // document and session epoch, and nothing else.
-        let document_owner = ScopedOwner::from_document(&snap);
+        let document_owner = ScopedOwner::for_document(snap.session_epoch, &snap.document.id);
         let next = snapshot(1, "doc-1", 12, 5);
-        assert!(document_owner.matches_document(&next));
-        assert!(!document_owner.matches_snapshot(&next));
-        assert!(!document_owner.matches_document(&snapshot(2, "doc-1", 12, 5)));
-        assert!(!document_owner.matches_document(&snapshot(1, "doc-2", 12, 5)));
+        let document_scope = scope(1, "doc-1", "");
+        let document_current = |snapshot: &AcceptedSnapshot| {
+            document_owner.is_document_current(Some(&document_scope), Some(snapshot), None)
+        };
+        assert!(document_current(&snap));
+        assert!(document_current(&next));
+        let exact_document_owner = ScopedOwner::from_document(&snap);
+        assert!(exact_document_owner.is_current(Some(&document_scope), Some(&snap), None));
+        assert!(!exact_document_owner.is_current(Some(&document_scope), Some(&next), None));
+        assert!(!document_current(&snapshot(2, "doc-1", 12, 5)));
+        assert!(!document_current(&snapshot(1, "doc-2", 12, 5)));
+
+        let lineage = ScopedOwner::lineage(sc.clone()).with_workspace(Workspace::Parts);
+        assert!(lineage.is_document_current(Some(&sc), Some(&next), Some(Workspace::Parts)));
+        assert!(!lineage.is_document_current(Some(&sc), Some(&next), Some(Workspace::Layout)));
     }
 }

@@ -290,4 +290,24 @@ mod tests {
         assert!(!matrix_dimensions_valid(65, 64));
         assert!(!matrix_dimensions_valid(u32::MAX, 2));
     }
+
+    #[test]
+    fn scoped_board_missing_from_accepted_document_cannot_open_matrix_setup() {
+        let runtime = Runtime::new().unwrap();
+        open_document(&runtime, "A", 10, false);
+        let scope = runtime.scope().expect("open session has a scope");
+        let mut model = runtime.model();
+        assert!(matrix_source(&runtime, &model, Some(&scope), Workspace::Layout).is_some());
+
+        // Keep the scope current so the accepted-board guard, not the stale-scope
+        // guard, has to reject the missing board.
+        let accepted = model
+            .accepted
+            .as_mut()
+            .expect("open session has an accepted document");
+        std::sync::Arc::make_mut(&mut accepted.document)
+            .boards
+            .retain(|board| board.id != scope.board_id);
+        assert!(matrix_source(&runtime, &model, Some(&scope), Workspace::Layout).is_none());
+    }
 }

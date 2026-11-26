@@ -1163,8 +1163,53 @@ pub fn target_has_live_layout_destination(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_application::SessionEpoch;
+    use boardstudio_application::{AcceptedSnapshot, ReadModel, SessionEpoch};
     use boardstudio_model::model::Board;
+
+    #[test]
+    fn focused_finding_is_current_only_for_its_layout_snapshot_and_scope() {
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 2,
+            document_id: "nav".into(),
+            board_id: "b".into(),
+            instance_id: None,
+        };
+        let focused = FocusedFinding {
+            scope: scope.clone(),
+            token: SnapshotToken(3),
+            revision: 5,
+            finding_id: "f".into(),
+            navigation_id: next_navigation_id(None),
+        };
+        assert_eq!(focused.navigation_id, 0);
+        assert_eq!(next_navigation_id(Some(&focused)), 1);
+
+        let renewed_scope = Scope {
+            scope_epoch: scope.scope_epoch + 1,
+            ..scope.clone()
+        };
+        for (workspace, scope, token, revision, board, expected) in [
+            (Workspace::Layout, &scope, 3, 5, "b", true),
+            (Workspace::Pcb, &scope, 3, 5, "b", false),
+            (Workspace::Layout, &renewed_scope, 3, 5, "b", false),
+            (Workspace::Layout, &scope, 4, 5, "b", false),
+            (Workspace::Layout, &scope, 3, 6, "b", false),
+            (Workspace::Layout, &scope, 3, 5, "other", false),
+        ] {
+            assert_eq!(
+                is_current_finding(
+                    &focused,
+                    workspace,
+                    Some(scope),
+                    Some(SnapshotToken(token)),
+                    Some(revision),
+                    board
+                ),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn destination_fit_rejects_stale_owner_and_clamps_zoom() {
@@ -1296,6 +1341,72 @@ mod tests {
                 .expect("matrix fixture");
             })
             .build()
+    }
+
+    #[test]
+    fn finding_return_can_restore_a_live_outline_without_a_selected_part() {
+        use crate::{state::LayoutOwnerIdentity, tree::ScopedTreeContext};
+        use boardstudio_web_runtime::test_support::empty_scene;
+        use std::sync::Arc;
+
+        let document = navigable_document();
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: document.id.clone(),
+            board_id: "b".into(),
+            instance_id: None,
+        };
+        let accepted = AcceptedSnapshot {
+            token: SnapshotToken(1),
+            session_epoch: scope.session_epoch,
+            scene: empty_scene(document.revision),
+            document: Arc::new(document),
+        };
+        let owner = LayoutOwnerIdentity {
+            scope: Some(scope.clone()),
+            token: Some(accepted.token),
+            revision: Some(accepted.document.revision),
+            workspace: Workspace::Layout,
+        };
+        let model = ReadModel {
+            accepted: Some(accepted),
+            active_board_id: scope.board_id.clone(),
+            ..ReadModel::default()
+        };
+        let destination = ScopedTreeContext {
+            scope: scope.clone(),
+            context: layout_finding_context(
+                &model,
+                &FindingNavigationTarget::Part {
+                    board_id: scope.board_id.clone(),
+                    part_id: "p1".into(),
+                },
+            )
+            .expect("the finding targets a live component"),
+        };
+        let target = LayoutFindingReturnTarget {
+            owner: owner.clone(),
+            selection: ScopedTreeContext {
+                scope: scope.clone(),
+                context: TreeContext::Outline {
+                    board_id: scope.board_id,
+                },
+            },
+            destination: destination.context.clone(),
+        };
+        assert!(layout_finding_return_is_current(
+            &model,
+            &owner,
+            Some(&destination),
+            &target
+        ));
+        assert!(!layout_finding_return_is_current(
+            &model,
+            &owner,
+            Some(&target.selection),
+            &target
+        ));
     }
 
     #[test]
