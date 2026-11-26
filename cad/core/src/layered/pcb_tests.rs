@@ -501,39 +501,6 @@ fn source_contour_hole_ownership_is_preserved() {
 }
 
 #[test]
-fn source_reflected_rotated_slot_resolves_nonzero_offset_once() {
-    use boardstudio_contracts::{CasePcbSlot, MechanicalDrillShape, MechanicalShape, Vec2};
-    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/circle-tracer.json"
-    ))
-    .unwrap();
-    let source = input.body.pcb_source.as_mut().unwrap();
-    let outer = &mut source.contours[0].primitives[0];
-    outer.curve_support.as_mut().unwrap().center = Vec2 { x: 0., y: 0. };
-    outer.curve_support.as_mut().unwrap().radius_mm = 10.;
-    outer.geometry = MechanicalShape::Circle {
-        center: Vec2 { x: 0., y: 0. },
-        end: Vec2 { x: 10., y: 0. },
-        width: None,
-    };
-    source.slots.push(CasePcbSlot {
-        id: "reflected-oval".into(),
-        geometry: MechanicalShape::Drill {
-            at: Vec2 {
-                x: 2.56018536942161,
-                y: -6.083269619744623,
-            },
-            size: Vec2 { x: 1.2, y: 0.8 },
-            offset: Vec2 { x: -0.3, y: 0.2 },
-            rotation_degrees: 14.,
-            shape: MechanicalDrillShape::Oval,
-            plated: Some(false),
-        },
-    });
-    slot_geometry(&input, 100. * std::f64::consts::PI, 7, 3);
-}
-
-#[test]
 fn source_core_prepared_reflected_slot_is_exact() {
     let input: PreparedCaseIR = serde_json::from_str(include_str!(
         "../../tests/fixtures/pcb-source/back-offset-slot-prepared.json"

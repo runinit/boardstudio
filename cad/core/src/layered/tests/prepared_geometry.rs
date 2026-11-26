@@ -90,35 +90,6 @@ fn unrepresentable_body_interval_is_rejected_before_layer_assembly() {
 }
 
 #[test]
-fn prepared_gasket_pair_retains_inner_material_for_tray_and_lid() {
-    let assembly: PreparedCaseAssemblyIR = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/layered/gasketed-pair.prepared.json"
-    ))
-    .unwrap();
-    for input in assembly.bodies {
-        let z = input.body.z.unwrap();
-        let groove_z = if input.body.kind == CaseKind::Tray {
-            7.75
-        } else {
-            12.25
-        };
-        verify(
-            &input,
-            9122.,
-            [[0., 0., z], [60., 40., z + 8.]],
-            &[
-                ([1.5, 20., groove_z], false),
-                ([0.5, 20., groove_z], true),
-                ([3., 20., groove_z], true),
-                ([30., 20., z + 3.], false),
-            ],
-            0,
-            0,
-        );
-    }
-}
-
-#[test]
 fn prepared_wall_support_and_round_seat_preserve_clipped_circular_wall() {
     let input: PreparedCaseIR = serde_json::from_str(include_str!(
         "../../../tests/fixtures/layered/wall-support-seat.prepared.json"

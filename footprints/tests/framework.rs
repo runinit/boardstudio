@@ -1,8 +1,11 @@
 //! Provider behaviour that no recorded generator output can reach in step 2:
 //! normalization, terminal discovery, the catalogue, typed parameters and
 //! registry validation, exercised with synthetic generators.
+mod common;
+
 use std::collections::BTreeMap;
 
+use crate::common::qualification::generator;
 use boardstudio_footprints::context::RenderContext;
 use boardstudio_footprints::definition::{DEFINITION_ID_PREFIX, DefinitionInput};
 use boardstudio_footprints::export::export_forms;
@@ -98,14 +101,6 @@ static UTILITY: GeneratorSpec = GeneratorSpec {
 
 fn registry() -> Registry {
     Registry::new(&[&SWITCH, &BARE, &UTILITY]).unwrap()
-}
-
-fn generator(source: &str, parameters: Value) -> GeneratorRef {
-    GeneratorRef {
-        source: source.into(),
-        version: "bundled-1".into(),
-        parameters: serde_json::from_value(parameters).unwrap(),
-    }
 }
 
 fn definition(source: &str, kind: PartKind, parameters: Value) -> DefinitionInput {

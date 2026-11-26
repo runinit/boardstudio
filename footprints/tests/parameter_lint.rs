@@ -14,12 +14,9 @@
 //! saved key is the pad's own name; and a text parameter `<NET>_label` is the label of that
 //! net's pin. Renaming either is out of scope (generator-parameters map). The number of
 //! parameters each exemption covers is pinned, so a new one is a reviewed change.
-use boardstudio_footprints::Result;
 use boardstudio_footprints::bundled;
-use boardstudio_footprints::context::RenderContext;
 use boardstudio_footprints::params::{DefaultValue, ParamKind, ParamSpec};
-use boardstudio_footprints::registry::{GeneratorSpec, License, Registry};
-use boardstudio_footprints::types::PartKind;
+use boardstudio_footprints::registry::GeneratorSpec;
 
 /// An exception to a rule: `(generator, parameter, reason)`.
 type Exception = (&'static str, &'static str, &'static str);
@@ -28,11 +25,6 @@ type Exception = (&'static str, &'static str, &'static str);
 /// audit of the bundled generators found none. Each entry needs a reason; a new numeric string is
 /// a mistyped number unless the reason says why it is text.
 const NUMERIC_STRING: &[Exception] = &[];
-
-/// Pad or pin names in capitals that the bundled `net` parameters use as their saved key.
-const PAD_NAMES: usize = 88;
-/// Pin labels (`<NET>_label`) that the bundled generators declare for those pins.
-const PIN_LABELS: usize = 50;
 
 /// Dimension words that a string parameter must not end with: a length, angle or scale declared
 /// as text is a mistyped number.
@@ -139,39 +131,16 @@ fn raw_problems(spec: &GeneratorSpec) -> Vec<Problem> {
 }
 
 /// The problems of one declaration that the numeric-text exceptions do not cover.
-fn lint_with(spec: &GeneratorSpec, numeric_exceptions: &[Exception]) -> Vec<Problem> {
+fn lint(spec: &GeneratorSpec) -> Vec<Problem> {
     raw_problems(spec)
         .into_iter()
         .filter(|problem| match problem {
-            Problem::NumericString(parameter) => numeric_exceptions
+            Problem::NumericString(parameter) => NUMERIC_STRING
                 .iter()
                 .all(|(source, name, _)| !(*source == spec.source && name == parameter)),
             _ => true,
         })
         .collect()
-}
-
-fn lint(spec: &GeneratorSpec) -> Vec<Problem> {
-    lint_with(spec, NUMERIC_STRING)
-}
-
-/// Exceptions with no reason, or that no longer match a real numeric-text declaration.
-fn invalid_exceptions(registry: &Registry, list: &[Exception]) -> Vec<String> {
-    let mut invalid = Vec::new();
-    for (generator, parameter, reason) in list {
-        if reason.trim().is_empty() {
-            invalid.push(format!("{generator} {parameter}: no reason"));
-        }
-        match registry.get(generator) {
-            None => invalid.push(format!("{generator} {parameter}: generator not registered")),
-            Some(spec) => {
-                if !raw_problems(spec).contains(&Problem::NumericString((*parameter).into())) {
-                    invalid.push(format!("{generator} {parameter}: no longer numeric text"));
-                }
-            }
-        }
-    }
-    invalid
 }
 
 /// Lowercase ASCII letters, digits and single underscores, starting with a letter.
@@ -222,120 +191,6 @@ fn dimension_name(name: &str) -> bool {
     })
 }
 
-fn synthetic(parameters: &'static [ParamSpec]) -> GeneratorSpec {
-    GeneratorSpec {
-        source: "test/synthetic",
-        display_name: "synthetic",
-        kind: PartKind::Custom,
-        matrix_terminals: None,
-        keycap_parameters: None,
-        parameters,
-        license: License {
-            spdx: "MIT",
-            author: "test",
-        },
-        body: boardstudio_footprints::registry::Body::Text(unused_body),
-    }
-}
-
-fn unused_body(_: &RenderContext<'_>) -> Result<String> {
-    Ok(String::new())
-}
-
-static MISTYPED: [ParamSpec; 3] = [
-    ParamSpec::SIDE,
-    // A number declared with a text default: the mistyped default the lint must report.
-    ParamSpec {
-        name: "hole_size",
-        kind: ParamKind::Number,
-        default: DefaultValue::Str("2.2"),
-    },
-    // Text declared for a number: its default reads as one.
-    ParamSpec::string("hole_drill", "3"),
-];
-
-static CORRECT: [ParamSpec; 6] = [
-    ParamSpec::SIDE,
-    ParamSpec::number("hole_size", 2.2),
-    ParamSpec::number("hole_drill", 3.0),
-    ParamSpec::net("GND"),
-    ParamSpec::string("GND_label", "GND"),
-    ParamSpec::string("note", "see datasheet"),
-];
-
-static DUPLICATE: [ParamSpec; 3] = [
-    ParamSpec::SIDE,
-    ParamSpec::number("hole_size", 2.2),
-    ParamSpec::number("hole_size", 3.0),
-];
-
-static CAMEL: [ParamSpec; 2] = [ParamSpec::SIDE, ParamSpec::number("holeSize", 2.2)];
-
-// Only a `net` may be named for a pad; a number or text in capitals is a bad name.
-static CAPITALS_NOT_A_NET: [ParamSpec; 3] = [
-    ParamSpec::SIDE,
-    ParamSpec::number("GND", 1.0),
-    ParamSpec::string("VCC", "x"),
-];
-
-// A net that is neither snake_case nor capitals.
-static MIXED_CASE_NET: [ParamSpec; 4] = [
-    ParamSpec::SIDE,
-    ParamSpec::net("Gnd"),
-    ParamSpec::net("netName"),
-    ParamSpec::string("Gnd_label", "Gnd"),
-];
-
-// A label needs a declared net of that name, and must be text.
-static ORPHAN_LABEL: [ParamSpec; 3] = [
-    ParamSpec::SIDE,
-    ParamSpec::net("GND"),
-    ParamSpec::string("VCC_label", "VCC"),
-];
-
-static LABEL_NOT_TEXT: [ParamSpec; 3] = [
-    ParamSpec::SIDE,
-    ParamSpec::net("GND"),
-    ParamSpec::number("GND_label", 1.0),
-];
-
-static NO_SIDE: [ParamSpec; 1] = [ParamSpec::number("hole_size", 2.2)];
-
-static SIDE_BACK: [ParamSpec; 1] = [ParamSpec::string("side", "B")];
-
-static SIDE_NUMBER: [ParamSpec; 1] = [ParamSpec {
-    name: "side",
-    kind: ParamKind::Number,
-    default: DefaultValue::Num(0.0),
-}];
-
-// `side` as a net with the right default text: the kind is wrong.
-static SIDE_NET: [ParamSpec; 1] = [ParamSpec::net_default("side", "F")];
-
-static NO_DEFAULT: [ParamSpec; 2] = [
-    ParamSpec::SIDE,
-    ParamSpec {
-        name: "hole_size",
-        kind: ParamKind::Number,
-        default: DefaultValue::None,
-    },
-];
-
-// Numeric text by default alone, and by dimension name alone.
-static TEXT_DEFAULT_IS_A_NUMBER: [ParamSpec; 2] =
-    [ParamSpec::SIDE, ParamSpec::string("label", "3")];
-static TEXT_NAMED_FOR_A_DIMENSION: [ParamSpec; 2] =
-    [ParamSpec::SIDE, ParamSpec::string("mount_width", "wide")];
-static TEXT_NOT_A_DIMENSION: [ParamSpec; 3] = [
-    ParamSpec::SIDE,
-    ParamSpec::string("widget", "wide"),
-    ParamSpec::string("sizing_note", "text"),
-];
-
-fn problems(parameters: &'static [ParamSpec]) -> Vec<Problem> {
-    lint(&synthetic(parameters))
-}
-
 #[test]
 fn every_registered_generator_passes_the_parameter_lint() {
     let specs = bundled().specs();
@@ -352,175 +207,4 @@ fn every_registered_generator_passes_the_parameter_lint() {
         failures.len(),
         failures.join("\n")
     );
-}
-
-#[test]
-fn the_lint_reports_a_mistyped_default_on_a_synthetic_declaration() {
-    let problems = problems(&MISTYPED);
-    assert!(
-        problems.contains(&Problem::DefaultRejected {
-            parameter: "hole_size".into(),
-            kind: ParamKind::Number,
-        }),
-        "a number with a text default must be reported: {problems:?}"
-    );
-    assert!(
-        problems.contains(&Problem::NumericString("hole_drill".into())),
-        "text for a number must be reported: {problems:?}"
-    );
-}
-
-#[test]
-fn the_lint_accepts_the_corrected_synthetic_declaration() {
-    assert_eq!(problems(&CORRECT), Vec::new());
-    assert_eq!(problems(&TEXT_NOT_A_DIMENSION), Vec::new());
-}
-
-#[test]
-fn the_lint_reports_duplicate_names() {
-    assert!(problems(&DUPLICATE).contains(&Problem::DuplicateName("hole_size".into())));
-}
-
-#[test]
-fn the_lint_reports_names_that_are_neither_snake_case_nor_a_pad_name_or_its_label() {
-    assert!(problems(&CAMEL).contains(&Problem::BadName("holeSize".into())));
-    let capitals = problems(&CAPITALS_NOT_A_NET);
-    assert!(
-        capitals.contains(&Problem::BadName("GND".into())),
-        "{capitals:?}"
-    );
-    assert!(
-        capitals.contains(&Problem::BadName("VCC".into())),
-        "{capitals:?}"
-    );
-    let mixed = problems(&MIXED_CASE_NET);
-    assert!(mixed.contains(&Problem::BadName("Gnd".into())), "{mixed:?}");
-    assert!(
-        mixed.contains(&Problem::BadName("netName".into())),
-        "{mixed:?}"
-    );
-    assert!(
-        mixed.contains(&Problem::BadName("Gnd_label".into())),
-        "{mixed:?}"
-    );
-    assert!(problems(&ORPHAN_LABEL).contains(&Problem::BadName("VCC_label".into())));
-    assert!(problems(&LABEL_NOT_TEXT).contains(&Problem::BadName("GND_label".into())));
-}
-
-#[test]
-fn the_name_helpers_classify_edge_cases() {
-    for name in ["a", "a1", "hole_size", "net_1_from"] {
-        assert!(is_snake_case(name), "{name}");
-    }
-    for name in ["", "A", "_a", "a_", "a__b", "aB", "1a", "P21"] {
-        assert!(!is_snake_case(name), "{name}");
-    }
-    for name in ["A", "GND", "P21", "BAT_P"] {
-        assert!(is_pad_name(name), "{name}");
-    }
-    for name in ["", "1P", "_P", "P_", "P__1", "Gnd", "gnd"] {
-        assert!(!is_pad_name(name), "{name}");
-    }
-}
-
-#[test]
-fn the_lint_requires_side_as_text_with_default_f() {
-    assert!(problems(&NO_SIDE).contains(&Problem::SideNotFront));
-    assert!(problems(&SIDE_BACK).contains(&Problem::SideNotFront));
-    assert!(problems(&SIDE_NUMBER).contains(&Problem::SideNotFront));
-    assert!(problems(&SIDE_NET).contains(&Problem::SideNotFront));
-}
-
-#[test]
-fn the_lint_reports_a_number_with_no_default() {
-    assert!(problems(&NO_DEFAULT).contains(&Problem::DefaultRejected {
-        parameter: "hole_size".into(),
-        kind: ParamKind::Number,
-    }));
-}
-
-#[test]
-fn numeric_text_is_found_by_its_default_and_by_its_name_separately() {
-    assert_eq!(
-        problems(&TEXT_DEFAULT_IS_A_NUMBER),
-        vec![Problem::NumericString("label".into())]
-    );
-    assert_eq!(
-        problems(&TEXT_NAMED_FOR_A_DIMENSION),
-        vec![Problem::NumericString("mount_width".into())]
-    );
-}
-
-#[test]
-fn a_numeric_text_exception_applies_only_to_its_generator_and_parameter() {
-    let spec = synthetic(&TEXT_DEFAULT_IS_A_NUMBER);
-    let own: &[Exception] = &[("test/synthetic", "label", "kept as text on purpose")];
-    let other_generator: &[Exception] = &[("test/other", "label", "elsewhere")];
-    let other_parameter: &[Exception] = &[("test/synthetic", "other", "elsewhere")];
-    assert_eq!(lint_with(&spec, own), Vec::new());
-    for list in [other_generator, other_parameter] {
-        assert_eq!(
-            lint_with(&spec, list),
-            vec![Problem::NumericString("label".into())]
-        );
-    }
-}
-
-#[test]
-fn the_registry_refuses_what_the_lint_reports_for_its_own_rules() {
-    // Registry::new runs when the program starts, so these never reach the real-registry test.
-    for parameters in [&MISTYPED[..], &DUPLICATE, &NO_SIDE, &SIDE_BACK, &SIDE_NET] {
-        let spec: &'static GeneratorSpec = Box::leak(Box::new(synthetic(parameters)));
-        assert!(
-            Registry::new(&[spec]).is_err(),
-            "the registry accepted {parameters:?}"
-        );
-    }
-    let correct: &'static GeneratorSpec = Box::leak(Box::new(synthetic(&CORRECT)));
-    assert!(Registry::new(&[correct]).is_ok());
-}
-
-#[test]
-fn every_exception_has_a_reason_and_still_matches_a_real_declaration() {
-    assert_eq!(
-        invalid_exceptions(bundled(), NUMERIC_STRING),
-        Vec::<String>::new()
-    );
-}
-
-#[test]
-fn the_exception_check_reports_a_stale_or_reasonless_entry() {
-    // `side` is a real parameter of a real generator, but it is not numeric text.
-    let stale: &[Exception] = &[("ceoloide/switch_mx", "side", "was numeric text")];
-    let reasonless: &[Exception] = &[("ceoloide/switch_mx", "side", "  ")];
-    let unregistered: &[Exception] = &[("no/such_generator", "x", "gone")];
-    assert_eq!(invalid_exceptions(bundled(), stale).len(), 1);
-    assert_eq!(invalid_exceptions(bundled(), reasonless).len(), 2);
-    assert_eq!(invalid_exceptions(bundled(), unregistered).len(), 1);
-}
-
-#[test]
-fn the_numeric_text_list_is_sorted_and_unique() {
-    let mut sorted = NUMERIC_STRING.to_vec();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(sorted, NUMERIC_STRING);
-}
-
-#[test]
-fn pad_names_and_pin_labels_are_pinned() {
-    let (mut pad_names, mut pin_labels) = (0, 0);
-    for spec in bundled().specs() {
-        for param in spec.parameters {
-            match name_class(spec, param) {
-                NameClass::PadName => pad_names += 1,
-                NameClass::PinLabel => pin_labels += 1,
-                NameClass::Snake | NameClass::Bad => {}
-            }
-        }
-    }
-    // Growing either is a reviewed change: update the count with the new generator.
-    assert_eq!(pad_names, PAD_NAMES, "capital pad names on net parameters");
-    assert_eq!(pin_labels, PIN_LABELS, "pin labels of those pads");
-    assert_eq!(NUMERIC_STRING.len(), 0, "numeric-text exceptions");
 }

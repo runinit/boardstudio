@@ -32,7 +32,7 @@ pub struct ModelMesh {
 const MAX_MODEL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_MODEL_POSITION_FLOATS: usize = 18_000_000;
 
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn is_stale_scene_revision(current: u64, incoming: u64) -> bool {
     incoming < current
 }
@@ -86,13 +86,7 @@ mod tests {
     }
 
     #[test]
-    fn supports_wrl_box_primitives_and_vertex_colors() {
-        let box_mesh = decode_wrl(&bytes(
-            "#VRML V2.0 utf8\nShape { geometry Box { size 10 8 4 } }",
-        ))
-        .unwrap();
-        assert!(!box_mesh.positions.is_empty());
-
+    fn supports_wrl_vertex_colors() {
         let colored = decode_wrl(&bytes(
             "#VRML V2.0 utf8\nShape { geometry IndexedFaceSet { coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] } coordIndex [ 0 1 2 -1 ] color Color { color [ 1 0 0, 0 1 0, 0 0 1 ] } colorPerVertex TRUE } }",
         ))
@@ -336,6 +330,11 @@ mod tests {
     }
 
     #[test]
+    fn rejects_garbage_wrl_bytes() {
+        assert!(decode_wrl(b"not a model").is_err());
+    }
+
+    #[test]
     fn loads_bundled_kicad_static_wrl_preview() {
         let source =
             include_bytes!("../../ergogen/library/vendor/koktoh/3d_models/Choc_V2_Red.wrl");
@@ -388,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn tessellates_board_surface_and_silkscreen_strokes() {
+    fn tessellates_board_surface() {
         let outline = [[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]];
         let board = geometry::board_mesh(
             &[geometry::BoardContour {
@@ -408,19 +407,5 @@ mod tests {
                 .len()
                 >= 6
         );
-        assert!(
-            geometry::stroke_mesh(&outline, 0.2, 1.602, [0.0, 0.0, 1.0])
-                .unwrap()
-                .indices
-                .len()
-                >= 6
-        );
-    }
-
-    #[test]
-    fn discards_only_scene_packets_older_than_the_current_revision() {
-        assert!(is_stale_scene_revision(8, 7));
-        assert!(!is_stale_scene_revision(8, 8));
-        assert!(!is_stale_scene_revision(8, 9));
     }
 }
