@@ -202,3 +202,20 @@ impl ModelMesh {
         Ok(self)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_empty_and_oversized_stl_before_parsing() {
+        assert!(decode_stl(&[]).is_err());
+        assert!(decode_stl(&vec![0u8; 33 * 1024 * 1024]).is_err());
+    }
+
+    #[test]
+    fn rejects_garbage_stl_bytes() {
+        let error = decode_stl(b"not a model").unwrap_err();
+        assert!(error.starts_with("STL preview failed"), "{error}");
+    }
+}

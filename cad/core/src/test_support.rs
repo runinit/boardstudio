@@ -2,7 +2,7 @@
 //! tests exercise `build_case` and not a second builder.
 use crate::{ExactModel, build_case};
 use boardstudio_contracts::{
-    CaseBody, CaseFeature, CaseKind, PreparedCaseIR, PreparedCaseRegion, Vec2,
+    CaseBody, CaseFeature, CaseKind, Mount, MountKind, PreparedCaseIR, PreparedCaseRegion, Vec2,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,6 +79,56 @@ pub fn bounds_of(points: impl IntoIterator<Item = [f64; 3]>) -> [[f64; 3]; 2] {
         }
     }
     bounds
+}
+
+/// Axis-aligned rectangle ring at `(x, y)` with size `w x h`.
+pub fn rectangle(x: f64, y: f64, w: f64, h: f64) -> Vec<Vec2> {
+    [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+        .map(|(x, y)| Vec2 { x, y })
+        .into()
+}
+
+/// A through-hole mount at `(x, y)`.
+pub fn hole_mount(id: &str, x: f64, y: f64, diameter: f64) -> Mount {
+    Mount {
+        id: id.into(),
+        at: Vec2 { x, y },
+        kind: MountKind::Hole,
+        hole_diameter: diameter,
+        boss_diameter: None,
+        height: None,
+    }
+}
+
+/// A 20x16x4 plate with one central through-hole, the layered-case fixture.
+pub fn plate() -> PreparedCaseIR {
+    PreparedCaseIR {
+        revision: 1,
+        body: CaseBody {
+            id: "plate".into(),
+            name: "Plate".into(),
+            board_id: "board".into(),
+            kind: CaseKind::Plate,
+            thickness: 4.,
+            clearance: 0.,
+            material_id: None,
+            z: None,
+            wall_height: None,
+            wall_thickness: None,
+            mounts: None,
+            pcb_source: None,
+            gasket: None,
+            features: None,
+            openings: None,
+        },
+        regions: vec![PreparedCaseRegion {
+            outer: rectangle(0., 0., 20., 16.),
+            holes: vec![],
+            cavities: vec![],
+            gaskets: vec![],
+            mounts: vec![hole_mount("through-hole", 10., 8., 2.)],
+        }],
+    }
 }
 
 /// A cylindrical `RoundSeat` cutout at `(x, y)` spanning `z..z + height`.

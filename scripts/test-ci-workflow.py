@@ -2,7 +2,7 @@
 """Hermetic checks of the CI cache policy in .github/workflows/check.yaml.
 
 Text-based on purpose: the CI Python has no YAML parser, and the existing workflow tests
-(test-bump-chrome-for-testing.py) read the file the same way.
+(test-chrome-for-testing.py) read the file the same way.
 """
 from __future__ import annotations
 
@@ -59,6 +59,27 @@ def job(name: str) -> str:
 def cache_steps(text: str) -> list[str]:
     parts = text.split("- uses: " + CACHE_ACTION)[1:]
     return [re.split(r"\n      - ", part, maxsplit=1)[0] for part in parts]
+
+
+class SecurityWorkflowTests(unittest.TestCase):
+    def test_dependency_security_workflow(self):
+        workflow = (REPO / ".github" / "workflows" / "security.yaml").read_text()
+        triggers = workflow.partition("\non:\n")[2].partition("\npermissions:")[0]
+        self.assertEqual(
+            set(re.findall(r"^  (\w+):[ \t]*$", triggers, re.M)),
+            {"pull_request", "push", "schedule", "workflow_dispatch"},
+        )
+        self.assertRegex(triggers, r"(?m)^  push:\n    branches: \[main, dev\]$")
+        self.assertRegex(triggers, r"(?m)^  schedule:\n    - cron: ['\"][^'\"]+['\"]$")
+        self.assertRegex(workflow, r"(?m)^permissions:\n  contents: read\njobs:$")
+        for check in ("security", "deny"):
+            with self.subTest(check=check):
+                self.assertRegex(workflow, rf"(?m)^      - run: python3 scripts/check\.py {check}$")
+        self.assertRegex(
+            workflow,
+            r"(?m)^          cargo \+nightly-[\d-]+ miri test --manifest-path "
+            r"renderer/vendor/cgmath-next-[^/]+/Cargo\.toml --locked --test soundness$",
+        )
 
 
 class CachePolicyTests(unittest.TestCase):

@@ -1,148 +1,119 @@
 use super::*;
 
-/// Gap 2: a queued edit addressing a LINKED version reviews that version's resolved
-/// source geometry. When the relevant source changes before execution the edit retires;
-/// unrelated boards and metadata do not retire it. Never whole-document revision
-/// equality.
 #[test]
-fn a_reviewed_linked_version_edit_retires_when_its_source_changes() {
-    let (mut engine, opened) = open((14.0, 0.0));
-    let created = create_refined(&mut engine, opened.revision);
-    // Authored version-local geometry: the reviewed projection is this version's own
-    // resolved shape, which now differs from the board's generated source.
-    let authored = edit(
-        &mut engine,
-        created.revision,
-        serde_json::json!({
-            "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
-            "change": { "add-feature": { "feature": {
-                "kind": "polygon", "id": "cutout-1",
-                "points": [
-                    { "x": -3.0, "y": -3.0 }, { "x": 3.0, "y": -3.0 },
-                    { "x": 3.0, "y": 3.0 }, { "x": -3.0, "y": 3.0 }
-                ],
-                "operation": "subtract"
-            } } },
-            "seed": 43
-        }),
-    );
-    let reviewed = authored
-        .board_outline_scenes
-        .iter()
-        .find(|scene| scene.board_id == "board")
-        .unwrap()
-        .source_contours
-        .clone();
-    assert!(
-        reviewed.iter().any(|contour| contour.hole),
-        "the reviewed projection carries the authored cutout"
-    );
-    let pending = OutlineEdit {
-        target: OutlineEditTarget::Version {
-            board_id: "board".into(),
-            version_id: "refined".into(),
-        },
-        change: OutlineChange::EditFeaturePerimeter {
-            feature_id: ENVELOPE.into(),
-            points: vec![
-                Vec2 { x: -10.0, y: -10.0 },
-                Vec2 { x: 30.0, y: -10.0 },
-                Vec2 { x: 30.0, y: 10.0 },
-                Vec2 { x: -10.0, y: 10.0 },
-            ],
-        },
-        seed: 40,
-        reviewed: Some(reviewed.clone()),
-    };
-    let accepted = document(&mut engine);
-    assert_eq!(
-        evaluate(&accepted, &pending).unwrap(),
-        OutlineEditDisposition::Changed,
-        "the reviewed linked version still resolves to what was reviewed"
-    );
+fn reviewed_linked_version_edit_retires_only_when_its_source_changes_or_loses_parts() {
+    for remove_part in [false, true] {
+        let (mut engine, opened) = open((14.0, 0.0));
+        let created = create_refined(&mut engine, opened.revision);
+        let mut base_revision = created.revision;
+        let pending = if remove_part {
+            let reviewed = created
+                .board_outline_scenes
+                .iter()
+                .find(|scene| scene.board_id == "board")
+                .unwrap()
+                .source_contours
+                .clone();
+            OutlineEdit {
+                target: OutlineEditTarget::Version {
+                    board_id: "board".into(),
+                    version_id: "refined".into(),
+                },
+                change: OutlineChange::AddFeature {
+                    feature: OutlineFeature::Polygon {
+                        id: "queued-drawing".into(),
+                        points: vec![
+                            Vec2 { x: 40.0, y: 40.0 },
+                            Vec2 { x: 50.0, y: 40.0 },
+                            Vec2 { x: 50.0, y: 50.0 },
+                        ],
+                        anchor_part_id: None,
+                        operation: Operation::Add,
+                    },
+                },
+                seed: 42,
+                reviewed: Some(reviewed),
+            }
+        } else {
+            // Authored version-local geometry: the reviewed projection is this version's own
+            // resolved shape, which now differs from the board's generated source.
+            let authored = edit(
+                &mut engine,
+                created.revision,
+                serde_json::json!({
+                    "target": { "kind": "version", "boardId": "board", "versionId": "refined" },
+                    "change": { "add-feature": { "feature": {
+                        "kind": "polygon", "id": "cutout-1",
+                        "points": [
+                            { "x": -3.0, "y": -3.0 }, { "x": 3.0, "y": -3.0 },
+                            { "x": 3.0, "y": 3.0 }, { "x": -3.0, "y": 3.0 }
+                        ],
+                        "operation": "subtract"
+                    } } },
+                    "seed": 43
+                }),
+            );
+            let reviewed = authored
+                .board_outline_scenes
+                .iter()
+                .find(|scene| scene.board_id == "board")
+                .unwrap()
+                .source_contours
+                .clone();
+            assert!(
+                reviewed.iter().any(|contour| contour.hole),
+                "the reviewed projection carries the authored cutout"
+            );
+            // Another board's settings edit does not retire it.
+            let unrelated = edit(
+                &mut engine,
+                authored.revision,
+                serde_json::json!({
+                    "target": { "kind": "board", "boardId": "spare" },
+                    "change": { "set-margin": { "margin": 4.0 } },
+                    "seed": 41
+                }),
+            );
+            base_revision = unrelated.revision;
+            OutlineEdit {
+                target: OutlineEditTarget::Version {
+                    board_id: "board".into(),
+                    version_id: "refined".into(),
+                },
+                change: OutlineChange::EditFeaturePerimeter {
+                    feature_id: ENVELOPE.into(),
+                    points: vec![
+                        Vec2 { x: -10.0, y: -10.0 },
+                        Vec2 { x: 30.0, y: -10.0 },
+                        Vec2 { x: 30.0, y: 10.0 },
+                        Vec2 { x: -10.0, y: 10.0 },
+                    ],
+                },
+                seed: 40,
+                reviewed: Some(reviewed),
+            }
+        };
 
-    // Another board's settings edit and a metadata-only rename do not retire it.
-    let unrelated = edit(
-        &mut engine,
-        authored.revision,
-        serde_json::json!({
-            "target": { "kind": "board", "boardId": "spare" },
-            "change": { "set-margin": { "margin": 4.0 } },
-            "seed": 41
-        }),
-    );
-    let accepted = document(&mut engine);
-    assert_eq!(
-        evaluate(&accepted, &pending).unwrap(),
-        OutlineEditDisposition::Changed
-    );
-
-    // A relevant component move changes the linked version's resolved source.
-    raw_edit(
-        &mut engine,
-        unrelated.revision,
-        serde_json::json!({
-            "kind": "move-parts",
-            "positions": [{ "id": "b", "at": { "x": 22.0, "y": 0.0 } }]
-        }),
-    );
-    let accepted = document(&mut engine);
-    assert_eq!(
-        evaluate(&accepted, &pending).unwrap(),
-        OutlineEditDisposition::Retire,
-        "the moved source retires the queued linked-version edit"
-    );
-}
-
-/// Gap 2: removing a source component that the linked version resolves from also
-/// retires the queued edit.
-#[test]
-fn a_removed_source_component_retires_a_reviewed_linked_version_edit() {
-    let (mut engine, opened) = open((14.0, 0.0));
-    let created = create_refined(&mut engine, opened.revision);
-    let reviewed = created
-        .board_outline_scenes
-        .iter()
-        .find(|scene| scene.board_id == "board")
-        .unwrap()
-        .source_contours
-        .clone();
-    let pending = OutlineEdit {
-        target: OutlineEditTarget::Version {
-            board_id: "board".into(),
-            version_id: "refined".into(),
-        },
-        change: OutlineChange::AddFeature {
-            feature: OutlineFeature::Polygon {
-                id: "queued-drawing".into(),
-                points: vec![
-                    Vec2 { x: 40.0, y: 40.0 },
-                    Vec2 { x: 50.0, y: 40.0 },
-                    Vec2 { x: 50.0, y: 50.0 },
-                ],
-                anchor_part_id: None,
-                operation: Operation::Add,
-            },
-        },
-        seed: 42,
-        reviewed: Some(reviewed),
-    };
-    let accepted = document(&mut engine);
-    assert_eq!(
-        evaluate(&accepted, &pending).unwrap(),
-        OutlineEditDisposition::Changed
-    );
-
-    raw_edit(
-        &mut engine,
-        created.revision,
-        serde_json::json!({ "kind": "remove-parts", "ids": ["b"] }),
-    );
-    let accepted = document(&mut engine);
-    assert_eq!(
-        evaluate(&accepted, &pending).unwrap(),
-        OutlineEditDisposition::Retire
-    );
+        let accepted = document(&mut engine);
+        assert_eq!(
+            evaluate(&accepted, &pending).unwrap(),
+            OutlineEditDisposition::Changed
+        );
+        let source_edit = if remove_part {
+            serde_json::json!({ "kind": "remove-parts", "ids": ["b"] })
+        } else {
+            serde_json::json!({
+                "kind": "move-parts",
+                "positions": [{ "id": "b", "at": { "x": 22.0, "y": 0.0 } }]
+            })
+        };
+        raw_edit(&mut engine, base_revision, source_edit);
+        let accepted = document(&mut engine);
+        assert_eq!(
+            evaluate(&accepted, &pending).unwrap(),
+            OutlineEditDisposition::Retire
+        );
+    }
 }
 
 /// Gap 4: two ordinary field edits queued in order both settle in submission order with

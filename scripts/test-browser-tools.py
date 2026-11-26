@@ -2,13 +2,21 @@
 from __future__ import annotations
 
 import importlib.util
+import tempfile
 from pathlib import Path
 import unittest
 from unittest import mock
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 SPEC = importlib.util.spec_from_file_location("browser_tools", Path(__file__).with_name("browser_tools.py"))
 browser_tools = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(browser_tools)
+
+
+spec = importlib.util.spec_from_file_location('pilot', Path(__file__).with_name('model-lookup-pilot.py'))
+pilot = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pilot)
 
 
 class BrowserToolsTests(unittest.TestCase):
@@ -152,6 +160,48 @@ class BrowserToolsTests(unittest.TestCase):
             mock.call("POST", "/session/control/execute/async", {"script": "return", "args": ["arg"]}),
             mock.call("POST", "/session/control/actions", {"actions": [{"id": "mouse"}]}),
         ])
+
+
+class PilotTests(unittest.TestCase):
+    def test_exact_inventory(self):
+        good = {pilot.SUITE: [{'suite': pilot.SUITE, 'case': name, 'ok': True} for name in pilot.CASES]}
+        pilot.validate_results(good)
+        flipped = [dict(entry) for entry in good[pilot.SUITE]]
+        flipped[3].update(ok=False, error='failed')
+        bad = [None, {}, {pilot.SUITE: []}, {pilot.SUITE: good[pilot.SUITE][::-1]},
+               {pilot.SUITE: good[pilot.SUITE][:-1]}, {pilot.SUITE: flipped}, {pilot.SUITE: good[pilot.SUITE] + good[pilot.SUITE]},
+               {pilot.SUITE: [{**entry, 'ok': 1} for entry in good[pilot.SUITE]]},
+               {pilot.SUITE: [{**entry, 'error': 'hidden'} for entry in good[pilot.SUITE]]},
+               {**good, 'extra': []}]
+        for result in bad:
+            with self.subTest(result=result), self.assertRaises(RuntimeError):
+                pilot.validate_results(result)
+
+    def test_allowlisted_routes_and_driver_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source.js'
+            source.write_text('controlled source')
+            def run_page(url, suite, *, timeout):
+                self.assertEqual(suite, pilot.SUITE)
+                self.assertEqual(timeout, pilot.TIMEOUT)
+                with urlopen(url + 'model-lookup.js') as response:
+                    self.assertEqual(response.read(), b'controlled source')
+                    self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                with urlopen(url + 'model-lookup.md') as response:
+                    self.assertEqual(response.read(), (pilot.ROOT / 'docs/agents/model-lookup.md').read_bytes())
+                with urlopen(url + 'model-lookup-pilot-worker.js') as response:
+                    self.assertEqual(response.headers['Content-Security-Policy'], "default-src 'none'; script-src 'self'")
+                    self.assertTrue(response.read())
+                for path in ('missing', 'fixture/../model-lookup.js', 'model-lookup-pilot.py'):
+                    with self.subTest(path=path), self.assertRaises(HTTPError) as error:
+                        urlopen(url + path)
+                    self.assertEqual(error.exception.code, 404)
+                    error.exception.close()
+                raise RuntimeError('driver error')
+
+            with mock.patch.object(pilot.browser_tools, 'run_provider_page', side_effect=run_page), \
+                 self.assertRaisesRegex(RuntimeError, 'driver error'):
+                pilot.run(source)
 
 
 if __name__ == "__main__":

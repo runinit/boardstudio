@@ -232,7 +232,6 @@ fn escape_xml(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{PartKind, Vec2};
 
     fn definition() -> PartDefinition {
         serde_json::from_value(serde_json::json!({
@@ -276,18 +275,5 @@ mod tests {
         definition.pads[0].net_id = Some("row".into());
         let with_net = compile_authored(&definition, Side::Front).unwrap().geometry;
         assert_eq!(without_net, with_net);
-    }
-
-    #[test]
-    fn arbitrary_authored_geometry_can_be_compiled_without_generator() {
-        let mut definition = definition();
-        definition.generator = None;
-        definition.courtyard = vec![
-            Vec2 { x: -4.0, y: -4.0 },
-            Vec2 { x: 4.0, y: -4.0 },
-            Vec2 { x: 4.0, y: 4.0 },
-        ];
-        assert!(compile_authored(&definition, Side::Back).is_ok());
-        assert_eq!(PartKind::Passive, definition.kind);
     }
 }

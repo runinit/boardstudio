@@ -364,129 +364,33 @@ fn vanished_or_ineligible_targets_error() {
 
 #[test]
 fn outline_classification_covers_the_projection_changes() {
-    let pure: Vec<MechanicalChange> = vec![
-        MechanicalChange::SetBatteryEnabled(true),
-        MechanicalChange::SetClosureDrive(ScrewDrive::Torx),
-        MechanicalChange::SetClosureInsertPreset("m2-4".into()),
-        MechanicalChange::AddCriticalFit {
-            part_id: "plate".into(),
-        },
-        MechanicalChange::AddHardware {
-            part_id: "plate".into(),
-            feature_id: "feature".into(),
-        },
-        MechanicalChange::SetMethod(PlateMethod::Cnc),
-        MechanicalChange::SetMount(MechanicalMount::Gasket),
-        MechanicalChange::SetBottomStyle(MechanicalBottomStyle::Shell),
-        MechanicalChange::SetMiddleFrame(true),
-        MechanicalChange::SetIntegratedPlateFrame(true),
-        MechanicalChange::AddProcessOverride {
-            part_id: "plate".into(),
-        },
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::WallThickness,
-            value: 3.0,
-        },
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::PlateThickness,
-            value: 2.0,
-        },
-        MechanicalChange::SetStabilizerKind(MechanicalStabilizerOverride {
-            profile: None,
-            part_id: "wide".into(),
-            kind: MechanicalStabilizerKind::PcbMount,
-            units: 2.0,
-            rotation: None,
-        }),
-    ];
-    for change in pure {
-        assert!(
-            !affects_outline(&change),
-            "pure settings edit {change:?} must not rebuild outlines"
-        );
-    }
-
-    let projection: Vec<MechanicalChange> = vec![
-        MechanicalChange::Enable,
-        MechanicalChange::Disable,
-        MechanicalChange::InitializeClosures,
-        MechanicalChange::AddOpening,
-        MechanicalChange::RemoveOpening {
-            opening_id: "opening-2".into(),
-        },
-        MechanicalChange::AddOpeningVertex {
-            opening_id: "opening-2".into(),
-        },
-        MechanicalChange::RemoveOpeningVertex {
-            opening_id: "opening-2".into(),
-            vertex_id: "vertex-1".into(),
-        },
-        MechanicalChange::SetOpeningDimension {
-            opening_id: "opening-2".into(),
-            vertex_id: None,
-            field: MechanicalDimension::OpeningHeight,
-            value: 12.0,
-        },
-        MechanicalChange::AddMount {
-            collection: MechanicalMountCollection::Closure,
-        },
-        MechanicalChange::SetMountCollection {
-            collection: MechanicalMountCollection::Closure,
-            mounts: vec![],
-        },
-        MechanicalChange::SetMountDimension {
-            collection: MechanicalMountCollection::Closure,
-            mount_id: "m".into(),
-            field: MechanicalDimension::MountHoleDiameter,
-            value: 2.4,
-        },
-        MechanicalChange::SetMountPosition {
-            collection: MechanicalMountCollection::Closure,
-            mount_id: "m".into(),
-            at: Vec2 { x: 1.0, y: 2.0 },
-        },
-        MechanicalChange::SetMountKind {
-            collection: MechanicalMountCollection::Closure,
-            mount_id: "m".into(),
-            kind: MountKind::Boss,
-        },
-        MechanicalChange::RemoveMount {
-            collection: MechanicalMountCollection::Closure,
-            mount_id: "m".into(),
-        },
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::Clearance,
-            value: 0.4,
-        },
-        MechanicalChange::SetGasketSupportPlacement {
-            support_id: "s".into(),
-            anchors: vec![],
-        },
-        MechanicalChange::ResetGasketPlacement,
-        MechanicalChange::AssignSwitchProfile {
-            definition_id: "switch-mx".into(),
-            family: MechanicalSwitchFamily::Mx,
-        },
-        MechanicalChange::AssignStabilizerProfile {
-            definition_id: "stab".into(),
-            source: MechanicalBuiltinProfile::MxStab2u,
-        },
-        MechanicalChange::AssignImportedGeometryProfile {
-            definition_id: "imported".into(),
-        },
-        MechanicalChange::RemoveProfile {
-            definition_id: "switch-mx".into(),
-        },
-        MechanicalChange::SetSwitchFamily {
-            definition_id: "switch-mx".into(),
-            family: MechanicalSwitchFamily::Mx,
-        },
-    ];
-    for change in projection {
-        assert!(
-            affects_outline(&change),
-            "projection change {change:?} must rebuild outlines"
-        );
-        assert_eq!(affects_outline(&change), requires_projection(&change));
+    for (change, expected) in [
+        (MechanicalChange::SetMethod(PlateMethod::Cnc), false),
+        (
+            MechanicalChange::SetDimension {
+                field: MechanicalDimension::WallThickness,
+                value: 3.0,
+            },
+            false,
+        ),
+        (MechanicalChange::Enable, true),
+        (MechanicalChange::AddOpening, true),
+        (
+            MechanicalChange::SetDimension {
+                field: MechanicalDimension::Clearance,
+                value: 0.4,
+            },
+            true,
+        ),
+        (
+            MechanicalChange::AssignSwitchProfile {
+                definition_id: "switch-mx".into(),
+                family: MechanicalSwitchFamily::Mx,
+            },
+            true,
+        ),
+    ] {
+        assert_eq!(affects_outline(&change), expected, "{change:?}");
+        assert_eq!(requires_projection(&change), expected, "{change:?}");
     }
 }

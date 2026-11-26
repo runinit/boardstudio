@@ -168,3 +168,158 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_model::model::Board;
+
+    fn session_with_two_boards() -> Session {
+        let mut doc = ProjectDoc::empty("jobs", "Jobs");
+        for id in ["b1", "b2"] {
+            doc.boards.push(Board {
+                id: id.into(),
+                name: id.into(),
+                outline_ids: vec![],
+                part_ids: vec![],
+                net_ids: vec![],
+                thickness: 1.6,
+                traces: vec![],
+                vias: vec![],
+            });
+        }
+        let mut session = Session::new();
+        let step = session.open_document(OperationId(1), doc);
+        let save_attempt_id = step
+            .effects
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Persist {
+                    save_attempt_id, ..
+                } => Some(save_attempt_id),
+                _ => None,
+            })
+            .unwrap();
+        session.complete(Completion::Persist {
+            save_attempt_id,
+            result: SaveResult::Committed,
+        });
+        session
+    }
+
+    #[test]
+    fn stale_generation_completion_is_ignored_after_supersede_or_scope_change() {
+        let mut session = session_with_two_boards();
+        let scope1 = session.scope().unwrap();
+        let first = session.start_generation(OperationId(10), scope1.clone());
+        let first_job = first
+            .effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::RunGeneration { job_id, .. } => Some(*job_id),
+                _ => None,
+            })
+            .unwrap();
+
+        // Starting a second generation cancels and settles the first job.
+        let second = session.start_generation(OperationId(11), scope1.clone());
+        let second_job = second
+            .effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::RunGeneration { job_id, .. } => Some(*job_id),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            second
+                .effects
+                .contains(&Effect::CancelJob { job_id: first_job })
+        );
+        assert!(second.effects.contains(&Effect::Settled {
+            operation_id: OperationId(10),
+            outcome: TerminalOutcome::Cancelled,
+        }));
+
+        // Late completion for the superseded job is ignored cleanly.
+        let stale = session.complete(Completion::GenerationFinished {
+            job_id: first_job,
+            scope: scope1.clone(),
+            exact: true,
+        });
+        assert!(stale.effects.is_empty());
+        assert_eq!(
+            session.read_model().generation,
+            GenerationStatus::Preparing { job_id: second_job }
+        );
+
+        // Scope change cancels second_job; its late failure must not overwrite status/last_error.
+        session.navigate("b2".into(), None);
+        let late_fail = session.complete(Completion::GenerationFailed {
+            job_id: second_job,
+            scope: scope1,
+            reason: "boom".into(),
+            blocked: false,
+        });
+        assert!(late_fail.effects.is_empty());
+        assert_eq!(
+            session.read_model().generation,
+            GenerationStatus::Cancelled { job_id: second_job }
+        );
+        assert!(session.read_model().last_error.is_none());
+    }
+
+    #[test]
+    fn retain_export_and_complete_export_handle_supersede_and_stale_tokens() {
+        let mut session = session_with_two_boards();
+        let scope1 = session.scope().unwrap();
+        let token1 = session.read_model().accepted.as_ref().unwrap().token;
+
+        // Complete with valid token & scope settles Completed; unknown op is ignored.
+        let _ = session.start_export(OperationId(20), scope1.clone());
+        let done = session.complete(Completion::Export {
+            operation_id: OperationId(20),
+            result: Ok((token1, scope1.clone())),
+        });
+        assert!(done.effects.contains(&Effect::Settled {
+            operation_id: OperationId(20),
+            outcome: TerminalOutcome::Completed,
+        }));
+        assert!(
+            session
+                .complete(Completion::Export {
+                    operation_id: OperationId(999),
+                    result: Ok((token1, scope1.clone())),
+                })
+                .effects
+                .is_empty()
+        );
+
+        // retain_export(Some(retained)) cancels only non-retained exports in order.
+        let _ = session.start_export(OperationId(21), scope1.clone());
+        let _ = session.start_export(OperationId(22), scope1.clone());
+        let mut effects = Vec::new();
+        session.retain_export(Some(OperationId(22)), &mut effects);
+        assert_eq!(
+            effects,
+            vec![
+                Effect::CancelExport {
+                    operation_id: OperationId(21),
+                },
+                Effect::Settled {
+                    operation_id: OperationId(21),
+                    outcome: TerminalOutcome::Cancelled,
+                },
+            ]
+        );
+        // Completing the retained export with a stale token settles Cancelled.
+        let stale = session.complete(Completion::Export {
+            operation_id: OperationId(22),
+            result: Ok((SnapshotToken(token1.0 + 99), scope1)),
+        });
+        assert!(stale.effects.contains(&Effect::Settled {
+            operation_id: OperationId(22),
+            outcome: TerminalOutcome::Cancelled,
+        }));
+    }
+}

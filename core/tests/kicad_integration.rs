@@ -359,18 +359,49 @@ fn retained_source(source: &str, id: &str) -> Value {
 }
 
 #[test]
-fn native_source_import_preserves_rotated_pads_and_external_model_references() {
+fn native_source_import_retains_extended_pad_and_courtyard_features() {
     let source = switch_source();
-    let rotated = source.replace("(at -3 0)", "(at -3 0 45)");
-    assert_eq!(retained_source(&rotated, "rotated"), json!(rotated));
-
-    let model = re(r"\n  \)\s*$")
-        .replace(
-            &source,
-            "\n    (model \"${KIPRJMOD}/models/switch.step\")\n  )",
-        )
-        .into_owned();
-    assert_eq!(retained_source(&model, "model"), json!(model));
+    let cases = [
+        ("rotated", source.replace("(at -3 0)", "(at -3 0 45)")),
+        (
+            "model",
+            re(r"\n  \)\s*$")
+                .replace(
+                    &source,
+                    "\n    (model \"${KIPRJMOD}/models/switch.step\")\n  )",
+                )
+                .into_owned(),
+        ),
+        ("broken", source.replacen("(end 7 7)", "(end 8 7)", 1)),
+        (
+            "arc",
+            re(r"\n  \)\s*$")
+                .replace(
+                    &source,
+                    "\n    (fp_arc (start 0 0) (mid 1 1) (end 2 0) (layer \"F.CrtYd\"))\n  )",
+                )
+                .into_owned(),
+        ),
+        (
+            "oval-drill",
+            source.replacen("(drill 0.9)", "(drill oval 0.9 1.1)", 1),
+        ),
+        (
+            "back-layers",
+            source.replacen(
+                "(layers \"*.Cu\" \"*.Mask\")",
+                "(layers \"B.Cu\" \"B.Mask\")",
+                1,
+            ),
+        ),
+        (
+            "mask-margin",
+            source.replacen("(drill 0.9)", "(drill 0.9) (solder_mask_margin 0.2)", 1),
+        ),
+    ];
+    for (id, modified) in cases {
+        assert_eq!(retained_source(&modified, id), json!(modified), "{id}");
+    }
 }
 
 #[test]
@@ -415,39 +446,8 @@ fn imports_shuffled_courtyard_lines_by_connected_endpoints() {
 }
 
 #[test]
-fn native_import_preserves_disconnected_and_curved_courtyard_source_with_diagnostics() {
-    let source = switch_source();
-    let broken = source.replacen("(end 7 7)", "(end 8 7)", 1);
-    assert_eq!(retained_source(&broken, "broken"), json!(broken));
-
-    let arc = re(r"\n  \)\s*$")
-        .replace(
-            &source,
-            "\n    (fp_arc (start 0 0) (mid 1 1) (end 2 0) (layer \"F.CrtYd\"))\n  )",
-        )
-        .into_owned();
-    assert_eq!(retained_source(&arc, "arc"), json!(arc));
-}
-
-#[test]
 fn rejects_a_truncated_footprint_without_hanging() {
     assert!(import_footprint("(footprint \"broken\"", "broken").is_err());
-}
-
-#[test]
-fn native_import_preserves_pad_features_beyond_the_static_preview_projection() {
-    let source = switch_source();
-    for modified in [
-        source.replacen("(drill 0.9)", "(drill oval 0.9 1.1)", 1),
-        source.replacen(
-            "(layers \"*.Cu\" \"*.Mask\")",
-            "(layers \"B.Cu\" \"B.Mask\")",
-            1,
-        ),
-        source.replacen("(drill 0.9)", "(drill 0.9) (solder_mask_margin 0.2)", 1),
-    ] {
-        assert_eq!(retained_source(&modified, "preserved"), json!(modified));
-    }
 }
 
 #[test]

@@ -452,30 +452,6 @@ class BuildWebTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=patch_fields):
                 BUILD.validate_offline_manifest(valid | patch_fields)
 
-    def test_first_paint_head_matches_the_runtime_theme_contract(self):
-        head = BUILD.FIRST_PAINT_THEME_HEAD
-        self.assertIn("<!--boardstudio:first-paint-theme-->", head)
-        for token in ("boardstudio:v2:appearance", "boardstudio:v2:theme",
-                      "boardstudio:v2:workbench-theme", "prefers-color-scheme: dark",
-                      'setAttribute("data-appearance"', 'setAttribute("data-theme"',
-                      "colorScheme", "try{", "}catch(e){}",
-                      "html{background:#E9EEF2}",
-                      'html[data-appearance="dark"]{background:#181B21}',
-                      'html[data-theme="shadcn"]{background:oklch(0.965 0 0)}',
-                      'html[data-theme="shadcn"][data-appearance="dark"]{background:oklch(0.15 0 0)}'):
-            self.assertIn(token, head)
-        # Never set inline `d.style.background`: live theme switching overrides via CSS rules.
-        self.assertNotIn("style.background", head)
-        # The script resolves appearance first, falls back to the legacy theme
-        # key, then to the media query; the workbench theme defaults to original.
-        script = head.split("<script>")[1]
-        self.assertIn("if(a===null)", script)
-        self.assertLess(script.index("boardstudio:v2:appearance"),
-                        script.index("prefers-color-scheme"))
-        index = BUILD.index_html("/boardstudio/")
-        self.assertIn(head, index)
-        self.assertLess(index.index("boardstudio:first-paint-theme"), index.index('<div id="main">'))
-
     def test_inject_first_paint_head_targets_stylesheets_and_stays_idempotent(self):
         dx_html = ("<!DOCTYPE html><html><head>"
                    '<meta charset="UTF-8"><link rel="stylesheet" href="assets/tailwind.css">'

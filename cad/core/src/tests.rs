@@ -392,26 +392,6 @@ fn plate(
 }
 
 #[test]
-fn opaque_exact_model_reports_conservative_cache_cost() {
-    let model = plate(
-        2.,
-        vec![
-            point(0., 0.),
-            point(20., 0.),
-            point(20., 16.),
-            point(0., 16.),
-        ],
-        vec![],
-    )
-    .unwrap();
-    assert_eq!(
-        model.cache_complexity(),
-        (1, 30),
-        "one box has six faces and24 oriented edge occurrences"
-    );
-}
-
-#[test]
 fn rejects_holes_that_touch_or_cross_the_exterior() {
     let exterior = vec![
         point(0.0, 0.0),

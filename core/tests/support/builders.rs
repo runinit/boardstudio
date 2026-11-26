@@ -2,9 +2,10 @@
 
 use boardstudio_core::CoreEngine;
 use boardstudio_core::model::{
-    Constraint, EditOperation, MatrixAssembly, MatrixCell, MechanicalCriticalFit,
-    MechanicalHardwareSpecification, MechanicalOpening, MechanicalOpeningVertex, Mount, MountKind,
-    Operation, OutlineFeature, Position, ProjectDoc, Vec2,
+    ColumnLayout, Constraint, EditOperation, Matrix, MatrixAssembly, MatrixCell,
+    MechanicalCriticalFit, MechanicalHardwareSpecification, MechanicalOpening,
+    MechanicalOpeningVertex, Mount, MountKind, Operation, OutlineFeature, Position, ProjectDoc,
+    RowLayout, SceneDelta, Vec2,
 };
 use serde_json::{Value, json};
 
@@ -302,4 +303,130 @@ pub(crate) fn layout_record(matrix_ids: &[&str]) -> Value {
 pub(crate) fn unconstrained(mut document: Value) -> Value {
     document["constraints"] = json!([]);
     document
+}
+
+/// Resize `matrix.column_layout` to hold `values`, reset every record's field, then assign `values`.
+pub(crate) fn set_column_layout<T>(
+    matrix: &mut Matrix,
+    values: Vec<T>,
+    reset: fn(&mut ColumnLayout),
+    set: fn(&mut ColumnLayout, T),
+) {
+    matrix.column_layout.resize_with(
+        values.len().max(matrix.column_layout.len()),
+        Default::default,
+    );
+    for record in &mut matrix.column_layout {
+        reset(record);
+    }
+    for (record, value) in matrix.column_layout.iter_mut().zip(values) {
+        set(record, value);
+    }
+}
+
+/// Resize `matrix.row_layout` to hold `values`, reset every record's field, then assign `values`.
+pub(crate) fn set_row_layout<T>(
+    matrix: &mut Matrix,
+    values: Vec<T>,
+    reset: fn(&mut RowLayout),
+    set: fn(&mut RowLayout, T),
+) {
+    matrix
+        .row_layout
+        .resize_with(values.len().max(matrix.row_layout.len()), Default::default);
+    for record in &mut matrix.row_layout {
+        reset(record);
+    }
+    for (record, value) in matrix.row_layout.iter_mut().zip(values) {
+        set(record, value);
+    }
+}
+
+pub(crate) fn set_column_splay(matrix: &mut Matrix, values: Vec<f64>) {
+    set_column_layout(matrix, values, |r| r.splay = 0.0, |r, v| r.splay = v);
+}
+
+pub(crate) fn set_column_stagger(matrix: &mut Matrix, values: Vec<f64>) {
+    set_column_layout(matrix, values, |r| r.stagger = 0.0, |r, v| r.stagger = v);
+}
+
+pub(crate) fn set_column_offsets(matrix: &mut Matrix, values: Vec<Vec2>) {
+    set_column_layout(
+        matrix,
+        values,
+        |r| r.offset = Vec2::default(),
+        |r, v| r.offset = v,
+    );
+}
+
+pub(crate) fn set_column_splay_origins(matrix: &mut Matrix, values: Vec<Option<Vec2>>) {
+    let resolved: Vec<Vec2> = values.into_iter().map(|v| v.unwrap_or_default()).collect();
+    set_column_layout(
+        matrix,
+        resolved,
+        |r| r.splay_origin = Vec2::default(),
+        |r, v| r.splay_origin = v,
+    );
+}
+
+pub(crate) fn set_row_offsets(matrix: &mut Matrix, values: Vec<Vec2>) {
+    set_row_layout(
+        matrix,
+        values,
+        |r| r.offset = Vec2::default(),
+        |r, v| r.offset = v,
+    );
+}
+
+/// Shared 1x1 matrix fixture with diode (follows), led (authored), and sensor (constrained) companions.
+pub(crate) fn companion_fixture() -> (CoreEngine, SceneDelta, ProjectDoc) {
+    use super::{commit_edit, open_engine};
+    use crate::support::fixture;
+
+    let mut doc = ProjectDoc::empty("companions", "Companions");
+    doc.definitions = fixture::companion_definitions();
+    doc.parts.push(fixture::part("anchor", "switch", "ANCHOR"));
+    let (mut engine, _, doc) = open_engine(doc);
+    let mut matrix = fixture::matrix("main", 1, 1);
+    matrix.cells = vec![MatrixCell {
+        assemblies: vec![
+            MatrixAssembly {
+                id: "diode".into(),
+                definition_id: "diode".into(),
+                offset: Vec2 { x: 2.0, y: 5.0 },
+                rotation: None,
+                side: None,
+            },
+            MatrixAssembly {
+                id: "led".into(),
+                definition_id: "led".into(),
+                offset: Vec2 { x: -3.0, y: 6.0 },
+                rotation: None,
+                side: None,
+            },
+            MatrixAssembly {
+                id: "sensor".into(),
+                definition_id: "sensor".into(),
+                offset: Vec2 { x: 1.0, y: -4.0 },
+                rotation: None,
+                side: None,
+            },
+        ],
+        ..fixture::cell(0, 0)
+    }];
+    let (_, mut doc) = commit_edit(&mut engine, &doc, fixture::set_matrix(matrix));
+    doc.constraints.push(Constraint::Offset {
+        id: "sensor-anchor".into(),
+        source_part_id: "anchor".into(),
+        target_part_id: "matrix/main/r0c0/sensor".into(),
+        offset: Vec2 { x: 1.0, y: -4.0 },
+        rotation: 0.0,
+    });
+    let (mut engine, _, doc) = open_engine(doc);
+    let (scene, doc) = commit_edit(
+        &mut engine,
+        &doc,
+        move_key("matrix/main/r0c0/led", -10.0, 8.0),
+    );
+    (engine, scene, doc)
 }

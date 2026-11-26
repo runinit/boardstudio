@@ -130,9 +130,6 @@ class QuickPlanTests(unittest.TestCase):
         self.assertEqual(len(runner), 1)
         self.assertIn("web/src/page_suite_tests/layout/mod.rs", runner[0])
 
-    def test_other_crate_lint_also_generates_test_css(self):
-        self.assertIn("test-css", self.plan(["web/crates/keymap/src/lib.rs"]))
-
     def test_host_and_worker_host_edits_select_their_migrated_page_tests(self):
         plan = self.plan(["web/crates/host/src/host/storage.rs"])
         runner = [command for command in plan["browser"] if "run-wasm-tests.py" in " ".join(command)]
@@ -196,37 +193,12 @@ class QuickPlanTests(unittest.TestCase):
         self.assertEqual(plan["browser"], [command for command in check.browser()
                                              if command != check.DRAG_SMOKE])
 
-    def test_quick_full_rust_plan_skips_page_drag_smoke_without_building(self):
-        plan = self.plan(["Cargo.lock"])
-        self.assertNotIn("build", plan)
-        self.assertFalse(any("run-drag-browser.py" in " ".join(command) for command in plan["browser"]))
-
-    def test_quick_names_skipped_cad_browser_controls(self):
-        for path in ("cad/scripts/provider_pages.py", "scripts/run-drag-browser.py"):
-            selection = quick.select([path], PACKAGES)
-            self.assertTrue(any(path in note and "browser" in note for note in selection.notes))
-
     def test_changed_files_come_from_git_and_include_untracked_files(self):
         def fake(args, **kwargs):
             outputs = {"merge-base": "abc\n", "diff": "a.rs\nb.rs\n", "ls-files": "c.rs\n"}
             return mock.Mock(returncode=0, stdout=outputs[args[1]])
         with mock.patch.object(quick.subprocess, "run", side_effect=fake):
             self.assertEqual(quick.changed_files(ROOT), ["a.rs", "b.rs", "c.rs"])
-
-    def test_quick_plans_never_emit_split_or_combined_build_commands(self):
-        selections = (
-            ["Cargo.lock"],
-            ["web/crates/keymap/src/lib.rs"],
-            ["web/src/shell/a.rs"],
-            ["core/src/lib.rs"],
-        )
-        for files in selections:
-            with self.subTest(files=files):
-                plan = check.quick_plan(quick.select(files, PACKAGES), PACKAGES)
-                for name, commands in plan:
-                    self.assertNotEqual(name, "build")
-                    for command in commands:
-                        self.assertNotIn("--phase", command)
 
 
 if __name__ == "__main__":

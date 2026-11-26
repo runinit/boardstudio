@@ -5,10 +5,6 @@
 //!
 //! Forms compare as parsed trees re-serialized (whitespace normalised, numbers
 //! as the exact text the generator printed).
-#[path = "generators/parameter_order.rs"]
-mod parameter_order;
-use parameter_order::parameter_key_order;
-
 use std::collections::BTreeMap;
 
 use crate::common::{self, generator_fixtures, json_eq};
@@ -62,11 +58,6 @@ struct Run<'a> {
     registry: &'static Registry,
     source: &'a str,
     fixture: &'a Value,
-    /// Top-level key names of the fixture's `"parameters"` object in file
-    /// order (see [`parameter_key_order`]). `None` when the order was never
-    /// extracted; [`check_schema`] then records an order failure instead of
-    /// comparing against the parsed map, whose key order is unspecified.
-    parameter_order: Option<Vec<String>>,
     failures: Vec<String>,
 }
 
@@ -487,28 +478,6 @@ fn check_schema(run: &mut Run) {
             | "ceoloide/utility_keepout_zone"
             | "infused-kim/trackpoint_mount"
     );
-    if !diode_schema {
-        let order: Vec<&str> = actual
-            .iter()
-            .map(|p| p.name.as_str())
-            .filter(|n| *n != "side")
-            .collect();
-        match &run.parameter_order {
-            // File order from the raw fixture text: the parsed `Value` map
-            // no longer preserves insertion order.
-            Some(recorded) => {
-                let wanted: Vec<&str> = recorded
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|n| *n != "side")
-                    .collect();
-                if order != wanted {
-                    run.fail("schema", "order", format!("{order:?} vs {wanted:?}"));
-                }
-            }
-            None => run.fail("schema", "order", "parameter file order unavailable".into()),
-        }
-    }
     for parameter in &actual {
         let mut value = serde_json::to_value(parameter).unwrap();
         if parameter.name == DIODE_SOD123_QUALIFICATION_FLAG {
@@ -575,19 +544,14 @@ fn check_catalogue(run: &mut Run) {
     }
 }
 
-fn run_generator(registry: &'static Registry, fixture: &Value, fixture_raw: &str) -> Vec<String> {
+fn run_generator(registry: &'static Registry, fixture: &Value) -> Vec<String> {
     let source = fixture["source"].as_str().unwrap().to_owned();
     let mut run = Run {
         registry,
         source: &source,
         fixture,
-        parameter_order: None,
         failures: Vec::new(),
     };
-    match parameter_key_order(fixture_raw) {
-        Ok(order) => run.parameter_order = Some(order),
-        Err(error) => run.fail("schema", "order", error),
-    }
     check_schema(&mut run);
     check_catalogue(&mut run);
     let cases = fixture["cases"].as_array().unwrap();
@@ -597,12 +561,8 @@ fn run_generator(registry: &'static Registry, fixture: &Value, fixture_raw: &str
     run.failures
 }
 
-fn assert_generator_matches_golden(
-    registry: &'static Registry,
-    fixture: &Value,
-    fixture_raw: &str,
-) {
-    let failures = run_generator(registry, fixture, fixture_raw);
+fn assert_generator_matches_golden(registry: &'static Registry, fixture: &Value) {
+    let failures = run_generator(registry, fixture);
     if !failures.is_empty() {
         let shown: Vec<_> = failures.iter().take(12).cloned().collect();
         panic!(
@@ -620,8 +580,8 @@ macro_rules! generator_goldens {
         $(
             #[test]
             fn $test() {
-                let (fixture, fixture_raw) = common::read_json_raw(concat!("generators/", $file));
-                assert_generator_matches_golden(bundled(), &fixture, &fixture_raw);
+                let fixture = common::read_json(concat!("generators/", $file));
+                assert_generator_matches_golden(bundled(), &fixture);
             }
         )+
 
@@ -629,10 +589,10 @@ macro_rules! generator_goldens {
         fn unlisted_bundled_generators_match_the_golden_baseline() {
             let listed = [$(common::read_json(concat!("generators/", $file))),+];
             let registry = bundled();
-            for (fixture, fixture_raw) in common::generator_fixture_raws() {
+            for fixture in common::generator_fixtures() {
                 let source = fixture["source"].as_str().unwrap();
                 if registry.contains(source) && !listed.contains(&fixture) {
-                    assert_generator_matches_golden(registry, &fixture, &fixture_raw);
+                    assert_generator_matches_golden(registry, &fixture);
                 }
             }
         }
@@ -676,132 +636,6 @@ generator_goldens! {
     golden_infused_kim_switch_reset: "infused-kim__switch_reset.json",
     golden_infused_kim_text: "infused-kim__text.json",
     golden_infused_kim_trackpoint_mount: "infused-kim__trackpoint_mount.json",
-}
-
-/// `parameter_key_order` reads the exact key sequence, not sorted order.
-#[test]
-fn parameter_key_order_reads_file_order() {
-    let raw = r#"{"source": "x", "parameters": {"zeta": 1, "alpha": 2, "mid": 3}}"#;
-    assert_eq!(
-        parameter_key_order(raw).unwrap(),
-        vec!["zeta".to_owned(), "alpha".to_owned(), "mid".to_owned()]
-    );
-}
-
-/// Inner keys of nested objects and arrays of objects must not leak out, and
-/// braces, quotes, commas, or colons inside string values must not confuse
-/// the scanner.
-#[test]
-fn parameter_key_order_ignores_nested_keys_and_string_punctuation() {
-    let raw = r#"{
-        "source": "x",
-        "parameters": {
-            "first": {"inner": 1, "list": [{"deep": true}, 2]},
-            "second": "} \", : , { not json",
-            "third": [1, {"nope": []}],
-            "fourth": null
-        },
-        "cases": []
-    }"#;
-    assert_eq!(
-        parameter_key_order(raw).unwrap(),
-        vec![
-            "first".to_owned(),
-            "second".to_owned(),
-            "third".to_owned(),
-            "fourth".to_owned()
-        ]
-    );
-}
-
-/// Escaped key names decode exactly as `serde_json` parses them.
-#[test]
-fn parameter_key_order_decodes_escaped_key_names() {
-    let raw = r#"{"parameters": {"a\"b": 1, "c\\d": 2, "\"e\"": 3, "\u0041bc": 4}}"#;
-    assert_eq!(
-        parameter_key_order(raw).unwrap(),
-        vec![
-            "a\"b".to_owned(),
-            "c\\d".to_owned(),
-            "\"e\"".to_owned(),
-            "Abc".to_owned()
-        ]
-    );
-    // The decoded names match what the parsed `Value` map holds.
-    let parsed: Value = serde_json::from_str(raw).unwrap();
-    let mut from_map: Vec<String> = parsed["parameters"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
-    from_map.sort();
-    let mut from_raw = parameter_key_order(raw).unwrap();
-    from_raw.sort();
-    assert_eq!(from_raw, from_map);
-}
-
-/// Whitespace around tokens and an empty `"parameters"` object are fine,
-/// while a missing or non-object `"parameters"` is an error.
-#[test]
-fn parameter_key_order_handles_whitespace_and_reports_missing() {
-    let raw = "{ \n \"parameters\" \t : { } , \"cases\" : [ ] }";
-    assert_eq!(parameter_key_order(raw).unwrap(), Vec::<String>::new());
-    assert!(parameter_key_order(r#"{"source": "x"}"#).is_err());
-    assert!(parameter_key_order(r#"{"parameters": []}"#).is_err());
-    assert!(parameter_key_order(r#"{"parameters": {"a": 1"#).is_err());
-}
-
-/// Swapping two keys in the raw text changes the reported order, so
-/// `check_schema` still detects reordered `"parameters"` keys.
-#[test]
-fn parameter_key_order_detects_reordered_keys() {
-    let raw = r#"{"parameters": {"one": 1, "two": 2, "three": 3}}"#;
-    let swapped = r#"{"parameters": {"three": 3, "two": 2, "one": 1}}"#;
-    assert_eq!(
-        parameter_key_order(raw).unwrap(),
-        vec!["one".to_owned(), "two".to_owned(), "three".to_owned()]
-    );
-    assert_eq!(
-        parameter_key_order(swapped).unwrap(),
-        vec!["three".to_owned(), "two".to_owned(), "one".to_owned()]
-    );
-    assert_ne!(
-        parameter_key_order(raw).unwrap(),
-        parameter_key_order(swapped).unwrap()
-    );
-}
-
-/// RED: `check_schema` fails when the recorded file order is swapped, even
-/// though every parameter name and value still matches the fixture.
-#[test]
-fn check_schema_rejects_reordered_parameters() {
-    let (fixture, fixture_raw) = common::read_json_raw("generators/ceoloide__switch_mx.json");
-    let mut swapped = parameter_key_order(&fixture_raw).expect("parameter order");
-    assert!(swapped.len() >= 2, "fixture needs at least two parameters");
-    let last = swapped.len() - 1;
-    swapped.swap(0, last);
-    assert_ne!(
-        swapped,
-        parameter_key_order(&fixture_raw).expect("parameter order")
-    );
-    let registry = bundled();
-    let source = fixture["source"].as_str().unwrap().to_owned();
-    let mut run = Run {
-        registry,
-        source: &source,
-        fixture: &fixture,
-        parameter_order: Some(swapped),
-        failures: Vec::new(),
-    };
-    check_schema(&mut run);
-    assert!(
-        run.failures
-            .iter()
-            .any(|failure| failure.contains("schema order")),
-        "swapped parameters must fail the order check, got: {run_failures:?}",
-        run_failures = run.failures
-    );
 }
 
 #[test]

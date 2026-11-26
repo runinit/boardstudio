@@ -42,10 +42,12 @@ TOOLING_TESTS = (
     "scripts/test-mutation-check.py", "scripts/test-run-wasm-tests.py",
     "scripts/test-stage-ergogen-models.py", "scripts/test-dev-web.py",
     "scripts/test-build-web.py", "scripts/test-build-patched-wasm-bindgen.py",
-    "scripts/test-bump-chrome-for-testing.py", "scripts/test-chrome-for-testing.py",
+    "scripts/test-chrome-for-testing.py",
     "scripts/test-check-native-tests.py", "scripts/test-verify-no-node.py",
-    "scripts/test-catalogue-tools.py", "scripts/test-run-drag-browser.py",
+    "scripts/test-run-drag-browser.py",
     "scripts/test-serve-web.py",
+    "scripts/ergogen-parity/test_sandbox_entry.py",
+    "scripts/ergogen-parity/test_sandbox_output.py",
 )
 KICAD_PARTS_TEST = [PY, "scripts/test-import-kicad-parts.py"]
 CAD_TEST = [PY, "cad/scripts/test-cad.py"]
@@ -125,7 +127,7 @@ STEPS: dict[str, tuple[bool, list[Command]]] = {
     ]),
     "tooling": (True, [[PY, "-B", "scripts/ergogen-parity/test_generate.py", "--hermetic"],
                        [PY, "-B", "cad/scripts/test-provider-pages.py", "--hermetic"],
-                       [PY, "-B", "cad/scripts/test-cad-provider-gate.py"], *[
+                       *[
         [PY, "-B", script]
         for script in TOOLING_TESTS]]),
     # The routine build skips wasm-opt and the optimized Dioxus build; `release` keeps both.
@@ -139,7 +141,11 @@ STEPS: dict[str, tuple[bool, list[Command]]] = {
     "security": (False, [[PY, "-B", "scripts/security-audit.test.py"], [PY, "scripts/security-audit.py"]]),
     # Fails while any .board-*, .m1-* selector or --wb-* variable remains (the final merge gate).
     "old-css": (False, [[PY, "scripts/check-old-css.py", "--strict"]]),
-    "deny": (False, [["cargo", "deny", "--locked", "check", "licenses", "bans", "sources"]]),
+    "deny": (False, [
+        ["cargo", "deny", "--locked", "check", "licenses", "bans", "sources"],
+        ["cargo", "deny", "--manifest-path", "cad/Cargo.toml", "--config", "cad/deny.toml",
+         "--locked", "check", "licenses", "bans", "sources"],
+    ]),
     "precommit": (False, typecheck()),
 }
 DEFAULT = tuple(name for name, (included, _) in STEPS.items() if included)

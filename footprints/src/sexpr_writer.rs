@@ -783,7 +783,6 @@ pub(crate) fn side_layer(side: &str, suffix: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sexpr::parse_forms;
 
     #[test]
     fn write_quoted_matches_serde_json() {
@@ -798,17 +797,5 @@ mod tests {
             write_quoted(&mut buf, s);
             assert_eq!(buf, serde_json::to_string(s).unwrap());
         }
-    }
-
-    #[test]
-    fn draw_and_styles_parse_cleanly() {
-        let mut w = SexprWriter::kicad7(512, 90.0);
-        w.raw("(footprint").quoted("test")
-            .draw("F.SilkS", "0.12", "0 1 2 -3.5; A 1 2 3 4 5 6; K 0 0 1 1 90; CN 0 0 1 0; RN -1 -2 1 2; PS 0 0 1 0 1 1; @F.Fab 0.1; -1 0 1 0")
-            .style(StrokeStyle::StrokeLayer).draw_mx("B.SilkS", "0.15", "1 2 3 4; P 0 0 1 0 1 1")
-            .tht("1", "oval", [0.0, 0.0], [1.2, 1.8], Drill::Oval(0.7, 1.0), None)
-            .model_kicad("${KIPRJMOD}/m.step", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.0, 0.0, 180.0])
-            .close();
-        assert_eq!(parse_forms(&w.finish()).unwrap().len(), 1);
     }
 }

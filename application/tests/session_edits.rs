@@ -1,136 +1,27 @@
+mod common;
+
 use boardstudio_application::{
-    CommandOutcome, CommitOutcome, Completion, DirtySlices, Durability, EditResolver, Effect,
-    ExportCommitOutcome, ExportCommitRequest, GenerationStatus, MatrixCellSelection, OperationId,
-    Resolution, SaveAttemptId, SaveResult, SelectionMode, Session, SessionStep, SnapshotToken,
-    TerminalOutcome,
+    CommitOutcome, DirtySlices, Durability, Effect, ExportCommitOutcome, ExportCommitRequest,
+    GenerationStatus, MatrixCellSelection, OperationId, Resolution, SaveResult, SelectionMode,
+    Session, SnapshotToken, TerminalOutcome,
 };
 use boardstudio_core::model::{Position, ProjectDoc, Vec2};
 use boardstudio_model::electrical::{ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::EditOperation;
-use serde_json::json;
-use std::collections::{BTreeMap, VecDeque};
-
-fn assert_no_settled<T>(outcome: &CommandOutcome<T>) {
-    assert!(
-        outcome
-            .effects
-            .iter()
-            .all(|effect| !matches!(effect, Effect::Settled { .. })),
-        "sync commands must not emit Settled, got {:?}",
-        outcome.effects
-    );
-}
-
-fn persist_ids(effects: &[Effect]) -> Vec<SaveAttemptId> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Persist {
-                save_attempt_id, ..
-            } => Some(*save_attempt_id),
-            _ => None,
-        })
-        .collect()
-}
-
-fn open(session: &mut Session, id: u64, document: ProjectDoc) -> SessionStep {
-    let opening = session.open_document(OperationId(id), document);
-    assert!(
-        opening.dirty.is_empty(),
-        "scheduling an open touches no ReadModel slice, got {:?}",
-        opening.dirty
-    );
-    let saves = persist_ids(&opening.effects);
-    assert_eq!(saves.len(), 1, "opening schedules one persistence write");
-    let opened = session.complete(Completion::Persist {
-        save_attempt_id: saves[0],
-        result: SaveResult::Committed,
-    });
-    assert!(opened.effects.contains(&Effect::Settled {
-        operation_id: OperationId(id),
-        outcome: TerminalOutcome::Completed,
-    }));
-    opened
-}
-
-fn document(session: &Session) -> &ProjectDoc {
-    &session.read_model().accepted.as_ref().unwrap().document
-}
-
-fn rename(session: &mut Session, name: &str) -> CommandOutcome<CommitOutcome> {
-    let resolver = EditResolver::rename_project("rename", name.to_string());
-    session.commit_edit("rename", |accepted| resolver.resolve(accepted))
-}
-
-fn drain_saves(session: &mut Session, effects: Vec<Effect>, save: SaveResult) -> Vec<SessionStep> {
-    let mut pending = VecDeque::from(effects);
-    let mut steps = Vec::new();
-    while let Some(effect) = pending.pop_front() {
-        if let Effect::Persist {
-            save_attempt_id, ..
-        } = effect
-        {
-            let step = session.complete(Completion::Persist {
-                save_attempt_id,
-                result: save.clone(),
-            });
-            pending.extend(step.effects.clone());
-            steps.push(step);
-        }
-    }
-    steps
-}
-
-fn scheduled_save(effects: &[Effect]) -> (SaveAttemptId, &ProjectDoc) {
-    effects
-        .iter()
-        .find_map(|effect| match effect {
-            Effect::Persist {
-                save_attempt_id,
-                document,
-            } => Some((*save_attempt_id, document.as_ref())),
-            _ => None,
-        })
-        .expect("a write should be scheduled")
-}
-
-fn committed(save_attempt_id: SaveAttemptId) -> Completion {
-    Completion::Persist {
-        save_attempt_id,
-        result: SaveResult::Committed,
-    }
-}
+use common::{
+    COMMIT_DIRTY, OPEN_DIRTY, assert_no_settled, committed, document, drain_saves, open,
+    persist_ids, rename, scheduled_save, switch_board_doc,
+};
+use std::collections::BTreeMap;
 
 /// A document with two boards and two parts for selection/navigation tests.
 fn board_doc() -> ProjectDoc {
-    let mut document = ProjectDoc::empty("boards", "Boards");
-    document.definitions.push(
-        serde_json::from_value(json!({
-            "id": "switch", "name": "Switch", "kind": "switch", "courtyard": [], "pads": [],
-            "keycap": {"x": 18.0, "y": 18.0}
-        }))
-        .unwrap(),
-    );
-    for (id, x) in [("a", 0.0), ("b", 30.0)] {
-        document.parts.push(
-            serde_json::from_value(json!({
-                "id": id, "definitionId": "switch", "reference": id,
-                "pose": {"at": {"x": x, "y": 0.0}, "rotation": 0.0}, "side": "front"
-            }))
-            .unwrap(),
-        );
-    }
-    for id in ["main", "alt"] {
-        let part_ids: Vec<&str> = if id == "main" { vec!["a", "b"] } else { vec![] };
-        document.boards.push(
-            serde_json::from_value(json!({
-                "id": id, "name": id, "partIds": part_ids,
-                "outlineIds": [], "netIds": [], "thickness": 1.6
-            }))
-            .unwrap(),
-        );
-    }
-    document
+    switch_board_doc(
+        "boards",
+        "Boards",
+        &[("a", 0.0), ("b", 30.0)],
+        &[("main", &["a", "b"]), ("alt", &[])],
+    )
 }
 
 fn dummy_plan() -> ElectricalPlan {
@@ -156,16 +47,6 @@ fn dummy_plan() -> ElectricalPlan {
         peripheral_terminals: BTreeMap::new(),
     }
 }
-
-const COMMIT_DIRTY: DirtySlices = DirtySlices::DOCUMENT
-    .union(DirtySlices::SCENE)
-    .union(DirtySlices::DURABILITY);
-const OPEN_DIRTY: DirtySlices = DirtySlices::DOCUMENT
-    .union(DirtySlices::SCENE)
-    .union(DirtySlices::SELECTION)
-    .union(DirtySlices::SCOPE)
-    .union(DirtySlices::DURABILITY)
-    .union(DirtySlices::INTERACTION);
 
 #[test]
 fn rename_refusal_save_retry_and_history() {

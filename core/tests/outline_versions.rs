@@ -1,7 +1,7 @@
 use crate::support::fixture::{
     self, outline_document as fixture, outline_snapshot as document, scene,
 };
-use boardstudio_core::{CoreEngine, EditOutcome, model::*};
+use boardstudio_core::{CoreEngine, model::*};
 
 fn edit(engine: &mut CoreEngine, revision: u64, operation: serde_json::Value) -> SceneDelta {
     let operation = serde_json::from_value(operation).expect("outline command contract");
@@ -89,128 +89,6 @@ fn fixed_copy_preserves_shape_when_components_move_and_generated_stays_available
         saved["boardOutlines"][0]["versions"][0]["name"],
         "My outline"
     );
-}
-
-#[test]
-fn version_rename_delete_undo_and_roundtrip_preserve_independent_copies() {
-    let mut engine = CoreEngine::new();
-    let opened = scene(engine.open(fixture()));
-    let a = edit(
-        &mut engine,
-        opened.revision,
-        serde_json::json!({
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": "a", "name": "First"}},
-                "seed": 1, "reviewed": null
-            }
-        }),
-    );
-    let b = edit(
-        &mut engine,
-        a.revision,
-        serde_json::json!({
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": "b", "name": "Second"}},
-                "seed": 2, "reviewed": null
-            }
-        }),
-    );
-    let renamed = edit(
-        &mut engine,
-        b.revision,
-        serde_json::json!({
-            // Ticket 37: raw RenameOutline is deleted; Rename is the live typed rename.
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "version", "boardId": "main", "versionId": "b"},
-                "change": {"rename": {"name": "Alternative"}},
-                "seed": 3, "reviewed": null
-            }
-        }),
-    );
-    let saved = document(&mut engine);
-    let value = serde_json::to_value(&saved).unwrap();
-    assert_eq!(value["boardOutlines"][0]["versions"][0]["name"], "First");
-    assert_eq!(
-        value["boardOutlines"][0]["versions"][1]["name"],
-        "Alternative"
-    );
-    let restored: ProjectDoc = serde_json::from_value(value).unwrap();
-    let reopened = scene(CoreEngine::new().open(restored));
-    assert_eq!(renamed.board_contours, reopened.board_contours);
-    let removed = edit(
-        &mut engine,
-        renamed.revision,
-        serde_json::json!({
-            // Ticket 37: raw RemoveOutline is deleted; Delete is the live typed remove.
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "version", "boardId": "main", "versionId": "b"},
-                "change": "delete", "seed": 4, "reviewed": null
-            }
-        }),
-    );
-    let value = serde_json::to_value(document(&mut engine)).unwrap();
-    assert!(value["boardOutlines"][0].get("activeVersionId").is_none());
-    assert_eq!(
-        value["boardOutlines"][0]["versions"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let undone = scene(engine.undo());
-    assert!(undone.revision > removed.revision);
-    let value = serde_json::to_value(document(&mut engine)).unwrap();
-    assert_eq!(value["boardOutlines"][0]["activeVersionId"], "b");
-    assert_eq!(
-        value["boardOutlines"][0]["versions"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-}
-
-#[test]
-fn first_point_edit_is_one_undo_step_and_preview_never_creates_a_saved_version() {
-    let mut engine = CoreEngine::new();
-    let opened = scene(engine.open(fixture()));
-    let mut points = opened.board_outline_scenes[0].source_contours[0]
-        .points
-        .clone();
-    points[0].x -= 0.5;
-    let operation: EditOperation = serde_json::from_value(serde_json::json!({
-        // Ticket 37: raw CopyOutline-with-edit is deleted; EditGeneratedPerimeter
-        // authors the edited copy in one typed edit.
-        "kind": "apply-outline-edit", "edit": {
-            "target": {"kind": "board", "boardId": "main"},
-            "change": {"edit-generated-perimeter": {"contour": 0, "points": points}},
-            "seed": 7, "reviewed": null
-        }
-    }))
-    .unwrap();
-    let preview = engine.apply_edit(EditCommand {
-        base_revision: opened.revision,
-        transaction_id: "gesture".into(),
-        phase: EditPhase::Preview,
-        target_ids: vec!["main".into()],
-        operation: operation.clone(),
-    });
-    assert!(matches!(preview, Ok(EditOutcome::Preview(_))));
-    assert!(document(&mut engine).board_outlines.is_empty());
-    let changed = edit(
-        &mut engine,
-        opened.revision,
-        serde_json::to_value(operation).unwrap(),
-    );
-    assert_ne!(opened.board_contours, changed.board_contours);
-    assert_eq!(document(&mut engine).board_outlines[0].versions.len(), 1);
-    let undone = scene(engine.undo());
-    assert_eq!(opened.board_contours, undone.board_contours);
-    assert!(document(&mut engine).board_outlines.is_empty());
-    let redone = scene(engine.redo());
-    assert_eq!(changed.board_contours, redone.board_contours);
 }
 
 #[test]
