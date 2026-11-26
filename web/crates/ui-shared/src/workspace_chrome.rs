@@ -6,7 +6,6 @@
 use crate::findings_inspector::{FindingNavigator, LayoutFindingsInspector};
 use crate::layer_dock::LayerDockOutlet;
 use crate::panels::{DockLayout, InspectorPanel, ObjectsPanel, WorkspacePanelSettings};
-use crate::ui::toolbar::{Toolbar, ToolbarButton};
 use boardstudio_web_ui_model::{
     Workspace,
     finding_navigation::{LayoutFindingSource, layout_findings_for_display},
@@ -25,6 +24,29 @@ pub struct ChromeGuideSlots {
     pub empty_board: Option<Element>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ToolbarShelfAttrs {
+    class: &'static str,
+    hidden: bool,
+    inert: Option<&'static str>,
+}
+
+fn stage_toolbar_visible(workspace: Workspace, guide_active: bool) -> bool {
+    workspace != Workspace::Export && !guide_active
+}
+
+fn toolbar_shelf_attrs(open: bool) -> ToolbarShelfAttrs {
+    ToolbarShelfAttrs {
+        class: if open {
+            "toolbar-shelf is-open"
+        } else {
+            "toolbar-shelf"
+        },
+        hidden: !open,
+        inert: (!open).then_some(""),
+    }
+}
+
 #[component]
 pub fn WorkspaceChrome(
     workspace: Workspace,
@@ -34,6 +56,8 @@ pub fn WorkspaceChrome(
     #[props(default)] layers: Option<Element>,
     #[props(default)] inspector: Option<Element>,
     #[props(default)] toolbar: Option<Element>,
+    #[props(default)] toolbar_shelf: Option<Element>,
+    #[props(default)] toolbar_shelf_open: bool,
     canvas: Element,
     #[props(default)] canvas_overlay: Option<Element>,
     #[props(default)] status: Option<Element>,
@@ -114,8 +138,6 @@ pub fn WorkspaceChrome(
 
     let stage_class = if is_export {
         "workspace-stage workspace-export-stage"
-    } else if guide.active {
-        "workspace-stage [&>[data-workspace-toolbar]]:hidden"
     } else {
         "workspace-stage"
     };
@@ -126,6 +148,9 @@ pub fn WorkspaceChrome(
     };
     let panel_open = (store.panels.objects_open)() || (store.panels.inspector_open)();
     let workspace_slug = workspace.as_str().to_ascii_lowercase();
+    let show_stage_toolbar = stage_toolbar_visible(workspace, guide.active);
+    let has_shelf = toolbar_shelf.is_some();
+    let shelf_attrs = toolbar_shelf_attrs(toolbar_shelf_open);
     let undo_rt = runtime.clone();
     let redo_rt = runtime;
     let stage = rsx! {
@@ -136,23 +161,61 @@ pub fn WorkspaceChrome(
             "data-workspace": workspace_slug,
             "data-panel-open": panel_open,
             aria_label: "{workspace} workspace",
-            {canvas_overlay}
-            if !is_export {
-                {toolbar}
-            }
-            if !is_export && !guide.active {
-                Toolbar { class: "stage-history-toolbar", aria_label: "Edit history",
-                    ToolbarButton { index: 0usize, aria_label: "Undo", on_click: move |_| { let _ = undo_rt.undo(); }, "Undo" }
-                    ToolbarButton { index: 1usize, aria_label: "Redo", on_click: move |_| { let _ = redo_rt.redo(); }, "Redo" }
+            if show_stage_toolbar {
+                header {
+                    class: "stage-toolbar",
+                    role: "toolbar",
+                    aria_label: "{workspace} tools",
+                    "data-has-shelf": has_shelf,
+                    "data-shelf-open": has_shelf.then_some(toolbar_shelf_open),
+                    div { class: "toolbar-lanes",
+                        {toolbar}
+                    }
+                    div {
+                        class: "toolbar-history",
+                        role: "group",
+                        aria_label: "Edit history",
+                        button {
+                            r#type: "button",
+                            class: "toolbar-history-btn",
+                            aria_label: "Undo",
+                            title: "Undo",
+                            onclick: move |_| { let _ = undo_rt.undo(); },
+                            "Undo"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "toolbar-history-btn",
+                            aria_label: "Redo",
+                            title: "Redo",
+                            onclick: move |_| { let _ = redo_rt.redo(); },
+                            "Redo"
+                        }
+                    }
+                    if let Some(shelf) = toolbar_shelf {
+                        div {
+                            class: shelf_attrs.class,
+                            hidden: shelf_attrs.hidden,
+                            inert: shelf_attrs.inert,
+                            {shelf}
+                        }
+                    }
                 }
             }
-            if let Some(preview) = project_preview {
-                {preview}
-            } else {
+            if is_export {
+                {canvas_overlay}
                 {canvas}
                 {guide.empty_board}
-                if !is_export {
-                    {status}
+            } else {
+                div { class: "stage-body",
+                    {canvas_overlay}
+                    if let Some(preview) = project_preview {
+                        {preview}
+                    } else {
+                        {canvas}
+                        {guide.empty_board}
+                        {status}
+                    }
                 }
             }
         }
@@ -165,5 +228,43 @@ pub fn WorkspaceChrome(
                 DockLayout { objects: objects_panel, inspector: inspector_panel, guide: guide.panel, {stage} }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{stage_toolbar_visible, toolbar_shelf_attrs};
+    use boardstudio_web_ui_model::Workspace;
+
+    #[test]
+    fn stage_toolbar_hides_on_export_and_active_guide() {
+        assert!(!stage_toolbar_visible(Workspace::Export, false));
+        assert!(!stage_toolbar_visible(Workspace::Export, true));
+        assert!(!stage_toolbar_visible(Workspace::Layout, true));
+        assert!(!stage_toolbar_visible(Workspace::Case, true));
+
+        for workspace in [
+            Workspace::Layout,
+            Workspace::Pcb,
+            Workspace::Keymap,
+            Workspace::Keycaps,
+            Workspace::Case,
+            Workspace::Parts,
+        ] {
+            assert!(stage_toolbar_visible(workspace, false));
+        }
+    }
+
+    #[test]
+    fn closed_toolbar_shelf_is_hidden_and_inert() {
+        let closed = toolbar_shelf_attrs(false);
+        assert_eq!(closed.class, "toolbar-shelf");
+        assert!(closed.hidden);
+        assert_eq!(closed.inert, Some(""));
+
+        let open = toolbar_shelf_attrs(true);
+        assert_eq!(open.class, "toolbar-shelf is-open");
+        assert!(!open.hidden);
+        assert_eq!(open.inert, None);
     }
 }

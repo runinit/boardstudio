@@ -26,7 +26,10 @@ fn buttons(root: &dom::Element) -> Vec<dom::Element> {
         "[data-slot=toolbar-button], [data-slot=toggle-group-item]",
     )
     .into_iter()
-    .filter(|item| dom::closest(item, "[role=toolbar]").as_ref() == Some(root))
+    .filter(|item| {
+        dom::closest(item, "[role=toolbar]").as_ref() == Some(root)
+            && dom::closest(item, "[hidden], [inert]").is_none()
+    })
     .collect()
 }
 

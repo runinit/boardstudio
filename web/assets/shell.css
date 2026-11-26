@@ -3,12 +3,6 @@
 .shell-empty { position: absolute; top: 50%; left: 50%; width: min(460px, calc(100% - 32px)); box-sizing: border-box; transform: translate(-50%, -49%); padding: 16px; color: var(--foreground); pointer-events: none; }
 .shell-empty > * { pointer-events: auto; }
 
-/* Stage history pill (Undo/Redo); Wave 2 integrates this into the stationary 42px stage toolbar. */
-.stage-history-toolbar[data-slot='toolbar'] { position: absolute; top: 12px; right: 12px; z-index: 15; display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); box-shadow: var(--theme-shadow-sm); }
-.workspace-stage[data-panel-open='false'] .stage-history-toolbar[data-slot='toolbar'] { right: 56px; }
-.stage-history-toolbar [data-slot='toolbar-button'] { min-height: 28px; padding: 0 8px; border-radius: 6px; color: var(--foreground); font-size: 12px; font-weight: 500; }
-.stage-history-toolbar [data-slot='toolbar-button']:hover:not(:disabled) { background: var(--selected); color: var(--selected-foreground); }
-
 /* Unified bottom canvas dock: single flex row pinned inside the stage bottom.
  * The wrapper ignores pointer events while both groups accept them, so status
  * and viewport controls never overlap or fight each other. */

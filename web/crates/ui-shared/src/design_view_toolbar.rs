@@ -23,11 +23,11 @@ pub fn DesignViewToolbar(props: DesignViewToolbarProps) -> Element {
     let footprints_visible = props.footprints_visible;
     rsx! {
         div {
-            class: "absolute top-4 left-1/2 z-[1] flex min-h-10 w-fit max-w-[calc(100%-32px)] -translate-x-1/2 items-center gap-2 rounded-2xl border border-border-strong bg-card px-2.5 py-1.5",
+            class: "flex h-full min-w-max flex-nowrap items-center gap-2",
             role: "group",
             aria_label: "{label} commands",
             if let Some(tools) = props.contextual_tools { {tools} } else {
-            div { class: "flex items-center gap-3 p-0 [&_strong]:text-xs [&_strong]:text-foreground [&_span]:p-0 [&_span]:text-xs [&_span]:text-muted-foreground",
+            div { class: "flex flex-nowrap items-center gap-2.5 whitespace-nowrap p-0 [&_strong]:text-xs [&_strong]:font-semibold [&_strong]:text-foreground [&_span]:p-0 [&_span]:text-xs [&_span]:text-muted-foreground",
                 svg {
                     class: "size-[17px] flex-none max-[760px]:w-3.5",
                     view_box: "0 0 20 20",
@@ -53,7 +53,7 @@ pub fn DesignViewToolbar(props: DesignViewToolbarProps) -> Element {
                             props.on_toggle_footprints.call(());
                         }
                     },
-                    ToggleItem { index: 0usize, class: "max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11", "Footprints" }
+                    ToggleItem { index: 0usize, class: "h-7 min-h-7 px-2 text-xs max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11", "Footprints" }
                 }
             }
         }
