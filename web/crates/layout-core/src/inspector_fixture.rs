@@ -1,12 +1,9 @@
-#[cfg(not(target_arch = "wasm32"))]
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SessionEpoch, SnapshotToken};
 use boardstudio_core::model::{
     Board, Layout, LayoutLinkPair, LayoutMirrorLink, MirroredItemKind, Part, PartDefinition,
     PartKind, PartOutline, Pose2, ProjectDoc, Side, Vec2,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use boardstudio_core::model::{Readiness, SceneDelta};
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 /// The document the fixture and the mounted runtime share: a board, two positioned
@@ -94,7 +91,6 @@ pub(super) fn fixture_document(configure: impl FnOnce(&mut ProjectDoc)) -> Proje
     document
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn fixture() -> (ReadModel, boardstudio_web_ui_model::tree::ScopedTreeContext) {
     let scope = Scope {
         session_epoch: SessionEpoch(5),

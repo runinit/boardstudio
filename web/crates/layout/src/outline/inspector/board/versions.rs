@@ -1,5 +1,6 @@
 use super::*;
 use crate::outline::OutlineVersionChoice;
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TextField};
 
 pub(super) fn version_controls(
@@ -79,10 +80,8 @@ pub(super) fn version_controls(
                             move |event: KeyboardEvent| match event.data().key().to_string().as_str() {
                                 "Enter" => {
                                     event.prevent_default();
-                                    if let Some(input) = event.data().try_as_web_event()
-                                        .and_then(|event| event.target())
-                                        .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
-                                    { let _ = input.blur(); }
+                                    if let Some(input) = dom::event_target(&event)
+                                    { dom::blur(&input); }
                                 }
                                 "Escape" => {
                                     event.prevent_default();

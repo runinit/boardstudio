@@ -3,7 +3,6 @@
 
 pub mod plan;
 
-#[cfg(target_arch = "wasm32")]
 pub use boardstudio_web_ui_model::state::ComponentPlacementAction;
 pub use plan::{
     PendingPart, PlacementSnapOptions, canvas_world_center, component_part, controller_part,
@@ -13,14 +12,13 @@ pub use plan::{
 
 pub(crate) use plan::PlacementIntent;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod key_component_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod plan_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod test_support;
 
-#[cfg(target_arch = "wasm32")]
 pub use browser::{DefinitionLoader, PartPlacementHost, PartPlacementSession, use_part_placement};
 
 use boardstudio_application::{
@@ -308,7 +306,6 @@ pub fn selected_key_component_operation(
     })
 }
 
-#[cfg(target_arch = "wasm32")]
 mod browser {
     use super::plan::{
         PlacementIntent, document_with_pending_definition, grid_snap_point,
@@ -328,6 +325,7 @@ mod browser {
         AcceptedSnapshot, Durability, Lifecycle, ReadModel, Scope, SelectionMode,
     };
     use boardstudio_model::model::{PartDefinition, PartKind, ProjectDoc, Vec2};
+    use boardstudio_web_runtime::platform;
     use boardstudio_web_ui_model::Workspace;
     use boardstudio_web_ui_model::setup_guide::{SetupGuidePreferences, SetupGuideStage};
     use boardstudio_web_ui_model::tree::{ScopedTreeContext, TreeContext};
@@ -336,8 +334,6 @@ mod browser {
         cell::{Cell, RefCell},
         rc::Rc,
     };
-    use wasm_bindgen::{JsCast, JsValue};
-    use wasm_bindgen_futures::spawn_local;
 
     #[derive(Clone)]
     pub struct PartPlacementSession {
@@ -951,20 +947,6 @@ mod browser {
         }
     }
 
-    fn browser_uuid() -> Result<String, String> {
-        let crypto = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("crypto"))
-            .map_err(|e| format!("Could not access browser identity service: {e:?}"))?;
-        let random_uuid = js_sys::Reflect::get(&crypto, &JsValue::from_str("randomUUID"))
-            .map_err(|e| format!("Could not access browser identity service: {e:?}"))?
-            .dyn_into::<js_sys::Function>()
-            .map_err(|_| "The browser cannot generate a safe component identity.".to_string())?;
-        random_uuid
-            .call0(&crypto)
-            .map_err(|e| format!("Could not generate a component identity: {e:?}"))?
-            .as_string()
-            .ok_or_else(|| "Could not generate a component identity.".into())
-    }
-
     fn start_placement(
         c: &Ctx,
         def_id: String,
@@ -1052,7 +1034,7 @@ mod browser {
                 return;
             }
             let (c2, snap, req_id) = (c.clone(), snap.clone(), next_req());
-            spawn_local(async move {
+            spawn(async move {
                 apply_key_component(
                     &c2,
                     &snap,
@@ -1062,10 +1044,10 @@ mod browser {
             });
             return;
         }
-        let part_id = match browser_uuid() {
+        let part_id = match platform::new_unique_id() {
             Ok(id) => format!("ui-{id}"),
-            Err(msg) => {
-                ui.write().error = Some(msg);
+            Err(error) => {
+                ui.write().error = Some(error);
                 return;
             }
         };
@@ -1112,7 +1094,7 @@ mod browser {
             s.error = None;
         }
         let (c2, snap) = (c.clone(), snap.clone());
-        spawn_local(async move {
+        spawn(async move {
             prepare_component(&c2, &snap, owner, (def_id, kind, workflow, src_def, req_id)).await;
         });
     }

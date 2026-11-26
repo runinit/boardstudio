@@ -1,16 +1,13 @@
 //! Shared admission and definition preparation for matrix creation.
 use crate::matrix_setup_operation::{MatrixSetupRequest, PreparedMatrix, prepare_matrix};
-#[cfg(target_arch = "wasm32")]
 use crate::parts;
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Durability, Lifecycle, ReadModel, Scope};
 use boardstudio_web_ui_model::Workspace;
 use dioxus::prelude::*;
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 use std::cell::RefCell;
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 thread_local! {
     static TEMPLATE_REPLY: RefCell<Option<Result<Vec<boardstudio_model::model::PartDefinition>, String>>> =
@@ -20,7 +17,6 @@ thread_local! {
 /// Stage the next template reply for native lifecycle tests. Until a reply is staged,
 /// preparation stays pending across detached polls so tests can interleave editor unmounts
 /// and accepted-revision changes while normalization is in flight.
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 pub(super) fn stage_test_templates(
     reply: Result<Vec<boardstudio_model::model::PartDefinition>, String>,
@@ -29,13 +25,12 @@ pub(super) fn stage_test_templates(
 }
 
 /// Drop any staged template reply without completing preparation.
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 pub(super) fn clear_test_templates() {
     TEMPLATE_REPLY.with_borrow_mut(|slot| *slot = None);
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(test))]
 async fn normalize_prepared_definition(
     definition: boardstudio_model::model::PartDefinition,
 ) -> Result<boardstudio_model::model::PartDefinition, String> {
@@ -45,7 +40,6 @@ async fn normalize_prepared_definition(
 /// Native lifecycle tests exercise controller admission and settlement, not generator
 /// normalization, so prepared definitions pass through unstamped like the retired browser
 /// harness's port.
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 async fn normalize_prepared_definition(
     definition: boardstudio_model::model::PartDefinition,
@@ -60,9 +54,8 @@ pub(super) async fn prepare_matrix_definitions(
     reversible: bool,
     owner_is_current: impl Fn() -> bool,
 ) -> Result<Option<PreparedMatrix>, String> {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(test))]
     let templates = parts::load_matrix_templates(reversible).await?;
-    #[cfg(not(target_arch = "wasm32"))]
     #[cfg(test)]
     let templates = {
         std::future::poll_fn(|_| {
@@ -251,7 +244,6 @@ pub(super) fn prepared_definitions_error(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod tests {
     use super::super::test_fixtures::open_board_document as open_document;

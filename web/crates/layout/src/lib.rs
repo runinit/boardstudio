@@ -1,34 +1,19 @@
 //! The Layout workspace's features, canvas, input handling, objects tree, matrix/outline/part
 //! inspectors, placement workflows, and vertical-slice `workspace` entrypoint.
 //!
-//! Browser-only modules are `wasm32`-only; transform, mirrored-pair, outline-setting and
-//! setup-guide state logic also compiles natively so its unit tests run under `cargo test`.
-#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, unused_imports))]
+//! Every module compiles on all targets against the real `Runtime` and the
+//! `host::dom` facade; unit tests run under `cargo test`.
 
 // Shared imports keep the paths used by Layout's view and controller modules.
 pub(crate) use crate as presentation;
-#[cfg(target_arch = "wasm32")]
 pub mod canvas_interaction;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_catalogue::matrix_setup_operation;
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(test)]
-pub(crate) use boardstudio_web_catalogue::matrix_setup_operation;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_layout_core::outline as outline_lifecycle;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_parts::parts;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_runtime::operation_outcomes;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_runtime::runtime;
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(test)]
-pub(crate) use boardstudio_web_runtime::runtime;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_ui_model::selection;
 pub(crate) use boardstudio_web_ui_model::state::*;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use boardstudio_web_ui_model::svg_coordinates::{coordinates, coordinates_with_scale};
 
 pub use boardstudio_web_layout_core::{
@@ -43,23 +28,15 @@ pub use boardstudio_web_layout_core::{
 mod findings_return;
 pub mod outline;
 
-#[cfg(target_arch = "wasm32")]
 pub mod board_inspector;
-#[cfg(target_arch = "wasm32")]
 pub mod component_dispatch;
-#[cfg(target_arch = "wasm32")]
 pub mod inspector;
-#[cfg(target_arch = "wasm32")]
 pub mod layout_key_selection_actions;
-#[cfg(target_arch = "wasm32")]
 pub mod layout_matrix_relations;
 pub mod objects;
-#[cfg(target_arch = "wasm32")]
 pub use boardstudio_web_layout_core::outline_snapping;
 pub mod part_placement;
-#[cfg(target_arch = "wasm32")]
 pub mod workspace;
 
 /// Distinguish a return to a previous owner from the original editing session.
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use boardstudio_web_ui_shared::use_owner_generation;

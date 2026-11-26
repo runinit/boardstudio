@@ -77,7 +77,7 @@ pub fn use_workspace_matrix_transform(
     use_effect(use_reactive((&rev,), move |(rev,)| {
         let Some(rev) = rev else { return };
         let mut catalogue = catalogue;
-        wasm_bindgen_futures::spawn_local(async move {
+        spawn(async move {
             if let Ok(defs) = load_all_catalogue_definitions(rev).await {
                 let _ = catalogue.try_write().map(|mut slot| *slot = defs);
             }

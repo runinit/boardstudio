@@ -1,6 +1,6 @@
 //! Layout 2D SVG scene composition, rails, outline overlays, spacing ghost, and 3D toggle.
 
-use crate::canvas_interaction::LayoutInteraction;
+use crate::canvas_interaction::{LayoutInteraction, PointerSample};
 use crate::mirrored_pair_geometry;
 use crate::objects::{
     self, LayoutSnapSettings, LayoutTransformActions, LayoutWorkspaceState, MatrixPlacementSession,
@@ -44,7 +44,6 @@ use boardstudio_web_ui_shared::{
     footprint_graphics::FootprintGraphics,
 };
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 pub(crate) fn polygon_points(points: &[Vec2]) -> String {
@@ -413,7 +412,7 @@ fn selection_anchor(
                                     }
                                 },
                                 onpointerdown: move |event: PointerEvent| {
-                                    let Some(pointer) = event.data().try_as_web_event() else { return; };
+                                    let pointer = PointerSample::from_event(&event);
                                     if pointer.button() != 0
                                         || arbiter.current().is_some()
                                         || !layout_owner_is_current(&runtime, workspace, &owner)
@@ -421,8 +420,8 @@ fn selection_anchor(
                                     {
                                         return;
                                     }
-                                    pointer.prevent_default();
-                                    pointer.stop_propagation();
+                                    event.prevent_default();
+                                    event.stop_propagation();
                                     let borrowed = svg.borrow();
                                     let element = borrowed.as_ref().map(|surface| {
                                         boardstudio_web_ui_shared::dom::Element::from(surface.clone())
