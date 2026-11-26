@@ -4,9 +4,9 @@ use crate::mechanical::change::{
 };
 use crate::mechanical::features;
 use crate::model::{
-    HardwareConfiguration, HardwareTopology, HardwareTransport, MechanicalConfiguration,
-    MechanicalConstructionOwnership, MechanicalFeatureKind, MechanicalFeatureState,
-    MechanicalFeatureValue, MechanicalMirrorPair, MountKind, PhysicalBoardInstance, Pose2, Vec2,
+    HardwareTransport, MechanicalConfiguration, MechanicalConstructionOwnership,
+    MechanicalFeatureKind, MechanicalFeatureState, MechanicalFeatureValue, MechanicalMirrorPair,
+    MountKind, PhysicalBoardInstance, Pose2, Vec2,
 };
 use crate::test_support::*;
 use serde_json::json;
@@ -79,34 +79,18 @@ fn the_initial_switch_family_follows_generator_inference_and_part_overrides() {
     let v1_params = json!({"choc_v1_support":true,"choc_v2_support":false});
     let family_document = |parts: &[(&str, &str, Option<serde_json::Value>)],
                            definitions: &[(&str, &str, Generator)]| {
-        let mut doc = ProjectDoc::empty("family", "family");
-        doc.boards.push(board(
-            "board",
-            parts.iter().map(|(id, _, _)| id.to_string()).collect(),
-            1.6,
-        ));
-        for (id, definition_id, parameters) in parts {
-            let mut part = json!({
-                "id":id, "definitionId":definition_id, "reference":id,
-                "pose":{"at":{"x":0,"y":0},"rotation":0}, "side":"front"
-            });
-            if let Some(parameters) = parameters {
-                part["generatorParameters"] = parameters.clone();
-            }
-            doc.parts.push(serde_json::from_value(part).unwrap());
-        }
-        for (id, kind, generator) in definitions {
-            let mut definition = json!({
-                "id":id, "name":id, "kind":kind, "courtyard":[], "pads":[]
-            });
-            if let Some((source, parameters)) = generator {
-                definition["generator"] =
-                    json!({"source":source,"version":"1","parameters":parameters});
-            }
-            doc.definitions
-                .push(serde_json::from_value(definition).unwrap());
-        }
-        doc
+        switch_document(
+            parts
+                .iter()
+                .map(|(id, definition_id, parameters)| {
+                    switch_part(id, definition_id, parameters.clone())
+                })
+                .collect(),
+            definitions
+                .iter()
+                .map(|(id, kind, generator)| definition(id, kind, generator.clone()))
+                .collect(),
+        )
     };
     use MechanicalSwitchFamily::{ChocV1, ChocV2, Mx};
     for (doc, expected) in [
@@ -373,7 +357,7 @@ fn absent_closure_mounts_initialize_from_the_resolved_assembly() {
             )
         );
     }
-    assert!(changed.contains(&"board".to_string()));
+    assert_eq!(changed[0], "board", "the configuration owner leads");
 
     // Explicit empty is deliberate and never re-initialized.
     let mut deliberate = document_with_outline();
@@ -383,35 +367,6 @@ fn absent_closure_mounts_initialize_from_the_resolved_assembly() {
         "an explicit empty collection is not eligible for initialization"
     );
     assert_eq!(stored(&deliberate).closure_mounts, Some(vec![]));
-}
-
-/// Case 2 and 4: generated clearance parts, definitions and memberships appear
-/// with the configuration owner and nothing else.
-#[test]
-fn initialization_reports_only_generated_ids_and_the_owner() {
-    let mut doc = document_with_outline();
-    let changed = apply_change(&mut doc, MechanicalChange::InitializeClosures).unwrap();
-    assert_eq!(changed[0], "board", "the configuration owner leads");
-    assert!(!doc.parts.is_empty(), "generated clearance parts exist");
-    for part in &doc.parts {
-        assert!(
-            changed.contains(&part.id),
-            "generated part {} is reported",
-            part.id
-        );
-    }
-    for definition in &doc.definitions {
-        assert!(changed.contains(&definition.id));
-    }
-    assert!(changed.contains(&"board".to_string()));
-    for id in &changed {
-        assert!(
-            id == "board"
-                || id.starts_with("case-closure/")
-                || id.starts_with("assembly-closure/definition/"),
-            "unexpected changed id {id}"
-        );
-    }
 }
 
 /// Case 5: a required projection without a template rolls back the configuration.
@@ -441,18 +396,14 @@ fn a_missing_required_template_rolls_back_the_configuration() {
 fn mirror_instance(id: &str, mount_x: f64) -> PhysicalBoardInstance {
     let mut mechanical = edit_configuration();
     mechanical.mounts = vec![mount("mount-1", mount_x, 3.0)];
-    PhysicalBoardInstance {
-        id: id.into(),
-        name: id.into(),
-        board_id: "board".into(),
-        half: id.into(),
-        role: "controller".into(),
-        flipped: false,
-        controller_part_id: None,
-        mechanical: Some(mechanical),
-        construction_ownership: MechanicalConstructionOwnership::Local,
-        mechanical_identity_reservation: None,
-    }
+    let mut instance = instance(
+        id,
+        "board",
+        MechanicalConstructionOwnership::Local,
+        Some(mechanical),
+    );
+    instance.half = id.into();
+    instance
 }
 
 /// Two physical halves on one board, each with its own local mount geometry.
@@ -460,14 +411,11 @@ fn mirror_document() -> ProjectDoc {
     let mut doc = ProjectDoc::empty("doc", "Fixture");
     doc.boards.push(board("board", vec![], 1.6));
     doc.mechanical = Some(edit_configuration());
-    doc.hardware = Some(HardwareConfiguration {
-        topology: HardwareTopology::Unibody,
-        transport: HardwareTransport::None,
-        instances: vec![mirror_instance("left", 2.0), mirror_instance("right", 7.0)],
-        boards: vec![],
-        shared_construction: None,
-        pairs: vec![],
-    });
+    doc.hardware = Some(hardware(
+        vec![mirror_instance("left", 2.0), mirror_instance("right", 7.0)],
+        None,
+        HardwareTransport::None,
+    ));
     doc
 }
 
@@ -689,159 +637,102 @@ fn unlinking_keeps_geometry_and_localizes_ownership() {
 }
 
 #[test]
-fn make_local_keeps_visible_geometry_and_leaves_the_other_half_linked() {
-    let mut doc = linked_document();
-    let changed = apply(
-        &mut doc,
-        &[],
-        &lifecycle_edit(MechanicalChange::MakeFeatureLocal {
-            feature_id: "mount-1".into(),
-            instance_id: "right".into(),
-        }),
-    )
-    .unwrap();
-    // The pair and both member instances are affected, not just the edited half.
-    assert_eq!(changed, vec!["mount-1", "right", "pair-left-right", "left"]);
-    // The reflected counterpart is materialized on the localized half.
-    assert_point(
-        mount_at(stored_instance(&doc, "right"), "mount-1"),
-        Vec2 { x: -2.0, y: 3.0 },
-    );
-    let pair = &pairs(&doc)[0];
-    assert_eq!(
-        features::member_state(pair, "right", "mount-1"),
-        Some(MechanicalFeatureState::Local)
-    );
-    assert_eq!(
-        features::member_state(pair, "left", "mount-1"),
-        Some(MechanicalFeatureState::Linked)
-    );
-    assert_eq!(pair.features[0].author, "left");
-}
-
-#[test]
-fn make_local_on_the_author_moves_authorship_to_the_linked_half() {
-    let mut doc = linked_document();
-    let changed = apply(
-        &mut doc,
-        &[],
-        &lifecycle_edit(MechanicalChange::MakeFeatureLocal {
-            feature_id: "mount-1".into(),
-            instance_id: "left".into(),
-        }),
-    )
-    .unwrap();
-    assert_eq!(changed, vec!["mount-1", "left", "pair-left-right", "right"]);
-    // The author keeps its own visible geometry locally.
-    assert_point(
-        mount_at(stored_instance(&doc, "left"), "mount-1"),
-        Vec2 { x: 2.0, y: 3.0 },
-    );
-    let pair = &pairs(&doc)[0];
-    assert_eq!(
-        features::member_state(pair, "left", "mount-1"),
-        Some(MechanicalFeatureState::Local)
-    );
-    assert_eq!(
-        features::member_state(pair, "right", "mount-1"),
-        Some(MechanicalFeatureState::Linked)
-    );
-    // Authorship moved, and the stored value is now in the other frame:
-    // the reflection of the author's (2, 3) about X at the identity map.
-    assert_eq!(pair.features[0].author, "right");
-    let MechanicalFeatureValue::Mount { mount } = &pair.features[0].value else {
-        panic!("a linked mount stores a mount");
+fn make_local_and_omit_keep_the_other_half_linked_and_move_authorship_off_the_actor() {
+    // The identity map reflects X, so each half shows the other's geometry mirrored.
+    let shown = |id: &str| {
+        if id == "left" {
+            Vec2 { x: 2.0, y: 3.0 }
+        } else {
+            Vec2 { x: -2.0, y: 3.0 }
+        }
     };
-    assert_point(mount.at, Vec2 { x: -2.0, y: 3.0 });
-    features::validate(&doc).unwrap();
-    // The surviving linked half keeps the geometry it showed, derived from the
-    // pair rather than stored on the half.
-    assert_point(
-        visible_mount(&doc, "right", "mount-1"),
-        Vec2 { x: -2.0, y: 3.0 },
-    );
-    assert!(!stores_mount(&doc, "right", "mount-1"));
+    for (omit, actor) in [
+        (false, "right"),
+        (false, "left"),
+        (true, "right"),
+        (true, "left"),
+    ] {
+        let other = if actor == "left" { "right" } else { "left" };
+        let mut doc = linked_document();
+        let (feature_id, instance_id) = ("mount-1".to_string(), actor.to_string());
+        let change = if omit {
+            MechanicalChange::OmitFeatureMember {
+                feature_id,
+                instance_id,
+            }
+        } else {
+            MechanicalChange::MakeFeatureLocal {
+                feature_id,
+                instance_id,
+            }
+        };
+        let label = format!("{change:?}");
+        let changed = apply(&mut doc, &[], &lifecycle_edit(change)).unwrap();
+        // The pair and both member instances are affected, not just the edited half.
+        assert_eq!(
+            changed,
+            vec!["mount-1", actor, "pair-left-right", other],
+            "{label}"
+        );
+        let pair = &pairs(&doc)[0];
+        let (acted_state, expected_author) = if omit {
+            (MechanicalFeatureState::Omitted, other)
+        } else if actor == "left" {
+            (MechanicalFeatureState::Local, other)
+        } else {
+            (MechanicalFeatureState::Local, "left")
+        };
+        assert_eq!(
+            features::member_state(pair, actor, "mount-1"),
+            Some(acted_state),
+            "{label}"
+        );
+        assert_eq!(
+            features::member_state(pair, other, "mount-1"),
+            Some(MechanicalFeatureState::Linked),
+            "{label}"
+        );
+        // Authorship leaves an actor that no longer shares the value, and the
+        // stored value stays in the author's frame.
+        assert_eq!(pair.features[0].author, expected_author, "{label}");
+        let MechanicalFeatureValue::Mount { mount } = &pair.features[0].value else {
+            panic!("a linked mount stores a mount");
+        };
+        assert_point(mount.at, shown(expected_author));
+        features::validate(&doc).unwrap();
+        // The surviving linked half keeps the geometry it showed, derived from
+        // the pair rather than stored on the half.
+        assert_point(visible_mount(&doc, other, "mount-1"), shown(other));
+        assert!(!stores_mount(&doc, other, "mount-1"), "{label}");
+        if omit {
+            assert!(stored_instance(&doc, actor).mounts.is_empty(), "{label}");
+            assert!(
+                !effective_inputs(
+                    &doc,
+                    &[],
+                    &MechanicalTarget::Instance {
+                        instance_id: actor.into(),
+                    },
+                )
+                .unwrap()
+                .configuration
+                .mounts
+                .iter()
+                .any(|mount| mount.id == "mount-1"),
+                "an omitted half shows no linked geometry"
+            );
+        } else {
+            // The localized half materializes the geometry it showed.
+            assert_point(
+                mount_at(stored_instance(&doc, actor), "mount-1"),
+                shown(actor),
+            );
+        }
+    }
 }
 
 #[test]
-fn omit_removes_only_that_half_and_keeps_the_other_linked() {
-    let mut doc = linked_document();
-    let changed = apply(
-        &mut doc,
-        &[],
-        &lifecycle_edit(MechanicalChange::OmitFeatureMember {
-            feature_id: "mount-1".into(),
-            instance_id: "right".into(),
-        }),
-    )
-    .unwrap();
-    // The pair and both member instances are affected, not just the edited half.
-    assert_eq!(changed, vec!["mount-1", "right", "pair-left-right", "left"]);
-    assert!(stored_instance(&doc, "right").mounts.is_empty());
-    // The omitted half shows nothing; the still-linked author keeps its geometry.
-    assert!(
-        !effective_inputs(
-            &doc,
-            &[],
-            &MechanicalTarget::Instance {
-                instance_id: "right".into(),
-            },
-        )
-        .unwrap()
-        .configuration
-        .mounts
-        .iter()
-        .any(|mount| mount.id == "mount-1"),
-        "an omitted half shows no linked geometry"
-    );
-    assert_point(
-        visible_mount(&doc, "left", "mount-1"),
-        Vec2 { x: 2.0, y: 3.0 },
-    );
-    let pair = &pairs(&doc)[0];
-    assert_eq!(
-        features::member_state(pair, "right", "mount-1"),
-        Some(MechanicalFeatureState::Omitted)
-    );
-    assert_eq!(
-        features::member_state(pair, "left", "mount-1"),
-        Some(MechanicalFeatureState::Linked)
-    );
-}
-
-#[test]
-fn omit_on_the_author_keeps_the_other_half_deriving_its_geometry() {
-    let mut doc = linked_document();
-    apply(
-        &mut doc,
-        &[],
-        &lifecycle_edit(MechanicalChange::OmitFeatureMember {
-            feature_id: "mount-1".into(),
-            instance_id: "left".into(),
-        }),
-    )
-    .unwrap();
-    assert!(stored_instance(&doc, "left").mounts.is_empty());
-    // The surviving linked half keeps deriving its geometry.
-    assert_point(
-        visible_mount(&doc, "right", "mount-1"),
-        Vec2 { x: -2.0, y: 3.0 },
-    );
-    let pair = &pairs(&doc)[0];
-    assert_eq!(
-        features::member_state(pair, "left", "mount-1"),
-        Some(MechanicalFeatureState::Omitted)
-    );
-    assert_eq!(
-        features::member_state(pair, "right", "mount-1"),
-        Some(MechanicalFeatureState::Linked)
-    );
-    assert_eq!(pair.features[0].author, "right");
-    features::validate(&doc).unwrap();
-}
-
-#[test]
-fn rejoin_restores_the_link_and_derives_the_reflected_counterpart() {
+fn rejoin_restores_the_link_and_repeating_a_lifecycle_action_is_a_no_op() {
     let mut doc = linked_document();
     apply(
         &mut doc,
@@ -894,11 +785,8 @@ fn rejoin_restores_the_link_and_derives_the_reflected_counterpart() {
         Vec2 { x: -2.0, y: 3.0 },
     );
     assert!(!stores_mount(&doc, "right", "mount-1"));
-}
 
-#[test]
-fn a_no_op_lifecycle_action_returns_an_empty_id_list() {
-    let mut doc = linked_document();
+    // Repeating a lifecycle action that already holds is a no-op.
     let before = doc.clone();
     assert!(
         apply(

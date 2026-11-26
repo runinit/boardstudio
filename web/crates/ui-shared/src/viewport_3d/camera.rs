@@ -45,21 +45,6 @@ impl<D, P> Drag<D, P> {
     }
 }
 
-#[cfg(test)]
-#[test]
-fn retiring_a_case_drag_releases_its_preview_once_and_drops_pending_edits() {
-    let mut drag = Drag {
-        draft: Some("pending mount"),
-        preview: Some("CAD lease"),
-    };
-    assert_eq!(drag.retire(), (Some("pending mount"), Some("CAD lease")));
-    assert!(
-        drag.draft.as_mut().is_none(),
-        "a late Move cannot revive the drag"
-    );
-    assert_eq!(drag.retire(), (None, None), "a late End cannot commit");
-}
-
 pub fn current_exact_case(
     owner: &boardstudio_web_runtime::case_generation_lifecycle::CaseGenerationOwner,
     scope: &boardstudio_application::Scope,
@@ -168,3 +153,6 @@ fn only_a_provisional_geometry_change_can_carry_a_drag() {
         ..next
     }));
 }
+
+#[cfg(test)]
+mod behavior_tests;

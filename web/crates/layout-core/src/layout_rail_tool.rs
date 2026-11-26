@@ -269,24 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn every_drag_tool_has_its_menu_label() {
-        for (tool, label) in [
-            (Tool::Stagger, "Stagger"),
-            (Tool::Spread, "Spread"),
-            (Tool::Offset, "Offset"),
-            (Tool::Shift, "Shift"),
-            (Tool::Bend, "Bend"),
-            (Tool::Splay, "Splay"),
-            (Tool::Origin, "Origin"),
-            (Tool::Move, "Move"),
-            (Tool::Rotate, "Rotate"),
-        ] {
-            assert_eq!(tool.label(), label);
-        }
-        assert_eq!(Tool::Anchor.label(), "Anchor");
-    }
-
-    #[test]
     fn explicit_offset_and_origin_activate_the_named_canvas_handle() {
         use LayoutTransformTool as Tool;
         let column = context_of("column");

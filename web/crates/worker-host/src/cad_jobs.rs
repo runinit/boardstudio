@@ -1405,36 +1405,7 @@ mod generated_collision_identity_tests {
             "generated geometry cannot carry STEP repair settings"
         );
     }
-
-    #[test]
-    fn step_source_face_color_serialization_omits_none_and_preserves_rgba() {
-        let plain = CadStepSourceFace {
-            solid_id: "10".into(),
-            shell_index: 0,
-            face_id: "20".into(),
-            support_id: "30".into(),
-            support_kind: "PLANE".into(),
-            color: None,
-        };
-        let plain_json = serde_json::to_value(&plain).unwrap();
-        assert!(plain_json.get("color").is_none());
-        assert_eq!(
-            serde_json::from_value::<CadStepSourceFace>(plain_json).unwrap(),
-            plain
-        );
-
-        let colored = CadStepSourceFace {
-            color: Some([0.25, 0.5, 0.75, 1.0]),
-            ..plain
-        };
-        let colored_json = serde_json::to_value(&colored).unwrap();
-        assert_eq!(
-            colored_json["color"],
-            serde_json::json!([0.25, 0.5, 0.75, 1.0])
-        );
-        assert_eq!(
-            serde_json::from_value::<CadStepSourceFace>(colored_json).unwrap(),
-            colored
-        );
-    }
 }
+
+#[cfg(test)]
+mod behavior_tests;

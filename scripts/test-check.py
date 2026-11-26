@@ -16,7 +16,7 @@ import check
 class CheckTests(unittest.TestCase):
     def test_browser_targets_and_wasm_lint_are_independent(self):
         self.assertEqual(check.browser(),
-                         [check.DRAG_SMOKE, check.CAD_BROWSER, *check.PROVIDER_CHECKS, check.PAGE_SUITE])
+                         [check.DRAG_SMOKE, check.CAD_BROWSER, check.OFFLINE_SMOKE, *check.PROVIDER_CHECKS, check.PAGE_SUITE])
         self.assertEqual(check.BROWSER_PREBUILDS, [check.PAGE_TEST_BUILD])
         self.assertNotIn("browser-packaged", check.STEPS)
         self.assertNotIn("browser-wasm", check.STEPS)
@@ -79,7 +79,7 @@ class CheckTests(unittest.TestCase):
         self.assertNotIn(check.PAGE_TEST_BUILD, plan["build"])
 
     def test_keep_going_runs_every_browser_launch_after_a_failure(self):
-        calls = iter([(0, 1)] + [(0, 0)] * 5)
+        calls = iter([(0, 1)] + [(0, 0)] * (len(check.browser()) - 1))
 
         def launch(command, env, directory):
             return next(calls)
@@ -89,7 +89,7 @@ class CheckTests(unittest.TestCase):
             _, passed = check.run_browser(check.browser(), {}, check.ROOT, {}, True)
         self.assertFalse(passed)
         self.assertEqual([call.args[0] for call in launched.call_args_list],
-                         [check.DRAG_SMOKE, check.CAD_BROWSER, *check.PROVIDER_CHECKS, check.PAGE_SUITE])
+                         [check.DRAG_SMOKE, check.CAD_BROWSER, check.OFFLINE_SMOKE, *check.PROVIDER_CHECKS, check.PAGE_SUITE])
 
     def test_run_browser_lane_schedules(self):
         def run_lanes(commands, jobs):
@@ -110,7 +110,7 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(len(full6), 4)
         self.assertEqual(full6[0][0][0], [*check.DRAG_SMOKE, "--suite", "drag"])
         self.assertEqual(full6[1][0][0], [*check.DRAG_SMOKE, "--suite", "collision"])
-        self.assertEqual(len(full6[2]), 1 + len(check.PROVIDER_CHECKS))
+        self.assertEqual(len(full6[2]), 2 + len(check.PROVIDER_CHECKS))
         self.assertEqual(full6[2][0][0], check.CAD_BROWSER)
         self.assertEqual(full6[3][0][0], [*check.PAGE_SUITE, "--test-binary", "/tmp/page.wasm"])
         self.assertEqual(full6[3][0][2]["BOARDSTUDIO_CHECK_JOBS"], "2")

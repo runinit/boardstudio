@@ -1,0 +1,155 @@
+use super::*;
+use crate::test_support::*;
+use serde_json::json;
+
+fn has(assembly: &MechanicalAssembly, id: &str, severity: Severity) -> bool {
+    assembly
+        .diagnostics
+        .iter()
+        .any(|finding| finding.id == id && finding.severity == severity)
+}
+
+fn clearance_profile(definition_id: &str, z: f64, height: f64) -> MechanicalPartProfile {
+    let mut profile = profile(definition_id);
+    profile.clearance_volumes = Some(vec![CaseOpening {
+        z,
+        height,
+        points: rectangle(-1.0, -1.0, 1.0, 1.0).points,
+    }]);
+    profile
+}
+
+#[test]
+fn back_surface_volumes_flip_below_the_pcb_and_degenerate_volumes_are_reported() {
+    let mut surface = definition("surface", "connector", None);
+    surface.hardware_profile = Some(
+        serde_json::from_value(json!({
+            "source": {"repository": "r", "revision": "1", "path": "p", "license": "MIT"},
+            "footprintSurfaceVolumes": true
+        }))
+        .unwrap(),
+    );
+    let mut doc = ProjectDoc::empty("volumes", "volumes");
+    doc.definitions = vec![surface, definition("plain", "connector", None)];
+    doc.parts = vec![
+        part_full("front", "surface", "J1", 20.0, 20.0, 0.0, Side::Front),
+        part_full("back", "surface", "J2", 40.0, 20.0, 0.0, Side::Back),
+        part_full("flat", "plain", "J3", 60.0, 20.0, 0.0, Side::Front),
+    ];
+    doc.boards.push(board(
+        "board",
+        doc.parts.iter().map(|part| part.id.clone()).collect(),
+        1.6,
+    ));
+    let mut configuration = config();
+    // The volume reaches the plate layer when it is measured above the board.
+    configuration.profiles = vec![
+        clearance_profile("surface", 3.0, 2.0),
+        // A zero-height volume is degenerate for any part.
+        clearance_profile("plain", 1.0, 0.0),
+    ];
+    doc.mechanical = Some(configuration);
+    let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 80.0, 40.0)]);
+
+    assert!(has(
+        &assembly,
+        "mechanical:component-plate:front",
+        Severity::Warning
+    ));
+    // A back-side footprint-surface volume is measured downward from the PCB,
+    // so the same profile no longer reaches the plate.
+    assert!(!has(
+        &assembly,
+        "mechanical:component-plate:back",
+        Severity::Warning
+    ));
+    assert!(has(
+        &assembly,
+        "mechanical:clearance-volume:flat",
+        Severity::Error
+    ));
+    assert!(assembly.generation_blocked);
+}
+
+#[test]
+fn custom_plate_stabilizers_rotate_into_the_plate_and_invalid_overrides_are_reported() {
+    let custom = |plate_to_pcb: f64| {
+        let mut profile = profile("custom-stabilizer");
+        profile.plate_to_pcb = plate_to_pcb;
+        profile.cutouts = vec![vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 4.0, y: 0.0 },
+            Vec2 { x: 0.0, y: 1.0 },
+        ]];
+        profile
+    };
+    let resolve_with = |kind: MechanicalStabilizerKind, units: f64, profile| {
+        let mut doc = switch_document(
+            vec![part_at("key", "switch", 20.0, 20.0)],
+            vec![definition("switch", "switch", None)],
+        );
+        let mut configuration = config();
+        configuration.profiles.push(
+            builtin_profile("switch".into(), MechanicalBuiltinProfile::MxSwitch, 3.5).unwrap(),
+        );
+        configuration.stabilizers = Some(vec![MechanicalStabilizerOverride {
+            part_id: "key".into(),
+            kind,
+            units,
+            rotation: Some(90.0),
+            profile,
+        }]);
+        doc.mechanical = Some(configuration);
+        resolve(&doc, &[])
+    };
+
+    let accepted = resolve_with(MechanicalStabilizerKind::PlateMount, 2.0, Some(custom(3.5)));
+    assert!(has(
+        &accepted,
+        "mechanical:custom-stabilizer:key",
+        Severity::Warning
+    ));
+    let holes: Vec<_> = accepted.plate_contours.iter().filter(|c| c.hole).collect();
+    assert_eq!(holes.len(), 2, "the switch cutout plus the custom cutout");
+    // The 4 x 1 triangle is rotated a quarter turn, so it is taller than wide.
+    let extent = |contour: &Contour, axis: fn(&Vec2) -> f64| {
+        let values = contour.points.iter().map(axis);
+        values.clone().fold(f64::NEG_INFINITY, f64::max) - values.fold(f64::INFINITY, f64::min)
+    };
+    assert!(holes.iter().any(|hole| {
+        (extent(hole, |p| p.x) - 1.0).abs() < 1e-9 && (extent(hole, |p| p.y) - 4.0).abs() < 1e-9
+    }));
+
+    for (label, kind, units, profile, finding) in [
+        (
+            "mismatched engagement",
+            MechanicalStabilizerKind::PlateMount,
+            2.0,
+            Some(custom(9.0)),
+            "mechanical:plate-stabilizer:key",
+        ),
+        (
+            "missing custom profile",
+            MechanicalStabilizerKind::PlateMount,
+            2.0,
+            None,
+            "mechanical:plate-stabilizer:key",
+        ),
+        (
+            "unqualified size",
+            MechanicalStabilizerKind::PcbMount,
+            3.0,
+            None,
+            "mechanical:stabilizer-size:key",
+        ),
+    ] {
+        let rejected = resolve_with(kind, units, profile);
+        assert!(has(&rejected, finding, Severity::Error), "{label}");
+        assert!(rejected.generation_blocked, "{label}");
+        assert_eq!(
+            rejected.plate_contours.iter().filter(|c| c.hole).count(),
+            1,
+            "{label}: only the switch cutout remains"
+        );
+    }
+}

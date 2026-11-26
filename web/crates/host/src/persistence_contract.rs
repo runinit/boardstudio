@@ -1,5 +1,3 @@
-use boardstudio_core_kernel::hash::sha256_hex;
-
 use boardstudio_web_worker_host::cad_jobs::MAX_SAFE_INTEGER;
 
 pub fn validate_exact_json_integers(value: &serde_json::Value) -> Result<(), String> {
@@ -32,13 +30,9 @@ pub fn validate_exact_json_integers(value: &serde_json::Value) -> Result<(), Str
     Ok(())
 }
 
-pub fn sha256_bytes(bytes: &[u8]) -> String {
-    sha256_hex(bytes)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{MAX_SAFE_INTEGER, sha256_bytes, validate_exact_json_integers};
+    use super::{MAX_SAFE_INTEGER, validate_exact_json_integers};
     use serde_json::json;
 
     #[test]
@@ -66,14 +60,6 @@ mod tests {
                 {"nested": -9_007_199_254_740_992_i64}
             ]))
             .is_err()
-        );
-    }
-
-    #[test]
-    fn asset_sha256_matches_standard_digest() {
-        assert_eq!(
-            sha256_bytes(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 }

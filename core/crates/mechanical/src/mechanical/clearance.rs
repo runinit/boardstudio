@@ -380,16 +380,13 @@ mod tests {
         mounts: Vec<Mount>,
         clearance: f64,
     ) -> MechanicalConfiguration {
-        let mut configuration =
-            serde_json::from_value::<MechanicalConfiguration>(serde_json::json!({
-                "boardId": board_id, "method": "printed", "mount": "rigid",
-                "plateThickness": 1.5, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
-                "bottomFoamThickness": 0.5, "batteryHeight": 0.0, "bottomThickness": 2.0,
-                "plateToPcb": 3.0, "wallThickness": 2.0, "clearance": clearance,
-                "profiles": [], "mounts": [], "closureMounts": mounts
-            }))
-            .unwrap();
+        let mut configuration = rigid_configuration(board_id);
+        configuration.battery_height = 0.0;
+        configuration.bottom_foam_thickness = 0.5;
+        configuration.bottom_thickness = 2.0;
+        configuration.plate_to_pcb = 3.0;
         configuration.clearance = clearance;
+        configuration.closure_mounts = Some(mounts);
         configuration
     }
 

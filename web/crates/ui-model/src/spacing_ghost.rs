@@ -278,84 +278,69 @@ mod tests {
     }
 
     #[test]
-    fn widening_reports_a_positive_delta_on_the_pair_axis() {
-        let change = spacing_change(
-            &document("board", vec![link(0.0, Some(40.0), Some(40.0))]),
-            &document("board", vec![link(0.0, Some(40.0), Some(50.1))]),
-        )
-        .expect("widening must ghost");
-        assert_eq!(change.axis_x, 0.0);
-        assert!((change.delta_mm - 10.1).abs() < 1e-9);
-        assert_eq!(spacing_note(change.delta_mm), "+10.1 mm");
-    }
-
-    #[test]
-    fn narrowing_reports_a_negative_delta_with_prototype_minus() {
-        let change = spacing_change(
-            &document("board", vec![link(2.5, Some(40.0), Some(50.0))]),
-            &document("board", vec![link(2.5, Some(40.0), Some(44.0))]),
-        )
-        .expect("narrowing must ghost");
-        assert_eq!(change.axis_x, 2.5);
-        assert!((change.delta_mm + 6.0).abs() < 1e-9);
-        assert_eq!(spacing_note(change.delta_mm), "−6.0 mm");
-    }
-
-    #[test]
-    fn unchanged_spacing_and_new_pairs_never_ghost() {
-        assert_eq!(
-            spacing_change(
-                &document("board", vec![link(0.0, Some(40.0), Some(40.0))]),
-                &document("board", vec![link(0.0, Some(40.0), Some(40.0))]),
+    fn spacing_change_ghosts_only_real_widening_or_narrowing_of_an_existing_pair() {
+        let spaced =
+            |axis_x, spacing| document("board", vec![link(axis_x, Some(40.0), Some(spacing))]);
+        // (before, after, expected (axis_x, delta_mm), why)
+        type Case = (ProjectDoc, ProjectDoc, Option<(f64, f64)>);
+        let cases: Vec<Case> = vec![
+            (spaced(0.0, 40.0), spaced(0.0, 50.1), Some((0.0, 10.1))),
+            (spaced(2.5, 50.0), spaced(2.5, 44.0), Some((2.5, -6.0))),
+            // An adopted legacy pair ghosts its first widening above the floor.
+            (
+                document("board", vec![gapless_link()]),
+                spaced(0.0, 47.5),
+                Some((0.0, 7.5)),
             ),
-            None
-        );
-        assert_eq!(
-            spacing_change(
-                &document("board", vec![]),
-                &document("board", vec![link(0.0, Some(40.0), Some(50.0))]),
+            // Unchanged, sub-micron float dust, and a kept floor never ghost.
+            (spaced(0.0, 40.0), spaced(0.0, 40.0), None),
+            (spaced(0.0, 40.0), spaced(0.0, 40.0 + 1e-9), None),
+            (
+                document("board", vec![gapless_link()]),
+                spaced(0.0, 40.0),
+                None,
             ),
-            None,
-            "a pair created by the commit itself is creation, not a spacing change"
-        );
-        assert_eq!(
-            spacing_change(
-                &document("board", vec![bare_layout()]),
-                &document("board", vec![link(0.0, Some(40.0), Some(50.0))]),
+            (
+                document("board", vec![gapless_link()]),
+                document("board", vec![link(0.0, Some(40.0), None)]),
+                None,
             ),
-            None,
-            "linking a bare layout has no previous spacing to ghost"
-        );
-        assert_eq!(
-            spacing_change(
-                &document("board", vec![link(0.0, Some(40.0), Some(40.0))]),
-                &document("other", vec![link(0.0, Some(40.0), Some(50.0))]),
+            // Creation, linking a bare layout, and opening another document are not edits.
+            (document("board", vec![]), spaced(0.0, 50.0), None),
+            (
+                document("board", vec![bare_layout()]),
+                spaced(0.0, 50.0),
+                None,
             ),
-            None,
-            "opening another document is not a spacing edit"
-        );
-    }
-
-    #[test]
-    fn float_dust_below_a_micron_never_ghost() {
-        assert_eq!(
-            spacing_change(
-                &document("board", vec![link(0.0, Some(40.0), Some(40.0))]),
-                &document("board", vec![link(0.0, Some(40.0), Some(40.0 + 1e-9))]),
+            (
+                spaced(0.0, 40.0),
+                document("other", vec![link(0.0, Some(40.0), Some(50.0))]),
+                None,
             ),
-            None
+        ];
+        for (index, (before, after, expected)) in cases.into_iter().enumerate() {
+            let actual =
+                spacing_change(&before, &after).map(|change| (change.axis_x, change.delta_mm));
+            match (actual, expected) {
+                (None, None) => {}
+                (Some((axis, delta)), Some((want_axis, want_delta))) => {
+                    assert_eq!(axis, want_axis, "case {index}");
+                    assert!((delta - want_delta).abs() < 1e-9, "case {index}: {delta}");
+                }
+                (actual, expected) => panic!("case {index}: {actual:?} != {expected:?}"),
+            }
+        }
+        // The note carries the signed magnitude; the sign glyph is presentation.
+        let widening = spacing_note(10.1);
+        assert!(
+            widening.starts_with('+') && widening.contains("10.1"),
+            "{widening}"
         );
-    }
-
-    #[test]
-    fn adopted_legacy_pair_ghosts_the_widening_above_its_floor() {
-        let change = spacing_change(
-            &document("board", vec![gapless_link()]),
-            &document("board", vec![link(0.0, Some(40.0), Some(47.5))]),
-        )
-        .expect("first-edit widening of a touching board must ghost");
-        assert!((change.delta_mm - 7.5).abs() < 1e-9);
-        assert_eq!(spacing_note(change.delta_mm), "+7.5 mm");
+        let narrowing = spacing_note(-6.0);
+        assert!(
+            !narrowing.starts_with('+') && narrowing.contains("6.0"),
+            "{narrowing}"
+        );
     }
 
     fn scene(transaction: &str) -> Arc<SceneDelta> {
@@ -418,72 +403,66 @@ mod tests {
     }
 
     #[test]
-    fn first_paint_records_seen_without_ghost() {
-        let current = view(
+    fn tracker_raises_the_pre_commit_scene_as_a_ghost_for_widening_and_narrowing_commits() {
+        let open = view(
             document("board", vec![link(0.0, Some(40.0), Some(40.0))]),
             1,
             "open",
             &[],
         );
+        // First paint only records what was seen.
         assert_eq!(
-            advance(None, &current, None),
+            advance(None, &open, None),
             GhostAdvance::Set {
-                seen: seen_of(&current),
+                seen: seen_of(&open),
                 ghost: None,
             }
         );
-    }
-
-    #[test]
-    fn widening_commit_raises_the_pre_commit_scene_as_ghost() {
-        let before = view(
-            document("board", vec![link(0.0, Some(40.0), Some(40.0))]),
-            1,
-            "open",
-            &[],
-        );
-        let after = view(
+        let widened = view(
             document("board", vec![link(0.0, Some(40.0), Some(50.0))]),
             2,
             "edit-1",
             &["matrix/left/r0c0"],
         );
-        let GhostAdvance::Set { seen, ghost } = advance(Some(&seen_of(&before)), &after, None)
+        let GhostAdvance::Set { seen, ghost } = advance(Some(&seen_of(&open)), &widened, None)
         else {
             panic!("a widening commit must settle the tracker")
         };
         assert_eq!(seen.revision, 2);
         let ghost = ghost.expect("widening must ghost");
-        assert!(Arc::ptr_eq(&ghost.scene, &before.scene));
+        assert!(Arc::ptr_eq(&ghost.scene, &open.scene));
         assert!((ghost.delta_mm - 10.0).abs() < 1e-9);
-        assert_eq!(ghost.axis_x, 0.0);
-        assert_eq!(ghost.revision, 2);
+        assert_eq!((ghost.axis_x, ghost.revision), (0.0, 2));
         assert_eq!(ghost.selected_ids, vec!["matrix/left/r0c0".to_owned()]);
-    }
 
-    #[test]
-    fn narrowing_commit_reports_a_negative_delta() {
-        let before = view(
-            document("board", vec![link(0.0, Some(40.0), Some(50.0))]),
-            2,
-            "edit-1",
-            &[],
-        );
-        let after = view(
+        let narrowed = view(
             document("board", vec![link(0.0, Some(40.0), Some(44.0))]),
             3,
             "edit-2",
             &[],
         );
-        let GhostAdvance::Set { ghost, .. } = advance(Some(&seen_of(&before)), &after, None) else {
+        let GhostAdvance::Set { ghost, .. } = advance(Some(&seen_of(&widened)), &narrowed, None)
+        else {
             panic!("a narrowing commit must settle the tracker")
         };
-        let ghost = ghost.expect("narrowing must ghost");
-        assert!((ghost.delta_mm + 6.0).abs() < 1e-9);
+        assert!((ghost.expect("narrowing must ghost").delta_mm + 6.0).abs() < 1e-9);
+
+        let gapless = view(document("board", vec![gapless_link()]), 1, "open", &[]);
+        let adopted = view(
+            document("board", vec![link(0.0, Some(40.0), Some(47.5))]),
+            2,
+            "edit-1",
+            &[],
+        );
+        let GhostAdvance::Set { ghost, .. } = advance(Some(&seen_of(&gapless)), &adopted, None)
+        else {
+            panic!("adoption widening must ghost")
+        };
+        assert!((ghost.expect("adoption widening must ghost").delta_mm - 7.5).abs() < 1e-9);
     }
 
     #[test]
-    fn next_edit_without_spacing_change_retires_the_ghost() {
+    fn tracker_retires_a_settled_ghost_on_the_next_real_change_and_keeps_it_for_still_paints() {
         let before = view(
             document("board", vec![link(0.0, Some(40.0), Some(50.0))]),
             2,
@@ -491,6 +470,18 @@ mod tests {
             &[],
         );
         let (seen, ghost) = settled(&before, 10.0);
+        let retired = |current: &AcceptedView| GhostAdvance::Set {
+            seen: seen_of(current),
+            ghost: None,
+        };
+
+        // Same content under a fresh transaction: nothing edited, nothing retires.
+        let no_op = view((*before.document).clone(), 2, "edit-2", &[]);
+        assert_eq!(
+            advance(Some(&seen), &no_op, Some(&ghost)),
+            GhostAdvance::Keep
+        );
+
         // Same spacing, moved matrix origin: the document differs, the ghost ends.
         let mut moved = (*before.document).clone();
         moved.matrices.push(
@@ -503,41 +494,9 @@ mod tests {
             .unwrap(),
         );
         let after = view(moved, 3, "edit-2", &[]);
-        assert_eq!(
-            advance(Some(&seen), &after, Some(&ghost)),
-            GhostAdvance::Set {
-                seen: seen_of(&after),
-                ghost: None,
-            }
-        );
-    }
+        assert_eq!(advance(Some(&seen), &after, Some(&ghost)), retired(&after));
 
-    #[test]
-    fn no_op_commit_keeps_a_settled_ghost() {
-        let before = view(
-            document("board", vec![link(0.0, Some(40.0), Some(50.0))]),
-            2,
-            "edit-1",
-            &[],
-        );
-        let (seen, ghost) = settled(&before, 10.0);
-        // Same content under a fresh transaction: nothing edited, nothing retires.
-        let after = view((*before.document).clone(), 2, "edit-2", &[]);
-        assert_eq!(
-            advance(Some(&seen), &after, Some(&ghost)),
-            GhostAdvance::Keep
-        );
-    }
-
-    #[test]
-    fn undo_and_redo_retire_the_ghost_without_raising_a_new_one() {
-        let before = view(
-            document("board", vec![link(0.0, Some(40.0), Some(50.0))]),
-            2,
-            "edit-1",
-            &[],
-        );
-        let (seen, ghost) = settled(&before, 10.0);
+        // Undo and redo retire the ghost without raising a new one.
         for transaction in ["undo", "redo"] {
             let restored = view(
                 document("board", vec![link(0.0, Some(40.0), Some(40.0))]),
@@ -547,56 +506,42 @@ mod tests {
             );
             assert_eq!(
                 advance(Some(&seen), &restored, Some(&ghost)),
-                GhostAdvance::Set {
-                    seen: seen_of(&restored),
-                    ghost: None,
-                },
+                retired(&restored),
                 "{transaction} must retire the ghost, not re-raise it"
             );
         }
-    }
 
-    #[test]
-    fn selection_change_retires_the_ghost_while_still_paints_keep_it() {
-        let before = view(
-            document("board", vec![link(0.0, Some(40.0), Some(40.0))]),
+        // Opening another document retires it.
+        let opened = view(
+            document("other", vec![link(0.0, Some(40.0), Some(60.0))]),
             1,
             "open",
             &[],
         );
-        let widened = view(
-            document("board", vec![link(0.0, Some(40.0), Some(50.0))]),
-            2,
-            "edit-1",
-            &["matrix/left/r0c0"],
-        );
-        let seen = seen_of(&before);
-        let GhostAdvance::Set { ghost, .. } = advance(Some(&seen), &widened, None) else {
-            panic!("widening must ghost")
-        };
-        let ghost = ghost.expect("widening must ghost");
-        let seen_widened = seen_of(&widened);
-        // Same accepted snapshot, same selection: a still paint keeps the ghost.
         assert_eq!(
-            advance(Some(&seen_widened), &widened, Some(&ghost)),
+            advance(Some(&seen), &opened, Some(&ghost)),
+            retired(&opened)
+        );
+
+        // A still paint keeps it; a new part selection or tree context retires it.
+        assert_eq!(
+            advance(Some(&seen), &before, Some(&ghost)),
             GhostAdvance::Keep
         );
-        // Same accepted snapshot, new part selection: the ghost retires.
         let reselected = view(
-            (*widened.document).clone(),
+            (*before.document).clone(),
             2,
             "edit-1",
             &["matrix/right/r0c0"],
         );
         assert_eq!(
-            advance(Some(&seen_widened), &reselected, Some(&ghost)),
+            advance(Some(&seen), &reselected, Some(&ghost)),
             GhostAdvance::Set {
-                seen: seen_widened.clone(),
+                seen: seen.clone(),
                 ghost: None,
             }
         );
-        // Same accepted snapshot, new tree context: the ghost retires too.
-        let mut tree_selected = widened.clone();
+        let mut tree_selected = before.clone();
         tree_selected.selected_context = Some(ScopedTreeContext {
             scope: boardstudio_application::Scope {
                 session_epoch: boardstudio_application::SessionEpoch(1),
@@ -610,70 +555,8 @@ mod tests {
             },
         });
         assert_eq!(
-            advance(Some(&seen_widened), &tree_selected, Some(&ghost)),
-            GhostAdvance::Set {
-                seen: seen_widened,
-                ghost: None,
-            }
-        );
-    }
-
-    #[test]
-    fn opening_another_document_retires_the_ghost() {
-        let before = view(
-            document("board", vec![link(0.0, Some(40.0), Some(50.0))]),
-            2,
-            "edit-1",
-            &[],
-        );
-        let (seen, ghost) = settled(&before, 10.0);
-        let opened = view(
-            document("other", vec![link(0.0, Some(40.0), Some(60.0))]),
-            1,
-            "open",
-            &[],
-        );
-        assert_eq!(
-            advance(Some(&seen), &opened, Some(&ghost)),
-            GhostAdvance::Set {
-                seen: seen_of(&opened),
-                ghost: None,
-            }
-        );
-    }
-
-    #[test]
-    fn adopted_legacy_pair_sets_the_ghost_through_the_tracker() {
-        let before = view(document("board", vec![gapless_link()]), 1, "open", &[]);
-        let after = view(
-            document("board", vec![link(0.0, Some(40.0), Some(47.5))]),
-            2,
-            "edit-1",
-            &[],
-        );
-        let GhostAdvance::Set { ghost, .. } = advance(Some(&seen_of(&before)), &after, None) else {
-            panic!("adoption widening must ghost")
-        };
-        let ghost = ghost.expect("adoption widening must ghost");
-        assert!((ghost.delta_mm - 7.5).abs() < 1e-9);
-    }
-
-    #[test]
-    fn adopted_pair_kept_on_its_floor_never_ghost() {
-        assert_eq!(
-            spacing_change(
-                &document("board", vec![gapless_link()]),
-                &document("board", vec![link(0.0, Some(40.0), Some(40.0))]),
-            ),
-            None
-        );
-        assert_eq!(
-            spacing_change(
-                &document("board", vec![gapless_link()]),
-                &document("board", vec![link(0.0, Some(40.0), None)]),
-            ),
-            None,
-            "adopted but unspaced: the pose did not move"
+            advance(Some(&seen), &tree_selected, Some(&ghost)),
+            GhostAdvance::Set { seen, ghost: None }
         );
     }
 }

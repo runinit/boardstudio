@@ -82,12 +82,4 @@ pub(crate) fn encoder_choices(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_document_has_no_encoders() {
-        let doc = ProjectDoc::empty("d", "P");
-        assert!(encoder_choices(&doc, "b1", None).is_empty());
-    }
-}
+mod behavior_tests;

@@ -351,26 +351,55 @@ mod tests {
     }
 
     #[test]
-    fn kicad_escape_decoder_handles_c_escapes_and_unicode() {
-        let source =
-            r#"(property "Value" "quote: \" slash: \\ newline: \n tab: \t \x41 \101 café")"#;
-        let doc = kiutils_sexpr::parse_one(source).expect("valid source");
-        let node = &items(&doc.nodes[0]).expect("root")[2];
-        assert_eq!(
-            kicad_quoted(source, span(node)).as_deref(),
-            Some("quote: \" slash: \\ newline: \n tab: \t A A café")
-        );
+    fn kicad_escape_decoder_handles_c_and_json_unicode_escapes() {
+        for (source, expected) in [
+            (
+                r#"(property "Value" "quote: \" slash: \\ newline: \n tab: \t \x41 \101 café")"#,
+                "quote: \" slash: \\ newline: \n tab: \t A A café",
+            ),
+            (
+                r#"(property "Value" "control: \u0001 accent: \u00e9")"#,
+                "control: \u{1} accent: é",
+            ),
+        ] {
+            let doc = kiutils_sexpr::parse_one(source).expect("valid source");
+            let node = &items(&doc.nodes[0]).expect("root")[2];
+            assert_eq!(kicad_quoted(source, span(node)).as_deref(), Some(expected));
+        }
     }
 
     #[test]
-    fn kicad_escape_decoder_reads_json_unicode_escapes() {
-        let source = r#"(property "Value" "control: \u0001 accent: \u00e9")"#;
-        let doc = kiutils_sexpr::parse_one(source).expect("valid source");
-        let node = &items(&doc.nodes[0]).expect("root")[2];
-        assert_eq!(
-            kicad_quoted(source, span(node)).as_deref(),
-            Some("control: \u{1} accent: é")
-        );
+    fn quoting_round_trips_through_the_decoder_and_unknown_escapes_keep_their_slash() {
+        let decode = |token: &str| {
+            kicad_quoted(
+                token,
+                Span {
+                    start: 0,
+                    end: token.len(),
+                },
+            )
+        };
+        let every_escape = "q\" s\\ \u{7}\u{8}\u{c}\n\r\t\u{b} plain";
+        assert_eq!(decode(&quote(every_escape)).as_deref(), Some(every_escape));
+        for (token, expected) in [(r#""\uZZ""#, "uZZ"), (r#""\xZ""#, "xZ"), (r#""\q""#, "\\q")] {
+            assert_eq!(decode(token).as_deref(), Some(expected), "{token}");
+        }
+        assert_eq!(decode(r#""trailing\"#), None);
+    }
+
+    #[test]
+    fn decimals_use_six_digits_trim_zeros_and_keep_the_sign() {
+        for (value, expected) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1.5, "1.5"),
+            (2.0, "2"),
+            (-0.25, "-0.25"),
+            (1.0 / 3.0, "0.333333"),
+            (-1e-9, "-0"),
+        ] {
+            assert_eq!(format_decimal(value), expected, "{value}");
+        }
     }
 
     #[test]

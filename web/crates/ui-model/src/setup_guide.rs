@@ -265,14 +265,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn desktop_reveal_pins_only_the_requested_panel() {
-        assert!(panel_reveal(GuideReveal::Guide, false).pin_objects);
-        assert!(!panel_reveal(GuideReveal::Guide, false).pin_inspector);
-        assert!(panel_reveal(GuideReveal::Settings, false).pin_inspector);
-        assert!(!panel_reveal(GuideReveal::Settings, false).pin_objects);
-    }
-
-    #[test]
     fn closed_or_superseded_completed_creation_releases_the_pending_slot() {
         assert_eq!(
             creation_settlement("new", None, false),
@@ -289,6 +281,137 @@ mod tests {
         assert_eq!(
             creation_settlement("new", Some("new"), true),
             CreationSettlement::Reveal
+        );
+    }
+
+    fn readiness(document: &ProjectDoc, scene: &SceneDelta) -> [bool; 5] {
+        stage_readiness(document, "b", scene, None)
+    }
+
+    #[test]
+    fn setup_reveal_keeps_only_one_panel_open_on_compact_surfaces() {
+        for (intent, compact, expected) in [
+            (GuideReveal::Guide, false, (true, false, true, false)),
+            (GuideReveal::Settings, false, (true, true, false, true)),
+            (GuideReveal::Guide, true, (true, false, false, false)),
+            (GuideReveal::Settings, true, (false, true, false, false)),
+        ] {
+            let reveal = panel_reveal(intent, compact);
+            assert_eq!(
+                (
+                    reveal.objects_open,
+                    reveal.inspector_open,
+                    reveal.pin_objects,
+                    reveal.pin_inspector
+                ),
+                expected,
+                "{intent:?}, compact={compact}"
+            );
+        }
+    }
+
+    #[test]
+    fn stage_readiness_advances_from_project_to_layout_and_case_and_regresses_on_errors() {
+        use boardstudio_model::model::{
+            BoardReadiness, ElectricalBoardConfiguration, Finding, HardwareConfiguration,
+            Scope as FindingScope,
+        };
+        use boardstudio_web_runtime::test_support::{TestDoc, empty_scene};
+
+        let mut scene = (*empty_scene(0)).clone();
+        assert_eq!(
+            readiness(&TestDoc::new("d").build(), &scene),
+            [false; 5],
+            "no board yet"
+        );
+
+        let mut document = TestDoc::new("d").board("b", &["k"]).build();
+        assert_eq!(
+            readiness(&document, &scene),
+            [false; 5],
+            "a bare board configures nothing"
+        );
+
+        document.hardware = Some(HardwareConfiguration {
+            boards: vec![ElectricalBoardConfiguration {
+                board_id: "b".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(
+            readiness(&document, &scene)[..2],
+            [true, false],
+            "project done, no keys yet"
+        );
+
+        let mut document = TestDoc::new("d")
+            .board("b", &["k"])
+            .part("k", 0.0, 0.0)
+            .build();
+        document.hardware = Some(HardwareConfiguration {
+            boards: vec![ElectricalBoardConfiguration {
+                board_id: "b".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(
+            readiness(&document, &scene)[..2],
+            [true, true],
+            "a standalone switch is a key"
+        );
+        assert!(
+            !readiness(&document, &scene)[4],
+            "review also needs a current wiring plan"
+        );
+
+        scene.findings.push(Finding {
+            id: "f".into(),
+            severity: Severity::Error,
+            scope: FindingScope::Layout,
+            message: "m".into(),
+            target_ids: vec!["k".into()],
+        });
+        assert!(
+            !readiness(&document, &scene)[1],
+            "an error on the board's parts blocks layout"
+        );
+        scene.findings[0].target_ids = vec!["unrelated".into()];
+        assert!(
+            readiness(&document, &scene)[1],
+            "an error elsewhere does not"
+        );
+
+        scene.board_readiness.push(BoardReadiness {
+            board_id: "b".into(),
+            outline: true,
+            pcb: true,
+            case_ready: true,
+        });
+        assert!(
+            readiness(&document, &scene)[3],
+            "case readiness is read from the board scene"
+        );
+    }
+
+    #[test]
+    fn stored_stage_names_round_trip_and_legacy_review_maps_to_case() {
+        for stage in [
+            SetupGuideStage::Project,
+            SetupGuideStage::Layout,
+            SetupGuideStage::Wiring,
+            SetupGuideStage::Case,
+        ] {
+            assert_eq!(SetupGuideStage::from_storage(stage.as_storage()), stage);
+        }
+        assert_eq!(
+            SetupGuideStage::from_storage("review"),
+            SetupGuideStage::Case
+        );
+        assert_eq!(
+            SetupGuideStage::from_storage("unknown"),
+            SetupGuideStage::Project
         );
     }
 }

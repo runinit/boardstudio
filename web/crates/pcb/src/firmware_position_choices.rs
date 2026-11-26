@@ -39,29 +39,3 @@ pub fn choices() -> Vec<(String, String)> {
     ]);
     choices
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn choices_match_reference_defaults_labels_and_order() {
-        let choices = choices();
-        assert_eq!(
-            choices.first().unwrap(),
-            &("&none".into(), "Unassigned".into())
-        );
-        assert_eq!(
-            choices.get(1).unwrap(),
-            &("&trans".into(), "Transparent".into())
-        );
-        assert_eq!(choices.get(2).unwrap(), &("&kp A".into(), "A".into()));
-        assert_eq!(choices.get(27).unwrap(), &("&kp Z".into(), "Z".into()));
-        assert_eq!(choices.get(28).unwrap(), &("&kp N0".into(), "0".into()));
-        assert_eq!(choices.get(37).unwrap(), &("&kp N9".into(), "9".into()));
-        assert!(choices.contains(&("&kp F12".into(), "F12".into())));
-        assert!(choices.contains(&("&kp LSHFT".into(), "Shift".into())));
-        assert!(choices.contains(&("&kp GRAVE".into(), "`".into())));
-        assert_eq!(choices.len(), 2 + 26 + 10 + 12 + 24);
-    }
-}

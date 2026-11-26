@@ -42,3 +42,6 @@ pub(crate) fn keycap_size(
         },
     )
 }
+
+#[cfg(test)]
+mod behavior_tests;

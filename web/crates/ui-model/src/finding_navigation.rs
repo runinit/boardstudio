@@ -1163,8 +1163,53 @@ pub fn target_has_live_layout_destination(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_application::SessionEpoch;
+    use boardstudio_application::{AcceptedSnapshot, ReadModel, SessionEpoch};
     use boardstudio_model::model::Board;
+
+    #[test]
+    fn focused_finding_is_current_only_for_its_layout_snapshot_and_scope() {
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 2,
+            document_id: "nav".into(),
+            board_id: "b".into(),
+            instance_id: None,
+        };
+        let focused = FocusedFinding {
+            scope: scope.clone(),
+            token: SnapshotToken(3),
+            revision: 5,
+            finding_id: "f".into(),
+            navigation_id: next_navigation_id(None),
+        };
+        assert_eq!(focused.navigation_id, 0);
+        assert_eq!(next_navigation_id(Some(&focused)), 1);
+
+        let renewed_scope = Scope {
+            scope_epoch: scope.scope_epoch + 1,
+            ..scope.clone()
+        };
+        for (workspace, scope, token, revision, board, expected) in [
+            (Workspace::Layout, &scope, 3, 5, "b", true),
+            (Workspace::Pcb, &scope, 3, 5, "b", false),
+            (Workspace::Layout, &renewed_scope, 3, 5, "b", false),
+            (Workspace::Layout, &scope, 4, 5, "b", false),
+            (Workspace::Layout, &scope, 3, 6, "b", false),
+            (Workspace::Layout, &scope, 3, 5, "other", false),
+        ] {
+            assert_eq!(
+                is_current_finding(
+                    &focused,
+                    workspace,
+                    Some(scope),
+                    Some(SnapshotToken(token)),
+                    Some(revision),
+                    board
+                ),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn destination_fit_rejects_stale_owner_and_clamps_zoom() {
@@ -1261,5 +1306,219 @@ mod tests {
     fn aspect_bounds_expands_without_cropping() {
         let b = aspect_bounds((0.0, 100.0, 0.0, 50.0), (100.0, 100.0));
         assert_eq!(b, (0.0, 100.0, -25.0, 75.0));
+    }
+
+    fn finding(id: &str, targets: &[&str]) -> Finding {
+        Finding {
+            id: id.into(),
+            severity: Severity::Warning,
+            scope: FindingScope::Layout,
+            message: "m".into(),
+            target_ids: targets.iter().map(|t| (*t).to_owned()).collect(),
+        }
+    }
+
+    /// Board `b` with a loose part `p1`, matrix `m` (named Thumb) owning `m/r0c0`, and an outline `o1`.
+    fn navigable_document() -> ProjectDoc {
+        use boardstudio_web_runtime::test_support::TestDoc;
+        TestDoc::new("nav")
+            .board("b", &["p1", "m/r0c0"])
+            .board("other", &[])
+            .part("p1", 0.0, 0.0)
+            .part("m/r0c0", 20.0, 0.0)
+            .with(|document| {
+                document.boards[0].outline_ids = vec!["o1".into()];
+                document.outline = serde_json::from_value(serde_json::json!([{
+                    "kind": "polygon", "id": "o1", "operation": "add",
+                    "points": [{"x": 0.0, "y": 0.0}, {"x": 1.0, "y": 0.0}, {"x": 1.0, "y": 1.0}]
+                }]))
+                .expect("outline fixture");
+                document.matrices = serde_json::from_value(serde_json::json!([{
+                    "id": "m", "name": "Thumb", "rows": 1, "columns": 1,
+                    "pitch": {"x": 19.0, "y": 19.0}, "origin": {"x": 0.0, "y": 0.0},
+                    "definitionId": "switch:base", "boardId": "b", "partIds": ["m/r0c0"]
+                }]))
+                .expect("matrix fixture");
+            })
+            .build()
+    }
+
+    #[test]
+    fn finding_return_can_restore_a_live_outline_without_a_selected_part() {
+        use crate::{state::LayoutOwnerIdentity, tree::ScopedTreeContext};
+        use boardstudio_web_runtime::test_support::empty_scene;
+        use std::sync::Arc;
+
+        let document = navigable_document();
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: document.id.clone(),
+            board_id: "b".into(),
+            instance_id: None,
+        };
+        let accepted = AcceptedSnapshot {
+            token: SnapshotToken(1),
+            session_epoch: scope.session_epoch,
+            scene: empty_scene(document.revision),
+            document: Arc::new(document),
+        };
+        let owner = LayoutOwnerIdentity {
+            scope: Some(scope.clone()),
+            token: Some(accepted.token),
+            revision: Some(accepted.document.revision),
+            workspace: Workspace::Layout,
+        };
+        let model = ReadModel {
+            accepted: Some(accepted),
+            active_board_id: scope.board_id.clone(),
+            ..ReadModel::default()
+        };
+        let destination = ScopedTreeContext {
+            scope: scope.clone(),
+            context: layout_finding_context(
+                &model,
+                &FindingNavigationTarget::Part {
+                    board_id: scope.board_id.clone(),
+                    part_id: "p1".into(),
+                },
+            )
+            .expect("the finding targets a live component"),
+        };
+        let target = LayoutFindingReturnTarget {
+            owner: owner.clone(),
+            selection: ScopedTreeContext {
+                scope: scope.clone(),
+                context: TreeContext::Outline {
+                    board_id: scope.board_id,
+                },
+            },
+            destination: destination.context.clone(),
+        };
+        assert!(layout_finding_return_is_current(
+            &model,
+            &owner,
+            Some(&destination),
+            &target
+        ));
+        assert!(!layout_finding_return_is_current(
+            &model,
+            &owner,
+            Some(&target.selection),
+            &target
+        ));
+    }
+
+    #[test]
+    fn findings_resolve_to_the_most_specific_target_across_workspaces() {
+        let document = navigable_document();
+        let target =
+            |targets: &[&str]| finding_navigation_target(&finding("f", targets), &document);
+        let board = |id: &str| id.to_owned();
+
+        assert_eq!(
+            target(&["o1", "p1", "b"]),
+            Some(FindingNavigationTarget::Outline {
+                board_id: board("b")
+            })
+        );
+        assert_eq!(
+            target(&["m", "b"]),
+            Some(FindingNavigationTarget::Matrix {
+                board_id: board("b"),
+                matrix_id: "m".into()
+            })
+        );
+        assert_eq!(
+            target(&["p1", "m", "b"]),
+            Some(FindingNavigationTarget::Part {
+                board_id: board("b"),
+                part_id: "p1".into()
+            })
+        );
+        assert_eq!(
+            target(&["other"]),
+            Some(FindingNavigationTarget::Board {
+                board_id: board("other")
+            })
+        );
+        assert_eq!(target(&["nowhere"]), None);
+
+        // A mechanical layer on the finding wins over every document target.
+        let layers = ["layer-1".to_owned()];
+        assert_eq!(
+            finding_navigation_target_with_layers(
+                &finding("f", &["p1", "layer-1"]),
+                &document,
+                "b",
+                &layers
+            ),
+            Some(FindingNavigationTarget::MechanicalLayer {
+                board_id: board("b"),
+                layer_id: "layer-1".into()
+            })
+        );
+        assert_eq!(
+            finding_navigation_target_with_layers(&finding("f", &["p1"]), &document, "b", &layers),
+            target(&["p1"])
+        );
+
+        // Labels carry the target's identity, whatever sentence frames it.
+        let part_label =
+            finding_target_label(&finding("f", &["p1"]), &document).expect("part label");
+        assert!(
+            part_label.contains("P1") && part_label.contains("MX switch"),
+            "{part_label}"
+        );
+        assert_eq!(
+            finding_target_label(&finding("f", &["m"]), &document).as_deref(),
+            Some("Thumb")
+        );
+    }
+
+    #[test]
+    fn only_targets_with_live_layout_geometry_can_be_focused_on_the_layout_canvas() {
+        let document = navigable_document();
+        let part = |part_id: &str| FindingNavigationTarget::Part {
+            board_id: "b".into(),
+            part_id: part_id.into(),
+        };
+        assert!(target_has_live_layout_destination(&part("p1"), &document));
+        assert!(!target_has_live_layout_destination(
+            &part("gone"),
+            &document
+        ));
+        assert!(!target_has_live_layout_destination(
+            &FindingNavigationTarget::Part {
+                board_id: "missing".into(),
+                part_id: "p1".into()
+            },
+            &document
+        ));
+        let matrix = FindingNavigationTarget::Matrix {
+            board_id: "b".into(),
+            matrix_id: "m".into(),
+        };
+        assert!(target_has_live_layout_destination(&matrix, &document));
+        assert!(!target_has_live_layout_destination(
+            &FindingNavigationTarget::Matrix {
+                board_id: "other".into(),
+                matrix_id: "m".into()
+            },
+            &document
+        ));
+        assert!(target_has_live_layout_destination(
+            &FindingNavigationTarget::Outline {
+                board_id: "b".into()
+            },
+            &document
+        ));
+        // Case geometry has no layout destination.
+        let body = FindingNavigationTarget::Body {
+            board_id: "b".into(),
+            body_id: "x".into(),
+        };
+        assert!(!target_has_live_layout_destination(&body, &document));
+        assert_eq!(target_board_id(&body), "b");
     }
 }

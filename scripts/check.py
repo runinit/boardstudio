@@ -44,7 +44,7 @@ TOOLING_TESTS = (
     "scripts/test-build-web.py", "scripts/test-build-patched-wasm-bindgen.py",
     "scripts/test-chrome-for-testing.py",
     "scripts/test-check-native-tests.py", "scripts/test-verify-no-node.py",
-    "scripts/test-run-drag-browser.py",
+    "scripts/test-run-drag-browser.py", "scripts/test-run-offline-browser.py",
     "scripts/test-serve-web.py",
     "scripts/ergogen-parity/test_sandbox_entry.py",
     "scripts/ergogen-parity/test_sandbox_output.py",
@@ -54,6 +54,7 @@ CAD_TEST = [PY, "cad/scripts/test-cad.py"]
 WASM_PAGE = ["--no-default-features", "--features", "page"]
 DRAG_SMOKE = [PY, "scripts/run-drag-browser.py"]
 CAD_BROWSER = [PY, "cad/scripts/test-cad-browser.py"]
+OFFLINE_SMOKE = [PY, "scripts/run-offline-browser.py"]
 PROVIDER_CHECKS = [
     [PY, "cad/scripts/test-cad-provider.py"],
     [PY, "-B", "scripts/ergogen-parity/test_generate.py", "--source"],
@@ -80,7 +81,7 @@ def typecheck() -> list[Command]:
 
 
 def browser() -> list[Command]:
-    return [DRAG_SMOKE, CAD_BROWSER, *PROVIDER_CHECKS, PAGE_SUITE]
+    return [DRAG_SMOKE, CAD_BROWSER, OFFLINE_SMOKE, *PROVIDER_CHECKS, PAGE_SUITE]
 
 
 def release_commands() -> list[Command]:
@@ -391,7 +392,7 @@ def run_browser(commands, environment, cwd, state, keep_going):
             env = dict(env, BOARDSTUDIO_CHECK_JOBS=str(max(1, min(2, spare))))
         if command == DRAG_SMOKE and not keep_going and check_jobs() > 2:
             lanes += [[([*command, "--suite", suite], directory, env)] for suite in ("drag", "collision")]
-        elif not keep_going and command in (CAD_BROWSER, *PROVIDER_CHECKS):
+        elif not keep_going and command in (CAD_BROWSER, OFFLINE_SMOKE, *PROVIDER_CHECKS):
             if not support_checks:
                 lanes.append(support_checks)
             support_checks.append((command, directory, env))

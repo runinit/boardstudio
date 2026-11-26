@@ -186,125 +186,130 @@ fn edited_cell(
 // --- Catalogue admission ----------------------------------------------------------------
 
 #[test]
-fn attached_component_choices_keep_only_this_members_snapshot_and_preserve_order() {
-    let current = "assembly-preset-mx-hotswap-south-left-keys-0/definition/diode".to_owned();
-    let catalogue = |index: u32| component_definition(format!("catalogue-{index:02}"), None, false);
-    let mut definitions = (0..30)
-        .map(|index| match index {
-            12 => component_definition(
-                "assembly-imported-board/definition/diode".into(),
+fn assembly_choices_gate_on_a_matching_catalogue_and_retry_after_failure() {
+    // attached component choices keep only this members snapshot and preserve order
+    {
+        let current = "assembly-preset-mx-hotswap-south-left-keys-0/definition/diode".to_owned();
+        let catalogue =
+            |index: u32| component_definition(format!("catalogue-{index:02}"), None, false);
+        let mut definitions = (0..30)
+            .map(|index| match index {
+                12 => component_definition(
+                    "assembly-imported-board/definition/diode".into(),
+                    None,
+                    true,
+                ),
+                _ => catalogue(index),
+            })
+            .collect::<Vec<_>>();
+        definitions.extend((0..7).map(|index| {
+            component_definition(
+                format!("assembly-placement-{index}/definition/switch"),
                 None,
-                true,
-            ),
-            _ => catalogue(index),
-        })
-        .collect::<Vec<_>>();
-    definitions.extend((0..7).map(|index| {
-        component_definition(
-            format!("assembly-placement-{index}/definition/switch"),
-            None,
-            false,
-        )
-    }));
-    definitions.push(component_definition(current.clone(), None, false));
-    definitions.extend((30..51).map(catalogue));
+                false,
+            )
+        }));
+        definitions.push(component_definition(current.clone(), None, false));
+        definitions.extend((30..51).map(catalogue));
 
-    let choices = attachment_component_choices(&definitions, &current);
+        let choices = attachment_component_choices(&definitions, &current);
 
-    let label = |definition: &PartDefinition| (definition.id.clone(), definition.name.clone());
-    let mut expected = definitions[..30].iter().map(label).collect::<Vec<_>>();
-    assert_eq!(definitions[37].id, current);
-    expected.extend(definitions[37..].iter().map(label));
-    assert_eq!(choices, expected);
-    assert_eq!(choices.len(), 52);
-    let has = |id: &str| choices.iter().any(|(choice, _)| choice == id);
-    assert!(has(&current) && has("assembly-imported-board/definition/diode"));
-    assert!(
-        !choices
-            .iter()
-            .any(|(id, _)| id.starts_with("assembly-placement-"))
-    );
-
-    let retired = component_definition(
-        "retired-nice-nano".into(),
-        Some("infused-kim/nice_nano_pretty"),
-        false,
-    );
-    assert!(attachment_component_choices(&[retired], "retired-nice-nano").is_empty());
-}
-
-#[test]
-fn assembly_edits_wait_for_a_matching_catalogue_only_when_they_need_one() {
-    use MatrixTransformField::{KeyAssembly, KeyAttached};
-    use MatrixTransformValue::{Attached, Text};
-    let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
-    let switch = Text("switch".into());
-    let assembly = |built_for, reversible, to: &str, document: &[&str]| {
-        let to = Text(to.into());
-        component_edit_admitted_by_catalogue(
-            built_for,
-            reversible,
-            KeyAssembly,
-            &switch,
-            &to,
-            &ids(document),
-        )
-    };
-    let attachment = |reversible, from: &[&str], to: &[&str], document: &[&str]| {
-        let attached = |definitions: &[&str]| {
-            let pairs = definitions
+        let label = |definition: &PartDefinition| (definition.id.clone(), definition.name.clone());
+        let mut expected = definitions[..30].iter().map(label).collect::<Vec<_>>();
+        assert_eq!(definitions[37].id, current);
+        expected.extend(definitions[37..].iter().map(label));
+        assert_eq!(choices, expected);
+        assert_eq!(choices.len(), 52);
+        let has = |id: &str| choices.iter().any(|(choice, _)| choice == id);
+        assert!(has(&current) && has("assembly-imported-board/definition/diode"));
+        assert!(
+            !choices
                 .iter()
-                .map(|definition| ("led".into(), definition.to_string()));
-            Attached(pairs.collect())
-        };
-        let (from, to) = (attached(from), attached(to));
-        component_edit_admitted_by_catalogue(
-            None,
-            reversible,
-            KeyAttached,
-            &from,
-            &to,
-            &ids(document),
-        )
-    };
+                .any(|(id, _)| id.starts_with("assembly-placement-"))
+        );
 
-    // A failed catalogue does not block removing a document-owned attachment.
-    assert!(attachment(false, &["led-def"], &[], &["led-def"]));
-    // An assembly that needs the catalogue waits for the matching construction's catalogue.
-    assert!(!assembly(None, false, "bundled-switch", &["switch"]));
-    assert!(assembly(Some(false), false, "bundled-switch", &["switch"]));
-    // Document-owned assembly changes and attachment replacements need no catalogue.
-    assert!(assembly(
-        None,
-        true,
-        "alternate-switch",
-        &["switch", "alternate-switch"]
-    ));
-    let led = ["led-original", "led-replacement"];
-    assert!(attachment(true, &led[..1], &led[1..], &led));
-
-    // The admitted removal uses the existing accepted edit operation.
-    let mut fields = key_fields();
-    if let MatrixTransformFields::Key { assemblies, .. } = &mut fields {
-        *assemblies = vec![("led".into(), "led-def".into())];
+        let retired = component_definition(
+            "retired-nice-nano".into(),
+            Some("infused-kim/nice_nano_pretty"),
+            false,
+        );
+        assert!(attachment_component_choices(&[retired], "retired-nice-nano").is_empty());
     }
-    let next = edited_matrix(&matrix(), &fields, KeyAttached, Attached(Vec::new()));
-    assert!(next.cells[0].assemblies.is_empty());
-}
 
-#[test]
-fn failed_catalogue_can_be_retried_for_the_same_construction() {
-    let due =
-        |requested, loading, built_for| catalogue_retry_due(requested, loading, built_for, false);
-    assert!(!due(None, false, None), "nothing is requested yet");
-    // Initial effect request, followed by a failed load.
-    assert!(!due(Some(false), true, None));
-    assert!(due(Some(false), false, None));
-    // A user assembly action clears the failed request; the effect starts it again.
-    assert!(!due(None, false, None));
-    assert!(!due(Some(false), true, None));
-    // A successful retry tags the construction as ready and prevents another retry.
-    assert!(!due(Some(false), false, Some(false)));
+    // assembly edits wait for a matching catalogue only when they need one
+    {
+        use MatrixTransformField::{KeyAssembly, KeyAttached};
+        use MatrixTransformValue::{Attached, Text};
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let switch = Text("switch".into());
+        let assembly = |built_for, reversible, to: &str, document: &[&str]| {
+            let to = Text(to.into());
+            component_edit_admitted_by_catalogue(
+                built_for,
+                reversible,
+                KeyAssembly,
+                &switch,
+                &to,
+                &ids(document),
+            )
+        };
+        let attachment = |reversible, from: &[&str], to: &[&str], document: &[&str]| {
+            let attached = |definitions: &[&str]| {
+                let pairs = definitions
+                    .iter()
+                    .map(|definition| ("led".into(), definition.to_string()));
+                Attached(pairs.collect())
+            };
+            let (from, to) = (attached(from), attached(to));
+            component_edit_admitted_by_catalogue(
+                None,
+                reversible,
+                KeyAttached,
+                &from,
+                &to,
+                &ids(document),
+            )
+        };
+
+        // A failed catalogue does not block removing a document-owned attachment.
+        assert!(attachment(false, &["led-def"], &[], &["led-def"]));
+        // An assembly that needs the catalogue waits for the matching construction's catalogue.
+        assert!(!assembly(None, false, "bundled-switch", &["switch"]));
+        assert!(assembly(Some(false), false, "bundled-switch", &["switch"]));
+        // Document-owned assembly changes and attachment replacements need no catalogue.
+        assert!(assembly(
+            None,
+            true,
+            "alternate-switch",
+            &["switch", "alternate-switch"]
+        ));
+        let led = ["led-original", "led-replacement"];
+        assert!(attachment(true, &led[..1], &led[1..], &led));
+
+        // The admitted removal uses the existing accepted edit operation.
+        let mut fields = key_fields();
+        if let MatrixTransformFields::Key { assemblies, .. } = &mut fields {
+            *assemblies = vec![("led".into(), "led-def".into())];
+        }
+        let next = edited_matrix(&matrix(), &fields, KeyAttached, Attached(Vec::new()));
+        assert!(next.cells[0].assemblies.is_empty());
+    }
+
+    // failed catalogue can be retried for the same construction
+    {
+        let due = |requested, loading, built_for| {
+            catalogue_retry_due(requested, loading, built_for, false)
+        };
+        assert!(!due(None, false, None), "nothing is requested yet");
+        // Initial effect request, followed by a failed load.
+        assert!(!due(Some(false), true, None));
+        assert!(due(Some(false), false, None));
+        // A user assembly action clears the failed request; the effect starts it again.
+        assert!(!due(None, false, None));
+        assert!(!due(Some(false), true, None));
+        // A successful retry tags the construction as ready and prevents another retry.
+        assert!(!due(Some(false), false, Some(false)));
+    }
 }
 
 // --- Inspector field edits --------------------------------------------------------------
@@ -456,277 +461,289 @@ fn fields_map_to_their_exact_typed_operations() {
 }
 
 #[test]
-fn inspector_sets_compose_per_component_against_the_resolved_current_value() {
-    use PlacementSet as Set;
-    use PlacementValue::{Bend, Padding, Spread};
-    let row_bend = PlacementParameter::RowBend { row: 1 };
-    let spread = PlacementParameter::ColumnSpread { column: 1 };
-    let padding = PlacementParameter::RowPadding { row: 1 };
-    assert_eq!(
-        placement_value(row_bend, Bend(2.0), Set::Bend(7.5)),
-        Bend(7.5)
-    );
-    assert_eq!(
-        placement_value(spread, Spread(19.05), Set::Spread(24.0)),
-        Spread(24.0)
-    );
-    assert_eq!(
-        placement_value(padding, Padding(19.05), Set::Padding(24.0)),
-        Padding(24.0)
-    );
-}
-
-#[test]
-fn matrix_fields_rewrite_only_their_own_matrix_property() {
-    use MatrixTransformField::{MatrixRotation, OriginX, OriginY};
-    let matrix = matrix();
-    for (field, value, origin, rotation) in [
-        (OriginX, 20.0, v(20.0, -4.0), 0.0),
-        (OriginY, -8.0, v(12.0, -8.0), 0.0),
-        (MatrixRotation, 33.0, v(12.0, -4.0), 33.0),
-    ] {
-        let number = MatrixTransformValue::Number(value);
-        let next = edited_matrix(&matrix, &matrix_fields(false, None), field, number);
+fn matrix_property_edits_rewrite_only_their_own_field_and_component() {
+    // inspector sets compose per component against the resolved current value
+    {
+        use PlacementSet as Set;
+        use PlacementValue::{Bend, Padding, Spread};
+        let row_bend = PlacementParameter::RowBend { row: 1 };
+        let spread = PlacementParameter::ColumnSpread { column: 1 };
+        let padding = PlacementParameter::RowPadding { row: 1 };
         assert_eq!(
-            (next.origin, next.rotation),
-            (origin, Some(rotation)),
-            "{field:?}"
+            placement_value(row_bend, Bend(2.0), Set::Bend(7.5)),
+            Bend(7.5)
         );
-        assert_eq!(next.cells, matrix.cells);
+        assert_eq!(
+            placement_value(spread, Spread(19.05), Set::Spread(24.0)),
+            Spread(24.0)
+        );
+        assert_eq!(
+            placement_value(padding, Padding(19.05), Set::Padding(24.0)),
+            Padding(24.0)
+        );
     }
-}
 
-#[test]
-fn linked_layout_rejects_y_mirror_at_the_operation_boundary() {
-    let mirror = MatrixTransformValue::Mirror(Some(Mirror::Y));
-    let fields = matrix_fields(true, None);
-    let error = build(
-        &matrix(),
-        &fields,
-        MatrixTransformField::MatrixMirror,
-        mirror,
-    )
-    .expect_err("linked layout mirrors must retain the restriction");
-    assert!(error.contains("linked layout"));
-}
+    // matrix fields rewrite only their own matrix property
+    {
+        use MatrixTransformField::{MatrixRotation, OriginX, OriginY};
+        let matrix = matrix();
+        for (field, value, origin, rotation) in [
+            (OriginX, 20.0, v(20.0, -4.0), 0.0),
+            (OriginY, -8.0, v(12.0, -8.0), 0.0),
+            (MatrixRotation, 33.0, v(12.0, -4.0), 33.0),
+        ] {
+            let number = MatrixTransformValue::Number(value);
+            let next = edited_matrix(&matrix, &matrix_fields(false, None), field, number);
+            assert_eq!(
+                (next.origin, next.rotation),
+                (origin, Some(rotation)),
+                "{field:?}"
+            );
+            assert_eq!(next.cells, matrix.cells);
+        }
+    }
 
-#[test]
-fn follow_toggles_rewrite_only_their_own_component() {
-    use MatrixTransformField::{MatrixFollowRotation, MatrixFollowX, MatrixFollowY};
-    let anchor = MatrixAnchor {
-        matrix_id: "other".into(),
-        row: 0,
-        column: 1,
-        follow: Follow::default(),
-        aggregate: None,
-    };
-    let fields = matrix_fields(false, Some(anchor));
-    for (field, expected) in [
-        (MatrixFollowX, (false, true, true)),
-        (MatrixFollowY, (true, false, true)),
-        (MatrixFollowRotation, (true, true, false)),
-    ] {
-        let off = MatrixTransformValue::Bool(false);
-        let EditOperation::SetMatrixAnchor { matrix_id, anchor } =
-            build(&matrix(), &fields, field, off).unwrap()
-        else {
-            panic!("a Follow toggle reaches SetMatrixAnchor")
+    // linked layout rejects y mirror at the operation boundary
+    {
+        let mirror = MatrixTransformValue::Mirror(Some(Mirror::Y));
+        let fields = matrix_fields(true, None);
+        let error = build(
+            &matrix(),
+            &fields,
+            MatrixTransformField::MatrixMirror,
+            mirror,
+        )
+        .expect_err("linked layout mirrors must retain the restriction");
+        assert!(error.contains("linked layout"));
+    }
+
+    // follow toggles rewrite only their own component
+    {
+        use MatrixTransformField::{MatrixFollowRotation, MatrixFollowX, MatrixFollowY};
+        let anchor = MatrixAnchor {
+            matrix_id: "other".into(),
+            row: 0,
+            column: 1,
+            follow: Follow::default(),
+            aggregate: None,
         };
-        assert_eq!(matrix_id, "matrix-1");
-        assert_eq!(
-            (anchor.matrix_id.as_str(), anchor.row, anchor.column),
-            ("other", 0, 1)
-        );
-        let follow = (anchor.follow.x, anchor.follow.y, anchor.follow.rotation);
-        assert_eq!(follow, expected, "only the toggled component changes");
+        let fields = matrix_fields(false, Some(anchor));
+        for (field, expected) in [
+            (MatrixFollowX, (false, true, true)),
+            (MatrixFollowY, (true, false, true)),
+            (MatrixFollowRotation, (true, true, false)),
+        ] {
+            let off = MatrixTransformValue::Bool(false);
+            let EditOperation::SetMatrixAnchor { matrix_id, anchor } =
+                build(&matrix(), &fields, field, off).unwrap()
+            else {
+                panic!("a Follow toggle reaches SetMatrixAnchor")
+            };
+            assert_eq!(matrix_id, "matrix-1");
+            assert_eq!(
+                (anchor.matrix_id.as_str(), anchor.row, anchor.column),
+                ("other", 0, 1)
+            );
+            let follow = (anchor.follow.x, anchor.follow.y, anchor.follow.rotation);
+            assert_eq!(follow, expected, "only the toggled component changes");
+        }
     }
 }
 
 // --- Key cell edits ---------------------------------------------------------------------
 
 #[test]
-fn key_transform_edits_preserve_assembly_and_cell_identity() {
-    use MatrixTransformField::{KeyOffsetY, KeyRotation, KeyTransformReset};
-    use MatrixTransformValue::{CellTransform, Number};
-    let matrix = matrix();
-    let reset = CellTransform {
-        offset: v(0.0, 0.0),
-        rotation: 0.0,
-    };
-    for (field, value, offset, rotation) in [
-        (KeyTransformReset, reset, v(0.0, 0.0), 0.0),
-        (KeyOffsetY, Number(-9.0), v(6.0, -9.0), 9.0),
-        (KeyRotation, Number(45.0), v(6.0, 7.0), 45.0),
-    ] {
-        let next = edited_matrix(&matrix, &key_fields(), field, value);
+fn key_edits_preserve_cell_and_assembly_identity() {
+    // key transform edits preserve assembly and cell identity
+    {
+        use MatrixTransformField::{KeyOffsetY, KeyRotation, KeyTransformReset};
+        use MatrixTransformValue::{CellTransform, Number};
+        let matrix = matrix();
+        let reset = CellTransform {
+            offset: v(0.0, 0.0),
+            rotation: 0.0,
+        };
+        for (field, value, offset, rotation) in [
+            (KeyTransformReset, reset, v(0.0, 0.0), 0.0),
+            (KeyOffsetY, Number(-9.0), v(6.0, -9.0), 9.0),
+            (KeyRotation, Number(45.0), v(6.0, 7.0), 45.0),
+        ] {
+            let next = edited_matrix(&matrix, &key_fields(), field, value);
+            assert_eq!(next.cells.len(), 1);
+            let cell = &next.cells[0];
+            assert_eq!((cell.row, cell.column), (1, 2));
+            assert_eq!(
+                (cell.offset, cell.rotation),
+                (Some(offset), Some(rotation)),
+                "{field:?}"
+            );
+            assert_eq!(cell.definition_id.as_deref(), Some("switch"));
+            assert_eq!(cell.variant.as_deref(), Some("north"));
+            assert_eq!(cell.assemblies, matrix.cells[0].assemblies);
+            assert_eq!(cell.assemblies_local, Some(true));
+        }
+    }
+
+    // key enabled toggle preserves cell and creates missing cell
+    {
+        let matrix = matrix();
+        let disable = |matrix: &Matrix| {
+            let off = MatrixTransformValue::Bool(false);
+            edited_matrix(matrix, &key_fields(), MatrixTransformField::KeyEnabled, off)
+        };
+        let next = disable(&matrix);
         assert_eq!(next.cells.len(), 1);
-        let cell = &next.cells[0];
-        assert_eq!((cell.row, cell.column), (1, 2));
-        assert_eq!(
-            (cell.offset, cell.rotation),
-            (Some(offset), Some(rotation)),
-            "{field:?}"
+        assert!(!next.cells[0].enabled);
+        assert_eq!(next.cells[0].offset, matrix.cells[0].offset);
+        assert_eq!(next.cells[0].assemblies, matrix.cells[0].assemblies);
+
+        let mut empty = matrix.clone();
+        empty.cells.clear();
+        let cell = &disable(&empty).cells[0];
+        assert_eq!((cell.row, cell.column, cell.enabled), (1, 2, false));
+    }
+
+    // key assembly sets definition and variant without losing cell state
+    {
+        let matrix = matrix();
+        let value = MatrixTransformValue::Text("alt-switch".into());
+        let cell = edited_cell(
+            &matrix,
+            &key_fields(),
+            MatrixTransformField::KeyAssembly,
+            value,
         );
-        assert_eq!(cell.definition_id.as_deref(), Some("switch"));
-        assert_eq!(cell.variant.as_deref(), Some("north"));
+        assert_eq!(cell.definition_id.as_deref(), Some("alt-switch"));
+        assert_eq!(cell.variant.as_deref(), Some("alt-switch"));
+        assert_eq!(cell.offset, matrix.cells[0].offset);
         assert_eq!(cell.assemblies, matrix.cells[0].assemblies);
-        assert_eq!(cell.assemblies_local, Some(true));
     }
 }
 
 #[test]
-fn key_enabled_toggle_preserves_cell_and_creates_missing_cell() {
-    let matrix = matrix();
-    let disable = |matrix: &Matrix| {
-        let off = MatrixTransformValue::Bool(false);
-        edited_matrix(matrix, &key_fields(), MatrixTransformField::KeyEnabled, off)
-    };
-    let next = disable(&matrix);
-    assert_eq!(next.cells.len(), 1);
-    assert!(!next.cells[0].enabled);
-    assert_eq!(next.cells[0].offset, matrix.cells[0].offset);
-    assert_eq!(next.cells[0].assemblies, matrix.cells[0].assemblies);
+fn attached_component_and_linked_assembly_edits_stay_scoped() {
+    // attached components replace and remove by id
+    {
+        let mut matrix = matrix();
+        let assembly = |id: &str, definition_id: &str, offset| MatrixAssembly {
+            id: id.into(),
+            definition_id: definition_id.into(),
+            offset,
+            rotation: None,
+            side: None,
+        };
+        matrix.cells[0].assemblies = vec![
+            assembly("diode", "diode-a", v(1.0, 2.0)),
+            assembly("led", "led-a", v(3.0, 4.0)),
+        ];
+        let value = MatrixTransformValue::Attached(vec![("diode".into(), "diode-b".into())]);
+        let cell = edited_cell(
+            &matrix,
+            &key_fields(),
+            MatrixTransformField::KeyAttached,
+            value,
+        );
+        assert_eq!(
+            cell.assemblies,
+            vec![assembly("diode", "diode-b", v(1.0, 2.0))]
+        );
+    }
 
-    let mut empty = matrix.clone();
-    empty.cells.clear();
-    let cell = &disable(&empty).cells[0];
-    assert_eq!((cell.row, cell.column, cell.enabled), (1, 2, false));
+    // assembly edits localize only a changed linked target key
+    // Only a linked mirror target keeps a changed assembly local to its key; the canonical half
+    // keeps sharing, an unchanged edit never localizes, and Use mirrored clears only the flag.
+    {
+        use MatrixTransformField::{KeyAssembliesLocal, KeyAssembly, KeyAttached};
+        use MatrixTransformValue::{Attached, Bool, Text};
+        let mut shared = matrix();
+        shared.cells[0].assemblies_local = None;
+        let mut unchanged = shared.clone();
+        unchanged.cells[0].variant = Some("switch".into());
+        let mut created = shared.clone();
+        created.cells.clear();
+        let led = |definition: &str| Attached(vec![("led".into(), definition.into())]);
+        let alt = || Text("alt-switch".into());
+        let local = |matrix: &Matrix, target, field, value| {
+            edited_cell(matrix, &paired_key_fields(target, false), field, value).assemblies_local
+        };
+
+        // The canonical half keeps sharing.
+        let attached = edited_cell(
+            &shared,
+            &paired_key_fields(false, false),
+            KeyAttached,
+            led("led-b"),
+        );
+        assert_eq!(attached.assemblies[0].definition_id, "led-b");
+        assert_eq!(attached.assemblies_local, None);
+        assert_eq!(local(&shared, false, KeyAssembly, alt()), None);
+        // A changed edit on a linked target key, or a new cell there, makes it local.
+        assert_eq!(local(&shared, true, KeyAttached, led("led-b")), Some(true));
+        assert_eq!(local(&shared, true, KeyAssembly, alt()), Some(true));
+        assert_eq!(local(&created, true, KeyAssembly, alt()), Some(true));
+        // An unchanged assembly does not localize a linked target key.
+        assert_eq!(
+            local(&unchanged, true, KeyAssembly, Text("switch".into())),
+            None
+        );
+        assert_eq!(local(&unchanged, true, KeyAttached, led("led-def")), None);
+
+        // Use mirrored components clears the local flag only.
+        let matrix = matrix();
+        let cell = edited_cell(
+            &matrix,
+            &paired_key_fields(true, true),
+            KeyAssembliesLocal,
+            Bool(false),
+        );
+        assert_eq!(cell.assemblies_local, Some(false));
+        assert_eq!(cell.assemblies, matrix.cells[0].assemblies);
+        assert_eq!(cell.definition_id, matrix.cells[0].definition_id);
+    }
 }
 
 #[test]
-fn key_assembly_sets_definition_and_variant_without_losing_cell_state() {
-    let matrix = matrix();
-    let value = MatrixTransformValue::Text("alt-switch".into());
-    let cell = edited_cell(
-        &matrix,
-        &key_fields(),
-        MatrixTransformField::KeyAssembly,
-        value,
-    );
-    assert_eq!(cell.definition_id.as_deref(), Some("alt-switch"));
-    assert_eq!(cell.variant.as_deref(), Some("alt-switch"));
-    assert_eq!(cell.offset, matrix.cells[0].offset);
-    assert_eq!(cell.assemblies, matrix.cells[0].assemblies);
-}
+fn cell_edits_add_semantic_cells_and_preserve_untouched_fields() {
+    // empty key cell edit adds a semantic cell without part ids
+    {
+        let mut matrix = matrix();
+        matrix.cells.clear();
+        matrix.part_ids = vec!["existing-primary".into()];
+        let fields = key_at(0, 1, v(0.0, 0.0), 0.0);
+        let value = MatrixTransformValue::Number(-1.25);
+        let next = edited_matrix(&matrix, &fields, MatrixTransformField::KeyOffsetX, value);
+        assert_eq!(next.part_ids, vec!["existing-primary"]);
+        assert_eq!(next.cells.len(), 1);
+        let cell = &next.cells[0];
+        assert_eq!(
+            (cell.row, cell.column, cell.offset),
+            (0, 1, Some(v(-1.25, 0.0)))
+        );
+        assert!(cell.enabled && cell.definition_id.is_none() && cell.assemblies.is_empty());
+    }
 
-#[test]
-fn attached_components_replace_and_remove_by_id() {
-    let mut matrix = matrix();
-    let assembly = |id: &str, definition_id: &str, offset| MatrixAssembly {
-        id: id.into(),
-        definition_id: definition_id.into(),
-        offset,
-        rotation: None,
-        side: None,
-    };
-    matrix.cells[0].assemblies = vec![
-        assembly("diode", "diode-a", v(1.0, 2.0)),
-        assembly("led", "led-a", v(3.0, 4.0)),
-    ];
-    let value = MatrixTransformValue::Attached(vec![("diode".into(), "diode-b".into())]);
-    let cell = edited_cell(
-        &matrix,
-        &key_fields(),
-        MatrixTransformField::KeyAttached,
-        value,
-    );
-    assert_eq!(
-        cell.assemblies,
-        vec![assembly("diode", "diode-b", v(1.0, 2.0))]
-    );
-}
-
-/// Only a linked mirror target keeps a changed assembly local to its key; the canonical half
-/// keeps sharing, an unchanged edit never localizes, and Use mirrored clears only the flag.
-#[test]
-fn assembly_edits_localize_only_a_changed_linked_target_key() {
-    use MatrixTransformField::{KeyAssembliesLocal, KeyAssembly, KeyAttached};
-    use MatrixTransformValue::{Attached, Bool, Text};
-    let mut shared = matrix();
-    shared.cells[0].assemblies_local = None;
-    let mut unchanged = shared.clone();
-    unchanged.cells[0].variant = Some("switch".into());
-    let mut created = shared.clone();
-    created.cells.clear();
-    let led = |definition: &str| Attached(vec![("led".into(), definition.into())]);
-    let alt = || Text("alt-switch".into());
-    let local = |matrix: &Matrix, target, field, value| {
-        edited_cell(matrix, &paired_key_fields(target, false), field, value).assemblies_local
-    };
-
-    // The canonical half keeps sharing.
-    let attached = edited_cell(
-        &shared,
-        &paired_key_fields(false, false),
-        KeyAttached,
-        led("led-b"),
-    );
-    assert_eq!(attached.assemblies[0].definition_id, "led-b");
-    assert_eq!(attached.assemblies_local, None);
-    assert_eq!(local(&shared, false, KeyAssembly, alt()), None);
-    // A changed edit on a linked target key, or a new cell there, makes it local.
-    assert_eq!(local(&shared, true, KeyAttached, led("led-b")), Some(true));
-    assert_eq!(local(&shared, true, KeyAssembly, alt()), Some(true));
-    assert_eq!(local(&created, true, KeyAssembly, alt()), Some(true));
-    // An unchanged assembly does not localize a linked target key.
-    assert_eq!(
-        local(&unchanged, true, KeyAssembly, Text("switch".into())),
-        None
-    );
-    assert_eq!(local(&unchanged, true, KeyAttached, led("led-def")), None);
-
-    // Use mirrored components clears the local flag only.
-    let matrix = matrix();
-    let cell = edited_cell(
-        &matrix,
-        &paired_key_fields(true, true),
-        KeyAssembliesLocal,
-        Bool(false),
-    );
-    assert_eq!(cell.assemblies_local, Some(false));
-    assert_eq!(cell.assemblies, matrix.cells[0].assemblies);
-    assert_eq!(cell.definition_id, matrix.cells[0].definition_id);
-}
-
-#[test]
-fn empty_key_cell_edit_adds_a_semantic_cell_without_part_ids() {
-    let mut matrix = matrix();
-    matrix.cells.clear();
-    matrix.part_ids = vec!["existing-primary".into()];
-    let fields = key_at(0, 1, v(0.0, 0.0), 0.0);
-    let value = MatrixTransformValue::Number(-1.25);
-    let next = edited_matrix(&matrix, &fields, MatrixTransformField::KeyOffsetX, value);
-    assert_eq!(next.part_ids, vec!["existing-primary"]);
-    assert_eq!(next.cells.len(), 1);
-    let cell = &next.cells[0];
-    assert_eq!(
-        (cell.row, cell.column, cell.offset),
-        (0, 1, Some(v(-1.25, 0.0)))
-    );
-    assert!(cell.enabled && cell.definition_id.is_none() && cell.assemblies.is_empty());
-}
-
-#[test]
-fn cell_edit_preserves_order_and_untouched_cell_fields() {
-    let mut matrix = matrix();
-    matrix.cells.push(
-        serde_json::from_value(json!({
-            "row": 0, "column": 1, "enabled": false, "definitionId": "alternate",
-            "variant": "south", "offset": {"x": -3.0, "y": 2.0}, "rotation": -4.0
-        }))
-        .unwrap(),
-    );
-    let value = MatrixTransformValue::Number(-1.0);
-    let next = edited_matrix(
-        &matrix,
-        &key_fields(),
-        MatrixTransformField::KeyOffsetX,
-        value,
-    );
-    assert_eq!(next.cells.len(), 2);
-    assert_eq!(next.cells[0].offset, Some(v(-1.0, 7.0)));
-    assert_eq!(next.cells[0].assemblies, matrix.cells[0].assemblies);
-    assert_eq!(next.cells[1], matrix.cells[1]);
+    // cell edit preserves order and untouched cell fields
+    {
+        let mut matrix = matrix();
+        matrix.cells.push(
+            serde_json::from_value(json!({
+                "row": 0, "column": 1, "enabled": false, "definitionId": "alternate",
+                "variant": "south", "offset": {"x": -3.0, "y": 2.0}, "rotation": -4.0
+            }))
+            .unwrap(),
+        );
+        let value = MatrixTransformValue::Number(-1.0);
+        let next = edited_matrix(
+            &matrix,
+            &key_fields(),
+            MatrixTransformField::KeyOffsetX,
+            value,
+        );
+        assert_eq!(next.cells.len(), 2);
+        assert_eq!(next.cells[0].offset, Some(v(-1.0, 7.0)));
+        assert_eq!(next.cells[0].assemblies, matrix.cells[0].assemblies);
+        assert_eq!(next.cells[1], matrix.cells[1]);
+    }
 }
 
 // --- Placement: one module builds every placement edit -----------------------------------
@@ -886,141 +903,147 @@ fn assert_close(actual: Option<PlacementValue>, expected: PlacementValue) {
     assert!(close, "{actual:?} is not {expected:?}");
 }
 
-/// Grid-snapped gestures land exactly; Alt (no snap) gestures return the raw value.
 #[test]
-fn gesture_values_snap_staggers_to_the_grid_and_bends_to_half_degrees() {
-    use PlacementValue::{Bend, Stagger};
-    let basis = axis_basis(v(0.0, 1.0), v(1.0, 0.0), v(0.0, 1.0));
-    let step = Some(v(4.7625, 4.7625));
-    let stagger = PlacementParameter::Stagger { column: 0 };
-    let row_bend = PlacementParameter::RowBend { row: 0 };
-    let key_bend = PlacementParameter::KeyBend { row: 0, column: 1 };
-    let drag =
-        |parameter, start, x, y, snap| gesture_value(&basis, parameter, start, v(x, y), snap);
+fn gesture_values_snap_and_nudge_pairs_follow_the_axis() {
+    // gesture values snap staggers to the grid and bends to half degrees
+    // Grid-snapped gestures land exactly; Alt (no snap) gestures return the raw value.
+    {
+        use PlacementValue::{Bend, Stagger};
+        let basis = axis_basis(v(0.0, 1.0), v(1.0, 0.0), v(0.0, 1.0));
+        let step = Some(v(4.7625, 4.7625));
+        let stagger = PlacementParameter::Stagger { column: 0 };
+        let row_bend = PlacementParameter::RowBend { row: 0 };
+        let key_bend = PlacementParameter::KeyBend { row: 0, column: 1 };
+        let drag =
+            |parameter, start, x, y, snap| gesture_value(&basis, parameter, start, v(x, y), snap);
 
-    // Off the grid, the first snap brings the value onto it; on the grid, the change is a
-    // whole number of steps; motion across the stagger axis is ignored; Alt skips the snap.
-    assert_eq!(drag(stagger, Stagger(0.3), 0.0, 4.5, step), Stagger(4.7625));
-    assert_eq!(
-        drag(stagger, Stagger(4.7625), 0.0, 4.7, step),
-        Stagger(2.0 * 4.7625)
-    );
-    assert_eq!(drag(stagger, Stagger(0.0), 50.0, 0.0, step), Stagger(0.0));
-    assert_close(
-        Some(drag(stagger, Stagger(0.3), 0.0, 4.5, None)),
-        Stagger(4.8),
-    );
+        // Off the grid, the first snap brings the value onto it; on the grid, the change is a
+        // whole number of steps; motion across the stagger axis is ignored; Alt skips the snap.
+        assert_eq!(drag(stagger, Stagger(0.3), 0.0, 4.5, step), Stagger(4.7625));
+        assert_eq!(
+            drag(stagger, Stagger(4.7625), 0.0, 4.7, step),
+            Stagger(2.0 * 4.7625)
+        );
+        assert_eq!(drag(stagger, Stagger(0.0), 50.0, 0.0, step), Stagger(0.0));
+        assert_close(
+            Some(drag(stagger, Stagger(0.3), 0.0, 4.5, None)),
+            Stagger(4.8),
+        );
 
-    // Ticket 05: a Bend drag turns horizontal world travel into degrees at the prototype
-    // bend handle's half-degree rate: ten millimetres right turns the running frame five
-    // degrees down. The grid step never reaches a bend: it snaps to half degrees, Alt keeps
-    // the raw angle, and vertical-only travel holds the angle still. Row and key bends share
-    // the mapping.
-    assert_eq!(drag(row_bend, Bend(0.0), 10.0, 0.0, step), Bend(-5.0));
-    assert_eq!(drag(row_bend, Bend(2.0), 3.3, 0.0, step), Bend(0.5));
-    assert_close(Some(drag(key_bend, Bend(2.0), 3.3, 0.0, None)), Bend(0.35));
-    assert_eq!(drag(row_bend, Bend(2.0), 0.0, 50.0, step), Bend(2.0));
-}
+        // Ticket 05: a Bend drag turns horizontal world travel into degrees at the prototype
+        // bend handle's half-degree rate: ten millimetres right turns the running frame five
+        // degrees down. The grid step never reaches a bend: it snaps to half degrees, Alt keeps
+        // the raw angle, and vertical-only travel holds the angle still. Row and key bends share
+        // the mapping.
+        assert_eq!(drag(row_bend, Bend(0.0), 10.0, 0.0, step), Bend(-5.0));
+        assert_eq!(drag(row_bend, Bend(2.0), 3.3, 0.0, step), Bend(0.5));
+        assert_close(Some(drag(key_bend, Bend(2.0), 3.3, 0.0, None)), Bend(0.35));
+        assert_eq!(drag(row_bend, Bend(2.0), 0.0, 50.0, step), Bend(2.0));
+    }
 
-#[test]
-fn nudge_pairs_follow_the_axis() {
-    use ArrowKey::{Down, Left, Right, Up};
-    use PlacementValue::{Offset, Stagger};
-    // An axis rotated 90 degrees on screen consumes Left/Right, not Up/Down.
-    let rotated = axis_basis(v(1.0, 0.0), v(0.0, 1.0), v(-1.0, 0.0));
-    let stagger = |key, big| {
-        nudge_value(
-            &rotated,
-            PlacementParameter::Stagger { column: 0 },
-            Stagger(0.0),
-            key,
-            big,
-        )
-    };
-    assert_eq!(stagger(Up, false), None);
-    assert_eq!(stagger(Down, false), None);
-    assert_close(stagger(Right, false), Stagger(0.1));
-    // Shift steps 1 mm.
-    assert_close(stagger(Left, true), Stagger(-1.0));
+    // nudge pairs follow the axis
+    {
+        use ArrowKey::{Down, Left, Right, Up};
+        use PlacementValue::{Offset, Stagger};
+        // An axis rotated 90 degrees on screen consumes Left/Right, not Up/Down.
+        let rotated = axis_basis(v(1.0, 0.0), v(0.0, 1.0), v(-1.0, 0.0));
+        let stagger = |key, big| {
+            nudge_value(
+                &rotated,
+                PlacementParameter::Stagger { column: 0 },
+                Stagger(0.0),
+                key,
+                big,
+            )
+        };
+        assert_eq!(stagger(Up, false), None);
+        assert_eq!(stagger(Down, false), None);
+        assert_close(stagger(Right, false), Stagger(0.1));
+        // Shift steps 1 mm.
+        assert_close(stagger(Left, true), Stagger(-1.0));
 
-    // A mirror-Y frame's ArrowUp increases the on-screen Y, which lowers its local Y.
-    let mirrored = axis_basis(v(0.0, -1.0), v(1.0, 0.0), v(0.0, -1.0));
-    let offset = PlacementParameter::ColumnOffset { column: 0 };
-    let nudge = |key| nudge_value(&mirrored, offset, Offset(v(0.0, 0.0)), key, false);
-    assert_close(nudge(Up), Offset(v(0.0, -0.1)));
-    assert_close(nudge(Right), Offset(v(0.1, 0.0)));
+        // A mirror-Y frame's ArrowUp increases the on-screen Y, which lowers its local Y.
+        let mirrored = axis_basis(v(0.0, -1.0), v(1.0, 0.0), v(0.0, -1.0));
+        let offset = PlacementParameter::ColumnOffset { column: 0 };
+        let nudge = |key| nudge_value(&mirrored, offset, Offset(v(0.0, 0.0)), key, false);
+        assert_close(nudge(Up), Offset(v(0.0, -0.1)));
+        assert_close(nudge(Right), Offset(v(0.1, 0.0)));
+    }
 }
 
 // --- Whole-matrix drag ---------------------------------------------------------------------
 
 #[test]
-fn matrix_drag_solves_the_origin_through_the_anchor_frame_and_follow_basis() {
-    let follow = |x, y| Follow {
-        x,
-        y,
-        rotation: true,
-    };
-    let world = MatrixDragTransport::World;
-    let reflected = MatrixDragTransport::Reflected {
-        translation: v(100.0, 0.0),
-        rotation: 0.0,
-    };
-    let anchored = |at, rotation, follow, transport| {
-        Some(MatrixDragAnchor {
-            key_pose: Pose2 { at, rotation },
-            follow,
-            transport,
-        })
-    };
-    let solve = |origin, anchor: Option<MatrixDragAnchor>, delta| {
-        let mut matrix = matrix();
-        matrix.origin = origin;
-        matrix.anchor = anchor.map(|anchor| MatrixAnchor {
-            matrix_id: "matrix".into(),
-            row: 0,
-            column: 0,
-            follow: anchor.follow,
-            aggregate: None,
-        });
-        solve_matrix_origin(&matrix, anchor, delta)
-    };
-    let check = |solved: Vec2, x: f64, y: f64| {
-        assert!(
-            (solved.x - x).abs() < 1e-9 && (solved.y - y).abs() < 1e-9,
-            "{solved:?}"
+fn matrix_move_and_rotate_solve_through_the_anchor_frame_when_followed() {
+    // matrix drag solves the origin through the anchor frame and follow basis
+    {
+        let follow = |x, y| Follow {
+            x,
+            y,
+            rotation: true,
+        };
+        let world = MatrixDragTransport::World;
+        let reflected = MatrixDragTransport::Reflected {
+            translation: v(100.0, 0.0),
+            rotation: 0.0,
+        };
+        let anchored = |at, rotation, follow, transport| {
+            Some(MatrixDragAnchor {
+                key_pose: Pose2 { at, rotation },
+                follow,
+                transport,
+            })
+        };
+        let solve = |origin, anchor: Option<MatrixDragAnchor>, delta| {
+            let mut matrix = matrix();
+            matrix.origin = origin;
+            matrix.anchor = anchor.map(|anchor| MatrixAnchor {
+                matrix_id: "matrix".into(),
+                row: 0,
+                column: 0,
+                follow: anchor.follow,
+                aggregate: None,
+            });
+            solve_matrix_origin(&matrix, anchor, delta)
+        };
+        let check = |solved: Vec2, x: f64, y: f64| {
+            assert!(
+                (solved.x - x).abs() < 1e-9 && (solved.y - y).abs() < 1e-9,
+                "{solved:?}"
+            );
+        };
+        let zero = Vec2::default();
+        let full = Follow::default();
+
+        // Unanchored matrices move one to one; anchored ones inverse through the anchor frame.
+        check(solve(v(5.0, 7.0), None, v(10.0, -3.0)), 15.0, 4.0);
+        check(
+            solve(v(3.0, 4.0), anchored(zero, 0.0, full, world), v(10.0, 5.0)),
+            13.0,
+            9.0,
         );
-    };
-    let zero = Vec2::default();
-    let full = Follow::default();
+        // Anchor key at (100, 200) turned 90 degrees, matrix origin (0, -19.05): the frame sits
+        // at (119.05, 200). Dragging the frame +10 in world Y lands the origin at (10, -19.05).
+        let turned = anchored(v(100.0, 200.0), 90.0, full, world);
+        check(solve(v(0.0, -19.05), turned, v(0.0, 10.0)), 10.0, -19.05);
+        // Unfollowed directions are ignored.
+        let unfollowed_x = anchored(zero, 0.0, follow(false, true), world);
+        check(solve(v(3.0, 4.0), unfollowed_x, v(10.0, 5.0)), 3.0, 9.0);
+        // Linked partner mirrored about x = 50 in the source layout: with full Follow the world
+        // drag applies exactly, round-tripping through the transported source-world axes; a
+        // source-unfollowed direction is ignored.
+        let transported = anchored(v(100.0, 0.0), 0.0, full, reflected);
+        check(solve(zero, transported, v(10.0, 5.0)), 10.0, 5.0);
+        let transported = anchored(v(100.0, 0.0), 0.0, follow(false, true), reflected);
+        check(solve(zero, transported, v(10.0, 5.0)), 0.0, 5.0);
+        // A drag outside every Follow direction solves to the same origin.
+        let unfollowed = anchored(zero, 0.0, follow(false, false), world);
+        check(solve(v(3.0, 4.0), unfollowed, v(10.0, 5.0)), 3.0, 4.0);
+    }
 
-    // Unanchored matrices move one to one; anchored ones inverse through the anchor frame.
-    check(solve(v(5.0, 7.0), None, v(10.0, -3.0)), 15.0, 4.0);
-    check(
-        solve(v(3.0, 4.0), anchored(zero, 0.0, full, world), v(10.0, 5.0)),
-        13.0,
-        9.0,
-    );
-    // Anchor key at (100, 200) turned 90 degrees, matrix origin (0, -19.05): the frame sits
-    // at (119.05, 200). Dragging the frame +10 in world Y lands the origin at (10, -19.05).
-    let turned = anchored(v(100.0, 200.0), 90.0, full, world);
-    check(solve(v(0.0, -19.05), turned, v(0.0, 10.0)), 10.0, -19.05);
-    // Unfollowed directions are ignored.
-    let unfollowed_x = anchored(zero, 0.0, follow(false, true), world);
-    check(solve(v(3.0, 4.0), unfollowed_x, v(10.0, 5.0)), 3.0, 9.0);
-    // Linked partner mirrored about x = 50 in the source layout: with full Follow the world
-    // drag applies exactly, round-tripping through the transported source-world axes; a
-    // source-unfollowed direction is ignored.
-    let transported = anchored(v(100.0, 0.0), 0.0, full, reflected);
-    check(solve(zero, transported, v(10.0, 5.0)), 10.0, 5.0);
-    let transported = anchored(v(100.0, 0.0), 0.0, follow(false, true), reflected);
-    check(solve(zero, transported, v(10.0, 5.0)), 0.0, 5.0);
-    // A drag outside every Follow direction solves to the same origin.
-    let unfollowed = anchored(zero, 0.0, follow(false, false), world);
-    check(solve(v(3.0, 4.0), unfollowed, v(10.0, 5.0)), 3.0, 4.0);
-}
-
-#[test]
-fn rotate_solves_only_when_rotation_is_followed() {
-    assert_eq!(solve_matrix_rotation(12.0, true, 30.0), Some(42.0));
-    assert_eq!(solve_matrix_rotation(12.0, false, 30.0), None);
+    // rotate solves only when rotation is followed
+    {
+        assert_eq!(solve_matrix_rotation(12.0, true, 30.0), Some(42.0));
+        assert_eq!(solve_matrix_rotation(12.0, false, 30.0), None);
+    }
 }

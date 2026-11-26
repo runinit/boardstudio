@@ -148,33 +148,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ranges_and_field_ids_follow_the_patch() {
-        assert_eq!(
-            dimension_range(MechanicalDimension::OpeningAllowance).1,
-            Some(1.0)
-        );
-        assert_eq!(
-            dimension_range(MechanicalDimension::HardwareQuantity).0,
-            1.0
-        );
-        assert_eq!(
-            dimension_range(MechanicalDimension::WallThickness),
-            (0.0, None, 0.1)
-        );
-        let patch = MechanicalSettingsPatch::SetDimension {
-            field: MechanicalDimension::Clearance,
-            value: 0.2,
-        };
-        assert_eq!(patch.field_id(), "SetDimension");
-        assert_eq!(MechanicalSettingsPatch::Enable.field_id(), "Enable");
-    }
-
-    #[test]
     fn screw_lengths_parse_positive_unique_values_only() {
         assert_eq!(parse_screw_lengths("4, 6,4"), Ok(vec![4.0, 6.0]));
         assert!(parse_screw_lengths("4, x").is_err());
         assert!(parse_screw_lengths("0").is_err());
         assert!(parse_screw_lengths("").is_err());
-        assert_eq!(CLOSURE_INSERT_PRESETS.len(), 6);
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

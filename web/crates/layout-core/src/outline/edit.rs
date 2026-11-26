@@ -725,4 +725,402 @@ mod tests {
         model.accepted.as_mut().unwrap().token = SnapshotToken(token.0 + 1);
         assert!(!admitted(&model, Some(&scope), 2));
     }
+
+    // -- Typed edit conversion, perimeter projection and identity bookkeeping ---------------
+
+    fn at(x: f64, y: f64) -> Vec2 {
+        Vec2 { x, y }
+    }
+
+    /// A board whose active fixed version `outline-version-4` ("Edited outline 2") holds one
+    /// polygon anchored to a rotated part, with `outline-version-5` retired and a generated
+    /// source contour in the scene.
+    fn outline_snapshot() -> AcceptedSnapshot {
+        let mut document = ProjectDoc::empty("outline", "Outline");
+        document.boards = serde_json::from_value(serde_json::json!([{
+            "id": "board", "name": "Board", "outlineIds": [], "partIds": ["p"],
+            "netIds": [], "thickness": 1.6
+        }]))
+        .unwrap();
+        document.parts = serde_json::from_value(serde_json::json!([{
+            "id": "p", "definitionId": "switch", "reference": "P",
+            "pose": { "at": { "x": 10.0, "y": 0.0 }, "rotation": 90.0 }, "side": "front"
+        }]))
+        .unwrap();
+        let geometry = serde_json::from_value(serde_json::json!({
+            "features": [{ "kind": "polygon", "id": "poly", "anchorPartId": "p",
+                "points": [{"x": 0.0, "y": 0.0}, {"x": 4.0, "y": 0.0}, {"x": 4.0, "y": 3.0}],
+                "operation": "add" }],
+            "settings": {}, "expectedRegions": 1
+        }))
+        .unwrap();
+        document.board_outlines = vec![BoardOutline {
+            board_id: "board".into(),
+            active_version_id: Some("outline-version-4".into()),
+            versions: vec![OutlineVersion {
+                id: "outline-version-4".into(),
+                name: "Edited outline 2".into(),
+                source: serde_json::from_value(serde_json::json!({"revision": 0})).unwrap(),
+                geometry,
+                ownership: Default::default(),
+            }],
+            generated_last_valid: None,
+            retired_version_ids: vec!["outline-version-5".into()],
+        }];
+        let scene = serde_json::from_value(serde_json::json!({
+            "revision": 0, "transactionId": "fixture", "changedIds": [], "transforms": [],
+            "matrixScenes": [], "contours": [], "boardContours": [], "boardReadiness": [],
+            "boardOutlineScenes": [{ "boardId": "board", "bridges": [], "gaps": [],
+                "sourceContours": [{ "hole": false,
+                    "points": [{"x": 0.0, "y": 0.0}, {"x": 8.0, "y": 0.0}, {"x": 8.0, "y": 8.0}] }] }],
+            "findingMarkers": [], "findings": [],
+            "readiness": {"layout": true, "outline": true, "pcb": true, "case": false}
+        }))
+        .unwrap();
+        AcceptedSnapshot {
+            session_epoch: SessionEpoch(1),
+            token: SnapshotToken(1),
+            document: std::sync::Arc::new(document),
+            scene: std::sync::Arc::new(scene),
+        }
+    }
+
+    fn action_on(
+        snapshot: &AcceptedSnapshot,
+        board_id: &str,
+        kind: OutlineActionKind,
+    ) -> OutlineAction {
+        OutlineAction {
+            envelope: OutlineActionEnvelope {
+                scope: Scope {
+                    session_epoch: snapshot.session_epoch,
+                    scope_epoch: 0,
+                    document_id: "outline".into(),
+                    board_id: board_id.into(),
+                    instance_id: None,
+                },
+                token: snapshot.token,
+                revision: snapshot.document.revision,
+                generation: 1,
+                board_id: board_id.into(),
+            },
+            kind,
+        }
+    }
+
+    #[test]
+    fn perimeter_projection_anchors_fixed_polygons_and_falls_back_to_the_generated_source() {
+        let snapshot = outline_snapshot();
+        let fixed = editable_perimeter(&snapshot, "board", Some("outline-version-4"), None)
+            .expect("the active fixed polygon is editable");
+        assert!(matches!(
+            &fixed.target,
+            OutlinePointTarget::Fixed { feature_id, anchor_part_id: Some(part), .. }
+                if feature_id == "poly" && part == "p"
+        ));
+        assert_eq!(fixed.points.len(), 3);
+        // The part sits at (10, 0) rotated 90°: local (4, 0) lands at world (10, 4).
+        let world = fixed.canvas_points[1];
+        assert!(
+            (world.x - 10.0).abs() < 1e-9 && (world.y - 4.0).abs() < 1e-9,
+            "{world:?}"
+        );
+        let anchor = fixed.anchor.expect("anchored polygons carry their frame");
+        assert!((anchor.local(world).x - 4.0).abs() < 1e-9);
+
+        assert!(
+            editable_perimeter(&snapshot, "board", Some("outline-version-4"), Some("other"))
+                .is_none()
+        );
+        assert!(editable_perimeter(&snapshot, "board", Some("missing"), None).is_none());
+        let generated = editable_perimeter(&snapshot, "board", None, None)
+            .expect("the generated source contour is editable");
+        assert_eq!(
+            generated.target,
+            OutlinePointTarget::Generated { contour: 0 }
+        );
+        assert_eq!(generated.points, generated.canvas_points);
+        assert!(generated.anchor.is_none());
+        assert!(editable_perimeter(&snapshot, "elsewhere", None, None).is_none());
+    }
+
+    #[test]
+    fn vertex_edits_become_typed_perimeter_edits_reviewed_against_the_source_contours() {
+        let snapshot = outline_snapshot();
+        let points = vec![at(0.0, 0.0), at(9.0, 0.0), at(9.0, 9.0)];
+        let perimeter = |target| OutlineActionKind::EditPerimeter {
+            target,
+            points: points.clone(),
+            phase: EditPhase::Commit,
+            transaction_id: "drag".into(),
+        };
+
+        let generated = outline_edit(
+            &snapshot,
+            &action_on(
+                &snapshot,
+                "board",
+                perimeter(OutlinePointTarget::Generated { contour: 0 }),
+            ),
+            7,
+        )
+        .expect("a generated perimeter edit converts");
+        assert_eq!(
+            generated.target,
+            OutlineEditTarget::Board {
+                board_id: "board".into()
+            }
+        );
+        assert_eq!(
+            generated.change,
+            OutlineChange::EditGeneratedPerimeter {
+                contour: 0,
+                points: points.clone()
+            }
+        );
+        assert_eq!(generated.seed, 7);
+        assert_eq!(generated.reviewed.as_ref().map(Vec::len), Some(1));
+
+        let fixed = outline_edit(
+            &snapshot,
+            &action_on(
+                &snapshot,
+                "board",
+                perimeter(OutlinePointTarget::Fixed {
+                    version_id: "outline-version-4".into(),
+                    feature_id: "poly".into(),
+                    anchor_part_id: Some("p".into()),
+                    operation: Operation::Add,
+                }),
+            ),
+            7,
+        )
+        .expect("a fixed perimeter edit converts");
+        assert_eq!(
+            fixed.target,
+            OutlineEditTarget::Version {
+                board_id: "board".into(),
+                version_id: "outline-version-4".into()
+            }
+        );
+        assert_eq!(
+            fixed.change,
+            OutlineChange::EditFeaturePerimeter {
+                feature_id: "poly".into(),
+                points: points.clone()
+            }
+        );
+
+        // Without a reviewed source scene the edit cannot be expressed.
+        let mut sceneless = snapshot.clone();
+        std::sync::Arc::make_mut(&mut sceneless.scene)
+            .board_outline_scenes
+            .clear();
+        assert!(
+            outline_edit(
+                &sceneless,
+                &action_on(
+                    &sceneless,
+                    "board",
+                    perimeter(OutlinePointTarget::Generated { contour: 0 })
+                ),
+                7,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn new_versions_avoid_existing_and_retired_identities_and_number_their_names_past_the_highest()
+    {
+        let snapshot = outline_snapshot();
+        let change_of = |kind, seed| {
+            outline_edit(&snapshot, &action_on(&snapshot, "board", kind), seed)
+                .expect("lifecycle actions convert")
+                .change
+        };
+        // Seed 4 collides with the live version, seed 5 with a retired one, seed 6 is free.
+        for (seed, expected_id) in [
+            (4, "outline-version-4-2"),
+            (5, "outline-version-5-2"),
+            (6, "outline-version-6"),
+        ] {
+            let OutlineChange::Copy { version_id, name } = change_of(OutlineActionKind::Copy, seed)
+            else {
+                panic!("copy converts to a Copy change")
+            };
+            assert_eq!(version_id, expected_id);
+            assert!(
+                name.ends_with('3'),
+                "named past the highest edited outline: {name}"
+            );
+        }
+        assert!(matches!(
+            change_of(OutlineActionKind::Refine, 4),
+            OutlineChange::CreateLinkedRefinement { version_id, .. } if version_id == "outline-version-4-2"
+        ));
+        assert!(matches!(
+            change_of(OutlineActionKind::Freeze { version_id: "outline-version-4".into() }, 4),
+            OutlineChange::Freeze { name } if name.ends_with('3')
+        ));
+    }
+
+    #[test]
+    fn actions_route_to_the_board_or_the_named_version_and_unexpressible_ones_convert_to_nothing() {
+        let snapshot = outline_snapshot();
+        let convert =
+            |board: &str, kind| outline_edit(&snapshot, &action_on(&snapshot, board, kind), 1);
+        let version = |id: &str| OutlineEditTarget::Version {
+            board_id: "board".into(),
+            version_id: id.into(),
+        };
+        let board = OutlineEditTarget::Board {
+            board_id: "board".into(),
+        };
+        let polygon = |id: &str, x: f64| OutlineFeature::Polygon {
+            anchor_part_id: None,
+            id: id.into(),
+            points: vec![at(0.0, 0.0), at(x, 0.0), at(x, 1.0)],
+            operation: Operation::Add,
+        };
+
+        assert_eq!(
+            convert("board", OutlineActionKind::Activate { version_id: None })
+                .unwrap()
+                .target,
+            board
+        );
+        assert_eq!(
+            convert(
+                "board",
+                OutlineActionKind::Activate {
+                    version_id: Some("outline-version-4".into())
+                }
+            )
+            .unwrap()
+            .target,
+            version("outline-version-4")
+        );
+        assert_eq!(
+            convert(
+                "board",
+                OutlineActionKind::Delete {
+                    version_id: "outline-version-4".into()
+                }
+            )
+            .unwrap()
+            .change,
+            OutlineChange::Delete
+        );
+        let add = |context| {
+            convert(
+                "board",
+                OutlineActionKind::AddFeature {
+                    context,
+                    feature: polygon("new", 2.0),
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            add(TreeContext::OutlineVersion {
+                board_id: "board".into(),
+                version_id: Some("outline-version-4".into())
+            })
+            .target,
+            version("outline-version-4")
+        );
+        assert_eq!(
+            add(TreeContext::Board {
+                board_id: "board".into()
+            })
+            .target,
+            board
+        );
+        assert!(
+            convert(
+                "board",
+                OutlineActionKind::SetFeature {
+                    version_id: None,
+                    before: polygon("a", 1.0),
+                    after: polygon("b", 1.0)
+                }
+            )
+            .is_none(),
+            "a set cannot change the feature identity"
+        );
+        assert!(
+            convert(
+                "board",
+                OutlineActionKind::SetFeature {
+                    version_id: None,
+                    before: polygon("a", 1.0),
+                    after: polygon("a", 2.0)
+                }
+            )
+            .is_some()
+        );
+        assert!(
+            convert(
+                "board",
+                OutlineActionKind::FocusGap {
+                    gap_id: "gap".into()
+                }
+            )
+            .is_none()
+        );
+        assert!(convert("elsewhere", OutlineActionKind::Copy).is_none());
+    }
+
+    #[test]
+    fn target_ids_list_the_board_then_every_durable_id_the_action_addresses() {
+        let snapshot = outline_snapshot();
+        let ids = |kind| target_ids(&action_on(&snapshot, "board", kind));
+        let feature = |id: &str| OutlineFeature::Polygon {
+            anchor_part_id: None,
+            id: id.into(),
+            points: vec![],
+            operation: Operation::Add,
+        };
+        assert_eq!(ids(OutlineActionKind::Copy), ["board"]);
+        assert_eq!(
+            ids(OutlineActionKind::Activate { version_id: None }),
+            ["board"]
+        );
+        assert_eq!(
+            ids(OutlineActionKind::Delete {
+                version_id: "v".into()
+            }),
+            ["board", "v"]
+        );
+        assert_eq!(
+            ids(OutlineActionKind::RemoveFeature {
+                version_id: "v".into(),
+                feature_id: "f".into()
+            }),
+            ["board", "v", "f"]
+        );
+        assert_eq!(
+            ids(OutlineActionKind::EditPerimeter {
+                target: OutlinePointTarget::Fixed {
+                    version_id: "v".into(),
+                    feature_id: "f".into(),
+                    anchor_part_id: None,
+                    operation: Operation::Add,
+                },
+                points: vec![],
+                phase: EditPhase::Commit,
+                transaction_id: "t".into(),
+            }),
+            ["board", "v", "f"]
+        );
+        assert_eq!(
+            ids(OutlineActionKind::SetFeature {
+                version_id: None,
+                before: feature("f"),
+                after: feature("f")
+            }),
+            ["board", "f"]
+        );
+    }
 }

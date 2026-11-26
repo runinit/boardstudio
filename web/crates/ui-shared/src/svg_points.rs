@@ -13,3 +13,6 @@ pub fn polygon_points(points: &[Vec2]) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+#[cfg(test)]
+mod behavior_tests;

@@ -352,4 +352,95 @@ mod tests {
                 .is_some_and(|lease| Rc::ptr_eq(lease, &current))
         );
     }
+
+    #[test]
+    fn invalidation_retires_only_the_matching_pending_lease_and_stale_replacements() {
+        let slot = PartsPreviewLeaseSlot::default();
+        slot.select_generation(3);
+        let current = lease(3);
+        slot.replace(current.clone());
+
+        slot.invalidate_generation(2);
+        assert!(
+            current.is_active(),
+            "another generation's invalidation is ignored"
+        );
+        slot.select_generation(3);
+        assert!(
+            current.is_active(),
+            "re-selecting the same generation keeps its lease"
+        );
+
+        slot.invalidate_generation(3);
+        assert!(!current.is_active());
+        assert!(
+            slot.pending().is_none(),
+            "the retired lease leaves the slot"
+        );
+
+        let stale = lease(2);
+        slot.replace(stale.clone());
+        assert!(
+            !stale.is_active(),
+            "a lease for another generation never installs"
+        );
+        assert!(slot.pending().is_none());
+    }
+
+    #[test]
+    fn capture_refuses_requests_without_a_current_identity_or_matching_scope() {
+        let scene: boardstudio_model::model::SceneDelta =
+            serde_json::from_value(serde_json::json!({
+                "revision": 0, "transactionId": "preview", "changedIds": [],
+                "transforms": [], "matrixScenes": [], "contours": [], "boardContours": [],
+                "boardReadiness": [], "findings": [],
+                "readiness": {"layout": true, "outline": false, "pcb": false, "case": false}
+            }))
+            .expect("scene fixture");
+        let snapshot = AcceptedSnapshot {
+            session_epoch: SessionEpoch(1),
+            token: SnapshotToken(1),
+            document: std::sync::Arc::new(ProjectDoc::empty("doc", "Doc")),
+            scene: std::sync::Arc::new(scene),
+        };
+        let scope = lease(1).identity().scope.clone();
+        let definition: PartDefinition = serde_json::from_value(serde_json::json!({
+            "id": "definition", "name": "Definition", "kind": "custom",
+            "courtyard": [], "pads": []
+        }))
+        .unwrap();
+        let member = PartsPreviewRecipeMember {
+            id: "member".into(),
+            definition,
+            assets: vec![],
+            at: Vec2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+            side: Side::Front,
+            generator_parameters: BTreeMap::new(),
+        };
+        let members = [member];
+        let capture =
+            |scope: &Scope, generation, token: &str, members: &[PartsPreviewRecipeMember]| {
+                PartsPreviewCapture::capture(&snapshot, scope, generation, token.into(), members)
+            };
+
+        assert!(
+            capture(&scope, 0, "request", &members).is_err(),
+            "generation 0"
+        );
+        assert!(
+            capture(&scope, 1, "", &members).is_err(),
+            "empty request token"
+        );
+        assert!(
+            capture(&scope, 1, "request", &[]).is_err(),
+            "no recipe members"
+        );
+        let mut other_document = scope.clone();
+        other_document.document_id = "other".into();
+        assert!(
+            capture(&other_document, 1, "request", &members).is_err(),
+            "a scope that is not this accepted source"
+        );
+    }
 }

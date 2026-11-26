@@ -1,5 +1,7 @@
 #[path = "tests/cutouts.rs"]
 mod cutouts;
+#[path = "tests/part_geometry.rs"]
+mod part_geometry;
 #[path = "tests/stack.rs"]
 mod stack;
 #[path = "tests/switch_fits.rs"]

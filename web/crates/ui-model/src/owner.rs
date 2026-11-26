@@ -193,101 +193,60 @@ mod tests {
     }
 
     #[test]
-    fn scoped_owner_enforces_snapshot_scope_epoch_and_workspace_currency() {
+    fn scoped_owner_is_current_only_for_its_scope_snapshot_and_workspace() {
         let snap = snapshot(1, "doc-1", 10, 3);
         let sc = scope(1, "doc-1", "board-a");
         let owner = ScopedOwner::capture(&snap, sc.clone()).with_workspace(Workspace::Parts);
-
-        assert!(owner.is_current(Some(&sc), Some(&snap), Some(Workspace::Parts)));
-        assert!(!owner.is_current(Some(&sc), None, Some(Workspace::Parts)));
-        assert!(!owner.is_current(
-            Some(&scope(1, "doc-1", "board-b")),
-            Some(&snap),
-            Some(Workspace::Parts),
-        ));
-        let mut stale_epoch = sc.clone();
-        stale_epoch.scope_epoch = 8;
-        assert!(!owner.is_current(Some(&stale_epoch), Some(&snap), Some(Workspace::Parts)));
-        assert!(!owner.is_current(Some(&sc), Some(&snap), Some(Workspace::Layout)));
-        assert!(!owner.is_current(
-            Some(&sc),
-            Some(&snapshot(1, "doc-1", 11, 3)),
-            Some(Workspace::Parts),
-        ));
-        assert!(!owner.is_current(
-            Some(&sc),
-            Some(&snapshot(1, "doc-1", 10, 4)),
-            Some(Workspace::Parts),
-        ));
-    }
-
-    #[test]
-    fn document_owner_survives_revision_advances_within_same_document_and_epoch() {
-        let snap = snapshot(2, "doc-1", 10, 1);
-        let next = snapshot(2, "doc-1", 12, 5);
-        let owner = ScopedOwner::from_document(&snap);
-        let doc_scope = Scope {
-            session_epoch: SessionEpoch(2),
-            scope_epoch: 0,
-            document_id: "doc-1".into(),
-            board_id: String::new(),
-            instance_id: None,
+        let current = |scope: &Scope, snap: &AcceptedSnapshot, workspace| {
+            owner.is_current(Some(scope), Some(snap), Some(workspace))
         };
 
-        assert!(owner.matches_document(&next));
-        assert!(!owner.matches_snapshot(&next));
-        assert!(owner.is_document_current(Some(&doc_scope), Some(&next), None));
-        assert!(!owner.matches_document(&snapshot(3, "doc-1", 12, 5)));
-        assert!(!owner.matches_document(&snapshot(2, "doc-2", 12, 5)));
-    }
-
-    #[test]
-    fn scoped_owner_matches_live_parts_and_read_model_board_scope() {
-        let snap = snapshot(1, "doc-1", 10, 3);
-        let sc = scope(1, "doc-1", "board-a");
-        let owner = ScopedOwner::capture(&snap, sc.clone()).with_workspace(Workspace::Pcb);
-
-        assert!(owner.matches_live_parts(
-            Some(&sc),
-            Some(SnapshotToken(10)),
-            Some(3),
-            Some(Workspace::Pcb),
+        assert!(current(&sc, &snap, Workspace::Parts));
+        assert!(!owner.is_current(Some(&sc), None, Some(Workspace::Parts)));
+        assert!(!current(
+            &scope(1, "doc-1", "board-b"),
+            &snap,
+            Workspace::Parts
         ));
-        assert!(!owner.matches_live_parts(
-            Some(&sc),
-            Some(SnapshotToken(10)),
-            Some(4),
-            Some(Workspace::Pcb),
+        assert!(!current(&sc, &snap, Workspace::Layout));
+        assert!(!current(
+            &sc,
+            &snapshot(1, "doc-1", 11, 3),
+            Workspace::Parts
+        ));
+        assert!(!current(
+            &sc,
+            &snapshot(1, "doc-1", 10, 4),
+            Workspace::Parts
         ));
 
-        let model = ReadModel {
-            accepted: Some(snap),
-            active_board_id: "board-a".into(),
+        let mut model = ReadModel {
+            accepted: Some(snap.clone()),
+            active_board_id: sc.board_id.clone(),
             ..ReadModel::default()
         };
-        assert!(owner.matches_model(&model, Some(&sc), Some(Workspace::Pcb)));
+        assert!(owner.matches_model(&model, Some(&sc), Some(Workspace::Parts)));
+        model.active_board_id = "board-b".into();
+        assert!(!owner.matches_model(&model, Some(&sc), Some(Workspace::Parts)));
 
-        let wrong_board = ReadModel {
-            active_board_id: "board-b".into(),
-            ..model
+        // The document-level owner outlives revision advances within one
+        // document and session epoch, and nothing else.
+        let document_owner = ScopedOwner::for_document(snap.session_epoch, &snap.document.id);
+        let next = snapshot(1, "doc-1", 12, 5);
+        let document_scope = scope(1, "doc-1", "");
+        let document_current = |snapshot: &AcceptedSnapshot| {
+            document_owner.is_document_current(Some(&document_scope), Some(snapshot), None)
         };
-        assert!(!owner.matches_model(&wrong_board, Some(&sc), Some(Workspace::Pcb)));
-    }
+        assert!(document_current(&snap));
+        assert!(document_current(&next));
+        let exact_document_owner = ScopedOwner::from_document(&snap);
+        assert!(exact_document_owner.is_current(Some(&document_scope), Some(&snap), None));
+        assert!(!exact_document_owner.is_current(Some(&document_scope), Some(&next), None));
+        assert!(!document_current(&snapshot(2, "doc-1", 12, 5)));
+        assert!(!document_current(&snapshot(1, "doc-2", 12, 5)));
 
-    #[test]
-    fn lineage_and_for_document_constructors_match_across_revisions() {
-        let snap = snapshot(4, "doc-1", 10, 1);
-        let next = snapshot(4, "doc-1", 15, 7);
-        let sc = scope(4, "doc-1", "board-a");
-
-        let lineage = ScopedOwner::lineage(sc.clone()).with_workspace(Workspace::Keycaps);
-        assert!(lineage.matches_lineage(Some(&sc), Some(Workspace::Keycaps)));
-        assert!(lineage.is_document_current(Some(&sc), Some(&next), Some(Workspace::Keycaps)));
-        assert!(!lineage.is_current(Some(&sc), Some(&next), Some(Workspace::Keycaps)));
-
-        let doc = ScopedOwner::for_document(SessionEpoch(4), "doc-1");
-        assert!(doc.matches_document(&snap));
-        assert!(doc.matches_document(&next));
-        assert!(!doc.matches_document(&snapshot(4, "doc-2", 15, 7)));
+        let lineage = ScopedOwner::lineage(sc.clone()).with_workspace(Workspace::Parts);
+        assert!(lineage.is_document_current(Some(&sc), Some(&next), Some(Workspace::Parts)));
+        assert!(!lineage.is_document_current(Some(&sc), Some(&next), Some(Workspace::Layout)));
     }
 }

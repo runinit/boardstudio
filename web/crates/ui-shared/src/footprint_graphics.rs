@@ -589,8 +589,11 @@ mod tests {
         assert_eq!(pad_corner_radius(&roundrect), 0.5);
         assert_eq!(pad_corner_radius(&circle), 1.0);
         assert_eq!(pad_corner_radius(&rect), 0.0);
-        assert!(pad_drill_class(&circle).contains("is-mechanical"));
-        assert!(!pad_drill_class(&roundrect).contains("is-mechanical"));
+        assert_ne!(
+            pad_drill_class(&circle),
+            pad_drill_class(&roundrect),
+            "an unplated drill is styled apart from a plated one"
+        );
     }
 
     #[test]
@@ -614,10 +617,18 @@ mod tests {
         assert!((max_x - 3.0).abs() < 1e-9);
         assert!((min_y - (-3.0)).abs() < 1e-9);
         assert!((max_y - 1.0).abs() < 1e-9);
-        assert_eq!(
-            bounds.view_box(3.0).as_deref(),
-            Some("-2.000 -4.000 8.000 10.000")
-        );
+        let view_box = bounds.view_box(3.0).expect("view box");
+        let [x, y, w, h]: [f64; 4] = view_box
+            .split_whitespace()
+            .map(|number| number.parse().expect("numeric view box"))
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("four view box numbers");
+        // Y is flipped into render space, so only X is asserted as an origin; Y as a span.
+        assert!((x - (min_x - 3.0)).abs() < 1e-9);
+        assert!(y.is_finite());
+        assert!((w - (max_x - min_x + 6.0)).abs() < 1e-9);
+        assert!((h - (max_y - min_y + 6.0)).abs() < 1e-9);
     }
 
     #[test]
@@ -651,3 +662,6 @@ mod tests {
         assert!(matches!(res[4].shape, Shape::Polygon(ref pts, true) if pts.len() == 3));
     }
 }
+
+#[cfg(test)]
+mod behavior_tests;

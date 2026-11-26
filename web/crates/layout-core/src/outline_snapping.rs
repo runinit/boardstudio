@@ -301,3 +301,133 @@ pub fn snap_outline_point(
         guides,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(x: f64, y: f64) -> Vec2 {
+        Vec2 { x, y }
+    }
+
+    fn square() -> Vec<Vec2> {
+        vec![at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)]
+    }
+
+    fn none() -> Context {
+        Context {
+            anchor: None,
+            previous: None,
+            exclude: None,
+            neighbor: None,
+        }
+    }
+
+    fn options(tolerance: f64) -> Options {
+        Options {
+            grid: at(1.0, 1.0),
+            tolerance,
+            enabled: true,
+            free: false,
+        }
+    }
+
+    #[test]
+    fn origin_snapping_picks_the_nearest_center_corner_or_midpoint_within_tolerance() {
+        let origins = [Origin {
+            reference: "U1".into(),
+            center: at(5.0, 5.0),
+            polygon: square(),
+        }];
+        for (point, expected) in [
+            (at(5.2, 4.9), Some(at(5.0, 5.0))),
+            (at(9.8, 0.3), Some(at(10.0, 0.0))),
+            (at(5.1, 0.2), Some(at(5.0, 0.0))),
+            (at(2.5, 2.5), None),
+        ] {
+            let snapped = snap_origin(point, &origins, 1.0);
+            assert_eq!(snapped.as_ref().map(|(at, _)| *at), expected, "{point:?}");
+            if let Some((_, label)) = snapped {
+                assert!(label.contains("U1"), "{label}");
+            }
+        }
+        assert!(snap_origin(at(5.0, 5.0), &[], 1.0).is_none());
+    }
+
+    #[test]
+    fn convex_hull_drops_interior_and_collinear_points() {
+        let hull = convex_hull(vec![
+            at(0.0, 0.0),
+            at(2.0, 0.0),
+            at(2.0, 2.0),
+            at(0.0, 2.0),
+            at(1.0, 1.0),
+            at(1.0, 0.0),
+        ]);
+        let mut corners = hull.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>();
+        corners.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+        assert_eq!(corners, [(0.0, 0.0), (0.0, 2.0), (2.0, 0.0), (2.0, 2.0)]);
+        assert_eq!(convex_hull(vec![at(3.0, 4.0)]), [at(3.0, 4.0)]);
+        assert!(convex_hull(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn free_and_disabled_snapping_skip_guides_and_only_the_grid_applies() {
+        let paths = [square()];
+        let point = at(3.2, 0.1);
+        let free = Options {
+            free: true,
+            ..options(0.5)
+        };
+        assert_eq!(
+            snap_outline_point(point, none(), &paths, free, None),
+            Snap {
+                at: point,
+                guides: vec![]
+            }
+        );
+        let disabled = Options {
+            enabled: false,
+            ..options(0.5)
+        };
+        assert_eq!(
+            snap_outline_point(point, none(), &paths, disabled, None),
+            Snap {
+                at: at(3.0, 0.0),
+                guides: vec![]
+            }
+        );
+        // No guide in reach: the grid position stands.
+        assert_eq!(
+            snap_outline_point(at(4.4, 4.6), none(), &paths, options(0.5), None),
+            Snap {
+                at: at(4.0, 5.0),
+                guides: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn guides_pull_onto_edges_and_intersect_at_corners_and_held_guides_release_late() {
+        let paths = [square()];
+        // Near the bottom edge: the guide fixes y while the grid keeps x.
+        let edge = snap_outline_point(at(3.2, 0.1), none(), &paths, options(0.5), None);
+        assert_eq!(edge.at, at(3.0, 0.0));
+        assert_eq!(edge.guides.len(), 1);
+        assert!(edge.guides[0].label.contains("alignment"));
+
+        // Near a corner two crossing guides intersect on the vertex.
+        let corner = snap_outline_point(at(0.2, 0.1), none(), &paths, options(0.5), None);
+        assert_eq!(corner.at, at(0.0, 0.0));
+        assert_eq!(corner.guides.len(), 2);
+
+        // Hysteresis: 0.7 mm off is out of reach to acquire but within reach to keep.
+        let far = at(3.2, 0.7);
+        let acquired = snap_outline_point(far, none(), &paths, options(0.5), None);
+        assert!(acquired.guides.is_empty());
+        assert_eq!(acquired.at, at(3.0, 1.0));
+        let held = snap_outline_point(far, none(), &paths, options(0.5), Some(&edge));
+        assert_eq!(held.at, at(3.0, 0.0));
+        assert_eq!(held.guides.first(), edge.guides.first());
+    }
+}

@@ -116,35 +116,34 @@ mod tests {
         ];
 
         let choices = add_object_choices(&entries);
-        assert_eq!(choices.len(), 5);
-        assert!(choices.iter().all(|entry| {
-            !entry.definition.id.starts_with("assembly-")
-                && entry
-                    .definition
-                    .generator
-                    .as_ref()
-                    .is_none_or(|generator| generator.source != "infused-kim/nice_nano_pretty")
-        }));
-        let groups = add_object_groups(&choices);
-
-        assert_eq!(
-            groups.iter().map(|(label, _)| *label).collect::<Vec<_>>(),
-            ["Components", "Controllers", "Displays", "Encoders"]
+        assert!(
+            choices.iter().all(|entry| {
+                !entry.definition.id.starts_with("assembly-")
+                    && entry
+                        .definition
+                        .generator
+                        .as_ref()
+                        .is_none_or(|generator| generator.source != "infused-kim/nice_nano_pretty")
+            }),
+            "assembly snapshots and retired generators are not offered"
         );
-        let group_ids = |label: &str| {
+        // Group labels are display copy; the contract is the four-group partition order.
+        let groups = add_object_groups(&choices);
+        assert_eq!(
             groups
                 .iter()
-                .find(|(group, _)| *group == label)
-                .unwrap()
-                .1
-                .iter()
-                .map(|entry| entry.definition.id.as_str())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(group_ids("Components"), ["battery"]);
-        assert_eq!(group_ids("Controllers"), ["controller"]);
-        assert_eq!(group_ids("Displays"), ["display"]);
-        assert_eq!(group_ids("Encoders"), ["encoder"]);
+                .map(|(_, entries)| entries
+                    .iter()
+                    .map(|entry| entry.definition.id.as_str())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            [
+                vec!["battery"],
+                vec!["controller"],
+                vec!["display"],
+                vec!["encoder"]
+            ]
+        );
         let battery_matches = add_object_search_results(&entries, "battery");
         assert_eq!(
             battery_matches

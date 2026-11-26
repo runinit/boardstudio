@@ -488,42 +488,4 @@ fn use_projection(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::keycaps_bounds;
-    use crate::keycaps_scene::{KeycapsKey, KeycapsView, LegendSource};
-    use boardstudio_model::model::{Contour, KeycapBoardSettings, Pose2, Vec2};
-    use std::rc::Rc;
-
-    #[test]
-    fn keycaps_bounds_includes_keys_and_contours() {
-        let view = KeycapsView {
-            board_id: Rc::from("b"),
-            board_settings: KeycapBoardSettings::default(),
-            keys: vec![KeycapsKey {
-                id: Rc::from("k1"),
-                reference: Rc::from("K1"),
-                pose: Pose2 {
-                    at: Vec2 { x: 0.0, y: 0.0 },
-                    rotation: 0.0,
-                },
-                size: Vec2 { x: 18.0, y: 18.0 },
-                color: Rc::from("#ffffff"),
-                legend: Rc::from("A"),
-                legend_source: LegendSource::Binding,
-                binding_label: Rc::from("A"),
-                search_text: "k1 a".into(),
-            }],
-            matrices: vec![],
-            assigned_count: 1,
-        };
-        let contour = Contour {
-            points: vec![Vec2 { x: 25.0, y: 30.0 }],
-            hole: false,
-        };
-        let bounds = keycaps_bounds(&view, &[contour]).expect("bounds");
-        assert!((bounds.0 - -9.0).abs() < 1e-9);
-        assert!((bounds.1 - 25.0).abs() < 1e-9);
-        assert!((bounds.2 - -9.0).abs() < 1e-9);
-        assert!((bounds.3 - 30.0).abs() < 1e-9);
-    }
-}
+mod behavior_tests;

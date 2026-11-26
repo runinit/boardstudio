@@ -298,3 +298,173 @@ impl OutlineAction {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_model::model::OutlineConnection;
+    use serde_json::json;
+
+    fn at(x: f64, y: f64) -> Vec2 {
+        Vec2 { x, y }
+    }
+
+    fn close(left: Vec2, right: Vec2) -> bool {
+        (left.x - right.x).abs() < 1e-9 && (left.y - right.y).abs() < 1e-9
+    }
+
+    fn part(id: &str, x: f64, y: f64, rotation: f64, side: &str) -> Part {
+        serde_json::from_value(json!({
+            "id": id, "definitionId": "switch", "reference": id.to_uppercase(),
+            "pose": { "at": { "x": x, "y": y }, "rotation": rotation }, "side": side,
+        }))
+        .expect("part fixture")
+    }
+
+    fn envelope(points: Vec<OutlineControlPoint>) -> OutlineFeature {
+        OutlineFeature::PartEnvelope {
+            connections: vec![OutlineConnection {
+                id: "link".into(),
+                width: 1.0,
+                points,
+            }],
+            settings: Default::default(),
+            id: "envelope".into(),
+            part_ids: vec![],
+            margin: 1.0,
+            operation: Operation::Add,
+        }
+    }
+
+    fn first_point(feature: &OutlineFeature) -> &OutlineControlPoint {
+        let OutlineFeature::PartEnvelope { connections, .. } = feature else {
+            panic!("fixture is a part envelope")
+        };
+        &connections[0].points[0]
+    }
+
+    #[test]
+    fn anchors_map_local_to_world_and_back_for_front_and_back_sides() {
+        let local = at(3.0, 2.0);
+        for (back, expected_world) in [
+            (false, at(10.0 - 2.0, 20.0 + 3.0)),
+            (true, at(10.0 - 2.0, 20.0 - 3.0)),
+        ] {
+            let anchor = PerimeterAnchor {
+                at: at(10.0, 20.0),
+                rotation: 90.0,
+                back,
+            };
+            let world = anchor.world(local);
+            assert!(close(world, expected_world), "back={back}: {world:?}");
+            assert!(close(anchor.local(world), local), "back={back} round-trips");
+        }
+    }
+
+    #[test]
+    fn unique_ids_suffix_only_on_collision() {
+        let taken = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(unique_outline_entity_id("pt", 7, taken(&[])), "pt-7");
+        assert_eq!(unique_outline_entity_id("pt", 7, taken(&["pt-8"])), "pt-7");
+        assert_eq!(
+            unique_outline_entity_id("pt", 7, taken(&["pt-7"])),
+            "pt-7-2"
+        );
+        assert_eq!(
+            unique_outline_entity_id("pt", 7, taken(&["pt-7", "pt-7-2", "pt-7-3"])),
+            "pt-7-4"
+        );
+        assert_eq!(
+            unique_outline_version_id(3, taken(&["outline-version-3"])),
+            "outline-version-3-2"
+        );
+    }
+
+    #[test]
+    fn connection_control_attaches_to_the_nearest_part_within_reach_or_stays_free() {
+        let near = part("near", 0.0, 0.0, 0.0, "front");
+        let far = part("far", 50.0, 0.0, 0.0, "front");
+        let eligible = [&far, &near];
+        let attached = outline_connection_control(at(4.0, 3.0), &eligible);
+        assert_eq!(attached.part_id.as_deref(), Some("near"));
+        assert!(
+            close(attached.at, at(4.0, 3.0)),
+            "an unrotated part keeps local == world offset"
+        );
+
+        let free = outline_connection_control(at(25.0, 25.0), &eligible);
+        assert_eq!((free.part_id, free.at), (None, at(25.0, 25.0)));
+
+        let back = part("back", 0.0, 0.0, 0.0, "back");
+        let mirrored = outline_connection_control(at(4.0, 3.0), &[&back]);
+        assert!(
+            close(mirrored.at, at(-4.0, 3.0)),
+            "back-side parts mirror local x"
+        );
+    }
+
+    #[test]
+    fn connection_points_resolve_to_world_through_their_part_and_ignore_missing_parts() {
+        let parts = [part("p", 10.0, 0.0, 90.0, "front")];
+        let anchored = OutlineControlPoint {
+            at: at(2.0, 0.0),
+            part_id: Some("p".into()),
+        };
+        assert!(close(
+            connection_point_world(&anchored, &parts),
+            at(10.0, 2.0)
+        ));
+        let missing = OutlineControlPoint {
+            at: at(2.0, 0.0),
+            part_id: Some("gone".into()),
+        };
+        assert_eq!(connection_point_world(&missing, &parts), at(2.0, 0.0));
+        assert!(feature_anchor(Some("gone"), &parts).is_none());
+        assert!(feature_anchor(None, &parts).is_none());
+        assert_eq!(
+            feature_anchor(Some("p"), &parts).map(|anchor| anchor.rotation),
+            Some(90.0)
+        );
+    }
+
+    #[test]
+    fn moving_and_reattaching_a_connection_point_preserves_its_world_position() {
+        let parts = [
+            part("a", 10.0, 0.0, 90.0, "front"),
+            part("b", 0.0, 10.0, 0.0, "back"),
+        ];
+        let feature = envelope(vec![OutlineControlPoint {
+            at: at(2.0, 0.0),
+            part_id: Some("a".into()),
+        }]);
+        let before = connection_point_world(first_point(&feature), &parts);
+
+        // Reattaching to another part keeps the world point, re-expressed locally.
+        let reattached = attach_connection_point(&feature, "link", 0, Some("b"), &parts);
+        assert_eq!(first_point(&reattached).part_id.as_deref(), Some("b"));
+        assert!(close(
+            connection_point_world(first_point(&reattached), &parts),
+            before
+        ));
+        let detached = attach_connection_point(&reattached, "link", 0, None, &parts);
+        assert_eq!(first_point(&detached).part_id, None);
+        assert!(close(first_point(&detached).at, before));
+
+        // Moving to a world point stores it in the owning part's frame.
+        let target = at(10.0, 5.0);
+        let moved = move_connection_point(&feature, "link", 0, target, &parts);
+        assert!(close(
+            connection_point_world(first_point(&moved), &parts),
+            target
+        ));
+        // Unknown ids and indexes leave the feature untouched.
+        assert_eq!(
+            move_connection_point(&feature, "nope", 0, target, &parts),
+            feature
+        );
+        assert_eq!(
+            attach_connection_point(&feature, "link", 9, None, &parts),
+            feature
+        );
+    }
+}

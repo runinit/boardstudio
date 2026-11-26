@@ -1,8 +1,5 @@
 //! Shared browser mounting and Editor fixtures for the page tests.
 use super::*;
-use boardstudio_core::model::ProjectDoc;
-use boardstudio_web_runtime::test_support::project_name_test_support as support;
-use boardstudio_web_ui_model::Workspace;
 use futures_util::future::{AbortHandle, Abortable};
 use std::ops::Deref;
 
@@ -41,69 +38,4 @@ pub(super) fn mount(dom: VirtualDom, id: Option<&str>) -> MountedRoot {
         let _ = Abortable::new(dioxus_web::run(dom, config), registration).await;
     });
     MountedRoot { root, renderer }
-}
-
-pub(super) async fn open_document(document: ProjectDoc) -> Rc<Runtime> {
-    let runtime = support::new_runtime();
-    support::open_document(&runtime, document).await;
-    runtime
-}
-
-pub(super) fn use_editor_context(
-    workspace: Signal<Workspace>,
-    adapter: SelectionAdapter,
-) -> boardstudio_web_ui_model::AppStore {
-    let runtime = use_context::<Rc<Runtime>>();
-    let _ = use_layout_input();
-    boardstudio_web_ui_shared::ui::command::use_command_registry();
-    let requested_workspace_panel = use_signal(|| None::<Workspace>);
-    use_context_provider(|| {
-        boardstudio_web_ui_shared::panels::RequestedWorkspacePanel(requested_workspace_panel)
-    });
-    let project_browser = use_signal(|| false);
-    use_context_provider(|| {
-        boardstudio_web_workspaces::library::ProjectBrowserState(project_browser)
-    });
-    use_context_provider(|| WorkspaceState(workspace));
-    use_context_provider(|| adapter);
-    let created = use_signal(|| None::<SetupGuideRequest>);
-    use_context_provider(|| created);
-    let objects_open = use_signal(|| true);
-    let inspector_open = use_signal(|| true);
-    let panels = CompactPanelState {
-        objects_open,
-        inspector_open,
-    };
-    use_context_provider(|| panels);
-    let warning = use_signal(|| false);
-    use_context_provider(|| PreferenceStorageWarning(warning));
-    let theme = use_signal(|| "light");
-    use_context_provider(|| ThemeState(theme));
-    use_context_provider(|| AppearanceState(theme));
-    let resolved = use_memo(|| "light");
-    use_context_provider(|| ResolvedAppearance(resolved));
-    let hidden = use_signal(BTreeSet::new);
-    let modules_hidden = use_signal(BTreeSet::new);
-    let footprints = use_signal(|| false);
-    let layers = LayerVisibility {
-        hidden,
-        modules_hidden,
-        footprints,
-    };
-    use_context_provider(|| layers);
-    let instance_selection = InstanceSelection(use_signal(|| None));
-    use_context_provider(|| instance_selection);
-    let store = boardstudio_web_ui_model::AppStore::use_new(
-        runtime,
-        boardstudio_web_ui_model::store::ShellSignals {
-            workspace,
-            return_workspace: workspace,
-            panels,
-            layers,
-            instance_selection,
-        },
-    );
-    use_context_provider(|| store);
-    boardstudio_web_ui_model::state::use_test_case_generation_state();
-    store
 }

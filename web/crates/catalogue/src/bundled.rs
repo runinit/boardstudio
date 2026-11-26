@@ -97,3 +97,71 @@ pub fn reversible_layout(document: &ProjectDoc) -> bool {
             .is_some_and(|hardware| hardware.instances.iter().any(|instance| instance.flipped)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_model::model::HardwareConfiguration;
+    use serde_json::json;
+
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => value,
+            std::task::Poll::Pending => panic!("the bundled catalogue wrappers do not suspend"),
+        }
+    }
+
+    fn document_with_instance(flipped: bool) -> ProjectDoc {
+        let mut document = ProjectDoc::empty("doc", "Doc");
+        let instance = serde_json::from_value(json!({
+            "id": "i", "name": "i", "boardId": "b", "half": "left", "role": "r",
+            "flipped": flipped, "controllerPartId": null, "mechanical": null
+        }))
+        .expect("instance fixture");
+        document.hardware = Some(HardwareConfiguration {
+            instances: vec![instance],
+            ..Default::default()
+        });
+        document
+    }
+
+    #[test]
+    fn reversible_layout_prefers_the_saved_flag_and_falls_back_to_flipped_instances() {
+        assert!(!reversible_layout(&ProjectDoc::empty("doc", "Doc")));
+        assert!(reversible_layout(&document_with_instance(true)));
+        assert!(!reversible_layout(&document_with_instance(false)));
+        for (flag, flipped) in [(true, false), (false, true)] {
+            let mut document = document_with_instance(flipped);
+            document
+                .parameters
+                .insert("reversibleLayout".into(), json!(flag));
+            assert_eq!(reversible_layout(&document), flag, "the saved flag wins");
+        }
+    }
+
+    #[test]
+    fn component_definitions_resolve_project_overrides_before_bundled_ones() {
+        let bundled = block_on(load_all_catalogue_definitions(false)).expect("bundled catalogue");
+        let original = bundled
+            .first()
+            .expect("the bundled catalogue is not empty")
+            .clone();
+
+        let untouched = ProjectDoc::empty("doc", "Doc");
+        let resolved =
+            block_on(load_component_definition(&untouched, &original.id)).expect("bundled id");
+        assert_eq!(resolved, original);
+
+        let mut document = ProjectDoc::empty("doc", "Doc");
+        let mut override_definition = original.clone();
+        override_definition.name = "Project override".into();
+        document.definitions.push(override_definition);
+        let resolved =
+            block_on(load_component_definition(&document, &original.id)).expect("override id");
+        assert_eq!(resolved.name, "Project override");
+
+        assert!(block_on(load_component_definition(&untouched, "missing/definition")).is_err());
+    }
+}

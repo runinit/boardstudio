@@ -331,7 +331,9 @@ fn peripheral_label(id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::mode::test_support::{BOARD, document, snapshot};
     use super::*;
+    use boardstudio_application::Resolution;
 
     #[test]
     fn matrix_pins_accept_the_current_and_free_pins_for_existing_assignments() {
@@ -370,5 +372,60 @@ mod tests {
         assert!(!pin_edit_is_available(
             &document, &plan, "left", "row/0", None
         ));
+    }
+
+    fn locks(document: &ProjectDoc) -> Vec<(String, String)> {
+        document
+            .hardware
+            .iter()
+            .flat_map(|hardware| &hardware.boards)
+            .filter(|configuration| configuration.board_id == BOARD)
+            .flat_map(|configuration| configuration.locks.clone())
+            .collect()
+    }
+
+    #[test]
+    fn pin_lock_and_unlock_round_trip_through_the_core_lock_map() {
+        let document = document();
+        let locked = propose_pin_lock(&document, BOARD, "row/0", Some("P3"))
+            .expect("locking creates the board configuration");
+        assert_eq!(locks(&locked), [("row/0".to_owned(), "P3".to_owned())]);
+
+        let unlocked = propose_pin_lock(&locked, BOARD, "row/0", None)
+            .expect("unlocking an existing lock proposes a document");
+        assert!(locks(&unlocked).is_empty());
+
+        assert!(
+            propose_pin_lock(&unlocked, BOARD, "row/0", None).is_none(),
+            "unlocking an absent lock proposes nothing"
+        );
+        assert!(propose_pin_lock(&document, "gone", "row/0", Some("P3")).is_none());
+    }
+
+    #[test]
+    fn pins_resolver_unlocks_existing_locks_and_settles_stale_edits() {
+        let locked = propose_pin_lock(&document(), BOARD, "row/0", Some("P3")).unwrap();
+        let unlock = pins_resolver(BOARD.into(), "row/0".into(), None);
+
+        let Resolution::Submit(command) = unlock.resolve(&snapshot(locked)) else {
+            panic!("unlocking an existing lock submits");
+        };
+        assert_eq!(command.target_ids, [BOARD]);
+        assert!(
+            matches!(unlock.resolve(&snapshot(document())), Resolution::Unchanged),
+            "the lock is already gone, so clearing it is the desired state (ADR-0005)"
+        );
+        assert!(matches!(
+            pins_resolver("gone".into(), "row/0".into(), None).resolve(&snapshot(document())),
+            Resolution::Retire(_)
+        ));
+        assert!(
+            matches!(
+                pins_resolver(BOARD.into(), "row/9".into(), Some("P3".into()))
+                    .resolve(&snapshot(document())),
+                Resolution::Retire(_)
+            ),
+            "a pin choice for an assignment the plan no longer has is refused"
+        );
     }
 }

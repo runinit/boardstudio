@@ -304,35 +304,4 @@ fn foreground_color(color: &str) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use boardstudio_model::model::{KeycapKeySettings, Part};
-
-    #[test]
-    fn foreground_color_picks_contrast_and_keycap_size_scales_units() {
-        assert_eq!(foreground_color("#ffffff"), "#182331");
-        assert_eq!(foreground_color("#101010"), "#ffffff");
-        let part = Part {
-            id: "k1".into(),
-            reference: "K1".into(),
-            definition_id: "sw".into(),
-            pose: Pose2 {
-                at: Vec2 { x: 0.0, y: 0.0 },
-                rotation: 0.0,
-            },
-            side: boardstudio_model::model::Side::Front,
-            keycap: None,
-            outline: None,
-            anchor: None,
-            locked: None,
-            properties: None,
-            generator_parameters: None,
-        };
-        let s = KeycapKeySettings {
-            units: Some(Vec2 { x: 2.0, y: 1.0 }),
-            ..Default::default()
-        };
-        let sz = keycap_size(&part, None, Some(&s));
-        assert!((sz.x - (2.0 * 19.05 - 0.85)).abs() < 1e-6);
-    }
-}
+mod behavior_tests;

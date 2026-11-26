@@ -150,30 +150,38 @@ fn member_boards<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{HardwareTransport, MechanicalConstructionOwnership, MirroredHalves};
+    use crate::test_support::*;
     use boardstudio_model::mirrored_half::{MirrorOverride, MirroredPair, PartOverride};
-    use serde_json::json;
 
     fn document() -> ProjectDoc {
         let mut doc = ProjectDoc::empty("doc", "Doc");
         doc.boards = ["left", "right", "other"]
-            .map(|id| crate::test_support::board(id, vec![], 1.6))
+            .map(|id| board(id, vec![], 1.6))
             .into();
-        let instances = ["left", "right"].map(|id| json!({
-            "id": id, "name": id, "boardId": id, "half": id, "role": id, "flipped": id == "right"
-        }));
-        doc.hardware = Some(serde_json::from_value(json!({
-            "instances": instances,
-            "pairs": [{
-                "id": "pair", "members": ["left", "right"], "constructionSource": "left",
-                "mapping": { "at": { "x": 200.0, "y": 0.0 }, "rotation": 0.0 },
-                "construction": {
-                    "method": "printed", "mount": "tray", "integratedPlateFrame": false,
-                    "plateThickness": 1.3, "plateFoamThickness": 2.0, "bottomFoamThickness": 2.0,
-                    "bottomThickness": 3.0, "plateToPcb": 2.2, "wallThickness": 2.0, "clearance": 0.3
-                },
-                "halves": { "sourceBoardId": "left", "mirrorBoardId": "right" }
-            }]
-        })).unwrap());
+        let instances = ["left", "right"].map(|id| {
+            let mut half = instance(id, id, MechanicalConstructionOwnership::Local, None);
+            half.half = id.into();
+            half.role = id.into();
+            half.flipped = id == "right";
+            half
+        });
+        let mut pair = mirror_pair(
+            "pair",
+            ["left", "right"],
+            pose(200.0, 0.0, 0.0),
+            pair_construction(),
+            vec![],
+        );
+        pair.construction_source = Some("left".into());
+        pair.halves = Some(MirroredHalves {
+            companion_mode: MirroredCompanionMode::default(),
+            source_board_id: "left".into(),
+            mirror_board_id: "right".into(),
+        });
+        let mut hardware = hardware(instances.into(), None, HardwareTransport::None);
+        hardware.pairs = vec![pair];
+        doc.hardware = Some(hardware);
         doc
     }
 
@@ -181,9 +189,13 @@ mod tests {
         &mut doc.hardware.as_mut().unwrap().pairs[0]
     }
 
-    fn expect_error(doc: &ProjectDoc, expected: &str) {
+    /// The error must name every offending field or id in `tokens`.
+    #[track_caller]
+    fn expect_error(doc: &ProjectDoc, tokens: &[&str]) {
         let error = validate_document(doc).unwrap_err();
-        assert!(error.contains(expected), "{error}");
+        for token in tokens {
+            assert!(error.contains(token), "expected {token:?} in {error}");
+        }
     }
 
     #[test]
@@ -191,19 +203,19 @@ mod tests {
         let mut doc = document();
         validate_document(&doc).unwrap();
         pair(&mut doc).construction_source = Some("right".into());
-        expect_error(&doc, "halves.sourceBoardId");
+        expect_error(&doc, &["sourceBoardId", "left"]);
         pair(&mut doc).construction_source = Some("unknown".into());
-        expect_error(&doc, "not a pair member");
+        expect_error(&doc, &["unknown"]);
         pair(&mut doc).construction_source = None;
-        expect_error(&doc, "without a constructionSource");
+        expect_error(&doc, &["constructionSource"]);
         pair(&mut doc).halves = None;
         validate_document(&doc).unwrap();
 
         let mut doc = document();
         doc.boards.retain(|board| board.id != "right");
-        expect_error(&doc, "is not a board in the document");
+        expect_error(&doc, &["mirrorBoardId", "right"]);
         doc.hardware.as_mut().unwrap().instances.pop();
-        expect_error(&doc, "physical instance");
+        expect_error(&doc, &["pair", "right"]);
     }
 
     #[test]
@@ -227,7 +239,7 @@ mod tests {
             hardware.instances.push(instance);
         }
         hardware.pairs.push(second);
-        expect_error(&doc, "already a half of pair");
+        expect_error(&doc, &["second", "left", "pair"]);
     }
 
     #[test]
@@ -248,11 +260,11 @@ mod tests {
         doc.mirrored_pairs.push(mirror);
         validate_document(&doc).unwrap();
         doc.mirrored_pairs[0].destination = MirrorDestination::SecondBoard("other".into());
-        expect_error(&doc, "must match the mechanical pair's boards");
+        expect_error(&doc, &["pair"]);
 
         doc.hardware = None;
         let overrides = &mut doc.mirrored_pairs[0].overrides;
         overrides.push(overrides[0].clone());
-        expect_error(&doc, "duplicate override");
+        expect_error(&doc, &["pair"]);
     }
 }

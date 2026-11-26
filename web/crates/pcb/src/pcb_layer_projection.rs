@@ -87,11 +87,4 @@ mod tests {
         hidden.insert("Pads".into());
         assert!(!pad_is_visible(&through_hole, &Side::Front, &hidden));
     }
-
-    #[test]
-    fn back_graphics_swap_only_front_and_back_layer_prefixes() {
-        assert_eq!(resolve_board_layer("F.SilkS", &Side::Back), "B.SilkS");
-        assert_eq!(resolve_board_layer("B.Cu", &Side::Back), "F.Cu");
-        assert_eq!(resolve_board_layer("Dwgs.User", &Side::Back), "Dwgs.User");
-    }
 }

@@ -54,18 +54,20 @@ impl FromStr for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Workspace;
 
     #[test]
-    fn workspace_names_round_trip_with_the_existing_spelling_and_tab_order() {
-        let names = ["Layout", "PCB", "Keymap", "Keycaps", "Case", "Parts"];
-        assert_eq!(Workspace::TABS.map(Workspace::as_str), names);
-
-        for (workspace, name) in Workspace::TABS
-            .into_iter()
-            .chain([Workspace::Export])
-            .zip(names.into_iter().chain(["Export"]))
-        {
+    fn workspace_api_names_round_trip() {
+        // These names form the public Display/FromStr interchange contract.
+        for (workspace, name) in [
+            (Workspace::Layout, "Layout"),
+            (Workspace::Pcb, "PCB"),
+            (Workspace::Keymap, "Keymap"),
+            (Workspace::Keycaps, "Keycaps"),
+            (Workspace::Case, "Case"),
+            (Workspace::Parts, "Parts"),
+            (Workspace::Export, "Export"),
+        ] {
             assert_eq!(workspace.to_string(), name);
             assert_eq!(name.parse(), Ok(workspace));
         }

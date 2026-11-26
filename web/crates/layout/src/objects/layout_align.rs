@@ -486,3 +486,6 @@ fn align_resolver(
         }
     })
 }
+
+#[cfg(test)]
+mod behavior_tests;
