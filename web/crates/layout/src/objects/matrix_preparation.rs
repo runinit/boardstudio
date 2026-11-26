@@ -1,6 +1,5 @@
 //! Shared admission and definition preparation for matrix creation.
 use crate::matrix_setup_operation::{MatrixSetupRequest, PreparedMatrix, prepare_matrix};
-use crate::parts;
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Durability, Lifecycle, ReadModel, Scope};
 use boardstudio_web_ui_model::Workspace;
@@ -34,7 +33,7 @@ pub(super) fn clear_test_templates() {
 async fn normalize_prepared_definition(
     definition: boardstudio_model::model::PartDefinition,
 ) -> Result<boardstudio_model::model::PartDefinition, String> {
-    parts::normalize_matrix_definition(definition).await
+    crate::parts::normalize_matrix_definition(definition).await
 }
 
 /// Native lifecycle tests exercise controller admission and settlement, not generator
@@ -55,7 +54,7 @@ pub(super) async fn prepare_matrix_definitions(
     owner_is_current: impl Fn() -> bool,
 ) -> Result<Option<PreparedMatrix>, String> {
     #[cfg(not(test))]
-    let templates = parts::load_matrix_templates(reversible).await?;
+    let templates = crate::parts::load_matrix_templates(reversible).await?;
     #[cfg(test)]
     let templates = {
         std::future::poll_fn(|_| {

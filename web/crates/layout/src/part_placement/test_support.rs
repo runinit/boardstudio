@@ -120,6 +120,7 @@ pub(crate) fn mirrored_fixture() -> ProjectDoc {
     document
 }
 
+#[allow(dead_code)]
 pub(crate) fn matrix_fixture() -> boardstudio_model::model::Matrix {
     serde_json::from_value(serde_json::json!({
         "id": "matrix-main",
