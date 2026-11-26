@@ -67,8 +67,9 @@ publisher signatures. Keep the checkout, lockfile and temporary parent private a
 `python3 scripts/ergogen-parity/test_generate.py --hermetic` covers the offline fixture contract (no browser, network, npm, Cargo or upstream). `--source` evaluates
 `cases.cjs` in Chrome and rebuilds the committed fixture byte-for-byte from its recorded poses, which
 also catches source edits without regeneration. `--upstream` (with `ERGOGEN_CHECKOUT`) runs the real
-parser through the CLI. `test_verified_runtime.py` and `test_host_probe.py` cover the preparer and
-browser host. The host tests require `ERGOGEN_CHECKOUT`, `TMPDIR`
+parser through the CLI. `test_generate.py --hermetic` also covers the preparer and
+browser-host boundary controls, and `test_sandbox_entry.py` covers the checkout/runtime
+boundary. The host tests require `ERGOGEN_CHECKOUT`, `TMPDIR`
 and `ERGOGEN_HOST_REFERENCE`; set `ERGOGEN_NPM_CACHE` when using a non-default cache.
 Licences and notices of extracted packages are not redistributed.
 
