@@ -73,6 +73,20 @@ file holds the judgement calls that no check can make.
   belong in native `#[test]`. Reserve `#[wasm_bindgen_test]` and headless Chrome for genuine
   DOM/pointer/WebGL/worker/IndexedDB boundaries.
 
+- **Minimalist test bar — one contract, one owner, real assertions.**
+  - **No vacuous or meta-tests:** Never test derived traits (`Serialize`/`PartialEq`/`Default`),
+    constant tables, trivial getters/enum-to-string matches, `is_ok()`-only smoke checks, or
+    test-only helper code (`step_accuracy`, lint helpers, assertion shims).
+  - **One owner per invariant:** Test a rule once at its owning layer (never re-test `core/` or
+    `ui-model` contracts through re-export proxies, upper `web/` crates, or `page_suite_tests`).
+  - **Collapse repetitions and reuse builders:** Three or more cases differing only by input belong
+    in one table-driven `#[test]`; build fixtures through crate test support (`core/tests/support`,
+    `web/crates/test-runtime`, `cad/core/src/test_support.rs`) rather than cloning JSON literals.
+  - **Assert contracts, not internals:** Never pin `Debug` formatting, internal vertex/entity IDs,
+    heuristic cache numbers, global catalogue lengths, wall-clock timings, or exact UI/error prose.
+  - **Delete on retirement:** Removing a legacy path or async ceremony removes its tombstones in
+    the same commit; every test file under `scripts/` must be registered in `scripts/check.py`.
+
 - **Match surrounding tests and isolate shared browser state with RAII.** Follow sibling fixture
   shape and naming. Because `wasm-bindgen-test-runner` shares one document and WASM memory per
   crate, own mounted DOM roots, injected `<style>` nodes, and modified `localStorage` through RAII
