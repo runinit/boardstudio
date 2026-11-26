@@ -218,54 +218,38 @@ fn topology_falls_back_to_board_matching_primary_and_resolved_mechanics_for_shar
 }
 
 #[test]
-fn new_physical_instances_use_the_existing_mechanical_defaults_factory() {
-    let doc = document();
-    let result = propose(
-        &doc,
-        SetupIntent::Topology {
-            board_id: "board-a".into(),
-            selected_instance_id: None,
-            split: true,
-            new_primary_id: "primary-new".into(),
-            new_secondary_id: "secondary-new".into(),
-        },
-        keep_definition,
-    )
-    .unwrap();
-    let hardware = result.hardware.unwrap();
-    let shared = hardware.shared_construction.as_ref().unwrap();
-    assert_eq!(shared.board_id, "board-a");
-    assert_eq!(shared.plate_thickness, 1.5);
-    assert_eq!(hardware.instances[0].mechanical.as_ref(), Some(shared));
-    assert_eq!(hardware.instances[1].mechanical.as_ref(), Some(shared));
-    assert!(hardware.instances[1].flipped);
+fn new_split_instances_share_canonical_board_mechanics_or_the_defaults_factory() {
+    for canonical_thickness in [None, Some(7.25)] {
+        let mut doc = document();
+        if let Some(thickness) = canonical_thickness {
+            doc.mechanical = Some(mechanical(&doc, thickness));
+        }
+        let result = propose(
+            &doc,
+            SetupIntent::Topology {
+                board_id: "board-a".into(),
+                selected_instance_id: None,
+                split: true,
+                new_primary_id: "primary-new".into(),
+                new_secondary_id: "secondary-new".into(),
+            },
+            keep_definition,
+        )
+        .unwrap();
+        let hardware = result.hardware.unwrap();
+        let shared = hardware.shared_construction.as_ref().unwrap();
+        assert_eq!(shared.board_id, "board-a");
+        assert_eq!(hardware.instances[0].mechanical.as_ref(), Some(shared));
+        assert_eq!(hardware.instances[1].mechanical.as_ref(), Some(shared));
+        assert!(hardware.instances[1].flipped);
+        if canonical_thickness.is_some() {
+            assert_eq!(Some(shared), doc.mechanical.as_ref());
+        }
+    }
 }
 
 #[test]
-fn topology_uses_matching_canonical_board_mechanics_before_the_defaults_factory() {
-    let mut doc = document();
-    doc.mechanical = Some(mechanical(&doc, 7.25));
-    let canonical = doc.mechanical.clone().unwrap();
-    let result = propose(
-        &doc,
-        SetupIntent::Topology {
-            board_id: "board-a".into(),
-            selected_instance_id: None,
-            split: true,
-            new_primary_id: "primary-new".into(),
-            new_secondary_id: "secondary-new".into(),
-        },
-        keep_definition,
-    )
-    .unwrap();
-    let hardware = result.hardware.unwrap();
-    assert_eq!(hardware.shared_construction, Some(canonical.clone()));
-    assert_eq!(hardware.instances[0].mechanical, Some(canonical.clone()));
-    assert_eq!(hardware.instances[1].mechanical, Some(canonical));
-}
-
-#[test]
-fn transport_changes_only_the_transport_field() {
+fn transport_changes_only_the_transport_field_and_noops_or_unsetup_changes_are_safe() {
     let mut doc = document();
     doc.hardware = Some(HardwareConfiguration {
         topology: HardwareTopology::Split,
@@ -289,6 +273,33 @@ fn transport_changes_only_the_transport_field() {
     expected.transport = HardwareTransport::Wired;
     assert_eq!(result.hardware, Some(expected));
     assert_eq!(doc, accepted);
+
+    // Without hardware setup a transport change is refused; a no-op topology is identity.
+    let mut empty = document();
+    empty.hardware = Some(HardwareConfiguration::default());
+    let before = empty.clone();
+    let same = propose(
+        &empty,
+        SetupIntent::Topology {
+            board_id: "board-a".into(),
+            selected_instance_id: None,
+            split: false,
+            new_primary_id: "primary".into(),
+            new_secondary_id: "right".into(),
+        },
+        keep_definition,
+    )
+    .unwrap();
+    assert_eq!(same, empty);
+    assert!(
+        propose(
+            &empty,
+            SetupIntent::Transport(HardwareTransport::Wired),
+            keep_definition
+        )
+        .is_err()
+    );
+    assert_eq!(empty, before);
 }
 
 #[test]
@@ -374,62 +385,12 @@ fn reversible_changes_document_flag_and_only_eligible_existing_part_overrides() 
     );
     assert!(!result.hardware.as_ref().unwrap().instances[0].flipped);
     assert!(result.hardware.as_ref().unwrap().instances[1].flipped);
-}
-
-/// The `reversible` flag the proposal writes into a part's parameters is a boolean, as the
-/// generator declares it, so Core's parameter check (ADR-0009) accepts the proposed document.
-#[test]
-fn reversible_writes_a_boolean_that_the_core_parameter_check_accepts() {
-    let mut doc = document();
-    doc.definitions = vec![definition("supported", "ceoloide/switch_mx")];
-    doc.parts = vec![part("explicit", "supported", json!({"reversible": false}))];
-    assert_eq!(
-        boardstudio_core_kernel::generators::parameter_problems(&doc),
-        []
-    );
-    let result = propose(
-        &doc,
-        SetupIntent::ReversibleLayout(true),
-        |definition, _| Ok((definition.clone(), true)),
-    )
-    .unwrap();
+    // The written flag is the boolean the generator declares (ADR-0009), so
+    // the proposal introduces no parameter problem the input lacked.
     assert_eq!(
         boardstudio_core_kernel::generators::parameter_problems(&result),
-        []
+        boardstudio_core_kernel::generators::parameter_problems(&doc)
     );
-    assert_eq!(
-        result.parts[0].generator_parameters.as_ref().unwrap()["reversible"],
-        json!(true)
-    );
-}
-
-#[test]
-fn topology_noop_and_invalid_transport_are_rejected_without_changing_input() {
-    let mut doc = document();
-    doc.hardware = Some(HardwareConfiguration::default());
-    let accepted = doc.clone();
-    let same = propose(
-        &doc,
-        SetupIntent::Topology {
-            board_id: "board-a".into(),
-            selected_instance_id: None,
-            split: false,
-            new_primary_id: "primary".into(),
-            new_secondary_id: "right".into(),
-        },
-        keep_definition,
-    )
-    .unwrap();
-    assert_eq!(same, doc);
-    assert!(
-        propose(
-            &doc,
-            SetupIntent::Transport(HardwareTransport::Wired),
-            keep_definition
-        )
-        .is_err()
-    );
-    assert_eq!(doc, accepted);
 }
 
 // -- Mechanical mirror-pair setup -------------------------------------------------

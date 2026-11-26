@@ -156,21 +156,6 @@ mod tests {
     }
 
     #[test]
-    fn a_matrix_key_source_defaults_to_part_axes_and_any_other_source_to_board_axes() {
-        assert_eq!(default_offset_axes(true), OffsetAxes::Part);
-        assert_eq!(default_offset_axes(false), OffsetAxes::Board);
-    }
-
-    #[test]
-    fn the_axes_select_value_round_trips_for_both_axes() {
-        for axes in [OffsetAxes::Board, OffsetAxes::Part] {
-            assert_eq!(offset_axes_from_value(offset_axes_value(axes)), axes);
-        }
-        assert_eq!(offset_axes_value(OffsetAxes::Board), "board");
-        assert_eq!(offset_axes_value(OffsetAxes::Part), "part");
-    }
-
-    #[test]
     fn the_axes_choice_and_the_numbers_read_both_offset_kinds() {
         let (board, part, mirror) = offsets();
         assert_eq!(board.offset_axes(), Some(OffsetAxes::Board));

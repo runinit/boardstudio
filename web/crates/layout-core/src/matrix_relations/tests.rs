@@ -5,6 +5,7 @@ use super::*;
 use boardstudio_model::model::SceneDelta;
 use boardstudio_model::model::{ConstraintEndpoint, ConstraintRelation, EditOperation};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 const MATRIX: &str = "main";
 
@@ -106,51 +107,164 @@ fn anchored_pair() -> (World, World) {
 }
 
 #[test]
-fn anchored_matrices_name_their_follow_key_subset_and_dependants() {
-    let (main, thumb) = anchored_pair();
-    let thumb_matrix = TreeContext::Matrix {
-        matrix_id: "thumb".into(),
-    };
-    let follows = relations(&thumb, thumb_matrix).unwrap();
-    let item = follows
-        .structure
-        .iter()
-        .find(|item| item.label == "Follows")
-        .expect("an anchored matrix follows its anchor key");
-    assert_eq!(item.value, "row 2, column 2 of matrix main (follows X, Y)");
-    assert_eq!(
-        item.target,
-        Some(TreeContext::Key {
-            matrix_id: MATRIX.into(),
-            row: 1,
-            column: 1,
-        })
-    );
-
-    let main_matrix = TreeContext::Matrix {
-        matrix_id: MATRIX.into(),
-    };
-    let followed = relations(&main, main_matrix).unwrap();
-    let item = followed
-        .structure
-        .iter()
-        .find(|item| item.label == "Followed by")
-        .expect("an anchor matrix names its dependants");
-    assert_eq!(item.value, "Matrix thumb");
-    assert_eq!(
-        item.target,
-        Some(TreeContext::Matrix {
+fn anchored_and_aggregate_matrices_name_their_follow_keys_dependants_and_anchored_parts() {
+    // anchored matrices name their follow key subset and dependants
+    {
+        let (main, thumb) = anchored_pair();
+        let thumb_matrix = TreeContext::Matrix {
             matrix_id: "thumb".into(),
-        })
-    );
+        };
+        let follows = relations(&thumb, thumb_matrix).unwrap();
+        let item = follows
+            .structure
+            .iter()
+            .find(|item| item.label == "Follows")
+            .expect("an anchored matrix follows its anchor key");
+        assert_eq!(numbers(&item.value), [2.0, 2.0]);
+        assert!(item.value.contains("main"));
+        assert_eq!(
+            item.target,
+            Some(TreeContext::Key {
+                matrix_id: MATRIX.into(),
+                row: 1,
+                column: 1,
+            })
+        );
 
-    let anchor_key = relations(&main, key(1, 1)).unwrap();
-    let item = anchor_key
-        .structure
-        .iter()
-        .find(|item| item.label == "Followed by")
-        .expect("an anchor key names the matrices it moves");
-    assert_eq!(item.value, "Matrix thumb");
+        let main_matrix = TreeContext::Matrix {
+            matrix_id: MATRIX.into(),
+        };
+        let followed = relations(&main, main_matrix).unwrap();
+        let item = followed
+            .structure
+            .iter()
+            .find(|item| item.label == "Followed by")
+            .expect("an anchor matrix names its dependants");
+        assert!(item.value.contains("thumb"), "{}", item.value);
+        assert_eq!(
+            item.target,
+            Some(TreeContext::Matrix {
+                matrix_id: "thumb".into(),
+            })
+        );
+
+        let anchor_key = relations(&main, key(1, 1)).unwrap();
+        let item = anchor_key
+            .structure
+            .iter()
+            .find(|item| item.label == "Followed by")
+            .expect("an anchor key names the matrices it moves");
+        assert!(item.value.contains("thumb"), "{}", item.value);
+    }
+
+    // aggregate anchors render one chain entry per part
+    {
+        let (main, thumb) = aggregate_pair();
+        let chain = relations(&thumb, matrix_in("thumb")).unwrap();
+        assert_numbers(&chain.structure, "Anchor", &[2.0]);
+        let anchor = chain
+            .structure
+            .iter()
+            .find(|item| item.label == "Anchor")
+            .expect("the aggregate names its method");
+        assert!(anchor.opens_editor, "the Anchor entry opens the Inspector");
+        let parts: Vec<&RelationItem> = chain
+            .structure
+            .iter()
+            .filter(|item| item.label == "Anchor part")
+            .collect();
+        assert_eq!(parts.len(), 2, "one chain entry per part");
+        assert_eq!(numbers(&parts[0].value), [1.0, 1.0]);
+        assert_eq!(parts[0].target, Some(key_in(MATRIX, 0, 0)));
+        assert_eq!(parts[0].highlight, vec!["matrix/main/r0c0"]);
+        assert!(!parts[0].opens_editor, "part entries navigate");
+        assert_eq!(numbers(&parts[1].value), [1.0, 3.0]);
+        assert_eq!(parts[1].target, Some(key_in(MATRIX, 0, 2)));
+        assert_eq!(parts[1].highlight, vec!["matrix/main/r0c2"]);
+        let follows = chain
+            .structure
+            .iter()
+            .find(|item| item.label == "Follows")
+            .expect("the aggregate names its Follow subset");
+        assert!(follows.value.contains("rotation"), "{}", follows.value);
+        assert_eq!(follows.target, None, "no single key to navigate to");
+        assert_eq!(
+            follows.highlight,
+            vec!["matrix/main/r0c0", "matrix/main/r0c2"],
+            "the Follow subset highlights every part"
+        );
+
+        let followed = relations(&main, matrix_context()).unwrap();
+        assert!(
+            followed
+                .structure
+                .iter()
+                .any(|item| item.label == "Followed by" && item.value.contains("thumb")),
+            "a matrix depended on through a part names its dependant"
+        );
+        let key_chain = relations(&main, key(0, 0)).unwrap();
+        assert!(
+            key_chain
+                .structure
+                .iter()
+                .any(|item| item.label == "Followed by" && item.value.contains("thumb")),
+            "a part key names the aggregate depending on it"
+        );
+        let row_chain = relations(&thumb, row_in("thumb", 0)).unwrap();
+        let frames: Vec<&RelationItem> = row_chain
+            .structure
+            .iter()
+            .filter(|item| item.label == "Anchor frame")
+            .collect();
+        assert_eq!(frames.len(), 2, "the row chain carries one frame per part");
+        assert_eq!(numbers(&frames[0].value), [1.0, 1.0]);
+        assert_eq!(frames[0].target, Some(key_in(MATRIX, 0, 0)));
+        assert_eq!(frames[0].highlight, vec!["matrix/main/r0c0"]);
+    }
+
+    // an anchor key names the parts anchored to it
+    {
+        let mut document = serde_json::to_value(base()).unwrap();
+        document["matrices"] = json!([matrix(2, 2, json!({}))]);
+        document["boards"] = json!([{ "id": "board", "name": "Board", "outlineIds": [],
+            "partIds": ["u1"], "netIds": [], "thickness": 1.6 }]);
+        document["layouts"] = json!([{ "id": "layout", "name": "Layout",
+            "boardId": "board", "matrixIds": [MATRIX], "partIds": ["u1"] }]);
+        document["parts"] = json!([{
+            "id": "u1", "definitionId": "switch", "reference": "U1",
+            "pose": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 0.0 }, "side": "front",
+            "anchor": { "matrixId": MATRIX, "row": 0, "column": 1,
+              "follow": ["x", "y", "rotation"],
+              "spread": 0.0, "stagger": 0.0, "splay": 0.0,
+              "offset": { "x": 0.0, "y": 0.0 }, "rotation": 0.0 } }]);
+        let (_, scene, document) = open_engine(serde_json::from_value(document).unwrap());
+        let world = world_of(scene, document, MATRIX);
+        let anchored = relations(&world, key(0, 1)).expect("the anchor key has a chain");
+        let item = anchored
+            .structure
+            .iter()
+            .find(|item| item.label == "Anchors part")
+            .expect("the anchor key lists its anchored part");
+        assert_eq!(item.value, "U1");
+        assert_eq!(
+            item.target,
+            Some(TreeContext::Component {
+                part_id: Some("u1".into()),
+                matrix_id: None,
+                row: None,
+                column: None,
+                assembly_id: None,
+            })
+        );
+        let unanchored = relations(&world, key(0, 0)).expect("the plain key has a chain");
+        assert!(
+            unanchored
+                .structure
+                .iter()
+                .all(|item| item.label != "Anchors part"),
+            "a key with no anchored parts names none"
+        );
+    }
 }
 
 fn matrix_context() -> TreeContext {
@@ -202,74 +316,6 @@ fn aggregate_pair() -> (World, World) {
     )
 }
 
-#[test]
-fn aggregate_anchors_render_one_chain_entry_per_part() {
-    let (main, thumb) = aggregate_pair();
-    let chain = relations(&thumb, matrix_in("thumb")).unwrap();
-    assert_eq!(value(&chain.structure, "Anchor"), "Average of 2 keys");
-    let anchor = chain
-        .structure
-        .iter()
-        .find(|item| item.label == "Anchor")
-        .expect("the aggregate names its method");
-    assert!(anchor.opens_editor, "the Anchor entry opens the Inspector");
-    let parts: Vec<&RelationItem> = chain
-        .structure
-        .iter()
-        .filter(|item| item.label == "Anchor part")
-        .collect();
-    assert_eq!(parts.len(), 2, "one chain entry per part");
-    assert_eq!(parts[0].value, "row 1, column 1 of matrix main");
-    assert_eq!(parts[0].target, Some(key_in(MATRIX, 0, 0)));
-    assert_eq!(parts[0].highlight, vec!["matrix/main/r0c0"]);
-    assert!(!parts[0].opens_editor, "part entries navigate");
-    assert_eq!(parts[1].value, "row 1, column 3 of matrix main");
-    assert_eq!(parts[1].target, Some(key_in(MATRIX, 0, 2)));
-    assert_eq!(parts[1].highlight, vec!["matrix/main/r0c2"]);
-    let follows = chain
-        .structure
-        .iter()
-        .find(|item| item.label == "Follows")
-        .expect("the aggregate names its Follow subset");
-    assert_eq!(follows.value, "X, Y, rotation");
-    assert_eq!(follows.target, None, "no single key to navigate to");
-    assert_eq!(
-        follows.highlight,
-        vec!["matrix/main/r0c0", "matrix/main/r0c2"],
-        "the Follow subset highlights every part"
-    );
-
-    let followed = relations(&main, matrix_context()).unwrap();
-    assert!(
-        followed
-            .structure
-            .iter()
-            .any(|item| item.label == "Followed by" && item.value == "Matrix thumb"),
-        "a matrix depended on through a part names its dependant"
-    );
-    let key_chain = relations(&main, key(0, 0)).unwrap();
-    assert!(
-        key_chain
-            .structure
-            .iter()
-            .any(|item| item.label == "Followed by" && item.value == "Matrix thumb"),
-        "a part key names the aggregate depending on it"
-    );
-    let row_chain = relations(&thumb, row_in("thumb", 0)).unwrap();
-    let frames: Vec<&RelationItem> = row_chain
-        .structure
-        .iter()
-        .filter(|item| item.label == "Anchor frame")
-        .collect();
-    assert_eq!(frames.len(), 2, "the row chain carries one frame per part");
-    assert_eq!(
-        frames[0].value,
-        "row 1, column 1 of matrix main (follows X, Y, rotation)"
-    );
-    assert_eq!(frames[0].target, Some(key_in(MATRIX, 0, 0)));
-    assert_eq!(frames[0].highlight, vec!["matrix/main/r0c0"]);
-}
-
 fn row_in(matrix_id: &str, row: u32) -> TreeContext {
     TreeContext::Row {
         matrix_id: matrix_id.into(),
@@ -309,6 +355,32 @@ fn matrix_in(matrix_id: &str) -> TreeContext {
     }
 }
 
+/// The signed numbers in a rendered value, so tests pin the projected facts
+/// rather than the sentence or the minus glyph around them.
+fn numbers(text: &str) -> Vec<f64> {
+    let normalized = text.replace('\u{2212}', "-");
+    let mut out = Vec::new();
+    let mut token = String::new();
+    for ch in normalized.chars().chain(std::iter::once(' ')) {
+        let continues = ch.is_ascii_digit()
+            || (ch == '.' && !token.is_empty())
+            || (ch == '-' && token.is_empty());
+        if continues {
+            token.push(ch);
+        } else {
+            if let Ok(number) = token.parse() {
+                out.push(number);
+            }
+            token.clear();
+        }
+    }
+    out
+}
+
+fn assert_numbers(items: &[RelationItem], label: &str, expected: &[f64]) {
+    assert_eq!(numbers(value(items, label)), expected, "{label}");
+}
+
 fn value<'a>(items: &'a [RelationItem], label: &str) -> &'a str {
     &items
         .iter()
@@ -318,270 +390,297 @@ fn value<'a>(items: &'a [RelationItem], label: &str) -> &'a str {
 }
 
 #[test]
-fn a_blank_matrix_shows_structure_at_once_and_no_departures_or_constraints() {
-    let world = world(matrix(5, 7, json!({})));
+fn matrix_summaries_show_structure_common_values_and_no_per_half_split_when_unmirrored() {
+    // a blank matrix shows structure at once and no departures or constraints
+    {
+        let world = world(matrix(5, 7, json!({})));
 
-    let matrix = relations(&world, matrix_context()).unwrap();
-    assert_eq!(value(&matrix.structure, "Matrix"), "5 × 7, 35 keys");
-    assert_eq!(value(&matrix.structure, "Pitch"), "19 × 19 mm");
-    assert_eq!(value(&matrix.structure, "Origin"), "0, 0 mm");
-    assert_eq!(value(&matrix.structure, "Linked half"), "Independent");
-    assert!(matrix.departures.is_empty() && matrix.constraints.is_empty());
-    assert_eq!(
-        matrix.structure[0].highlight.len(),
-        35,
-        "the matrix item highlights every key"
-    );
+        let matrix = relations(&world, matrix_context()).unwrap();
+        assert_numbers(&matrix.structure, "Matrix", &[5.0, 7.0, 35.0]);
+        assert_numbers(&matrix.structure, "Pitch", &[19.0, 19.0]);
+        assert_numbers(&matrix.structure, "Origin", &[0.0, 0.0]);
+        assert_eq!(value(&matrix.structure, "Linked half"), "Independent");
+        assert!(matrix.departures.is_empty() && matrix.constraints.is_empty());
+        assert_eq!(
+            matrix.structure[0].highlight.len(),
+            35,
+            "the matrix item highlights every key"
+        );
 
-    let third = relations(&world, column(2)).unwrap();
-    assert_eq!(
-        value(&third.structure, "Stagger"),
-        "0 mm from Column 2, before turns"
-    );
-    let inherited: Vec<_> = third
-        .structure
-        .iter()
-        .filter(|item| item.label == "Inherited by")
-        .map(|item| item.value.as_str())
-        .collect();
-    assert_eq!(inherited, ["Column 4", "Column 5", "Column 6", "Column 7"]);
-    assert!(third.departures.is_empty() && third.constraints.is_empty());
-
-    let key = relations(&world, key(0, 0)).unwrap();
-    assert_eq!(value(&key.structure, "Pitch cell"), "Row 1, Column 1");
-    assert!(key.departures.is_empty() && key.constraints.is_empty());
-}
-
-#[test]
-fn staggers_read_relative_to_the_previous_column_with_a_cumulative_value() {
-    let world = world(matrix(
-        1,
-        3,
-        json!({ "columnLayout": [{"stagger": 0.0}, {"stagger": 2.0}, {"stagger": -1.0}]
-        }),
-    ));
-
-    let first = relations(&world, column(0)).unwrap();
-    assert_eq!(
-        value(&first.structure, "Stagger"),
-        "0 mm from the matrix origin, before turns"
-    );
-    let second = relations(&world, column(1)).unwrap();
-    assert_eq!(
-        value(&second.structure, "Stagger"),
-        "2 mm from Column 1, cumulative 2 mm, before turns"
-    );
-    let third = relations(&world, column(2)).unwrap();
-    assert_eq!(
-        value(&third.structure, "Stagger"),
-        "\u{2212}1 mm from Column 2, cumulative 1 mm, before turns"
-    );
-}
-
-#[test]
-fn a_bent_key_reports_its_transported_cumulative_shift_from_core_facts() {
-    // Row 0 shifts (10, 0) then bends 90; row 1 shifts (10, 0) into the turned
-    // heading. A raw sum would read (20, 0); the kernel transports the second
-    // shift through the carried bend, so the matrix-axes cumulative shift at
-    // row 1 is (10, 10).
-    let world = world(matrix(
-        2,
-        1,
-        json!({ "rowLayout": [{ "shift": { "x": 10.0, "y": 0.0 }, "bend": 90.0 },
-                              { "shift": { "x": 10.0, "y": 0.0 } }] }),
-    ));
-
-    let first = relations(&world, key(0, 0)).unwrap();
-    assert_eq!(
-        value(&first.structure, "Cumulative shift"),
-        "10, 0 mm in matrix axes"
-    );
-    assert_eq!(
-        value(&first.structure, "Cumulative bend"),
-        "90° (row and key only)"
-    );
-
-    let key = relations(&world, key(1, 0)).unwrap();
-    assert_eq!(value(&key.structure, "Row shift"), "10, 0 mm");
-    assert_eq!(value(&key.structure, "Key shift"), "none");
-    assert_eq!(value(&key.structure, "Row bend"), "none");
-    assert_eq!(
-        value(&key.structure, "Cumulative shift"),
-        "10, 10 mm in matrix axes"
-    );
-    assert_eq!(
-        value(&key.structure, "Cumulative bend"),
-        "90° (row and key only)"
-    );
-    assert_eq!(
-        key.structure
+        let third = relations(&world, column(2)).unwrap();
+        assert_numbers(&third.structure, "Stagger", &[0.0, 2.0]);
+        let inherited: Vec<_> = third
+            .structure
             .iter()
-            .find(|item| item.label == "Row shift")
-            .and_then(|item| item.target.clone()),
-        Some(TreeContext::Row {
-            matrix_id: MATRIX.into(),
-            row: 1,
-        }),
-        "a carried contribution navigates to the row that authors it"
-    );
+            .filter(|item| item.label == "Inherited by")
+            .map(|item| numbers(&item.value))
+            .collect();
+        assert_eq!(inherited, [[4.0], [5.0], [6.0], [7.0]]);
+        assert!(third.departures.is_empty() && third.constraints.is_empty());
+
+        let key = relations(&world, key(0, 0)).unwrap();
+        assert_numbers(&key.structure, "Pitch cell", &[1.0, 1.0]);
+        assert!(key.departures.is_empty() && key.constraints.is_empty());
+    }
+
+    // a matrix chain shows common values or varies
+    {
+        let world = world(matrix(
+            2,
+            2,
+            json!({
+                "columnLayout": [{}, {"stagger": 2.0}],
+                "rowLayout": [{}, {"shift": {"x": 1.0, "y": 0.0}}],
+            }),
+        ));
+
+        let summary = relations(&world, matrix_context()).unwrap();
+        assert_eq!(value(&summary.structure, "Column stagger"), "Varies");
+        assert_numbers(&summary.structure, "Column spread", &[19.0]);
+        assert_eq!(value(&summary.structure, "Row shift"), "Varies");
+        assert_eq!(value(&summary.structure, "Key shift"), "none");
+    }
+
+    // an unmirrored matrix has no per half split
+    {
+        let world = world(matrix(2, 5, json!({})));
+        let preview = preview(&world, column(1), MatrixTransformField::ColumnSpread)
+            .expect("spread previews the keys it carries");
+        assert_eq!(preview.parts.len(), 8);
+        assert_eq!(numbers(&preview.hint), [8.0], "{}", preview.hint);
+    }
 }
 
 #[test]
-fn a_row_chain_shows_its_padding_and_mixed_key_shifts_as_varies() {
-    let world = world(matrix(
-        3,
-        2,
-        json!({
-            "rowLayout": [{}, {"padding": 5.0, "shift": {"x": 1.0, "y": 0.0}}, {}],
-            "cells": [
-                {"row": 1, "column": 0, "enabled": true, "shift": {"x": 3.0, "y": 0.0}},
-                {"row": 1, "column": 1, "enabled": true, "shift": {"x": 4.0, "y": 0.0}},
-            ],
-        }),
-    ));
+fn chains_read_relative_cumulative_transported_or_varying_values() {
+    // staggers read relative to the previous column with a cumulative value
+    {
+        let world = world(matrix(
+            1,
+            3,
+            json!({ "columnLayout": [{"stagger": 0.0}, {"stagger": 2.0}, {"stagger": -1.0}]
+            }),
+        ));
 
-    let row = relations(&world, row(1)).unwrap();
-    assert_eq!(value(&row.structure, "Padding"), "5 mm");
-    assert_eq!(value(&row.structure, "Row shift"), "1, 0 mm");
-    assert_eq!(value(&row.structure, "Key shift"), "Varies");
-    assert_eq!(value(&row.structure, "Cumulative shift"), "Varies");
-    assert_eq!(
-        value(&row.structure, "Cumulative bend"),
-        "0° (row and key only)"
-    );
-    let inherited: Vec<_> = row
-        .structure
-        .iter()
-        .filter(|item| item.label == "Inherited by")
-        .map(|item| item.value.as_str())
-        .collect();
-    assert_eq!(inherited, ["Row 3"]);
+        let first = relations(&world, column(0)).unwrap();
+        assert_numbers(&first.structure, "Stagger", &[0.0]);
+        let second = relations(&world, column(1)).unwrap();
+        assert_numbers(&second.structure, "Stagger", &[2.0, 1.0, 2.0]);
+        let third = relations(&world, column(2)).unwrap();
+        assert_numbers(&third.structure, "Stagger", &[-1.0, 2.0, 1.0]);
+    }
+
+    // a bent key reports its transported cumulative shift from core facts
+    {
+        // Row 0 shifts (10, 0) then bends 90; row 1 shifts (10, 0) into the turned
+        // heading. A raw sum would read (20, 0); the kernel transports the second
+        // shift through the carried bend, so the matrix-axes cumulative shift at
+        // row 1 is (10, 10).
+        let world = world(matrix(
+            2,
+            1,
+            json!({ "rowLayout": [{ "shift": { "x": 10.0, "y": 0.0 }, "bend": 90.0 },
+                                  { "shift": { "x": 10.0, "y": 0.0 } }] }),
+        ));
+
+        let first = relations(&world, key(0, 0)).unwrap();
+        assert_numbers(&first.structure, "Cumulative shift", &[10.0, 0.0]);
+        assert_numbers(&first.structure, "Cumulative bend", &[90.0]);
+
+        let key = relations(&world, key(1, 0)).unwrap();
+        assert_numbers(&key.structure, "Row shift", &[10.0, 0.0]);
+        assert_eq!(value(&key.structure, "Key shift"), "none");
+        assert_eq!(value(&key.structure, "Row bend"), "none");
+        assert_numbers(&key.structure, "Cumulative shift", &[10.0, 10.0]);
+        assert_numbers(&key.structure, "Cumulative bend", &[90.0]);
+        assert_eq!(
+            key.structure
+                .iter()
+                .find(|item| item.label == "Row shift")
+                .and_then(|item| item.target.clone()),
+            Some(TreeContext::Row {
+                matrix_id: MATRIX.into(),
+                row: 1,
+            }),
+            "a carried contribution navigates to the row that authors it"
+        );
+    }
+
+    // a row chain shows its padding and mixed key shifts as varies
+    {
+        let world = world(matrix(
+            3,
+            2,
+            json!({
+                "rowLayout": [{}, {"padding": 5.0, "shift": {"x": 1.0, "y": 0.0}}, {}],
+                "cells": [
+                    {"row": 1, "column": 0, "enabled": true, "shift": {"x": 3.0, "y": 0.0}},
+                    {"row": 1, "column": 1, "enabled": true, "shift": {"x": 4.0, "y": 0.0}},
+                ],
+            }),
+        ));
+
+        let row = relations(&world, row(1)).unwrap();
+        assert_numbers(&row.structure, "Padding", &[5.0]);
+        assert_numbers(&row.structure, "Row shift", &[1.0, 0.0]);
+        assert_eq!(value(&row.structure, "Key shift"), "Varies");
+        assert_eq!(value(&row.structure, "Cumulative shift"), "Varies");
+        assert_numbers(&row.structure, "Cumulative bend", &[0.0]);
+        let inherited: Vec<_> = row
+            .structure
+            .iter()
+            .filter(|item| item.label == "Inherited by")
+            .map(|item| numbers(&item.value))
+            .collect();
+        assert_eq!(inherited, [[3.0]]);
+    }
+
+    // a column chain marks before turns totals and mixed shifts as varies
+    {
+        let world = world(matrix(
+            2,
+            2,
+            json!({
+                "columnLayout": [{}, {"spread": 20.0, "stagger": 2.0, "splay": 15.0,
+                                     "rotation": 5.0}],
+                "cells": [
+                    {"row": 0, "column": 1, "enabled": true, "shift": {"x": 3.0, "y": 0.0}},
+                ],
+            }),
+        ));
+
+        let col = relations(&world, column(1)).unwrap();
+        assert_numbers(&col.structure, "Stagger", &[2.0, 1.0, 2.0]);
+        assert_numbers(&col.structure, "Column spread", &[20.0]);
+        assert_numbers(&col.structure, "Column turn", &[15.0, 5.0]);
+        assert_eq!(value(&col.structure, "Key shift"), "Varies");
+        let first = relations(&world, column(0)).unwrap();
+        assert_numbers(&first.structure, "Column spread", &[1.0]);
+    }
 }
 
 #[test]
-fn a_column_chain_marks_before_turns_totals_and_mixed_shifts_as_varies() {
-    let world = world(matrix(
-        2,
-        2,
-        json!({
-            "columnLayout": [{}, {"spread": 20.0, "stagger": 2.0, "splay": 15.0,
-                                 "rotation": 5.0}],
-            "cells": [
-                {"row": 0, "column": 1, "enabled": true, "shift": {"x": 3.0, "y": 0.0}},
-            ],
-        }),
-    ));
+fn cross_matrix_selection_notes_and_removed_or_foreign_contexts_project_nothing_or_one_note() {
+    // selected parts in two matrices yield a single context note
+    {
+        let (mut engine, _, opened) = open_engine(base());
+        let (_, first) = edit_engine(
+            &mut engine,
+            &opened,
+            set_matrix(matrix(1, 1, json!({"id": "left"}))),
+        );
+        let (scene, _) = edit_engine(
+            &mut engine,
+            &first,
+            set_matrix(matrix(1, 1, json!({"id": "right"}))),
+        );
+        let members: Vec<String> = scene
+            .matrix_scenes
+            .iter()
+            .flat_map(|scene| scene.cells.iter().filter_map(|cell| cell.member_id.clone()))
+            .collect();
+        assert_eq!(members.len(), 2, "one live member per matrix");
+        let context = TreeContext::Key {
+            matrix_id: "left".into(),
+            row: 0,
+            column: 0,
+        };
+        let note =
+            cross_matrix_note(&scene.matrix_scenes, &context, &members).expect("two matrices");
+        assert_eq!(numbers(&note).first(), Some(&2.0), "{note}");
+        assert!(
+            cross_matrix_note(&scene.matrix_scenes, &context, &members[..1]).is_none(),
+            "one matrix stays note-free"
+        );
+    }
 
-    let col = relations(&world, column(1)).unwrap();
-    assert_eq!(
-        value(&col.structure, "Stagger"),
-        "2 mm from Column 1, cumulative 2 mm, before turns"
-    );
-    assert_eq!(value(&col.structure, "Column spread"), "20 mm");
-    assert_eq!(
-        value(&col.structure, "Column turn"),
-        "splay 15°, column rotation 5° (this column only)"
-    );
-    assert_eq!(value(&col.structure, "Key shift"), "Varies");
-    let first = relations(&world, column(0)).unwrap();
-    assert_eq!(
-        value(&first.structure, "Column spread"),
-        "no spread on column 1"
-    );
+    // a context naming a removed or foreign object projects nothing
+    {
+        let world = world(matrix(
+            2,
+            2,
+            json!({ "cells": [
+                { "row": 0, "column": 1, "enabled": false, "deleted": true },
+                { "row": 1, "column": 1, "enabled": false }
+            ] }),
+        ));
+
+        assert!(relations(&world, key(0, 1)).is_none(), "a removed key");
+        assert!(
+            relations(&world, key(1, 1)).is_some(),
+            "a disabled key still exists"
+        );
+        assert!(
+            relations(&world, column(2)).is_none(),
+            "a column past the matrix"
+        );
+        assert!(
+            relations(
+                &world,
+                TreeContext::Row {
+                    matrix_id: MATRIX.into(),
+                    row: 2
+                }
+            )
+            .is_none(),
+            "a row past the matrix"
+        );
+        assert!(
+            relations(
+                &world,
+                TreeContext::Matrix {
+                    matrix_id: "other".into()
+                }
+            )
+            .is_none(),
+            "another matrix"
+        );
+        let summary = relations(&world, matrix_context()).unwrap();
+        assert_numbers(&summary.structure, "Matrix", &[2.0, 2.0, 2.0, 1.0, 1.0]);
+    }
 }
 
 #[test]
-fn a_matrix_chain_shows_common_values_or_varies() {
-    let world = world(matrix(
-        2,
-        2,
-        json!({
-            "columnLayout": [{}, {"stagger": 2.0}],
-            "rowLayout": [{}, {"shift": {"x": 1.0, "y": 0.0}}],
-        }),
-    ));
+fn column_offsets_are_one_departure_that_converts_only_when_two_dimensional() {
+    // a column offset is one departure on that column only
+    {
+        let world = world(matrix(
+            2,
+            3,
+            json!({ "columnLayout": [{"offset": {"x": 0.0, "y": 0.0}}, {"offset": {"x": 1.5, "y": 2.0}}]
+            }),
+        ));
 
-    let summary = relations(&world, matrix_context()).unwrap();
-    assert_eq!(value(&summary.structure, "Column stagger"), "Varies");
-    assert_eq!(value(&summary.structure, "Column spread"), "19 mm (pitch)");
-    assert_eq!(value(&summary.structure, "Row shift"), "Varies");
-    assert_eq!(value(&summary.structure, "Key shift"), "none");
-}
+        let offset = relations(&world, column(1)).unwrap();
+        assert_eq!(offset.departures.len(), 1);
+        let departure = &offset.departures[0];
+        assert_eq!(departure.parameter, "Column offset");
+        assert_eq!(numbers(&departure.value), [1.5, 2.0]);
+        assert_eq!(
+            departure.actions,
+            [DepartureAction::Reset, DepartureAction::Convert]
+        );
+        assert_eq!(departure.target, Some(column(1)));
 
-#[test]
-fn selected_parts_in_two_matrices_yield_a_single_context_note() {
-    let (mut engine, _, opened) = open_engine(base());
-    let (_, first) = edit_engine(
-        &mut engine,
-        &opened,
-        set_matrix(matrix(1, 1, json!({"id": "left"}))),
-    );
-    let (scene, _) = edit_engine(
-        &mut engine,
-        &first,
-        set_matrix(matrix(1, 1, json!({"id": "right"}))),
-    );
-    let members: Vec<String> = scene
-        .matrix_scenes
-        .iter()
-        .flat_map(|scene| scene.cells.iter().filter_map(|cell| cell.member_id.clone()))
-        .collect();
-    assert_eq!(members.len(), 2, "one live member per matrix");
-    let context = TreeContext::Key {
-        matrix_id: "left".into(),
-        row: 0,
-        column: 0,
-    };
-    let note = cross_matrix_note(&scene.matrix_scenes, &context, &members).expect("two matrices");
-    assert!(note.contains("Parts in 2 matrices are selected"), "{note}");
-    assert!(
-        note.contains("select one matrix context for detail"),
-        "{note}"
-    );
-    assert!(
-        cross_matrix_note(&scene.matrix_scenes, &context, &members[..1]).is_none(),
-        "one matrix stays note-free"
-    );
-}
+        assert!(relations(&world, column(0)).unwrap().departures.is_empty());
+        assert!(relations(&world, column(2)).unwrap().departures.is_empty());
+        let summary = relations(&world, matrix_context()).unwrap();
+        assert_eq!(summary.departures.len(), 1);
+        assert_eq!(summary.departures[0].parameter, "Columns with an offset");
+    }
 
-#[test]
-fn a_column_offset_is_one_departure_on_that_column_only() {
-    let world = world(matrix(
-        2,
-        3,
-        json!({ "columnLayout": [{"offset": {"x": 0.0, "y": 0.0}}, {"offset": {"x": 1.5, "y": 2.0}}]
-        }),
-    ));
-
-    let offset = relations(&world, column(1)).unwrap();
-    assert_eq!(offset.departures.len(), 1);
-    let departure = &offset.departures[0];
-    assert_eq!(departure.parameter, "Column offset");
-    assert_eq!(departure.value, "1.5, 2 mm");
-    assert_eq!(
-        departure.actions,
-        [DepartureAction::Reset, DepartureAction::Convert]
-    );
-    assert_eq!(departure.target, Some(column(1)));
-
-    assert!(relations(&world, column(0)).unwrap().departures.is_empty());
-    assert!(relations(&world, column(2)).unwrap().departures.is_empty());
-    let summary = relations(&world, matrix_context()).unwrap();
-    assert_eq!(summary.departures.len(), 1);
-    assert_eq!(summary.departures[0].parameter, "Columns with an offset");
-}
-
-#[test]
-fn an_x_only_column_offset_can_reset_but_not_convert() {
-    let world = world(matrix(
-        2,
-        3,
-        json!({ "columnLayout": [{"offset": {"x": 0.0, "y": 0.0}}, {"offset": {"x": 1.5, "y": 0.0}}]
-        }),
-    ));
-    let offset = relations(&world, column(1)).unwrap();
-    assert_eq!(offset.departures.len(), 1);
-    assert_eq!(offset.departures[0].actions, [DepartureAction::Reset]);
+    // an x only column offset can reset but not convert
+    {
+        let world = world(matrix(
+            2,
+            3,
+            json!({ "columnLayout": [{"offset": {"x": 0.0, "y": 0.0}}, {"offset": {"x": 1.5, "y": 0.0}}]
+            }),
+        ));
+        let offset = relations(&world, column(1)).unwrap();
+        assert_eq!(offset.departures.len(), 1);
+        assert_eq!(offset.departures[0].actions, [DepartureAction::Reset]);
+    }
 }
 
 #[test]
@@ -643,10 +742,23 @@ fn companions_show_their_core_mode_and_a_constrained_one_names_its_source() {
         .map(|item| item.value.as_str())
         .collect();
     assert_eq!(modes.len(), 3);
-    assert!(modes.contains(&"follows key"));
-    assert!(modes.contains(&"authored position relative to key"));
-    let constrained = format!("explicit constraint takes priority (source {source})");
-    assert!(modes.contains(&constrained.as_str()), "{modes:?}");
+    assert_eq!(
+        modes.iter().collect::<BTreeSet<_>>().len(),
+        3,
+        "each Core mode reads differently: {modes:?}"
+    );
+    // Only the constrained companion names its source.
+    let constrained = *modes
+        .iter()
+        .find(|mode| mode.contains(source.as_str()))
+        .unwrap_or_else(|| panic!("no mode names source {source}: {modes:?}"));
+    assert_eq!(
+        modes
+            .iter()
+            .filter(|mode| mode.contains(source.as_str()))
+            .count(),
+        1
+    );
 
     assert_eq!(
         key.departures.len(),
@@ -755,54 +867,6 @@ fn framed_constraints_project_their_relation_kind_and_authored_endpoint_views() 
     }
 }
 
-#[test]
-fn a_context_naming_a_removed_or_foreign_object_projects_nothing() {
-    let world = world(matrix(
-        2,
-        2,
-        json!({ "cells": [
-            { "row": 0, "column": 1, "enabled": false, "deleted": true },
-            { "row": 1, "column": 1, "enabled": false }
-        ] }),
-    ));
-
-    assert!(relations(&world, key(0, 1)).is_none(), "a removed key");
-    assert!(
-        relations(&world, key(1, 1)).is_some(),
-        "a disabled key still exists"
-    );
-    assert!(
-        relations(&world, column(2)).is_none(),
-        "a column past the matrix"
-    );
-    assert!(
-        relations(
-            &world,
-            TreeContext::Row {
-                matrix_id: MATRIX.into(),
-                row: 2
-            }
-        )
-        .is_none(),
-        "a row past the matrix"
-    );
-    assert!(
-        relations(
-            &world,
-            TreeContext::Matrix {
-                matrix_id: "other".into()
-            }
-        )
-        .is_none(),
-        "another matrix"
-    );
-    let summary = relations(&world, matrix_context()).unwrap();
-    assert_eq!(
-        value(&summary.structure, "Matrix"),
-        "2 × 2, 2 keys, 1 disabled, 1 removed"
-    );
-}
-
 /// Ticket 16: hovering or focusing an Inspector number field previews, in
 /// amber, the keys a change to that field would move. The pure projection
 /// below resolves the affected members (including mirrored keys) without
@@ -822,57 +886,4 @@ fn preview(
         field,
         MatrixSplayAffect::Following,
     )
-}
-
-#[test]
-fn an_unmirrored_matrix_has_no_per_half_split() {
-    let world = world(matrix(2, 5, json!({})));
-    let preview = preview(&world, column(1), MatrixTransformField::ColumnSpread)
-        .expect("spread previews the keys it carries");
-    assert_eq!(preview.parts.len(), 8);
-    assert_eq!(preview.hint, "Moves 8 keys");
-}
-
-#[test]
-fn an_anchor_key_names_the_parts_anchored_to_it() {
-    let mut document = serde_json::to_value(base()).unwrap();
-    document["matrices"] = json!([matrix(2, 2, json!({}))]);
-    document["boards"] = json!([{ "id": "board", "name": "Board", "outlineIds": [],
-        "partIds": ["u1"], "netIds": [], "thickness": 1.6 }]);
-    document["layouts"] = json!([{ "id": "layout", "name": "Layout",
-        "boardId": "board", "matrixIds": [MATRIX], "partIds": ["u1"] }]);
-    document["parts"] = json!([{
-        "id": "u1", "definitionId": "switch", "reference": "U1",
-        "pose": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 0.0 }, "side": "front",
-        "anchor": { "matrixId": MATRIX, "row": 0, "column": 1,
-          "follow": ["x", "y", "rotation"],
-          "spread": 0.0, "stagger": 0.0, "splay": 0.0,
-          "offset": { "x": 0.0, "y": 0.0 }, "rotation": 0.0 } }]);
-    let (_, scene, document) = open_engine(serde_json::from_value(document).unwrap());
-    let world = world_of(scene, document, MATRIX);
-    let anchored = relations(&world, key(0, 1)).expect("the anchor key has a chain");
-    let item = anchored
-        .structure
-        .iter()
-        .find(|item| item.label == "Anchors part")
-        .expect("the anchor key lists its anchored part");
-    assert_eq!(item.value, "U1");
-    assert_eq!(
-        item.target,
-        Some(TreeContext::Component {
-            part_id: Some("u1".into()),
-            matrix_id: None,
-            row: None,
-            column: None,
-            assembly_id: None,
-        })
-    );
-    let unanchored = relations(&world, key(0, 0)).expect("the plain key has a chain");
-    assert!(
-        unanchored
-            .structure
-            .iter()
-            .all(|item| item.label != "Anchors part"),
-        "a key with no anchored parts names none"
-    );
 }

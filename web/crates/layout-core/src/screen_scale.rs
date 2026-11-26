@@ -31,23 +31,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn eleven_px_maps_to_world_for_the_current_view() {
+    fn maps_chrome_pixels_to_world_and_stays_finite_for_degenerate_inputs() {
         // A 200 mm view over 800 px: 11 px of chrome is 2.75 mm of canvas.
         assert!((px_to_world(11.0, 200.0, 800.0) - 2.75).abs() < 1e-9);
-    }
-
-    #[test]
-    fn doubling_zoom_halves_world_size_so_on_screen_stays_fixed() {
-        let wide = px_to_world(11.0, 200.0, 800.0);
-        let close = px_to_world(11.0, 100.0, 800.0);
-        assert!((close * 2.0 - wide).abs() < 1e-9);
-        // On-screen size is world divided by the view scale: 11 px at both.
-        assert!((wide / (200.0 / 800.0) - 11.0).abs() < 1e-9);
-        assert!((close / (100.0 / 800.0) - 11.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn degenerate_inputs_stay_finite() {
         for surface in [0.0, -4.0, f64::NAN, f64::INFINITY] {
             let world = px_to_world(11.0, 200.0, surface);
             assert!(

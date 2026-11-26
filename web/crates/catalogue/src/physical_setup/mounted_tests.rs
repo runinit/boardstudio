@@ -182,234 +182,343 @@ fn assert_reflection_round_trip(mapping: Pose2, point: Vec2, reflected: Vec2) {
 }
 
 #[test]
-fn a_reviewed_mapping_links_distinct_board_halves_with_no_representable_declared_transform() {
-    let mut doc = two_board_document();
-    // Both halves are upright and scoped to different boards: the declared
-    // transforms imply no map at all, so only a reviewed map can link them.
-    let left = feature_instance(
-        &doc,
-        "left",
-        "board-a",
-        false,
-        vec![mount("mount-a", 2.0, 1.0)],
-        vec![],
-    );
-    let right = feature_instance(
-        &doc,
-        "right",
-        "board-b",
-        false,
-        vec![mount("mount-b", 12.0, 4.0)],
-        vec![],
-    );
-    doc.hardware = Some(split_hardware(left, right));
-    let reviewed_mapping = Pose2 {
-        at: Vec2 { x: 30.0, y: -5.0 },
-        rotation: 180.0,
-    };
-    let reviewed = MechanicalFeatureCorrespondence {
-        kind: MechanicalFeatureKind::Mount,
-        first_feature_id: "mount-a".into(),
-        second_feature_id: "mount-b".into(),
-        source_instance_id: None,
-    };
-    let accepted = doc.clone();
+fn explicit_link_proposals_store_reviewed_choices_scope_to_their_boards_and_reject_malformed_input()
+{
+    {
+        let mut doc = two_board_document();
+        // Both halves are upright and scoped to different boards: the declared
+        // transforms imply no map at all, so only a reviewed map can link them.
+        let left = feature_instance(
+            &doc,
+            "left",
+            "board-a",
+            false,
+            vec![mount("mount-a", 2.0, 1.0)],
+            vec![],
+        );
+        let right = feature_instance(
+            &doc,
+            "right",
+            "board-b",
+            false,
+            vec![mount("mount-b", 12.0, 4.0)],
+            vec![],
+        );
+        doc.hardware = Some(split_hardware(left, right));
+        let reviewed_mapping = Pose2 {
+            at: Vec2 { x: 30.0, y: -5.0 },
+            rotation: 180.0,
+        };
+        let reviewed = MechanicalFeatureCorrespondence {
+            kind: MechanicalFeatureKind::Mount,
+            first_feature_id: "mount-a".into(),
+            second_feature_id: "mount-b".into(),
+            source_instance_id: None,
+        };
+        let accepted = doc.clone();
 
-    let proposal = propose_with_mirror_pair(
-        &doc,
-        SetupIntent::LinkMirrorPair {
-            pair_id: "pair-reviewed".into(),
-            first_instance_id: "left".into(),
-            second_instance_id: "right".into(),
-            mapping: Some(reviewed_mapping),
-            construction_source: Some("right".into()),
-            correspondences: Some(vec![reviewed.clone()]),
-        },
-        keep_definition,
-    )
-    .unwrap();
+        let proposal = propose_with_mirror_pair(
+            &doc,
+            SetupIntent::LinkMirrorPair {
+                pair_id: "pair-reviewed".into(),
+                first_instance_id: "left".into(),
+                second_instance_id: "right".into(),
+                mapping: Some(reviewed_mapping),
+                construction_source: Some("right".into()),
+                correspondences: Some(vec![reviewed.clone()]),
+            },
+            keep_definition,
+        )
+        .unwrap();
 
-    assert_eq!(doc, accepted, "accepted input remains immutable");
-    let link = proposal
-        .mirror_pair
-        .expect("an explicit reviewed map makes the halves eligible");
-    assert_eq!(link.members, ["left".to_string(), "right".to_string()]);
-    assert_eq!(link.mapping, reviewed_mapping, "the reviewed map is stored");
-    assert_ne!(
-        link.mapping,
-        Pose2 {
-            at: Vec2::default(),
-            rotation: 0.0,
-        },
-        "the review's translated/rotated map is not an inferred identity transform"
-    );
-    assert_eq!(link.construction_source, "right");
-    assert_eq!(link.correspondences, vec![reviewed]);
-}
-
-#[test]
-fn a_malformed_reviewed_link_is_an_error_not_a_silently_different_pair() {
-    let mut doc = document();
-    let [left, right] = same_board_halves(&doc, false);
-    doc.hardware = Some(split_hardware(left, right));
-
-    let cases = [
-        SetupIntent::LinkMirrorPair {
-            pair_id: "pair-1".into(),
-            first_instance_id: "left".into(),
-            second_instance_id: "right".into(),
-            mapping: Some(Pose2 {
-                at: Vec2 {
-                    x: f64::NAN,
-                    y: 0.0,
-                },
+        assert_eq!(doc, accepted, "accepted input remains immutable");
+        let link = proposal
+            .mirror_pair
+            .expect("an explicit reviewed map makes the halves eligible");
+        assert_eq!(link.members, ["left".to_string(), "right".to_string()]);
+        assert_eq!(link.mapping, reviewed_mapping, "the reviewed map is stored");
+        assert_ne!(
+            link.mapping,
+            Pose2 {
+                at: Vec2::default(),
                 rotation: 0.0,
+            },
+            "the review's translated/rotated map is not an inferred identity transform"
+        );
+        assert_eq!(link.construction_source, "right");
+        assert_eq!(link.correspondences, vec![reviewed]);
+    }
+
+    {
+        let mut doc = document();
+        let [left, right] = same_board_halves(&doc, false);
+        doc.hardware = Some(split_hardware(left, right));
+
+        let cases = [
+            SetupIntent::LinkMirrorPair {
+                pair_id: "pair-1".into(),
+                first_instance_id: "left".into(),
+                second_instance_id: "right".into(),
+                mapping: Some(Pose2 {
+                    at: Vec2 {
+                        x: f64::NAN,
+                        y: 0.0,
+                    },
+                    rotation: 0.0,
+                }),
+                construction_source: None,
+                correspondences: None,
+            },
+            SetupIntent::LinkMirrorPair {
+                pair_id: "pair-1".into(),
+                first_instance_id: "left".into(),
+                second_instance_id: "right".into(),
+                mapping: None,
+                construction_source: Some("other".into()),
+                correspondences: None,
+            },
+            SetupIntent::LinkMirrorPair {
+                pair_id: "pair-1".into(),
+                first_instance_id: "left".into(),
+                second_instance_id: "right".into(),
+                mapping: None,
+                construction_source: None,
+                correspondences: Some(vec![MechanicalFeatureCorrespondence {
+                    kind: MechanicalFeatureKind::Mount,
+                    first_feature_id: "mount-missing".into(),
+                    second_feature_id: "mount-1".into(),
+                    source_instance_id: None,
+                }]),
+            },
+        ];
+        for intent in cases {
+            let outcome = propose_with_mirror_pair(&doc, intent.clone(), keep_definition);
+            assert!(
+                outcome.is_err(),
+                "a malformed reviewed link must not propose {intent:?}"
+            );
+        }
+    }
+
+    {
+        let mut doc = two_board_document();
+        let left = feature_instance(
+            &doc,
+            "left",
+            "board-a",
+            false,
+            vec![
+                mount("mount-shared", 2.0, 1.0),
+                mount("mount-left", 8.0, 1.0),
+            ],
+            vec![opening("opening-shared")],
+        );
+        let right = feature_instance(
+            &doc,
+            "right",
+            "board-b",
+            true,
+            vec![
+                mount("mount-shared", -2.0, 1.0),
+                mount("mount-right", -8.0, 1.0),
+            ],
+            vec![opening("opening-shared")],
+        );
+        doc.hardware = Some(split_hardware(left, right));
+        let accepted = doc.clone();
+
+        let proposal = propose_with_mirror_pair(
+            &doc,
+            link_intent("pair-1", "left", "right"),
+            keep_definition,
+        )
+        .unwrap();
+
+        assert_eq!(doc, accepted, "accepted input remains immutable");
+        assert_eq!(
+            proposal.document, accepted,
+            "an explicit link never reassigns an instance's board"
+        );
+        let link = proposal
+            .mirror_pair
+            .expect("opposite-flip distinct halves propose a mechanical pair");
+        assert_eq!(link.members, ["left".to_string(), "right".to_string()]);
+        assert_eq!(link.construction_source, "left");
+        // The declared map is the same board-local X reflection; it is non-identity
+        // and is stored explicitly rather than read from names or an axis.
+        assert_eq!(
+            link.mapping,
+            Pose2 {
+                at: Vec2::default(),
+                rotation: 0.0,
+            }
+        );
+        let point = Vec2 { x: 2.75, y: 6.5 };
+        assert_reflection_round_trip(link.mapping, point, Vec2 { x: -2.75, y: 6.5 });
+        assert_eq!(
+            link.correspondences,
+            shared_mount_and_opening("mount-shared", "opening-shared"),
+            "only the shared durable ids are matched, never part coordinates"
+        );
+        let hardware = proposal.document.hardware.as_ref().unwrap();
+        assert_eq!(hardware.instances[0].board_id, "board-a");
+        assert_eq!(hardware.instances[1].board_id, "board-b");
+    }
+
+    {
+        let mut doc = document();
+        doc.layouts.push(Layout {
+            id: "left-layout".into(),
+            name: "Left".into(),
+            board_id: "board-a".into(),
+            matrix_ids: vec!["matrix-a".into()],
+            part_ids: vec![],
+            mirror_link: None,
+        });
+        doc.layouts.push(Layout {
+            id: "right-layout".into(),
+            name: "Right".into(),
+            board_id: "board-a".into(),
+            matrix_ids: vec!["matrix-b".into()],
+            part_ids: vec![],
+            mirror_link: Some(LayoutMirrorLink {
+                correspondences: vec![],
+                exceptions: vec![],
+                source_id: "left-layout".into(),
+                axis_x: 12.0,
+                split_gap: None,
+                spacing: None,
             }),
-            construction_source: None,
-            correspondences: None,
-        },
-        SetupIntent::LinkMirrorPair {
-            pair_id: "pair-1".into(),
-            first_instance_id: "left".into(),
-            second_instance_id: "right".into(),
-            mapping: None,
-            construction_source: Some("other".into()),
-            correspondences: None,
-        },
-        SetupIntent::LinkMirrorPair {
-            pair_id: "pair-1".into(),
-            first_instance_id: "left".into(),
-            second_instance_id: "right".into(),
-            mapping: None,
-            construction_source: None,
-            correspondences: Some(vec![MechanicalFeatureCorrespondence {
-                kind: MechanicalFeatureKind::Mount,
-                first_feature_id: "mount-missing".into(),
-                second_feature_id: "mount-1".into(),
-                source_instance_id: None,
-            }]),
-        },
-    ];
-    for intent in cases {
-        let outcome = propose_with_mirror_pair(&doc, intent.clone(), keep_definition);
+        });
+        let accepted = doc.clone();
+
+        let proposal = propose_with_mirror_pair(
+            &doc,
+            link_intent("pair-1", "left", "right"),
+            keep_definition,
+        )
+        .unwrap();
+
+        assert_eq!(proposal.mirror_pair, None);
+        assert_eq!(proposal.document, accepted);
         assert!(
-            outcome.is_err(),
-            "a malformed reviewed link must not propose {intent:?}"
+            proposal.document.hardware.is_none(),
+            "a layout-only pair never invents physical instances or splits a board"
         );
     }
 }
 
 #[test]
-fn a_reviewed_candidate_link_lists_the_derived_map_and_durable_matches() {
-    let doc = document();
-    let mut with_hardware = doc.clone();
-    with_hardware.hardware = Some(HardwareConfiguration {
-        instances: same_board_halves(&doc, true).into(),
-        ..Default::default()
-    });
+fn mirror_pair_link_review_lists_candidates_for_eligible_halves_and_none_otherwise() {
+    {
+        let doc = document();
+        let mut with_hardware = doc.clone();
+        with_hardware.hardware = Some(HardwareConfiguration {
+            instances: same_board_halves(&doc, true).into(),
+            ..Default::default()
+        });
 
-    let review = review_mirror_pair_link(&with_hardware, "pair-1", "left", "right")
-        .unwrap()
-        .expect("opposite-flip halves have a reviewable candidate link");
-    assert_eq!(review.members, ["left".to_string(), "right".to_string()]);
-    assert_eq!(
-        review.derived_mapping,
-        Some(Pose2 {
-            at: Vec2::default(),
-            rotation: 0.0,
-        }),
-        "the declared transforms imply the physical reflection"
-    );
-    assert_eq!(review.construction_source, "left");
-    assert_eq!(
-        review.correspondences,
-        shared_mount_and_opening("mount-1", "opening-1"),
-        "the candidate matches durable feature ids only"
-    );
-    assert!(
-        with_hardware.hardware.as_ref().unwrap().pairs.is_empty(),
-        "a review never establishes the pair"
-    );
-}
-
-#[test]
-fn a_reviewed_candidate_for_translated_board_frames_still_lists_matches_without_a_map() {
-    let mut doc = two_board_document();
-    let left = feature_instance(
-        &doc,
-        "left",
-        "board-a",
-        false,
-        vec![mount("mount-shared", 2.0, 1.0)],
-        vec![],
-    );
-    let right = feature_instance(
-        &doc,
-        "right",
-        "board-b",
-        false,
-        vec![mount("mount-shared", 12.0, 4.0)],
-        vec![],
-    );
-    doc.hardware = Some(split_hardware(left, right));
-
-    let review = review_mirror_pair_link(&doc, "pair-1", "left", "right")
-        .unwrap()
-        .expect("distinct boards with no declared transform are still reviewable");
-    assert_eq!(
-        review.derived_mapping, None,
-        "an upright translated frame needs the review to supply its map"
-    );
-    assert_eq!(
-        review.correspondences.len(),
-        1,
-        "the durable-id matches are still shown so the review can choose"
-    );
-}
-
-#[test]
-fn a_reviewed_candidate_is_absent_for_ineligible_targets_and_blank_ids_are_malformed() {
-    let doc = document();
-    let mut with_hardware = doc.clone();
-    with_hardware.hardware = Some(HardwareConfiguration {
-        instances: same_board_halves(&doc, false).into(),
-        ..Default::default()
-    });
-
-    assert!(
-        review_mirror_pair_link(&with_hardware, "pair-1", "left", "left")
+        let review = review_mirror_pair_link(&with_hardware, "pair-1", "left", "right")
             .unwrap()
-            .is_none(),
-        "one half cannot link with itself"
-    );
-    assert!(
-        review_mirror_pair_link(&with_hardware, "pair-1", "left", "missing")
+            .expect("opposite-flip halves have a reviewable candidate link");
+        assert_eq!(review.members, ["left".to_string(), "right".to_string()]);
+        assert_eq!(
+            review.derived_mapping,
+            Some(Pose2 {
+                at: Vec2::default(),
+                rotation: 0.0,
+            }),
+            "the declared transforms imply the physical reflection"
+        );
+        assert_eq!(review.construction_source, "left");
+        assert_eq!(
+            review.correspondences,
+            shared_mount_and_opening("mount-1", "opening-1"),
+            "the candidate matches durable feature ids only"
+        );
+        assert!(
+            with_hardware.hardware.as_ref().unwrap().pairs.is_empty(),
+            "a review never establishes the pair"
+        );
+    }
+
+    {
+        let mut doc = two_board_document();
+        let left = feature_instance(
+            &doc,
+            "left",
+            "board-a",
+            false,
+            vec![mount("mount-shared", 2.0, 1.0)],
+            vec![],
+        );
+        let right = feature_instance(
+            &doc,
+            "right",
+            "board-b",
+            false,
+            vec![mount("mount-shared", 12.0, 4.0)],
+            vec![],
+        );
+        doc.hardware = Some(split_hardware(left, right));
+
+        let review = review_mirror_pair_link(&doc, "pair-1", "left", "right")
             .unwrap()
-            .is_none(),
-        "a missing half is ineligible"
-    );
-    assert!(
-        review_mirror_pair_link(&doc, "pair-1", "left", "right")
-            .unwrap()
-            .is_none(),
-        "a document without physical instances has no candidate"
-    );
-    with_hardware.hardware.as_mut().unwrap().pairs = vec![stored_pair(
-        &with_hardware,
-        "pair-existing",
-        "left",
-        "right",
-    )];
-    assert!(
-        review_mirror_pair_link(&with_hardware, "pair-new", "left", "right")
-            .unwrap()
-            .is_none(),
-        "an instance already owned by a pair is ineligible"
-    );
-    assert!(
-        review_mirror_pair_link(&with_hardware, "  ", "left", "right").is_err(),
-        "a blank pair id is malformed, not an ineligible target"
-    );
+            .expect("distinct boards with no declared transform are still reviewable");
+        assert_eq!(
+            review.derived_mapping, None,
+            "an upright translated frame needs the review to supply its map"
+        );
+        assert_eq!(
+            review.correspondences.len(),
+            1,
+            "the durable-id matches are still shown so the review can choose"
+        );
+    }
+
+    {
+        let doc = document();
+        let mut with_hardware = doc.clone();
+        with_hardware.hardware = Some(HardwareConfiguration {
+            instances: same_board_halves(&doc, false).into(),
+            ..Default::default()
+        });
+
+        assert!(
+            review_mirror_pair_link(&with_hardware, "pair-1", "left", "left")
+                .unwrap()
+                .is_none(),
+            "one half cannot link with itself"
+        );
+        assert!(
+            review_mirror_pair_link(&with_hardware, "pair-1", "left", "missing")
+                .unwrap()
+                .is_none(),
+            "a missing half is ineligible"
+        );
+        assert!(
+            review_mirror_pair_link(&doc, "pair-1", "left", "right")
+                .unwrap()
+                .is_none(),
+            "a document without physical instances has no candidate"
+        );
+        with_hardware.hardware.as_mut().unwrap().pairs = vec![stored_pair(
+            &with_hardware,
+            "pair-existing",
+            "left",
+            "right",
+        )];
+        assert!(
+            review_mirror_pair_link(&with_hardware, "pair-new", "left", "right")
+                .unwrap()
+                .is_none(),
+            "an instance already owned by a pair is ineligible"
+        );
+        assert!(
+            review_mirror_pair_link(&with_hardware, "  ", "left", "right").is_err(),
+            "a blank pair id is malformed, not an ineligible target"
+        );
+    }
 }
 
 #[test]
@@ -552,45 +661,46 @@ fn an_eligible_setup_proposal_establishes_its_pair_on_the_proposed_document() {
 }
 
 #[test]
-fn a_setup_proposal_without_a_pair_needs_no_mounting_hole() {
-    // Equal declared transforms imply no representable map, so this split has no
-    // eligible pair and therefore needs no mounting-hole template.
-    let mut doc = document();
-    let settings = mechanical(&doc, 4.2);
-    doc.mechanical = Some(settings.clone());
-    doc.hardware = Some(HardwareConfiguration {
-        topology: HardwareTopology::Unibody,
-        transport: HardwareTransport::None,
-        instances: vec![make_instance(
-            "primary",
-            "board-a",
-            "unibody",
-            "standalone",
-            "Keyboard",
-            true,
-            settings,
-        )],
-        boards: vec![],
-        shared_construction: None,
-        pairs: vec![],
-    });
-    let proposal = propose_split(&doc);
-    assert!(proposal.mirror_pair.is_none());
-    let expected = proposal.document.clone();
-    assert!(proposal.into_mirrored_operation(None).unwrap().is_none());
-    assert_eq!(proposal.document, expected);
-}
+fn setup_proposals_without_a_pair_need_no_template_and_a_pair_that_needs_one_aborts_without_it() {
+    {
+        // Equal declared transforms imply no representable map, so this split has no
+        // eligible pair and therefore needs no mounting-hole template.
+        let mut doc = document();
+        let settings = mechanical(&doc, 4.2);
+        doc.mechanical = Some(settings.clone());
+        doc.hardware = Some(HardwareConfiguration {
+            topology: HardwareTopology::Unibody,
+            transport: HardwareTransport::None,
+            instances: vec![make_instance(
+                "primary",
+                "board-a",
+                "unibody",
+                "standalone",
+                "Keyboard",
+                true,
+                settings,
+            )],
+            boards: vec![],
+            shared_construction: None,
+            pairs: vec![],
+        });
+        let proposal = propose_split(&doc);
+        assert!(proposal.mirror_pair.is_none());
+        let expected = proposal.document.clone();
+        assert!(proposal.into_mirrored_operation(None).unwrap().is_none());
+        assert_eq!(proposal.document, expected);
+    }
 
-#[test]
-fn a_pair_application_failure_aborts_the_whole_proposal() {
-    let (mut doc, settings) = reversible_document_with_mount();
-    doc.mechanical = Some(settings);
-    let proposal = propose_split(&doc);
-    assert!(proposal.mirror_pair.is_some());
-    assert!(
-        proposal.into_mirrored_operation(None).is_err(),
-        "a pair that needs projection without its template publishes nothing"
-    );
+    {
+        let (mut doc, settings) = reversible_document_with_mount();
+        doc.mechanical = Some(settings);
+        let proposal = propose_split(&doc);
+        assert!(proposal.mirror_pair.is_some());
+        assert!(
+            proposal.into_mirrored_operation(None).is_err(),
+            "a pair that needs projection without its template publishes nothing"
+        );
+    }
 }
 
 fn stored_pair(doc: &ProjectDoc, id: &str, first: &str, second: &str) -> MechanicalMirrorPair {
@@ -608,115 +718,6 @@ fn stored_pair(doc: &ProjectDoc, id: &str, first: &str, second: &str) -> Mechani
         halves: None,
         features: vec![],
     }
-}
-
-#[test]
-fn distinct_pcb_halves_propose_an_explicit_non_identity_mapping_scoped_to_their_boards() {
-    let mut doc = two_board_document();
-    let left = feature_instance(
-        &doc,
-        "left",
-        "board-a",
-        false,
-        vec![
-            mount("mount-shared", 2.0, 1.0),
-            mount("mount-left", 8.0, 1.0),
-        ],
-        vec![opening("opening-shared")],
-    );
-    let right = feature_instance(
-        &doc,
-        "right",
-        "board-b",
-        true,
-        vec![
-            mount("mount-shared", -2.0, 1.0),
-            mount("mount-right", -8.0, 1.0),
-        ],
-        vec![opening("opening-shared")],
-    );
-    doc.hardware = Some(split_hardware(left, right));
-    let accepted = doc.clone();
-
-    let proposal = propose_with_mirror_pair(
-        &doc,
-        link_intent("pair-1", "left", "right"),
-        keep_definition,
-    )
-    .unwrap();
-
-    assert_eq!(doc, accepted, "accepted input remains immutable");
-    assert_eq!(
-        proposal.document, accepted,
-        "an explicit link never reassigns an instance's board"
-    );
-    let link = proposal
-        .mirror_pair
-        .expect("opposite-flip distinct halves propose a mechanical pair");
-    assert_eq!(link.members, ["left".to_string(), "right".to_string()]);
-    assert_eq!(link.construction_source, "left");
-    // The declared map is the same board-local X reflection; it is non-identity
-    // and is stored explicitly rather than read from names or an axis.
-    assert_eq!(
-        link.mapping,
-        Pose2 {
-            at: Vec2::default(),
-            rotation: 0.0,
-        }
-    );
-    let point = Vec2 { x: 2.75, y: 6.5 };
-    assert_reflection_round_trip(link.mapping, point, Vec2 { x: -2.75, y: 6.5 });
-    assert_eq!(
-        link.correspondences,
-        shared_mount_and_opening("mount-shared", "opening-shared"),
-        "only the shared durable ids are matched, never part coordinates"
-    );
-    let hardware = proposal.document.hardware.as_ref().unwrap();
-    assert_eq!(hardware.instances[0].board_id, "board-a");
-    assert_eq!(hardware.instances[1].board_id, "board-b");
-}
-
-#[test]
-fn a_layout_only_pair_proposes_no_mechanical_pair_and_invents_no_instances() {
-    let mut doc = document();
-    doc.layouts.push(Layout {
-        id: "left-layout".into(),
-        name: "Left".into(),
-        board_id: "board-a".into(),
-        matrix_ids: vec!["matrix-a".into()],
-        part_ids: vec![],
-        mirror_link: None,
-    });
-    doc.layouts.push(Layout {
-        id: "right-layout".into(),
-        name: "Right".into(),
-        board_id: "board-a".into(),
-        matrix_ids: vec!["matrix-b".into()],
-        part_ids: vec![],
-        mirror_link: Some(LayoutMirrorLink {
-            correspondences: vec![],
-            exceptions: vec![],
-            source_id: "left-layout".into(),
-            axis_x: 12.0,
-            split_gap: None,
-            spacing: None,
-        }),
-    });
-    let accepted = doc.clone();
-
-    let proposal = propose_with_mirror_pair(
-        &doc,
-        link_intent("pair-1", "left", "right"),
-        keep_definition,
-    )
-    .unwrap();
-
-    assert_eq!(proposal.mirror_pair, None);
-    assert_eq!(proposal.document, accepted);
-    assert!(
-        proposal.document.hardware.is_none(),
-        "a layout-only pair never invents physical instances or splits a board"
-    );
 }
 
 // -- Equivalence: physical setup against CreateMirroredHalf (ticket 26) ---------------

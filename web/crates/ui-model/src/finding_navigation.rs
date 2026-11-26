@@ -1262,4 +1262,152 @@ mod tests {
         let b = aspect_bounds((0.0, 100.0, 0.0, 50.0), (100.0, 100.0));
         assert_eq!(b, (0.0, 100.0, -25.0, 75.0));
     }
+
+    fn finding(id: &str, targets: &[&str]) -> Finding {
+        Finding {
+            id: id.into(),
+            severity: Severity::Warning,
+            scope: FindingScope::Layout,
+            message: "m".into(),
+            target_ids: targets.iter().map(|t| (*t).to_owned()).collect(),
+        }
+    }
+
+    /// Board `b` with a loose part `p1`, matrix `m` (named Thumb) owning `m/r0c0`, and an outline `o1`.
+    fn navigable_document() -> ProjectDoc {
+        use boardstudio_web_runtime::test_support::TestDoc;
+        TestDoc::new("nav")
+            .board("b", &["p1", "m/r0c0"])
+            .board("other", &[])
+            .part("p1", 0.0, 0.0)
+            .part("m/r0c0", 20.0, 0.0)
+            .with(|document| {
+                document.boards[0].outline_ids = vec!["o1".into()];
+                document.outline = serde_json::from_value(serde_json::json!([{
+                    "kind": "polygon", "id": "o1", "operation": "add",
+                    "points": [{"x": 0.0, "y": 0.0}, {"x": 1.0, "y": 0.0}, {"x": 1.0, "y": 1.0}]
+                }]))
+                .expect("outline fixture");
+                document.matrices = serde_json::from_value(serde_json::json!([{
+                    "id": "m", "name": "Thumb", "rows": 1, "columns": 1,
+                    "pitch": {"x": 19.0, "y": 19.0}, "origin": {"x": 0.0, "y": 0.0},
+                    "definitionId": "switch:base", "boardId": "b", "partIds": ["m/r0c0"]
+                }]))
+                .expect("matrix fixture");
+            })
+            .build()
+    }
+
+    #[test]
+    fn findings_resolve_to_the_most_specific_target_across_workspaces() {
+        let document = navigable_document();
+        let target =
+            |targets: &[&str]| finding_navigation_target(&finding("f", targets), &document);
+        let board = |id: &str| id.to_owned();
+
+        assert_eq!(
+            target(&["o1", "p1", "b"]),
+            Some(FindingNavigationTarget::Outline {
+                board_id: board("b")
+            })
+        );
+        assert_eq!(
+            target(&["m", "b"]),
+            Some(FindingNavigationTarget::Matrix {
+                board_id: board("b"),
+                matrix_id: "m".into()
+            })
+        );
+        assert_eq!(
+            target(&["p1", "m", "b"]),
+            Some(FindingNavigationTarget::Part {
+                board_id: board("b"),
+                part_id: "p1".into()
+            })
+        );
+        assert_eq!(
+            target(&["other"]),
+            Some(FindingNavigationTarget::Board {
+                board_id: board("other")
+            })
+        );
+        assert_eq!(target(&["nowhere"]), None);
+
+        // A mechanical layer on the finding wins over every document target.
+        let layers = ["layer-1".to_owned()];
+        assert_eq!(
+            finding_navigation_target_with_layers(
+                &finding("f", &["p1", "layer-1"]),
+                &document,
+                "b",
+                &layers
+            ),
+            Some(FindingNavigationTarget::MechanicalLayer {
+                board_id: board("b"),
+                layer_id: "layer-1".into()
+            })
+        );
+        assert_eq!(
+            finding_navigation_target_with_layers(&finding("f", &["p1"]), &document, "b", &layers),
+            target(&["p1"])
+        );
+
+        // Labels carry the target's identity, whatever sentence frames it.
+        let part_label =
+            finding_target_label(&finding("f", &["p1"]), &document).expect("part label");
+        assert!(
+            part_label.contains("P1") && part_label.contains("MX switch"),
+            "{part_label}"
+        );
+        assert_eq!(
+            finding_target_label(&finding("f", &["m"]), &document).as_deref(),
+            Some("Thumb")
+        );
+    }
+
+    #[test]
+    fn only_targets_with_live_layout_geometry_can_be_focused_on_the_layout_canvas() {
+        let document = navigable_document();
+        let part = |part_id: &str| FindingNavigationTarget::Part {
+            board_id: "b".into(),
+            part_id: part_id.into(),
+        };
+        assert!(target_has_live_layout_destination(&part("p1"), &document));
+        assert!(!target_has_live_layout_destination(
+            &part("gone"),
+            &document
+        ));
+        assert!(!target_has_live_layout_destination(
+            &FindingNavigationTarget::Part {
+                board_id: "missing".into(),
+                part_id: "p1".into()
+            },
+            &document
+        ));
+        let matrix = FindingNavigationTarget::Matrix {
+            board_id: "b".into(),
+            matrix_id: "m".into(),
+        };
+        assert!(target_has_live_layout_destination(&matrix, &document));
+        assert!(!target_has_live_layout_destination(
+            &FindingNavigationTarget::Matrix {
+                board_id: "other".into(),
+                matrix_id: "m".into()
+            },
+            &document
+        ));
+        assert!(target_has_live_layout_destination(
+            &FindingNavigationTarget::Outline {
+                board_id: "b".into()
+            },
+            &document
+        ));
+        // Case geometry has no layout destination.
+        let body = FindingNavigationTarget::Body {
+            board_id: "b".into(),
+            body_id: "x".into(),
+        };
+        assert!(!target_has_live_layout_destination(&body, &document));
+        assert_eq!(target_board_id(&body), "b");
+    }
 }

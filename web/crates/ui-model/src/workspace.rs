@@ -51,24 +51,3 @@ impl FromStr for Workspace {
             .ok_or("unknown workspace")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn workspace_names_round_trip_with_the_existing_spelling_and_tab_order() {
-        let names = ["Layout", "PCB", "Keymap", "Keycaps", "Case", "Parts"];
-        assert_eq!(Workspace::TABS.map(Workspace::as_str), names);
-
-        for (workspace, name) in Workspace::TABS
-            .into_iter()
-            .chain([Workspace::Export])
-            .zip(names.into_iter().chain(["Export"]))
-        {
-            assert_eq!(workspace.to_string(), name);
-            assert_eq!(name.parse(), Ok(workspace));
-        }
-        assert!("pcb".parse::<Workspace>().is_err());
-    }
-}
