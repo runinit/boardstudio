@@ -253,8 +253,16 @@ mod tests {
         let document = split_document();
         assert_eq!(split_axis_x(&document), Some(0.0));
         assert!(has_split(&document));
-        assert_eq!(matrix_half(&document, "matrix"), Some(SplitHalf::Left));
-        assert_eq!(matrix_half(&document, "paired"), Some(SplitHalf::Right));
+        for (matrix, half, opposite, side) in [
+            ("matrix", SplitHalf::Left, SplitHalf::Right, "Left"),
+            ("paired", SplitHalf::Right, SplitHalf::Left, "Right"),
+        ] {
+            let focused = matrix_half(&document, matrix).expect("matrix belongs to a split half");
+            assert_eq!(focused, half);
+            assert_eq!(focused.other(), opposite);
+            assert!(focused.label().starts_with(side));
+            assert!(focused.dim_label().starts_with(focused.label()));
+        }
         assert_eq!(matrix_half(&document, "missing"), None);
         assert_eq!(
             part_half(&document, "matrix/matrix/r0c0"),
