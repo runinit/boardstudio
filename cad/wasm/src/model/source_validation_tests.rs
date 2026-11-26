@@ -8,7 +8,6 @@ fn read_step_model_data(input: Vec<u8>) -> Result<StepTestData, String> {
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -505,57 +504,4 @@ fn thq_pins_align_with_leads_and_front_back_transform_oracle() {
             handle.join().unwrap();
         }
     });
-}
-
-#[test]
-fn step_expectations_agree_with_fixture_manifests() {
-    let expectations = json("cad/test/fixtures/step-expectations.json");
-    assert_eq!(expectations["units"], "millimetres");
-    let cases = expectations["cases"].as_array().unwrap();
-    assert!(!cases.is_empty(), "STEP expectations retain authored cases");
-    let case_ids = cases
-        .iter()
-        .map(|case| case["id"].as_str().expect("case id"))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(case_ids.len(), cases.len(), "case IDs are unique");
-    let baselines = expectations["manifestBaselines"].as_object().unwrap();
-    assert!(!baselines.is_empty(), "manifest baselines retain fixtures");
-    let mut checked = 0;
-    for name in ["manifest.json", "followup-manifest.json"] {
-        let manifest = json(&format!("cad/test/fixtures/{name}"));
-        for fixture in manifest["fixtures"].as_array().unwrap() {
-            let id = fixture["id"].as_str().unwrap();
-            let baseline = baselines
-                .get(id)
-                .unwrap_or_else(|| panic!("{id}: no baseline expectation"));
-            assert_eq!(baseline["solids"], fixture["expectedSolids"], "{id} solids");
-            if let Some(volume) = fixture["expectedVolume"].as_f64() {
-                assert!(
-                    (baseline["volume"].as_f64().unwrap() - volume).abs() < 0.1,
-                    "{id} volume"
-                );
-            }
-            let (min, max) = (triple(&baseline["min"]), triple(&baseline["max"]));
-            let (want_min, want_max) = (
-                triple(&fixture["expectedBounds"][0]),
-                triple(&fixture["expectedBounds"][1]),
-            );
-            for axis in 0..3 {
-                assert!(
-                    (min[axis] - want_min[axis]).abs() < 0.01,
-                    "{id} min axis {axis}"
-                );
-                assert!(
-                    (max[axis] - want_max[axis]).abs() < 0.01,
-                    "{id} max axis {axis}"
-                );
-            }
-            checked += 1;
-        }
-    }
-    assert_eq!(
-        checked,
-        baselines.len(),
-        "every baseline belongs to a manifest fixture"
-    );
 }

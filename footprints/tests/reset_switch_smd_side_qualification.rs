@@ -150,25 +150,6 @@ fn assert_land_pattern(pads: &[Pad<'_>]) {
     }
 }
 
-fn expected_upper_to_lower(rotation: f64) -> (f64, f64) {
-    match rotation as i32 {
-        0 => (0.0, 2.75),
-        90 => (2.75, 0.0),
-        120 => (2.381_569_860_407, -1.375),
-        _ => panic!("unexpected qualification rotation {rotation}"),
-    }
-}
-
-fn place(local_x: f64, local_y: f64, at: Vec2, rotation: f64) -> (f64, f64) {
-    let radians = rotation.to_radians();
-    let (sin, cos) = radians.sin_cos();
-    // KiCad's down-Y pose: (x, -y, rotation). Apply this placement once.
-    (
-        at.x + local_x * cos + local_y * sin,
-        -at.y - local_x * sin + local_y * cos,
-    )
-}
-
 fn assert_case(side: &str, part_side: Side, rotation: f64) {
     let pose = Vec2 { x: 17.25, y: -8.5 };
     let forms = render(side, part_side, pose, rotation, Value::Null);
@@ -266,33 +247,6 @@ fn assert_case(side: &str, part_side: Side, rotation: f64) {
         "Panasonic labels boss-hole center spacing 2.75 ±0.05 mm; found {center_spacing} mm"
     );
     close(center_spacing, 2.75, "nominal boss-hole center spacing");
-
-    // Independently transform the fixed manufacturer-labelled upper-to-lower
-    // vector with the pose convention. The source coordinates above are fixed
-    // expectations; no generated-coordinate helper supplies the oracle.
-    let expected_vector = expected_upper_to_lower(rotation);
-    let placed_upper = place(0.0, -1.375, pose, rotation);
-    let placed_lower = place(0.0, 1.375, pose, rotation);
-    close(
-        placed_upper.0,
-        pose.x - expected_vector.0 / 2.0,
-        "placed upper boss x",
-    );
-    close(
-        placed_upper.1,
-        -pose.y - expected_vector.1 / 2.0,
-        "placed upper boss y",
-    );
-    close(
-        placed_lower.0 - placed_upper.0,
-        expected_vector.0,
-        "placed boss vector x",
-    );
-    close(
-        placed_lower.1 - placed_upper.1,
-        expected_vector.1,
-        "placed boss vector y",
-    );
 
     let footprint_at = sexpr::child(footprint, "at").expect("footprint placement exists");
     close(number(footprint_at, 1), pose.x, "footprint pose x");

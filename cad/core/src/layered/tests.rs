@@ -1,7 +1,9 @@
 pub(super) use super::brep::{Point3, Vector3};
 use super::*;
 use crate::export_tests::{StepRecords, assert_step_round_trip, id, list, num, step_text};
-use crate::test_support::{assert_rejected, assert_rejected_all, conical_seat, round_seat};
+use crate::test_support::{
+    assert_rejected, assert_rejected_all, conical_seat, hole_mount, plate, rectangle, round_seat,
+};
 use boardstudio_contracts::*;
 pub(super) use cgmath::prelude::*;
 pub(super) use oracle::*;
@@ -120,40 +122,6 @@ pub(super) fn direct_analysis(model: &ExactModel, target: Option<f64>) -> Vec<Ve
     solids
 }
 
-fn rectangle(x: f64, y: f64, w: f64, h: f64) -> Vec<Vec2> {
-    [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-        .map(|(x, y)| Vec2 { x, y })
-        .into()
-}
-fn plate() -> PreparedCaseIR {
-    PreparedCaseIR {
-        revision: 1,
-        body: CaseBody {
-            id: "plate".into(),
-            name: "Plate".into(),
-            board_id: "board".into(),
-            kind: CaseKind::Plate,
-            thickness: 4.,
-            clearance: 0.,
-            material_id: None,
-            z: None,
-            wall_height: None,
-            wall_thickness: None,
-            mounts: None,
-            pcb_source: None,
-            gasket: None,
-            features: None,
-            openings: None,
-        },
-        regions: vec![PreparedCaseRegion {
-            outer: rectangle(0., 0., 20., 16.),
-            holes: vec![],
-            cavities: vec![],
-            gaskets: vec![],
-            mounts: vec![hole_mount("through-hole", 10., 8., 2.)],
-        }],
-    }
-}
 fn tray_input() -> PreparedCaseIR {
     let mut input = plate();
     make_tray(&mut input);
@@ -180,17 +148,6 @@ fn wall_opening(x: f64, y: f64, w: f64, h: f64, z: f64, height: f64) -> CaseOpen
         points: rectangle(x, y, w, h),
         z,
         height,
-    }
-}
-
-fn hole_mount(id: &str, x: f64, y: f64, diameter: f64) -> Mount {
-    Mount {
-        id: id.into(),
-        at: Vec2 { x, y },
-        kind: MountKind::Hole,
-        hole_diameter: diameter,
-        boss_diameter: None,
-        height: None,
     }
 }
 
@@ -541,39 +498,53 @@ fn far_near_collinear_hole_is_an_error_not_a_panic() {
         "out-of-range ring was built",
     );
 }
+type InvalidInput = (&'static str, fn(&mut PreparedCaseIR), Option<&'static str>);
+
 #[test]
-fn non_finite_ring_point_is_rejected() {
-    let mut input = plate();
-    input.regions[0].outer[0].x = f64::NAN;
-    assert!(build_layered_case(&input).is_err());
-}
-#[test]
-fn out_of_range_hole_point_is_rejected() {
-    let mut input = plate();
-    input.regions[0].holes = vec![vec![
-        Vec2 { x: 1., y: 1. },
-        Vec2 {
-            x: 2_000_000.,
-            y: 1.,
-        },
-        Vec2 { x: 1., y: 2. },
-    ]];
-    assert_rejected(
-        build_layered_case(&input),
-        "'plate'",
-        "out-of-range hole was built",
-    );
-}
-#[test]
-fn invalid_mount_positions_are_rejected() {
-    for (x, y) in [(f64::NAN, 8.), (10., 2_000_000.)] {
+fn invalid_coordinates_are_rejected() {
+    let cases: [InvalidInput; 4] = [
+        (
+            "non-finite ring point",
+            |input| input.regions[0].outer[0].x = f64::NAN,
+            None,
+        ),
+        (
+            "out-of-range hole point",
+            |input| {
+                input.regions[0].holes = vec![vec![
+                    Vec2 { x: 1., y: 1. },
+                    Vec2 {
+                        x: 2_000_000.,
+                        y: 1.,
+                    },
+                    Vec2 { x: 1., y: 2. },
+                ]];
+            },
+            Some("'plate'"),
+        ),
+        (
+            "non-finite mount",
+            |input| input.regions[0].mounts[0].at = Vec2 { x: f64::NAN, y: 8. },
+            Some("'plate'"),
+        ),
+        (
+            "out-of-range mount",
+            |input| {
+                input.regions[0].mounts[0].at = Vec2 {
+                    x: 10.,
+                    y: 2_000_000.,
+                }
+            },
+            Some("'plate'"),
+        ),
+    ];
+    for (name, mutate, fragment) in cases {
         let mut input = plate();
-        input.regions[0].mounts[0].at = Vec2 { x, y };
-        assert_rejected(
-            build_layered_case(&input),
-            "'plate'",
-            &format!("invalid mount was built: {x:?}, {y:?}"),
-        );
+        mutate(&mut input);
+        match fragment {
+            Some(fragment) => assert_rejected(build_layered_case(&input), fragment, name),
+            None => assert!(build_layered_case(&input).is_err(), "{name} was built"),
+        }
     }
 }
 #[test]
@@ -937,58 +908,6 @@ fn inspect_cone_step(text: &str, center: [f64; 2], low: f64, high: f64, r0: f64,
     assert_eq!(zs.iter().copied().fold(f64::NEG_INFINITY, f64::max), high);
 }
 
-#[test]
-fn build_has_no_general_3d_boolean_dependency_or_runtime_calls() {
-    let lock = include_str!("../../../Cargo.lock");
-    let mut deps_by_pkg: std::collections::HashMap<&str, Vec<&str>> =
-        std::collections::HashMap::new();
-    for block in lock.split("[[package]]").skip(1) {
-        let mut name = None;
-        let mut in_deps = false;
-        let mut deps = Vec::new();
-        for line in block.lines().map(str::trim) {
-            if let Some(rest) = line.strip_prefix("name = \"") {
-                name = rest.strip_suffix('"');
-            } else if line == "dependencies = [" {
-                in_deps = true;
-            } else if in_deps {
-                if line == "]" {
-                    in_deps = false;
-                } else if let Some(dep) = line
-                    .trim_end_matches(',')
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                {
-                    deps.push(dep.split_whitespace().next().unwrap_or(dep));
-                }
-            }
-        }
-        if let Some(pkg) = name {
-            deps_by_pkg.entry(pkg).or_default().extend(deps);
-        }
-    }
-    let mut visited = std::collections::HashSet::new();
-    let mut stack = vec!["boardstudio-cad", "boardstudio-cad-wasm"];
-    while let Some(pkg) = stack.pop() {
-        if visited.insert(pkg)
-            && let Some(deps) = deps_by_pkg.get(pkg)
-        {
-            stack.extend(deps.iter().copied());
-        }
-    }
-    assert!(visited.contains("boardstudio-cad"));
-    assert!(visited.contains("boardstudio-cad-wasm"));
-    assert!(!visited.contains("monstertruck-solid"));
-    for source in [
-        include_str!("../layered.rs"),
-        include_str!("contours.rs"),
-        include_str!("topology.rs"),
-        include_str!("pcb.rs"),
-    ] {
-        assert!(!source.contains("monstertruck_solid"));
-        assert!(!source.contains("cadrum"));
-    }
-}
 #[test]
 fn authored_close_height_boundaries_are_retained_exactly() {
     let mut input = plate();

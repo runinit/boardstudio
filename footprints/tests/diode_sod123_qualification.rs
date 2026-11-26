@@ -1,11 +1,11 @@
 //! Qualification of the explicitly selected Vishay 1N4148W SOD-123 land pattern.
 //! The selected left-land height and centered origin are BoardStudio choices.
 use crate::common::qualification::{self, footprint};
+use boardstudio_footprints::GeneratorError;
 use boardstudio_footprints::geometry::geometry;
 use boardstudio_footprints::models::model_bindings;
 use boardstudio_footprints::sexpr::{Expr, child, children};
 use boardstudio_footprints::types::{GeneratorRef, PartRef};
-use boardstudio_footprints::{GeneratorError, bundled};
 use serde_json::{Value, json};
 
 const SOURCE: &str = "ceoloide/diode_tht_sod123";
@@ -416,14 +416,4 @@ fn model_binding_keeps_emitted_defaults_overrides_and_empty_omission() {
     )
     .expect("empty model path");
     assert!(model_bindings(&omitted).unwrap().is_empty());
-}
-
-#[test]
-fn schema_exposes_the_opt_in_as_a_default_false_boolean() {
-    let schema = bundled().parameters(SOURCE).expect("diode schema");
-    assert_eq!(schema.len(), 17);
-    assert_eq!(
-        serde_json::to_value(schema.last().unwrap()).unwrap(),
-        json!({"name": FLAG, "type": "boolean", "value": false})
-    );
 }

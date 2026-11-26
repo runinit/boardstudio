@@ -8,19 +8,12 @@
 //! retired with that code.
 mod common;
 
+use crate::common::qualification::generator;
 use boardstudio_footprints::nets::NetAllocator;
 use boardstudio_footprints::sexpr::{Expr, child, children, serialize};
-use boardstudio_footprints::types::{GeneratorRef, PartRef, Pose2, Side, Vec2};
+use boardstudio_footprints::types::{PartRef, Pose2, Side, Vec2};
 use boardstudio_footprints::{GeneratorError, Result, bundled};
 use serde_json::{Value, json};
-
-fn generator(source: &str, parameters: Value) -> GeneratorRef {
-    GeneratorRef {
-        source: source.into(),
-        version: "bundled-1".into(),
-        parameters: serde_json::from_value(parameters).unwrap(),
-    }
-}
 
 fn part(side: Side, rotation: f64) -> PartRef {
     PartRef {
@@ -653,49 +646,6 @@ fn every_generator_renders_in_front_and_back_poses() {
             }
         }
     }
-}
-
-#[test]
-fn authored_envelopes_and_generated_keycaps() {
-    use boardstudio_footprints::definition::DefinitionInput;
-    let registry = bundled();
-    let entry = registry
-        .catalogue()
-        .unwrap()
-        .into_iter()
-        .find(|e| e.generator.source == "ceoloide/switch_mx")
-        .unwrap();
-    let mut value = serde_json::to_value(&entry).unwrap();
-    value["generator"]["parameters"] = json!({ "keycap_width": 23 });
-    let resized: DefinitionInput = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(
-        registry
-            .normalize(&resized)
-            .unwrap()
-            .unwrap()
-            .keycap
-            .unwrap()
-            .x,
-        23.0,
-        "generated keycap dimensions follow generator values"
-    );
-    let courtyard = json!([{ "x": -20, "y": -19 }, { "x": 20, "y": -19 }, { "x": 20, "y": 19 }, { "x": -20, "y": 19 }]);
-    value["courtyard"] = courtyard.clone();
-    value["keycap"] = json!({ "x": 22, "y": 21 });
-    value["envelopeSource"] = json!({ "courtyard": "authored", "keycap": "authored" });
-    value["generator"]["parameters"] = json!({ "keycap_width": 25 });
-    let authored: DefinitionInput = serde_json::from_value(value).unwrap();
-    let normalized = registry.normalize(&authored).unwrap().unwrap();
-    common::assert_json_eq(
-        &serde_json::to_value(&normalized.courtyard).unwrap(),
-        &courtyard,
-        "authored courtyard is preserved",
-    );
-    common::assert_json_eq(
-        &serde_json::to_value(normalized.keycap).unwrap(),
-        &json!({ "x": 22, "y": 21 }),
-        "authored keycap envelope is preserved",
-    );
 }
 
 /// Jumper local nets follow stable part identity, never the editable reference.

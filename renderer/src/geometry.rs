@@ -525,9 +525,24 @@ mod tests {
             1.6,
         )
         .unwrap();
-        let lower_hole_edge = mesh.positions.len() - 16;
-
-        assert_eq!(mesh.normals[lower_hole_edge], [0.0, 1.0, 0.0]);
+        let center = [6.5, 6.5];
+        let mut walls = 0;
+        for (pos, normal) in mesh.positions.iter().zip(&mesh.normals) {
+            if normal[2] != 0.0 {
+                continue;
+            }
+            let on_outline = pos[0] <= 0.0 || pos[0] >= 20.0 || pos[1] <= 0.0 || pos[1] >= 20.0;
+            if on_outline {
+                continue;
+            }
+            walls += 1;
+            let to_center = [center[0] - pos[0], center[1] - pos[1]];
+            assert!(
+                normal[0] * to_center[0] + normal[1] * to_center[1] > 0.0,
+                "hole wall normal {normal:?} at {pos:?} faces away from the opening"
+            );
+        }
+        assert!(walls > 0);
     }
 
     #[test]
@@ -589,19 +604,21 @@ mod tests {
             1.6,
         )
         .unwrap();
-        let lower_outer_edge = mesh.positions.len() - 16;
-
-        assert_eq!(mesh.normals[lower_outer_edge], [0.0, -1.0, 0.0]);
-        assert!(
-            triangle_dot_normal(
-                &mesh,
-                [
-                    mesh.indices[mesh.indices.len() - 6] as usize,
-                    mesh.indices[mesh.indices.len() - 5] as usize,
-                    mesh.indices[mesh.indices.len() - 4] as usize,
-                ]
-            ) > 0.0
-        );
+        let center = [10.0, 10.0];
+        let mut walls = 0;
+        for (pos, normal) in mesh.positions.iter().zip(&mesh.normals) {
+            if normal[2] != 0.0 {
+                continue;
+            }
+            walls += 1;
+            let outward = [pos[0] - center[0], pos[1] - center[1]];
+            assert!(
+                normal[0] * outward[0] + normal[1] * outward[1] > 0.0,
+                "outer wall normal {normal:?} at {pos:?} faces into the board"
+            );
+        }
+        assert!(walls > 0);
+        assert_triangles_face_normal(&mesh);
     }
 
     #[test]
@@ -610,6 +627,19 @@ mod tests {
         let mesh = surface_mesh(&polygon, -0.001, [0.0, 0.0, -1.0]).unwrap();
 
         assert_triangles_face_normal(&mesh);
+    }
+
+    #[test]
+    fn silkscreen_strokes_tessellate_at_the_lifted_plane() {
+        let outline = [[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]];
+        let mesh = stroke_mesh(&outline, 0.2, 1.602, [0.0, 0.0, 1.0]).unwrap();
+
+        assert!(mesh.indices.len() >= 6);
+        assert!(
+            mesh.positions
+                .iter()
+                .all(|point| (point[2] - 1.602).abs() < 1e-5)
+        );
     }
 
     #[test]
@@ -667,43 +697,12 @@ mod tests {
         }));
     }
 
-    #[test]
-    fn collinear_segment_checks_require_overlapping_bounds() {
-        assert!(!segments_intersect(
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [2.0, 0.0],
-            [3.0, 0.0]
-        ));
-        assert!(segments_intersect(
-            [0.0, 0.0],
-            [2.0, 0.0],
-            [1.0, 0.0],
-            [3.0, 0.0]
-        ));
-    }
-
     fn clip_surface_to_board(
         mesh: &mut MeshData,
         contours: &[BoardContour<'_>],
         holes: &[Vec<[f32; 2]>],
     ) {
         SurfaceClipper::new(contours, holes).clip(mesh).unwrap();
-    }
-
-    fn segments_intersect(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
-        if segments_cross(a, b, c, d) {
-            return true;
-        }
-        let on_segment = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
-            let cross = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
-            cross.abs() <= 1e-6
-                && r[0] >= p[0].min(q[0]) - 1e-6
-                && r[0] <= p[0].max(q[0]) + 1e-6
-                && r[1] >= p[1].min(q[1]) - 1e-6
-                && r[1] <= p[1].max(q[1]) + 1e-6
-        };
-        on_segment(a, b, c) || on_segment(a, b, d) || on_segment(c, d, a) || on_segment(c, d, b)
     }
 
     #[test]

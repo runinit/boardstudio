@@ -1035,12 +1035,18 @@ fn attachment_gap_above_declared_precision_is_accepted_under_the_preview_floor_a
 }
 
 #[test]
-fn attachment_gap_clearly_above_the_preview_floor_still_refuses() {
-    let error = import_error(
-        tetra_with_plane_gap("0.001", "0.05").into_bytes(),
-        "a gap well above the floor is not preview-acceptable",
-    );
-    assert!(!error.is_empty());
+fn attachment_gaps_above_the_preview_allowance_still_refuse() {
+    for (declared, gap, context) in [
+        (
+            "0.001",
+            "0.05",
+            "a gap well above the floor is not preview-acceptable",
+        ),
+        ("0.01", "0.025", "0.025 mm exceeds max(2 x 0.01, 0.02) mm"),
+    ] {
+        let error = import_error(tetra_with_plane_gap(declared, gap).into_bytes(), context);
+        assert!(!error.is_empty());
+    }
 }
 
 #[test]
@@ -1050,15 +1056,6 @@ fn gap_just_above_the_declared_precision_imports_under_twice_the_declaration() {
     assert_eq!(model.face_occurrences().len(), 4);
     assert_eq!(model.accuracy().preview_declared_multiplier, 2.0);
     assert!(model.accuracy().relaxed_beyond_declared_precision);
-}
-
-#[test]
-fn gap_above_twice_the_declared_precision_and_the_floor_still_refuses() {
-    let error = import_error(
-        tetra_with_plane_gap("0.01", "0.025").into_bytes(),
-        "0.025 mm exceeds max(2 x 0.01, 0.02) mm",
-    );
-    assert!(!error.is_empty());
 }
 
 #[test]

@@ -32,15 +32,32 @@ fn every_bundled_default_passes_its_own_check() {
 }
 
 #[test]
-fn text_for_a_number_is_a_wrong_type_named_by_parameter() {
-    assert_eq!(
-        check("ceoloide/mounting_hole_npth", json!({ "hole_size": "2" })),
-        vec![ParameterProblem::WrongType {
-            parameter: "hole_size".into(),
-            expected: ParamKind::Number,
-            found: json!("2"),
-        }]
-    );
+fn saved_values_must_have_their_declared_kind() {
+    for (source, parameters, parameter, expected, found) in [
+        (
+            "ceoloide/mounting_hole_npth",
+            json!({ "hole_size": "2" }),
+            "hole_size",
+            ParamKind::Number,
+            json!("2"),
+        ),
+        (
+            "ceoloide/mcu_nice_nano",
+            json!({ "mcu_3dmodel_xyz_offset": "[1,2,3]" }),
+            "mcu_3dmodel_xyz_offset",
+            ParamKind::Array,
+            json!("[1,2,3]"),
+        ),
+    ] {
+        assert_eq!(
+            check(source, parameters),
+            vec![ParameterProblem::WrongType {
+                parameter: parameter.into(),
+                expected,
+                found,
+            }]
+        );
+    }
 }
 
 #[test]
@@ -53,21 +70,6 @@ fn an_undeclared_name_is_reported_and_null_is_absent() {
         }]
     );
     assert!(check("ceoloide/mounting_hole_npth", json!({ "hole_size": null })).is_empty());
-}
-
-#[test]
-fn non_empty_list_text_is_a_wrong_type_for_an_array_parameter() {
-    assert_eq!(
-        check(
-            "ceoloide/mcu_nice_nano",
-            json!({ "mcu_3dmodel_xyz_offset": "[1,2,3]" })
-        ),
-        vec![ParameterProblem::WrongType {
-            parameter: "mcu_3dmodel_xyz_offset".into(),
-            expected: ParamKind::Array,
-            found: json!("[1,2,3]"),
-        }]
-    );
 }
 
 #[test]

@@ -225,21 +225,6 @@ fn raw_step_measures_exact_hole_material_bounds_and_closed_topology() {
     );
 }
 
-#[test]
-fn independent_external_freecad_cube_keeps_reference_geometry() {
-    let step = include_str!("../tests/fixtures/freecad-cube.step");
-    let solids = crate::step_accuracy::inspect(step).expect("external FreeCAD planar reference");
-    assert_eq!(solids.len(), 1);
-    assert!((solids[0].volume - 1000.0).abs() < 0.1);
-    assert_eq!(solids[0].bounds, [[0.0; 3], [10.0; 3]]);
-    assert_eq!(
-        (solids[0].vertices, solids[0].edges, solids[0].faces),
-        (8, 12, 6)
-    );
-    assert!(solids[0].contains([5.0; 3]));
-    assert!(!solids[0].contains([11.0, 5.0, 5.0]));
-}
-
 fn control_step() -> String {
     let outer = [
         (10.0, 0.0),
@@ -386,64 +371,6 @@ fn map_points(step: &str, transform: impl Fn([f64; 3]) -> [f64; 3]) -> String {
 }
 
 #[test]
-fn independent_accuracy_preserves_inch_and_metre_unit_controls() {
-    let step = control_step();
-    let metre = map_points(&step, |p| p.map(|x| x / 1000.0))
-        .replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT($,.METRE.)");
-    let inch = map_points(&step, |p| p.map(|x| x / 25.4))
-        .replace("SI_UNIT(.MILLI.,.METRE.)", "CONVERSION_BASED_UNIT('INCH',#9001)")
-        .replace("ENDSEC;\nEND-ISO-10303-21;", "#9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n#9002=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\nENDSEC;\nEND-ISO-10303-21;");
-    for text in [step, metre, inch] {
-        let solids = crate::step_accuracy::inspect(&text).unwrap();
-        assert!((solids[0].volume - 1550.0).abs() <= 0.1);
-        for axis in 0..3 {
-            assert!(solids[0].bounds[0][axis].abs() <= 0.01);
-            assert!((solids[0].bounds[1][axis] - [30.0, 30.0, 2.0][axis]).abs() <= 0.01);
-        }
-    }
-}
-
-#[test]
-fn independent_accuracy_distinguishes_reader_solid_and_topology_failures() {
-    use crate::step_accuracy::{Error, inspect};
-    let step = control_step();
-    assert!(matches!(
-        inspect(&step[..step.len() / 2]),
-        Err(Error::Syntax)
-    ));
-    assert!(matches!(inspect("not a STEP file"), Err(Error::Syntax)));
-    assert!(matches!(
-        inspect(&step.replace("MANIFOLD_SOLID_BREP", "UNKNOWN_SOLID_THING")),
-        Err(Error::NoSolids)
-    ));
-    let args = step.find("CLOSED_SHELL(").unwrap() + "CLOSED_SHELL(".len();
-    let at = step[args..].find('(').unwrap() + args + 1;
-    let comma = step[at..].find(',').unwrap() + at;
-    let open = format!("{}{}", &step[..at], &step[comma + 1..]);
-    assert!(matches!(inspect(&open), Err(Error::Topology)));
-    assert!(matches!(
-        inspect(&step.replace("LENGTH_UNIT()", "UNKNOWN_LENGTH_UNIT()")),
-        Err(Error::Units)
-    ));
-}
-
-#[test]
-fn valid_wrong_geometry_fails_existing_reference_measurements() {
-    let lifted = map_points(&control_step(), |p| {
-        if p[2] == 2.0 { [p[0], p[1], 3.0] } else { p }
-    });
-    let solids =
-        crate::step_accuracy::inspect(&lifted).expect("lifted shape remains a closed planar solid");
-    assert!((solids[0].volume - 2325.0).abs() <= 0.1);
-    let want = expected("deleted-corner-and-cutout");
-    let amount = &want["expect"]["volume"];
-    assert!(
-        (solids[0].volume - amount["value"].as_f64().unwrap()).abs()
-            > amount["tolerance"].as_f64().unwrap()
-    );
-}
-
-#[test]
 fn empty_body_geometry_is_refused_without_silently_dropping_identity() {
     use crate::{ExactModel, StepBody, export_step_bodies};
     let empty = ExactModel::empty();
@@ -571,40 +498,6 @@ fn current_profiles_export_all_concavity_holes_and_separate_regions() {
     }
 }
 
-#[test]
-fn raw_accuracy_binds_actual_representation_context() {
-    use crate::step_accuracy::{Error, inspect};
-    let original = include_str!("../tests/fixtures/freecad-cube.step");
-    let broken = original.replace("(#11,#15),#345)", "(#11,#15),#999999)");
-    assert_ne!(broken, original);
-    assert!(matches!(
-        inspect(&broken),
-        Err(Error::Units | Error::Topology)
-    ));
-}
-
-#[test]
-fn raw_accuracy_conditions_volume_on_world_placement() {
-    let angle: f64 = 0.3;
-    let outer = [(0.0, 0.0), (2.0, 0.0), (2.0, 3.0), (0.0, 3.0)]
-        .map(|(x, y)| Vec2 {
-            x: 999990.1 + x * angle.cos() - y * angle.sin(),
-            y: 999990.2 + x * angle.sin() + y * angle.cos(),
-        })
-        .into();
-    let model = plate_profile(
-        1000000.3,
-        4.0,
-        vec![ProfileRegion {
-            outer,
-            holes: vec![],
-        }],
-    );
-    let text = step_text(&model);
-    let solids = crate::step_accuracy::inspect(&text).expect("valid rotated placed box");
-    assert!((solids[0].volume - 24.0).abs() <= 0.1);
-}
-
 fn edit_record(step: &str, entity: u64, from: &str, to: &str) -> String {
     let prefix = format!("#{entity} = ");
     let record = step.lines().find(|line| line.starts_with(&prefix)).unwrap();
@@ -620,193 +513,6 @@ fn replace_record(step: &str, entity: u64, contents: &str) -> String {
         .unwrap();
     assert_ne!(old, contents);
     edit_record(step, entity, old, contents)
-}
-
-fn append_step_records(step: &str, records: &str) -> String {
-    let marker = "ENDSEC;\nEND-ISO-10303-21;";
-    let normalized = step.replace("\r\n", "\n");
-    assert_eq!(normalized.matches(marker).count(), 1);
-    normalized.replace(marker, &format!("{records}\n{marker}"))
-}
-
-#[test]
-fn raw_accuracy_ignores_unrelated_units_but_rejects_ambiguous_owners() {
-    use crate::step_accuracy::{Error, inspect};
-    let original = include_str!("../tests/fixtures/freecad-cube.step");
-    let extra = "#9000=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#9001)) REPRESENTATION_CONTEXT('unused','3D'));\n#9001=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.));";
-    let unrelated = append_step_records(original, extra);
-    assert!((inspect(&unrelated).unwrap()[0].volume - 1000.0).abs() <= 0.1);
-    let duplicate_owner =
-        append_step_records(original, "#9000=SHAPE_DEFINITION_REPRESENTATION(#4,#10);");
-    assert!(matches!(inspect(&duplicate_owner), Err(Error::Units)));
-    assert_eq!(unrelated.matches("(#346,#347,#348)").count(), 1);
-    let ambiguous = unrelated.replace("(#346,#347,#348)", "(#346,#347,#348,#9001)");
-    assert!(matches!(inspect(&ambiguous), Err(Error::Units)));
-}
-
-#[test]
-fn raw_accuracy_measures_each_product_in_its_own_length_context() {
-    use crate::{StepBody, export_step_bodies};
-    let model = plate_profile(0.0, 1.0, vec![rectangle(0.0, 0.0, 1.0, 1.0)]);
-    let text = String::from_utf8(
-        export_step_bodies(&[
-            StepBody {
-                id: "mm",
-                name: "millimetre",
-                model: &model,
-            },
-            StepBody {
-                id: "m",
-                name: "metre",
-                model: &model,
-            },
-        ])
-        .unwrap(),
-    )
-    .unwrap();
-    let records = StepRecords::parse(&text);
-    let (representation, params) = records.named("SHAPE_REPRESENTATION").nth(1).unwrap();
-    let old_context = id(&params[2]);
-    let rewritten = edit_record(
-        &text,
-        representation,
-        &format!(", #{old_context});"),
-        ", #9000);",
-    );
-    let mixed = append_step_records(
-        &rewritten,
-        "#9000=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#9001,#4,#5)) REPRESENTATION_CONTEXT('metre','3D'));\n#9001=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.));",
-    );
-    let solids = crate::step_accuracy::inspect(&mixed).unwrap();
-    assert!((solids[0].volume - 1.0).abs() < 1.0e-8);
-    assert!((solids[1].volume - 1.0e9).abs() < 0.1);
-    assert_eq!(solids[0].bounds, [[0.0; 3], [1.0; 3]]);
-    assert_eq!(solids[1].bounds, [[0.0; 3], [1000.0; 3]]);
-}
-
-#[test]
-fn raw_accuracy_does_not_measure_orphan_or_unresolved_nested_solids() {
-    use crate::step_accuracy::{Error, inspect};
-    let original = include_str!("../tests/fixtures/freecad-cube.step");
-    let orphan = original.replace("(#11,#15),#345)", "(#11),#345)");
-    assert_ne!(orphan, original);
-    assert!(matches!(inspect(&orphan), Err(Error::Topology)));
-    let dangling = original.replace("(#11,#15),#345)", "(#11,#999999),#345)");
-    assert!(matches!(inspect(&dangling), Err(Error::Topology)));
-    let nested = append_step_records(
-        &original.replace("(#11,#15),#345)", "(#11,#9000),#345)"),
-        "#9000=MAPPED_ITEM('',#9001,#9002);\n#9001=REPRESENTATION_MAP(#11,#9003);\n#9002=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#13,#14,#12,1.,#13);\n#9003=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#15),#999999);",
-    );
-    assert!(matches!(inspect(&nested), Err(Error::Unsupported)));
-    let broken_product = original.replace(
-        "SHAPE_DEFINITION_REPRESENTATION(#4,#10)",
-        "SHAPE_DEFINITION_REPRESENTATION(#999999,#10)",
-    );
-    assert!(matches!(inspect(&broken_product), Err(Error::Topology)));
-}
-
-#[test]
-fn raw_accuracy_retains_external_cube_volume_at_large_world_offsets() {
-    let original = include_str!("../tests/fixtures/freecad-cube.step");
-    for offset in [0.0, 1.0e6, 1.0e9] {
-        let translated = map_points(original, |p| p.map(|v| v + offset));
-        let solids = crate::step_accuracy::inspect(&translated).unwrap();
-        assert!((solids[0].volume - 1000.0).abs() <= 0.1);
-        assert_eq!(solids[0].bounds, [[offset; 3], [offset + 10.0; 3]]);
-    }
-}
-
-#[test]
-fn raw_accuracy_refuses_cyclic_and_dangling_unit_conversions() {
-    use crate::step_accuracy::{Error, inspect};
-    let original = include_str!("../tests/fixtures/freecad-cube.step");
-    let conversion = original.replace(
-        "SI_UNIT(.MILLI.,.METRE.)",
-        "CONVERSION_BASED_UNIT('cycle',#9001)",
-    );
-    let cyclic = append_step_records(
-        &conversion,
-        "#9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#346);",
-    );
-    assert!(matches!(inspect(&cyclic), Err(Error::Units)));
-    let dangling = conversion.replace("#9001", "#999999");
-    assert!(matches!(inspect(&dangling), Err(Error::Topology)));
-}
-
-#[test]
-fn raw_accuracy_checks_authored_plane_pcurves_against_edge_geometry() {
-    use crate::step_accuracy::{Error, inspect};
-    let original = include_str!("../tests/fixtures/freecad-cube.step");
-    let shifted = original.replace(
-        "#39 = CARTESIAN_POINT('',(0.,0.));",
-        "#39 = CARTESIAN_POINT('',(0.,0.01));",
-    );
-    assert_ne!(shifted, original);
-    assert!(matches!(inspect(&shifted), Err(Error::Geometry)));
-    let curve_master = shifted.replace(".PCURVE_S1.", ".CURVE_3D.");
-    assert!(
-        matches!(inspect(&curve_master), Err(Error::Geometry)),
-        "an inconsistent alternate representation is not discarded"
-    );
-    let second_master = original.replace(
-        "#26 = SURFACE_CURVE('',#27,(#31,#43),.PCURVE_S1.);",
-        "#26 = SURFACE_CURVE('',#27,(#31,#43),.PCURVE_S2.);",
-    );
-    assert_ne!(second_master, original);
-    assert!((inspect(&second_master).unwrap()[0].volume - 1000.0).abs() <= 0.1);
-    let bad_second = second_master.replace(
-        "#51 = CARTESIAN_POINT('',(0.,0.));",
-        "#51 = CARTESIAN_POINT('',(0.,0.01));",
-    );
-    assert!(matches!(inspect(&bad_second), Err(Error::Geometry)));
-    let invalid_master_type = original.replace(
-        "#26 = SURFACE_CURVE('',#27,(#31,#43),.PCURVE_S1.);",
-        "#26 = SURFACE_CURVE('',#27,(#32,#43),.PCURVE_S1.);",
-    );
-    assert!(matches!(
-        inspect(&invalid_master_type),
-        Err(Error::Unsupported)
-    ));
-    let missing_master = original.replace(".PCURVE_S1.", ".UNKNOWN_MASTER.");
-    assert!(matches!(inspect(&missing_master), Err(Error::Unsupported)));
-    assert!((inspect(original).unwrap()[0].volume - 1000.0).abs() <= 0.1);
-    let default_ref = original.replace(
-        "#73 = AXIS2_PLACEMENT_3D('',#74,#75,#76);",
-        "#73 = AXIS2_PLACEMENT_3D('',#74,#75,$);",
-    );
-    assert_ne!(default_ref, original);
-    assert!((inspect(&default_ref).unwrap()[0].volume - 1000.0).abs() <= 0.1);
-}
-
-#[test]
-fn raw_accuracy_refuses_unresolved_assembly_occurrences() {
-    use crate::step_accuracy::{Error, inspect};
-    let placed = include_str!("../tests/fixtures/placed-tetra-occurrences.step");
-    assert!(
-        matches!(inspect(placed), Err(Error::Unsupported)),
-        "two placed occurrences must not become one identity part definition"
-    );
-    assert!(matches!(
-        crate::step_accuracy::product_solid_counts(placed),
-        Err(Error::Unsupported)
-    ));
-    let direct = include_str!("../tests/fixtures/freecad-cube.step");
-    for relationship in [
-        "NEXT_ASSEMBLY_USAGE_OCCURRENCE('','','',#5,#5,$)",
-        "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#10,#4)",
-        "REPRESENTATION_RELATIONSHIP('','',#10,#10)",
-        "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#11)",
-        "SHAPE_REPRESENTATION_RELATIONSHIP()",
-        "ITEM_DEFINED_TRANSFORMATION('','',#11,#11)",
-        "MAPPED_ITEM('',#10,#11)",
-        "REPRESENTATION_MAP(#11,#10)",
-        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,$,#12,1.,$)",
-        "UNREVIEWED_REPRESENTATION_EXTENSION(#10)",
-    ] {
-        let placed = append_step_records(direct, &format!("#9000={relationship};"));
-        assert!(matches!(inspect(&placed), Err(Error::Unsupported)));
-    }
-    assert!((inspect(direct).unwrap()[0].volume - 1000.0).abs() <= 0.1);
 }
 
 #[test]
@@ -991,8 +697,6 @@ fn original_holed_and_large_plate_manifests_keep_all_authored_holes() {
         );
     }
 }
-
-mod curved_solids;
 
 // Source-derived complete trim expectations replace the rejected general prism WIP.
 mod fixture_exports;

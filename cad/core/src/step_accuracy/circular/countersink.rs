@@ -602,10 +602,7 @@ pub(super) fn certify(text: &str, shape: Countersink) -> Result<CountersinkCerti
         return Err(Error::Geometry);
     }
     Ok(CountersinkCertificate {
-        bounds: shape.bounds,
-        bound_error,
         volume: [volume - error, volume + error],
         topology: [vertices.len(), edges.len(), faces.len()],
-        shape,
     })
 }

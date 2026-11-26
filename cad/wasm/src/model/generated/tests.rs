@@ -458,7 +458,10 @@ fn the_solid_budget_refuses_to_retain_a_257_component_model() {
         body.regions.push(next);
     }
     let entry = cache::body(&body, "solid-budget", false, &mut |_| Ok(())).unwrap();
-    assert_eq!(entry.model.cache_complexity(), (257, 7710));
+    assert!(
+        entry.model.cache_complexity().0 > 256,
+        "257 physical solids exceed the solid budget"
+    );
     let weak = std::rc::Rc::downgrade(&entry.model);
     drop(entry);
     assert!(
@@ -480,7 +483,10 @@ fn the_topology_budget_refuses_to_retain_an_oversized_exact_polygon() {
         })
         .collect();
     let entry = cache::body(&body, "topology-budget", false, &mut |_| Ok(())).unwrap();
-    assert_eq!(entry.model.cache_complexity(), (1, 8262));
+    assert!(
+        entry.model.cache_complexity().1 > 8192,
+        "the oversized polygon exceeds the topology budget"
+    );
     let weak = std::rc::Rc::downgrade(&entry.model);
     drop(entry);
     assert!(

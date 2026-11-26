@@ -187,51 +187,31 @@ fn bare_references_stay_atoms_until_quoting_is_needed() {
 }
 
 #[test]
-fn pad_row_labels_and_reference_are_literal_on_front_and_back() {
-    let reference = r#"P"1\X"#;
-    for side in ["F", "B"] {
-        for literal in LITERALS {
-            let forms = render(
-                "infused-kim/pads",
-                json!({
-                    "side": side, "reverse": true, "pads": 2,
+fn row_labels_and_reference_are_literal_on_front_and_back() {
+    for (source, count_key, reference, label_count) in [
+        ("infused-kim/pads", "pads", r#"P"1\X"#, 4),
+        ("infused-kim/smd_0805", "components", r#"S"1\Y"#, 8),
+    ] {
+        for side in ["F", "B"] {
+            for literal in LITERALS {
+                let mut parameters = json!({
+                    "side": side, "reverse": true,
                     "label_1": literal, "label_2": literal,
-                }),
-                Some(&placed(reference)),
-            )
-            .unwrap_or_else(|error| panic!("pads {side}: {error}"));
-            let labels = texts(&forms, "user");
-            assert_eq!(labels, vec![(*literal).to_owned(); 4], "pads {side}");
-            assert_eq!(
-                texts(&forms, "reference"),
-                vec![reference.to_owned()],
-                "pads {side}"
-            );
-        }
-    }
-}
-
-#[test]
-fn smd_labels_and_reference_are_literal_on_front_and_back() {
-    let reference = r#"S"1\Y"#;
-    for side in ["F", "B"] {
-        for literal in LITERALS {
-            let forms = render(
-                "infused-kim/smd_0805",
-                json!({
-                    "side": side, "reverse": true, "components": 2,
-                    "label_1": literal, "label_2": literal,
-                }),
-                Some(&placed(reference)),
-            )
-            .unwrap_or_else(|error| panic!("smd {side}: {error}"));
-            let labels = texts(&forms, "user");
-            assert_eq!(labels, vec![(*literal).to_owned(); 8], "smd {side}");
-            assert_eq!(
-                texts(&forms, "reference"),
-                vec![reference.to_owned()],
-                "smd {side}"
-            );
+                });
+                parameters[count_key] = json!(2);
+                let forms = render(source, parameters, Some(&placed(reference)))
+                    .unwrap_or_else(|error| panic!("{source} {side}: {error}"));
+                assert_eq!(
+                    texts(&forms, "user"),
+                    vec![(*literal).to_owned(); label_count],
+                    "{source} {side}"
+                );
+                assert_eq!(
+                    texts(&forms, "reference"),
+                    vec![reference.to_owned()],
+                    "{source} {side}"
+                );
+            }
         }
     }
 }

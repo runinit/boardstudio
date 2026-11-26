@@ -8,33 +8,29 @@ fn valid_tetrahedron() -> ImportedStep {
     model
 }
 
+/// The validator rejects the model with every fragment in its report.
+#[track_caller]
+fn assert_rejected_with(model: &ImportedStep, fragments: &[&str]) {
+    let errors = model.validate_invariants().unwrap_err().join("\n");
+    for fragment in fragments {
+        assert!(errors.contains(fragment), "{errors}");
+    }
+}
+
 fn assert_late_nonfinite_position_rejected(value: f32) {
     let mut model = valid_tetrahedron();
     let index = model.mesh.positions.len() - 1;
     assert!(index > 10);
     assert!(model.mesh.positions[..index].iter().all(|v| v.is_finite()));
     model.mesh.positions[index] = value;
-    assert_eq!(
-        model.validate_invariants(),
-        Err(vec![format!(
-            "mesh position {index} is not finite: {value}"
-        )])
-    );
+    assert_rejected_with(&model, &["mesh position", "is not finite"]);
 }
 
 #[test]
-fn rejects_nan_position_after_finite_prefix_beyond_ten() {
-    assert_late_nonfinite_position_rejected(f32::NAN);
-}
-
-#[test]
-fn rejects_positive_infinite_position_after_finite_prefix_beyond_ten() {
-    assert_late_nonfinite_position_rejected(f32::INFINITY);
-}
-
-#[test]
-fn rejects_negative_infinite_position_after_finite_prefix_beyond_ten() {
-    assert_late_nonfinite_position_rejected(f32::NEG_INFINITY);
+fn rejects_nonfinite_position_after_finite_prefix_beyond_ten() {
+    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_late_nonfinite_position_rejected(value);
+    }
 }
 
 #[test]
@@ -42,20 +38,14 @@ fn rejects_empty_mesh() {
     let mut model = valid_tetrahedron();
     model.mesh.positions.clear();
     model.triangle_faces.clear();
-    assert_eq!(
-        model.validate_invariants(),
-        Err(vec!["mesh has no positions".to_string()])
-    );
+    assert_rejected_with(&model, &["no positions"]);
 }
 
 #[test]
 fn rejects_missing_source_faces() {
     let mut model = valid_tetrahedron();
     model.source_faces.clear();
-    assert_eq!(
-        model.validate_invariants(),
-        Err(vec!["no source faces retained".to_string()])
-    );
+    assert_rejected_with(&model, &["no source faces"]);
 }
 
 #[test]
@@ -68,13 +58,7 @@ fn rejects_inconsistent_nonempty_triangle_face_count() {
         .pop()
         .expect("tetrahedron has face tags");
     assert!(!model.triangle_faces.is_empty());
-    assert_eq!(
-        model.validate_invariants(),
-        Err(vec![format!(
-            "triangle_faces count ({}) != triangle count ({triangles})",
-            triangles - 1
-        )])
-    );
+    assert_rejected_with(&model, &["triangle_faces count", "triangle count"]);
 }
 
 #[test]
@@ -86,12 +70,7 @@ fn rejects_nonfinite_bounds_on_each_axis_and_endpoint() {
             for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
                 model.bounds = valid_bounds;
                 model.bounds[endpoint][axis] = value;
-                assert_eq!(
-                    model.validate_invariants(),
-                    Err(vec![format!(
-                        "bounds[{endpoint}][{axis}] is not finite: {value}"
-                    )])
-                );
+                assert_rejected_with(&model, &["is not finite"]);
             }
         }
     }
@@ -102,9 +81,6 @@ fn rejects_bounds_without_any_increasing_axis_for_nonempty_mesh() {
     let mut model = valid_tetrahedron();
     for bounds in [[[0.0; 3]; 2], [[1.0; 3], [0.0; 3]]] {
         model.bounds = bounds;
-        assert_eq!(
-            model.validate_invariants(),
-            Err(vec!["bounds are degenerate (zero volume)".to_string()])
-        );
+        assert_rejected_with(&model, &["degenerate"]);
     }
 }

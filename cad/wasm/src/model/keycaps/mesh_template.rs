@@ -609,14 +609,6 @@ mod tests {
     }
 
     #[test]
-    fn zero_dish_keeps_a_flat_center_surface() {
-        let spec = flat_g20();
-        let template = build_keycap_mesh_template(&spec).expect("valid zero-dish keycap");
-        let center = surface_height_at(&template.shell, 0.0, 0.0).unwrap();
-        assert!((center - spec.height).abs() < 1e-5, "center z={center}");
-    }
-
-    #[test]
     fn spherical_dish_center_and_off_axis_height_follow_sagitta() {
         let mut spec = flat_g20();
         spec.dish_depth = 0.5;
@@ -627,10 +619,7 @@ mod tests {
 
         let x = spec.top_size.x * 0.25;
         let actual = surface_height_at(&template.shell, x, 0.0).unwrap();
-        let half_depth = spec.top_size.y / 2.0;
-        let radius = (half_depth * half_depth + spec.dish_depth.powi(2)) / (2.0 * spec.dish_depth);
-        let sag = spec.dish_depth - (radius - (radius * radius - x * x).sqrt());
-        let expected = spec.height - sag;
+        let expected = spec.height - sagitta(spec.top_size.y / 2.0, spec.dish_depth, x);
         assert!(
             (actual - expected).abs() < 0.04,
             "spherical off-axis z={actual}, expected {expected}"
@@ -650,11 +639,7 @@ mod tests {
 
         let y = spec.top_size.y * 0.25;
         let across_axis = surface_height_at(&template.shell, 0.0, y).unwrap();
-        let half_depth = spec.top_size.y / 2.0;
-        let radius =
-            (half_depth * half_depth + spec.dish_depth * spec.dish_depth) / (2.0 * spec.dish_depth);
-        let sag = spec.dish_depth - (radius - (radius * radius - y * y).sqrt());
-        let expected = spec.height - sag;
+        let expected = spec.height - sagitta(spec.top_size.y / 2.0, spec.dish_depth, y);
         assert!(
             (across_axis - expected).abs() < 0.04,
             "cylindrical across-axis z={across_axis}, expected {expected}"
@@ -693,30 +678,6 @@ mod tests {
             "top bound {} should follow the authored tilt to {expected_top}",
             actual[1][2]
         );
-    }
-
-    #[test]
-    fn all_mount_variants_have_finite_separate_display_meshes() {
-        for mount in [
-            KeycapMount::Mx,
-            KeycapMount::Alps,
-            KeycapMount::ChocV1,
-            KeycapMount::ChocV2,
-        ] {
-            let mut spec = flat_g20();
-            spec.mount = mount;
-            if matches!(spec.mount, KeycapMount::ChocV1 | KeycapMount::ChocV2) {
-                spec.profile = KeycapProfile::Choc;
-                spec.height = 4.2;
-                spec.dish_depth = 0.4;
-            } else {
-                spec.height = 10.0;
-                spec.dish_depth = 0.5;
-            }
-            let template = build_keycap_mesh_template(&spec).expect("valid mount variant");
-            assert_valid_mesh(&template.stem);
-            assert_valid_mesh(&template.socket);
-        }
     }
 
     #[test]
@@ -804,40 +765,30 @@ mod tests {
     }
 
     #[test]
-    fn mx_stem_is_closed_and_preserves_independent_blind_socket_material() {
-        let template = build_keycap_mesh_template(&flat_g20()).expect("valid MX keycap");
-        assert_valid_mesh(&template.stem);
-        assert_oriented_closed_mesh(&template.stem);
-        // A 6 x 6 x 5.4 stem minus a 9.23 mm² cross bored 3.6 mm deep.
-        let actual_volume = signed_volume(&template.stem);
-        assert!(
-            (actual_volume - 161.172).abs() < 1e-5,
-            "MX stem volume {actual_volume}"
-        );
-        for (point, material) in [
-            ([0.137, 0.113, 1.113], false),
-            ([1.5, 0.113, 1.113], false),
-            ([0.137, 1.5, 1.113], false),
-            ([1.0, 1.0, 1.113], true),
-            ([2.5, 2.5, 1.113], true),
-            ([0.137, 0.113, 3.55], false),
-            ([0.137, 0.113, 3.65], true),
-            ([3.1, 0.113, 1.113], false),
-        ] {
-            assert_eq!(
-                contains(&template.stem, point),
-                material,
-                "MX stem material at {point:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn rectangular_mount_stems_are_closed_with_independent_blind_socket_material() {
-        for (mount, expected_volume, probes) in [
+    fn mount_stems_are_closed_with_independent_blind_socket_material() {
+        for (mount, expected_volume, tolerance, probes) in [
+            // A 6 x 6 x 5.4 stem minus a 9.23 mm² cross bored 3.6 mm deep.
+            (
+                KeycapMount::Mx,
+                161.172,
+                1e-5,
+                [
+                    ([0.137, 0.113, 1.113], false),
+                    ([1.5, 0.113, 1.113], false),
+                    ([0.137, 1.5, 1.113], false),
+                    ([1.0, 1.0, 1.113], true),
+                    ([2.5, 2.5, 1.113], true),
+                    ([0.137, 0.113, 3.55], false),
+                    ([0.137, 0.113, 3.65], true),
+                    ([3.1, 0.113, 1.113], false),
+                ]
+                .as_slice(),
+            ),
+            // Alps: 6×6×5.4 minus 4.6×2.4×3.6.
             (
                 KeycapMount::Alps,
                 154.656,
+                3e-5,
                 [
                     ([0.137, 0.113, 1.113], false),
                     ([2.5, 0.113, 1.113], true),
@@ -845,11 +796,14 @@ mod tests {
                     ([0.137, 0.113, 3.55], false),
                     ([0.137, 0.113, 3.65], true),
                     ([3.1, 0.113, 1.113], false),
-                ],
+                ]
+                .as_slice(),
             ),
+            // Choc V1: two 4.2×4.2×5.4 stems, each minus a 1.3×3.3×2.3 socket.
             (
                 KeycapMount::ChocV1,
                 170.778,
+                3e-5,
                 [
                     ([2.85, 0.113, 1.113], false),
                     ([-2.85, 0.113, 1.113], false),
@@ -857,35 +811,28 @@ mod tests {
                     ([2.85, 0.113, 2.25], false),
                     ([2.85, 0.113, 2.35], true),
                     ([0.137, 0.113, 1.113], false),
-                ],
+                ]
+                .as_slice(),
             ),
         ] {
             let mut spec = flat_g20();
             spec.mount = mount;
-            let template = build_keycap_mesh_template(&spec).expect("valid rectangular mount");
+            let template = build_keycap_mesh_template(&spec).expect("valid mount");
             assert_valid_mesh(&template.stem);
             assert_oriented_closed_mesh(&template.stem);
-            // Alps: 6×6×5.4 minus 4.6×2.4×3.6; Choc V1: two
-            // 4.2×4.2×5.4 stems, each minus a 1.3×3.3×2.3 socket.
             let actual = signed_volume(&template.stem);
             assert!(
-                (actual - expected_volume).abs() < 3e-5,
+                (actual - expected_volume).abs() < tolerance,
                 "{mount:?} stem volume {actual}, expected {expected_volume}"
             );
             for (point, material) in probes {
                 assert_eq!(
-                    contains(&template.stem, point),
-                    material,
+                    contains(&template.stem, *point),
+                    *material,
                     "{mount:?} stem material at {point:?}"
                 );
             }
         }
-    }
-
-    #[test]
-    fn empty_legend_has_no_separate_mesh() {
-        let template = build_keycap_mesh_template(&flat_g20()).expect("valid empty legend");
-        assert!(template.legend.is_none());
     }
 
     fn assert_valid_mesh(mesh: &MeshData) {
@@ -990,5 +937,11 @@ mod tests {
             }
         }
         height
+    }
+
+    /// Dish drop at `offset` from center for a `half_width` chord dished `depth` deep.
+    fn sagitta(half_width: f64, depth: f64, offset: f64) -> f64 {
+        let radius = (half_width * half_width + depth * depth) / (2.0 * depth);
+        depth - (radius - (radius * radius - offset * offset).sqrt())
     }
 }

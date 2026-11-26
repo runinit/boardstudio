@@ -114,4 +114,10 @@ mod handle_tests {
         let ray = pose.invert().unwrap() * Vec4::new(0., 0., -1., 0.);
         assert_eq!(ray, Vec4::new(0., 0., -1., 0.));
     }
+    #[test]
+    fn degenerate_matrix_maps_without_an_inverse() {
+        let singular = Mat4::from_nonuniform_scale(0.0, 1.0, 1.0);
+        assert!(singular.invert().is_none());
+        assert_eq!(transform_point(singular, [2.0, 3.0, 4.0]), [0.0, 3.0, 4.0]);
+    }
 }

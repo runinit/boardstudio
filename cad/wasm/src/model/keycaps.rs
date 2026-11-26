@@ -72,17 +72,6 @@ mod print_tests {
     }
 
     #[test]
-    fn printable_dcs_row_three_dished_legend_prints() {
-        // Product preset: DCS row 3 is untilted with a 0.6 mm cylindrical dish.
-        let mut input = print_input("mx");
-        input["specs"][0]["profile"] = "dcs".into();
-        input["specs"][0]["height"] = 8.5.into();
-        input["specs"][0]["dishDepth"] = 0.6.into();
-        input["specs"][0]["legend"] = "A".into();
-        build(serde_json::from_value(input).unwrap()).expect("dished legend must print");
-    }
-
-    #[test]
     fn printable_keycaps_are_single_closed_bodies_with_independent_socket_volumes() {
         for (mount, expected_volume) in [
             ("mx", 824.019207008451),

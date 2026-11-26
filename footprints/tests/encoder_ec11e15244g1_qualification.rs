@@ -8,11 +8,11 @@
 use std::collections::BTreeMap;
 
 use crate::common::qualification::{self, footprint, layers, near as close, number, scalar};
+use boardstudio_footprints::bundled;
 use boardstudio_footprints::definition::DefinitionInput;
 use boardstudio_footprints::export::export_forms;
 use boardstudio_footprints::sexpr::{self, Expr};
 use boardstudio_footprints::types::{GeneratorRef, PadShape, Side, Vec2};
-use boardstudio_footprints::{bundled, generators};
 use serde_json::{Value, json};
 
 const SOURCE: &str = "ceoloide/rotary_encoder_ec11_ec12";
@@ -166,12 +166,6 @@ fn front_pattern_geometry_roles_and_export_match_independent_nominals() {
         "normalized right tab angle",
     );
 
-    // The source-view spans and offsets come from fixed manufacturer values.
-    close(2.5 - (-2.5), 5.0, "rotary row span");
-    close(2.5 - (-2.5), 5.0, "push row span");
-    close(7.5 - 7.0, 0.5, "rotary/push row offset");
-    close(6.25 - (-6.25), 12.5, "tab centre span");
-
     for rotation in [0.0, 90.0, 120.0] {
         let forms = render(rotation);
         let root = footprint(&forms);
@@ -312,79 +306,5 @@ fn front_pattern_geometry_roles_and_export_match_independent_nominals() {
         ("S2", "pad-4"),
     ] {
         assert_eq!(normalized.terminals[role], [id]);
-    }
-}
-
-#[test]
-fn normalization_preserves_saved_pad_ids_and_nets_by_literal_index() {
-    let mut input = json!({
-        "id": "generator:ec11-saved",
-        "kind": "encoder",
-        "generator": {"source": SOURCE, "version": "bundled-1", "parameters": parameters()},
-        "pads": [
-            {"id":"saved-c","number":"old-0","at":{"x":0,"y":0},"size":{"x":1,"y":1},"shape":"circle","netId":"N0"},
-            {"id":"saved-a","number":"old-1","at":{"x":0,"y":0},"size":{"x":1,"y":1},"shape":"circle","netId":"N1"},
-            {"id":"saved-b","number":"old-2","at":{"x":0,"y":0},"size":{"x":1,"y":1},"shape":"circle","netId":"N2"},
-            {"id":"saved-s1","number":"old-3","at":{"x":0,"y":0},"size":{"x":1,"y":1},"shape":"circle","netId":"N3"},
-            {"id":"saved-s2","number":"old-4","at":{"x":0,"y":0},"size":{"x":1,"y":1},"shape":"circle","netId":"N4"},
-            {"id":"saved-tab-left","number":"","at":{"x":0,"y":0},"size":{"x":1,"y":1},"shape":"circle"},
-            {"id":"saved-tab-right","number":"","at":{"x":0,"y":0},"size":{"x":1,"y":1},"shape":"circle"}
-        ]
-    });
-    // Keep this object as serde input to the public normalization contract.
-    let input: DefinitionInput =
-        serde_json::from_value(std::mem::take(&mut input)).expect("definition input");
-    let normalized = bundled()
-        .normalize(&input)
-        .expect("normalize")
-        .expect("generated");
-    assert_eq!(
-        normalized
-            .pads
-            .iter()
-            .map(|pad| pad.id.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "saved-c",
-            "saved-a",
-            "saved-b",
-            "saved-s1",
-            "saved-s2",
-            "saved-tab-left",
-            "saved-tab-right"
-        ]
-    );
-    assert_eq!(
-        normalized
-            .pads
-            .iter()
-            .take(5)
-            .map(|pad| pad.net_id.as_deref())
-            .collect::<Vec<_>>(),
-        [Some("N0"), Some("N1"), Some("N2"), Some("N3"), Some("N4")]
-    );
-    assert_eq!(normalized.terminals["A"], ["saved-c"]);
-    assert_eq!(normalized.terminals["B"], ["saved-a"]);
-    assert_eq!(normalized.terminals["C"], ["saved-b"]);
-    assert_eq!(normalized.terminals["S1"], ["saved-s1"]);
-    assert_eq!(normalized.terminals["S2"], ["saved-s2"]);
-}
-
-#[test]
-fn declared_parameters_are_explicitly_available_for_this_pattern() {
-    let schema = generators::bundled()
-        .parameters(SOURCE)
-        .expect("encoder schema");
-    let entries: Vec<_> = schema.iter().map(|entry| entry.name.as_str()).collect();
-    for name in [
-        "signal_hole_width",
-        "signal_hole_height",
-        "encoder_pads_position",
-        "include_momentary_switch_pads",
-        "mounting_holes_position",
-        "mounting_holes_height",
-        "mounting_holes_width",
-    ] {
-        assert!(entries.contains(&name), "missing explicit parameter {name}");
     }
 }

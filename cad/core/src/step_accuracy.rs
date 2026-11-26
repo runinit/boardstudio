@@ -15,44 +15,8 @@ pub(super) struct Countersink {
 }
 
 pub(super) struct CountersinkCertificate {
-    pub bounds: [[f64; 3]; 2],
-    pub bound_error: f64,
     pub volume: [f64; 2],
     pub topology: [usize; 3],
-    shape: Countersink,
-}
-
-impl CountersinkCertificate {
-    pub fn contains(&self, point: [f64; 3]) -> Option<bool> {
-        if !point.into_iter().all(f64::is_finite) {
-            return None;
-        }
-        let e = self.bound_error;
-        if (0..3).any(|axis| {
-            self.shape
-                .bounds
-                .iter()
-                .any(|p| (p[axis] - point[axis]).abs() <= e)
-        }) {
-            return None;
-        }
-        let radial = (point[0] - self.shape.center[0]).hypot(point[1] - self.shape.center[1]);
-        if (point[2] - self.shape.z[0]).abs() <= e && radial <= self.shape.radii[0] + e {
-            return None;
-        }
-        let inside = (0..3)
-            .all(|axis| point[axis] > self.bounds[0][axis] && point[axis] < self.bounds[1][axis]);
-        if !inside || point[2] < self.shape.z[0] {
-            return Some(inside);
-        }
-        let t = (point[2] - self.shape.z[0]) / (self.shape.z[1] - self.shape.z[0]);
-        let radius = self.shape.radii[0] + (self.shape.radii[1] - self.shape.radii[0]) * t;
-        if (radial - radius).abs() <= e {
-            None
-        } else {
-            Some(radial > radius)
-        }
-    }
 }
 
 pub(super) fn certify_countersink(
