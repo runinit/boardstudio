@@ -625,7 +625,7 @@ fn assembly_owner_current(
 }
 
 fn member_id(assembly: &AssemblyDefinition) -> Option<String> {
-    let current = Date::now().max(0.0) as u64;
+    let current = dom::now_ms().max(0.0) as u64;
     let root = crate::runtime::new_project_id().unwrap_or_else(|_| format!("{current:x}"));
     crate::parts_custom_definition::unique_suffixed_id_capped(
         &format!("component-{}", &root[..root.len().min(8)]),

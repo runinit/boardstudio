@@ -105,7 +105,6 @@ pub use generator_settings::GeneratorPreviewStatus;
 pub use preview::PartsPreviewPanel;
 
 use crate::parts_mechanical_profile::ProfileDefinitionSource;
-#[cfg(target_arch = "wasm32")]
 use crate::parts_mechanical_profile::ui::PartsMechanicalProfileWorkspace;
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::ProjectDoc;

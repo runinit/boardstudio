@@ -21,7 +21,6 @@ use boardstudio_web_ui_shared::ui::{
 };
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::Rc};
-use wasm_bindgen_futures::spawn_local;
 
 #[derive(Clone, Copy)]
 enum ModelEditIntent {
@@ -265,7 +264,7 @@ pub fn ComponentModelEditor(
         let mut error = error;
         let commit = upload_commit.clone();
         let scoped = upload_scoped.clone();
-        spawn_local(async move {
+        spawn(async move {
             let is_current = {
                 let runtime = runtime.clone();
                 let async_captured = async_captured.clone();

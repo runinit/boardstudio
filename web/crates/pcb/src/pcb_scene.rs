@@ -1,12 +1,13 @@
 //! Read-only host scene projection for the currently accepted PCB board.
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::Side;
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::footprint_graphics::{
     FootprintGraphics, PadRenderStyle, pad_transform, points_rect, render_pad_contents,
 };
 use boardstudio_web_ui_shared::svg_points::polygon_points;
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,32 +126,31 @@ pub fn PcbScene(
                             "aria-label": "{label}",
                             "data-part-id": "{part.id}",
                             onpointerdown: move |event: PointerEvent| {
-                                let Some(pointer) = event.data().try_as_web_event() else { return; };
-                                if pointer.button() != 0 { return; }
+                                if event.trigger_button() != Some(MouseButton::Primary) { return; }
                                 // Stop Dioxus bubbling as well as the native event below.
                                 // A deselected part starts no drag to guard the empty-space path.
+                                event.prevent_default();
                                 event.stop_propagation();
                                 let modifiers = event.data().modifiers();
+                                let client = event.client_coordinates();
                                 pointer_down.call(PcbPartPointerDown {
                                     scope: pointer_scope.clone(),
                                     token,
                                     generation,
                                     part_id: part_id.clone(),
-                                    pointer_id: i64::from(pointer.pointer_id()),
-                                    client_x: pointer.client_x(),
-                                    client_y: pointer.client_y(),
+                                    pointer_id: i64::from(event.pointer_id()),
+                                    client_x: client.x as i32,
+                                    client_y: client.y as i32,
                                     additive: modifiers.ctrl() || modifiers.meta(),
                                     range: modifiers.shift(),
                                 });
-                                pointer.prevent_default();
-                                pointer.stop_propagation();
                             },
                             onclick: move |event: MouseEvent| {
                                 event.stop_propagation();
                                 // Pointer selection is already applied on pointerdown.
                                 // Capture can retarget this compatibility click to the SVG.
                                 // Keep click-only accessibility activation, without toggling twice.
-                                if event.data().try_as_web_event().is_some_and(|event| event.detail() != 0) {
+                                if dom::mouse_click_from_pointer(&event) {
                                     return;
                                 }
                                 let modifiers = event.data().modifiers();

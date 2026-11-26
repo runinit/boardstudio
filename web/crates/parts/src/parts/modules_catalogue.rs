@@ -8,6 +8,7 @@ use super::modules_catalogue_logic::{
 };
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::{HardwareOutput, ModuleDefinition, PartDefinition, Side};
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::TOUCH_CLS;
 use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonVariant},
@@ -15,11 +16,8 @@ use boardstudio_web_ui_shared::ui::{
     table::{Table, TableBody, TableCell, TableRow},
 };
 use dioxus::prelude::*;
-use js_sys::Uint8Array;
 use serde::Deserialize;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
-use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 pub mod module_attachment;
 
@@ -32,7 +30,6 @@ struct ModuleRecord {
 thread_local! {
     static BUNDLED_INDEX: std::cell::OnceCell<Rc<ModuleIndex>> = const { std::cell::OnceCell::new() };
     static BUNDLED_MODULES: RefCell<HashMap<String, ModuleEntry>> = RefCell::default();
-    static PENDING_ASSETS: RefCell<HashMap<String, js_sys::Promise>> = RefCell::default();
     static HOST_CONNECTOR: std::cell::OnceCell<PartDefinition> = const { std::cell::OnceCell::new() };
 }
 
@@ -119,36 +116,14 @@ async fn load_index() -> Result<Rc<ModuleIndex>, String> {
 
 async fn fetch_json<T: serde::de::DeserializeOwned>(asset: &str) -> Result<T, String> {
     let url = crate::runtime::resource_url(asset)?;
-    let promise = PENDING_ASSETS.with_borrow_mut(|pending| {
-        pending
-            .entry(url.clone())
-            .or_insert_with(|| {
-                future_to_promise(async move {
-                    let result = fetch_buffer(&url).await;
-                    PENDING_ASSETS.with_borrow_mut(|pending| pending.remove(&url));
-                    result
-                })
-            })
-            .clone()
-    });
-    let buffer = JsFuture::from(promise).await.map_err(js_error)?;
-    serde_json::from_slice(&Uint8Array::new(&buffer).to_vec())
+    // The inspector and source preview can request the same asset in one
+    // render; concurrent duplicate fetches are idempotent reads the browser
+    // cache absorbs, so no in-flight dedup is kept.
+    let bytes = dom::fetch_bytes(&url)
+        .await
+        .map_err(|error| format!("Module asset {asset} unavailable: {error}"))?;
+    serde_json::from_slice(&bytes)
         .map_err(|error| format!("Module asset {asset} is invalid: {error}"))
-}
-
-// The inspector and source preview can request the same asset in one render.
-async fn fetch_buffer(url: &str) -> Result<JsValue, JsValue> {
-    let window = web_sys::window().ok_or("Browser window is unavailable.")?;
-    let response: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
-        .await?
-        .dyn_into()?;
-    if !response.ok() {
-        return Err(JsValue::from_str(&format!(
-            "Module asset {url} unavailable ({})",
-            response.status()
-        )));
-    }
-    JsFuture::from(response.array_buffer()?).await
 }
 
 pub async fn load_horizontal_host_connector_definition() -> Result<PartDefinition, String> {
@@ -287,9 +262,7 @@ pub fn ModuleInspector(
         source
             .path
             .split('/')
-            .map(|segment| js_sys::encode_uri_component(segment)
-                .as_string()
-                .unwrap_or_default())
+            .map(dom::encode_uri_component)
             .collect::<Vec<_>>()
             .join("/")
     );
@@ -369,18 +342,4 @@ pub fn ModuleInspector(
             }
         }
     }
-}
-
-/// Browser `JsValue` error text, mirroring the canonical
-/// `boardstudio_web_host::dom::js_error`, kept local so `parts` stays free of
-/// `host` (presenters depend on ui-shared, never the reverse).
-fn js_error(error: wasm_bindgen::JsValue) -> String {
-    error
-        .as_string()
-        .or_else(|| {
-            js_sys::Reflect::get(&error, &wasm_bindgen::JsValue::from_str("message"))
-                .ok()
-                .and_then(|value| value.as_string())
-        })
-        .unwrap_or_else(|| format!("{error:?}"))
 }

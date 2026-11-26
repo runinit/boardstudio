@@ -142,7 +142,6 @@ mod tests {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 mod ui {
     use super::*;
     use crate::{parts_new_component::new_definition_identity, runtime::Runtime};
@@ -294,5 +293,4 @@ mod ui {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub use ui::ImportKiCadFootprintAction;

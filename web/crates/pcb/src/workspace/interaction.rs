@@ -14,8 +14,8 @@ use boardstudio_web_ui_model::{
     },
 };
 use boardstudio_web_ui_shared::canvas_surface::{CanvasGestureHost, SceneBounds, SvgRef};
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
 use std::{cell::RefCell, rc::Rc};
 
 struct ResolvedPcbSelection {
@@ -340,10 +340,10 @@ pub(super) fn empty_hit(
 ) -> EventHandler<PointerEvent> {
     let runtime = store.runtime();
     use_callback(move |event: PointerEvent| {
-        let Some(pointer) = event.data().try_as_web_event() else {
-            return;
-        };
-        if pointer.button() != 0 || (gesture_host.is_busy)() || (gesture_host.space_down)() {
+        if event.trigger_button() != Some(MouseButton::Primary)
+            || (gesture_host.is_busy)()
+            || (gesture_host.space_down)()
+        {
             return;
         }
         if live_pcb_model(store, &scope, token).is_some() {

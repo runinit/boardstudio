@@ -132,7 +132,6 @@ pub fn initial_profile(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) mod ui {
     use super::*;
     use crate::parts::{GeneratorPreviewDraft, PartsPreviewPanel, PartsSelectionGeneration};

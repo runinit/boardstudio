@@ -11,8 +11,6 @@ use dioxus::html::FileData as File;
 use dioxus::prelude::*;
 use std::{collections::BTreeSet, future::Future, rc::Rc};
 
-use boardstudio_web_host::host::AssetBytes;
-
 use crate::runtime::Runtime;
 
 #[path = "pcb_board_reference/matching.rs"]
@@ -323,7 +321,7 @@ async fn import_routed_board(
     };
     ctx.runtime
         .store
-        .save_asset(AssetBytes { sha256, bytes })
+        .save_asset_bytes(sha256, bytes)
         .await
         .map_err(|error| format!("Could not store routed-board file: {error}"))?;
     ctx.live_or("The project or board changed while the routed-board asset was stored.")?;

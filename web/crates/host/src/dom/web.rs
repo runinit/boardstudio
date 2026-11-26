@@ -502,6 +502,59 @@ pub fn prefers_reduced_motion() -> bool {
         .is_some_and(|query| query.matches())
 }
 
+/// `crypto.randomUUID()` when the browser offers it; `None` otherwise.
+/// Callers fall back to a clock-derived identity.
+pub fn random_uuid() -> Option<String> {
+    let crypto = js_sys::Reflect::get(
+        &js_sys::global(),
+        &wasm_bindgen::JsValue::from_str("crypto"),
+    )
+    .ok()?;
+    let random_uuid = js_sys::Reflect::get(&crypto, &wasm_bindgen::JsValue::from_str("randomUUID"))
+        .ok()?
+        .dyn_into::<js_sys::Function>()
+        .ok()?;
+    random_uuid.call0(&crypto).ok()?.as_string()
+}
+
+/// Fetch `url` as bytes; `Err` carries displayable text.
+pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let window = web_sys::window().ok_or("Browser window is unavailable.")?;
+    let response: web_sys::Response =
+        wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
+            .await
+            .map_err(js_error)?
+            .dyn_into()
+            .map_err(|_| format!("{url} unavailable"))?;
+    if !response.ok() {
+        return Err(format!("{url} unavailable ({})", response.status()));
+    }
+    let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(js_error)?)
+        .await
+        .map_err(js_error)?;
+    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+}
+
+/// Percent-encode one URI path segment (`encodeURIComponent` semantics).
+pub fn encode_uri_component(segment: &str) -> String {
+    js_sys::encode_uri_component(segment)
+        .as_string()
+        .unwrap_or_default()
+}
+
+/// True when a click event carries a real pointer activation (`detail() != 0`,
+/// which pointer handlers already consumed). Keyboard-synthesized clicks
+/// report `detail() == 0` and must still run.
+pub fn mouse_click_from_pointer(
+    event: &dioxus::prelude::Event<dioxus::prelude::MouseData>,
+) -> bool {
+    use dioxus_web::WebEventExt;
+    event
+        .data()
+        .try_as_web_event()
+        .is_some_and(|event| event.detail() != 0)
+}
+
 /// RAII DOM listener: attaches in `listen`, detaches on drop (replaces
 /// `Closure::wrap` + manual `use_drop`; mirrors `host::renderer_host::Listener`).
 pub struct DomEventListener {

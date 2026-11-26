@@ -25,7 +25,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
-use wasm_bindgen_futures::spawn_local;
 
 mod resolvers;
 pub use resolvers::{generator_apply_resolver, generator_model_upload_resolver};
@@ -387,7 +386,7 @@ fn GeneratorForm(
         let alive = preview_alive.clone();
         let ticket = task.get().wrapping_add(1);
         task.set(ticket);
-        spawn_local(async move {
+        spawn(async move {
             let result = prepare_generator_candidate(base, schema, next).await;
             if !alive.get()
                 || task.get() != ticket

@@ -8,6 +8,7 @@ use boardstudio_model::model::{
     Pose2, ProjectDoc, Side, Vec2,
 };
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, TOUCH_CLS, TextCommitField,
 };
@@ -18,7 +19,6 @@ use boardstudio_web_ui_shared::ui::{
     item::{Item, ItemGroup, ItemSize},
 };
 use dioxus::prelude::*;
-use js_sys::Date;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -602,7 +602,7 @@ pub use recipes::{
 
 fn next_id(document: &ProjectDoc) -> Result<String, String> {
     let base = crate::runtime::new_project_id()
-        .unwrap_or_else(|_| format!("{:x}", Date::now().max(0.0) as u64));
+        .unwrap_or_else(|_| format!("{:x}", dom::now_ms().max(0.0) as u64));
     crate::parts_custom_definition::unique_suffixed_id_capped(&format!("assembly-{base}"), |id| {
         document.assemblies.iter().any(|assembly| assembly.id == id)
     })
