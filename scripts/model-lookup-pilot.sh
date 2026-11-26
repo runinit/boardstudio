@@ -8,7 +8,7 @@ test "$#" -ge 1 || { echo 'expected pilot|tests' >&2; exit 2; }
 test -n "${MODEL_LOOKUP_TMP_PARENT:-}" || { echo 'set MODEL_LOOKUP_TMP_PARENT to a trusted absolute directory' >&2; exit 2; }
 case "$MODEL_LOOKUP_TMP_PARENT" in /*) ;; *) echo 'parent path must be absolute' >&2; exit 2;; esac
 dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-case "$1" in pilot) script=model-lookup-pilot.py;; tests) script=test-model-lookup-pilot.py;; *) echo 'expected pilot or tests' >&2; exit 2;; esac
+case "$1" in pilot) script=model-lookup-pilot.py;; tests) script=test-browser-tools.py;; *) echo 'expected pilot or tests' >&2; exit 2;; esac
 shift
 run=$(mktemp -d "$MODEL_LOOKUP_TMP_PARENT/ml-XXXXXXXX")
 trap 'rm -rf -- "$run"' EXIT HUP INT TERM
