@@ -425,35 +425,11 @@ fn matrix_custom_splay_origin_survives_export_and_resize() {
     engine.open(matrix_doc()).unwrap();
     let mut value = matrix(2, 3);
     value.pitch = Vec2 { x: 20.0, y: 20.0 };
-    {
-        let values = vec![0.0, 90.0];
-        value.column_layout.resize_with(
-            values.len().max(value.column_layout.len()),
-            Default::default,
-        );
-        for record in &mut value.column_layout {
-            record.splay = 0.0;
-        }
-        for (record, value) in value.column_layout.iter_mut().zip(values) {
-            record.splay = value;
-        }
-    }
-    {
-        let values = (vec![None, Some(Vec2 { x: -20.0, y: -20.0 })])
-            .into_iter()
-            .map(|value| value.unwrap_or_default())
-            .collect::<Vec<_>>();
-        value.column_layout.resize_with(
-            values.len().max(value.column_layout.len()),
-            Default::default,
-        );
-        for record in &mut value.column_layout {
-            record.splay_origin = Vec2::default();
-        }
-        for (record, value) in value.column_layout.iter_mut().zip(values) {
-            record.splay_origin = value;
-        }
-    }
+    crate::support::session::builders::set_column_splay(&mut value, vec![0.0, 90.0]);
+    crate::support::session::builders::set_column_splay_origins(
+        &mut value,
+        vec![None, Some(Vec2 { x: -20.0, y: -20.0 })],
+    );
     let (_, doc) =
         scene(engine.commit_edit(edit(0, EditPhase::Commit, fixture::set_matrix(value))));
     let key = doc

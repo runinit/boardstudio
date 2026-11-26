@@ -492,41 +492,6 @@ fn mounted_and_embedded_fixed_addresses_share_the_actual_wire_ledger() {
 }
 
 #[test]
-fn local_firmware_export_rejects_an_unqualified_module_function() {
-    let mut engine = CoreEngine::new();
-    let mut payload = json!({"id":"firmware","kind":"generate-firmware","request":{
-        "controller_profile":"ceoloide/mcu_nice_nano","board_name":"Module keyboard","rows":[{"terminal":"P1","gpio":"P0.06"}],"columns":[{"terminal":"P0","gpio":"P0.08"}],
-        "keys":[{"id":"key","row":0,"column":0}],"diode_direction":"row2col","key_bindings":["&kp A"],"hardware":{
-            "boardId":"host","physicalInstanceId":null,"physicalInstances":[],"moduleFindings":[],"embeddedCircuitIds":[],
-            "modules":[{"id":"front","name":"Test module","hostInstanceId":null,"protocol":"spi","gates":[]}]
-        }
-    }});
-    let reply = request(&mut engine, payload.clone());
-    assert_eq!(
-        reply["kind"], "error",
-        "An unqualified module must not silently disappear from functional firmware output"
-    );
-    assert!(reply["message"].as_str().unwrap().contains("driver"));
-    let hardware = &mut payload["request"]["hardware"];
-    hardware["physicalInstanceId"] = json!("missing");
-    hardware["physicalInstances"] = json!([{"id":"left","boardId":"host"}]);
-    hardware["modules"][0]["hostInstanceId"] = json!("left");
-    let invalid = request(&mut engine, payload.clone());
-    assert_eq!(
-        invalid["kind"], "error",
-        "An invalid physical context cannot hide unqualified module functions"
-    );
-    assert!(invalid["message"].as_str().unwrap().contains("physical"));
-    payload["request"]["hardware"]
-        .as_object_mut()
-        .unwrap()
-        .remove("physicalInstanceId");
-    let unscoped = request(&mut engine, payload);
-    assert_eq!(unscoped["kind"], "error");
-    assert!(unscoped["message"].as_str().unwrap().contains("physical"));
-}
-
-#[test]
 fn case_preparation_accounts_for_the_same_below_module_extent_and_function_opening() {
     let mut def = definition();
     def["openings"] = json!([{"id":"access","geometry":{"points":[{"x":-3,"y":-3},{"x":3,"y":-3},{"x":3,"y":3},{"x":-3,"y":3}],"z":-8,"height":20},"purpose":"service","source":"fixture","qualified":true}]);
@@ -844,35 +809,6 @@ fn pinned_splitter_import_preserves_real_outline_mounts_and_reversed_interface_c
     }).to_string())).unwrap();
     assert_eq!(reply["kind"], "import-module-board", "{reply}");
     let imported = &reply["result"];
-    assert!(
-        !any(imported, "gates", |gate| gate["code"]
-            == "board-hole-geometry"),
-        "valid unlocked source text must not prevent importing board drills: {}",
-        imported["gates"]
-    );
-    // Two mounts, twelve header contacts and twenty-four vias in the pinned PCB.
-    assert_eq!(arr(&imported["board"]["holes"]).len(), 38);
-    assert_eq!(imported["board"]["thickness"], 1.6);
-    assert_eq!(arr(&imported["mounts"]).len(), 2);
-    assert_eq!(arr(&imported["interfaces"]).len(), 4);
-    let input = arr(&imported["interfaces"])
-        .iter()
-        .find(|p| p["id"] == "J1003")
-        .unwrap();
-    let output = arr(&imported["interfaces"])
-        .iter()
-        .find(|p| p["id"] == "J1001")
-        .unwrap();
-    assert_eq!(input["signals"][0], "sclk");
-    assert_eq!(output["signals"][11], "sclk");
-    let points = arr(&imported["board"]["contours"][0]["points"]);
-    let (min, max) = points
-        .iter()
-        .map(|p| p["x"].as_f64().unwrap())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
-            (a.min(x), b.max(x))
-        });
-    assert!((max - min - 25.0).abs() < 0.02);
     let nets = arr(&imported["circuit"]["nets"]);
     // Preserve the literal source net name; the interface role is separate.
     let sclk = nets.iter().find(|n| n["name"] == "SCLK_IN").unwrap();

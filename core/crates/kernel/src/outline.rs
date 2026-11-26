@@ -783,55 +783,48 @@ mod validation_tests {
     }
 
     #[test]
-    fn sweep_rejects_crossings_and_non_adjacent_contacts() {
-        assert!(!simple(&vec![
-            [0.0, 0.0],
-            [2.0, 2.0],
-            [0.0, 2.0],
-            [2.0, 0.0]
-        ]));
-        assert!(!simple(&vec![
-            [0.0, 0.0],
-            [2.0, 0.0],
-            [2.0, 2.0],
-            [1.0, 0.0],
-            [0.0, 2.0]
-        ]));
-    }
-
-    #[test]
-    fn adjacent_edges_may_continue_but_cannot_overlap() {
-        assert!(simple(&vec![
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [2.0, 0.0],
-            [2.0, 2.0],
-            [0.0, 2.0]
-        ]));
-        assert!(!simple(&vec![
-            [0.0, 0.0],
-            [2.0, 0.0],
-            [1.0, 0.0],
-            [1.0, 2.0],
-            [0.0, 2.0]
-        ]));
-    }
-
-    #[test]
-    fn persisted_paths_use_grid_contacts_and_a_per_path_budget() {
-        assert!(!simple(&vec![
-            [0.0, 0.0],
-            [0.0004, 0.0],
-            [1.0, 1.0],
-            [0.0, 1.0]
-        ]));
-        assert!(!simple(&vec![
-            [0.0, 0.0],
-            [2.0, 0.0],
-            [2.0, 2.0],
-            [1.0004, 0.0],
-            [0.0, 2.0]
-        ]));
+    fn sweep_and_persisted_simplicity_contracts_and_point_budget() {
+        let cases: &[(&str, &[[f64; 2]], bool)] = &[
+            (
+                "crossing",
+                &[[0.0, 0.0], [2.0, 2.0], [0.0, 2.0], [2.0, 0.0]],
+                false,
+            ),
+            (
+                "non-adjacent contact",
+                &[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [1.0, 0.0], [0.0, 2.0]],
+                false,
+            ),
+            (
+                "adjacent continuing edges",
+                &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+                true,
+            ),
+            (
+                "adjacent overlapping edges",
+                &[[0.0, 0.0], [2.0, 0.0], [1.0, 0.0], [1.0, 2.0], [0.0, 2.0]],
+                false,
+            ),
+            (
+                "grid zero-length edge",
+                &[[0.0, 0.0], [0.0004, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                false,
+            ),
+            (
+                "grid non-adjacent contact",
+                &[
+                    [0.0, 0.0],
+                    [2.0, 0.0],
+                    [2.0, 2.0],
+                    [1.0004, 0.0],
+                    [0.0, 2.0],
+                ],
+                false,
+            ),
+        ];
+        for (label, ring, expected) in cases {
+            assert_eq!(simple(&ring.to_vec()), *expected, "{label}");
+        }
         assert!(persisted_simple(&vec![[0.0, 0.0]; MAX_PERSISTED_OUTLINE_POINTS + 1]).is_err());
     }
 }

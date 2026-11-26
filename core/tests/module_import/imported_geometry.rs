@@ -314,10 +314,6 @@ fn module_import_retains_source_outline_support_and_every_round_drill() {
     assert_eq!(prepared.body.pcb_source, Some(profile));
     assert_eq!(prepared.body.mounts, Some(mounts));
     assert_eq!(prepared.regions.len(), 1);
-    println!(
-        "PREPARED_CASE_JSON={}",
-        serde_json::to_string(&prepared).unwrap()
-    );
 }
 
 #[test]

@@ -710,3 +710,267 @@ pub fn drop_anchor(doc: &ProjectDoc, layout_id: &str, board: Pose2) -> Option<Pa
     }
     best.map(|(anchor, _)| anchor)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::*;
+
+    fn board(id: &str, part_ids: Vec<&str>) -> Board {
+        Board {
+            id: id.into(),
+            name: id.into(),
+            outline_ids: vec![],
+            part_ids: part_ids.into_iter().map(str::to_owned).collect(),
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        }
+    }
+
+    fn part(id: &str, def_id: &str, x: f64, y: f64) -> Part {
+        Part {
+            id: id.into(),
+            definition_id: def_id.into(),
+            reference: id.into(),
+            pose: Pose2 {
+                at: Vec2 { x, y },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            anchor: None,
+            keycap: None,
+            outline: None,
+            locked: None,
+            properties: None,
+            generator_parameters: None,
+        }
+    }
+
+    fn anchor_doc() -> ProjectDoc {
+        let mut doc = ProjectDoc::empty("pa", "PartAnchors");
+        doc.definitions = vec![
+            PartDefinition {
+                id: "switch".into(),
+                name: "Switch".into(),
+                kind: PartKind::Switch,
+                hardware_profile: None,
+                input_profile: None,
+                mechanical_profile: None,
+                keycap: None,
+                envelope_source: None,
+                kicad_source: None,
+                terminals: Default::default(),
+                matrix_terminals: None,
+                envelope_notice: None,
+                courtyard: vec![],
+                pads: vec![],
+                models: None,
+                generator: None,
+            },
+            PartDefinition {
+                id: "mcu".into(),
+                name: "MCU".into(),
+                kind: PartKind::Controller,
+                hardware_profile: None,
+                input_profile: None,
+                mechanical_profile: None,
+                keycap: None,
+                envelope_source: None,
+                kicad_source: None,
+                terminals: Default::default(),
+                matrix_terminals: None,
+                envelope_notice: None,
+                courtyard: vec![],
+                pads: vec![],
+                models: None,
+                generator: None,
+            },
+        ];
+        doc.boards.push(board(
+            "board",
+            vec![
+                "matrix/left_m/r0c0",
+                "matrix/right_m/r0c0",
+                "u_left",
+                "u_right",
+            ],
+        ));
+        let mut left_m = Matrix {
+            id: "left_m".into(),
+            name: None,
+            rows: 1,
+            columns: 1,
+            pitch: Vec2 { x: 19.0, y: 19.0 },
+            origin: Vec2 { x: 10.0, y: 20.0 },
+            definition_id: "switch".into(),
+            part_ids: vec!["matrix/left_m/r0c0".into()],
+            board_id: Some("board".into()),
+            mirror: None,
+            rotation: Some(30.0),
+            edge_gap: None,
+            diode_direction: None,
+            row_layout: vec![],
+            column_layout: vec![],
+            anchor: None,
+            cells: vec![],
+        };
+        let mut right_m = left_m.clone();
+        right_m.id = "right_m".into();
+        right_m.origin = Vec2 { x: 90.0, y: 20.0 };
+        right_m.rotation = Some(-30.0);
+        right_m.mirror = Some(Mirror::X);
+        right_m.part_ids = vec!["matrix/right_m/r0c0".into()];
+        left_m.cells = vec![];
+        doc.matrices = vec![left_m, right_m];
+        doc.parts = vec![
+            {
+                let mut p = part("matrix/left_m/r0c0", "switch", 10.0, 20.0);
+                p.pose.rotation = 30.0;
+                p
+            },
+            {
+                let mut p = part("matrix/right_m/r0c0", "switch", 90.0, 20.0);
+                p.pose.rotation = -30.0;
+                p
+            },
+            part("u_left", "mcu", 10.0, 20.0),
+            part("u_right", "mcu", 90.0, 20.0),
+        ];
+        doc.layouts = vec![
+            Layout {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                matrix_ids: vec!["left_m".into()],
+                part_ids: vec!["u_left".into()],
+                mirror_link: None,
+            },
+            Layout {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "board".into(),
+                matrix_ids: vec!["right_m".into()],
+                part_ids: vec!["u_right".into()],
+                mirror_link: Some(LayoutMirrorLink {
+                    source_id: "left".into(),
+                    axis_x: 50.0,
+                    split_gap: None,
+                    spacing: None,
+                    correspondences: vec![
+                        LayoutLinkPair {
+                            kind: MirroredItemKind::Matrix,
+                            source_id: "left_m".into(),
+                            mirror_id: "right_m".into(),
+                        },
+                        LayoutLinkPair {
+                            kind: MirroredItemKind::Part,
+                            source_id: "u_left".into(),
+                            mirror_id: "u_right".into(),
+                        },
+                    ],
+                    exceptions: vec![],
+                }),
+            },
+        ];
+        doc
+    }
+
+    #[test]
+    fn map_anchor_for_mirror_negates_relative_axes_and_handles_controller_heading() {
+        let doc = anchor_doc();
+        let anchor = PartAnchor {
+            matrix_id: "left_m".into(),
+            row: 0,
+            column: 0,
+            follow: Follow::default(),
+            spread: 5.0,
+            stagger: 3.0,
+            splay: 10.0,
+            offset: Vec2 { x: 2.0, y: -4.0 },
+            rotation: 12.0,
+        };
+        let controller_mapped = map_anchor_for_mirror(&doc, &anchor, "right", true).unwrap();
+        assert_eq!(controller_mapped.matrix_id, "right_m");
+        assert_eq!(controller_mapped.spread, -5.0);
+        assert_eq!(controller_mapped.stagger, 3.0);
+        assert_eq!(controller_mapped.splay, -10.0);
+        assert_eq!(controller_mapped.offset, Vec2 { x: -2.0, y: -4.0 });
+        assert_eq!(controller_mapped.rotation, -12.0);
+
+        let switch_mapped = map_anchor_for_mirror(&doc, &anchor, "right", false).unwrap();
+        assert_eq!(switch_mapped.rotation, 168.0);
+        assert!(map_anchor_for_mirror(&doc, &anchor, "unknown_layout", true).is_none());
+    }
+
+    #[test]
+    fn set_follow_preserves_evaluated_pose_and_fans_out_to_mirror_pair() {
+        let mut doc = anchor_doc();
+        let initial = PartAnchor {
+            matrix_id: "left_m".into(),
+            row: 0,
+            column: 0,
+            follow: Follow {
+                x: true,
+                y: true,
+                rotation: true,
+            },
+            spread: 4.0,
+            stagger: -2.0,
+            splay: 0.0,
+            offset: Vec2::default(),
+            rotation: 15.0,
+        };
+        set_anchor(&mut doc, "u_left", &initial).unwrap();
+        let before_left = layout::evaluated_part_pose(&doc, &doc.parts[2]);
+
+        let changed = set_follow(
+            &mut doc,
+            "u_left",
+            &Follow {
+                x: false,
+                y: true,
+                rotation: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(changed, vec!["u_left", "u_right"]);
+        let after_left = layout::evaluated_part_pose(&doc, &doc.parts[2]);
+        assert!((after_left.at.x - before_left.at.x).abs() < 1e-9);
+        assert!((after_left.at.y - before_left.at.y).abs() < 1e-9);
+        assert!((after_left.rotation - before_left.rotation).abs() < 1e-9);
+        assert_eq!(doc.parts[3].anchor.as_ref().unwrap().matrix_id, "right_m");
+    }
+
+    #[test]
+    fn drop_anchor_move_anchored_and_detach_preserve_evaluated_poses() {
+        let mut doc = anchor_doc();
+        let dropped = drop_anchor(
+            &doc,
+            "left",
+            Pose2 {
+                at: Vec2 { x: 14.0, y: 25.0 },
+                rotation: 0.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(dropped.matrix_id, "left_m");
+        set_anchor(&mut doc, "u_left", &dropped).unwrap();
+        let pose = layout::evaluated_part_pose(&doc, &doc.parts[2]);
+        assert!((pose.at.x - 14.0).abs() < 1e-9);
+        assert!((pose.at.y - 25.0).abs() < 1e-9);
+
+        move_anchored(&mut doc, "u_left", Vec2 { x: 18.0, y: 30.0 }).unwrap();
+        let moved_left = layout::evaluated_part_pose(&doc, &doc.parts[2]);
+        let moved_right = layout::evaluated_part_pose(&doc, &doc.parts[3]);
+        assert!((moved_left.at.x - 18.0).abs() < 1e-9);
+        assert!((moved_right.at.x - 82.0).abs() < 1e-9);
+        assert!((moved_right.at.y - 30.0).abs() < 1e-9);
+
+        detach(&mut doc, "u_left").unwrap();
+        assert!(doc.parts[2].anchor.is_none());
+        assert!((doc.parts[2].pose.at.x - 18.0).abs() < 1e-9);
+        assert!((doc.parts[2].pose.at.y - 30.0).abs() < 1e-9);
+    }
+}

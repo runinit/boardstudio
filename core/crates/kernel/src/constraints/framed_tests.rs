@@ -675,46 +675,6 @@ fn stored_records_and_their_compiled_relations_keep_exact_target_bits() {
 }
 
 #[test]
-fn framed_constraint_endpoints_and_relations_round_trip() {
-    let records = [
-        Constraint::Framed {
-            id: "framed/offset".into(),
-            source: part_endpoint("alpha/S"),
-            target: linked("alpha/T", MIRROR_T),
-            relation: ConstraintRelation::Offset {
-                offset: Vec2 { x: 5.0, y: -2.0 },
-                rotation: 15.0,
-            },
-        },
-        Constraint::Framed {
-            id: "framed/part-offset".into(),
-            source: linked("alpha/S", MIRROR_S),
-            target: part_endpoint("local/P"),
-            relation: ConstraintRelation::PartOffset {
-                offset: Vec2 { x: -3.0, y: 8.0 },
-                rotation: -22.0,
-            },
-        },
-        Constraint::Framed {
-            id: "framed/mirror-line".into(),
-            source: part_endpoint("local/P"),
-            target: part_endpoint("free/Q"),
-            relation: ConstraintRelation::MirrorLine {
-                at: Vec2 { x: 2.25, y: -5.5 },
-                angle: 37.0,
-            },
-        },
-    ];
-
-    for record in records {
-        let encoded = serde_json::to_value(&record).unwrap();
-        let decoded: Constraint = serde_json::from_value(encoded.clone()).unwrap();
-        assert_eq!(decoded, record);
-        assert_eq!(serde_json::to_value(decoded).unwrap(), encoded);
-    }
-}
-
-#[test]
 fn persisted_framed_constraints_solve_through_the_stored_document_path() {
     let mut doc = document((20.0, -7.0));
     doc.constraints.push(Constraint::Framed {

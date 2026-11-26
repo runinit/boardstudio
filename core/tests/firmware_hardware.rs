@@ -22,62 +22,153 @@ fn request() -> FirmwareRequest {
     }
 }
 
-#[test]
-fn firmware_request_remains_value_comparable_with_compact_module_snapshot() {
-    let request = request();
-    assert_eq!(request, request.clone());
+fn module(
+    id: &str,
+    name: &str,
+    host_instance_id: Option<&str>,
+    protocol: ModuleProtocol,
+    catalogue_row: Option<&str>,
+    rotary_profile: Option<boardstudio_core::model::RotaryProfile>,
+    gates: Vec<HardwareGate>,
+) -> FirmwareModuleQualification {
+    FirmwareModuleQualification {
+        id: id.into(),
+        name: name.into(),
+        host_instance_id: host_instance_id.map(str::to_owned),
+        protocol,
+        catalogue_row: catalogue_row.map(str::to_owned),
+        source: None,
+        rotary_profile,
+        gates,
+    }
 }
 
 #[test]
-fn unsupported_selected_module_blocks_firmware_with_its_qualification_reason() {
-    let mut request = request();
-    request.hardware = Some(FirmwareHardware {
+fn hardware_qualification_blocks_firmware_for_unqualified_or_unscoped_inputs() {
+    let left_instance = FirmwarePhysicalInstance {
+        id: "left".into(),
         board_id: "host".into(),
-        physical_instance_id: Some("left".into()),
-        modules: vec![FirmwareModuleQualification {
-            id: "trackball-left".into(),
-            name: "Trackball module".into(),
-            host_instance_id: Some("left".into()),
-            protocol: ModuleProtocol::Spi,
-            catalogue_row: None,
-            source: None,
-            rotary_profile: None,
-            gates: vec![HardwareGate {
-                output: HardwareOutput::Firmware,
-                code: "driver-unqualified".into(),
-                message: "Trackball firmware driver is not qualified".into(),
-            }],
-        }],
-        physical_instances: vec![FirmwarePhysicalInstance {
-            id: "left".into(),
-            board_id: "host".into(),
-        }],
-        module_findings: vec![],
-        embedded_circuit_ids: vec![],
-    });
-    let error = boardstudio_core::firmware::generate(&request).unwrap_err();
-    assert!(
-        error.contains("Trackball firmware driver is not qualified"),
-        "{error}"
+    };
+    let scoped = module(
+        "left-trackball",
+        "Left trackball",
+        Some("left"),
+        ModuleProtocol::PassThrough,
+        None,
+        None,
+        vec![],
     );
-}
+    let cases = [
+        (
+            "unqualified module gate",
+            FirmwareHardware {
+                board_id: "host".into(),
+                physical_instance_id: Some("left".into()),
+                modules: vec![module(
+                    "trackball-left",
+                    "Trackball module",
+                    Some("left"),
+                    ModuleProtocol::Spi,
+                    None,
+                    None,
+                    vec![HardwareGate {
+                        output: HardwareOutput::Firmware,
+                        code: "driver-unqualified".into(),
+                        message: "Trackball firmware driver is not qualified".into(),
+                    }],
+                )],
+                physical_instances: vec![left_instance.clone()],
+                module_findings: vec![],
+                embedded_circuit_ids: vec![],
+            },
+            "Trackball firmware driver is not qualified",
+        ),
+        (
+            "embedded circuit",
+            FirmwareHardware {
+                board_id: "host".into(),
+                physical_instance_id: None,
+                modules: vec![],
+                physical_instances: vec![],
+                module_findings: vec![],
+                embedded_circuit_ids: vec!["drv2605l-circuit".into()],
+            },
+            "Embedded module circuits require a qualified local firmware driver",
+        ),
+        (
+            "gpio rotary without explicit timing",
+            FirmwareHardware {
+                board_id: "host".into(),
+                physical_instance_id: None,
+                modules: vec![module(
+                    "vik-encoder",
+                    "VIK EC11",
+                    None,
+                    ModuleProtocol::Gpio,
+                    Some("ec11-evqwgd001"),
+                    Some(boardstudio_core::model::RotaryProfile {
+                        a: "gpio1".into(),
+                        b: "gpio2".into(),
+                        common: "gnd".into(),
+                        steps: None,
+                        triggers_per_rotation: None,
+                        driver: Some(boardstudio_core::model::EncoderDriver::Ec11),
+                    }),
+                    vec![],
+                )],
+                physical_instances: vec![],
+                module_findings: vec![],
+                embedded_circuit_ids: vec![],
+            },
+            "local ZMK driver support is not qualified",
+        ),
+        (
+            "invalid physical host instance",
+            FirmwareHardware {
+                board_id: "host".into(),
+                physical_instance_id: Some("missing".into()),
+                modules: vec![scoped.clone()],
+                physical_instances: vec![left_instance],
+                module_findings: vec![],
+                embedded_circuit_ids: vec![],
+            },
+            "physical host instance",
+        ),
+        (
+            "missing physical host instance",
+            FirmwareHardware {
+                board_id: "host".into(),
+                physical_instance_id: None,
+                modules: vec![scoped],
+                physical_instances: vec![],
+                module_findings: vec![],
+                embedded_circuit_ids: vec![],
+            },
+            "Select a physical host instance",
+        ),
+        (
+            "rust module connection finding",
+            FirmwareHardware {
+                board_id: "host".into(),
+                physical_instance_id: None,
+                modules: vec![],
+                physical_instances: vec![],
+                module_findings: vec![FirmwareModuleFinding {
+                    id: "module/trackball/host-role".into(),
+                    message: "Choose a host-side connector".into(),
+                }],
+                embedded_circuit_ids: vec![],
+            },
+            "Choose a host-side connector",
+        ),
+    ];
 
-#[test]
-fn unsupported_embedded_circuit_blocks_functional_firmware() {
-    let mut request = request();
-    request.hardware = Some(FirmwareHardware {
-        board_id: "host".into(),
-        physical_instance_id: None,
-        modules: vec![],
-        physical_instances: vec![],
-        module_findings: vec![],
-        embedded_circuit_ids: vec!["drv2605l-circuit".into()],
-    });
-    let error = boardstudio_core::firmware::generate(&request).unwrap_err();
-    assert!(
-        error.contains("Embedded module circuits require a qualified local firmware driver"),
-        "{error}"
-    );
+    for (label, hardware, expected) in cases {
+        let mut req = request();
+        req.hardware = Some(hardware);
+        let error = boardstudio_core::firmware::generate(&req).unwrap_err();
+        assert!(error.contains(expected), "{label}: {error}");
+    }
 }
 
 #[test]
@@ -86,16 +177,15 @@ fn scoped_module_validation_uses_the_selected_physical_host() {
     request.hardware = Some(FirmwareHardware {
         board_id: "host".into(),
         physical_instance_id: Some("left".into()),
-        modules: vec![FirmwareModuleQualification {
-            id: "right-trackball".into(),
-            name: "Right trackball".into(),
-            host_instance_id: Some("right".into()),
-            protocol: ModuleProtocol::Spi,
-            catalogue_row: None,
-            source: None,
-            rotary_profile: None,
-            gates: vec![],
-        }],
+        modules: vec![module(
+            "right-trackball",
+            "Right trackball",
+            Some("right"),
+            ModuleProtocol::Spi,
+            None,
+            None,
+            vec![],
+        )],
         physical_instances: vec![
             FirmwarePhysicalInstance {
                 id: "left".into(),
@@ -110,88 +200,4 @@ fn scoped_module_validation_uses_the_selected_physical_host() {
         embedded_circuit_ids: vec![],
     });
     assert!(boardstudio_core::firmware::generate(&request).is_ok());
-}
-
-#[test]
-fn gpio_module_without_explicit_rotary_timing_is_not_treated_as_supported() {
-    let mut request = request();
-    request.hardware = Some(FirmwareHardware {
-        board_id: "host".into(),
-        physical_instance_id: None,
-        modules: vec![FirmwareModuleQualification {
-            id: "vik-encoder".into(),
-            name: "VIK EC11".into(),
-            host_instance_id: None,
-            protocol: ModuleProtocol::Gpio,
-            catalogue_row: Some("ec11-evqwgd001".into()),
-            source: None,
-            rotary_profile: Some(boardstudio_core::model::RotaryProfile {
-                a: "gpio1".into(),
-                b: "gpio2".into(),
-                common: "gnd".into(),
-                steps: None,
-                triggers_per_rotation: None,
-                driver: Some(boardstudio_core::model::EncoderDriver::Ec11),
-            }),
-            gates: vec![],
-        }],
-        physical_instances: vec![],
-        module_findings: vec![],
-        embedded_circuit_ids: vec![],
-    });
-    let error = boardstudio_core::firmware::generate(&request).unwrap_err();
-    assert!(
-        error.contains("local ZMK driver support is not qualified"),
-        "{error}"
-    );
-}
-
-#[test]
-fn invalid_or_missing_physical_context_cannot_hide_scoped_modules() {
-    let scoped = FirmwareModuleQualification {
-        id: "left-trackball".into(),
-        name: "Left trackball".into(),
-        host_instance_id: Some("left".into()),
-        protocol: ModuleProtocol::PassThrough,
-        catalogue_row: None,
-        source: None,
-        rotary_profile: None,
-        gates: vec![],
-    };
-    let mut request = request();
-    request.hardware = Some(FirmwareHardware {
-        board_id: "host".into(),
-        physical_instance_id: Some("missing".into()),
-        modules: vec![scoped.clone()],
-        physical_instances: vec![FirmwarePhysicalInstance {
-            id: "left".into(),
-            board_id: "host".into(),
-        }],
-        module_findings: vec![],
-        embedded_circuit_ids: vec![],
-    });
-    let error = boardstudio_core::firmware::generate(&request).unwrap_err();
-    assert!(error.contains("physical host instance"), "{error}");
-
-    request.hardware.as_mut().unwrap().physical_instance_id = None;
-    let error = boardstudio_core::firmware::generate(&request).unwrap_err();
-    assert!(error.contains("Select a physical host instance"), "{error}");
-}
-
-#[test]
-fn rust_generated_module_connection_findings_block_functional_firmware() {
-    let mut request = request();
-    request.hardware = Some(FirmwareHardware {
-        board_id: "host".into(),
-        physical_instance_id: None,
-        modules: vec![],
-        physical_instances: vec![],
-        module_findings: vec![FirmwareModuleFinding {
-            id: "module/trackball/host-role".into(),
-            message: "Choose a host-side connector".into(),
-        }],
-        embedded_circuit_ids: vec![],
-    });
-    let error = boardstudio_core::firmware::generate(&request).unwrap_err();
-    assert!(error.contains("Choose a host-side connector"), "{error}");
 }

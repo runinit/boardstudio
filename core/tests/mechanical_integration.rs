@@ -439,15 +439,6 @@ fn cross_board_closure_document() -> ProjectDoc {
     document
 }
 
-/// One unpaired physical half that already carries an authored opening.
-fn document_with_an_opening() -> ProjectDoc {
-    let mut document = document();
-    let mut instance = mirror_instance("left", vec![mount("mount-1", 2.0, 3.0)]);
-    instance.mechanical.as_mut().unwrap().openings = Some(vec![opening_json("opening-1")]);
-    document.hardware = Some(hardware(vec![instance]));
-    document
-}
-
 /// Compares two points within floating-point tolerance.
 fn assert_close(actual: Vec2, expected: Vec2, label: &str) {
     assert!(

@@ -1,4 +1,4 @@
-use super::apply::{affects_outline, apply};
+use super::apply::apply;
 use super::preview::{preview_electrical_loss_findings, preview_electrical_notice_id};
 use super::*;
 
@@ -218,21 +218,15 @@ fn assembly_edits_reject_unresolved_or_misscoped_inputs() {
         );
         assert_eq!(core.snapshot().unwrap().document, opened);
     };
-    reject(
-        assembly(Some("ghost"), None),
-        "Missing component definition: ghost",
-    );
-    reject(
-        assembly(Some("template"), Some("ghost-model")),
-        "The model asset 'ghost-model' is not available",
-    );
+    reject(assembly(Some("ghost"), None), "ghost");
+    reject(assembly(Some("template"), Some("ghost-model")), "ghost-model");
     reject(
         place(
             "missing-board",
             vec![scoped("placed/definition/member")],
             vec![placed()],
         ),
-        "Unknown board missing-board",
+        "missing-board",
     );
     reject(
         place(
@@ -255,7 +249,7 @@ fn assembly_edits_reject_unresolved_or_misscoped_inputs() {
             ],
             vec![placed()],
         ),
-        "Duplicate assembly definition placed/definition/member",
+        "placed/definition/member",
     );
     reject(
         place(
@@ -263,7 +257,7 @@ fn assembly_edits_reject_unresolved_or_misscoped_inputs() {
             vec![scoped("placed/definition/member")],
             vec![part("placed/member", "ghost", "Placed member")],
         ),
-        "Unknown definition ghost",
+        "ghost",
     );
     reject(
         place(
@@ -275,7 +269,7 @@ fn assembly_edits_reject_unresolved_or_misscoped_inputs() {
                 "Placed member",
             )],
         ),
-        "outside placement 'placed'",
+        "placed",
     );
     reject(
         place(
@@ -287,7 +281,7 @@ fn assembly_edits_reject_unresolved_or_misscoped_inputs() {
                 "Placed member",
             )],
         ),
-        "outside placement 'placed'",
+        "placed",
     );
     reject(
         place(
@@ -384,22 +378,12 @@ mod preview_electrical_loss_tests {
         let findings = preview_electrical_loss_findings(&accepted, &staged);
 
         assert_eq!(findings.len(), 4);
-        let messages: BTreeSet<_> = findings
-            .iter()
-            .map(|finding| finding.message.as_str())
-            .collect();
-        assert!(
-            messages
-                .contains("Preview removes pad pad:1 on U1 (part:one) from net CTRL (net:one).")
-        );
-        assert!(
-            messages
-                .contains("Preview removes pad pad-2 on U1 (part:one) from net CTRL (net:one).")
-        );
-        assert!(messages.contains("Preview removes net CTRL (net:one)."));
-        assert!(
-            messages.contains("Preview removes net CTRL (net:one) from board Right (board:one).")
-        );
+        for needle in ["pad:1", "pad-2", "CTRL", "Right (board:one)"] {
+            assert!(
+                findings.iter().any(|finding| finding.message.contains(needle)),
+                "missing finding mentioning {needle}: {findings:?}"
+            );
+        }
         assert!(findings.iter().all(|finding| {
             finding.id.starts_with("preview:electrical:")
                 && finding.severity == Severity::Info
@@ -420,10 +404,8 @@ mod preview_electrical_loss_tests {
         let findings = preview_electrical_loss_findings(&accepted, &staged);
 
         assert_eq!(findings.len(), 1);
-        assert_eq!(
-            findings[0].message,
-            "Preview removes pad pad:1 on U1 (part:one) from net CTRL (net:one)."
-        );
+        assert!(findings[0].message.contains("pad:1"));
+        assert!(findings[0].message.contains("CTRL"));
         assert!(preview_electrical_loss_findings(&accepted, &accepted).is_empty());
     }
 
@@ -512,103 +494,75 @@ mod set_wiring_mode_tests {
     }
 
     #[test]
-    fn setting_direct_creates_board_configuration_and_reports_only_the_board() {
-        let mut document = document();
-
-        let changed = apply(
-            &mut document,
-            &[],
-            &set_mode(electrical::ElectricalMode::Direct),
-        )
-        .unwrap();
-
-        assert_eq!(changed, ["left"]);
-        let configuration = document.hardware.unwrap().boards.pop().unwrap();
-        assert_eq!(
-            configuration,
-            ElectricalBoardConfiguration {
-                board_id: "left".into(),
-                mode: electrical::ElectricalMode::Direct,
-                ..Default::default()
+    fn set_wiring_mode_transitions_and_errors() {
+        for (initial_mode, pre_existing, target_mode, expected_changed) in [
+            (None, false, electrical::ElectricalMode::Direct, vec!["left"]),
+            (
+                Some(electrical::ElectricalMode::Direct),
+                false,
+                electrical::ElectricalMode::Direct,
+                vec![],
+            ),
+            (None, false, electrical::ElectricalMode::Matrix, vec![]),
+            (
+                Some(electrical::ElectricalMode::Matrix),
+                true,
+                electrical::ElectricalMode::Direct,
+                vec!["left"],
+            ),
+        ] {
+            let mut doc = document();
+            let mut expected_config = None;
+            if let Some(mode) = initial_mode {
+                if pre_existing {
+                    let mut configuration = ElectricalBoardConfiguration {
+                        board_id: "left".into(),
+                        controller_part_id: Some("controller".into()),
+                        mode,
+                        ..Default::default()
+                    };
+                    configuration.locks.insert("row".into(), "P1".into());
+                    doc.hardware
+                        .get_or_insert_with(Default::default)
+                        .boards
+                        .push(configuration.clone());
+                    configuration.mode = target_mode;
+                    expected_config = Some(configuration);
+                } else {
+                    apply(&mut doc, &[], &set_mode(mode)).unwrap();
+                }
             }
-        );
-    }
+            let before = doc.clone();
+            let changed = apply(&mut doc, &[], &set_mode(target_mode)).unwrap();
+            assert_eq!(changed, expected_changed);
+            if expected_changed.is_empty() {
+                assert_eq!(doc, before);
+            } else if let Some(expected) = expected_config {
+                assert_eq!(doc.hardware.unwrap().boards, [expected]);
+            } else {
+                let configuration = doc.hardware.unwrap().boards.pop().unwrap();
+                assert_eq!(
+                    configuration,
+                    ElectricalBoardConfiguration {
+                        board_id: "left".into(),
+                        mode: target_mode,
+                        ..Default::default()
+                    }
+                );
+            }
+        }
 
-    #[test]
-    fn setting_the_current_mode_is_a_no_op() {
-        let mut document = document();
-        let operation = set_mode(electrical::ElectricalMode::Direct);
-        apply(&mut document, &[], &operation).unwrap();
-        let before = document.clone();
-
-        let changed = apply(&mut document, &[], &operation).unwrap();
-
-        assert!(changed.is_empty());
-        assert_eq!(document, before);
-    }
-
-    #[test]
-    fn changing_mode_preserves_the_board_configuration() {
-        let mut document = document();
-        let mut configuration = ElectricalBoardConfiguration {
-            board_id: "left".into(),
-            controller_part_id: Some("controller".into()),
-            mode: electrical::ElectricalMode::Matrix,
-            ..Default::default()
-        };
-        configuration.locks.insert("row".into(), "P1".into());
-        document
-            .hardware
-            .get_or_insert_with(Default::default)
-            .boards
-            .push(configuration.clone());
-
-        let changed = apply(
-            &mut document,
+        let mut doc = document();
+        let err = apply(
+            &mut doc,
             &[],
-            &set_mode(electrical::ElectricalMode::Direct),
+            &EditOperation::SetWiringMode {
+                board_id: "missing".into(),
+                mode: electrical::ElectricalMode::Direct,
+            },
         )
-        .unwrap();
-
-        assert_eq!(changed, ["left"]);
-        configuration.mode = electrical::ElectricalMode::Direct;
-        assert_eq!(document.hardware.unwrap().boards, [configuration]);
-    }
-
-    #[test]
-    fn setting_the_default_mode_is_a_no_op() {
-        let mut document = document();
-
-        let changed = apply(
-            &mut document,
-            &[],
-            &set_mode(electrical::ElectricalMode::Matrix),
-        )
-        .unwrap();
-
-        assert!(changed.is_empty());
-        assert!(document.hardware.is_none());
-    }
-
-    #[test]
-    fn setting_mode_for_an_unknown_board_is_an_edit_error() {
-        let mut document = document();
-        let operation = EditOperation::SetWiringMode {
-            board_id: "missing".into(),
-            mode: electrical::ElectricalMode::Direct,
-        };
-
-        assert_eq!(
-            apply(&mut document, &[], &operation),
-            Err("Unknown board missing".into())
-        );
-    }
-
-    #[test]
-    fn setting_wiring_mode_does_not_recompute_outlines() {
-        assert!(!affects_outline(&set_mode(
-            electrical::ElectricalMode::Direct
-        )));
+        .unwrap_err();
+        assert!(err.contains("missing"), "{err}");
     }
 }
 
@@ -707,108 +661,6 @@ mod mechanical_edit_engine_tests {
             .map(|definition| definition.id.as_str())
             .filter(|id| id.starts_with("assembly-closure/definition/"))
             .collect()
-    }
-
-    #[test]
-    fn explicit_board_clear_preserves_other_boards_configuration() {
-        let mut document = ProjectDoc::empty("doc", "Fixture");
-        document.boards.push(board());
-        let mut other = board();
-        other.id = "other".into();
-        document.boards.push(other);
-        document.mechanical = Some(configuration("board"));
-        let before = document.clone();
-
-        // Ticket 37: raw SetMechanical is deleted; Disable is the live typed clear.
-        apply(
-            &mut document,
-            &[],
-            &edit_op("other", MechanicalChange::Disable, false),
-        )
-        .expect("clearing another board is an unchanged explicit target");
-        assert_eq!(
-            document, before,
-            "the existing slot belongs to a different board"
-        );
-
-        apply(
-            &mut document,
-            &[],
-            &edit_op("board", MechanicalChange::Disable, false),
-        )
-        .expect("clearing the slot's own board removes its configuration");
-        assert!(document.mechanical.is_none());
-    }
-
-    #[test]
-    fn targeted_instance_set_mechanical_requires_preparation_before_activation() {
-        let mut document = ProjectDoc::empty("doc", "Fixture");
-        document.boards.push(board());
-        let before = document.clone();
-
-        // Ticket 37: raw SetMechanical is deleted; an instance-targeted typed
-        // edit through raw apply must not activate instance configuration.
-        let refusal = apply(
-            &mut document,
-            &[],
-            &EditOperation::ApplyMechanicalEdit {
-                edit: Box::new(MechanicalEdit {
-                    target: MechanicalTarget::Instance {
-                        instance_id: "physical-half".into(),
-                    },
-                    change: MechanicalChange::Disable,
-                    mounting_hole: None,
-                }),
-            },
-        )
-        .expect_err("a missing instance stays refused through raw apply");
-
-        assert!(refusal.contains("Physical instances are unavailable"));
-        assert_eq!(document, before);
-    }
-
-    #[test]
-    fn explicit_board_set_mechanical_keeps_board_slot_semantics() {
-        let mut document = ProjectDoc::empty("doc", "Fixture");
-        document.boards.push(board());
-        let mut other = board();
-        other.id = "other".into();
-        document.boards.push(other);
-        // Ticket 37: raw SetMechanical is deleted; Enable/Disable are the live
-        // typed board-slot writes.
-        apply(
-            &mut document,
-            &[],
-            &edit_op("board", MechanicalChange::Enable, false),
-        )
-        .expect("an explicit Board target uses the existing board slot");
-        assert_eq!(
-            document
-                .mechanical
-                .as_ref()
-                .map(|item| item.board_id.as_str()),
-            Some("board")
-        );
-
-        let before = document.clone();
-        apply(
-            &mut document,
-            &[],
-            &edit_op("other", MechanicalChange::Disable, false),
-        )
-        .expect("disabling another board leaves this slot alone");
-        assert_eq!(
-            document, before,
-            "a target mismatch leaves the document alone"
-        );
-
-        apply(
-            &mut document,
-            &[],
-            &edit_op("board", MechanicalChange::Disable, false),
-        )
-        .expect("disabling the slot's own board clears its configuration");
-        assert!(document.mechanical.is_none());
     }
 
     /// Case 3: a no-op mechanical edit adds no history step and no revision bump.

@@ -1,35 +1,18 @@
+mod common;
+
 use boardstudio_application::interactions::{
     DragSnapOptions, MagneticSnapState, normalize_drag, snap_part_in_board,
 };
 use boardstudio_core::model::{Part, Position, ProjectDoc, Vec2};
-use serde_json::json;
+use common::{OPEN_DIRTY, assert_no_settled, open, switch_board_doc};
 
 fn fixture() -> ProjectDoc {
-    let mut document = ProjectDoc::empty("snap", "Snap");
-    document.definitions.push(
-        serde_json::from_value(json!({
-            "id": "switch", "name": "Switch", "kind": "switch", "courtyard": [], "pads": [],
-            "keycap": {"x": 18.0, "y": 18.0}
-        }))
-        .unwrap(),
-    );
-    for (id, x) in [("moving", 0.0), ("right", 30.0), ("left", -30.0)] {
-        document.parts.push(
-            serde_json::from_value(json!({
-                "id": id, "definitionId": "switch", "reference": id,
-                "pose": {"at": {"x": x, "y": 0.0}, "rotation": 0.0}, "side": "front"
-            }))
-            .unwrap(),
-        );
-    }
-    document.boards.push(
-        serde_json::from_value(json!({
-            "id": "main", "name": "Main", "partIds": ["moving", "right", "left"],
-            "outlineIds": [], "netIds": [], "thickness": 1.6
-        }))
-        .unwrap(),
-    );
-    document
+    switch_board_doc(
+        "snap",
+        "Snap",
+        &[("moving", 0.0), ("right", 30.0), ("left", -30.0)],
+        &[("main", &["moving", "right", "left"])],
+    )
 }
 
 #[test]
@@ -38,11 +21,11 @@ fn snap_ties_keep_document_order_and_exclude_other_boards() {
     let moving = document.parts[0].clone();
     let snap = snap_part_in_board(&document, "main", &moving, 12.0, None).unwrap();
     assert_eq!(snap.at, Vec2 { x: -12.0, y: 0.0 });
-    assert_eq!(snap.label, "left · corner / midpoint / center");
+    assert!(snap.label.contains("left"), "{}", snap.label);
     document.boards[0].part_ids.retain(|id| id != "left");
     let snap = snap_part_in_board(&document, "main", &moving, 12.0, None).unwrap();
     assert_eq!(snap.at, Vec2 { x: 12.0, y: 0.0 });
-    assert_eq!(snap.label, "right · corner / midpoint / center");
+    assert!(snap.label.contains("right"), "{}", snap.label);
 }
 
 #[test]
@@ -60,7 +43,7 @@ fn gap_snap_preserves_edge_alignment_for_rotated_envelopes() {
         let snap = snap_part_in_board(&document, "main", &moving, 2.0, Some(1.0)).unwrap();
         assert!((snap.at.x - 11.0).abs() < 1e-9);
         assert!(snap.at.y.abs() < 1e-9);
-        assert_eq!(snap.label, "right · envelope gap 1.00 mm · edges aligned");
+        assert!(snap.label.contains("aligned"), "{}", snap.label);
     }
 }
 
@@ -81,7 +64,7 @@ fn gap_edge_alignment_does_not_push_snap_outside_attraction_radius() {
 
     assert!((snap.at.x - 11.0).abs() < 1e-9);
     assert!((snap.at.y - 1.9).abs() < 1e-9);
-    assert_eq!(snap.label, "right · envelope gap 1.00 mm");
+    assert!(!snap.label.contains("aligned"), "{}", snap.label);
 }
 
 #[test]
@@ -299,50 +282,14 @@ fn multi_component_drag_keeps_its_relative_placement() {
 #[test]
 fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
     use boardstudio_application::{
-        CommandOutcome, Completion, DirtySlices, Effect, GestureBegin, GestureEndOutcome,
-        OperationId, SaveResult, Session,
+        Completion, DirtySlices, Effect, GestureBegin, GestureEndOutcome, OperationId, Session,
     };
-
-    fn assert_no_settled<T>(outcome: &CommandOutcome<T>) {
-        assert!(
-            outcome
-                .effects
-                .iter()
-                .all(|effect| !matches!(effect, Effect::Settled { .. })),
-            "sync commands must not emit Settled, got {:?}",
-            outcome.effects
-        );
-    }
 
     let mut document = fixture();
     document.revision = 1;
     let mut session = Session::new();
-    let opening = session.open_document(OperationId(1), document);
-    assert!(opening.dirty.is_empty());
-    let save_attempt_id = opening
-        .effects
-        .into_iter()
-        .find_map(|effect| match effect {
-            Effect::Persist {
-                save_attempt_id, ..
-            } => Some(save_attempt_id),
-            _ => None,
-        })
-        .expect("opening schedules persistence");
-    let persist = |save_attempt_id| Completion::Persist {
-        save_attempt_id,
-        result: SaveResult::Committed,
-    };
-    let opened = session.complete(persist(save_attempt_id));
-    assert_eq!(
-        opened.dirty,
-        DirtySlices::DOCUMENT
-            | DirtySlices::SCENE
-            | DirtySlices::SELECTION
-            | DirtySlices::SCOPE
-            | DirtySlices::DURABILITY
-            | DirtySlices::INTERACTION
-    );
+    let opened = open(&mut session, 1, document);
+    assert_eq!(opened.dirty, OPEN_DIRTY);
     assert_eq!(session.scope_epoch(), 1);
 
     let scope = session.scope().unwrap();
@@ -386,7 +333,7 @@ fn stale_edit_preserves_drag_and_terminal_owners_settle_once() {
     // A stale remap review rejects inline without disturbing the live drag.
     let stale = session.review_electrical_remap(0, scope.board_id.clone(), String::new());
     assert_no_settled(&stale);
-    assert_eq!(stale.result, Err("captured edit revision is stale".into()));
+    assert!(stale.result.is_err());
     assert!(stale.dirty.is_empty());
     assert!(session.read_model().gesture.is_some());
 

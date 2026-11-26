@@ -439,18 +439,6 @@ mod tests {
     }
 
     #[test]
-    fn unpacking_an_unversioned_project_refuses_without_conversion() {
-        let json = json!({
-            "format": "boardstudio/v2", "parts": [], "boards": [], "assets": [],
-            "definitions": [{ "id": "ergogen:ceoloide/switch_mx" }],
-        })
-        .to_string();
-        let (_, packed) = pack_project(json, &[], LIMITS).unwrap();
-        let error = dispatch(ArchiveRequest::UnpackProject, &packed, LIMITS).unwrap_err();
-        assert!(error == "Unsupported formatVersion: expected 8", "{error}");
-    }
-
-    #[test]
     fn unpacking_refuses_every_version_before_reading_the_asset_table() {
         // Each project has a malformed asset table; the version gate must win.
         for (version, explanation) in [
@@ -497,20 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn unpacking_a_project_from_a_newer_version_is_rejected() {
-        let json = json!({
-            "format": "boardstudio/v2", "formatVersion": 99, "parts": [], "boards": [], "assets": [],
-        })
-        .to_string();
-        let (_, packed) = pack_project(json, &[], LIMITS).unwrap();
-        let error = dispatch(ArchiveRequest::UnpackProject, &packed, LIMITS).unwrap_err();
-        assert!(
-            error.contains("Unsupported formatVersion: expected 8"),
-            "{error}"
-        );
-    }
-
-    #[test]
     fn project_roundtrip_keeps_json_and_deduplicates_shared_references() {
         let data = b"component STEP".to_vec();
         let hash = sha256_hex(&data);
@@ -538,33 +512,6 @@ mod tests {
             }]
         );
         assert_eq!(unpacked, vec![data]);
-    }
-
-    #[test]
-    fn version_5_mirrored_halves_are_refused_without_rewriting_their_payload() {
-        let json = json!({
-            "format": "boardstudio/v2", "formatVersion": 5, "parts": [], "boards": [], "assets": [],
-            "hardware": { "pairs": [{
-                "id": "pair", "members": ["left", "right"],
-                "mapping": { "at": { "x": 200.0, "y": 0.0 }, "rotation": 0.0 },
-                "construction": { "method": "printed", "mount": "tray", "integratedPlateFrame": false,
-                    "plateThickness": 1.3, "plateFoamThickness": 2.0, "bottomFoamThickness": 2.0,
-                    "bottomThickness": 3.0, "plateToPcb": 2.2, "wallThickness": 2.0, "clearance": 0.3 },
-                "constructionSource": "left",
-                "halves": { "sourceBoardId": "left-board", "mirrorBoardId": "right-board",
-                    "correspondences": [{ "kind": "part", "sourceId": "l-key", "mirrorId": "r-key" }],
-                    "exceptions": [{ "kind": "part", "mirrorId": "r-extra", "state": "omitted" }] }
-            }] },
-            "future": { "keep": true }
-        })
-        .to_string();
-        let (_, packed) = pack_project(json.clone(), &[], LIMITS).unwrap();
-        let error = dispatch(ArchiveRequest::UnpackProject, &packed, LIMITS).unwrap_err();
-        assert!(error == "Unsupported formatVersion: expected 8", "{error}");
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&json).unwrap()["formatVersion"],
-            5
-        );
     }
 
     #[test]

@@ -812,3 +812,115 @@ pub fn check_anchored_frame_change(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remap_and_shift_compacted_detaches_removed_slot_and_shifts_survivors() {
+        let mut doc = ProjectDoc::empty("anchors", "Anchors");
+        doc.definitions.push(PartDefinition {
+            id: "switch".into(),
+            name: "Switch".into(),
+            kind: PartKind::Switch,
+            hardware_profile: None,
+            input_profile: None,
+            mechanical_profile: None,
+            keycap: None,
+            envelope_source: None,
+            kicad_source: None,
+            terminals: Default::default(),
+            matrix_terminals: None,
+            envelope_notice: None,
+            courtyard: vec![],
+            pads: vec![],
+            models: None,
+            generator: None,
+        });
+        doc.boards.push(Board {
+            id: "board".into(),
+            name: "Board".into(),
+            outline_ids: vec![],
+            part_ids: vec![],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
+        let main = Matrix {
+            id: "main".into(),
+            name: None,
+            rows: 1,
+            columns: 3,
+            pitch: Vec2 { x: 19.0, y: 19.0 },
+            origin: Vec2::default(),
+            definition_id: "switch".into(),
+            part_ids: vec![],
+            board_id: Some("board".into()),
+            mirror: None,
+            rotation: None,
+            edge_gap: None,
+            diode_direction: None,
+            row_layout: vec![],
+            column_layout: vec![],
+            anchor: None,
+            cells: vec![],
+        };
+        doc.layouts.push(Layout {
+            id: "layout".into(),
+            name: "Layout".into(),
+            board_id: "board".into(),
+            matrix_ids: vec!["main".into()],
+            part_ids: vec![],
+            mirror_link: None,
+        });
+        super::super::set_matrix(&mut doc, &main).unwrap();
+
+        add(
+            &mut doc,
+            "on_removed",
+            &MatrixAnchor {
+                matrix_id: "main".into(),
+                row: 0,
+                column: 1,
+                follow: Follow::default(),
+                aggregate: None,
+            },
+        )
+        .unwrap();
+        add(
+            &mut doc,
+            "on_survivor",
+            &MatrixAnchor {
+                matrix_id: "main".into(),
+                row: 0,
+                column: 2,
+                follow: Follow::default(),
+                aggregate: None,
+            },
+        )
+        .unwrap();
+
+        remap_compacted(&mut doc, &["main".into()], 1, false).unwrap();
+        assert!(doc.matrices.iter().find(|m| m.id == "on_removed").unwrap().anchor.is_none());
+        assert!(doc.matrices.iter().find(|m| m.id == "on_survivor").unwrap().anchor.is_some());
+
+        // Shrink main to 2 columns and shift anchors past removed column 1.
+        let mut shrunk = doc.matrices[0].clone();
+        shrunk.columns = 2;
+        super::super::set_matrix(&mut doc, &shrunk).unwrap();
+        shift_compacted(&mut doc, &["main".into()], 1, false).unwrap();
+        assert_eq!(
+            doc.matrices
+                .iter()
+                .find(|m| m.id == "on_survivor")
+                .unwrap()
+                .anchor
+                .as_ref()
+                .unwrap()
+                .column,
+            1
+        );
+    }
+}

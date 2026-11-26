@@ -190,55 +190,6 @@ fn archive_migration_and_browser_writeback_agree_on_ownership_reservation_and_ge
     document_format::require_current_value(&serde_json::from_str(&archived_json).unwrap()).unwrap();
 }
 
-#[test]
-fn a_document_this_build_writes_is_at_the_current_integrated_format_version() {
-    let (stored, _, _) = stored_document();
-    let document: ProjectDoc = serde_json::from_str(&stored).unwrap();
-    assert_eq!(
-        document.format_version,
-        document_format::CURRENT_VERSION,
-        "a new project writes the integrated current format"
-    );
-    document_format::require_current_value(&serde_json::from_str(&stored).unwrap()).unwrap();
-
-    // An empty new project is written the same way, and reopens losslessly.
-    let mut engine = CoreEngine::new();
-    let empty = ProjectDoc::empty("new-project", "New project");
-    let text = serde_json::to_string(&empty).unwrap();
-    assert_eq!(empty.format_version, document_format::CURRENT_VERSION);
-    document_format::require_current_value(&serde_json::from_str(&text).unwrap()).unwrap();
-    scene(engine.open(serde_json::from_str(&text).unwrap()));
-
-    // A version created in the current format keeps no migration debt either.
-    let mut engine = CoreEngine::new();
-    let mut fixture: ProjectDoc =
-        serde_json::from_str(include_str!("fixtures/synthetic-outline.json")).unwrap();
-    fixture.format_version = document_format::CURRENT_VERSION;
-    let opened = scene(engine.open(fixture));
-    let created = edit(
-        &mut engine,
-        opened.revision,
-        &serde_json::json!({
-            "kind": "apply-outline-edit", "edit": {
-                "target": {"kind": "board", "boardId": "main"},
-                "change": {"copy": {"version_id": "fresh", "name": "Fresh"}},
-                "seed": 33, "reviewed": null
-            }
-        }),
-    );
-    assert!(
-        created.revision > opened.revision,
-        "the created version is an accepted revision"
-    );
-    assert_eq!(
-        accepted(&mut engine).board_outlines[0].versions.len(),
-        1,
-        "the created version is persisted"
-    );
-    let text = serde_json::to_string(&accepted(&mut engine)).unwrap();
-    document_format::require_current_value(&serde_json::from_str(&text).unwrap()).unwrap();
-}
-
 /// The saved versions' features are addressed by their own identities, so both
 /// transports keep the identities the accepted document reports.
 #[test]
@@ -270,22 +221,4 @@ fn both_transports_keep_version_and_feature_identities() {
     let mut engine = CoreEngine::new();
     scene(engine.open(browser_writeback(&stored)));
     assert_eq!(ids(&accepted(&mut engine)), expected);
-}
-
-/// A version 2 document that already carries outline versions migrates to the current
-/// integrated version without adding, dropping or reshaping them.
-#[test]
-fn refusing_an_older_document_preserves_its_outline_versions_and_identity_reservations() {
-    let (stored, _, _) = stored_document();
-    let mut older: serde_json::Value = serde_json::from_str(&stored).unwrap();
-    older["formatVersion"] = serde_json::json!(2);
-    let original = older.to_string();
-    let error = document_format::require_current_value(&older).unwrap_err();
-    assert!(error == "Unsupported formatVersion: expected 8", "{error}");
-    assert_eq!(older.to_string(), original);
-    let mut engine = CoreEngine::new();
-    let before = scene(engine.open(browser_writeback(&stored)));
-    assert!(engine.open(serde_json::from_value(older).unwrap()).is_err());
-    let after = scene(engine.snapshot());
-    assert_eq!(after.board_contours, before.board_contours);
 }

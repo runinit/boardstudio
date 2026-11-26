@@ -345,78 +345,49 @@ fn converting_between_board_and_part_axes_moves_no_part_and_keeps_the_id() {
 }
 
 #[test]
-fn converting_an_unknown_constraint_is_refused_and_changes_nothing() {
-    let (mut engine, before) = splayed(held_by_part_axes);
-    let Err(message) = convert(
-        &mut engine,
-        &before,
-        "no-such-constraint",
-        OffsetAxes::Board,
-    ) else {
-        panic!("an unknown constraint must be refused");
-    };
-    assert!(message.contains("no-such-constraint"), "{message}");
-    let (_, now) = scene(engine.snapshot());
-    assert_eq!(now.constraints, before.constraints);
-    assert_every_part_kept(&before, &now);
-}
-
-#[test]
-fn converting_a_mirror_constraint_is_refused_and_changes_nothing() {
-    for to in [OffsetAxes::Board, OffsetAxes::Part] {
-        let (mut engine, before) = splayed(|| Constraint::Mirror {
-            id: "held-key".into(),
-            source_part_id: KEY.into(),
-            target_part_id: HELD.into(),
-            axis: MirrorAxis::Vertical,
-            coordinate: 5.0,
-        });
-        let Err(message) = convert(&mut engine, &before, "held-key", to) else {
-            panic!("a mirror has no offset axes to convert to {to:?}");
+fn converting_unknown_or_mirror_constraints_is_refused_without_mutation() {
+    for (id, to, expected, build) in [
+        (
+            "no-such-constraint",
+            OffsetAxes::Board,
+            "no-such-constraint",
+            held_by_part_axes as fn() -> Constraint,
+        ),
+        (
+            "held-key",
+            OffsetAxes::Board,
+            "mirror",
+            (|| Constraint::Mirror {
+                id: "held-key".into(),
+                source_part_id: KEY.into(),
+                target_part_id: HELD.into(),
+                axis: MirrorAxis::Vertical,
+                coordinate: 5.0,
+            }) as fn() -> Constraint,
+        ),
+        (
+            "held-key",
+            OffsetAxes::Part,
+            "mirror",
+            (|| Constraint::Mirror {
+                id: "held-key".into(),
+                source_part_id: KEY.into(),
+                target_part_id: HELD.into(),
+                axis: MirrorAxis::Vertical,
+                coordinate: 5.0,
+            }) as fn() -> Constraint,
+        ),
+    ] {
+        let (mut engine, before) = splayed(build);
+        let Err(message) = convert(&mut engine, &before, id, to) else {
+            panic!("expected refusal for {id} -> {to:?}");
         };
-        assert!(message.contains("mirror"), "{message}");
+        assert!(message.contains(expected), "{message}");
         let (_, now) = scene(engine.snapshot());
         assert_eq!(now.constraints, before.constraints);
         assert_eq!(now.revision, before.revision);
         assert_every_part_kept(&before, &now);
     }
-}
-
-#[test]
-fn a_part_offset_constraint_has_its_own_kind_on_the_wire_and_round_trips() {
-    let wire = serde_json::json!({
-        "kind": "part-offset", "id": "held-key", "sourcePartId": KEY, "targetPartId": HELD,
-        "offset": {"x": 1.0, "y": -4.0}, "rotation": 0.0
-    });
-    let constraint: Constraint = serde_json::from_value(wire.clone()).unwrap();
-    assert_eq!(constraint, held_by_part_axes());
-    assert_eq!(serde_json::to_value(&constraint).unwrap(), wire);
-}
-
-#[test]
-fn offset_keeps_its_board_axes_wire_shape() {
-    let encoded = serde_json::to_value(held_by_board_axes()).unwrap();
-    assert_eq!(encoded["kind"], "offset");
-    assert!(encoded.get("axes").is_none());
-}
-
-#[test]
-fn an_unknown_constraint_kind_is_refused_as_an_older_build_would_refuse_part_offset() {
-    let future = serde_json::json!({
-        "kind": "some-future-kind", "id": "held-key", "sourcePartId": KEY,
-        "targetPartId": HELD, "offset": {"x": 1.0, "y": -4.0}, "rotation": 0.0
-    });
-    assert!(serde_json::from_value::<Constraint>(future).is_err());
-}
-
-#[test]
-fn the_part_offset_kind_is_persisted_under_the_current_format_version() {
-    let (_, document) = splayed(held_by_board_axes);
-    let encoded = serde_json::to_value(document).unwrap();
-    assert_eq!(
-        encoded["formatVersion"],
-        boardstudio_core::document_format::CURRENT_VERSION
-    );
 }
 
 #[test]

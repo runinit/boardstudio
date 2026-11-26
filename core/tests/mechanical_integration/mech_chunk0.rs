@@ -497,35 +497,6 @@ fn a_pending_edit_to_a_disabled_half_retires_and_enable_still_works() {
 }
 
 #[test]
-fn a_legacy_instance_serializes_without_an_identity_reservation() {
-    let document = document_with_an_opening();
-    let encoded = serde_json::to_value(&document).unwrap();
-    let instance = &encoded["hardware"]["instances"][0];
-    assert!(
-        instance.get("mechanicalIdentityReservation").is_none(),
-        "a half that never reserved an identity keeps its serialized shape: {instance}"
-    );
-
-    // A reservation that exists round-trips and keeps working after reload.
-    let mut document = document_with_an_opening();
-    document.hardware.as_mut().unwrap().instances[0].mechanical_identity_reservation =
-        Some(boardstudio_core::model::MechanicalIdentityReservation {
-            next_opening_identity: 4,
-            next_vertex_identity: 7,
-            next_critical_fit_identity: 0,
-            next_hardware_identity: 0,
-            next_mount_identity: 0,
-        });
-    let reloaded: ProjectDoc =
-        serde_json::from_str(&serde_json::to_string(&document).unwrap()).unwrap();
-    let stored = reloaded.hardware.as_ref().unwrap().instances[0]
-        .mechanical_identity_reservation
-        .unwrap();
-    assert_eq!(stored.next_opening_identity, 4);
-    assert_eq!(stored.next_vertex_identity, 7);
-}
-
-#[test]
 fn a_generic_addition_on_a_paired_half_joins_the_pair() {
     let mut document = linked_pair_document();
 

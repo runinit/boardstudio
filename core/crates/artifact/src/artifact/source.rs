@@ -1014,14 +1014,14 @@ mod tests {
     }
 
     #[test]
-    fn backside_reflection_negates_legacy_arc_sweep() {
-        let source = "(footprint \"A\" (layer \"F.Cu\") (fp_arc (start 0 0) (end 2 0) (angle 90) (layer \"F.SilkS\") (width 0.15)))";
+    fn backside_reflection_negates_legacy_arc_sweeps() {
         let mut front = patch(Side::Front);
         front.placement = Some(crate::model::Pose2 {
             at: Vec2 { x: 0.0, y: 0.0 },
             rotation: 0.0,
         });
-        let front_output = patch_footprint(source, &front).unwrap();
+        let graphic = "(footprint \"A\" (layer \"F.Cu\") (fp_arc (start 0 0) (end 2 0) (angle 90) (layer \"F.SilkS\") (width 0.15)))";
+        let front_output = patch_footprint(graphic, &front).unwrap();
         assert!(front_output.contains("(start 2 0)"), "{front_output}");
         assert!(
             front_output.contains("(mid 1.414214 1.414214)"),
@@ -1029,25 +1029,19 @@ mod tests {
         );
         assert!(front_output.contains("(end 0 2)"), "{front_output}");
 
-        let mut options = patch(Side::Back);
-        options.placement = None;
-        let output = patch_footprint(source, &options).unwrap();
-        assert!(output.contains("(start 2 0)"), "{output}");
-        assert!(output.contains("(mid 1.414214 -1.414214)"), "{output}");
-        assert!(output.contains("(end 0 -2)"), "{output}");
-        assert!(!output.contains("(angle "), "{output}");
-    }
-
-    #[test]
-    fn backside_reflection_negates_legacy_custom_pad_arc_sweep() {
-        let source = "(footprint \"A\" (layer \"F.Cu\") (pad \"1\" smd custom (at 0 0) (size 2 2) (layers \"F.Cu\") (primitives (gr_arc (start 0 0) (end 2 0) (angle 90) (width 0.1)))))";
-        let mut options = patch(Side::Back);
-        options.placement = None;
-        let output = patch_footprint(source, &options).unwrap();
-        assert!(output.contains("(start 2 0)"), "{output}");
-        assert!(output.contains("(mid 1.414214 -1.414214)"), "{output}");
-        assert!(output.contains("(end 0 -2)"), "{output}");
-        assert!(!output.contains("(angle "), "{output}");
+        let custom_pad = "(footprint \"A\" (layer \"F.Cu\") (pad \"1\" smd custom (at 0 0) (size 2 2) (layers \"F.Cu\") (primitives (gr_arc (start 0 0) (end 2 0) (angle 90) (width 0.1)))))";
+        for (label, source) in [("graphic", graphic), ("custom-pad", custom_pad)] {
+            let mut options = patch(Side::Back);
+            options.placement = None;
+            let output = patch_footprint(source, &options).unwrap();
+            assert!(output.contains("(start 2 0)"), "{label}: {output}");
+            assert!(
+                output.contains("(mid 1.414214 -1.414214)"),
+                "{label}: {output}"
+            );
+            assert!(output.contains("(end 0 -2)"), "{label}: {output}");
+            assert!(!output.contains("(angle "), "{label}: {output}");
+        }
     }
 
     #[test]

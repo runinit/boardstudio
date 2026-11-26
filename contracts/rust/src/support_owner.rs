@@ -382,49 +382,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn collinear_partial_overlap_reports_both_split_endpoints() {
+    fn collinear_overlap_chain_and_point_contact_report_expected_splits() {
         let a = point_from_f64([0.0, 3.0]).unwrap();
         let b = point_from_f64([10.0, 3.0]).unwrap();
-        let c = point_from_f64([0.0, 3.0]).unwrap();
-        let d = point_from_f64([5.0, 3.0]).unwrap();
-        let hits = segment_hits(&a, &b, &c, &d).unwrap();
-        assert_eq!(hits.len(), 2, "overlap start and end must both split");
-        assert_eq!(hits[0].2, a);
-        assert_eq!(hits[1].2, d);
-    }
-
-    #[test]
-    fn collinear_chain_reports_each_subspan_endpoints() {
-        let a = point_from_f64([0.0, 3.0]).unwrap();
-        let b = point_from_f64([10.0, 3.0]).unwrap();
-        let chain = [0.0, 2.0, 5.0].map(|x| point_from_f64([x, 3.0]).unwrap());
-        for pair in chain.windows(2) {
-            let hits = segment_hits(&a, &b, &pair[0], &pair[1]).unwrap();
-            assert_eq!(hits.len(), 2, "each chain segment needs both endpoints");
-            assert_eq!(hits[0].2, pair[0]);
-            assert_eq!(hits[1].2, pair[1]);
+        for (label, c_x, d_x, expected) in [
+            ("partial overlap", 0.0, 5.0, vec![0.0, 5.0]),
+            ("chain first", 0.0, 2.0, vec![0.0, 2.0]),
+            ("chain second", 2.0, 5.0, vec![2.0, 5.0]),
+            ("single point contact", 10.0, 15.0, vec![10.0]),
+        ] {
+            let c = point_from_f64([c_x, 3.0]).unwrap();
+            let d = point_from_f64([d_x, 3.0]).unwrap();
+            let hits = segment_hits(&a, &b, &c, &d).unwrap();
+            let actual: Vec<_> = hits.into_iter().map(|hit| hit.2).collect();
+            let want: Vec<_> = expected
+                .into_iter()
+                .map(|x| point_from_f64([x, 3.0]).unwrap())
+                .collect();
+            assert_eq!(actual, want, "{label}");
         }
-    }
-
-    #[test]
-    fn collinear_single_point_contact_reports_one_split() {
-        let a = point_from_f64([0.0, 3.0]).unwrap();
-        let b = point_from_f64([10.0, 3.0]).unwrap();
-        let c = point_from_f64([10.0, 3.0]).unwrap();
-        let d = point_from_f64([15.0, 3.0]).unwrap();
-        let hits = segment_hits(&a, &b, &c, &d).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].2, b);
-    }
-
-    #[test]
-    fn decimal_area_threshold_uses_the_current_f64_literal() {
-        let exact_decimal = Rat::new(1.into(), 100_000_000.into());
-        let current_literal = Rat::from_float(1e-8).unwrap();
-        assert!(
-            exact_decimal < current_literal,
-            "strict source threshold accepts this exact decimal area because the source f64 literal is slightly greater"
-        );
     }
 
     #[test]

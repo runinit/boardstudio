@@ -2,63 +2,8 @@
 //! the same precedence the solver uses: explicit constraint, authored pose, then
 //! follow the key.
 use crate::support::fixture::{self, part_at as at, part_pose as pose};
-use crate::support::session::{commit_edit, open_engine};
-use boardstudio_core::{CoreEngine, model::*};
-
-fn cell(assemblies: Vec<MatrixAssembly>) -> MatrixCell {
-    MatrixCell {
-        assemblies,
-        ..fixture::cell(0, 0)
-    }
-}
-
-fn assembly(id: &str, definition: &str, x: f64, y: f64) -> MatrixAssembly {
-    MatrixAssembly {
-        id: id.into(),
-        definition_id: definition.into(),
-        offset: Vec2 { x, y },
-        rotation: None,
-        side: None,
-    }
-}
-
-fn companion_part() -> Part {
-    fixture::part("anchor", "switch", "ANCHOR")
-}
-
-fn companion_fixture() -> (CoreEngine, SceneDelta, ProjectDoc) {
-    let mut doc = ProjectDoc::empty("companions", "Companions");
-    doc.definitions = fixture::companion_definitions();
-    doc.parts.push(companion_part());
-    let (mut engine, _, doc) = open_engine(doc);
-    let mut matrix = fixture::matrix("main", 1, 1);
-    matrix.cells = vec![cell(vec![
-        assembly("diode", "diode", 2.0, 5.0),
-        assembly("led", "led", -3.0, 6.0),
-        assembly("sensor", "sensor", 1.0, -4.0),
-    ])];
-    let (_, mut doc) = commit_edit(&mut engine, &doc, fixture::set_matrix(matrix));
-    doc.constraints.push(Constraint::Offset {
-        id: "sensor-anchor".into(),
-        source_part_id: "anchor".into(),
-        target_part_id: companion("main", 0, 0, "sensor"),
-        offset: Vec2 { x: 1.0, y: -4.0 },
-        rotation: 0.0,
-    });
-    let (mut engine, _, doc) = open_engine(doc);
-    // Author the LED away from its generated offset.
-    let (scene, doc) = commit_edit(
-        &mut engine,
-        &doc,
-        EditOperation::MoveParts {
-            positions: vec![Position {
-                id: companion("main", 0, 0, "led"),
-                at: Vec2 { x: -10.0, y: 8.0 },
-            }],
-        },
-    );
-    (engine, scene, doc)
-}
+use crate::support::session::{builders::companion_fixture, commit_edit, open_engine};
+use boardstudio_core::model::*;
 
 fn member(matrix: &str, row: u32, column: u32) -> String {
     format!("matrix/{matrix}/r{row}c{column}")
