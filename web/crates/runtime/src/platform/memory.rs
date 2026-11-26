@@ -54,6 +54,41 @@ pub async fn sleep(_ms: u32) {
     YieldOnce(false).await;
 }
 
+thread_local! {
+    static TASKS: RefCell<Vec<Pin<Box<dyn Future<Output = ()>>>>> = RefCell::default();
+}
+
+/// Queue a detached future for UI hooks whose work must observe unmount
+/// itself; native `VirtualDom` lifecycle tests drive it with [`poll_detached`].
+pub fn spawn_detached(task: impl Future<Output = ()> + 'static) {
+    TASKS.with_borrow_mut(|tasks| tasks.push(Box::pin(task)));
+}
+
+/// Drive every detached future until it pends, mirroring the browser microtask queue.
+#[cfg(any(test, feature = "test-support"))]
+pub fn poll_detached() {
+    use std::task::Waker;
+    TASKS.with_borrow_mut(|tasks| {
+        tasks.retain_mut(|task| {
+            task.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        });
+    });
+}
+
+/// Number of detached futures still pending on the shared queue.
+#[cfg(any(test, feature = "test-support"))]
+pub fn pending_detached() -> usize {
+    TASKS.with_borrow(|tasks| tasks.len())
+}
+
+/// Drop every queued detached future without polling it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn clear_detached() {
+    TASKS.with_borrow_mut(Vec::clear);
+}
+
 /// Native save token; content-derived in the browser, a nonce in memory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StorageToken(String);
@@ -244,6 +279,35 @@ impl DocumentStore {
 
     pub async fn list_documents(&self) -> Result<Vec<ProjectDoc>, PersistError> {
         Ok(self.inner.borrow().documents.values().cloned().collect())
+    }
+
+    /// Library listing mirror: the memory store only holds decoded documents,
+    /// so the unreadable side is always empty.
+    pub async fn list_projects(
+        &self,
+    ) -> Result<boardstudio_web_host::project_listing::ProjectListing, PersistError> {
+        use boardstudio_web_host::project_listing::ProjectListing;
+        Ok(ProjectListing {
+            documents: self.list_documents().await?,
+            unreadable: Vec::new(),
+        })
+    }
+
+    /// Unreadable-record deletion mirror; unreachable because [`Self::list_projects`]
+    /// never reports unreadable records.
+    pub async fn delete_unreadable_by_key(
+        &self,
+        _record: &boardstudio_web_host::project_listing::UnreadableProject,
+    ) -> Result<(), PersistError> {
+        Ok(())
+    }
+
+    /// Raw-record read mirror; always absent for the same reason.
+    pub async fn raw_project(
+        &self,
+        _key: &boardstudio_web_host::project_listing::RawProjectKey,
+    ) -> Result<Option<(String, StorageToken)>, PersistError> {
+        Ok(None)
     }
 
     pub async fn load_asset(&self, sha256: String) -> Result<Option<Vec<u8>>, PersistError> {

@@ -1,16 +1,12 @@
 //! Shared view toolbar helper for Keymap and Keycaps workspaces.
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_model::{AppStore, state::LayoutOwnerIdentity};
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_shared::{
     design_view_toolbar::DesignViewToolbar,
     workbench_actions::{design_consumer_view_mode_handler, toggle_footprints},
 };
-#[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
 
 /// Shared Keymap/Keycaps view toolbar with contextual inspector jump buttons and 2D/3D toggle.
-#[cfg(target_arch = "wasm32")]
 pub fn design_toolbar(
     store: AppStore,
     owner: LayoutOwnerIdentity,

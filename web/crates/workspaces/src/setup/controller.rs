@@ -4,20 +4,14 @@ use boardstudio_web_ui_model::{
     setup_guide::{SetupGuidePreferences, SetupGuideStage},
 };
 
-#[cfg(target_arch = "wasm32")]
 use super::guide_ui::{
     ProjectSetupGuide, SetupHardwarePreview, activate_stage, focus_settings, read_preferences,
     reveal_panels, write_preferences,
 };
-#[cfg(target_arch = "wasm32")]
 use super::project_name::{SetupProjectNameEdit, use_setup_project_name};
-#[cfg(target_arch = "wasm32")]
 use boardstudio_application::{EditResolver, Resolution, SelectionMode, SessionEpoch};
-#[cfg(target_arch = "wasm32")]
 use boardstudio_core_mechanical::electrical::materialize;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_model::model::EditOperation;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_model::{
     selection::SelectionAdapter,
     setup_guide::{GuideReveal, SetupGuidePreferencesSignal, SetupWiringError, stage_readiness},
@@ -25,8 +19,8 @@ use boardstudio_web_ui_model::{
     use_app_store,
     wiring::PcbWiringResolution,
 };
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_shared::{
+    dom,
     panels::WorkspacePanelSettings,
     pcb_wiring::SharedPcbWiring,
     ui::{
@@ -35,14 +29,8 @@ use boardstudio_web_ui_shared::{
     },
     workspace_chrome::ChromeGuideSlots,
 };
-#[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
-#[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::JsCast;
-#[cfg(target_arch = "wasm32")]
-use web_sys::HtmlElement;
 
 /// Filter persisted Setup Guide preferences against the active project, workspace,
 /// and transient overlay flags. Pure helper compiled natively for unit tests.
@@ -61,7 +49,6 @@ pub fn active_guide_preferences(
     })
 }
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone)]
 pub struct SetupGuideChromeInput {
     pub created_request: Signal<Option<SetupGuideRequest>>,
@@ -82,7 +69,6 @@ pub struct SetupGuideChromeInput {
     pub hardware_wired: bool,
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots {
     let store = use_app_store();
     let runtime = store.runtime();
@@ -354,7 +340,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
             let focus_runtime = runtime.clone();
             let focus_project_id = project_id.clone();
             spawn(async move {
-                gloo_timers::future::TimeoutFuture::new(0).await;
+                boardstudio_web_runtime::platform::sleep(0).await;
                 if *workspace_sig.peek() == target
                     && focus_runtime
                         .model()
@@ -390,14 +376,8 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
     let on_dismiss = {
         let project_id = project_id.clone();
         use_callback(move |()| {
-            if let Some(main) = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.get_element_by_id("m1-workbench"))
-                .and_then(|element| element.dyn_into::<HtmlElement>().ok())
-            {
-                let options = web_sys::FocusOptions::new();
-                options.set_prevent_scroll(true);
-                let _ = main.focus_with_options(&options);
+            if let Some(main) = dom::get_element_by_id("m1-workbench") {
+                dom::focus_prevent_scroll(&main);
             }
             dismiss_guide(&project_id);
         })
@@ -517,7 +497,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::active_guide_preferences;
     use boardstudio_web_ui_model::{

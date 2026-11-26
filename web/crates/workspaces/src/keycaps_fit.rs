@@ -1,5 +1,4 @@
 //! Accepted-snapshot keycap-fit request lifecycle and contextual findings presentation.
-#[cfg(target_arch = "wasm32")]
 use crate::runtime::Runtime;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{KeycapResolution, ProjectDoc, Severity};
@@ -36,7 +35,6 @@ pub trait KeycapsPreviewResolver {
     ) -> Result<KeycapResolution, String>;
 }
 
-#[cfg(target_arch = "wasm32")]
 impl KeycapsPreviewResolver for Runtime {
     fn resolve_keycaps_preview(
         &self,
@@ -48,7 +46,6 @@ impl KeycapsPreviewResolver for Runtime {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
 pub fn use_keycaps_fit<R: KeycapsPreviewResolver + 'static>(
     runtime: Rc<R>,
     source: Option<KeycapsFitSource>,
@@ -57,7 +54,6 @@ pub fn use_keycaps_fit<R: KeycapsPreviewResolver + 'static>(
     use_keycaps_fit_with_state(runtime, source, state)
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
 pub fn use_keycaps_fit_with_state<R: KeycapsPreviewResolver + 'static>(
     runtime: Rc<R>,
     source: Option<KeycapsFitSource>,
@@ -164,7 +160,6 @@ pub fn KeycapsFitInspector(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod lifecycle_tests {
     //! Mounted hook invariants: the production hook with a deterministic request port. Browser

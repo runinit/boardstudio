@@ -85,7 +85,7 @@ pub(crate) fn layer_resolver(
     })
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use boardstudio_model::model::ProjectDoc;

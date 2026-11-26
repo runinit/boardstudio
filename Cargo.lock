@@ -381,8 +381,6 @@ dependencies = [
  "dioxus",
  "serde",
  "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -392,13 +390,10 @@ dependencies = [
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical",
  "boardstudio-model",
+ "boardstudio-web-host",
  "boardstudio_core",
- "js-sys",
  "serde",
  "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
@@ -592,13 +587,7 @@ dependencies = [
  "boardstudio-web-ui-shared",
  "boardstudio_core",
  "dioxus",
- "dioxus-web",
- "gloo-timers",
- "js-sys",
  "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

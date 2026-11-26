@@ -31,4 +31,7 @@ pub use boardstudio_web_worker_host::offline;
 mod persistence_contract;
 
 #[cfg(feature = "page")]
+pub mod project_listing;
+
+#[cfg(feature = "page")]
 pub mod renderer_host;

@@ -125,6 +125,12 @@ pub fn focus_prevent_scroll(element: &Element) {
     }
 }
 
+pub fn blur(element: &Element) {
+    if let Some(html) = element.0.dyn_ref::<web_sys::HtmlElement>() {
+        let _ = html.blur();
+    }
+}
+
 pub fn click(element: &Element) {
     if let Some(html) = element.0.dyn_ref::<web_sys::HtmlElement>() {
         html.click();
@@ -489,6 +495,45 @@ pub fn storage_set(key: &str, value: &str) {
     {
         let _ = storage.set_item(key, value);
     }
+}
+
+/// Page-absolute URL for a staged asset path, honouring the `/boardstudio`
+/// deployment base.
+pub fn resource_url(path: &str) -> Result<String, String> {
+    let location = web_sys::window()
+        .ok_or_else(|| "Browser window is unavailable.".to_owned())?
+        .location();
+    let pathname = location.pathname().map_err(js_error)?;
+    let origin = location.origin().map_err(js_error)?;
+    let base = if pathname == "/boardstudio" || pathname.starts_with("/boardstudio/") {
+        "/boardstudio"
+    } else {
+        ""
+    };
+    Ok(format!("{origin}{base}/{path}"))
+}
+
+/// Fetch a same-origin asset's bytes; `Err` on transport, HTTP, or read failure.
+pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    use wasm_bindgen_futures::JsFuture;
+
+    let window = web_sys::window().ok_or_else(|| "Browser window is unavailable.".to_owned())?;
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(js_error)?
+        .dyn_into()
+        .map_err(|error| format!("Could not read asset {url}: {error:?}"))?;
+    if !response.ok() {
+        return Err(format!("Asset {url} unavailable ({})", response.status()));
+    }
+    let buffer = JsFuture::from(
+        response
+            .array_buffer()
+            .map_err(|error| format!("Could not read asset {url}: {error:?}"))?,
+    )
+    .await
+    .map_err(|error| format!("Could not read asset {url}: {error:?}"))?;
+    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }
 
 pub fn prefers_reduced_motion() -> bool {
