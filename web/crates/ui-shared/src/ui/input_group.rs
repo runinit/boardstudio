@@ -208,7 +208,8 @@ pub fn InputGroupInput(
     // Dioxus diffs each completed spread as a name-sorted list.
     attributes.sort_unstable_by(|a, b| {
         a.name
-            .cmp(&b.name)
+            .as_str()
+            .cmp(b.name.as_str())
             .then_with(|| a.namespace.cmp(&b.namespace))
     });
     rsx! {
@@ -288,7 +289,8 @@ pub fn InputGroupTextarea(
     // Dioxus diffs each completed spread as a name-sorted list.
     attributes.sort_unstable_by(|a, b| {
         a.name
-            .cmp(&b.name)
+            .as_str()
+            .cmp(b.name.as_str())
             .then_with(|| a.namespace.cmp(&b.namespace))
     });
     rsx! {
