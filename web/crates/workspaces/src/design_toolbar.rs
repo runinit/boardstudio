@@ -23,14 +23,17 @@ pub fn design_toolbar(
         assembly_3d,
     );
     let on_toggle_footprints = toggle_footprints(layers);
+    let slug = owner.workspace.as_str().to_ascii_lowercase();
     let element = rsx! {
-        DesignViewToolbar {
-            contextual_tools: Some(contextual_tools),
-            workspace: owner.workspace,
-            detail: detail.to_owned(),
-            assembly_3d: assembly_3d(),
-            footprints_visible: (layers.footprints)() && !(layers.hidden)().contains("Footprints"),
-            on_toggle_footprints,
+        div { class: "flex min-w-0 flex-1 flex-nowrap items-center gap-2 whitespace-nowrap", "data-workspace-toolbar": "{slug}",
+            DesignViewToolbar {
+                contextual_tools: Some(contextual_tools),
+                workspace: owner.workspace,
+                detail: detail.to_owned(),
+                assembly_3d: assembly_3d(),
+                footprints_visible: (layers.footprints)() && !(layers.hidden)().contains("Footprints"),
+                on_toggle_footprints,
+            }
         }
     };
     (element, on_view_mode)

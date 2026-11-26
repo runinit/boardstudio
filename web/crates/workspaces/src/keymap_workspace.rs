@@ -201,7 +201,6 @@ fn KeymapWorkspaceBody(
             .and_then(|view| crate::keymap::selected_bounds(view, &selected_ids)),
         toolbar_height: default_toolbar_height,
     });
-    boardstudio_web_ui_shared::ui::command::use_commands(canvas_setup.commands);
     let (toolbar, on_view_mode) = design_toolbar(
         store,
         layout_owner,

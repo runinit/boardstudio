@@ -343,6 +343,13 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     } else {
         rsx! { crate::cad_presentation::CasePanel {} }
     };
+    // Generation/export controls share `CasePanel`'s action state (no duplicate
+    // generation effects) and stay hidden while the assembly is still resolving.
+    let toolbar_view = if instance_scope_pending {
+        rsx! {}
+    } else {
+        rsx! { crate::cad_presentation::CaseToolbar {} }
+    };
     let presented = snapshot
         .as_ref()
         .map(|snap| presented_findings(&snap.scene.findings, &snap.document))
@@ -354,7 +361,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             workspace: Workspace::Case,
             objects: objects_view,
             inspector: inspector_view,
-            toolbar: rsx! {},
+            toolbar: toolbar_view,
             canvas: canvas_view,
             status,
             guide,

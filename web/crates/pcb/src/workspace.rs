@@ -118,8 +118,6 @@ fn PcbWorkspaceBody(
         selection_bounds: None,
         toolbar_height: default_toolbar_height,
     });
-    boardstudio_web_ui_shared::ui::command::use_commands(canvas_out.commands);
-
     let pcb_wiring_source = pcb_source(store, &model, layout_owner.scope.clone(), &snapshot);
     let resolution = wiring.current_resolution(&runtime, true);
     let pcb_wiring_edit_board = on_pcb_wiring_edit_board_handler(
@@ -242,12 +240,9 @@ fn PcbWorkspaceBody(
     let toolbar = toolbar.map(|content| {
         rsx! {
             div {
-                class: "pointer-events-none absolute inset-0 z-[12] [container:layout-toolbar/inline-size]",
+                class: "flex min-w-0 items-center gap-2",
                 "data-workspace-toolbar": "pcb",
-                div {
-                    class: "pointer-events-none absolute inset-x-3 top-3 max-[760px]:inset-x-2 max-[760px]:top-2",
-                    {content}
-                }
+                {content}
             }
         }
     });

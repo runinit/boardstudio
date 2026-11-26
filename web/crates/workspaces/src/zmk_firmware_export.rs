@@ -10,7 +10,6 @@ use boardstudio_web_ui_shared::ui::{
     badge::{Badge, BadgeVariant},
     button::{Button, ButtonVariant},
     callout::{Callout, CalloutVariant},
-    command::{Command, use_commands},
     item::{Item, ItemContent, ItemDescription},
 };
 use dioxus::prelude::*;
@@ -84,13 +83,6 @@ pub fn ready_for_export(id: &WiringPlanIdentity, res: &PcbWiringResolution) -> b
 
 #[component]
 pub fn ZmkFirmwareExportRow(ready: bool, on_export: EventHandler<()>) -> Element {
-    use_commands(vec![Command {
-        group: "Current Workspace",
-        label: "Export ZMK firmware".into(),
-        reason: (!ready).then(|| "Review the layout and resolve controller wiring in PCB.".into()),
-        hint: None,
-        on_select: on_export,
-    }]);
     rsx! {
         div { "data-export-kind": "ZMK firmware",
             Item { class: "grid grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-none border-0 border-t border-border p-4 bg-card max-[760px]:grid-cols-1",
