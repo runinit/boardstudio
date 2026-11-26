@@ -132,7 +132,11 @@ STEPS: dict[str, tuple[bool, list[Command]]] = {
     "security": (False, [[PY, "-B", "scripts/security-audit.test.py"], [PY, "scripts/security-audit.py"]]),
     # Fails while any .board-*, .m1-* selector or --wb-* variable remains (the final merge gate).
     "old-css": (False, [[PY, "scripts/check-old-css.py", "--strict"]]),
-    "deny": (False, [["cargo", "deny", "--locked", "check", "licenses", "bans", "sources"]]),
+    "deny": (False, [
+        ["cargo", "deny", "--locked", "check", "licenses", "bans", "sources"],
+        ["cargo", "deny", "--manifest-path", "cad/Cargo.toml", "--config", "cad/deny.toml",
+         "--locked", "check", "licenses", "bans", "sources"],
+    ]),
     "precommit": (False, typecheck()),
 }
 DEFAULT = tuple(name for name, (included, _) in STEPS.items() if included)
