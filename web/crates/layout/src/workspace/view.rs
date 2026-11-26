@@ -341,9 +341,11 @@ fn LayoutWorkspaceBody(
         }
     };
 
-    // Pass 2D will use LayoutCommandPill's render slots to pass shelf and
-    // shelf_open to WorkspaceChrome's toolbar_shelf and toolbar_shelf_open.
-    let toolbar = rsx! {
+    let canvas = rsx! {
+        {canvas_element}
+        {pills}
+    };
+    rsx! {
         LayoutCommandPill {
             command_label: "Layout commands",
             menu_owner_key: format!("{owner:?}"),
@@ -361,23 +363,24 @@ fn LayoutWorkspaceBody(
             on_show_relationships: ctx.on_open_inspector,
             on_open_inspector: Some(ctx.on_open_inspector),
             visible: !assembly_3d && !guide.active,
-        }
-    };
-    rsx! {
-        WorkspaceChrome {
-            workspace: Workspace::Layout,
-            objects: Some(objects),
-            objects_header_action: Some(objects_header_action),
-            layers,
-            inspector: Some(inspector),
-            toolbar: Some(toolbar),
-            canvas: rsx! {
-                {canvas_element}
-                {pills}
-            },
-            canvas_overlay: Some(canvas_overlay),
-            status: Some(dock),
-            guide,
+            render: Some(Callback::new(move |(triggers, shelf, shelf_open)| {
+                rsx! {
+                    WorkspaceChrome {
+                        workspace: Workspace::Layout,
+                        objects: Some(objects.clone()),
+                        objects_header_action: Some(objects_header_action.clone()),
+                        layers: layers.clone(),
+                        inspector: Some(inspector.clone()),
+                        toolbar: Some(triggers),
+                        toolbar_shelf: shelf,
+                        toolbar_shelf_open: shelf_open,
+                        canvas: canvas.clone(),
+                        canvas_overlay: Some(canvas_overlay.clone()),
+                        status: Some(dock.clone()),
+                        guide: guide.clone(),
+                    }
+                }
+            })),
         }
     }
 }

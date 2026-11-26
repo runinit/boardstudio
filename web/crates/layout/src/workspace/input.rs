@@ -131,11 +131,7 @@ impl LayoutInput {
         }
         if self.menu.peek().is_some()
             && !dom::event_target(&event).is_some_and(|target| {
-                dom::closest(
-                &target,
-                "#m1-layout-command-pill, [data-slot='collapsible']:has(#m1-layout-snap-trigger)",
-            )
-            .is_some()
+                dom::closest(&target, "#m1-layout-command-pill, #m1-layout-toolbar-shelf").is_some()
             })
         {
             self.menu.set(None);

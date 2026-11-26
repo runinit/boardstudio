@@ -27,7 +27,6 @@ pub mod alert_dialog;
 pub mod checkbox;
 pub mod collapsible;
 pub mod combobox;
-pub mod command;
 pub mod dialog;
 pub mod dropdown_menu;
 pub mod popover;

@@ -133,6 +133,7 @@
 
 .toolbar-history-btn {
   height: 28px;
+  min-height: 28px;
   min-width: 28px;
   display: inline-flex;
   align-items: center;
@@ -165,6 +166,7 @@
 
 .lane-trigger {
   height: 28px;
+  min-height: 28px;
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -243,13 +245,22 @@
   grid-template-rows: 0fr;
   min-width: 0;
   overflow: hidden;
-  transition: grid-template-rows 150ms ease-in;
+  transition: grid-template-rows 150ms ease-in, display 150ms allow-discrete;
+}
+
+.toolbar-shelf[hidden] {
+  display: none;
 }
 
 .toolbar-shelf.is-open {
   grid-template-rows: 1fr;
-  transition-duration: 220ms;
-  transition-timing-function: cubic-bezier(.22, 1, .36, 1);
+  transition: grid-template-rows 220ms cubic-bezier(.22, 1, .36, 1), display 220ms allow-discrete;
+}
+
+@starting-style {
+  .toolbar-shelf.is-open {
+    grid-template-rows: 0fr;
+  }
 }
 
 .toolbar-shelf-scroll {

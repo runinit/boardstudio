@@ -204,7 +204,7 @@ class Smoke:
             self.button(label)
         else:
             self.click("#m1-layout-select-trigger")
-            self.click('#m1-layout-select-menu [role="menuitemradio"], #m1-layout-select-menu button', name)
+            self.click("#m1-layout-toolbar-shelf button", label)
         self.click(HIT_AREA)
 
     def gesture(self, name, selector, scene, *, ctrl=False, cancel=False):

@@ -3,23 +3,18 @@
   min-width: 0;
 }
 
-.layout-toolbar-triggers,
-.toolbar-shelf-scroll {
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
-}
-
 .layout-toolbar-triggers {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
   gap: 2px;
   box-sizing: border-box;
-  height: 42px;
-  padding: 0 8px;
-  background: var(--toolbar);
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
 }
 
@@ -36,21 +31,6 @@
 
 .layout-toolbar-shelf[hidden] {
   display: none;
-}
-
-.toolbar-shelf-scroll {
-  min-height: 0;
-}
-
-.toolbar-shelf-items {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  box-sizing: border-box;
-  min-width: max-content;
-  min-height: 42px;
-  padding: 4px 8px;
-  border-top: 1px solid var(--toolbar-border);
 }
 
 .pcb-toolbar-lane,
@@ -182,37 +162,9 @@
   outline-offset: -2px;
 }
 
-/* The Wave 1 PCB slot still supplies two absolute-positioned wrappers. */
-.workspace-stage [data-workspace-toolbar='pcb'].absolute,
-.workspace-stage [data-workspace-toolbar='pcb'].absolute > .absolute {
-  position: static;
-  flex: none;
-  pointer-events: auto;
-}
-
-/* Reserve the right side for Wave 1's history controls until the shared header owns it. */
-.workspace-stage > .layout-toolbar,
-.workspace-stage > [data-workspace-toolbar='pcb'].absolute {
-  background: var(--toolbar);
-}
-
-.workspace-stage > .layout-toolbar > .layout-toolbar-triggers,
-.workspace-stage > [data-workspace-toolbar='pcb'].absolute .layout-toolbar-triggers {
-  margin-right: 116px;
-}
-
-.workspace-stage[data-panel-open='false'] > .layout-toolbar > .layout-toolbar-triggers,
-.workspace-stage[data-panel-open='false'] > [data-workspace-toolbar='pcb'].absolute .layout-toolbar-triggers {
-  margin-right: 160px;
-}
-
-.workspace-stage:is([data-workspace='layout'], [data-workspace='pcb']) > .stage-history-toolbar {
-  top: 3px;
-}
-
 @media (pointer: coarse) {
   .layout-toolbar-triggers {
-    height: var(--control-touch);
+    min-height: var(--control-touch);
   }
 
   .layout-toolbar-control,

@@ -204,6 +204,7 @@ pub fn LayoutCommandPill(
     });
     match render {
         Some(render) => render.call((triggers, shelf, shelf_open)),
+        None if inline => triggers,
         None => in_flow_toolbar(triggers, shelf, shelf_open),
     }
 }
