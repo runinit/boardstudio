@@ -148,3 +148,9 @@ pub fn detach_before_unload(slot: &mut Option<BeforeUnload>) {
 pub async fn sleep(ms: u32) {
     gloo_timers::future::TimeoutFuture::new(ms).await;
 }
+
+/// Detached task spawn for UI hooks whose work must observe unmount itself:
+/// `spawn_local` here, the polled detached queue natively.
+pub fn spawn_detached(task: impl Future<Output = ()> + 'static) {
+    spawn_local(task);
+}

@@ -13,7 +13,6 @@ use boardstudio_web_ui_shared::ui::{
 };
 use dioxus::prelude::*;
 use std::rc::Rc;
-use wasm_bindgen_futures::spawn_local;
 
 use crate::case_generation_lifecycle::{
     CaseGenerationOwner, CaseGeometryStatus, case_generation_title,
@@ -61,7 +60,7 @@ pub fn CasePanel(#[props(default)] generation_ready: Option<bool>) -> Element {
             // runtime changes must not re-enter the completed batch.
             if let Some(preview) = snapshot {
                 let runtime = runtime.clone();
-                spawn_local(async move {
+                spawn(async move {
                     if let Err(error) = runtime.deliver_native_case_models(preview.0.clone()).await
                     {
                         runtime.report(format!("Case model delivery failed: {error}"));

@@ -27,7 +27,7 @@ pub fn ProjectHeaderMenu(
     let new_error = use_context::<Signal<String>>();
     let mut guide = use_context::<Signal<Option<SetupGuideRequest>>>();
     let mut guide_counter = use_signal(|| 0_u64);
-    let mut file_input = use_signal(|| None::<HtmlInputElement>);
+    let mut file_input = use_signal(|| None::<dom::Element>);
     let has_current = store.document.read().is_some();
     let tool_request = try_use_context::<ProjectToolRequest>();
     let new_project = use_callback(move |()| {
@@ -40,7 +40,7 @@ pub fn ProjectHeaderMenu(
     });
     let open_project = use_callback(move |()| {
         if let Some(input) = file_input() {
-            input.click();
+            dom::click(&input);
         }
     });
     let save_copy = use_callback(move |()| store.runtime().export_project_copy());
@@ -127,15 +127,19 @@ pub fn ProjectHeaderMenu(
             }
         }
         input { id: "header-open-project", r#type: "file", hidden: true, accept: ".boardstudio",
-            onmounted: move |e: MountedEvent| file_input.set(e.data().downcast::<web_sys::Element>().and_then(|el| el.dyn_ref::<HtmlInputElement>()).cloned()),
+            onmounted: move |e: MountedEvent| file_input.set(dom::mounted_element(&e.data())),
             onchange: move |e: FormEvent| {
-                if let Some(input) = e.data().try_as_web_event().and_then(|ev| ev.target()).and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
-                    && let Some(file) = input.files().and_then(|f| f.get(0))
-                {
-                    import.import_file(file);
+                if let Some(file) = e.files().into_iter().next() {
+                    let import = import.clone();
+                    spawn(async move {
+                        match file.read_bytes().await {
+                            Ok(bytes) => import.import_project_bytes(bytes.to_vec()),
+                            Err(error) => import.report(format!("Import read failed: {error}")),
+                        }
+                    });
                     browser.set(false);
-                    input.set_value("");
                 }
+                if let Some(input) = file_input() { dom::clear_input_value(&input); }
             }
         }
     }

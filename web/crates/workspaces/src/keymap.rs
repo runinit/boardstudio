@@ -15,5 +15,5 @@ pub use controllers::{
 };
 pub use editors::{BindingEditor, EncoderEditor, MacroEditor};
 pub use panel::{KeymapNavigation, KeymapPanel};
-pub use view::{KeymapView, project};
+pub use view::{KeymapKey, KeymapView, project};
 pub use view_controls::{fit_camera, selected_bounds};

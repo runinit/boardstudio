@@ -269,7 +269,6 @@ pub(super) fn mount_constraints(scene: &CadScene, body_id: &str) -> Option<Mount
 
 /// Project the typed Case handle onto the shared geometry-only viewport
 /// handle: gaskets are edit group 0, mounts edit group 1.
-#[cfg(target_arch = "wasm32")]
 pub(super) fn viewport_handle(
     handle: &ViewerHandle,
 ) -> boardstudio_web_ui_shared::viewport_3d::ViewportHandle {

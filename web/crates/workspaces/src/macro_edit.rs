@@ -83,7 +83,7 @@ pub(crate) fn macro_resolver(scope: Scope, action: MacroEditAction, seed: u64) -
     })
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use boardstudio_model::model::{KeyBinding, ProjectDoc};

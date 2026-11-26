@@ -47,7 +47,6 @@ use boardstudio_web_ui_shared::ui::{
 };
 use dioxus::prelude::*;
 use std::rc::Rc;
-use wasm_bindgen_futures::spawn_local;
 
 use crate::runtime::Runtime;
 
@@ -345,7 +344,7 @@ pub fn use_mechanical_settings(
     let mut feedback = case_state.feedback();
     let mut hole = use_signal(|| None::<Rc<PartDefinition>>);
     use_hook(|| {
-        spawn_local(async move {
+        spawn(async move {
             if let Ok(definition) = parts::load_mounting_hole_definition().await {
                 hole.set(Some(definition));
             }

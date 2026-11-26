@@ -4,8 +4,6 @@ use crate::operation_outcomes::OutcomeSlot;
 #[cfg(target_arch = "wasm32")]
 use js_sys::Uint8Array;
 #[cfg(target_arch = "wasm32")]
-use wasm_bindgen::JsValue;
-#[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::JsFuture;
 
 const PROJECT_OPEN_BLOCKED: &str =
@@ -210,7 +208,34 @@ impl Runtime {
         });
     }
 
-    #[cfg(target_arch = "wasm32")]
+    /// Import a `.boardstudio` archive from already-read bytes, for Dioxus
+    /// `FileData` callers on every target. The browser `File` entry point
+    /// above stays for the page suite.
+    pub fn import_project_bytes(self: &Rc<Self>, bytes: Vec<u8>) {
+        if bytes.len() > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES {
+            self.apply_report(
+                RuntimeReport::status("Project archive exceeds the 128 MiB size limit.")
+                    .transient_error(),
+            );
+            return;
+        }
+        let sequence = match self.storage.begin_open() {
+            Ok(sequence) => sequence,
+            Err(error) => {
+                self.report(error);
+                return;
+            }
+        };
+        self.spawn_project_open(move |this| async move {
+            if this.storage.open_sequence.get() != sequence {
+                return;
+            }
+            if let Err(error) = this.import_archive(bytes) {
+                this.apply_report(RuntimeReport::status(error).transient_error());
+            }
+        });
+    }
+
     fn import_archive(self: &Rc<Self>, bytes: Vec<u8>) -> Result<(), String> {
         let (metadata, mut buffers) =
             boardstudio_core::archive::request("{\"kind\":\"unpack-project\"}", &[bytes]);
@@ -327,8 +352,10 @@ impl Runtime {
         saved.document
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn download_raw_project(self: &Rc<Self>, key: JsValue) {
+    pub fn download_raw_project(
+        self: &Rc<Self>,
+        key: boardstudio_web_host::project_listing::RawProjectKey,
+    ) {
         let this = self.clone();
         let task = this.clone();
         this.scheduler.spawn(async move {

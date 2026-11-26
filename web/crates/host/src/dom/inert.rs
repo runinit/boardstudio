@@ -66,6 +66,8 @@ pub fn focus(_element: &Element) {}
 
 pub fn focus_prevent_scroll(_element: &Element) {}
 
+pub fn blur(_element: &Element) {}
+
 pub fn click(_element: &Element) {}
 
 pub fn clear_input_value(_element: &Element) {}
@@ -236,6 +238,14 @@ pub fn storage_get_checked(key: &str) -> Result<Option<String>, super::StorageEr
 pub fn storage_set_checked(key: &str, value: &str) -> Result<(), super::StorageError> {
     storage_set(key, value);
     Ok(())
+}
+
+pub fn resource_url(_path: &str) -> Result<String, String> {
+    Err("resource URLs are unavailable outside the browser".into())
+}
+
+pub async fn fetch_bytes(_url: &str) -> Result<Vec<u8>, String> {
+    Err("fetch is unavailable outside the browser".into())
 }
 
 pub fn prefers_reduced_motion() -> bool {

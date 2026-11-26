@@ -111,19 +111,7 @@ pub struct AssetBytes {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct ProjectListing {
-    pub documents: Vec<ProjectDoc>,
-    pub unreadable: Vec<UnreadableProject>,
-}
-
-#[derive(Clone, Debug)]
-pub struct UnreadableProject {
-    pub key: JsValue,
-    pub label: String,
-    pub error: String,
-    pub token: Option<StorageToken>,
-}
+pub use crate::project_listing::{ProjectListing, RawProjectKey, UnreadableProject};
 
 #[derive(Clone, Debug)]
 pub struct BrowserStore {
@@ -299,9 +287,8 @@ impl BrowserStore {
                     }
                     Err(error) => listing.unreadable.push(UnreadableProject {
                         label: key.as_string().unwrap_or_else(|| format!("{key:?}")),
-                        key,
+                        key: RawProjectKey::from_js(key),
                         error: error.0,
-                        token,
                     }),
                 }
             }
@@ -312,10 +299,10 @@ impl BrowserStore {
 
     pub async fn raw_project(
         &self,
-        key: &JsValue,
+        key: &RawProjectKey,
     ) -> Result<Option<(String, StorageToken)>, PersistError> {
         let store = self.clone();
-        let key = key.clone();
+        let key = key.as_js().clone();
         storage_task(async move {
             let Some((stored, nonce)) = store.read_project(key).await? else {
                 return Ok(None);
@@ -352,7 +339,7 @@ impl BrowserStore {
         &self,
         record: &UnreadableProject,
     ) -> Result<(), PersistError> {
-        self.delete_key(record.key.clone(), None).await
+        self.delete_key(record.key.as_js().clone(), None).await
     }
 
     /// Verified asset write over plain parts, so UI crates persist model

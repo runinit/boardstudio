@@ -9,7 +9,6 @@ use boardstudio_model::model::{
 #[derive(Clone, Copy)]
 pub(crate) struct DemoProject {
     pub(crate) name: &'static str,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) summary: &'static str,
     layout: DemoLayout,
 }
