@@ -116,7 +116,7 @@ STEPS: dict[str, tuple[bool, list[Command]]] = {
     ]),
     "tooling": (True, [[PY, "-B", "scripts/ergogen-parity/test_generate.py", "--hermetic"],
                        [PY, "-B", "cad/scripts/test-provider-pages.py", "--hermetic"],
-                       [PY, "-B", "cad/scripts/test-cad-provider-gate.py"], *[
+                       *[
         [PY, "-B", script]
         for script in TOOLING_TESTS]]),
     # The routine build skips wasm-opt and the optimized Dioxus build; `release` keeps both.

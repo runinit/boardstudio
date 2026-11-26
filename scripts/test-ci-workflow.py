@@ -2,7 +2,7 @@
 """Hermetic checks of the CI cache policy in .github/workflows/check.yaml.
 
 Text-based on purpose: the CI Python has no YAML parser, and the existing workflow tests
-(test-bump-chrome-for-testing.py) read the file the same way.
+(test-chrome-for-testing.py) read the file the same way.
 """
 from __future__ import annotations
 
