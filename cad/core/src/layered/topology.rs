@@ -214,7 +214,11 @@ fn partitions(
             }
         }
     }
-    values.sort_by(|a, b| a.0.total_cmp(&b.0));
+    values.sort_unstable_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1[0].total_cmp(&b.1[0]))
+            .then_with(|| a.1[1].total_cmp(&b.1[1]))
+    });
     values.dedup_by(|a, b| a.1 == b.1);
     values
 }
@@ -405,7 +409,11 @@ fn wall_patches(
                 }
                 let mut ts = partitions(a, b, low.sources[index].as_ref(), points);
                 ts.extend(partitions(c, d, high.sources[index].as_ref(), points));
-                ts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                ts.sort_unstable_by(|a, b| {
+                    a.0.total_cmp(&b.0)
+                        .then_with(|| a.1[0].total_cmp(&b.1[0]))
+                        .then_with(|| a.1[1].total_cmp(&b.1[1]))
+                });
                 ts.dedup_by(|a, b| a.0 == b.0);
                 for pair in ts.windows(2) {
                     // Constant vertical profiles reuse the exact Boolean/authored split point.

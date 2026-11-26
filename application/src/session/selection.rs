@@ -138,7 +138,7 @@ impl Session {
         }) else {
             return Ok(false);
         };
-        primary_cells.sort_by_key(|(row, column, _)| (*row, *column));
+        primary_cells.sort_unstable_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
         let target_is_live = primary_cells.iter().any(|(_, _, id)| id == &target_part_id);
         if !target_is_live {
             return Ok(false);

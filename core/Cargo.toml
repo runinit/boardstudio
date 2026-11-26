@@ -24,6 +24,8 @@ name = "dump_firmware"
 
 [features]
 wire-json = ["boardstudio-model/wire-json", "boardstudio-core-artifact/wire-json", "boardstudio-core-engine/wire-json"]
+# Test-only WASM entry points the page suite drives (never enabled in production builds).
+test-support = []
 
 [dependencies]
 boardstudio-core-artifact = { path = "crates/artifact" }

@@ -1,5 +1,5 @@
 //! Standalone mounted fixture for ticket 009; never launched by the production shell.
-#[cfg(target_arch = "wasm32")]
+#![allow(dead_code)]
 use boardstudio_web_ui_shared::{
     panels::{PanelSide, use_panel_settings},
     ui::{
@@ -10,10 +10,8 @@ use boardstudio_web_ui_shared::{
         sidenav::Sidenav,
     },
 };
-#[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
 
-#[cfg(target_arch = "wasm32")]
 fn fixture() -> Element {
     let warning = use_signal(|| false);
     let objects = use_panel_settings(PanelSide::Objects, warning);
@@ -65,12 +63,8 @@ fn fixture() -> Element {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn main() {
+    // The fixture only launches in the browser; native builds keep a stub main.
+    #[cfg(target_arch = "wasm32")]
     dioxus_web::launch::launch_virtual_dom(VirtualDom::new(fixture), dioxus_web::Config::new());
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn main() {
-    panic!("the dock fixture requires wasm32-unknown-unknown");
 }

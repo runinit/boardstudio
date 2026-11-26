@@ -22,10 +22,8 @@ use dioxus_primitives::dropdown_menu::{
 };
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes, popover, use_controlled};
 use std::{cell::Cell, rc::Rc};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::JsCast;
-#[cfg(target_arch = "wasm32")]
-use web_sys::HtmlElement;
+
+use crate::dom;
 
 #[derive(Clone, Copy)]
 struct MenuContext {
@@ -34,50 +32,45 @@ struct MenuContext {
     disabled: ReadSignal<bool>,
     roving_loop: ReadSignal<bool>,
     trigger_id: Signal<String>,
-    #[cfg(target_arch = "wasm32")]
-    trigger: Signal<Option<HtmlElement>>,
-    #[cfg(target_arch = "wasm32")]
-    content: Signal<Option<HtmlElement>>,
+    trigger: Signal<Option<dom::Element>>,
+    content: Signal<Option<dom::Element>>,
     search: Signal<(String, f64)>,
 }
 
-#[cfg(target_arch = "wasm32")]
-fn menu_items(content: &HtmlElement) -> Vec<HtmlElement> {
-    let Ok(nodes) = content.query_selector_all("[role^=menuitem]:not([aria-disabled=true])") else {
-        return Vec::new();
-    };
-    let mut items: Vec<HtmlElement> = (0..nodes.length())
-        .filter_map(|index| nodes.item(index)?.dyn_into().ok())
-        .collect();
-    items.sort_by_key(|item| {
-        item.get_attribute("data-menu-index")
-            .and_then(|index| index.parse::<usize>().ok())
+fn menu_items(content: &dom::Element) -> Vec<dom::Element> {
+    let items: Vec<dom::Element> =
+        dom::query_all_in(content, "[role^=menuitem]:not([aria-disabled=true])");
+    // Unindexed items keep DOM order: tie-break by query position.
+    let mut indexed = items.into_iter().enumerate().collect::<Vec<_>>();
+    indexed.sort_unstable_by_key(|(index, item)| {
+        (
+            dom::get_attribute(item, "data-menu-index")
+                .and_then(|index| index.parse::<usize>().ok()),
+            *index,
+        )
     });
-    items
+    indexed.into_iter().map(|(_, item)| item).collect()
 }
 
-#[cfg(target_arch = "wasm32")]
-fn focus_item(items: &[HtmlElement], index: usize) {
+fn focus_item(items: &[dom::Element], index: usize) {
     for (position, item) in items.iter().enumerate() {
-        item.set_tab_index(if position == index { 0 } else { -1 });
+        dom::set_tab_index(item, if position == index { 0 } else { -1 });
     }
     if let Some(item) = items.get(index) {
-        let _ = item.focus();
+        dom::focus(item);
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn item_name(item: &HtmlElement) -> String {
-    let name = item.get_attribute("aria-label").unwrap_or_else(|| {
-        if let Some(ids) = item.get_attribute("aria-labelledby") {
-            let document = item.owner_document().unwrap();
+fn item_name(item: &dom::Element) -> String {
+    let name = dom::get_attribute(item, "aria-label").unwrap_or_else(|| {
+        if let Some(ids) = dom::get_attribute(item, "aria-labelledby") {
             ids.split_whitespace()
-                .filter_map(|id| document.get_element_by_id(id))
-                .filter_map(|label| label.text_content())
+                .filter_map(dom::get_element_by_id)
+                .filter_map(|label| dom::text_content(&label))
                 .collect::<Vec<_>>()
                 .join(" ")
         } else {
-            item.text_content().unwrap_or_default()
+            dom::text_content(item).unwrap_or_default()
         }
     });
     name.split_whitespace()
@@ -92,12 +85,10 @@ fn navigate(ctx: MenuContext, event: KeyboardEvent) {
         event.stop_propagation();
         ctx.set_open.call(false);
     } else {
-        #[cfg(target_arch = "wasm32")]
         navigate_dom(ctx, event);
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn navigate_dom(mut ctx: MenuContext, event: KeyboardEvent) {
     let Some(content) = (ctx.content)() else {
         return;
@@ -106,12 +97,8 @@ fn navigate_dom(mut ctx: MenuContext, event: KeyboardEvent) {
     if items.is_empty() {
         return;
     }
-    let active = content
-        .owner_document()
-        .and_then(|document| document.active_element());
-    let current = items
-        .iter()
-        .position(|item| Some(item.as_ref()) == active.as_ref());
+    let active = dom::owner_active_element(&content);
+    let current = items.iter().position(|item| Some(item) == active.as_ref());
     let last = items.len() - 1;
     let target = match event.key() {
         Key::ArrowDown => Some(current.map_or(0, |index| {
@@ -141,7 +128,7 @@ fn navigate_dom(mut ctx: MenuContext, event: KeyboardEvent) {
                     .modifiers()
                     .intersects(Modifiers::CONTROL | Modifiers::META | Modifiers::ALT) =>
         {
-            let now = js_sys::Date::now();
+            let now = dom::now_ms();
             let (mut prefix, previous) = ctx.search.peek().clone();
             if now - previous > 700.0 {
                 prefix.clear();
@@ -189,17 +176,11 @@ pub fn DropdownMenu(props: DropdownMenuProps) -> Element {
         disabled: props.disabled,
         roving_loop: props.roving_loop,
         trigger_id,
-        #[cfg(target_arch = "wasm32")]
         trigger: Signal::new(None),
-        #[cfg(target_arch = "wasm32")]
         content: Signal::new(None),
         search: Signal::new((String::new(), 0.0)),
     });
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = ctx;
-    #[cfg(target_arch = "wasm32")]
     let previous_open = use_hook(|| Rc::new(Cell::new(false)));
-    #[cfg(target_arch = "wasm32")]
     use_effect(move || {
         let was_open = previous_open.replace(open());
         if open() {
@@ -209,16 +190,17 @@ pub fn DropdownMenu(props: DropdownMenuProps) -> Element {
         } else if was_open {
             let mut search = ctx.search;
             search.set((String::new(), 0.0));
-            let document = web_sys::window().unwrap().document().unwrap();
-            let active = document.active_element();
+            let active = dom::document_active_element();
             let inside = (ctx.content)().is_some_and(|content| {
-                content.contains(active.as_ref().map(|element| element.as_ref()))
+                active
+                    .as_ref()
+                    .is_some_and(|active| dom::contains(&content, active))
             });
             // Outside dismissal keeps the newly focused control.
-            if (inside || active == document.body().map(Into::into) || active.is_none())
+            if (inside || active == dom::body() || active.is_none())
                 && let Some(trigger) = (ctx.trigger)()
             {
-                let _ = trigger.focus();
+                dom::focus(&trigger);
             }
         }
     });
@@ -251,7 +233,7 @@ pub fn DropdownMenu(props: DropdownMenuProps) -> Element {
 
 #[component]
 pub fn DropdownMenuTrigger(props: DropdownMenuTriggerProps) -> Element {
-    #[allow(unused_mut)] // DOM mount handlers update the context on wasm.
+    #[allow(unused_mut)] // DOM mount handlers update the context.
     let mut ctx: MenuContext = use_context();
     let base = attributes!(button {
         class: "px-4 py-2 h-control inline-flex justify-center items-center text-sm font-medium whitespace-nowrap rounded-md transition-colors w-fit focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 [&_svg:not([class*='size-'])]:size-4 bg-secondary text-secondary-foreground hover:bg-accent hover:text-accent-foreground",
@@ -264,10 +246,7 @@ pub fn DropdownMenuTrigger(props: DropdownMenuTriggerProps) -> Element {
         aria_haspopup: "menu",
         aria_expanded: (ctx.open)(),
         aria_controls: {
-            #[cfg(target_arch = "wasm32")]
-            { if (ctx.open)() { (ctx.content)().map(|content| content.id()) } else { None } }
-            #[cfg(not(target_arch = "wasm32"))]
-            { None::<String> }
+            if (ctx.open)() { (ctx.content)().map(|content| dom::id(&content)) } else { None }
         },
         onclick: move |_| {
             if !(ctx.disabled)() { ctx.set_open.call(!(ctx.open)()); }
@@ -280,9 +259,8 @@ pub fn DropdownMenuTrigger(props: DropdownMenuTriggerProps) -> Element {
                 ctx.set_open.call(true);
             }
         },
-        onmounted: move |_event: MountedEvent| {
-            #[cfg(target_arch = "wasm32")]
-            ctx.trigger.set(_event.data().downcast::<web_sys::Element>().and_then(|element| element.dyn_ref::<HtmlElement>()).cloned());
+        onmounted: move |event: MountedEvent| {
+            ctx.trigger.set(dom::mounted_element(&event.data()));
         },
     });
     let merged = merge_attributes(vec![base, props.attributes]);
@@ -295,7 +273,7 @@ pub fn DropdownMenuTrigger(props: DropdownMenuTriggerProps) -> Element {
 
 #[component]
 pub fn DropdownMenuContent(props: DropdownMenuContentProps) -> Element {
-    #[allow(unused_mut)] // DOM mount handlers update the context on wasm.
+    #[allow(unused_mut)] // DOM mount handlers update the context.
     let mut ctx: MenuContext = use_context();
     let base = attributes!(div {
         class: "absolute top-full left-0 mt-1 z-50 p-1 min-w-[180px] rounded-md bg-card shadow-md h-fit transition-all duration-200 data-[state=closed]:opacity-0 data-[state=closed]:scale-95 data-[state=closed]:pointer-events-none data-[state=open]:opacity-100 data-[state=open]:scale-100",
@@ -304,15 +282,11 @@ pub fn DropdownMenuContent(props: DropdownMenuContentProps) -> Element {
         // Dioxus 0.7 serializes inert=false as a present attribute, which still disables focus.
         inert: (!(ctx.open)()).then_some(""),
         aria_labelledby: {
-            #[cfg(target_arch = "wasm32")]
-            { (ctx.trigger)().map(|trigger| trigger.id()) }
-            #[cfg(not(target_arch = "wasm32"))]
-            { None::<String> }
+            (ctx.trigger)().map(|trigger| dom::id(&trigger))
         },
         onkeydown: move |event: KeyboardEvent| navigate(ctx, event),
-        onmounted: move |_event: MountedEvent| {
-            #[cfg(target_arch = "wasm32")]
-            ctx.content.set(_event.data().downcast::<web_sys::Element>().and_then(|element| element.dyn_ref::<HtmlElement>()).cloned());
+        onmounted: move |event: MountedEvent| {
+            ctx.content.set(dom::mounted_element(&event.data()));
         },
     });
     let merged = merge_attributes(vec![base, props.attributes.clone()]);

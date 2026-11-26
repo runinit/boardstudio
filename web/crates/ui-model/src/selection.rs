@@ -421,7 +421,7 @@ pub struct ScopedDrag {
 /// that owns `drag` is torn down or superseded.
 pub fn cancel_scoped_drag(
     runtime: &Rc<Runtime>,
-    svg: &Rc<RefCell<Option<web_sys::SvgElement>>>,
+    svg: &Rc<RefCell<Option<boardstudio_web_host::dom::SvgElement>>>,
     expected_scope: Option<&Scope>,
     drag: &ScopedDrag,
 ) {
@@ -429,7 +429,10 @@ pub fn cancel_scoped_drag(
         return;
     }
     if let Some(element) = svg.borrow().as_ref() {
-        let _ = element.release_pointer_capture(drag.pointer_id);
+        boardstudio_web_host::dom::release_pointer(
+            &boardstudio_web_host::dom::Element::from(element.clone()),
+            drag.pointer_id,
+        );
     }
     // Pan gestures never open a session gesture; part drags cancel only when
     // active and owned by this drag's scope and generation.

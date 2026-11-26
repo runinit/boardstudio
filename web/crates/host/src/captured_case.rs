@@ -1,13 +1,10 @@
 //! Case geometry and CAD preparation from the page's accepted snapshot.
 
-#[cfg(any(target_arch = "wasm32", test))]
 use boardstudio_application::CoreEngine;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::*;
 use boardstudio_web_worker_host::cad_jobs::CadJobError;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_worker_host::cad_jobs::PreparedCadSnapshot;
-#[cfg(any(target_arch = "wasm32", test))]
 use boardstudio_web_worker_host::cad_jobs::{
     CadSnapshotIdentity, revision_supported_by_cad_boundary,
 };
@@ -147,7 +144,8 @@ fn captured_case_inputs(
 }
 
 /// Prepare CAD from the selected accepted snapshot. STEP includes the nominal PCB body.
-#[cfg(target_arch = "wasm32")]
+/// Pure Core preparation shared by the browser Runtime and native tests; the
+/// CAD worker that consumes it stays browser-only.
 pub fn prepare_captured_case(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,
@@ -235,7 +233,6 @@ pub fn prepare_captured_case(
     validate_prepared(identity, prepared, Some(assembly))
 }
 
-#[cfg(target_arch = "wasm32")]
 fn validate_prepared(
     identity: CadSnapshotIdentity,
     prepared: PreparedCaseAssemblyIR,
@@ -353,7 +350,6 @@ fn mechanical_target(scope: &Scope) -> boardstudio_core_mechanical::mechanical::
 ///
 /// Uses the approved target-scoped effective read, so a finding naming a sibling half of
 /// the same board never blocks this target, and a finding naming this target does.
-#[cfg(any(target_arch = "wasm32", test))]
 fn target_case_findings_are_clear(
     document: &ProjectDoc,
     scene: &SceneDelta,
@@ -372,7 +368,6 @@ fn target_case_findings_are_clear(
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
 fn preparation_inputs(
     snapshot: &AcceptedSnapshot,
     scope: &Scope,

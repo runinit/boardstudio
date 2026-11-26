@@ -6,7 +6,7 @@ use boardstudio_web_host::cad_jobs::CadResult;
 use std::rc::Rc;
 
 fn runtime_with_scene(exact: bool) -> (Rc<Runtime>, Scope, Rc<CadScene>) {
-    let runtime = Runtime::new();
+    let runtime = Runtime::new().unwrap();
     let mut document = ProjectDoc::empty("cad-rebind", "CAD rebind");
     document.boards.push(board("first-board"));
     document.boards.push(board("other-board"));

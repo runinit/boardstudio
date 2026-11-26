@@ -270,7 +270,7 @@ fn AssemblyMemberFields(
         let draft = draft.clone();
         let mut import_pending = import_pending;
         let mut import_feedback = import_feedback;
-        move |file: web_sys::File| {
+        move |file: dioxus::html::FileData| {
             if disabled || import_pending() {
                 return;
             }
@@ -491,7 +491,7 @@ fn AssemblyMemberFields(
                 label: "Import model",
                 accept: ".step,.stp,.stl,.wrl",
                 disabled,
-                on_files: move |files: Vec<web_sys::File>| if let Some(file) = files.into_iter().next() { import_model(file); },
+                on_files: move |files: Vec<dioxus::html::FileData>| if let Some(file) = files.into_iter().next() { import_model(file); },
             }
             if let Some(message) = import_feedback.read().as_ref() {
                 Alert { variant: AlertVariant::Destructive, "{message}" }
@@ -625,7 +625,7 @@ fn assembly_owner_current(
 }
 
 fn member_id(assembly: &AssemblyDefinition) -> Option<String> {
-    let current = Date::now().max(0.0) as u64;
+    let current = dom::now_ms().max(0.0) as u64;
     let root = crate::runtime::new_project_id().unwrap_or_else(|_| format!("{current:x}"));
     crate::parts_custom_definition::unique_suffixed_id_capped(
         &format!("component-{}", &root[..root.len().min(8)]),

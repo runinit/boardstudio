@@ -2,10 +2,9 @@
 pub use boardstudio_web_ui_model::finding_navigation::{
     FocusedFinding, is_current_finding, next_navigation_id,
 };
-#[cfg(target_arch = "wasm32")]
 pub use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::FocusedFindingMarker;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use boardstudio_application::{Scope, SessionEpoch, SnapshotToken};

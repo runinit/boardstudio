@@ -270,7 +270,7 @@ fn feature_geometry_with_reuse(
                     Some(pair.mapping.at.x / 2.0)
                 }))
                 .collect();
-            axes.sort_by(f64::total_cmp);
+            axes.sort_unstable_by(f64::total_cmp);
             axes.dedup();
             // An authored bridge across an axis opts this feature into one connected
             // envelope there. Automatic bridges still respect every other split.

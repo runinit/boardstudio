@@ -82,7 +82,7 @@ impl Runtime {
         let runtime = Rc::downgrade(self);
         let worker_job_id = job_id.clone();
         let task_owner = owner.clone();
-        spawn_local(async move {
+        self.scheduler.spawn(async move {
             let Some(runtime) = runtime.upgrade() else {
                 return;
             };
@@ -133,7 +133,7 @@ impl Runtime {
         }
         // Coalesce rapid pointer samples. A newer move advances the owner while
         // this delay is pending, so only the latest draft reaches Core/CAD.
-        TimeoutFuture::new(45).await;
+        platform::sleep(45).await;
         if !is_current() {
             return Err("Case gesture preview was superseded".into());
         }
@@ -316,14 +316,10 @@ impl Runtime {
             },
         );
         let decode_stl = Rc::new(|bytes: VerifiedModelBytes| -> ModelFuture<MeshArrays> {
-            Box::pin(
-                async move { crate::renderer_host_page::decode_stl(bytes.bytes().to_vec()).await },
-            )
+            Box::pin(async move { crate::platform::decode_stl(bytes.bytes().to_vec()).await })
         });
         let decode_wrl = Rc::new(|bytes: VerifiedModelBytes| -> ModelFuture<MeshArrays> {
-            Box::pin(
-                async move { crate::renderer_host_page::decode_wrl(bytes.bytes().to_vec()).await },
-            )
+            Box::pin(async move { crate::platform::decode_wrl(bytes.bytes().to_vec()).await })
         });
         let weak = Rc::downgrade(self);
         let read_step = Rc::new(

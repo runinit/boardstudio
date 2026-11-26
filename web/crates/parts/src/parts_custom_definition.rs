@@ -18,7 +18,6 @@ const PAD_NUMBERS_UNIQUE: &str = "Pad numbers must be unique within the componen
 const COURTYARD_NUMBERS: &str = "Courtyard dimensions must be positive numbers.";
 const PAD_NUMBERS: &str = "Pad positions and dimensions must be finite numbers.";
 
-#[cfg(target_arch = "wasm32")]
 mod ui {
     use super::*;
     use crate::runtime::Runtime;
@@ -158,7 +157,6 @@ mod ui {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) use ui::CustomDefinitionFields;
 
 /// Build the ADR-0005 document-scoped [`ScopedOwner`] for a Parts panel: the

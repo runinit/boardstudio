@@ -132,7 +132,7 @@ pub fn companion_placement_owner_is_current(
 }
 
 pub fn sort_companion_targets(targets: &mut Vec<CompanionPlacementTarget>) {
-    targets.sort_by_key(|t| serde_json::to_string(t).unwrap_or_default());
+    targets.sort_unstable_by_key(|t| serde_json::to_string(t).unwrap_or_default());
     targets.dedup();
 }
 

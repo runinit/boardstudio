@@ -156,6 +156,6 @@ pub(in crate::step) fn resolve(exchange: &Exchange) -> Result<Vec<StepPrecision>
             declarations,
         });
     }
-    result.sort_by_key(|p| p.representation_id);
+    result.sort_unstable_by_key(|p| p.representation_id);
     Ok(result)
 }

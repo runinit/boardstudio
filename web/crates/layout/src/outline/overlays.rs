@@ -8,16 +8,14 @@ use super::{
 };
 use crate::canvas_interaction::{
     ActiveOutlineDrag, CanvasEvent, CanvasKey, CanvasMode, GestureSeed, LayoutInteraction,
-    OutlineHandleSeed, client_point, focus_svg, release_capture,
+    OutlineHandleSeed, PointerSample, client_point, release_capture,
 };
 use crate::runtime::Runtime;
 use boardstudio_model::model::{EditPhase, Operation, OutlineFeature, Vec2, polygon_signed_area};
+use boardstudio_web_ui_shared::dom::{self, SvgElement};
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
 use std::cell::RefCell;
 use std::rc::Rc;
-use wasm_bindgen::JsCast;
-use web_sys::SvgElement;
 
 #[derive(Clone)]
 struct PointSnapInputs {
@@ -51,7 +49,9 @@ fn snap_options(
     let pixel_width = svg
         .borrow()
         .as_ref()
-        .map(|surface| surface.get_bounding_client_rect().width())
+        .and_then(|surface| {
+            dom::client_rect(&dom::Element::from(surface.clone())).map(|(_, _, w, _)| w)
+        })
         .unwrap_or(1.0)
         .max(1.0);
     crate::presentation::outline_snapping::Options {
@@ -114,9 +114,19 @@ struct PointOverlayCtx {
     guides: Signal<Option<crate::presentation::outline_snapping::Snap>>,
 }
 
-fn move_outline_point(ctx: &PointOverlayCtx, pointer: &web_sys::PointerEvent) {
+fn move_outline_point(ctx: &PointOverlayCtx, pointer: &PointerSample) {
+    let borrowed = ctx.svg.borrow();
+    let element = borrowed
+        .as_ref()
+        .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
     let Some(at) = crate::coordinates(
-        &ctx.svg, pointer, ctx.view.0, ctx.view.1, ctx.view.2, ctx.view.3,
+        element.as_ref(),
+        pointer.client_x(),
+        pointer.client_y(),
+        ctx.view.0,
+        ctx.view.1,
+        ctx.view.2,
+        ctx.view.3,
     ) else {
         return;
     };
@@ -163,12 +173,22 @@ fn move_outline_point(ctx: &PointOverlayCtx, pointer: &web_sys::PointerEvent) {
 
 fn finish_outline_point(
     ctx: &PointOverlayCtx,
-    pointer: &web_sys::PointerEvent,
+    pointer: &PointerSample,
     mut active: ActiveOutlineDrag,
 ) {
+    let borrowed = ctx.svg.borrow();
+    let element = borrowed
+        .as_ref()
+        .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
     if (active.moved || active.start_client != client_point(pointer))
         && let Some(at) = crate::coordinates(
-            &ctx.svg, pointer, ctx.view.0, ctx.view.1, ctx.view.2, ctx.view.3,
+            element.as_ref(),
+            pointer.client_x(),
+            pointer.client_y(),
+            ctx.view.0,
+            ctx.view.1,
+            ctx.view.2,
+            ctx.view.3,
         )
     {
         let options = snap_options(&ctx.svg, ctx.view.2, &ctx.snap, pointer.alt_key());
@@ -279,7 +299,9 @@ pub fn OutlinePointCanvasOverlay(
     let screen_width = svg
         .borrow()
         .as_ref()
-        .map(|surface| surface.get_bounding_client_rect().width())
+        .and_then(|surface| {
+            dom::client_rect(&dom::Element::from(surface.clone())).map(|(_, _, w, _)| w)
+        })
         .filter(|value| *value > 0.0)
         .unwrap_or(800.0);
     let handle_radius = width / screen_width * 12.0;
@@ -330,7 +352,8 @@ pub fn OutlinePointCanvasOverlay(
                         envelope.clone(),
                     );
                     let motion_ctx = ctx.clone();
-                    let pointer_motion = Rc::new(move |pointer: &web_sys::PointerEvent, released: bool| {
+                    let pointer_motion = Rc::new(move |event: &PointerEvent, released: bool| {
+                        let pointer = PointerSample::from_event(event);
                         let Some(active) = motion_ctx
                             .arbiter
                             .outline_drag()
@@ -338,11 +361,11 @@ pub fn OutlinePointCanvasOverlay(
                         else {
                             return;
                         };
-                        pointer.stop_propagation();
+                        event.stop_propagation();
                         if released {
-                            finish_outline_point(&motion_ctx, pointer, active);
+                            finish_outline_point(&motion_ctx, &pointer, active);
                         } else {
-                            move_outline_point(&motion_ctx, pointer);
+                            move_outline_point(&motion_ctx, &pointer);
                         }
                     });
                     let key_ctx = ctx.clone();
@@ -358,10 +381,10 @@ pub fn OutlinePointCanvasOverlay(
                             cx: "{point.x}", cy: "{point.y}", r: "{handle_radius}",
                             onfocus: move |_| point_selected.write().selected_point = index,
                             onpointerdown: move |event: PointerEvent| {
-                                let Some(pointer) = event.data().try_as_web_event() else { return; };
+                                let pointer = PointerSample::from_event(&event);
                                 if !enabled || pointer.button() != 0 || down_ctx.arbiter.current().is_some() { return; }
-                                let Some(handle) = pointer.target().and_then(|target| target.dyn_into::<SvgElement>().ok())
-                                    .filter(|target| target.get_attribute("role").as_deref() == Some("button")) else {
+                                let Some(handle) = dom::event_target(&event)
+                                    .filter(|target| dom::get_attribute(target, "role").as_deref() == Some("button")) else {
                                     return;
                                 };
                                 let id = pointer.pointer_id();
@@ -378,10 +401,10 @@ pub fn OutlinePointCanvasOverlay(
                                 if !down_ctx.arbiter.handle(CanvasEvent::PointerDown {
                                     id, client: client_point(&pointer), control: pointer.ctrl_key(), seed: Some(seed),
                                 }).is_empty()
-                                    && down_ctx.svg.borrow().as_ref().is_some_and(|surface| surface.set_pointer_capture(id).is_ok())
+                                    && down_ctx.svg.borrow().as_ref().is_some_and(|surface| dom::try_capture_pointer(&dom::Element::from(surface.clone()), id).is_ok())
                                 {
-                                    pointer.prevent_default();
-                                    focus_svg(&handle);
+                                    event.prevent_default();
+                                    dom::focus_prevent_scroll(&handle);
                                     point_selected.write().selected_point = index;
                                     let cancel_ctx = down_ctx.clone();
                                     down_ctx.arbiter.on_cancel(move || {
@@ -397,16 +420,16 @@ pub fn OutlinePointCanvasOverlay(
                                 }
                             },
                             onkeydown: move |event: KeyboardEvent| {
-                                let Some(key) = event.data().try_as_web_event() else { return; };
-                                if key.key() == "Escape" && key_ctx.arbiter.outline_drag().is_some() {
-                                    key.prevent_default(); key.stop_propagation();
+                                let pressed = event.key();
+                                if pressed == Key::Escape && key_ctx.arbiter.outline_drag().is_some() {
+                                    event.prevent_default(); event.stop_propagation();
                                     key_ctx.arbiter.handle(CanvasEvent::KeyDown {
                                         key: CanvasKey::Escape, layout: true, canvas: true, typing: false, prevented: false,
                                     });
                                     return;
                                 }
-                                if key.key() == "Escape" {
-                                    key.prevent_default(); key.stop_propagation();
+                                if pressed == Key::Escape {
+                                    event.prevent_default(); event.stop_propagation();
                                     if key_ctx.session.selected_context.read().as_ref().is_some_and(|sel| {
                                         sel.scope == key_ctx.session.scope
                                             && matches!(&sel.context, crate::objects::TreeContext::Outline { board_id } if board_id == &key_ctx.session.board_id)
@@ -418,14 +441,15 @@ pub fn OutlinePointCanvasOverlay(
                                 }
                                 if key_ctx.arbiter.current().is_some() || !enabled { return; }
                                 let mut points = key_points.clone();
-                                let step_x = grid.x.max(0.1) * if key.shift_key() { 10.0 } else { 1.0 };
-                                let step_y = grid.y.max(0.1) * if key.shift_key() { 10.0 } else { 1.0 };
+                                let shift = event.modifiers().shift();
+                                let step_x = grid.x.max(0.1) * if shift { 10.0 } else { 1.0 };
+                                let step_y = grid.y.max(0.1) * if shift { 10.0 } else { 1.0 };
                                 let world = anchor.map_or(point, |a| a.world(key_points[index]));
-                                let (dx, dy) = match key.key().as_str() {
-                                    "ArrowLeft" => (-step_x, 0.0), "ArrowRight" => (step_x, 0.0),
-                                    "ArrowUp" => (0.0, step_y), "ArrowDown" => (0.0, -step_y),
-                                    _ if key.key() == "Delete" || key.key() == "Backspace" => {
-                                        key.prevent_default(); key.stop_propagation();
+                                let (dx, dy) = match &pressed {
+                                    Key::ArrowLeft => (-step_x, 0.0), Key::ArrowRight => (step_x, 0.0),
+                                    Key::ArrowUp => (0.0, step_y), Key::ArrowDown => (0.0, -step_y),
+                                    _ if pressed == Key::Delete || pressed == Key::Backspace => {
+                                        event.prevent_default(); event.stop_propagation();
                                         if points.len() <= 3 { return; }
                                         points.remove(index); point_selected.write().selected_point = index.saturating_sub(1);
                                         key_ctx.session.dispatch(OutlineActionKind::EditPerimeter {
@@ -436,7 +460,7 @@ pub fn OutlinePointCanvasOverlay(
                                     }
                                     _ => return,
                                 };
-                                key.prevent_default(); key.stop_propagation();
+                                event.prevent_default(); event.stop_propagation();
                                 let next = Vec2 { x: world.x + dx, y: world.y + dy };
                                 points[index] = anchor.map_or(next, |a| a.local(next));
                                 key_ctx.session.dispatch(OutlineActionKind::EditPerimeter {
@@ -537,12 +561,24 @@ pub fn OutlineDraftCanvasOverlay(
                 fill: "transparent", tabindex: "0", role: "application",
                 "aria-label": "Outline drawing canvas. Click to add points. Enter finishes; Escape cancels.",
                 onpointerdown: move |event: PointerEvent| {
-                    let Some(pointer) = event.data().try_as_web_event() else { return; };
+                    let pointer = PointerSample::from_event(&event);
                     if !enabled || pointer.button() != 0 || arbiter.current().is_some() { return; }
-                    let Some(at) = crate::coordinates(&svg, &pointer, view_x, view_y, width, height) else { return; };
+                    let borrowed = svg.borrow();
+                    let element = borrowed.as_ref().map(|surface| {
+                        dom::Element::from(surface.clone())
+                    });
+                    let Some(at) = crate::coordinates(
+                        element.as_ref(),
+                        pointer.client_x(),
+                        pointer.client_y(),
+                        view_x,
+                        view_y,
+                        width,
+                        height,
+                    ) else { return; };
                     let path_points = canvas_ui.read().drawing_points.clone();
                     let context = crate::presentation::outline_snapping::Context { anchor: path_points.last().copied(), previous: path_points.iter().rev().nth(1).copied(), exclude: None, neighbor: None };
-                    let px = svg.borrow().as_ref().map(|surface| surface.get_bounding_client_rect().width()).unwrap_or(1.0).max(1.0);
+                    let px = svg.borrow().as_ref().and_then(|surface| dom::client_rect(&dom::Element::from(surface.clone())).map(|(_, _, w, _)| w)).unwrap_or(1.0).max(1.0);
                     let tolerance = width / px * 7.0;
                     let mut snapped = crate::presentation::outline_snapping::snap_outline_point(at, context, &paths, crate::presentation::outline_snapping::Options { grid, tolerance, enabled: geometry_snap, free: pointer.alt_key() }, None);
                     if !pointer.alt_key() && geometry_snap && snapped.guides.is_empty()
@@ -553,9 +589,9 @@ pub fn OutlineDraftCanvasOverlay(
                     if !path_points.iter().any(|point| (point.x-snapped.at.x).abs() < 1e-7 && (point.y-snapped.at.y).abs() < 1e-7) {
                         canvas_ui.write().drawing_points.push(snapped.at);
                     }
-                    pointer.prevent_default();
-                    if let Some(target) = pointer.target().and_then(|target| target.dyn_into::<SvgElement>().ok()) {
-                        focus_svg(&target);
+                    event.prevent_default();
+                    if let Some(target) = dom::event_target(&event) {
+                        dom::focus_prevent_scroll(&target);
                     }
                 },
                 onkeydown: {
@@ -563,11 +599,10 @@ pub fn OutlineDraftCanvasOverlay(
                     let mut canvas_ui = canvas_ui;
                     let mut drawing_operation = drawing_operation;
                     move |event: KeyboardEvent| {
-                        let Some(key) = event.data().try_as_web_event() else { return; };
-                        match key.key().as_str() {
-                            "Enter" => { key.prevent_default(); key.stop_propagation(); finish(); },
-                            "Escape" => { key.prevent_default(); key.stop_propagation(); canvas_ui.write().drawing_points.clear(); drawing_operation.set(None); },
-                            "Backspace" | "Delete" => { key.prevent_default(); key.stop_propagation(); canvas_ui.write().drawing_points.pop(); },
+                        match event.key() {
+                            Key::Enter => { event.prevent_default(); event.stop_propagation(); finish(); },
+                            Key::Escape => { event.prevent_default(); event.stop_propagation(); canvas_ui.write().drawing_points.clear(); drawing_operation.set(None); },
+                            Key::Backspace | Key::Delete => { event.prevent_default(); event.stop_propagation(); canvas_ui.write().drawing_points.pop(); },
                             _ => {}
                         }
                     }

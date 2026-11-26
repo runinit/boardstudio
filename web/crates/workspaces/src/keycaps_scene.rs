@@ -242,7 +242,6 @@ pub fn KeycapsCanvas(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 pub fn KeycapsKeyList(
     view: Rc<KeycapsView>,
@@ -304,7 +303,7 @@ fn foreground_color(color: &str) -> &'static str {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use boardstudio_model::model::{KeycapKeySettings, Part};

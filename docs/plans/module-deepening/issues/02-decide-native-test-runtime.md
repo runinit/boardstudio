@@ -72,3 +72,7 @@ Decided with the user on 2026-10-07.
    Session loops (`matrix_transform_lifecycle.rs`, `parts/mechanical_profile.rs`,
    `firmware_position_projection.rs`). Each panel's `EditResolver::resolve` hand calls
    move in that panel's migration ticket (07-09).
+
+## P7-4 Addendum (2026-11-25)
+
+Section 3 is superseded for the platform boundary: the real `Runtime` compiles for every native build behind memory/inert platform ports (`runtime::platform`: `Store`, `CadTransport`, `Scheduler` on `futures-executor` `LocalPool`, `Files`, `Surface`; `host::dom` for DOM), while wasm production is unchanged and gains nothing. `runtime_test_stub.rs` is deleted and `boardstudio-web-test-runtime` is folded into `boardstudio-web-runtime::test_support` under the `test-support` feature. `GateDriver` vocabulary and the mounted-vs-native test boundary in ADR 0021 are preserved; renderer/CAD effects stay unavailable natively.

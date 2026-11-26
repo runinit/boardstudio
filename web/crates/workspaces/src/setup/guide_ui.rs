@@ -4,6 +4,7 @@ use boardstudio_web_ui_model::{
     setup_guide::{GuideReveal, SetupGuidePreferences, SetupGuideStage, panel_reveal},
 };
 use boardstudio_web_ui_shared::{
+    dom,
     inspector_fields::TextField,
     keyboard::stop_space_pan,
     panels::{PanelMode, PanelSettings, is_compact_viewport},
@@ -15,11 +16,8 @@ use boardstudio_web_ui_shared::{
     },
 };
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
-use wasm_bindgen::JsCast;
-use web_sys::HtmlInputElement;
 
-fn sync_stage_trigger(root: web_sys::Element, stage: SetupGuideStage) {
+fn sync_stage_trigger(root: dom::Element, stage: SetupGuideStage) {
     let index = match stage {
         SetupGuideStage::Project => 0,
         SetupGuideStage::Layout => 1,
@@ -29,16 +27,14 @@ fn sync_stage_trigger(root: web_sys::Element, stage: SetupGuideStage) {
     };
     // Accordion exposes default_open only, so sync after Dioxus commits the new stage.
     spawn(async move {
-        gloo_timers::future::TimeoutFuture::new(0).await;
+        boardstudio_web_runtime::platform::sleep(0).await;
         // A click can change stages before this task runs. Opening the old
         // stage's trigger would dispatch another navigation and undo that click.
         let selector = format!(
             "[aria-controls='m1-setup-panel-{index}'][aria-current='step'][aria-expanded='false']"
         );
-        if let Ok(Some(trigger)) = root.query_selector(&selector)
-            && let Ok(trigger) = trigger.dyn_into::<web_sys::HtmlElement>()
-        {
-            trigger.click();
+        if let Some(trigger) = dom::query_in(&root, &selector) {
+            dom::click(&trigger);
         }
     });
 }
@@ -63,7 +59,7 @@ pub fn ProjectSetupGuide(
     project_controls: Option<Element>,
 ) -> Element {
     let mut expanded = use_signal(|| Some(stage));
-    let mut guide_root = use_signal(|| None::<web_sys::Element>);
+    let mut guide_root = use_signal(|| None::<dom::Element>);
     use_effect(use_reactive((&stage,), move |(stage,)| {
         expanded.set(Some(stage));
         if let Some(root) = guide_root() {
@@ -91,7 +87,7 @@ pub fn ProjectSetupGuide(
     rsx! {
         aside { class: "grid min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)_auto] content-start gap-3 overflow-hidden bg-card p-4 text-foreground [&_button]:min-h-control-touch", "aria-label": "Project setup guide",
             onmounted: move |event| {
-                guide_root.set(event.data().downcast::<web_sys::Element>().cloned());
+                guide_root.set(dom::mounted_element(&event.data()));
             },
             onkeydown: stop_space_pan,
             header { class: "flex items-start justify-between gap-2 [&_h2]:text-[18px]! [&_p]:mt-1 [&_p]:text-muted-foreground",
@@ -171,17 +167,15 @@ pub fn ProjectSetupGuide(
                                         );
                                         rsx! {
                                             TextField {
-                                                id: control_input_id, label: "Project name", aria_label: "Project name",
+                                                id: control_input_id.clone(), label: "Project name", aria_label: "Project name",
                                                 class: "", control_class: "", aria_invalid: None,
                                                 value: "{project_name}",
                                                 oninput: move |event: FormEvent| on_name_change.call(event.value()),
                                                 onblur: move |_| on_name_commit.call(()),
                                                 onkeydown: move |event: KeyboardEvent| {
                                                     if event.key() == Key::Enter
-                                                        && let Some(input) = event.data().try_as_web_event()
-                                                            .and_then(|event| event.target())
-                                                            .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
-                                                    { let _ = input.blur(); }
+                                                        && let Some(input) = dom::get_element_by_id(&control_input_id)
+                                                    { dom::blur(&input); }
                                                 },
                                             }
                                         }
@@ -273,9 +267,7 @@ pub fn ProjectSetupGuide(
 
 pub fn read_preferences(project_id: &str) -> SetupGuidePreferences {
     let key = format!("boardstudio:v2:setup-guide:{project_id}");
-    let raw = web_sys::window()
-        .and_then(|window| window.local_storage().ok().flatten())
-        .and_then(|storage| storage.get_item(&key).ok().flatten());
+    let raw = dom::storage_get(&key);
     let parsed = raw
         .as_deref()
         .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok());
@@ -301,11 +293,7 @@ pub fn write_preferences(preferences: &SetupGuidePreferences) {
         "open": preferences.open,
         "currentStep": preferences.current_stage.as_storage(),
     });
-    if let Some(storage) =
-        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
-    {
-        let _ = storage.set_item(&key, &value.to_string());
-    }
+    dom::storage_set(&key, &value.to_string());
 }
 
 /// Keep stage navigation and its panel reveal in one production transition.
@@ -368,12 +356,8 @@ pub fn focus_settings(workspace: Workspace) {
     } else {
         "#m1-inspector-panel-content :is(input, select, button):not(:disabled)"
     };
-    if let Some(element) = web_sys::window()
-        .and_then(|window| window.document())
-        .and_then(|document| document.query_selector(selector).ok().flatten())
-        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
-    {
-        let _ = element.focus();
+    if let Some(element) = dom::query(selector) {
+        dom::focus(&element);
     }
 }
 

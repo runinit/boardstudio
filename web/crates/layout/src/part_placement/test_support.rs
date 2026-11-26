@@ -120,6 +120,7 @@ pub(crate) fn mirrored_fixture() -> ProjectDoc {
     document
 }
 
+#[allow(dead_code)]
 pub(crate) fn matrix_fixture() -> boardstudio_model::model::Matrix {
     serde_json::from_value(serde_json::json!({
         "id": "matrix-main",
@@ -135,7 +136,6 @@ pub(crate) fn matrix_fixture() -> boardstudio_model::model::Matrix {
     .unwrap()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn accepted(
     document: ProjectDoc,
     token: u64,
@@ -189,7 +189,6 @@ pub(crate) fn part(definition_id: &str, id: &str, reference: &str) -> Part {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn replacement(operation: boardstudio_model::model::EditOperation) -> ProjectDoc {
     use boardstudio_model::model::EditOperation;
     let EditOperation::ReplaceDocument { document } = operation else {

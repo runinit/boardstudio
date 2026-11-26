@@ -4,7 +4,7 @@
 use super::*;
 use crate::page_suite_tests::layout::test_mount_helpers;
 use boardstudio_core::model::{Board, Layout, ProjectDoc};
-use boardstudio_web_test_runtime::project_name_test_support as support;
+use boardstudio_web_runtime::test_support::project_name_test_support as support;
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::test_wait::wait_until;
 use wasm_bindgen::JsCast;

@@ -1,20 +1,14 @@
 //! Mounted lifetime of the native Case preview producer.
-#[cfg(target_arch = "wasm32")]
 use crate::runtime::Runtime;
 use boardstudio_application::{Scope, SnapshotToken};
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(test)]
-use boardstudio_web_test_runtime::spawn_local;
+use boardstudio_web_runtime::platform::spawn_detached;
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
     future::Future,
     rc::Rc,
 };
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen_futures::spawn_local;
 
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) trait CasePreviewPort {
     fn cancel_native_case_preview(&self);
     fn prepare_native_case_preview(
@@ -25,7 +19,6 @@ pub(crate) trait CasePreviewPort {
     ) -> impl Future<Output = Result<(), String>>;
 }
 
-#[cfg(target_arch = "wasm32")]
 impl CasePreviewPort for Runtime {
     fn cancel_native_case_preview(&self) {
         Runtime::cancel_native_case_preview(self);
@@ -41,7 +34,6 @@ impl CasePreviewPort for Runtime {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn use_native_case_preview_port<R: CasePreviewPort + 'static>(
     runtime: Rc<R>,
     source: Option<(Scope, SnapshotToken, u64)>,
@@ -64,7 +56,7 @@ pub(crate) fn use_native_case_preview_port<R: CasePreviewPort + 'static>(
             let active = Rc::new(Cell::new(true));
             *request_lifetime.borrow_mut() = Some(active.clone());
             let runtime = runtime.clone();
-            spawn_local(async move {
+            spawn_detached(async move {
                 // Detached browser futures may first poll after the owner unmounted
                 // or its source was replaced. Such work must not acquire a new lease.
                 if !active.get() {
@@ -78,19 +70,17 @@ pub(crate) fn use_native_case_preview_port<R: CasePreviewPort + 'static>(
     }));
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn use_native_case_preview(runtime: Rc<Runtime>, source: Option<(Scope, SnapshotToken, u64)>) {
     use_native_case_preview_port(runtime, source);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod native_tests {
     //! Native `VirtualDom` lifecycle invariants for the preview hook, driven through the shared
     //! detached queue instead of the browser microtask queue.
     use super::*;
     use boardstudio_application::SessionEpoch;
-    use boardstudio_web_test_runtime::{pending_detached, poll_detached};
+    use boardstudio_web_runtime::platform::{pending_detached, poll_detached};
     use std::task::{Context, Poll};
 
     pub fn use_native_case_preview<R: CasePreviewPort + 'static>(

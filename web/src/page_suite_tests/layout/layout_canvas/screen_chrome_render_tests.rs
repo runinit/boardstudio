@@ -1,11 +1,8 @@
-use super::super::objects;
 use super::*;
 use crate::page_suite_tests::layout::test_mount_helpers::canvas::{
     one_key_matrix, one_key_scene, scene, switch_document,
 };
-use crate::page_suite_tests::layout::test_mount_helpers::{
-    self, EditorProbe, MountedRoot, mount, mount_editor,
-};
+use crate::page_suite_tests::layout::test_mount_helpers::{MountedRoot, mount};
 use boardstudio_web_ui_shared::test_wait::wait_until;
 use serde_json::json;
 use wasm_bindgen::JsCast;
@@ -254,74 +251,7 @@ async fn anchor_ring_holds_seven_px_across_zooms() {
     }
 }
 
-/// Mount the real Layout editor on the chrome document (empty matrix
-/// scenes: only the detached diode part draws).
-async fn mount_chrome_editor(root_id: &'static str) -> (EditorProbe, MountedRoot) {
-    let (document, _) = chrome_fixture();
-    let runtime = test_mount_helpers::open_document((*document).clone()).await;
-    let (probe, root) = mount_editor(root_id, runtime);
-    wait_until("the Layout canvas draws the diode part", || {
-        root.query_selector("[data-geometry='scene-part']")
-            .unwrap()
-            .is_some()
-    })
-    .await;
-    (probe, root)
-}
-
-fn readout(root_id: &'static str) -> String {
-    web_sys::window()
-        .unwrap()
-        .document()
-        .unwrap()
-        .query_selector(&format!("#{root_id} [data-canvas-anchor-readout]"))
-        .unwrap()
-        .map(|node| node.text_content().unwrap_or_default())
-        .unwrap_or_default()
-}
-
-/// Ticket 02: a part selection names the half origin in the readout, and
-/// clearing the selection clears the readout with the ring.
-#[wasm_bindgen_test]
-async fn part_selection_reads_placed_from_and_clears() {
-    let root_id = "chrome-part-readout";
-    let (probe, _root) = mount_chrome_editor(root_id).await;
-    probe.select(objects::TreeContext::Component {
-        part_id: Some("d1".into()),
-        matrix_id: None,
-        row: None,
-        column: None,
-        assembly_id: None,
-    });
-    wait_until("the readout names the part anchor", || {
-        readout(root_id).contains("Left half origin · default")
-    })
-    .await;
-    assert_eq!(
-        readout(root_id),
-        "Placed from Left half origin · default",
-        "the readout carries the full Placed from text"
-    );
-    let dom_document = web_sys::window().unwrap().document().unwrap();
-    assert!(
-        dom_document
-            .query_selector(&format!("#{root_id} [data-anchor-chrome='ring']"))
-            .unwrap()
-            .is_some(),
-        "the 7 px ring marks the anchor while the readout stands"
-    );
-    probe.select(objects::TreeContext::Board {
-        board_id: "board".into(),
-    });
-    wait_until("clearing the selection clears the readout", || {
-        readout(root_id).is_empty()
-    })
-    .await;
-    assert!(
-        dom_document
-            .query_selector(&format!("#{root_id} [data-anchor-chrome='badge']"))
-            .unwrap()
-            .is_none(),
-        "clearing the selection clears the ring with the readout"
-    );
-}
+// NOTE: the part-selection readout case now runs natively as
+// `boardstudio-web-layout`'s `ported_suite::chrome_readout_tests`; only the
+// true on-screen geometry cases (font sizes and ring diameters through the
+// browser's view-box mapping) stay mounted here.

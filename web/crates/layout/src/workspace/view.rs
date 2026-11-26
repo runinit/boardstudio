@@ -1291,6 +1291,12 @@ fn snap_dock(
     }
 }
 
+/// The canvas anchor readout behind a badge label: what the selection is
+/// placed from, in the persistent bottom-left pill.
+pub(crate) fn anchor_readout_text(label: &str) -> String {
+    format!("Placed from {label}")
+}
+
 fn canvas_status_pills(
     document: &ProjectDoc,
     part_placement: &PartPlacementSession,
@@ -1347,7 +1353,7 @@ fn canvas_status_pills(
             div {
                 class: "pointer-events-none absolute bottom-[62px] left-3 flex items-center gap-1.5 rounded border border-border bg-card px-2 py-1.5 font-mono text-[11px] text-geometry-part shadow-sm",
                 "data-canvas-anchor-readout": "",
-                "Placed from {badge.label}"
+                "{anchor_readout_text(&badge.label)}"
             }
         }
     }

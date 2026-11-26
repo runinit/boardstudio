@@ -4,7 +4,7 @@
 use super::test_support::*;
 use super::*;
 use boardstudio_application::{Scope, SessionEpoch};
-use boardstudio_model::model::{EditCommand, EditOperation, EditPhase, MatrixCell, PartKind, Vec2};
+use boardstudio_model::model::{EditOperation, MatrixCell, PartKind, Vec2};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_model::tree::{ScopedTreeContext, TreeContext};
 

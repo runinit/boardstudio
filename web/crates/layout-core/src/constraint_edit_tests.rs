@@ -8,7 +8,7 @@ use boardstudio_core::model::{
     Constraint, ConstraintEndpoint, ConstraintRelation, OffsetAxes, Vec2,
 };
 use boardstudio_web_runtime::runtime::Runtime;
-use boardstudio_web_test_runtime::{
+use boardstudio_web_runtime::test_support::{
     layout_fixtures::{part_position, position_edit_document},
     new_native_runtime,
 };

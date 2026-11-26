@@ -189,26 +189,8 @@ pub struct PlacementSnapOptions {
     pub pitch: Option<Vec2>,
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn placement_gap(settings: &LayoutSnapSettings) -> Option<f64> {
     crate::objects::gesture_snap_inputs(settings, None, None).gap
-}
-
-/// Native equivalent of `gesture_snap_inputs(settings, None, None).gap`: with no matrix
-/// fallback the gap is the parsed override (or the 1 mm default) when both snap toggles are on.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn placement_gap(settings: &LayoutSnapSettings) -> Option<f64> {
-    if settings.geometry_snap && settings.gap_snap {
-        settings
-            .gap_override
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .or(Some(1.0))
-    } else {
-        None
-    }
 }
 
 pub fn snap_placement_at(

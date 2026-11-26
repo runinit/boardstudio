@@ -41,7 +41,7 @@ impl Geometry<'_> {
             }
             domain
         };
-        trim.sort_by(f64::total_cmp);
+        trim.sort_unstable_by(f64::total_cmp);
         if trim[0] < domain[0] || trim[0] >= trim[1] || trim[1] > domain[1] {
             return None;
         }
@@ -136,7 +136,7 @@ fn roots(coefficients: &[f64], [low, high]: [f64; 2]) -> Vec<f64> {
                 return [0.0].into_iter().filter(interior).collect();
             }
             let mut result: Vec<_> = [q / a, c / q].into_iter().filter(interior).collect();
-            result.sort_by(f64::total_cmp);
+            result.sort_unstable_by(f64::total_cmp);
             result.dedup();
             return result;
         }

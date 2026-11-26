@@ -537,7 +537,6 @@ impl KeycapsFitState {
                 .is_some_and(|a| a.source == self.source)
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub fn current_preview_input(&self) -> Option<crate::runtime::KeycapsPreviewInput> {
         let accepted = self.accepted.as_ref()?;
         (self.is_current()
@@ -654,8 +653,10 @@ pub fn presented_findings(findings: &[Finding], document: &ProjectDoc) -> Vec<Fi
             result.push(f.clone());
         }
     }
-    result.sort_by_key(|f| severity_rank(&f.severity));
-    result
+    // Same-severity findings keep encounter order: tie-break by insertion index.
+    let mut indexed = result.into_iter().enumerate().collect::<Vec<_>>();
+    indexed.sort_unstable_by_key(|(index, f)| (severity_rank(&f.severity), *index));
+    indexed.into_iter().map(|(_, f)| f).collect()
 }
 
 fn severity_rank(s: &Severity) -> u8 {
@@ -1159,7 +1160,7 @@ pub fn target_has_live_layout_destination(
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use boardstudio_application::SessionEpoch;

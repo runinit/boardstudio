@@ -2,8 +2,9 @@ use super::demo_projects::DEMO_PROJECTS;
 use crate::project_name::{ProjectNameRejection, project_name_resolver};
 use crate::runtime::Runtime;
 use boardstudio_model::model::{PartKind, ProjectDoc};
-use boardstudio_web_host::host::UnreadableProject;
+use boardstudio_web_host::project_listing::UnreadableProject;
 use boardstudio_web_ui_model::state::{PendingNewKeyboard, SetupGuideRequest};
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::TextCommitField;
 use boardstudio_web_ui_shared::project_menu::close_project_menu;
 use boardstudio_web_ui_shared::ui::{
@@ -24,12 +25,7 @@ use boardstudio_web_ui_shared::ui::{
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
 };
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
-use js_sys::{Array, JsString, Object};
 use std::{cell::Cell, rc::Rc, sync::Arc};
-use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::spawn_local;
-use web_sys::HtmlInputElement;
 
 mod header_actions;
 pub use header_actions::{ProjectHeaderMenu, use_project_tools};
@@ -90,14 +86,10 @@ fn matches_project_search(doc: &ProjectDoc, query: &str) -> bool {
 }
 
 fn focus_element_by_selector(selector: &'static str) {
-    spawn_local(async move {
-        gloo_timers::future::TimeoutFuture::new(0).await;
-        if let Some(el) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.query_selector(selector).ok().flatten())
-            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
-        {
-            let _ = el.focus();
+    spawn(async move {
+        boardstudio_web_runtime::platform::sleep(0).await;
+        if let Some(el) = dom::query(selector) {
+            dom::focus(&el);
         }
     });
 }
@@ -169,10 +161,11 @@ fn preview(doc: &ProjectDoc) -> Option<Preview> {
 }
 
 fn sort_saved(docs: &mut [ProjectDoc]) {
-    docs.sort_by(|l, r| {
-        JsString::from(project_display_name(l))
-            .locale_compare(&project_display_name(r), &Array::new(), &Object::new())
-            .cmp(&0)
+    docs.sort_unstable_by(|l, r| {
+        project_display_name(l)
+            .to_lowercase()
+            .cmp(&project_display_name(r).to_lowercase())
+            .then_with(|| l.id.cmp(&r.id))
     });
 }
 
@@ -428,7 +421,7 @@ pub fn Library(
             list_gen.clone(),
             list_id.clone(),
         );
-        spawn_local(async move {
+        spawn(async move {
             let res = rt.store.list_projects().await;
             let latest = rt.with_model(|m| m.accepted.as_ref().map(|s| s.document.id.clone()));
             if !m.get() || gens.get() != g || latest != req_id {
@@ -500,16 +493,20 @@ pub fn Library(
                         p { "Bring in a keyboard file from your computer." }
                         div { class: "w-full mt-auto",
                             Button { variant: ButtonVariant::Default, class: "w-full", disabled: import_disabled, onclick: move |_| {
-                                if let Some(i) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("library-import-file")).and_then(|e| e.dyn_into::<HtmlInputElement>().ok()) { i.click(); }
+                                if let Some(input) = dom::get_element_by_id("library-import-file") { dom::click(&input); }
                             }, "Import project" }
                             Input { id: "library-import-file", hidden: true, class: "hidden", r#type: InputType::File, accept: ".boardstudio", disabled: import_disabled, onchange: move |e: FormEvent| {
-                                if let Some(i) = e.data().try_as_web_event().and_then(|ev| ev.target()).and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
-                                    && let Some(f) = i.files().and_then(|fs| fs.get(0))
-                                {
-                                    import_rt.import_file(f);
+                                if let Some(file) = e.files().into_iter().next() {
+                                    let rt = import_rt.clone();
+                                    spawn(async move {
+                                        match file.read_bytes().await {
+                                            Ok(bytes) => rt.import_project_bytes(bytes.to_vec()),
+                                            Err(error) => rt.report(format!("Import read failed: {error}")),
+                                        }
+                                    });
                                     dismiss_browser(browser);
-                                    i.set_value("");
                                 }
+                                if let Some(input) = dom::get_element_by_id("library-import-file") { dom::clear_input_value(&input); }
                             } }
                         }
                     }
@@ -623,7 +620,7 @@ pub fn Library(
                         let Some(proj) = pending_delete() else { return; };
                         deleting.set(true); delete_error.set(String::new());
                         let (rt, m, gens) = (del_rt.clone(), del_m.clone(), del_gen.clone());
-                        spawn_local(async move {
+                        spawn(async move {
                             let res = rt.delete_saved_project(proj.id.clone()).await;
                             if !m.get() { return; }
                             match res {
@@ -654,7 +651,7 @@ pub fn Library(
                         let Some(rec) = pending_unreadable() else { return; };
                         deleting_unreadable.set(true); unreadable_err.set(String::new());
                         let (rt, m) = (del_unr_rt.clone(), unr_m.clone());
-                        spawn_local(async move {
+                        spawn(async move {
                             let res = rt.store.delete_unreadable_by_key(&rec).await;
                             if !m.get() { return; }
                             match res {

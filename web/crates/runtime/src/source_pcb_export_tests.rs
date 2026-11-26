@@ -57,7 +57,7 @@ fn source_pcb_nested_curve_ownership_survives_core_preparation() {
 #[test]
 fn mechanical_export_refuses_unverified_or_incomplete_pcb_sources_without_nominal_fallback() {
     for (bytes, corrupt_cache, expected) in fixture::rejected_sources() {
-        let runtime = crate::runtime::Runtime::new();
+        let runtime = crate::runtime::Runtime::new().unwrap();
         let document = fixture::document(&sha256_hex(&bytes));
         runtime.open_project(document);
         let bytes = if corrupt_cache {

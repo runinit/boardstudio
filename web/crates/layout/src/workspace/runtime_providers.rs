@@ -30,6 +30,7 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     canvas_navigation::{CanvasNavigationState, use_canvas_navigation_state},
+    dom,
     panels::{WorkspacePanelSettings, pin_inspector_on_desktop},
 };
 use dioxus::prelude::*;
@@ -280,9 +281,8 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
             let surface = svg
                 .as_ref()
                 .and_then(|s| {
-                    s.borrow().as_ref().map(|el| {
-                        let r = el.get_bounding_client_rect();
-                        (r.width(), r.height())
+                    s.borrow().as_ref().and_then(|el| {
+                        dom::client_rect(&dom::Element::from(el.clone())).map(|(_, _, w, h)| (w, h))
                     })
                 })
                 .unwrap_or((1.0, 1.0));

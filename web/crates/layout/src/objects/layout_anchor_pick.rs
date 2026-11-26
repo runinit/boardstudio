@@ -13,17 +13,15 @@ use crate::anchor_pick::{
     CANDIDATE_RING_PX, MAJOR_RING_PX, PickTarget, anchor_is_target, anchor_key_label,
     anchor_pick_candidates, display_name, matrix_display_name, pick_commit, preview_anchor_poses,
 };
-use crate::canvas_interaction::{CanvasMode, LayoutInteraction, focus_svg};
+use crate::canvas_interaction::{CanvasMode, LayoutInteraction};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
 use boardstudio_core_kernel::matrix::layout::{evaluated_part_pose, layout_half_offset};
 use boardstudio_model::model::{Matrix, MatrixScene, Pose2, ProjectDoc, Vec2};
 use boardstudio_web_ui_model::state::FieldPreviewSourceSlot;
 use boardstudio_web_ui_model::transform_feedback::{FeedbackDelta, FeedbackEvent, FeedbackState};
+use boardstudio_web_ui_shared::dom::{self, SvgElement};
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
-use wasm_bindgen::JsCast;
-use web_sys::SvgElement;
 
 /// Which selection a canvas Anchor pick retargets.
 #[derive(Clone, PartialEq)]
@@ -371,9 +369,8 @@ pub fn LayoutAnchorPickOverlay(
             transform: "translate({token_x} {token_y}) scale({px} {-px})", role: "button", tabindex: "0", "aria-label": "Pick anchor", "data-pick": "anchor",
             style: "cursor:pointer;touch-action:none",
             onpointerdown: { let toggle = toggle.clone(); move |event: PointerEvent| {
-                let Some(pointer) = event.data().try_as_web_event() else { return };
-                pointer.prevent_default();
-                if let Some(surface) = pointer.target().and_then(|target| target.dyn_into::<web_sys::Element>().ok()).and_then(|target| target.closest("[data-transform-handle]").ok().flatten()).and_then(|target| target.dyn_into::<SvgElement>().ok()) { focus_svg(&surface); }
+                event.prevent_default();
+                if let Some(surface) = dom::event_target(&event).and_then(|target| dom::closest(&target, "[data-transform-handle]")) { dom::focus_prevent_scroll(&surface); }
                 toggle();
             } },
             onkeydown: { let toggle = toggle.clone(); move |event: KeyboardEvent| {
@@ -402,8 +399,7 @@ pub fn LayoutAnchorPickOverlay(
                             onpointerenter: { let hover = hover_ring.clone(); move |_| hover(Some(enter.clone())) },
                             onpointerleave: move |_| hover_ring(None),
                             onpointerdown: { let commit = commit_pick.clone(); move |event: PointerEvent| {
-                                let Some(pointer) = event.data().try_as_web_event() else { return };
-                                pointer.prevent_default();
+                                event.prevent_default();
                                 commit(down.clone());
                             } },
                             onkeydown: move |event: KeyboardEvent| { if event.key() == Key::Enter { event.prevent_default(); commit_pick(press.clone()); } },

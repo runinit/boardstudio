@@ -1,0 +1,79 @@
+//! Native inert backend for [`crate::renderer_host`]: same item names, no renderer.
+//!
+//! Mounting always fails (there is no WebGL without a browser); the query
+//! methods return inert defaults so natively compiled viewport code links.
+use super::Status;
+
+/// Inert renderer module handle; [`renderer_module`] always fails natively.
+pub struct RendererModule;
+
+/// No renderer module without a browser; always `Err`.
+pub async fn renderer_module() -> Result<RendererModule, String> {
+    Err("3D renderer is unavailable in this build".into())
+}
+
+/// Inert renderer host. Only [`RendererPageHost::mount`] exists to fail;
+/// the remaining methods are unreachable natively (mount never succeeds)
+/// but must link for natively compiled viewport code.
+pub struct RendererPageHost;
+
+impl RendererPageHost {
+    pub fn mount(
+        _module: &RendererModule,
+        _element: crate::dom::Element,
+        _input: serde_json::Value,
+        _sequence: u64,
+        _status: Status,
+    ) -> Result<Self, String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn submit_scene(&self, _input: serde_json::Value, _sequence: u64) -> Result<bool, String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn set_display_state(&self, _state: serde_json::Value) -> Result<(), String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn set_handles(&self, _handles: serde_json::Value) -> Result<(), String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn orbit(&self, _x: f64, _y: f64) -> Result<(), String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn zoom(&self, _factor: f64) -> Result<(), String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn view(&self, _preset: &str) -> Result<(), String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn fit(&self) -> Result<(), String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn focus_objects(&self, _ids: &[String]) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    pub fn pick_at_client(&self, _x: f64, _y: f64) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    pub fn point_on_plane_at_client(
+        &self,
+        _x: f64,
+        _y: f64,
+        _z: f32,
+    ) -> Result<Option<[f32; 3]>, String> {
+        Ok(None)
+    }
+
+    pub fn dispose(&self) -> Result<(), String> {
+        Ok(())
+    }
+}

@@ -17,7 +17,7 @@ presentation calls typed methods and reads accepted state.
 | `core/crates/model/` | Canonical format-8 `ProjectDoc`, document-format admission, operations and wire types |
 | `application/` | `Session`: owns the `CoreEngine`, executes synchronous typed commands returning `CommandOutcome<T>` + `DirtySlices`, and emits host-owned async `Effect`s |
 | `web/src/` (`boardstudio-web` bin) | Page shell (`presentation.rs`, downward `presentation/editor/` canvas/camera/selection layer, `presentation/` workspaces), worker entry points (`lib.rs`: `cad-worker`, `service-worker`) |
-| `web/crates/runtime/` | `Runtime`: drives a real `Session`, runs browser effects (`runtime.rs`, `runtime/effects.rs`), model delivery, presentation-independent operations; no Dioxus |
+| `web/crates/runtime/` | `Runtime`: drives a real `Session`, runs browser effects (`runtime.rs`, `runtime/effects.rs`), model delivery, presentation-independent operations; no Dioxus. The real `Runtime` compiles natively behind the `platform` ports (in-memory or unavailable backends); `runtime::test_support` holds the shared test fixtures |
 | `web/crates/host/` | Browser storage, CAD worker clients, renderer host; IndexedDB and persistence contracts |
 | `web/crates/worker-host/` | Packaged worker surfaces: CAD worker client/jobs, offline manifest policy, renderer host page |
 | `web/crates/layout-core/` | Unified `CanvasInteraction` pointer/keyboard state machine and canvas projection |
@@ -25,7 +25,6 @@ presentation calls typed methods and reads accepted state.
 | `web/crates/ui-shared/` | Shared UI below all workspaces: declarative `inspector_fields`, RAII `DomEventListener`, unified `<Viewport3D />` (`viewport_3d/`), panels, canvas layers, layout camera, footprint graphics, model import |
 | `web/crates/catalogue/` | Bundled component catalogue loading, generator normalization, physical setup proposals; no Dioxus |
 | `web/crates/workspaces/`, `case/`, `parts/`, `pcb/`, `layout/` | Workspace features (no sideways `-> case` deps): Library, Keymap editor, and keycap fit/settings/3D `<Viewport3D />` assembly viewer; Case viewport overlays and mechanical settings; Parts browser and generators; PCB wiring and physical setup; Layout objects tree, outlines, placement, setup guide |
-| `web/crates/test-runtime/` | Shared native fixtures and detached-task support for web tests (`new_native_runtime`, layout fixtures) |
 | `renderer/` | GPU scene rendering, picking and camera behavior |
 | `cad/` | CAD provider bindings and the pure-Rust CAD WASM kernel |
 | `contracts/rust/` | Shared boundary types (`Pose2`, `Vec2`, mechanical wire types) |
@@ -78,10 +77,10 @@ badges on `DirtySlices::DURABILITY` without re-rendering the workbench.
 
 `RuntimeReport` (`runtime_report.rs`) is the only notification vocabulary:
 `status`/`alert` reports, `transient` one-shot delivery, `publish` into the
-shell queue and `take_notifications` to drain it. The native test double
-(`runtime_test_stub.rs`, used when not on `wasm32`) drives the same real
-`Session` and Core with in-memory saves, so panel and projection tests run
-without a browser.
+shell queue and `take_notifications` to drain it. The same real `Runtime`
+compiles natively behind in-memory platform ports, so panel and projection
+tests drive the real `Session` and Core with in-memory saves without a
+browser.
 
 ## Canvas interaction
 
@@ -123,7 +122,7 @@ packaged-page suite (`scripts/run-wasm-tests.py --all --depth 1`), which owns
 every `#[wasm_bindgen_test]` in `web/src/page_suite_tests/` (the host and
 worker-host browser tests run there through the page binary's `test-support`
 seams); everything else proves itself natively, with
-`test-runtime` fixtures bridging the two worlds.
+`runtime::test_support` fixtures bridging the two worlds.
 
 See [development commands](../README.md), [product purpose](../PRODUCT.md),
 [design system](../DESIGN.md), [domain terminology](../GLOSSARY.md) and

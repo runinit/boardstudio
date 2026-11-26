@@ -206,7 +206,11 @@ pub fn InputGroupInput(
         })
         .collect::<Vec<_>>();
     // Dioxus diffs each completed spread as a name-sorted list.
-    attributes.sort_by_key(|attribute| attribute.name);
+    attributes.sort_unstable_by(|a, b| {
+        a.name
+            .cmp(b.name)
+            .then_with(|| a.namespace.cmp(&b.namespace))
+    });
     rsx! {
         input {
             "data-slot": "input-group-control",
@@ -282,7 +286,11 @@ pub fn InputGroupTextarea(
         })
         .collect::<Vec<_>>();
     // Dioxus diffs each completed spread as a name-sorted list.
-    attributes.sort_by_key(|attribute| attribute.name);
+    attributes.sort_unstable_by(|a, b| {
+        a.name
+            .cmp(b.name)
+            .then_with(|| a.namespace.cmp(&b.namespace))
+    });
     rsx! {
         textarea {
             "data-slot": "input-group-control",

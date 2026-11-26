@@ -217,11 +217,13 @@ pub fn quote(value: &str) -> String {
     out
 }
 
-pub fn replace_spans(source: &str, mut replacements: Vec<(Span, String)>) -> Option<String> {
-    replacements.sort_by_key(|(span, _)| span.start);
+pub fn replace_spans(source: &str, replacements: Vec<(Span, String)>) -> Option<String> {
+    // Same-start insertions keep caller order: tie-break by insertion index.
+    let mut indexed = replacements.into_iter().enumerate().collect::<Vec<_>>();
+    indexed.sort_unstable_by_key(|(index, (span, _))| (span.start, *index));
     let mut output = String::with_capacity(source.len());
     let mut cursor = 0;
-    for (span, value) in replacements {
+    for (_, (span, value)) in indexed {
         if span.start < cursor || span.end > source.len() || span.start > span.end {
             return None;
         }

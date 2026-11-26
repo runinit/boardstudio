@@ -319,7 +319,7 @@ fn finalize_nets(
 ) -> Vec<Net> {
     for net in nets.values_mut() {
         net.pins
-            .sort_by(|a, b| (&a.part_id, &a.pad_id).cmp(&(&b.part_id, &b.pad_id)));
+            .sort_unstable_by(|a, b| (&a.part_id, &a.pad_id).cmp(&(&b.part_id, &b.pad_id)));
         net.pins.dedup();
         for pin in &net.pins {
             if let Some(manual) = manual_nets

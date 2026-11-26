@@ -1,10 +1,9 @@
 //! Mounted production dock integration, without application/runtime fixtures.
-#[cfg(target_arch = "wasm32")]
+#![allow(dead_code)]
 use boardstudio_web_ui_model::{
     Workspace,
     state::{CompactPanelState, WorkspaceState},
 };
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_shared::{
     panels::{self, InspectorPanel, ObjectsPanel, PanelSide, use_panel_settings},
     ui::{
@@ -12,10 +11,8 @@ use boardstudio_web_ui_shared::{
         popover::{Popover, PopoverContent, PopoverTrigger},
     },
 };
-#[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
 
-#[cfg(target_arch = "wasm32")]
 fn fixture() -> Element {
     let mut workspace = use_signal(|| Workspace::Layout);
     use_context_provider(|| WorkspaceState(workspace));
@@ -73,19 +70,14 @@ fn fixture() -> Element {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 fn LocalDraft() -> Element {
     let mut draft = use_signal(String::new);
     rsx! { input { aria_label: "Local dock draft", value: draft(), oninput: move |e| draft.set(e.value()) } }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn main() {
+    // The fixture only launches in the browser; native builds keep a stub main.
+    #[cfg(target_arch = "wasm32")]
     dioxus_web::launch::launch_virtual_dom(VirtualDom::new(fixture), dioxus_web::Config::new());
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn main() {
-    panic!("the dock fixture requires wasm32-unknown-unknown");
 }

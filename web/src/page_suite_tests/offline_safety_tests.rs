@@ -1,5 +1,5 @@
 use boardstudio_core::model::ProjectDoc;
-use boardstudio_web_test_runtime::{in_process_support, project_name_test_support};
+use boardstudio_web_runtime::test_support::{in_process_support, project_name_test_support};
 use js_sys::Object;
 use js_sys::{Array, Reflect, Uint8Array};
 use std::collections::BTreeMap;

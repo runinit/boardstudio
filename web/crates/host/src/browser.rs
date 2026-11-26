@@ -15,13 +15,4 @@ pub fn browser_uuid() -> Result<String, String> {
         .ok_or_else(|| "Could not generate a project identity.".to_string())
 }
 
-pub fn js_error(error: JsValue) -> String {
-    error
-        .as_string()
-        .or_else(|| {
-            Reflect::get(&error, &JsValue::from_str("message"))
-                .ok()
-                .and_then(|value| value.as_string())
-        })
-        .unwrap_or_else(|| format!("{error:?}"))
-}
+pub use crate::dom::js_error;

@@ -9,7 +9,6 @@ use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::{ProjectDoc, SceneDelta};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-#[cfg(any(test, target_arch = "wasm32"))]
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -25,7 +24,6 @@ pub struct CadScene {
     pub contours: Vec<boardstudio_model::model::Contour>,
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn current_cad_scene(
     cached: &mut Option<Rc<CadScene>>,
     current_scope: &Scope,
@@ -253,7 +251,6 @@ fn filter_geometry_parameters(value: &mut Value, terminals: Option<&BTreeSet<Str
 }
 
 impl AutomaticCaseGeneration {
-    #[cfg(target_arch = "wasm32")]
     pub fn new() -> Self {
         Self {
             enabled: true,
@@ -288,7 +285,6 @@ impl AutomaticCaseGeneration {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub fn enabled(&self) -> bool {
         self.enabled
     }
@@ -582,5 +578,5 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod rebind_tests;

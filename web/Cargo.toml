@@ -47,8 +47,9 @@ proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
 syn = { version = "=2.0.119", features = ["extra-traits", "full", "visit", "visit-mut"] }
 
 [dev-dependencies]
-boardstudio_core = { path = "../core", features = ["wire-json"] }
-boardstudio-web-test-runtime = { path = "crates/test-runtime" }
+dioxus = { version = "=0.7.10", default-features = false, features = ["minimal"] }
+boardstudio_core = { path = "../core", features = ["wire-json", "test-support"] }
+boardstudio-web-host = { path = "crates/host", features = ["page", "test-support"] }
 boardstudio-web-runtime = { path = "crates/runtime", features = ["test-support"] }
 boardstudio-web-ui-model = { path = "crates/ui-model", features = ["test-support"] }
 boardstudio-web-ui-shared = { path = "crates/ui-shared", features = ["test-support"] }
@@ -81,9 +82,6 @@ wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "=0.4.79"
 js-sys = "=0.3.106"
 web-sys = { workspace = true }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-dioxus = { version = "=0.7.10", default-features = false, features = ["minimal"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "=0.3.79"

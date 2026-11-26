@@ -723,9 +723,7 @@ pub fn CheckboxField(
 }
 
 /// Hidden native file input behind a named button; reports the picked files and
-/// resets the input so picking the same file again re-fires. Browser-only: the
-/// picked `web_sys::File`s only exist on `wasm32`.
-#[cfg(target_arch = "wasm32")]
+/// resets the input so picking the same file again re-fires.
 #[component]
 pub fn FilePickerButton(
     label: String,
@@ -734,28 +732,27 @@ pub fn FilePickerButton(
     #[props(default)] disabled: bool,
     #[props(into, optional)] aria_label: Option<String>,
     #[props(default = ButtonVariant::Secondary)] variant: ButtonVariant,
-    on_files: EventHandler<Vec<web_sys::File>>,
+    on_files: EventHandler<Vec<dioxus::html::FileData>>,
 ) -> Element {
-    use dioxus_web::WebEventExt;
-    use wasm_bindgen::JsCast;
-    let mut input = use_signal(|| None::<web_sys::HtmlInputElement>);
+    let mut input = use_signal(|| None::<crate::dom::Element>);
     rsx! {
         Button { variant, class: TOUCH_CLS, disabled, aria_label: aria_label.clone(),
-            onclick: move |_| if let Some(input) = input() { input.click(); }, "{label}" }
+            onclick: move |_| if let Some(input) = input() { crate::dom::click(&input); }, "{label}" }
         input { r#type: "file", hidden: true, accept, multiple: directory, disabled,
             "webkitdirectory": directory.then_some(""), aria_label: aria_label.unwrap_or(label),
-            onmounted: move |event: MountedEvent| input.set(event.data().downcast::<web_sys::Element>().and_then(|e| e.dyn_ref::<web_sys::HtmlInputElement>()).cloned()),
+            onmounted: move |event: MountedEvent| input.set(crate::dom::mounted_element(&event.data())),
             onchange: move |event: FormEvent| {
-                let Some(input) = event.data().try_as_web_event().and_then(|e| e.target()).and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return; };
-                let files: Vec<_> = input.files().map(|list| (0..list.length()).filter_map(|i| list.get(i)).collect()).unwrap_or_default();
-                input.set_value("");
+                let files = event.files();
+                if let Some(input) = input() {
+                    crate::dom::clear_input_value(&input);
+                }
                 if !files.is_empty() { on_files.call(files); }
             },
         }
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

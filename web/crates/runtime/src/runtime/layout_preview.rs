@@ -206,7 +206,7 @@ impl Runtime {
         self.notify_dirty(DirtySlices::PREVIEWS);
         if let Some(published) = published {
             let runtime = self.clone();
-            spawn_local(async move {
+            self.scheduler.spawn(async move {
                 let weak = Rc::downgrade(&runtime);
                 let reporter = runtime.clone();
                 crate::model_delivery::settle_layout_model_delivery(

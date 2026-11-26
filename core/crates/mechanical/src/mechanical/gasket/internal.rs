@@ -893,7 +893,7 @@ impl InternalGasket<'_> {
             },
         );
         let prefix = format!("{id}:");
-        let mut slots: Vec<usize> = if automatic_count {
+        let slots: Vec<usize> = if automatic_count {
             let mut taken: Vec<usize> = pinned
                 .iter()
                 .filter_map(|(s, _)| s.id.strip_prefix(&prefix)?.parse().ok())
@@ -911,13 +911,19 @@ impl InternalGasket<'_> {
         } else {
             (0..settings.support_count.max(4)).collect()
         };
-        slots.sort_by_key(|slot| {
-            !foam.supports.iter().any(|s| {
-                s.id == format!("{prefix}{slot}") && s.placement != Some(GasketPlacement::Generated)
-            })
+        // Pinned slots first; the index tie-break keeps each group's plan order.
+        let mut indexed = slots.into_iter().enumerate().collect::<Vec<_>>();
+        indexed.sort_unstable_by_key(|(index, slot)| {
+            (
+                !foam.supports.iter().any(|s| {
+                    s.id == format!("{prefix}{slot}")
+                        && s.placement != Some(GasketPlacement::Generated)
+                }),
+                *index,
+            )
         });
         let mut planned = plan.into_iter();
-        for slot in slots {
+        for (_, slot) in indexed {
             self.resolve_slot(&region, &mut planned, chosen, slot, result)?;
         }
         result.gasket_tracks.extend(region.tracks);
@@ -942,7 +948,7 @@ impl InternalGasket<'_> {
             ));
         }
         // Placement prioritizes pinned supports; presentation keeps stable slot order.
-        result.gasket_supports.sort_by(|a, b| {
+        result.gasket_supports.sort_unstable_by(|a, b| {
             let slot = |id: &str| {
                 id.rsplit(':')
                     .next()
@@ -952,6 +958,7 @@ impl InternalGasket<'_> {
             a.region_id
                 .cmp(&b.region_id)
                 .then_with(|| slot(&a.id).cmp(&slot(&b.id)))
+                .then_with(|| a.id.cmp(&b.id))
         });
         Ok(chosen)
     }

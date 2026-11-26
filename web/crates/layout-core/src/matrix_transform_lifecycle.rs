@@ -1,6 +1,6 @@
 //! Private transform selection-retention policy, shared by the mounted controller
 //! and native regressions. Draft merging remains field-local in the inspector.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 use boardstudio_application::SnapshotToken;
 
 #[derive(Default)]
@@ -154,7 +154,7 @@ impl<K: Clone + PartialEq> SelectionRetention<K> {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod selection_retention_tests {
     use super::*;
     use boardstudio_application::{MatrixCellSelection, Resolution, Scope, SelectionMode};
@@ -241,7 +241,7 @@ mod selection_retention_tests {
         use boardstudio_application::{GestureView, SessionEpoch};
         use std::{cell::Cell, rc::Rc, sync::Arc};
 
-        let runtime = boardstudio_web_runtime::runtime::Runtime::new();
+        let runtime = boardstudio_web_runtime::runtime::Runtime::new().unwrap();
         let _ = runtime.open_project(matrix_fixture());
         let mut model = runtime.model();
         assert!(
@@ -324,7 +324,7 @@ mod selection_retention_tests {
 
     #[test]
     fn core_disable_then_undo_restores_scoped_key_selection() {
-        let runtime = boardstudio_web_runtime::runtime::Runtime::new();
+        let runtime = boardstudio_web_runtime::runtime::Runtime::new().unwrap();
         let _ = runtime.open_project(matrix_fixture());
         let matrix = Matrix {
             id: "matrix-main".into(),

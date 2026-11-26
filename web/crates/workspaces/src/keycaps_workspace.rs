@@ -3,7 +3,6 @@ use crate::keycaps_scene::KeycapsView;
 use boardstudio_model::model::Contour;
 use boardstudio_web_ui_shared::layout_camera::key_and_contour_bounds;
 
-#[cfg(target_arch = "wasm32")]
 use crate::{
     design_toolbar::design_toolbar,
     keycaps_fit::{self, KeycapsFitInspector},
@@ -18,9 +17,7 @@ use crate::{
     },
     runtime::Runtime,
 };
-#[cfg(target_arch = "wasm32")]
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode, SnapshotToken};
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_model::{
     AppStore, ScopedOwner, Workspace,
     finding_navigation::{
@@ -32,12 +29,12 @@ use boardstudio_web_ui_model::{
     tree::{TreeSelectRequest, accepted_board_contours, component_context_for_finding_part},
     use_app_store,
 };
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_shared::{
     canvas_surface::{
         CanvasGestureHost, WorkspaceCanvasInput, default_toolbar_height, svg_canvas_viewport,
         use_workspace_canvas,
     },
+    dom,
     findings_inspector::{FindingNavigator, current_case_layer_ids},
     inspector_fields::InspectorSection,
     objects_tree::SharedObjectsTree,
@@ -46,9 +43,7 @@ use boardstudio_web_ui_shared::{
     workbench_actions::{InspectorActions, WorkbenchActions, design_key_select_handler},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
-#[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
-#[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
 
 /// World-space bounding box of the projected Keycaps keys and board contours.
@@ -56,7 +51,6 @@ pub fn keycaps_bounds(view: &KeycapsView, contours: &[Contour]) -> Option<(f64, 
     key_and_contour_bounds(view.keys.iter().map(|key| (key.pose, key.size)), contours)
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) fn use_clearance_assessment(
     model: &ReadModel,
     current_scope: Option<&Scope>,
@@ -88,7 +82,6 @@ pub(crate) fn use_clearance_assessment(
     keycaps_fit::use_keycaps_fit_with_state(runtime, keycaps_fit_source, fit_signal)
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 pub fn KeycapsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let store = use_app_store();
@@ -102,7 +95,6 @@ pub fn KeycapsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 fn KeycapsWorkspaceBody(
     render_scope: Scope,
@@ -360,7 +352,6 @@ fn KeycapsWorkspaceBody(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn navigate_keycaps_finding(
     store: AppStore,
     navigator: &FindingNavigator,
@@ -413,12 +404,12 @@ fn navigate_keycaps_finding(
     let navigation_owner = admitted.owner;
     let source_basis = if (store.workspace)() == Workspace::Keycaps {
         navigator.svg.borrow().as_ref().and_then(|surface| {
-            let rect = surface.get_bounding_client_rect();
+            let (_, _, width, height) = dom::client_rect(&dom::Element::from(surface.clone()))?;
             layout_camera_basis(
                 &snapshot.document,
                 &snapshot.scene,
                 &request.source.scope.board_id,
-                (rect.width(), rect.height()),
+                (width, height),
             )
         })
     } else {
@@ -475,7 +466,6 @@ fn navigate_keycaps_finding(
     });
 }
 
-#[cfg(target_arch = "wasm32")]
 fn use_projection(
     runtime: Rc<Runtime>,
     accepted_token: Option<SnapshotToken>,
@@ -498,7 +488,7 @@ fn use_projection(
     .clone()
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::keycaps_bounds;
     use crate::keycaps_scene::{KeycapsKey, KeycapsView, LegendSource};

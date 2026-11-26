@@ -11,7 +11,7 @@ use boardstudio_web_ui_model::{
     wiring::PcbWiringSource,
 };
 use boardstudio_web_ui_shared::{
-    DomEventListener,
+    dom,
     inspector_fields::ToggleField,
     notifications::RuntimeReportBanner,
     panels::{WorkspacePanelSettings, pin_inspector_on_desktop},
@@ -28,7 +28,6 @@ use boardstudio_web_ui_shared::{
 };
 use dioxus::prelude::*;
 use std::rc::Rc;
-use wasm_bindgen::JsCast;
 
 #[derive(Clone, Copy)]
 struct ExportCallbacks {
@@ -161,22 +160,12 @@ pub fn ExportWorkspace(
     let inspector_settings = panel_settings.inspector;
     let back = return_workspace();
     let _escape_listener = use_hook(|| {
-        Rc::new(
-            web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|doc| {
-                    let mut ws = workspace;
-                    DomEventListener::listen(doc.as_ref(), "keydown", false, move |event| {
-                        if let Ok(key_event) = event.dyn_into::<web_sys::KeyboardEvent>()
-                            && key_event.key() == "Escape"
-                            && *ws.peek() == Workspace::Export
-                        {
-                            key_event.prevent_default();
-                            ws.set(*return_workspace.peek());
-                        }
-                    })
-                }),
-        )
+        let mut ws = workspace;
+        Rc::new(dom::on_escape_key(move || {
+            if *ws.peek() == Workspace::Export {
+                ws.set(*return_workspace.peek());
+            }
+        }))
     });
 
     let canvas = rsx! {

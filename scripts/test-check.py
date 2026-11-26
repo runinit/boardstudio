@@ -3,7 +3,9 @@
 
 import importlib
 import os
+from pathlib import Path
 import subprocess
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -22,8 +24,7 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self.option_values(runner.PAGE_BUILD, "-p"), ["boardstudio-web"])
         packages = {"boardstudio-web"} | {
             f"boardstudio-web-{crate}" for crate in (
-                "host", "worker-host", "runtime", "ui-shared", "workspaces",
-                "case", "parts", "pcb", "layout",
+                "host", "worker-host", "runtime",
             )
         }
         self.assertEqual(set(self.option_values(check.LINT[-1], "--package")), packages)
@@ -222,6 +223,37 @@ class CheckTests(unittest.TestCase):
         self.assertNotIn("APPDIR", lanes[1][1][2])
         self.assertEqual({env["MAKEFLAGS"] for lane in lanes for _, _, env in lane},
                          {"--jobserver-auth=fifo:/parent/fifo"})
+
+    def test_release_passes_wasm_budget_only_when_env_is_set(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("BOARDSTUDIO_MAX_PAGE_WASM_BYTES", None)
+            self.assertEqual(check.release_commands(), [["python3", "scripts/build-web.py"]])
+        with patch.dict(os.environ, {"BOARDSTUDIO_MAX_PAGE_WASM_BYTES": "12345"}):
+            self.assertEqual(check.release_commands(), [
+                ["python3", "scripts/build-web.py", "--max-page-wasm-bytes", "12345"],
+            ])
+    def test_no_raw_launch_flags_code_but_not_comments_or_examples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "web/crates/a/src"
+            src.mkdir(parents=True)
+            (src / "clean.rs").write_text("fn main() {}\n")
+            (src / "commented.rs").write_text(
+                "// launch_virtual_dom stays out of browser tests\n"
+                "//! vendored from `icons/*.svg` at some commit\n"
+                "/* launch_virtual_dom(\"x\"); */\n"
+                "/* open\nlaunch_virtual_dom(\"y\");\nclose */\n"
+            )
+            examples = root / "web/crates/a/examples"
+            examples.mkdir(parents=True)
+            (examples / "demo.rs").write_text("launch_virtual_dom();\n")
+            with patch.object(check, "ROOT", root):
+                self.assertEqual(check.no_raw_launch(), 0)
+                (src / "dirty.rs").write_text(
+                    "//! vendored from `icons/*.svg` at some commit\n"
+                    "fn m() {\n    launch_virtual_dom();\n}\n"
+                )
+                self.assertEqual(check.no_raw_launch(), 1)
 
     def test_invalid_inherited_lock_is_refused_with_only_python(self):
         env = dict(os.environ, BOARDSTUDIO_BUILD_LOCK_FD="2")

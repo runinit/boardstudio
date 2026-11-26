@@ -38,25 +38,19 @@ use boardstudio_model::model::{
     Severity,
 };
 
-use boardstudio_web_host::browser::browser_uuid;
-use boardstudio_web_host::host::{
-    BrowserStore, SaveError, SavedProject, StorageSession, StorageToken,
+use crate::platform::{
+    self, CadWorker, DocumentStore, Files as _, SaveError, SavedProject, Scheduler as _,
+    StorageToken,
 };
-use boardstudio_web_host::{
-    cad_jobs::{
-        CadCollisionQuery, CadGeneratedAnalysis, CadGeneratedAnalysisRequest, CadJobError,
-        CadOperation, CadRequest, CadResult, CadSnapshotIdentity, CadStepImportOptions,
-        CadVendorStep, MAX_SAFE_INTEGER, captured_case_document, captured_case_scene,
-        captured_pcb_source, prepare_captured_case, validate_reply,
-    },
-    cad_worker::CadWorker,
+use boardstudio_web_host::cad_jobs::{
+    CadCollisionQuery, CadGeneratedAnalysis, CadGeneratedAnalysisRequest, CadJobError,
+    CadOperation, CadRequest, CadResult, CadSnapshotIdentity, CadStepImportOptions, CadVendorStep,
+    MAX_SAFE_INTEGER, captured_case_document, captured_case_scene, captured_pcb_source,
+    prepare_captured_case, validate_reply,
 };
 
 fn new_cad_worker() -> Result<Rc<CadWorker>, String> {
-    let url = resource_url("assets/cad-worker/entry.js")?;
-    CadWorker::new(&url)
-        .map(Rc::new)
-        .map_err(|error| error.to_string())
+    platform::new_cad_worker().map(Rc::new)
 }
 
 fn prepared_cad_request(
@@ -130,8 +124,6 @@ pub struct KeycapsCadPreview {
     pub bodies: Vec<boardstudio_web_host::cad_jobs::CadBodyMesh>,
 }
 
-use gloo_timers::future::TimeoutFuture;
-use js_sys::{Array, Reflect, Uint8Array};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -139,12 +131,8 @@ use std::{
     pin::Pin,
     rc::{Rc, Weak},
 };
-use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, SvgElement, Url};
 
 pub type DirtyNotifier = Rc<dyn Fn(DirtySlices)>;
-type Frame = (i32, Closure<dyn FnMut(f64)>);
 fn terminal_report(outcome: TerminalOutcome, export: Option<&ExportKind>) -> Option<RuntimeReport> {
     let (message, alert, transient) = match outcome {
         TerminalOutcome::Completed => match export? {
@@ -226,13 +214,13 @@ pub trait DocumentPersistence {
     ) -> Pin<Box<dyn Future<Output = Result<StorageToken, SaveError>> + 'a>>;
 }
 
-impl DocumentPersistence for BrowserStore {
+impl DocumentPersistence for DocumentStore {
     fn observed_token(&self, id: &str) -> Option<StorageToken> {
-        BrowserStore::observed_token(self, id)
+        DocumentStore::observed_token(self, id)
     }
 
     fn observe_token(&self, id: String, token: StorageToken) {
-        BrowserStore::observe_token(self, id, token);
+        DocumentStore::observe_token(self, id, token);
     }
 
     fn save_document<'a>(
@@ -242,7 +230,7 @@ impl DocumentPersistence for BrowserStore {
         expected: Option<&'a StorageToken>,
     ) -> Pin<Box<dyn Future<Output = Result<StorageToken, SaveError>> + 'a>> {
         Box::pin(async move {
-            BrowserStore::save_document_expected(self, document, assets, expected).await
+            DocumentStore::save_document_expected(self, document, assets, expected).await
         })
     }
 }
@@ -253,9 +241,9 @@ impl PartialEq for CadScene {
     }
 }
 
-/// Allocate the same browser UUID used by the Session-owned project lifecycle.
+/// Allocate the same project identity used by the Session-owned project lifecycle.
 pub fn new_project_id() -> Result<String, String> {
-    browser_uuid()
+    platform::new_unique_id()
 }
 
 type GeneratedAnalysisResult =
@@ -306,15 +294,15 @@ struct ExportState {
     scope: Scope,
 }
 
-type BeforeUnloadClosure = Closure<dyn FnMut(web_sys::Event)>;
-
 pub struct Runtime {
     session: RefCell<Session>,
     pub(crate) operation_outcomes: crate::operation_outcomes::OperationOutcomes,
-    pub store: BrowserStore,
+    pub store: DocumentStore,
+    scheduler: platform::TaskScheduler,
+    files: platform::FileSink,
     next_operation: Cell<u64>,
-    frames: RefCell<BTreeMap<u64, Frame>>,
-    surface: RefCell<Option<SvgElement>>,
+    frames: RefCell<BTreeMap<u64, platform::Frame>>,
+    surface: RefCell<Option<platform::Surface>>,
     dirty_notifier: RefCell<Option<DirtyNotifier>>,
     status: RefCell<RuntimeReport>,
     notifications: RefCell<Vec<RuntimeNotification>>,
@@ -564,31 +552,17 @@ impl Runtime {
     }
 
     pub fn new() -> Result<Rc<Self>, String> {
-        Self::new_with_restoration(true)
+        Self::new_with_restoration(platform::RESTORE_ACTIVE_PROJECT)
     }
 
-    fn new_with_restoration(restore_active_project: bool) -> Result<Rc<Self>, String> {
-        let prefix = deployment_prefix()?;
-        let store = if restore_active_project {
-            BrowserStore::scoped(if prefix == "/" { "root" } else { "boardstudio" })
-        } else {
-            BrowserStore::new(format!("boardstudio-test-{}", browser_uuid()?))
-        }
-        .map_err(|e| e.to_string())?;
-        Self::new_with_store(restore_active_project, store)
-    }
-
-    fn new_with_store(
-        restore_active_project: bool,
-        store: BrowserStore,
-    ) -> Result<Rc<Self>, String> {
-        #[cfg(not(any(test, feature = "test-support")))]
-        let prefix = deployment_prefix()?;
+    fn new_with_parts(store: DocumentStore, restore_active_project: bool) -> Rc<Self> {
         let storage = state::StorageState::new(&store, restore_active_project);
-        let runtime = Rc::new(Self {
+        Rc::new(Self {
             session: RefCell::new(Session::new()),
             operation_outcomes: crate::operation_outcomes::OperationOutcomes::default(),
             store,
+            scheduler: platform::TaskScheduler::new(),
+            files: platform::FileSink::new(),
             next_operation: Cell::new(1),
             frames: RefCell::new(BTreeMap::new()),
             surface: RefCell::new(None),
@@ -604,12 +578,21 @@ impl Runtime {
             collision: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             test: Default::default(),
-        });
+        })
+    }
+
+    fn new_with_restoration(restore_active_project: bool) -> Result<Rc<Self>, String> {
+        let store = platform::open_document_store(restore_active_project)?;
+        Ok(Self::new_with_store(restore_active_project, store))
+    }
+
+    fn new_with_store(restore_active_project: bool, store: DocumentStore) -> Rc<Self> {
+        let runtime = Self::new_with_parts(store, restore_active_project);
         // Storage cleanup finishes before any editor, import, or restored history can use assets.
         if restore_active_project {
             let weak = Rc::downgrade(&runtime);
             let store = runtime.store.clone();
-            spawn_local(async move {
+            runtime.scheduler.spawn(async move {
                 let result = store.start_session().await;
                 if let Some(runtime) = weak.upgrade() {
                     match result {
@@ -632,39 +615,28 @@ impl Runtime {
         // Test servers do not serve the release service worker, so registering it only races
         // a 404 report against whatever status the test is observing.
         #[cfg(not(any(test, feature = "test-support")))]
-        let weak = Rc::downgrade(&runtime);
-        #[cfg(not(any(test, feature = "test-support")))]
-        spawn_local(async move {
-            if let Err(error) = boardstudio_web_host::host::register_offline(prefix).await
-                && let Some(runtime) = weak.upgrade()
-            {
-                runtime.report(format!("Offline setup failed; this keyboard still needs an online connection: {error:?}"));
-            }
-        });
-        if restore_active_project && let Some(window) = web_sys::window() {
-            let runtime_ref = Rc::downgrade(&runtime);
-            let listener =
-                Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-                    if runtime_ref.upgrade().is_some_and(|runtime| {
-                        runtime.with_model(|model| {
-                            matches!(
-                                model.durability,
-                                Durability::Saving { .. } | Durability::Failed { .. }
-                            )
-                        })
-                    }) {
-                        event.prevent_default();
-                        let _ = Reflect::set(event.as_ref(), &"returnValue".into(), &JsValue::TRUE);
-                    }
-                });
-            if window
-                .add_event_listener_with_callback("beforeunload", listener.as_ref().unchecked_ref())
-                .is_ok()
-            {
-                *runtime.storage.before_unload.borrow_mut() = Some(listener);
-            }
+        if let Ok(prefix) = platform::deployment_prefix() {
+            let weak = Rc::downgrade(&runtime);
+            platform::spawn_offline_registration(&runtime.scheduler, prefix, move |error| {
+                if let Some(runtime) = weak.upgrade() {
+                    runtime.report(format!("Offline setup failed; this keyboard still needs an online connection: {error}"));
+                }
+            });
         }
-        Ok(runtime)
+        if restore_active_project {
+            let runtime_ref = Rc::downgrade(&runtime);
+            platform::arm_before_unload(&runtime.storage.before_unload, move || {
+                runtime_ref.upgrade().is_some_and(|runtime| {
+                    runtime.with_model(|model| {
+                        matches!(
+                            model.durability,
+                            Durability::Saving { .. } | Durability::Failed { .. }
+                        )
+                    })
+                })
+            });
+        }
+        runtime
     }
     fn restore_active_project(self: &Rc<Self>) {
         match self.store.active_project_id("") {
@@ -797,8 +769,8 @@ impl Runtime {
     pub fn unsubscribe(&self) {
         self.dirty_notifier.borrow_mut().take();
     }
-    pub fn surface(&self, surface: SvgElement) {
-        *self.surface.borrow_mut() = Some(surface);
+    pub fn surface(&self, surface: impl Into<platform::Surface>) {
+        *self.surface.borrow_mut() = Some(surface.into());
     }
     pub fn report(&self, status: impl Into<String>) {
         self.apply_report(RuntimeReport::status(status));
@@ -855,6 +827,34 @@ impl Runtime {
     }
 }
 
+/// One-shot save gates over the platform store; the memory backend parks saves
+/// while the browser backend panics, since mounted browser tests gate saves
+/// through the in-process adapters instead.
+#[cfg(any(test, feature = "test-support"))]
+impl Runtime {
+    pub fn hold_next_save(&self) {
+        platform::hold_next_save(&self.store);
+    }
+
+    pub fn fail_next_save(&self, reason: impl Into<String>) {
+        platform::fail_next_save(&self.store, reason.into());
+    }
+
+    /// Whether the held save has reached the in-memory store.
+    pub fn save_entered(&self) -> bool {
+        platform::save_entered(&self.store)
+    }
+
+    pub fn release_save(&self) {
+        platform::release_save(&self.store);
+        self.scheduler.pump();
+    }
+
+    pub fn saved_document(&self, project_id: &str) -> Option<ProjectDoc> {
+        platform::saved_document(&self.store, project_id)
+    }
+}
+
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.storage.detach_before_unload();
@@ -869,65 +869,11 @@ mod collision_check;
 pub use collision_check::{CollisionCheckInput, CollisionCheckReport};
 
 pub fn deployment_prefix() -> Result<&'static str, String> {
-    let path = web_sys::window()
-        .ok_or("window unavailable")?
-        .location()
-        .pathname()
-        .map_err(|e| format!("{e:?}"))?;
-    Ok(
-        if path == "/boardstudio" || path.starts_with("/boardstudio/") {
-            "/boardstudio/"
-        } else {
-            "/"
-        },
-    )
+    platform::deployment_prefix()
 }
+
 pub fn resource_url(path: &str) -> Result<String, String> {
-    let origin = web_sys::window()
-        .ok_or("window unavailable")?
-        .location()
-        .origin()
-        .map_err(|e| format!("{e:?}"))?;
-    Ok(format!("{origin}{}{path}", deployment_prefix()?))
-}
-fn deliver(bytes: &[u8], filename: &str, media_type: Option<&str>) -> Result<(), String> {
-    let parts = Array::new();
-    parts.push(&Uint8Array::from(bytes));
-    let blob = if let Some(media_type) = media_type {
-        let options = BlobPropertyBag::new();
-        options.set_type(media_type);
-        Blob::new_with_u8_array_sequence_and_options(&parts, &options)
-            .map_err(|e| format!("{e:?}"))?
-    } else {
-        Blob::new_with_u8_array_sequence(&parts).map_err(|e| format!("{e:?}"))?
-    };
-    let url = Url::create_object_url_with_blob(&blob).map_err(|e| format!("{e:?}"))?;
-    let result = (|| {
-        let document = web_sys::window()
-            .and_then(|w| w.document())
-            .ok_or("document unavailable")?;
-        let anchor = document
-            .create_element("a")
-            .map_err(|e| format!("{e:?}"))?
-            .dyn_into::<HtmlAnchorElement>()
-            .map_err(|e| format!("{e:?}"))?;
-        anchor.set_href(&url);
-        anchor.set_download(filename);
-        let body = document.body().ok_or("document body unavailable")?;
-        body.append_child(&anchor).map_err(|e| format!("{e:?}"))?;
-        anchor.click();
-        anchor.remove();
-        Ok(())
-    })();
-    if result.is_ok() {
-        spawn_local(async move {
-            gloo_timers::future::TimeoutFuture::new(1_000).await;
-            let _ = Url::revoke_object_url(&url);
-        });
-    } else {
-        let _ = Url::revoke_object_url(&url);
-    }
-    result
+    platform::resource_url(path)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -937,3 +883,90 @@ fn deliver(bytes: &[u8], filename: &str, media_type: Option<&str>) -> Result<(),
 )]
 #[path = "test_hooks.rs"]
 pub mod test_hooks;
+
+#[cfg(test)]
+mod native_parity_tests {
+    use super::*;
+    use boardstudio_model::model::Vec2;
+
+    #[test]
+    fn dirty_subscriber_can_reenter_the_session_and_no_op_commands_are_quiet() {
+        let runtime = Runtime::new().unwrap();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        runtime.subscribe(Rc::new({
+            let runtime = Rc::downgrade(&runtime);
+            let observed = observed.clone();
+            move |dirty| {
+                observed.borrow_mut().push(dirty);
+                let runtime = runtime.upgrade().unwrap();
+                let camera = runtime.with_model(|model| model.camera);
+                runtime.set_camera(camera.center, camera.zoom).unwrap();
+            }
+        }));
+
+        runtime.set_camera(Vec2::default(), 2.0).unwrap();
+        assert_eq!(*observed.borrow(), [DirtySlices::CAMERA]);
+        assert_eq!(runtime.operation(), OperationId(1));
+
+        runtime.unsubscribe();
+        runtime.set_camera(Vec2::default(), 3.0).unwrap();
+        assert_eq!(*observed.borrow(), [DirtySlices::CAMERA]);
+    }
+
+    #[test]
+    fn held_save_parks_until_released_and_persists_synchronously() {
+        use boardstudio_model::model::ProjectDoc;
+
+        let runtime = Runtime::new().unwrap();
+        let _ = runtime.open_project(ProjectDoc::empty("parity", "Parity"));
+        assert_eq!(
+            runtime
+                .saved_document("parity")
+                .expect("open persists synchronously")
+                .revision,
+            0
+        );
+
+        runtime.hold_next_save();
+        runtime
+            .commit(
+                "rename",
+                boardstudio_application::EditResolver::rename_project("rename", "Renamed".into()),
+            )
+            .unwrap();
+        assert!(runtime.save_entered());
+        assert_eq!(
+            runtime
+                .saved_document("parity")
+                .expect("held save waits")
+                .revision,
+            0
+        );
+
+        runtime.release_save();
+        assert!(!runtime.save_entered());
+        let saved = runtime.saved_document("parity").expect("release persists");
+        assert_eq!(saved.revision, 1);
+        assert_eq!(saved.name, "Renamed");
+    }
+
+    #[test]
+    fn failed_save_reports_aborted_durability() {
+        use boardstudio_application::Durability;
+        use boardstudio_model::model::ProjectDoc;
+
+        let runtime = Runtime::new().unwrap();
+        let _ = runtime.open_project(ProjectDoc::empty("parity-fail", "Parity"));
+        runtime.fail_next_save("disk full");
+        runtime
+            .commit(
+                "rename",
+                boardstudio_application::EditResolver::rename_project("rename", "Renamed".into()),
+            )
+            .unwrap();
+        assert!(matches!(
+            runtime.model().durability,
+            Durability::Failed { .. }
+        ));
+    }
+}

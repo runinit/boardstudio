@@ -8,8 +8,13 @@ use std::{collections::BTreeMap, rc::Rc};
 pub async fn fixture() -> (Rc<Runtime>, AcceptedSnapshot, Scope) {
     let runtime = support::new_runtime();
     support::open_document(&runtime, wired_document()).await;
-    let accepted = runtime.model().accepted.unwrap();
-    let scope = runtime.scope().unwrap();
+    let accepted = runtime
+        .model()
+        .accepted
+        .unwrap_or_else(|| panic!("the fixture document is accepted"));
+    let scope = runtime
+        .scope()
+        .unwrap_or_else(|| panic!("the fixture document has a scope"));
     (runtime, accepted, scope)
 }
 

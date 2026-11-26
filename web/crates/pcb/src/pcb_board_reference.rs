@@ -7,13 +7,9 @@ use boardstudio_web_ui_shared::inspector_fields::{
 };
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
+use dioxus::html::FileData as File;
 use dioxus::prelude::*;
-use js_sys::Uint8Array;
 use std::{collections::BTreeSet, future::Future, rc::Rc};
-use wasm_bindgen_futures::JsFuture;
-use web_sys::File;
-
-use boardstudio_web_host::host::AssetBytes;
 
 use crate::runtime::Runtime;
 
@@ -72,13 +68,15 @@ async fn read_kicad_file(file: &File) -> Result<(Vec<u8>, String), String> {
     if !filename.to_ascii_lowercase().ends_with(".kicad_pcb") {
         return Err("Choose a .kicad_pcb file smaller than 32 MiB".into());
     }
-    if file.size() <= 0.0 || file.size() > MAX_REFERENCE_BYTES {
+    let size = file.size() as f64;
+    if size <= 0.0 || size > MAX_REFERENCE_BYTES {
         return Err("Choose a .kicad_pcb file smaller than 32 MiB".into());
     }
-    let buffer = JsFuture::from(file.array_buffer())
+    let bytes = file
+        .read_bytes()
         .await
-        .map_err(|error| format!("Could not read routed KiCad board: {error:?}"))?;
-    let bytes = Uint8Array::new(&buffer).to_vec();
+        .map_err(|error| format!("Could not read routed KiCad board: {error:?}"))?
+        .to_vec();
     let source = String::from_utf8(bytes.clone())
         .map_err(|error| format!("Routed KiCad board is not valid UTF-8: {error}"))?;
     Ok((bytes, source))
@@ -323,7 +321,7 @@ async fn import_routed_board(
     };
     ctx.runtime
         .store
-        .save_asset(AssetBytes { sha256, bytes })
+        .save_asset_bytes(sha256, bytes)
         .await
         .map_err(|error| format!("Could not store routed-board file: {error}"))?;
     ctx.live_or("The project or board changed while the routed-board asset was stored.")?;

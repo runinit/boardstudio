@@ -119,7 +119,7 @@ pub fn ModelTransformFieldset(
 /// returns the deduplicated `Asset` plus the accepted snapshot it was built
 /// against. Both model editors share this flow; only the document edit differs.
 pub async fn upload_model_asset(
-    file: web_sys::File,
+    file: dioxus::html::FileData,
     runtime: &crate::runtime::Runtime,
     extra_assets: &[Asset],
     is_current: impl Fn() -> bool,

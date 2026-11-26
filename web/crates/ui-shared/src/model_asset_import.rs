@@ -1,13 +1,9 @@
 //! Shared browser file and verified-byte persistence path for attached model assets.
 
 use boardstudio_core_kernel::hash::sha256_hex;
-#[cfg(target_arch = "wasm32")]
-use boardstudio_web_host::host::{AssetBytes, BrowserStore};
 use boardstudio_web_runtime::model_delivery::ModelFormat;
-#[cfg(target_arch = "wasm32")]
-use js_sys::Uint8Array;
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen_futures::JsFuture;
+use boardstudio_web_runtime::platform::DocumentStore;
+use dioxus::html::FileData;
 
 const MAX_MODEL_BYTES: f64 = 32.0 * 1024.0 * 1024.0;
 
@@ -19,34 +15,26 @@ pub struct ImportedModelFile {
     bytes: Vec<u8>,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl ImportedModelFile {
     /// Persist through the existing verified project asset store. The document
     /// edit remains a separate normal accepted operation owned by the caller.
-    pub async fn store(&self, store: &BrowserStore) -> Result<(), String> {
+    pub async fn store(&self, store: &DocumentStore) -> Result<(), String> {
         store
-            .save_asset(AssetBytes {
-                sha256: self.sha256.clone(),
-                bytes: self.bytes.clone(),
-            })
+            .save_asset_bytes(self.sha256.clone(), self.bytes.clone())
             .await
             .map_err(|error| format!("Could not store model asset: {error}"))
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub async fn read_model_file(file: web_sys::File) -> Result<ImportedModelFile, String> {
+pub async fn read_model_file(file: FileData) -> Result<ImportedModelFile, String> {
     let filename = file.name();
     let format = ModelFormat::from_filename(&filename)?;
-    validate_size(file.size())?;
-    let buffer = JsFuture::from(file.array_buffer())
+    validate_size(file.size() as f64)?;
+    let bytes = file
+        .read_bytes()
         .await
-        .map_err(|error| format!("Model file could not be read: {}", js_error(error)))?;
-    Ok(imported_model(
-        filename,
-        format,
-        Uint8Array::new(&buffer).to_vec(),
-    ))
+        .map_err(|error| format!("Model file could not be read: {error}"))?;
+    Ok(imported_model(filename, format, bytes.to_vec()))
 }
 
 fn validate_size(size: f64) -> Result<(), String> {
@@ -70,9 +58,6 @@ fn imported_model(filename: String, format: ModelFormat, bytes: Vec<u8>) -> Impo
         bytes,
     }
 }
-
-#[cfg(target_arch = "wasm32")]
-use boardstudio_web_host::browser::js_error;
 
 #[cfg(test)]
 mod tests {

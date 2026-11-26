@@ -45,14 +45,14 @@ pub(crate) fn project_name_resolver(
     Ok(EditResolver::rename_project("project-name", name))
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use boardstudio_model::model::{EditOperation, ProjectDoc};
     use std::rc::Rc;
 
     fn open(id: &str, name: &str) -> Rc<Runtime> {
-        let runtime = Runtime::new();
+        let runtime = Runtime::new().unwrap();
         let _ = runtime.open_project(ProjectDoc::empty(id, name));
         runtime
     }

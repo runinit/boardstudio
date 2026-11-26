@@ -6,8 +6,8 @@ use super::TreeContext;
 use super::layout_toolbar::{GestureSnapInputs, LayoutSnapSettings};
 use crate::canvas_interaction::{
     ActiveRailDrag, CanvasEvent, CanvasMode, GestureSeed, InteractionEffect, LayoutInteraction,
-    RailBodyDrag, RailDragKind, RailDragSeed, begin_body_drag, client_point, release_capture,
-    submit_gesture_step,
+    PointerSample, RailBodyDrag, RailDragKind, RailDragSeed, begin_body_drag, client_point,
+    release_capture, submit_gesture_step,
 };
 use crate::matrix_relations;
 use crate::matrix_transform_operation::{
@@ -29,18 +29,16 @@ use boardstudio_web_layout_core::rail_gesture::{
     PartAxis, RailGesture, RailInput, RailNudge, anchor_key_base_rotation, format_placement_value,
     part_edit_guard, placement_current,
 };
+use boardstudio_web_runtime::platform;
 use boardstudio_web_ui_model::state::{
     FieldPreview, FieldPreviewSource, FieldPreviewSourceSlot, FieldPreviewState,
 };
 use boardstudio_web_ui_model::transform_feedback::{
     FeedbackDelta, FeedbackEvent, FeedbackState, advance_feedback,
 };
+use boardstudio_web_ui_shared::dom::{self, SvgElement};
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
 use std::rc::Rc;
-use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::spawn_local;
-use web_sys::SvgElement;
 
 use LayoutTransformTool as T;
 pub(super) type SurfaceRef = Rc<std::cell::RefCell<Option<SvgElement>>>;
@@ -124,9 +122,10 @@ pub(super) fn token_face(fill: &str, glyph: Element, title: Option<&str>) -> Ele
 
 pub(super) fn world_per_screen(surface: &SurfaceRef, width: f64, height: f64) -> f64 {
     surface.borrow().as_ref().map_or(1.0, |svg| {
-        let r = svg.get_bounding_client_rect();
-        if r.width() > 0.0 {
-            (width / r.width()).max(height / r.height().max(1.0))
+        let rect =
+            dom::client_rect(&dom::Element::from(svg.clone())).unwrap_or((0.0, 0.0, 0.0, 0.0));
+        if rect.2 > 0.0 {
+            (width / rect.2).max(height / rect.3.max(1.0))
         } else {
             1.0
         }
@@ -180,9 +179,21 @@ struct RailView {
 }
 
 impl RailView {
-    fn world_pt(&self, ptr: &web_sys::PointerEvent) -> Option<(Vec2, f64)> {
+    fn world_pt(&self, ptr: &PointerSample) -> Option<(Vec2, f64)> {
         let (x, y, w, h) = self.view;
-        crate::presentation::coordinates_with_scale(&self.surface, ptr, x, y, w, h)
+        let borrowed = self.surface.borrow();
+        let element = borrowed
+            .as_ref()
+            .map(|surface| boardstudio_web_ui_shared::dom::Element::from(surface.clone()));
+        crate::presentation::coordinates_with_scale(
+            element.as_ref(),
+            ptr.client_x(),
+            ptr.client_y(),
+            x,
+            y,
+            w,
+            h,
+        )
     }
     fn set_popup(&self, pt: Vec2) {
         let mut ch = self.chrome;
@@ -202,18 +213,19 @@ impl RailView {
     fn rail_input<'a>(
         &'a self,
         st: (f64, f64),
-        ptr: &web_sys::PointerEvent,
+        ptr: &PointerSample,
         point: Vec2,
     ) -> Option<RailInput<'a>> {
-        let r = self.surface.borrow().as_ref()?.get_bounding_client_rect();
-        if r.width() <= 0.0 || r.height() <= 0.0 {
+        let borrowed = self.surface.borrow();
+        let surface = borrowed.as_ref()?;
+        let (_, _, rw, rh) = dom::client_rect(&dom::Element::from(surface.clone()))?;
+        if rw <= 0.0 || rh <= 0.0 {
             return None;
         }
         let (_, _, w, h) = self.view;
-        let dx = (f64::from(ptr.client_x()) - st.0) * w / r.width();
-        let dy = -(f64::from(ptr.client_y()) - st.1) * h / r.height();
-        let (world_delta, alt, tolerance) =
-            (Vec2 { x: dx, y: dy }, ptr.alt_key(), w / r.width() * 8.0);
+        let dx = (f64::from(ptr.client_x()) - st.0) * w / rw;
+        let dy = -(f64::from(ptr.client_y()) - st.1) * h / rh;
+        let (world_delta, alt, tolerance) = (Vec2 { x: dx, y: dy }, ptr.alt_key(), w / rw * 8.0);
         let (pitch, snap_fraction, geometry_snap) = (
             self.snap.pitch,
             self.snap.snap_fraction,
@@ -291,8 +303,8 @@ pub(super) fn raise_toast(
     generation.set(generation() + 1);
     let seen = generation();
     let mut fb = feedback;
-    spawn_local(async move {
-        gloo_timers::future::TimeoutFuture::new(1800).await;
+    spawn(async move {
+        platform::sleep(1800).await;
         if generation.try_peek().is_ok_and(|c| *c == seen)
             && let Ok(mut st) = fb.try_write()
         {
@@ -351,7 +363,8 @@ fn abandon_rail_drag(interaction: LayoutInteraction, expected: CanvasMode) {
     }
 }
 
-fn start_rail_drag(view: &RailView, ptr: &web_sys::PointerEvent, tool: T) {
+fn start_rail_drag(view: &RailView, event: &PointerEvent, tool: T) {
+    let ptr = PointerSample::from_event(event);
     if ptr.button() != 0 || view.interaction.current().is_some() {
         return;
     }
@@ -361,7 +374,7 @@ fn start_rail_drag(view: &RailView, ptr: &web_sys::PointerEvent, tool: T) {
     let quick = ptr.ctrl_key() || view.interaction.peek_control_down();
     if let (Some(snap), Some(scope)) = (model.accepted.as_ref(), view.runtime.scope())
         && drag_session_is_ready(&model, Some(snap.document.revision))
-        && let (Some((pt, _)), Some(cap)) = (view.world_pt(ptr), view.surface.borrow().clone())
+        && let (Some((pt, _)), Some(cap)) = (view.world_pt(&ptr), view.surface.borrow().clone())
         && let Some((kind, is_mtx)) = tool_seed(&view.target, tool, &view.affect, snap, pt, quick)
     {
         let transaction_id = format!("layout-transform-{}", view.runtime.operation().0);
@@ -384,21 +397,18 @@ fn start_rail_drag(view: &RailView, ptr: &web_sys::PointerEvent, tool: T) {
         } else {
             GestureSeed::PartRail(raw)
         };
-        let h = ptr
-            .target()
-            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-            .and_then(|e| e.closest("[data-transform-handle]").ok().flatten())
-            .and_then(|e| e.dyn_into::<SvgElement>().ok());
+        let h = dom::event_target(event)
+            .and_then(|target| dom::closest(&target, "[data-transform-handle]"));
         if view.interaction.capture_drag(
             ptr.pointer_id(),
-            client_point(ptr),
+            client_point(&ptr),
             ptr.ctrl_key(),
             seed,
             &cap,
             h.as_ref(),
         ) {
-            ptr.prevent_default();
-            ptr.stop_propagation();
+            event.prevent_default();
+            event.stop_propagation();
             let (cv, pv) = (view.clone(), view.clone());
             view.interaction.on_cancel(move || {
                 if let Some(c) = cv.interaction.take_canceled_rail_drag() {
@@ -412,15 +422,16 @@ fn start_rail_drag(view: &RailView, ptr: &web_sys::PointerEvent, tool: T) {
     }
 }
 
-fn handle_rail_pointer(view: &RailView, ptr: &web_sys::PointerEvent, released: bool) {
+fn handle_rail_pointer(view: &RailView, event: &PointerEvent, released: bool) {
+    let ptr = PointerSample::from_event(event);
     let id = ptr.pointer_id();
     let Some(active) = view.interaction.rail_drag().filter(|a| a.pointer_id == id) else {
         return;
     };
-    ptr.prevent_default();
-    ptr.stop_propagation();
+    event.prevent_default();
+    event.stop_propagation();
     if let RailDragKind::Body(body) = &active.kind {
-        body_rail_moved(view, ptr, &active, body, released);
+        body_rail_moved(view, &ptr, &active, body, released);
         if released {
             view.interaction.pointer_up(id);
             view.end_drag(id);
@@ -430,10 +441,10 @@ fn handle_rail_pointer(view: &RailView, ptr: &web_sys::PointerEvent, released: b
     let RailDragKind::Gesture(gesture) = &active.kind else {
         return;
     };
-    let smp = view.world_pt(ptr).and_then(|(pt, _)| {
+    let smp = view.world_pt(&ptr).and_then(|(pt, _)| {
         Some((
             pt,
-            gesture.sample(&view.rail_input(active.start_client, ptr, pt)?)?,
+            gesture.sample(&view.rail_input(active.start_client, &ptr, pt)?)?,
         ))
     });
     let (target, tx, lbl) = (
@@ -450,7 +461,7 @@ fn handle_rail_pointer(view: &RailView, ptr: &web_sys::PointerEvent, released: b
             view.set_popup(pt);
             for eff in view.interaction.handle(CanvasEvent::PointerMove {
                 id,
-                client: client_point(ptr),
+                client: client_point(&ptr),
                 operation: Some(p.operation),
             }) {
                 if let InteractionEffect::Preview(op) = eff {
@@ -505,7 +516,7 @@ fn handle_rail_pointer(view: &RailView, ptr: &web_sys::PointerEvent, released: b
 /// A detached part's Move drives the session body-drag gesture past the shipped threshold.
 fn body_rail_moved(
     view: &RailView,
-    ptr: &web_sys::PointerEvent,
+    ptr: &PointerSample,
     active: &ActiveRailDrag,
     body: &RailBodyDrag,
     finishing: bool,
@@ -917,7 +928,7 @@ fn render_rail_token(
             "data-quick-offset": "{quick}", style: "cursor:grab;touch-action:none;opacity:{op}",
             onpointerdown: move |e: PointerEvent| {
                 if let RailTarget::Part { on_focus_half, .. } = &v1.target { on_focus_half.call(()); }
-                if !dis && let Some(p) = e.data().try_as_web_event() { start_rail_drag(&v1, &p, tool); }
+                if !dis { start_rail_drag(&v1, &e, tool); }
             },
             onkeydown: move |e: KeyboardEvent| handle_token_keydown(&v2, tool, &e),
             onpointerenter: move |_| v3.choose_token(Some(idx), tool, tool.label(), &val),
@@ -1070,14 +1081,11 @@ fn resolve_nudge(acc: &AcceptedSnapshot, m: &Matrix, n: &RailNudge) -> Result<Ra
 }
 
 fn handle_token_keydown(rv: &RailView, tool: T, event: &KeyboardEvent) {
-    let Some(key) = event.data().try_as_web_event() else {
-        return;
-    };
-    let arrow = match key.key().as_str() {
-        "ArrowLeft" => ArrowKey::Left,
-        "ArrowRight" => ArrowKey::Right,
-        "ArrowUp" => ArrowKey::Up,
-        "ArrowDown" => ArrowKey::Down,
+    let arrow = match event.key() {
+        Key::ArrowLeft => ArrowKey::Left,
+        Key::ArrowRight => ArrowKey::Right,
+        Key::ArrowUp => ArrowKey::Up,
+        Key::ArrowDown => ArrowKey::Down,
         _ => return,
     };
     let RailTarget::Matrix {
@@ -1117,12 +1125,12 @@ fn handle_token_keydown(rv: &RailView, tool: T, event: &KeyboardEvent) {
         rv.runtime.report(ANCHOR_ERR);
         return;
     };
-    let big = key.shift_key();
+    let big = event.modifiers().shift();
     if pre.operation(matrix, projection, arrow, big).is_none() {
         return;
     }
-    key.prevent_default();
-    key.stop_propagation();
+    event.prevent_default();
+    event.stop_propagation();
     let matrix_id = matrix.id.clone();
     let unlaid = Rc::new(std::cell::Cell::new(false));
     let flag = unlaid.clone();
@@ -1175,7 +1183,7 @@ fn origin_handle(rail_view: &RailView, origin: Vec2, px: f64) -> Element {
         g { "data-transform-handle": "true", class: "outline-none focus-visible:stroke-foreground",
             transform: "translate({origin.x} {origin.y}) scale({px} {-px})", role: "button", tabindex: "0",
             "aria-label": "Move splay origin", "aria-description": "{desc}", style: "cursor:grab;touch-action:none",
-            onpointerdown: move |e: PointerEvent| if let Some(p) = e.data().try_as_web_event() { start_rail_drag(&rv, &p, T::Origin); },
+            onpointerdown: move |e: PointerEvent| start_rail_drag(&rv, &e, T::Origin),
             rect { x: "-12", y: "-12", width: "24", height: "24", style: "fill:transparent;stroke:none;pointer-events:all" }
             circle { r: "3", style: "{circ}" }
             path { d: "M-6 0h12M0 -6v12", style: "{stroke}" }

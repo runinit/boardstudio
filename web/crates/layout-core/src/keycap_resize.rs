@@ -413,12 +413,15 @@ fn reflow(resizes: &[Resize], placements: &[KeycapPlacement]) -> BTreeMap<String
                         }
                 })
                 .collect();
-            members.sort_by_key(|placement| {
-                if row_axis {
-                    placement.column
-                } else {
-                    placement.row
-                }
+            members.sort_unstable_by(|a, b| {
+                let axis = |placement: &&KeycapPlacement| {
+                    if row_axis {
+                        placement.column
+                    } else {
+                        placement.row
+                    }
+                };
+                (axis(a), a.id.as_str()).cmp(&(axis(b), b.id.as_str()))
             });
             if members.len() < 2 {
                 continue;

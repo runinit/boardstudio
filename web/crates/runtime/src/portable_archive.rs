@@ -1,12 +1,9 @@
 use boardstudio_core_kernel::hash::sha256_hex;
-#[cfg(any(test, target_arch = "wasm32"))]
 use boardstudio_model::model::ArchiveReply;
-#[cfg(target_arch = "wasm32")]
 use boardstudio_model::model::{ArchiveEntry, ArchiveRequest};
 use boardstudio_model::model::{Asset, ProjectDoc};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) fn pack_files(
     files: impl IntoIterator<Item = (String, Vec<u8>)>,
 ) -> Result<Vec<u8>, String> {

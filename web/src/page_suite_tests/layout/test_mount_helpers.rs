@@ -1,11 +1,10 @@
 //! Shared browser mounting and Editor fixtures for the page tests.
 use super::*;
 use boardstudio_core::model::ProjectDoc;
-use boardstudio_web_test_runtime::project_name_test_support as support;
+use boardstudio_web_runtime::test_support::project_name_test_support as support;
 use boardstudio_web_ui_model::Workspace;
 use futures_util::future::{AbortHandle, Abortable};
-use serde_json::json;
-use std::{cell::RefCell, ops::Deref};
+use std::ops::Deref;
 
 pub(super) mod canvas;
 
@@ -48,65 +47,6 @@ pub(super) async fn open_document(document: ProjectDoc) -> Rc<Runtime> {
     let runtime = support::new_runtime();
     support::open_document(&runtime, document).await;
     runtime
-}
-
-pub(super) fn mount_editor(root_id: &str, runtime: Rc<Runtime>) -> (EditorProbe, MountedRoot) {
-    let probe = EditorProbe {
-        runtime: runtime.clone(),
-        adapter: Rc::default(),
-    };
-    let dom = VirtualDom::new(editor_host);
-    dom.provide_root_context(runtime);
-    dom.provide_root_context(probe.clone());
-    (probe, mount(dom, Some(root_id)))
-}
-
-#[derive(Clone)]
-pub(super) struct EditorProbe {
-    pub(super) runtime: Rc<boardstudio_web_runtime::runtime::Runtime>,
-    adapter: Rc<RefCell<Option<SelectionAdapter>>>,
-}
-
-impl EditorProbe {
-    pub(super) fn select(&self, context: objects::TreeContext) {
-        selection::submit_context(
-            &self.runtime,
-            &self.adapter.borrow().clone().expect("mounted adapter"),
-            selection::ContextRequest {
-                scope: self.runtime.scope().expect("opened project scope"),
-                context,
-                mode: boardstudio_application::SelectionMode::Replace,
-            },
-        );
-    }
-
-    pub(super) fn revision(&self) -> u64 {
-        self.runtime
-            .model()
-            .accepted
-            .expect("accepted document")
-            .document
-            .revision
-    }
-}
-
-fn editor_host() -> Element {
-    let probe = use_context::<EditorProbe>();
-    let workspace = use_signal(|| Workspace::Layout);
-    let selected = use_signal(|| None);
-    let anchor = use_signal(|| None);
-    let adapter = SelectionAdapter::new(selected, anchor);
-    *probe.adapter.borrow_mut() = Some(adapter.clone());
-    let store = use_editor_context(workspace, adapter);
-    use_hook({
-        let runtime = probe.runtime.clone();
-        move || {
-            runtime.subscribe(Rc::new(move |dirty| {
-                store.sync_from_runtime(dirty);
-            }));
-        }
-    });
-    rsx! { boardstudio_web_ui_shared::ui::toast::ToastProvider { Editor {} } }
 }
 
 pub(super) fn use_editor_context(
@@ -166,17 +106,4 @@ pub(super) fn use_editor_context(
     use_context_provider(|| store);
     boardstudio_web_ui_model::state::use_test_case_generation_state();
     store
-}
-
-pub(super) fn matrix_part_definition(
-    id: &str,
-    kind: &str,
-    courtyard: [[f64; 2]; 4],
-) -> serde_json::Value {
-    json!({
-        "id": id, "name": id, "kind": kind,
-        "courtyard": courtyard.map(|[x, y]| json!({ "x": x, "y": y })),
-        "pads": [{ "id": "p0", "number": "1", "at": { "x": 0.0, "y": 0.0 },
-                   "size": { "x": 2.0, "y": 2.0 }, "shape": "rect" }],
-    })
 }

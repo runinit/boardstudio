@@ -672,12 +672,12 @@ pub fn outline_action_matches_saved_owner(
         && model.gesture.is_none()
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::outline::OutlineActionEnvelope;
     use boardstudio_application::{SessionEpoch, SnapshotToken};
-    use boardstudio_web_test_runtime::new_native_runtime;
+    use boardstudio_web_runtime::test_support::new_native_runtime;
 
     #[test]
     fn outline_copy_requires_the_captured_saved_owner() {

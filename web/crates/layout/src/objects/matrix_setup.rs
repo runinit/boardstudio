@@ -21,12 +21,12 @@ use boardstudio_application::{
 use boardstudio_model::model::{
     EditOperation, Matrix, MatrixCell, MatrixScene, PartDefinition, Vec2,
 };
+use boardstudio_web_runtime::platform;
 use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::ui::{alert::*, button::*, callout::*};
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::Rc};
-use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::spawn_local;
 
 pub use super::matrix_setup_controller::{
     MatrixSetupController, MatrixSetupCreateRequest, MatrixSetupOwner, MatrixSetupProjection,
@@ -75,18 +75,16 @@ pub struct MatrixSetupProps {
     pub on_create: EventHandler<MatrixSetupCreateRequest>,
 }
 
-fn focus_el(doc: &web_sys::Document, selector: &str) {
-    if let Ok(Some(el)) = doc.query_selector(selector)
-        && let Ok(h) = el.dyn_into::<web_sys::HtmlElement>()
-    {
-        let _ = h.focus();
+fn focus_el(selector: &str) {
+    if let Some(el) = dom::query(selector) {
+        dom::focus(&el);
     }
 }
 
 #[component]
 pub fn MatrixSetup(props: MatrixSetupProps) -> Element {
     let f = use_hook(|| MatrixFieldSignals::new("5".into(), "6".into(), (false, false, false)));
-    let mut ret_focus = use_signal(|| None::<web_sys::HtmlElement>);
+    let mut ret_focus = use_signal(|| None::<dom::Element>);
     let (rv, cv, preset) = ((f.rows)(), (f.columns)(), f.preset());
     let (owner, create_cb, cancel_cb) = (
         props.projection.owner.clone(),
@@ -103,9 +101,8 @@ pub fn MatrixSetup(props: MatrixSetupProps) -> Element {
                 onsubmit: move |e: FormEvent| { e.prevent_default(); if let (Ok(rows), Ok(columns)) = (sr.trim().parse(), sc.trim().parse()) { create_cb.call(MatrixSetupCreateRequest { owner: so.clone(), rows, columns, preset }); } },
                 div { id: "m1-matrix-rows-focus",
                     onmounted: move |_| async move {
-                        let Some(d) = web_sys::window().and_then(|w| w.document()) else { return; };
-                        if let Some(el) = d.active_element().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) { ret_focus.set(Some(el)); }
-                        focus_el(&d, "#m1-matrix-rows-focus [role='slider'][aria-label='Rows']");
+                        if let Some(el) = dom::document_active_element() { ret_focus.set(Some(el)); }
+                        focus_el("#m1-matrix-rows-focus [role='slider'][aria-label='Rows']");
                     },
                     MatrixDimensionSliders { rows: f.rows, columns: f.columns, row_slider: f.row_slider, column_slider: f.column_slider, rows_label: "Rows", columns_label: "Columns", editable: props.projection.editable }
                 }
@@ -118,10 +115,9 @@ pub fn MatrixSetup(props: MatrixSetupProps) -> Element {
                         Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: move |_| {
                             cancel_cb.call(owner.clone());
                             let prev = ret_focus();
-                            spawn_local(async move {
-                                gloo_timers::future::TimeoutFuture::new(0).await;
-                                let Some(d) = web_sys::window().and_then(|w| w.document()) else { return; };
-                                if let Some(t) = prev.filter(|t| t.is_connected()) { let _ = t.focus(); } else { focus_el(&d, "#m1-setup-guide-heading"); }
+                            spawn(async move {
+                                platform::sleep(0).await;
+                                if let Some(t) = prev.filter(dom::is_connected) { dom::focus(&t); } else { focus_el("#m1-setup-guide-heading"); }
                             });
                         }, "Cancel" }
                     }
@@ -339,7 +335,7 @@ fn start_place(c: &PlaceCtx, source: MatrixPlacementSource) {
     } else {
         super::MatrixSwitchOrientation::North
     };
-    spawn_local(async move {
+    spawn(async move {
         let res = prepare_placement(&c.rt, &snap, &owner, source, orient, &c.alive).await;
         if !c.alive.get() || c.ui.read().preparing.as_ref() != Some(&owner) {
             return;

@@ -118,7 +118,7 @@ pub fn CompanionPlacementInspector(props: CompanionPlacementInspectorProps) -> E
                         let Some(mode) = parse_mode(&mode()) else { return; };
                         let mut targets = proj.targets.clone();
                         if pair_default() { targets.push(CompanionPlacementTarget::Pair); }
-                        targets.sort_by_key(|t| serde_json::to_string(t).unwrap_or_default());
+                        targets.sort_unstable_by_key(|t| serde_json::to_string(t).unwrap_or_default());
                         targets.dedup();
                         let tw = (mode == MirroredCompanionMode::LiteralMirrorWithTweak)
                             .then(|| MirroredCompanionTweak { x: x(), y: y(), rotation: rotation() });

@@ -297,6 +297,16 @@ class BuildWebTests(unittest.TestCase):
             BUILD.package_route(root / "output", public, "subpath", fast=True)
             self.assertEqual(embed.call_count, 3)
 
+    def test_page_wasm_budget_fails_only_when_exceeded(self):
+        site = self.root / "site"
+        wasm = site / "wasm/boardstudio-web_bg.wasm"
+        wasm.parent.mkdir(parents=True)
+        wasm.write_bytes(b"x" * 1024)
+        BUILD.check_page_wasm_budget(site, 1024)
+        BUILD.check_page_wasm_budget(site, 2048)
+        with self.assertRaises(ValueError):
+            BUILD.check_page_wasm_budget(site, 1023)
+
     def test_bake_stamp_checks_inputs_and_output_sidecars(self):
         root = self.root
         providers = root / "web/target/providers"

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Browser host services for the BoardStudio page.
 
+pub mod dom;
+
 #[cfg(all(target_arch = "wasm32", feature = "page"))]
 pub mod host;
 
@@ -28,5 +30,8 @@ pub use boardstudio_web_worker_host::offline;
 #[cfg(all(feature = "page", any(target_arch = "wasm32", test)))]
 mod persistence_contract;
 
-#[cfg(all(target_arch = "wasm32", feature = "page"))]
+#[cfg(feature = "page")]
+pub mod project_listing;
+
+#[cfg(feature = "page")]
 pub mod renderer_host;

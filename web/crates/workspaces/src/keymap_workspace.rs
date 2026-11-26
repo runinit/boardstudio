@@ -3,7 +3,6 @@ use crate::keymap::KeymapView;
 use boardstudio_model::model::Contour;
 use boardstudio_web_ui_shared::layout_camera::key_and_contour_bounds;
 
-#[cfg(target_arch = "wasm32")]
 use crate::{
     design_toolbar::design_toolbar,
     keycaps_workspace::use_clearance_assessment,
@@ -14,9 +13,7 @@ use crate::{
     },
     runtime::Runtime,
 };
-#[cfg(target_arch = "wasm32")]
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     selection::{SelectionAdapter, active_board_scope_matches},
@@ -24,7 +21,6 @@ use boardstudio_web_ui_model::{
     tree::accepted_board_contours,
     use_app_store,
 };
-#[cfg(target_arch = "wasm32")]
 use boardstudio_web_ui_shared::{
     canvas_surface::{
         CanvasGestureHost, WorkspaceCanvasInput, default_toolbar_height, svg_canvas_viewport,
@@ -36,9 +32,7 @@ use boardstudio_web_ui_shared::{
     workbench_actions::{InspectorActions, design_key_select_handler},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
-#[cfg(target_arch = "wasm32")]
 use dioxus::prelude::*;
-#[cfg(target_arch = "wasm32")]
 use std::{collections::BTreeSet, rc::Rc};
 
 /// World-space bounding box of the projected Keymap keys and board contours.
@@ -46,18 +40,15 @@ pub fn keymap_bounds(view: &KeymapView, contours: &[Contour]) -> Option<(f64, f6
     key_and_contour_bounds(view.keys.iter().map(|key| (key.pose, key.size)), contours)
 }
 
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy)]
 pub struct ActiveLayer(pub Signal<String>);
 
-#[cfg(target_arch = "wasm32")]
 pub fn use_active_layer_provider() -> ActiveLayer {
     let active = ActiveLayer(use_signal(|| "base".to_owned()));
     use_context_provider(|| active);
     active
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 pub fn KeymapWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let store = use_app_store();
@@ -71,7 +62,6 @@ pub fn KeymapWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 #[component]
 fn KeymapWorkspaceBody(
     render_scope: Scope,
@@ -330,7 +320,6 @@ fn KeymapWorkspaceBody(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn use_projection(
     runtime: Rc<Runtime>,
     accepted_token: Option<SnapshotToken>,
@@ -355,7 +344,6 @@ fn use_projection(
     .clone()
 }
 
-#[cfg(target_arch = "wasm32")]
 fn use_keymap_layer_handler(
     store: AppStore,
     scope: Scope,
@@ -390,7 +378,6 @@ fn use_keymap_layer_handler(
     })
 }
 
-#[cfg(target_arch = "wasm32")]
 fn use_keymap_export_handler(
     store: AppStore,
     scope: Scope,
@@ -429,7 +416,7 @@ fn use_keymap_export_handler(
     })
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::keymap_bounds;
     use crate::keymap::{KeymapKey, KeymapView};

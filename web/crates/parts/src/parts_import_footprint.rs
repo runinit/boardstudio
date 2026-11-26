@@ -142,7 +142,6 @@ mod tests {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 mod ui {
     use super::*;
     use crate::{parts_new_component::new_definition_identity, runtime::Runtime};
@@ -154,7 +153,6 @@ mod ui {
     };
     use dioxus::{dioxus_core::Task, prelude::*};
     use std::rc::Rc;
-    use wasm_bindgen_futures::JsFuture;
 
     #[component]
     pub fn ImportKiCadFootprintAction(
@@ -184,7 +182,7 @@ mod ui {
             let runtime = runtime.clone();
             let scope = scope.clone();
             let current_owner = current_owner.clone();
-            move |file: web_sys::File| {
+            move |file: dioxus::html::FileData| {
                 let Some(owner) = current_owner() else { return };
                 let Some(scope) = scope.clone().filter(|scope| {
                     &owner.owner.scope == scope && runtime.scope().as_ref() == Some(scope)
@@ -222,13 +220,9 @@ mod ui {
                     let still_current =
                         || current_owner().is_some_and(|owner| owner_matches(&capture, &owner));
                     let result = async {
-                        let source = JsFuture::from(file.text())
-                            .await
-                            .map_err(|cause| {
-                                format!("Could not read the selected footprint: {cause:?}")
-                            })?
-                            .as_string()
-                            .ok_or("Could not read the footprint as text.")?;
+                        let source = file.read_string().await.map_err(|cause| {
+                            format!("Could not read the selected footprint: {cause:?}")
+                        })?;
                         if !still_current() {
                             return Ok(None);
                         }
@@ -283,7 +277,7 @@ mod ui {
         rsx! {
             FilePickerButton { label: "Import KiCad footprint", accept: ".kicad_mod",
                 variant: ButtonVariant::Default, disabled: busy || scope.is_none(),
-                on_files: move |files: Vec<web_sys::File>| if let Some(file) = files.into_iter().next() { on_file(file); },
+                on_files: move |files: Vec<dioxus::html::FileData>| if let Some(file) = files.into_iter().next() { on_file(file); },
             }
             if let Some((task, filename)) = pending() {
                 div { role: "status", Spinner {} "Importing {filename}…" }
@@ -299,5 +293,4 @@ mod ui {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub use ui::ImportKiCadFootprintAction;

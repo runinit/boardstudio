@@ -5,9 +5,8 @@ use crate::objects::LayoutCommandMenu;
 use boardstudio_web_layout_core::interaction::{
     CanvasEvent, CanvasKey, CanvasMode, InteractionEffect,
 };
+use boardstudio_web_ui_shared::dom;
 use dioxus::prelude::*;
-use dioxus_web::WebEventExt;
-use wasm_bindgen::JsCast;
 
 #[derive(Clone, Copy)]
 pub struct LayoutInput {
@@ -53,31 +52,25 @@ impl LayoutInput {
     }
 
     pub fn keydown(self, event: &KeyboardEvent, layout: bool, canvas: bool) {
-        let Some(key) = event.data().try_as_web_event() else {
-            return;
-        };
-        let target = event_target(&key);
+        let target = dom::event_target(event);
         let typing = target.as_ref().is_some_and(|element| {
-            element
-                .closest(
-                    "input, textarea, select, [contenteditable]:not([contenteditable='false'])",
-                )
-                .ok()
-                .flatten()
-                .is_some()
+            dom::closest(
+                element,
+                "input, textarea, select, [contenteditable]:not([contenteditable='false'])",
+            )
+            .is_some()
         });
-        let code = CanvasKey::new(&key.key(), &key.code());
+        let code = CanvasKey::new(&event.key().to_string(), &event.code().to_string());
         let canvas = layout
             || (canvas
                 && (code == CanvasKey::Escape
                     || target.as_ref().is_some_and(|element| {
-                        element
-                            .closest("svg[role='group']")
-                            .ok()
-                            .flatten()
-                            .is_some()
+                        dom::closest(element, "svg[role='group']").is_some()
                     })));
-        let prevented = key.default_prevented() || !event.default_action_enabled();
+        // No native capture-phase keydown listener prevents default (the only
+        // native keydown listener is the bubble-phase Escape closer), so the
+        // synthetic flag covers every prevention this handler can observe.
+        let prevented = !event.default_action_enabled();
         if self
             .dispatch(CanvasEvent::KeyDown {
                 key: code,
@@ -102,23 +95,17 @@ impl LayoutInput {
     }
 
     pub fn keyup(self, event: KeyboardEvent) {
-        if let Some(key) = event.data().try_as_web_event() {
-            self.dispatch(CanvasEvent::KeyUp(CanvasKey::new(&key.key(), &key.code())));
-        }
+        self.dispatch(CanvasEvent::KeyUp(CanvasKey::new(
+            &event.key().to_string(),
+            &event.code().to_string(),
+        )));
     }
 
     pub fn focusout(self, event: FocusEvent) {
-        let Some(focus) = event.data().try_as_web_event() else {
-            return;
-        };
-        let remains_inside = event_target(&focus)
-            .and_then(|target| target.closest("#m1-workbench").ok().flatten())
-            .zip(
-                focus
-                    .related_target()
-                    .and_then(|target| target.dyn_into::<web_sys::Node>().ok()),
-            )
-            .is_some_and(|(root, related)| root.contains(Some(&related)));
+        let remains_inside = dom::event_target(&event)
+            .and_then(|target| dom::closest(&target, "#m1-workbench"))
+            .zip(dom::focus_related_target(&event))
+            .is_some_and(|(root, related)| dom::contains(&root, &related));
         if !remains_inside {
             self.dispatch(CanvasEvent::Blur);
         }
@@ -129,34 +116,26 @@ impl LayoutInput {
     /// the SVG). `sync_control` peeks, so normal motion neither subscribes nor
     /// re-renders; only an actual modifier change publishes.
     pub fn pointermove(self, event: PointerEvent) {
-        if let Some(pointer) = event.data().try_as_web_event() {
-            self.interaction.sync_control(pointer.ctrl_key());
-        }
+        self.interaction.sync_control(event.modifiers().ctrl());
     }
 
     pub fn pointerup(self, event: PointerEvent) {
-        if let Some(pointer) = event.data().try_as_web_event() {
-            self.interaction.sync_control(pointer.ctrl_key());
-        }
+        self.interaction.sync_control(event.modifiers().ctrl());
     }
 
     pub fn pointerdown(mut self, event: PointerEvent) {
-        let Some(pointer) = event.data().try_as_web_event() else {
-            return;
-        };
-        self.interaction.sync_control(pointer.ctrl_key());
-        if pointer.button() != 0 {
+        use dioxus::html::input_data::MouseButton;
+        self.interaction.sync_control(event.modifiers().ctrl());
+        if event.trigger_button() != Some(MouseButton::Primary) {
             return;
         }
         if self.menu.peek().is_some()
-            && !event_target(&pointer).is_some_and(|target| {
-                target
-                    .closest(
-                        "#m1-layout-command-pill, [data-slot='collapsible']:has(#m1-layout-snap-trigger)",
-                    )
-                    .ok()
-                    .flatten()
-                    .is_some()
+            && !dom::event_target(&event).is_some_and(|target| {
+                dom::closest(
+                &target,
+                "#m1-layout-command-pill, [data-slot='collapsible']:has(#m1-layout-snap-trigger)",
+            )
+            .is_some()
             })
         {
             self.menu.set(None);
@@ -165,34 +144,18 @@ impl LayoutInput {
 }
 
 pub fn focus_workbench_if_body() {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-        return;
-    };
     // An open modal owns focus even when the click inside it left `<body>` active;
     // recovering the workbench then would strand keyboard input behind the dialog.
-    if document
-        .query_selector(
-            "[data-state='open'] [aria-modal='true'], [aria-modal='true'][data-state='open'], dialog[open]",
-        )
-        .ok()
-        .flatten()
-        .is_some()
+    if dom::query(
+        "[data-state='open'] [aria-modal='true'], [aria-modal='true'][data-state='open'], dialog[open]",
+    )
+    .is_some()
     {
         return;
     }
-    if document
-        .active_element()
-        .is_some_and(|element| element.tag_name() == "BODY")
-        && let Some(main) = document
-            .get_element_by_id("m1-workbench")
-            .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+    if dom::document_active_element().is_some_and(|element| dom::tag_name(&element) == "BODY")
+        && let Some(main) = dom::get_element_by_id("m1-workbench")
     {
-        let options = web_sys::FocusOptions::new();
-        options.set_prevent_scroll(true);
-        let _ = main.focus_with_options(&options);
+        dom::focus_prevent_scroll(&main);
     }
-}
-
-fn event_target(event: &web_sys::Event) -> Option<web_sys::Element> {
-    event.target()?.dyn_into().ok()
 }

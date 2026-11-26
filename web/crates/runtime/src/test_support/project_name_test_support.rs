@@ -9,7 +9,8 @@ use boardstudio_model::model::ProjectDoc;
 use std::rc::Rc;
 
 pub fn new_runtime() -> Rc<Runtime> {
-    test_hooks::new_runtime().expect("browser runtime fixture initializes")
+    test_hooks::new_runtime()
+        .unwrap_or_else(|error| panic!("browser runtime fixture initializes: {error}"))
 }
 
 /// Replace the runtime's session and install in-process adapters.
@@ -35,14 +36,16 @@ pub async fn open_document(runtime: &Rc<Runtime>, document: ProjectDoc) {
     install_memory_persistence(runtime);
     let outcome = runtime
         .open_project(document)
-        .expect("the test project can open");
+        .unwrap_or_else(|| panic!("the test project can open"));
     run_pending(runtime).await;
     assert_eq!(*outcome.borrow(), Some(TerminalOutcome::Completed));
 }
 
 pub(super) fn installed(runtime: &Runtime) -> Rc<InProcessAdapters> {
     let adapters: Rc<dyn std::any::Any> = test_hooks::installed(runtime);
-    adapters.downcast().expect("in-process adapter type")
+    adapters
+        .downcast()
+        .unwrap_or_else(|_| panic!("in-process adapter type"))
 }
 
 pub fn track_import_file(runtime: &Runtime) -> futures_channel::oneshot::Receiver<()> {

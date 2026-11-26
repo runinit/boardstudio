@@ -94,7 +94,7 @@ pub(super) fn validate(
         for opening in body.body.openings.iter().flatten() {
             levels.extend([opening.z, opening.z + opening.height]);
         }
-        levels.sort_by(f64::total_cmp);
+        levels.sort_unstable_by(f64::total_cmp);
         levels.dedup();
         for band in levels.windows(2) {
             let middle = (band[0] + band[1]) / 2.;

@@ -83,7 +83,7 @@ pub(crate) fn macro_resolver(scope: Scope, action: MacroEditAction, seed: u64) -
     })
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use boardstudio_model::model::{KeyBinding, ProjectDoc};
@@ -99,7 +99,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        let rt = Runtime::new();
+        let rt = Runtime::new().unwrap();
         let _ = rt.open_project(doc);
         let mut scope = rt.scope().unwrap();
         scope.board_id = "board".into();

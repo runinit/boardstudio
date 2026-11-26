@@ -6,11 +6,14 @@
 //! [`WAIT_BOUND_MS`]: a condition that never holds fails the test with the name of the wait.
 //! Nothing else in a test may depend on elapsed time.
 //!
-//! Test-support only: the module exists for `cfg(test)` and the `test-support` feature, on wasm.
-use gloo_timers::future::TimeoutFuture;
+//! Test-support only: the module exists for `cfg(test)` and the `test-support` feature.
+//! Polling uses the platform sleep, so the same helpers compile natively; native tests
+//! drive immediately-true conditions, while mounted runs exercise real waits.
+use boardstudio_web_host::dom;
+use boardstudio_web_runtime::platform::sleep;
 use std::{
     future::{Future, poll_fn},
-    pin::{Pin, pin},
+    pin::pin,
     task::Poll,
 };
 
@@ -33,12 +36,12 @@ pub async fn bounded<T>(
     future: impl Future<Output = T>,
 ) -> Result<T, String> {
     let mut future = pin!(future);
-    let mut timer = TimeoutFuture::new(bound_ms as u32);
+    let mut timer = pin!(sleep(bound_ms as u32));
     poll_fn(|context| {
         if let Poll::Ready(value) = future.as_mut().poll(context) {
             return Poll::Ready(Ok(value));
         }
-        if Pin::new(&mut timer).poll(context).is_ready() {
+        if timer.as_mut().poll(context).is_ready() {
             return Poll::Ready(Err(timed_out(what, bound_ms)));
         }
         Poll::Pending
@@ -57,16 +60,16 @@ pub async fn wait_for_step(
     bound_ms: f64,
     mut step: impl AsyncFnMut() -> bool,
 ) -> Result<(), String> {
-    let started = js_sys::Date::now();
+    let started = dom::now_ms();
     let polling = async {
         loop {
             if step().await {
                 return Ok(());
             }
-            if js_sys::Date::now() - started >= bound_ms {
+            if dom::now_ms() - started >= bound_ms {
                 return Err(timed_out(what, bound_ms));
             }
-            TimeoutFuture::new(POLL_MS).await;
+            sleep(POLL_MS).await;
         }
     };
     bounded(what, bound_ms, polling).await?

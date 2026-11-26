@@ -44,7 +44,6 @@ pub struct PhysicalSetupProjection {
 }
 
 /// Project-scoped handle provided by the PCB physical-setup controller.
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy)]
 pub struct PhysicalSetupHandle {
     pub projection: dioxus::prelude::Memo<PhysicalSetupProjection>,
@@ -52,7 +51,6 @@ pub struct PhysicalSetupHandle {
     pub on_intent: dioxus::prelude::Callback<PhysicalSetupIntent>,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl PhysicalSetupHandle {
     pub fn submit(self, intent: PhysicalSetupIntent) {
         self.on_intent.call(intent);

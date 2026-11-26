@@ -417,7 +417,15 @@ def stamp_matches(stamp, expected):
         return False
 
 
-def package_route(output: Path, public: Path, route: str, *, fast=False) -> None:
+def check_page_wasm_budget(site: Path, budget: int) -> None:
+    wasm = site / "wasm/boardstudio-web_bg.wasm"
+    size = wasm.stat().st_size
+    print(f"build-web: page wasm is {size} bytes (budget {budget})", flush=True)
+    if size > budget:
+        raise ValueError(f"{wasm} is {size} bytes, over the {budget}-byte budget")
+
+
+def package_route(output: Path, public: Path, route: str, *, fast=False) -> Path:
     site = output / ("site-root" if route == "root" else "site-subpath/boardstudio")
     stamp = output / f".package-{route}.json"
     inputs = [public, WEB / "assets", OFFLINE_WORKER, *provider_inputs()]
@@ -439,6 +447,7 @@ def package_route(output: Path, public: Path, route: str, *, fast=False) -> None
         index.write_text(inject_first_paint_head(index.read_text()))
     if fast:
         stamp.write_text(json.dumps({"inputs": current, "site": snapshot([site])}))
+    return site
 
 
 def fast_provider_stamp(name):
@@ -562,7 +571,8 @@ def prepare_runtime_providers(fast=False):
         stamp.write_text(json.dumps({"inputs": current, "outputs": snapshot(outputs)}))
 
 
-def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES, fast=False):
+def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES, fast=False,
+          max_page_wasm_bytes=None):
     output = output.resolve()
     tools = page_tools() if fast and not release else None
     profile = "release" if release else "debug"
@@ -579,7 +589,9 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
             if public.exists():
                 shutil.rmtree(public)
             run(dx_command(route, release=release, fast=fast), cwd=WEB)
-        package_route(output, public, route, fast=fast)
+        site = package_route(output, public, route, fast=fast)
+        if max_page_wasm_bytes is not None:
+            check_page_wasm_budget(site, max_page_wasm_bytes)
     print(output, flush=True)
     return output
 
@@ -596,17 +608,24 @@ def main(argv: list[str] | None = None) -> int:
                         help="comma-separated routes: subpath (/boardstudio/) and/or root (/)")
     parser.add_argument("--providers-only", action="store_true",
                         help="build runtime providers for `python3 scripts/dev-web.py` without packaging routes")
+    parser.add_argument("--max-page-wasm-bytes", type=int, default=None,
+                        help="fail if the packaged page wasm exceeds this size "
+                             "(default: BOARDSTUDIO_MAX_PAGE_WASM_BYTES or off)")
     args = parser.parse_args(argv)
     routes = tuple(dict.fromkeys(name.strip() for name in args.routes.split(",") if name.strip()))
     unknown = [name for name in routes if name not in ROUTES]
     if unknown or not routes:
         parser.error(f"--routes must name one or more of: {', '.join(ROUTES)}")
     try:
+        budget = args.max_page_wasm_bytes
+        if budget is None and os.environ.get("BOARDSTUDIO_MAX_PAGE_WASM_BYTES"):
+            budget = int(os.environ["BOARDSTUDIO_MAX_PAGE_WASM_BYTES"])
         if args.providers_only:
             prepare_runtime_providers(args.fast)
         else:
             build(args.output, release=not (args.debug or args.fast),
-                  prepare_providers=not args.skip_providers, routes=routes, fast=args.fast)
+                  prepare_providers=not args.skip_providers, routes=routes, fast=args.fast,
+                  max_page_wasm_bytes=budget)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"build-web: {error}", file=sys.stderr)
         return error.returncode if isinstance(error, subprocess.CalledProcessError) else 1

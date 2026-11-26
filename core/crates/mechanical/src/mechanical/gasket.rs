@@ -885,13 +885,21 @@ pub(super) fn generate(
         lobe_length: (settings.length + 2.).max(5. + 2. * config.wall_thickness),
     };
     let original = result.plate_contours.clone();
-    let mut rings = outer_rings(&original);
-    rings.sort_by(|a, b| {
+    let mut indexed = outer_rings(&original)
+        .into_iter()
+        .enumerate()
+        .collect::<Vec<_>>();
+    indexed.sort_unstable_by(|(a_index, a), (b_index, b)| {
         a.points[0]
             .x
             .total_cmp(&b.points[0].x)
             .then(a.points[0].y.total_cmp(&b.points[0].y))
+            .then_with(|| a_index.cmp(b_index))
     });
+    let rings = indexed
+        .into_iter()
+        .map(|(_, ring)| ring)
+        .collect::<Vec<_>>();
     let regions = outer.collect_regions(result, &rings, &original)?;
     let mut chosen = outer.select_supports(&regions, result)?;
     outer.apply_mirrors(accepted_contours, &regions, &mut chosen, result)?;

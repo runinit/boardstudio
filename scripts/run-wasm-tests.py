@@ -16,7 +16,6 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-import importlib.util
 import hashlib
 import json
 import os
@@ -50,28 +49,25 @@ class RunnerError(RuntimeError):
 
 
 
+PATH_ATTR = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"\s*\]\s*mod\s+(\w+)\s*;')
+
+
 def path_attr_modules(root):
-    """Map active wasm `#[path]` modules to their declaring file and module name."""
+    """Map `#[path]` modules under web/src to their declaring file and module name.
+
+    `--files` selects tests by module path, so a file included through
+    `#[path]` must resolve to its declaring module's filter prefix. The
+    page suite's `#[path]` modules are unconditional, so a direct scan
+    replaces the former module-tree walk.
+    """
     found = {}
     root = Path(root).resolve()
-    base = root / "web/src"
-    lint_path = Path(__file__).with_name("check-wasm-tests.py")
-    spec = importlib.util.spec_from_file_location("check_wasm_tests_for_runner", lint_path)
-    lint = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lint)
-    roots = [path.resolve() for path in (base / "main.rs", base / "lib.rs") if path.is_file()]
-    compiled = lint.reachable(roots, lint.WASM, {})
-    root_files = set(roots)
-    for source, record in compiled.items():
-        for declaration in record["mods"]:
-            if declaration["path"] is None:
-                continue
-            if not all(lint.eval_cfg(cfg, lint.WASM) for cfg in declaration["cfgs"]):
-                continue
-            target = lint.resolve(source, declaration, root_files)
-            if target and target.is_file():
+    for source in sorted((root / "web/src").rglob("*.rs")):
+        for attribute, name in PATH_ATTR.findall(source.read_text(errors="replace")):
+            target = (source.parent / attribute).resolve()
+            if target.is_file():
                 found[target.relative_to(root).as_posix()] = (
-                    source.relative_to(root).as_posix(), declaration["name"])
+                    source.relative_to(root).as_posix(), name)
     return found
 
 

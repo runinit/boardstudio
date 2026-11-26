@@ -4,17 +4,18 @@ use boardstudio_application::Session;
 
 pub(super) struct StorageState {
     pub(super) persistence: RefCell<Rc<dyn DocumentPersistence>>,
-    pub(super) storage_session: RefCell<Option<StorageSession>>,
+    /// Storage lease guard; only the restoring constructor installs one.
+    pub(super) storage_session: RefCell<Option<platform::StorageSession>>,
     pub(super) storage_initializing: Cell<bool>,
     pub(super) storage_error: RefCell<Option<String>>,
-    pub(super) before_unload: RefCell<Option<BeforeUnloadClosure>>,
+    pub(super) before_unload: RefCell<Option<platform::BeforeUnload>>,
     pub(super) open_sequence: Cell<u64>,
     pub(super) project_deletion_pending: Cell<bool>,
     pub(super) assets: RefCell<BTreeMap<String, Vec<u8>>>,
 }
 
 impl StorageState {
-    pub(super) fn new(store: &BrowserStore, restore_active_project: bool) -> Self {
+    pub(super) fn new(store: &DocumentStore, restore_active_project: bool) -> Self {
         Self {
             persistence: RefCell::new(Rc::new(store.clone())),
             storage_session: RefCell::default(),
@@ -44,14 +45,7 @@ impl StorageState {
     }
 
     pub(super) fn detach_before_unload(&mut self) {
-        if let Some(listener) = self.before_unload.get_mut().take()
-            && let Some(window) = web_sys::window()
-        {
-            let _ = window.remove_event_listener_with_callback(
-                "beforeunload",
-                listener.as_ref().unchecked_ref(),
-            );
-        }
+        platform::detach_before_unload(self.before_unload.get_mut());
     }
 }
 

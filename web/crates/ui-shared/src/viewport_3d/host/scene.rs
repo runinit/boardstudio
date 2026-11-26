@@ -3,6 +3,7 @@ use crate::viewport_3d::geometry::{
     board_packet, keycap_style, layout_module_bodies, reference_packet, transformed_module_mesh,
     transformed_module_points,
 };
+use serde_json::{Value, json};
 
 pub(super) fn project_source(
     source: &ViewportSource,
@@ -12,7 +13,7 @@ pub(super) fn project_source(
     model_rows: Option<&ModelDeliveryRows>,
     keycaps_preview: Option<&KeycapsCadPreview>,
 ) -> Result<RendererSceneProjection, String> {
-    let bodies = Array::new();
+    let mut bodies: Vec<Value> = Vec::new();
     let mut layers = vec![("pcb".to_owned(), "PCB".to_owned())];
     let mut stack = &[][..];
     let mut module_bodies = Vec::new();
@@ -33,7 +34,7 @@ pub(super) fn project_source(
                     stack = &assembly.stack;
                 }
                 for body in &scene.result.bodies {
-                    bodies.push(&body_value(body, None)?);
+                    bodies.push(body_value(body, None)?);
                     if !layers.iter().any(|(id, _)| id == &body.id) {
                         layers.push((body.id.clone(), body.name.clone()));
                     }
@@ -94,11 +95,11 @@ pub(super) fn project_source(
             (board.thickness, &preview.contours, Some(&preview.preview))
         }
     };
-    let models = model_packets(&bodies, &mut layers, model_rows, layout_document)?;
+    let models = model_packets(&mut bodies, &mut layers, model_rows, layout_document)?;
     if !matches!(source, ViewportSource::Parts(..)) {
-        append_keycap_bodies(&bodies, &mut layers, keycaps_preview, &identity)?;
+        append_keycap_bodies(&mut bodies, &mut layers, keycaps_preview, &identity)?;
     }
-    let packet = serde_json::json!({
+    let mut input = json!({
         "revision": identity.renderer_sequence,
         "kind": "assembly",
         "theme": theme,
@@ -111,11 +112,8 @@ pub(super) fn project_source(
         "mechanicalStack": stack,
         "moduleBodies": module_bodies
     });
-    let input = js_sys::JSON::parse(&packet.to_string()).map_err(js_error)?;
-    set_js_fields(
-        &input,
-        [("bodies", bodies.into()), ("models", models.into())],
-    )?;
+    input["bodies"] = Value::Array(bodies);
+    input["models"] = Value::Array(models);
     Ok(RendererSceneProjection {
         identity,
         input,
@@ -123,29 +121,21 @@ pub(super) fn project_source(
     })
 }
 
-fn set_js_fields(
-    object: &JsValue,
-    fields: impl IntoIterator<Item = (&'static str, JsValue)>,
-) -> Result<(), String> {
-    for (key, value) in fields {
-        Reflect::set(object, &key.into(), &value).map_err(js_error)?;
-    }
-    Ok(())
-}
-
 pub(super) fn js_obj(
-    fields: impl IntoIterator<Item = (&'static str, JsValue)>,
-) -> Result<JsValue, String> {
-    let object = Object::new();
-    set_js_fields(&object, fields)?;
-    Ok(object.into())
+    fields: impl IntoIterator<Item = (&'static str, Value)>,
+) -> Result<Value, String> {
+    let mut object = serde_json::Map::new();
+    for (key, value) in fields {
+        object.insert(key.to_owned(), value);
+    }
+    Ok(Value::Object(object))
 }
 
 fn mesh_packet(
     positions: &[f32],
     normals: &[f32],
     colors: Option<&[f32]>,
-) -> Result<JsValue, String> {
+) -> Result<Value, String> {
     js_obj(
         [
             ("positions", Some(positions)),
@@ -153,27 +143,27 @@ fn mesh_packet(
             ("colors", colors),
         ]
         .into_iter()
-        .filter_map(|(key, values)| Some((key, Float32Array::from(values?).into()))),
+        .filter_map(|(key, values)| Some((key, json!(values?)))),
     )
 }
 
 fn body_value(
     body: &boardstudio_web_host::cad_jobs::CadBodyMesh,
     color: Option<&str>,
-) -> Result<JsValue, String> {
+) -> Result<Value, String> {
     js_obj(
         [
-            ("id", body.id.as_str().into()),
-            ("name", body.name.as_str().into()),
+            ("id", json!(body.id)),
+            ("name", json!(body.name)),
             ("mesh", mesh_packet(&body.positions, &body.normals, None)?),
         ]
         .into_iter()
-        .chain(color.map(|color| ("color", color.into()))),
+        .chain(color.map(|color| ("color", json!(color)))),
     )
 }
 
 fn append_keycap_bodies(
-    bodies: &Array,
+    bodies: &mut Vec<Value>,
     layers: &mut Vec<(String, String)>,
     keycaps_preview: Option<&KeycapsCadPreview>,
     identity: &ViewerIdentity,
@@ -188,7 +178,7 @@ fn append_keycap_bodies(
         for body in &keycaps.bodies {
             let (color, label) = keycap_style(&body.id, &keycaps.specs)
                 .ok_or("Keycap preview body does not match its accepted specification")?;
-            bodies.push(&body_value(body, Some(color))?);
+            bodies.push(body_value(body, Some(color))?);
             layers.push((body.id.clone(), label));
         }
     }
@@ -196,12 +186,12 @@ fn append_keycap_bodies(
 }
 
 fn model_packets(
-    bodies: &Array,
+    bodies: &mut Vec<Value>,
     layers: &mut Vec<(String, String)>,
     rows: Option<&ModelDeliveryRows>,
     layout_document: Option<&boardstudio_model::model::ProjectDoc>,
-) -> Result<Array, String> {
-    let models = Array::new();
+) -> Result<Vec<Value>, String> {
+    let mut models = Vec::new();
     for model in rows.into_iter().flat_map(|rows| &rows.delivered) {
         let mesh = &model.mesh;
         let lines = mesh
@@ -234,29 +224,27 @@ fn model_packets(
             let (positions, normals) =
                 transformed_module_mesh(&mesh.positions, &mesh.normals, &matrix);
             (
-                bodies,
+                &mut *bodies,
                 mesh_packet(&positions, &normals, mesh.colors.as_deref())?,
-                lines.map(|lines| {
-                    Float32Array::from(transformed_module_points(lines, &matrix).as_slice())
-                }),
+                lines.map(|lines| transformed_module_points(lines, &matrix)),
                 Some(name),
             )
         } else {
             (
-                &models,
+                &mut models,
                 mesh_packet(&mesh.positions, &mesh.normals, mesh.colors.as_deref())?,
-                lines.map(Float32Array::from),
+                lines.map(<[f32]>::to_vec),
                 None,
             )
         };
-        target.push(&js_obj(
-            [("id", model.id.as_str().into()), ("mesh", mesh)]
+        target.push(js_obj(
+            [("id", json!(model.id)), ("mesh", mesh)]
                 .into_iter()
-                .chain(lines.map(|lines| ("lines", lines.into())))
+                .chain(lines.map(|lines| ("lines", json!(lines))))
                 .chain(
                     name.as_deref()
                         .into_iter()
-                        .flat_map(|name| [("name", name.into()), ("color", "#8f9b9e".into())]),
+                        .flat_map(|name| [("name", json!(name)), ("color", json!("#8f9b9e"))]),
                 ),
         )?);
     }

@@ -3,21 +3,19 @@
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
 use boardstudio_model::model::PartDefinition;
 
-#[cfg(target_arch = "wasm32")]
 mod ui {
     use super::{created_definition, new_component_resolver};
     use crate::runtime::Runtime;
     use boardstudio_application::Scope;
     use boardstudio_web_ui_model::Workspace;
+    use boardstudio_web_ui_shared::dom;
     use boardstudio_web_ui_shared::inspector_fields::TOUCH_CLS;
     use boardstudio_web_ui_shared::ui::{
         alert::{Alert, AlertVariant},
         button::{Button, ButtonVariant},
     };
     use dioxus::prelude::*;
-    use js_sys::{Date, Function, Reflect};
     use std::rc::Rc;
-    use wasm_bindgen::{JsCast, JsValue};
 
     /// The Parts parent mounts this action outside its catalogue loading/error branches so
     /// module-source availability never controls whether a project definition can be created.
@@ -86,20 +84,11 @@ mod ui {
     }
 
     pub(crate) fn new_definition_identity() -> String {
-        browser_identity().unwrap_or_else(date_identity)
-    }
-
-    fn browser_identity() -> Option<String> {
-        let crypto = Reflect::get(&js_sys::global(), &JsValue::from_str("crypto")).ok()?;
-        let random_uuid = Reflect::get(&crypto, &JsValue::from_str("randomUUID"))
-            .ok()?
-            .dyn_into::<Function>()
-            .ok()?;
-        random_uuid.call0(&crypto).ok()?.as_string()
+        dom::random_uuid().unwrap_or_else(date_identity)
     }
 
     fn date_identity() -> String {
-        let milliseconds = Date::now().max(0.0) as u64;
+        let milliseconds = dom::now_ms().max(0.0) as u64;
         radix36(milliseconds)
     }
 
@@ -118,9 +107,7 @@ mod ui {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub use ui::NewCustomComponentAction;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use ui::new_definition_identity;
 
 /// Resolve editable project-owned selection from the accepted document even when the
@@ -274,7 +261,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     mod native {
         use super::*;
         use boardstudio_model::model::{PartKind, ProjectDoc};
@@ -282,7 +268,7 @@ mod tests {
         use std::rc::Rc;
 
         fn open_document(document: ProjectDoc) -> Rc<Runtime> {
-            let runtime = Runtime::new();
+            let runtime = Runtime::new().unwrap();
             let _ = runtime.open_project(document);
             assert!(runtime.model().accepted.is_some());
             runtime
@@ -298,7 +284,7 @@ mod tests {
                 .clone()
         }
 
-        fn create(runtime: &Runtime, base: &str) -> Result<AcceptedSnapshot, String> {
+        fn create(runtime: &Rc<Runtime>, base: &str) -> Result<AcceptedSnapshot, String> {
             runtime.commit("parts-new-component", new_component_resolver(base.into()))
         }
 

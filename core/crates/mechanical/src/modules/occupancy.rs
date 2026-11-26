@@ -138,7 +138,7 @@ pub fn case_findings(
                     (opening.z + opening.height).clamp(base, top),
                 ]);
             }
-            elevations.sort_by(f64::total_cmp);
+            elevations.sort_unstable_by(f64::total_cmp);
             elevations.dedup();
             let mut collisions = Vec::new();
             for interval in elevations
@@ -244,7 +244,7 @@ pub fn case_findings(
                         base.clamp(addition.z, addition.z + addition.height),
                         top.clamp(addition.z, addition.z + addition.height),
                     ]);
-                    elevations.sort_by(f64::total_cmp);
+                    elevations.sort_unstable_by(f64::total_cmp);
                     elevations.dedup();
                     for interval in elevations
                         .windows(2)

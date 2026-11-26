@@ -1,7 +1,4 @@
 //! Matrix Setup preparation and synchronous submission against the accepted source.
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(test)]
-use self::native_detached::spawn_local;
 use super::matrix_preparation::{
     fail_creation, matrix_dimensions_valid, matrix_source, owner_source_matches,
     prepare_matrix_definitions, prepared_definitions_error, reversible_layout_param,
@@ -13,10 +10,10 @@ use crate::{
 };
 use boardstudio_application::{Scope, SelectionMode, SnapshotToken};
 use boardstudio_web_ui_model::Workspace;
+#[cfg(test)]
+use detached::spawn_detached;
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::Rc};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen_futures::spawn_local;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixSetupOwner {
@@ -53,10 +50,19 @@ pub struct MatrixSetupController {
     pub on_create: EventHandler<MatrixSetupCreateRequest>,
 }
 
-/// Detached-task queue for native lifecycle tests, mirroring the browser microtask queue.
-#[cfg(not(target_arch = "wasm32"))]
+use boardstudio_web_layout_core::matrix_setup_logic::create_matrix_resolver;
+
+/// Detached preparation task: a Dioxus task in production, a manually pumped
+/// queue under test so lifecycle tests can interleave staging, unmounts and
+/// revision changes while normalization is in flight.
+#[cfg(not(test))]
+fn spawn_detached(task: impl std::future::Future<Output = ()> + 'static) {
+    dioxus::prelude::spawn(task);
+}
+
+/// Detached-task queue for lifecycle tests, mirroring the browser microtask queue.
 #[cfg(test)]
-mod native_detached {
+mod detached {
     use std::{
         cell::RefCell,
         future::Future,
@@ -68,7 +74,7 @@ mod native_detached {
         static TASKS: RefCell<Vec<Pin<Box<dyn Future<Output = ()>>>>> = RefCell::default();
     }
 
-    pub fn spawn_local(task: impl Future<Output = ()> + 'static) {
+    pub fn spawn_detached(task: impl Future<Output = ()> + 'static) {
         TASKS.with_borrow_mut(|tasks| tasks.push(Box::pin(task)));
     }
 
@@ -86,8 +92,6 @@ mod native_detached {
         TASKS.with_borrow_mut(Vec::clear);
     }
 }
-
-use boardstudio_web_layout_core::matrix_setup_logic::create_matrix_resolver;
 
 /// Called once for the Editor lifetime. The form may be hidden while its admitted SetMatrix
 /// completes; that operation always settles against its captured scope and never retargets.
@@ -234,7 +238,7 @@ pub fn use_matrix_setup(
             let mut selected_context = selected_context;
             let mut anchor_scope = anchor_scope;
             let alive = alive.clone();
-            spawn_local(async move {
+            spawn_detached(async move {
                 if !alive.get() {
                     return;
                 }
@@ -394,14 +398,13 @@ fn setup_owner_live(runtime: &Runtime, owner: &MatrixSetupOwner, workspace: Work
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod native_tests {
     //! Mounted Matrix Setup owner lifecycle with deterministic detached async ports. Template
     //! preparation is staged through the preparation seam and persistence through the headless
     //! test Runtime, so the suite runs against the real Session plus CoreEngine natively.
     use super::super::matrix_preparation::{clear_test_templates, stage_test_templates};
-    use super::native_detached::{clear_detached, poll_detached};
+    use super::detached::{clear_detached, poll_detached};
     use super::*;
     use crate::matrix_setup_operation::MatrixSetupPreset;
     use boardstudio_application::Lifecycle;
@@ -491,7 +494,7 @@ mod native_tests {
         clear_detached();
         clear_test_templates();
         let probe = Probe {
-            runtime: Runtime::new(),
+            runtime: Runtime::new().unwrap(),
             version: Rc::default(),
             workspace: Rc::new(Cell::new(Workspace::Layout)),
             latest: Rc::default(),

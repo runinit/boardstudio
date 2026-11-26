@@ -71,7 +71,7 @@ pub fn snap_origin(point: Vec2, origins: &[Origin], tolerance: f64) -> Option<(V
 }
 
 pub fn convex_hull(mut points: Vec<Vec2>) -> Vec<Vec2> {
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
+    points.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
     let cross = |a: Vec2, b: Vec2, c: Vec2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     let half = |ordered: &[Vec2]| {
         let mut hull = Vec::new();
@@ -255,7 +255,11 @@ pub fn snap_outline_point(
                 .then_some((guide, projected, d, held))
         })
         .collect::<Vec<_>>();
-    ranked.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.2.total_cmp(&b.2)));
+    ranked.sort_unstable_by(|a, b| {
+        b.3.cmp(&a.3)
+            .then_with(|| a.2.total_cmp(&b.2))
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
     let Some((first, projected, _, _)) = ranked.first() else {
         return Snap {
             at,

@@ -6,7 +6,6 @@ use boardstudio_web_runtime::layout_viewer_source::LayoutPreviewSnapshot;
 use boardstudio_web_runtime::runtime::{KeycapsCadPreview, KeycapsPreviewInput, Runtime};
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::Rc};
-use wasm_bindgen_futures::spawn_local;
 
 pub struct KeycapsCadPreviewState {
     pub preview: Option<KeycapsCadPreview>,
@@ -53,7 +52,7 @@ pub fn use_keycaps_cad_preview(
             pending.set(true);
             let runtime = runtime.clone();
             let alive = alive.clone();
-            spawn_local(async move {
+            spawn(async move {
                 let result = runtime.request_keycaps_cad_preview(input).await;
                 if !alive.get() || sequence.peek().ne(&next) {
                     return;
@@ -125,7 +124,7 @@ pub fn use_layout_preview_source(
             }
             let runtime = runtime.clone();
             let alive = alive.clone();
-            spawn_local(async move {
+            spawn(async move {
                 if !alive.get() {
                     return;
                 }

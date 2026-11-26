@@ -19,7 +19,7 @@ pub fn new_runtime() -> Result<Rc<Runtime>, String> {
     Runtime::new_with_restoration(false)
 }
 
-pub fn store(runtime: &Runtime) -> BrowserStore {
+pub fn store(runtime: &Runtime) -> DocumentStore {
     runtime.store.clone()
 }
 pub fn cache_asset(runtime: &Runtime, sha256: String, bytes: Vec<u8>) {

@@ -17,7 +17,8 @@ use crate::ui::{
 };
 use dioxus::prelude::*;
 use std::collections::HashSet;
-use wasm_bindgen::JsCast;
+
+use crate::dom;
 
 #[component]
 pub fn CaseAssemblyLayers(
@@ -41,15 +42,11 @@ pub fn CaseAssemblyLayers(
         on_display_change.call(next);
     };
     let keydown = move |event: KeyboardEvent| {
-        if event.data().key().to_string() == "Escape" && open() {
+        if event.key() == Key::Escape && open() {
             event.prevent_default();
             open.set(false);
-            if let Some(trigger) = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.get_element_by_id("m1-case-assembly-layers-trigger"))
-                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
-            {
-                let _ = trigger.focus();
+            if let Some(trigger) = dom::get_element_by_id("m1-case-assembly-layers-trigger") {
+                dom::focus(&trigger);
             }
         }
     };

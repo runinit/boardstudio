@@ -6,9 +6,9 @@ const PROJECT_OPEN_BLOCKED: &str =
     "Wait for the saved keyboard deletion to finish before opening another project.";
 
 fn new_keyboard() -> Result<ProjectDoc, String> {
-    let project_id = browser_uuid()?;
-    let board_id = browser_uuid()?;
-    let outline_id = browser_uuid()?;
+    let project_id = platform::new_unique_id()?;
+    let board_id = platform::new_unique_id()?;
+    let outline_id = platform::new_unique_id()?;
     let mut document = ProjectDoc::empty(&project_id, "Untitled keyboard");
     document.outline.push(OutlineFeature::PartEnvelope {
         connections: Vec::new(),
@@ -50,7 +50,7 @@ impl Runtime {
 
     pub fn open_demo_copy(self: &Rc<Self>, mut document: ProjectDoc) -> Result<(), String> {
         self.storage.begin_open()?;
-        document.id = browser_uuid()?;
+        document.id = platform::new_unique_id()?;
         document.revision = 0;
         self.confirm_project_replacement(&document)?;
         self.open_project(document).ok_or(PROJECT_OPEN_BLOCKED)?;
@@ -144,7 +144,7 @@ impl Runtime {
         expected_sequence: u64,
     ) -> Result<AcceptedSnapshot, String> {
         for _ in 0..1_200 {
-            #[cfg(all(any(test, feature = "test-support"), target_arch = "wasm32"))]
+            #[cfg(any(test, feature = "test-support"))]
             test_hooks::run_pending(self).await;
             if let Some(result) = outcome.borrow_mut().take() {
                 if result != TerminalOutcome::Completed {
@@ -160,7 +160,7 @@ impl Runtime {
                     })
                     .ok_or_else(|| "A newer project open superseded the replacement.".into());
             }
-            TimeoutFuture::new(25).await;
+            platform::sleep(25).await;
         }
         Err(
             "The replacement keyboard did not finish saving; the original keyboard was kept."
@@ -169,14 +169,15 @@ impl Runtime {
     }
 
     pub(super) fn cancel_frames(&self) {
-        if let Some(window) = web_sys::window() {
-            for (_, (handle, _)) in std::mem::take(&mut *self.frames.borrow_mut()) {
-                let _ = window.cancel_animation_frame(handle);
-            }
+        for (_, frame) in std::mem::take(&mut *self.frames.borrow_mut()) {
+            frame.cancel();
         }
     }
-    pub fn import_file(self: &Rc<Self>, file: web_sys::File) {
-        if file.size() > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES as f64 {
+
+    pub fn import_file(self: &Rc<Self>, file: platform::UploadedFile) {
+        if platform::file_byte_length(&file)
+            > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES as f64
+        {
             self.apply_report(
                 RuntimeReport::status("Project archive exceeds the 128 MiB size limit.")
                     .transient_error(),
@@ -191,14 +192,40 @@ impl Runtime {
             }
         };
         self.spawn_project_open(move |this| async move {
-            let buffer = JsFuture::from(file.array_buffer()).await;
+            let bytes = platform::read_file_bytes(file).await;
             if this.storage.open_sequence.get() != sequence {
                 return;
             }
-            let result = buffer
-                .map_err(|error| format!("Import read failed: {error:?}"))
-                .and_then(|buffer| this.import_archive(Uint8Array::new(&buffer).to_vec()));
+            let result = bytes.and_then(|bytes| this.import_archive(bytes));
             if let Err(error) = result {
+                this.apply_report(RuntimeReport::status(error).transient_error());
+            }
+        });
+    }
+
+    /// Import a `.boardstudio` archive from already-read bytes, for Dioxus
+    /// `FileData` callers on every target. The browser `File` entry point
+    /// above stays for the page suite.
+    pub fn import_project_bytes(self: &Rc<Self>, bytes: Vec<u8>) {
+        if bytes.len() > boardstudio_model::model::MAX_PROJECT_ARCHIVE_BYTES {
+            self.apply_report(
+                RuntimeReport::status("Project archive exceeds the 128 MiB size limit.")
+                    .transient_error(),
+            );
+            return;
+        }
+        let sequence = match self.storage.begin_open() {
+            Ok(sequence) => sequence,
+            Err(error) => {
+                self.report(error);
+                return;
+            }
+        };
+        self.spawn_project_open(move |this| async move {
+            if this.storage.open_sequence.get() != sequence {
+                return;
+            }
+            if let Err(error) = this.import_archive(bytes) {
                 this.apply_report(RuntimeReport::status(error).transient_error());
             }
         });
@@ -268,7 +295,7 @@ impl Runtime {
             .as_ref()
             .and_then(|adapters| adapters.take_open_observer());
         let work = open(self.clone());
-        spawn_local(async move {
+        self.scheduler.spawn(async move {
             work.await;
             #[cfg(any(test, feature = "test-support"))]
             if let Some(done) = observer {
@@ -320,20 +347,24 @@ impl Runtime {
         saved.document
     }
 
-    pub fn download_raw_project(self: &Rc<Self>, key: JsValue) {
+    pub fn download_raw_project(
+        self: &Rc<Self>,
+        key: boardstudio_web_host::project_listing::RawProjectKey,
+    ) {
         let this = self.clone();
-        spawn_local(async move {
-            let result = match this.store.raw_project(&key).await {
-                Ok(Some((json, _))) => deliver(
-                    json.as_bytes(),
+        let task = this.clone();
+        this.scheduler.spawn(async move {
+            let result = match task.store.raw_project(&key).await {
+                Ok(Some((json, _))) => task.files.download(
                     "boardstudio-unreadable-project.json",
+                    json.as_bytes(),
                     Some("application/json"),
                 ),
                 Ok(None) => Err("The saved record is no longer available.".into()),
                 Err(error) => Err(error.to_string()),
             };
             if let Err(error) = result {
-                this.apply_report(
+                task.apply_report(
                     RuntimeReport::status(format!(
                         "Raw saved data could not be downloaded: {error}"
                     ))
@@ -344,32 +375,7 @@ impl Runtime {
     }
 
     pub(super) fn confirm_project_replacement(&self, document: &ProjectDoc) -> Result<(), String> {
-        CoreEngine::validate_open(document)?;
-        let model = self.model();
-        if matches!(model.durability, Durability::Saving { .. }) {
-            return Err("Save the current keyboard before switching projects.".into());
-        }
-        let save_failed = matches!(model.durability, Durability::Failed { .. });
-        if model.accepted.is_none() && !save_failed {
-            return Ok(());
-        }
-        let message = if save_failed {
-            format!(
-                r#"Open "{}"? Your latest edits could not be saved and will be discarded."#,
-                document.name
-            )
-        } else {
-            format!(
-                r#"Open "{}"? Uncommitted form drafts will be discarded."#,
-                document.name
-            )
-        };
-        let confirmed = web_sys::window()
-            .and_then(|window| window.confirm_with_message(&message).ok())
-            .unwrap_or(false);
-        confirmed
-            .then_some(())
-            .ok_or_else(|| "Project switch canceled; your current work was kept.".into())
+        platform::confirm_project_replacement(document, &self.model())
     }
 
     pub(super) async fn pack_archive(
