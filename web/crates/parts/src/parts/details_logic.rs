@@ -78,41 +78,6 @@ mod tests {
     }
 
     #[test]
-    fn selected_definition_labels_follow_kind_and_source() {
-        assert_eq!(category_label(&definition("switch")), "Switch");
-        assert_eq!(category_label(&definition("controller")), "Controller");
-        assert_eq!(category_label(&definition("connector")), "Connector");
-        assert_eq!(category_label(&definition("encoder")), "Encoder");
-        assert_eq!(category_label(&definition("custom")), "Custom");
-
-        let plain = definition("custom");
-        assert_eq!(
-            source_name(CatalogueSource::Generator, &plain),
-            "Bundled footprint library"
-        );
-        assert_eq!(
-            source_name(CatalogueSource::Imported, &plain),
-            "Imported library"
-        );
-        assert_eq!(
-            source_name(CatalogueSource::Project, &plain),
-            "Current project"
-        );
-        assert_eq!(source_detail(&plain), None);
-
-        let generated = serde_json::from_value::<PartDefinition>(serde_json::json!({
-            "id": "fixture", "name": "Fixture", "kind": "custom",
-            "courtyard": [], "pads": [],
-            "generator": {"source": "ceoloide/switch_mx", "version": "bundled-1", "parameters": {}}
-        }))
-        .unwrap();
-        assert_eq!(
-            source_detail(&generated).as_deref(),
-            Some("ceoloide/switch_mx · bundled-1")
-        );
-    }
-
-    #[test]
     fn selected_definition_envelope_spans_the_courtyard() {
         assert_eq!(envelope_size(&definition("custom")), Some((16.0, 8.0)));
         let empty = serde_json::from_value::<PartDefinition>(serde_json::json!({

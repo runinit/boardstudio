@@ -122,72 +122,75 @@ mod tests {
     use super::{PanelMode, PanelSettings, PanelSide, decode_settings};
 
     #[test]
-    fn invalid_mode_keeps_and_clamps_a_valid_left_width() {
-        assert_eq!(
-            decode_settings(PanelSide::Objects, Some("future-mode"), Some(500.0)),
-            PanelSettings {
-                mode: PanelMode::Pinned,
-                width: Some(420.0),
-            }
-        );
-    }
-
-    #[test]
-    fn valid_mode_survives_an_invalid_or_missing_right_width() {
-        for (side, width) in [(PanelSide::Objects, 250.0), (PanelSide::Inspector, 340.0)] {
+    fn panel_settings_decode_independently_and_resizes_clamp_to_each_side() {
+        use PanelMode::{Collapsed, Pinned};
+        let settings = |mode, width| PanelSettings { mode, width };
+        // (side, stored mode, stored width) -> decoded settings
+        let cases = [
+            (
+                PanelSide::Objects,
+                Some("future-mode"),
+                Some(500.0),
+                settings(Pinned, Some(420.0)),
+            ),
+            (
+                PanelSide::Objects,
+                Some("autohide"),
+                Some(250.0),
+                settings(Pinned, Some(250.0)),
+            ),
+            (
+                PanelSide::Inspector,
+                Some("autohide"),
+                Some(340.0),
+                settings(Pinned, Some(340.0)),
+            ),
+            (
+                PanelSide::Inspector,
+                Some("collapsed"),
+                None,
+                settings(Collapsed, None),
+            ),
+            (
+                PanelSide::Inspector,
+                Some("autohide"),
+                Some(f64::INFINITY),
+                settings(Pinned, None),
+            ),
+            (
+                PanelSide::Objects,
+                Some("pinned"),
+                Some(0.0),
+                settings(Pinned, Some(200.0)),
+            ),
+            (
+                PanelSide::Inspector,
+                Some("pinned"),
+                Some(600.0),
+                settings(Pinned, Some(480.0)),
+            ),
+            (
+                PanelSide::Objects,
+                None,
+                Some(350.0),
+                settings(Pinned, Some(350.0)),
+            ),
+            (
+                PanelSide::Objects,
+                Some("invalid"),
+                None,
+                PanelSettings::default_pinned(),
+            ),
+        ];
+        for (side, mode, width, expected) in cases {
             assert_eq!(
-                decode_settings(side, Some("autohide"), Some(width)),
-                PanelSettings {
-                    mode: PanelMode::Pinned,
-                    width: Some(width),
-                }
+                decode_settings(side, mode, width),
+                expected,
+                "{side:?} {mode:?} {width:?}"
             );
         }
-        assert_eq!(
-            decode_settings(PanelSide::Inspector, Some("collapsed"), None),
-            PanelSettings {
-                mode: PanelMode::Collapsed,
-                width: None,
-            }
-        );
-        assert_eq!(
-            decode_settings(PanelSide::Inspector, Some("autohide"), Some(f64::INFINITY)),
-            PanelSettings {
-                mode: PanelMode::Pinned,
-                width: None,
-            }
-        );
-    }
 
-    #[test]
-    fn finite_widths_clamp_at_each_sides_exact_limits() {
-        assert_eq!(
-            decode_settings(PanelSide::Objects, Some("pinned"), Some(0.0)).width,
-            Some(200.0)
-        );
-        assert_eq!(
-            decode_settings(PanelSide::Inspector, Some("pinned"), Some(600.0)).width,
-            Some(480.0)
-        );
-    }
-
-    #[test]
-    fn malformed_or_absent_fields_default_independently() {
-        assert_eq!(
-            decode_settings(PanelSide::Objects, None, Some(350.0)),
-            PanelSettings {
-                mode: PanelMode::Pinned,
-                width: Some(350.0),
-            }
-        );
-        assert_eq!(
-            decode_settings(PanelSide::Objects, Some("invalid"), None),
-            PanelSettings::default_pinned()
-        );
-    }
-
-    #[test]
-    fn resize_width_respects_panel_and_available_workspace_bounds() {
+        // Resizing respects both the panel's own and the available workspace bounds.
         assert_eq!(PanelSide::Objects.resize_width(350.0, 520.0), 350.0);
         assert_eq!(PanelSide::Objects.resize_width(420.0, 360.0), 360.0);
         assert_eq!(PanelSide::Inspector.resize_width(100.0, 500.0), 280.0);

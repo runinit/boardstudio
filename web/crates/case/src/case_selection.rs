@@ -181,8 +181,15 @@ mod tests {
     }
 
     #[test]
-    fn non_key_component_contexts_are_ignored() {
+    fn selections_that_do_not_resolve_to_a_live_part_summarize_nothing() {
         let model = snapshot(document());
+        let summary = |model: &_, selected: &ScopedTreeContext| {
+            selected_part_summary(model, Some(selected)).is_some()
+        };
+        assert!(summary(&model, &component_selection()));
+        assert!(selected_part_summary(&model, None).is_none());
+
+        // Non-key contexts, a wrong board scope, and an unknown part stay silent.
         for context in [
             crate::objects::TreeContext::Matrix {
                 matrix_id: "m".into(),
@@ -194,52 +201,33 @@ mod tests {
                 matrix_id: "m".into(),
                 row: 0,
             },
+            crate::objects::TreeContext::Component {
+                part_id: Some("missing".into()),
+                matrix_id: None,
+                row: None,
+                column: None,
+                assembly_id: None,
+            },
         ] {
             let selected = ScopedTreeContext {
                 scope: scope(),
                 context,
             };
-            assert!(
-                selected_part_summary(&model, Some(&selected)).is_none(),
-                "non-key/component contexts stay silent"
-            );
+            assert!(!summary(&model, &selected));
         }
-        assert!(selected_part_summary(&model, None).is_none());
-    }
-
-    #[test]
-    fn stale_scope_or_mismatched_selection_returns_none() {
-        let model = snapshot(document());
-        // Wrong board scope.
         let mut elsewhere = component_selection();
         elsewhere.scope.board_id = "board-2".into();
-        assert!(selected_part_summary(&model, Some(&elsewhere)).is_none());
-        // Selection no longer matches the resolved ids.
+        assert!(!summary(&model, &elsewhere));
+
+        // A model whose selection diverged, emptied, or lost its document is stale.
         let mut diverged = model.clone();
         diverged.selected_part_ids = vec!["part-2".into()];
-        assert!(selected_part_summary(&diverged, Some(&component_selection())).is_none());
-        // Empty selection.
         let mut empty = model.clone();
         empty.selected_part_ids = vec![];
-        assert!(selected_part_summary(&empty, Some(&component_selection())).is_none());
-    }
-
-    #[test]
-    fn unknown_part_and_missing_board_return_none() {
-        let model = snapshot(document());
-        // Unknown part id resolves to nothing.
-        let mut unknown = component_selection();
-        unknown.context = crate::objects::TreeContext::Component {
-            part_id: Some("missing".into()),
-            matrix_id: None,
-            row: None,
-            column: None,
-            assembly_id: None,
-        };
-        assert!(selected_part_summary(&model, Some(&unknown)).is_none());
-        // No accepted document or board means no summary.
-        let mut empty = model.clone();
-        empty.accepted = None;
-        assert!(selected_part_summary(&empty, Some(&component_selection())).is_none());
+        let mut closed = model.clone();
+        closed.accepted = None;
+        for stale in [&diverged, &empty, &closed] {
+            assert!(!summary(stale, &component_selection()));
+        }
     }
 }

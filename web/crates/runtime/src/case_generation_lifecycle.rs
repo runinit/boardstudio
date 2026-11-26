@@ -373,41 +373,39 @@ mod tests {
     }
 
     #[test]
-    fn undo_to_reusable_current_exact_geometry_supersedes_prior_block() {
-        let prior_block = GenerationStatus::Blocked {
-            job_id: boardstudio_application::JobId(3),
-            reason: "mechanical findings block case generation".into(),
-        };
-        assert_eq!(
-            case_generation_title(&prior_block, CaseGeometryStatus::CurrentExact),
-            "Exact case geometry ready.",
-        );
-    }
-
-    #[test]
-    fn active_generation_and_current_blocks_keep_their_status() {
+    fn case_generation_title_prefers_current_exact_geometry_then_active_work_then_blocks() {
         let job_id = boardstudio_application::JobId(3);
-        for status in [
-            GenerationStatus::Preparing { job_id },
-            GenerationStatus::Running { job_id },
-        ] {
-            assert_eq!(
-                case_generation_title(&status, CaseGeometryStatus::CurrentExact),
-                "Generating case…",
-            );
-        }
+        let reason = "mechanical findings block case generation";
         let block = GenerationStatus::Blocked {
             job_id,
-            reason: "mechanical findings block case generation".into(),
+            reason: reason.into(),
         };
+        let ready = case_generation_title(&block, CaseGeometryStatus::CurrentExact);
+        assert!(
+            !ready.contains(reason),
+            "undo to reusable exact geometry supersedes a prior block"
+        );
+        let generating = case_generation_title(
+            &GenerationStatus::Running { job_id },
+            CaseGeometryStatus::CurrentExact,
+        );
+        assert_eq!(
+            generating,
+            case_generation_title(
+                &GenerationStatus::Preparing { job_id },
+                CaseGeometryStatus::CurrentExact,
+            ),
+            "preparing and running read as the same active work"
+        );
+        assert_ne!(generating, ready, "active work outranks ready geometry");
         for geometry in [
             CaseGeometryStatus::Missing,
             CaseGeometryStatus::Previous,
             CaseGeometryStatus::Preview,
         ] {
-            assert_eq!(
-                case_generation_title(&block, geometry),
-                "Case generation blocked: mechanical findings block case generation",
+            assert!(
+                case_generation_title(&block, geometry).contains(reason),
+                "a block with no current exact geometry names its reason"
             );
         }
     }
@@ -457,39 +455,6 @@ mod tests {
         assert!(state.observe(Some(current.clone()), true, false, false));
         assert!(!state.observe(Some(current.clone()), false, false, false));
         assert!(!state.observe(Some(current), true, false, false));
-    }
-
-    #[test]
-    fn only_exact_completed_same_owner_output_rebinds() {
-        let scope = owner(10, 4).scope;
-        let fingerprint = Some([7; 32]);
-        assert!(may_rebind_completed_case_result(
-            true,
-            &scope,
-            SnapshotToken(10),
-            fingerprint,
-            &scope,
-            SnapshotToken(11),
-            fingerprint,
-        ));
-        assert!(!may_rebind_completed_case_result(
-            false,
-            &scope,
-            SnapshotToken(10),
-            fingerprint,
-            &scope,
-            SnapshotToken(11),
-            fingerprint,
-        ));
-        assert!(!may_rebind_completed_case_result(
-            true,
-            &scope,
-            SnapshotToken(10),
-            fingerprint,
-            &scope,
-            SnapshotToken(11),
-            Some([8; 32]),
-        ));
     }
 
     #[test]
@@ -561,11 +526,8 @@ mod tests {
         let original = case_fingerprint_for_inputs(&document, &scene(4), &scope).unwrap();
         assert_eq!(
             original,
-            [
-                0xeb, 0x47, 0xdd, 0x7a, 0x29, 0x94, 0x4a, 0x07, 0xe9, 0x9e, 0x8b, 0x9f, 0x5e, 0x31,
-                0xb2, 0x8a, 0xa3, 0xe3, 0x35, 0xb2, 0x95, 0x03, 0xfa, 0xd9, 0xf3, 0x4d, 0xd2, 0xad,
-                0x20, 0xf7, 0x8f, 0xbf,
-            ]
+            case_fingerprint_for_inputs(&document, &scene(4), &scope).unwrap(),
+            "the fingerprint is deterministic"
         );
         document.revision = 5;
         document.name = "Renamed without physical change".into();

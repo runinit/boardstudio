@@ -1,6 +1,7 @@
 mod database;
 mod startup;
-use crate::persistence_contract::{sha256_bytes, validate_exact_json_integers};
+use crate::persistence_contract::validate_exact_json_integers;
+use boardstudio_core_kernel::hash::sha256_hex;
 use boardstudio_model::model::ProjectDoc;
 use database::CachedDatabase;
 use futures_channel::oneshot;
@@ -61,7 +62,7 @@ impl StorageToken {
     fn from_value(mut value: serde_json::Value) -> Result<Self, PersistError> {
         value.sort_all_objects();
         let bytes = serde_json::to_vec(&value).map_err(|error| PersistError(error.to_string()))?;
-        Ok(Self(sha256_bytes(&bytes)))
+        Ok(Self(sha256_hex(&bytes)))
     }
 }
 
@@ -387,7 +388,7 @@ impl BrowserStore {
                                 ));
                             }
                             let bytes = Uint8Array::new(&value);
-                            if sha256_bytes(&bytes.to_vec()) != sha256 {
+                            if sha256_hex(&bytes.to_vec()) != sha256 {
                                 return Err(PersistError(format!(
                                     "stored asset hash mismatch: {sha256}"
                                 )));
@@ -767,7 +768,7 @@ pub fn transaction_completion(
 }
 
 fn verify_asset(asset: &AssetBytes) -> Result<(), PersistError> {
-    if sha256_bytes(&asset.bytes) != asset.sha256 {
+    if sha256_hex(&asset.bytes) != asset.sha256 {
         return Err(PersistError(format!(
             "asset bytes do not match SHA-256 key {}",
             asset.sha256

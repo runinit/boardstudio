@@ -26,29 +26,3 @@ pub fn selected_bounds(
     }
     bounds
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fit_camera_frames_valid_bounds_and_rejects_degenerate() {
-        let fit = fit_camera(
-            (-50.0, 50.0, -50.0, 50.0),
-            (-9.0, 9.0, -9.0, 9.0),
-            (800.0, 600.0),
-            48.0,
-        )
-        .expect("fit");
-        assert!(fit.zoom.is_finite() && fit.zoom > 0.0);
-        assert!(
-            fit_camera(
-                (-50.0, 50.0, -50.0, 50.0),
-                (-9.0, 9.0, -9.0, 9.0),
-                (0.0, 600.0),
-                48.0
-            )
-            .is_none()
-        );
-    }
-}

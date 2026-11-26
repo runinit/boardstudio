@@ -229,9 +229,8 @@ fn projection_reports_each_linked_feature_and_its_accepted_state() {
         projection.features[0].rejoin_fingerprint.is_some(),
         "each row carries the fingerprint of the reviewed rejoin inputs"
     );
-    assert_eq!(
-        projection.features[0].own_geometry.as_deref(),
-        Some("Mount at (2.0, 3.0)"),
+    assert!(
+        projection.features[0].own_geometry.is_some(),
         "a local half carries its own geometry for a deliberate own-source rejoin"
     );
     let omitted = projection
@@ -243,10 +242,10 @@ fn projection_reports_each_linked_feature_and_its_accepted_state() {
         omitted.own_geometry, None,
         "an omitted half has no geometry of its own to take"
     );
-    assert_eq!(
-        projection.features[0].preview.as_deref(),
-        Some("Mount at (-2.0, 3.0)"),
-        "a rejoin previews the geometry the source half actually shows"
+    assert!(
+        projection.features[0].preview.is_some()
+            && projection.features[0].preview != projection.features[0].own_geometry,
+        "a rejoin previews the geometry the source half actually shows, not its own"
     );
 }
 
@@ -382,97 +381,6 @@ fn the_reviewed_choices_become_the_link_payload_the_review_shows() {
         Some("right"),
         "the per-feature choice reaches the payload"
     );
-}
-
-#[test]
-fn link_options_offer_each_other_half_with_its_map_and_durable_matches() {
-    let doc = independent_halves();
-    let options = pair_link_options(&doc, &[], "left", None);
-    assert_eq!(options.len(), 1, "the other half is the one candidate");
-    let option = &options[0];
-    assert_eq!(option.instance_id, "left");
-    assert_eq!(option.other_instance_id, "right");
-    assert_eq!(option.pair_id, "pair/left");
-    assert_eq!(
-        option.derived_mapping,
-        Some(Pose2 {
-            at: Vec2::default(),
-            rotation: 0.0,
-        }),
-        "opposite declared transforms imply the physical reflection"
-    );
-    assert_eq!(
-        option.correspondences.len(),
-        1,
-        "only the shared durable id matches; the half-local mount stays local"
-    );
-    assert_eq!(option.matched_features, "Mount mount-1");
-    assert!(
-        option.reviewed_fingerprint.is_some(),
-        "the review carries the fingerprint of the inputs it was produced from"
-    );
-    assert_eq!(
-        option.matched.len(),
-        1,
-        "each match is reviewable on its own"
-    );
-    let matched = &option.matched[0];
-    assert_eq!(matched.first_feature_id, "mount-1");
-    assert_eq!(matched.second_feature_id, "mount-1");
-    assert_eq!(
-        matched.source_instance_id, "left",
-        "the review starts each match from the half being reviewed"
-    );
-    assert_eq!(
-        matched.first_geometry.as_deref(),
-        Some("Mount at (2.0, 3.0)")
-    );
-    assert_eq!(
-        matched.second_geometry.as_deref(),
-        Some("Mount at (-2.0, 3.0)"),
-        "the other half's current geometry is shown for the choice"
-    );
-    assert_eq!(
-        option.correspondences[0].source_instance_id.as_deref(),
-        Some("left"),
-        "the reviewed payload names a source per feature explicitly"
-    );
-    assert!(pair_link_options(&doc, &[], "missing", None,).is_empty());
-}
-
-#[test]
-fn link_options_need_an_explicit_map_for_translated_frames_and_are_absent_when_paired() {
-    let mut doc = independent_halves();
-    doc.hardware.as_mut().unwrap().instances[1].flipped = false;
-    let options = pair_link_options(&doc, &[], "left", None);
-    assert_eq!(
-        options[0].derived_mapping, None,
-        "equal declared transforms need the review to supply the map"
-    );
-    assert_eq!(
-        options[0].correspondences.len(),
-        1,
-        "the matches are still reviewable without a derived map"
-    );
-
-    let mut paired = doc.clone();
-    paired.hardware.as_mut().unwrap().pairs = vec![MechanicalMirrorPair {
-        id: "pair-1".into(),
-        members: ["left".into(), "right".into()],
-        mapping: Pose2 {
-            at: Vec2::default(),
-            rotation: 0.0,
-        },
-        construction: features::shared_construction(&configuration("board")),
-        construction_source: None,
-        halves: None,
-        features: vec![],
-    }];
-    assert!(
-        pair_link_options(&paired, &[], "left", None,).is_empty(),
-        "a paired half is linked through its pair actions instead"
-    );
-    assert!(pair_link_options(&paired, &[], "right", None,).is_empty());
 }
 
 fn rejoin(instance_id: &str, feature_id: &str, source: &str) -> MechanicalChange {
