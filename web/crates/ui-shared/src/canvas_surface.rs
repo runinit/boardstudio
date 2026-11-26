@@ -269,6 +269,7 @@ pub struct CameraActions {
     pub fit_selection: EventHandler<()>,
     pub zoom_out: EventHandler<()>,
     pub zoom_in: EventHandler<()>,
+    pub zoom_reset: EventHandler<()>,
 }
 
 #[derive(Clone)]
@@ -339,10 +340,10 @@ fn zoom_2d_handler(
     svg: SvgRef,
     snapshot: &AcceptedSnapshot,
     bounds: &SceneBounds,
-) -> impl FnMut(f64) + Clone + 'static {
+) -> impl FnMut(Option<f64>) + Clone + 'static {
     let (token, revision) = (snapshot.token, snapshot.document.revision);
     let (ratio, world_bounds) = (bounds.keymap_scale_ratio, bounds.bounds);
-    move |direction: f64| {
+    move |direction: Option<f64>| {
         let current = runtime.model();
         if current_layout_owner(&runtime, workspace) != owner
             || runtime.scope().as_ref() != Some(&scope)
@@ -385,7 +386,10 @@ fn zoom_2d_handler(
             return;
         };
         let cur_eff = current.camera.zoom * ratio;
-        let next_eff = layout_camera::step_zoom(cur_eff, direction);
+        let next_eff = match direction {
+            Some(step) => layout_camera::step_zoom(cur_eff, step),
+            None => 1.0,
+        };
         if (next_eff - cur_eff).abs() < f64::EPSILON {
             return;
         }
@@ -635,11 +639,15 @@ pub fn use_workspace_canvas(input: WorkspaceCanvasInput<'_>) -> WorkspaceCanvasO
         ),
         zoom_out: {
             let mut zoom = zoom_fn.clone();
-            use_callback(move |_| zoom(-1.0))
+            use_callback(move |_| zoom(Some(-1.0)))
         },
         zoom_in: {
+            let mut zoom = zoom_fn.clone();
+            use_callback(move |_| zoom(Some(1.0)))
+        },
+        zoom_reset: {
             let mut zoom = zoom_fn;
-            use_callback(move |_| zoom(1.0))
+            use_callback(move |_| zoom(None))
         },
     };
     let commands = if assembly_3d() {

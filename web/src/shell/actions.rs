@@ -23,7 +23,7 @@ use boardstudio_web_ui_shared::{
     findings_inspector::fit_selected_bridge,
     panels::{
         WorkspacePanelSettings, browse_parts_workspace, is_compact_viewport,
-        pin_inspector_on_desktop,
+        pin_inspector_on_desktop, tree_selection_panel_update,
     },
     workbench_actions::WorkbenchActions,
 };
@@ -40,7 +40,6 @@ pub(super) fn use_workbench_actions(
     let runtime = store.runtime();
     let workspace = store.workspace;
     let objects_open = store.panels.objects_open;
-    let inspect_open = store.panels.inspector_open;
     let instance_selection = store.instance_selection;
     let interaction = layout_bundle.input.interaction();
 
@@ -51,7 +50,7 @@ pub(super) fn use_workbench_actions(
         interaction,
         instance_selection,
     );
-    let nudge_tree = use_nudge_tree_handler(runtime.clone(), adapter.clone(), inspect_open);
+    let nudge_tree = use_nudge_tree_handler(runtime.clone(), adapter.clone());
     let browse_parts = use_callback(move |()| {
         browse_parts_workspace(
             workspace,
@@ -117,11 +116,8 @@ fn use_select_tree_handler(
         }) {
             return;
         }
-        let (close_objects, open_inspect) = match &request.context {
-            TreeContext::Board { .. } => (false, false),
-            TreeContext::LayoutGroup { .. } => (true, false),
-            _ => (true, true),
-        };
+        let (close_objects, open_inspect) =
+            tree_selection_panel_update(&request.context, is_compact_viewport());
         let outline_route = matches!(
             &request.context,
             TreeContext::Outline { .. }
@@ -228,7 +224,6 @@ fn use_navigate_handler(
 fn use_nudge_tree_handler(
     runtime: Rc<Runtime>,
     adapter: SelectionAdapter,
-    mut inspect_open: Signal<bool>,
 ) -> EventHandler<TreeNudgeRequest> {
     use_callback(move |request: TreeNudgeRequest| {
         if runtime.scope().as_ref() != Some(&request.scope)
@@ -318,7 +313,6 @@ fn use_nudge_tree_handler(
         {
             anchor_scope.set(Some(request.scope));
         }
-        inspect_open.set(true);
         let _ = runtime.commit(
             "layout-nudge",
             layout_component_edits::nudge_resolver(

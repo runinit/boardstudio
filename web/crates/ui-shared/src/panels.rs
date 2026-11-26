@@ -9,6 +9,7 @@ use boardstudio_web_ui_model::{Workspace, state::CompactPanelState};
 use dioxus::prelude::*;
 pub use policy::{
     DEFAULT_PANEL_WIDTH, PanelMode, PanelSettings, PanelSide, browse_parts_workspace,
+    should_close_panels_on_matrix_place, tree_selection_panel_update,
 };
 use policy::{
     MAX_PANEL_WIDTH, decode_settings, initial_sheet_height, set_bool, sheet_height_bounds,
@@ -203,9 +204,11 @@ pub fn DockLayout(
             (dimensions.sheet_height)().unwrap_or(initial_sheet_height(viewport_height)),
         )
     } else {
+        let min = side.minimum_width();
+        let max = MAX_PANEL_WIDTH.min((desk_width - 360.0).max(min));
         (
-            side.minimum_width(),
-            MAX_PANEL_WIDTH,
+            min,
+            max,
             (dimensions.desktop)().width.unwrap_or(DEFAULT_PANEL_WIDTH),
         )
     };
@@ -214,6 +217,16 @@ pub fn DockLayout(
         select_panel(state, None);
         dom::request_frame(|| focus_element("workspace-panel-expand"));
     });
+    let mut escape_guard = use_signal(|| None::<crate::DomEventListener>);
+    use_effect(use_reactive((&narrow, &open), move |(narrow, open)| {
+        // Bubble-phase listener respects child popovers, comboboxes, and draft reverts
+        // that already consumed Escape via preventDefault().
+        escape_guard.set(if narrow && open {
+            dom::on_escape_key(move || collapse.call(()))
+        } else {
+            None
+        });
+    }));
     let guide_active = guide.is_some();
     let shown = match active.unwrap_or(*last.peek()) {
         PanelSide::Objects if objects.is_none() => PanelSide::Inspector,
@@ -266,12 +279,6 @@ pub fn DockLayout(
                     role: if narrow { "dialog" } else { "complementary" },
                     aria_label: "Workspace panel", aria_modal: narrow.then_some("false"),
                     hidden: !open, inert: (!open).then_some(""),
-                    onkeydown: move |event: KeyboardEvent| {
-                        if narrow && event.key() == Key::Escape {
-                            event.prevent_default();
-                            collapse.call(());
-                        }
-                    },
                     if let Some(chrome) = &chrome {
                         {(chrome.header)(collapse)}
                         {chrome.tabs.clone()}

@@ -6,10 +6,11 @@ use boardstudio_model::model::{Finding, Severity};
 use dioxus::prelude::*;
 use std::collections::HashSet;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusFooter {
     pub errors: usize,
     pub warnings: usize,
+    pub detail: String,
 }
 
 #[component]
@@ -27,14 +28,32 @@ impl StatusFooter {
     pub fn from_findings(findings: &[Finding]) -> Self {
         let mut errors = 0;
         let mut warnings = 0;
+        let mut first_error = None;
+        let mut first_warning = None;
         for finding in findings {
             if finding.severity == Severity::Error {
                 errors += 1;
+                if first_error.is_none() {
+                    first_error = Some(finding.message.as_str());
+                }
             } else {
                 warnings += 1;
+                if first_warning.is_none() {
+                    first_warning = Some(finding.message.as_str());
+                }
             }
         }
-        Self { errors, warnings }
+        let total = errors + warnings;
+        let detail = match first_error.or(first_warning) {
+            None => "All checks clear.".to_owned(),
+            Some(msg) if total > 1 => format!("{msg} (+{} more)", total - 1),
+            Some(msg) => msg.to_owned(),
+        };
+        Self {
+            errors,
+            warnings,
+            detail,
+        }
     }
 
     pub fn summary(
@@ -47,6 +66,7 @@ impl StatusFooter {
             CanvasBottomDock {
                 findings_errors: self.errors,
                 findings_warnings: self.warnings,
+                findings_detail: self.detail.clone(),
                 view_mode,
                 on_view_mode,
                 zoom_percent,
@@ -70,6 +90,7 @@ impl StatusFooter {
             CanvasBottomDock {
                 findings_errors: self.errors,
                 findings_warnings: self.warnings,
+                findings_detail: self.detail.clone(),
                 anchor,
                 snap_guide,
                 view_mode,
@@ -79,6 +100,7 @@ impl StatusFooter {
                 selection_available,
                 on_zoom_out: Some(actions.zoom_out),
                 on_zoom_in: Some(actions.zoom_in),
+                on_zoom_reset: Some(actions.zoom_reset),
                 on_fit_board: Some(actions.fit_board),
                 on_fit_selection: Some(actions.fit_selection),
             }

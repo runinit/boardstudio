@@ -9,9 +9,9 @@ Reference visual mockup: OpenDesign `boardstudio-workbench-v2` (HTML/CSS prototy
 
 | Wave | Scope | Status |
 | --- | --- | --- |
-| **Wave 0** | Lock down direction, typography, shell v2, and stage 2D/3D spec in `PRODUCT.md` and `DESIGN.md`. | **Done** (uncommitted on `plan/toolbar-v2`) |
-| **Wave 1** | **Shell, Single Resizable Right Panel, Offline Fonts & Unified Bottom Canvas Dock** — vendor `Google Sans Flex` + `Cal Sans` (drop monospace), retire global topbar + Command Palette, collapse dual docks into one resizable right panel (desktop + `<980px` resizable bottom sheet with `>=600px` split), and build the unified bottom canvas dock (accordion Findings/Anchor + `2D\|3D` + Zoom/Fit). | **Next (3 parallel lanes + merge pass)** |
-| **Wave 2** | **Stationary 42px Stage Toolbar + Layout Second Shelf** — replace floating/wrapped workspace toolbars with the stationary 42px base row, single-open tool group, fixed right Undo/Redo, and Layout's CSS-Grid (`0fr -> 1fr`) horizontally scrollable second shelf. | Planned |
+| **Wave 0** | Lock down direction, typography, shell v2, and stage 2D/3D spec in `PRODUCT.md` and `DESIGN.md`. | **Done** (`791f8d6f5`) |
+| **Wave 1** | **Shell, Single Resizable Right Panel, Offline Fonts & Unified Bottom Canvas Dock** — vendor `Google Sans Flex` + `Cal Sans` (drop monospace), retire global topbar + Command Palette, collapse dual docks into one resizable right panel (desktop + `<980px` resizable bottom sheet with `>=600px` split), and build the unified bottom canvas dock (accordion Findings/Anchor + `2D\|3D` + Zoom/Fit). | **Done** (merged on `plan/toolbar-v2`, full `check.py` + Claude review green) |
+| **Wave 2** | **Stationary 42px Stage Toolbar + Layout Second Shelf** — replace floating/wrapped workspace toolbars with the stationary 42px base row, single-open tool group, fixed right Undo/Redo, and Layout's CSS-Grid (`0fr -> 1fr`) horizontally scrollable second shelf. | **Next** |
 | **Wave 3** | **Universal 2D/3D Switching & Case 3D-Only** — wire mutually-exclusive `#stage-2d` / `#stage-3d` switching across Layout, PCB, Keymap, Keycaps, and Parts via `ui_shared::viewport_3d`; make Case 3D-only (hide `2D\|3D` switch, keep assembly visibility in `Objects`). | Planned |
 | **Wave 4** | **Layout 3D Editing Parity** — expose `project_points` through the existing `renderer` + `host::renderer_host` boundary and wire pure-Dioxus `#handleRail`, `#anchorPoints`, hover/preview, and 3D drag/transform parity in `web/crates/layout`. | Planned |
 

@@ -46,3 +46,33 @@ fn sheet_height_reserves_stage_space_and_fits_short_desks() {
     assert_eq!(sheet_height_bounds(200.0, 400.0), (124.0, 124.0));
     assert_eq!(sheet_height_bounds(400.0, 450.0), (202.5, 248.0));
 }
+
+#[test]
+fn tree_selection_never_collapses_desktop_panel_or_steals_tree_focus() {
+    use boardstudio_web_ui_model::tree::TreeContext;
+    let board = TreeContext::Board {
+        board_id: "board".into(),
+    };
+    let group = TreeContext::LayoutGroup {
+        board_id: "board".into(),
+        layout_ids: vec!["left".into()],
+    };
+    let part = TreeContext::Component {
+        part_id: Some("k1".into()),
+        matrix_id: None,
+        row: None,
+        column: None,
+        assembly_id: None,
+    };
+    // Desktop: never closes Objects or collapses the unified right panel.
+    assert_eq!(tree_selection_panel_update(&board, false), (false, false));
+    assert_eq!(tree_selection_panel_update(&group, false), (false, false));
+    assert_eq!(tree_selection_panel_update(&part, false), (false, false));
+    assert!(!should_close_panels_on_matrix_place(false));
+
+    // Compact sheet: groups/boards stay open without collapsing; leaf items open Inspect.
+    assert_eq!(tree_selection_panel_update(&board, true), (false, false));
+    assert_eq!(tree_selection_panel_update(&group, true), (false, false));
+    assert_eq!(tree_selection_panel_update(&part, true), (true, true));
+    assert!(should_close_panels_on_matrix_place(true));
+}

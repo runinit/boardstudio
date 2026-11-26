@@ -30,9 +30,7 @@ pub fn design_toolbar(
             detail: detail.to_owned(),
             assembly_3d: assembly_3d(),
             footprints_visible: (layers.footprints)() && !(layers.hidden)().contains("Footprints"),
-            on_view_mode,
             on_toggle_footprints,
-            hide_bottom_view_switch: true,
         }
     };
     (element, on_view_mode)

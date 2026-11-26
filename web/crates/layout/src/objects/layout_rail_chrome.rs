@@ -149,7 +149,8 @@ pub(super) fn feedback_panel_contents(
             let y = baseline;
             baseline += size * 0.4;
             let style = if mono {
-                "font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600".to_owned()
+                "font-family:var(--theme-font-sans);font-variant-numeric:tabular-nums;font-weight:600"
+                    .to_owned()
             } else {
                 String::new()
             };

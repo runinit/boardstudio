@@ -138,6 +138,36 @@ pub fn browse_parts_workspace(
     }
 }
 
+/// Decide whether selecting `context` in the Objects tree should change the
+/// active panel tab `(close_objects, open_inspect)`.
+///
+/// On desktop (where Objects and Inspect share the single right panel), clicking
+/// inside the Objects tree keeps Objects visible so selecting groups or keys
+/// never collapses the panel or drops keyboard tree focus; explicit routes
+/// (like Outline/Bridge) pin Inspector separately. On narrow compact viewports,
+/// non-group/non-board selections open Inspect in the bottom sheet.
+#[must_use]
+pub fn tree_selection_panel_update(
+    context: &boardstudio_web_ui_model::tree::TreeContext,
+    compact: bool,
+) -> (bool, bool) {
+    use boardstudio_web_ui_model::tree::TreeContext;
+    if !compact {
+        return (false, false);
+    }
+    match context {
+        TreeContext::Board { .. } | TreeContext::LayoutGroup { .. } => (false, false),
+        _ => (true, true),
+    }
+}
+
+/// Only compact viewports dismiss the bottom sheet when arming matrix placement
+/// from Parts; desktop keeps the unified right panel open.
+#[must_use]
+pub const fn should_close_panels_on_matrix_place(compact: bool) -> bool {
+    compact
+}
+
 pub(crate) fn set_bool(mut signal: Signal<bool>, value: bool) {
     if *signal.peek() != value {
         signal.set(value);

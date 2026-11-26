@@ -356,8 +356,12 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
             layout_assembly_3d.set(false);
             selected_context.set(None);
             anchor_scope.set(None);
-            objects_open.set(false);
-            inspect_open.set(false);
+            if boardstudio_web_ui_shared::panels::should_close_panels_on_matrix_place(
+                boardstudio_web_ui_shared::panels::is_compact_viewport(),
+            ) {
+                objects_open.set(false);
+                inspect_open.set(false);
+            }
             let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
         })
     };

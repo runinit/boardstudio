@@ -2,8 +2,8 @@ use crate::ui::toggle_group::{ToggleGroup, ToggleItem};
 use boardstudio_web_ui_model::Workspace;
 use dioxus::prelude::*;
 
-/// Reusable canvas header and view switch for the Keymap and Keycaps consumers.
-/// The page owner supplies guarded actions and the accepted shared view state.
+/// Reusable canvas header and footprints switch for the Keymap and Keycaps consumers.
+/// View switching (`2D | 3D`) lives in the unified `CanvasBottomDock`.
 #[derive(Props, Clone, PartialEq)]
 pub struct DesignViewToolbarProps {
     #[props(default)]
@@ -12,12 +12,7 @@ pub struct DesignViewToolbarProps {
     pub detail: String,
     pub assembly_3d: bool,
     pub footprints_visible: bool,
-    pub on_view_mode: EventHandler<bool>,
     pub on_toggle_footprints: EventHandler<()>,
-    /// Hides the redundant bottom-left `2D | 3D` overlay once the stage renders
-    /// `CanvasBottomDock` (Pass 1D switches `WorkspaceChrome` onto the dock).
-    #[props(default)]
-    pub hide_bottom_view_switch: bool,
 }
 
 #[component]
@@ -49,22 +44,6 @@ pub fn DesignViewToolbar(props: DesignViewToolbarProps) -> Element {
                 span { "{detail}" }
             }
             }
-        }
-        if !props.hide_bottom_view_switch {
-        div { class: "absolute bottom-3 left-3 z-[11] flex gap-0.5 rounded-lg border border-border bg-card p-[3px] max-[760px]:left-2",
-            ToggleGroup {
-                aria_label: "View mode",
-                pressed: Some(if assembly_3d { [1].into_iter().collect() } else { [0].into_iter().collect() }),
-                on_pressed_change: move |next: std::collections::HashSet<usize>| {
-                    if next.contains(&1) {
-                        props.on_view_mode.call(true);
-                    } else if next.contains(&0) {
-                        props.on_view_mode.call(false);
-                    }
-                },
-                ToggleItem { index: 0usize, class: "max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11", "2D" }
-                ToggleItem { index: 1usize, class: "max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11", "3D assembly" }
-            }
             if !assembly_3d {
                 ToggleGroup {
                     aria_label: "Footprints",
@@ -77,7 +56,6 @@ pub fn DesignViewToolbar(props: DesignViewToolbarProps) -> Element {
                     ToggleItem { index: 0usize, class: "max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11", "Footprints" }
                 }
             }
-        }
         }
     }
 }
