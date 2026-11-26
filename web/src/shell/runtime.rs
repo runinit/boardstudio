@@ -1,5 +1,4 @@
-//! Shell runtime subscription, appearance/theme setup, and header command wiring.
-use super::command_palette;
+//! Shell runtime subscription and appearance preferences.
 use boardstudio_application::{DirtySlices, SelectionMode};
 use boardstudio_web_layout::matrix_transform_lifecycle::{
     SelectionMembership, SelectionMembershipCache, SelectionRetention,
@@ -43,7 +42,7 @@ pub(super) fn use_workbench_runtime(
     let workspace = use_signal(|| Workspace::Layout);
     let return_workspace = use_signal(|| Workspace::Layout);
     let panels = CompactPanelState {
-        objects_open: use_signal(|| false),
+        objects_open: use_signal(|| true),
         inspector_open: use_signal(|| false),
     };
     let instance_selection = InstanceSelection(use_signal(|| {
@@ -286,57 +285,6 @@ pub(super) fn use_workbench_appearance() -> (Signal<bool>, LayerVisibility) {
         }
     });
     (pref_warn, layers)
-}
-
-pub(super) struct HeaderBundle {
-    pub(super) project_name: String,
-    pub(super) settings_open: Signal<bool>,
-    pub(super) palette: command_palette::PaletteState,
-    pub(super) on_undo: EventHandler<()>,
-    pub(super) on_redo: EventHandler<()>,
-    pub(super) on_export: EventHandler<()>,
-}
-
-pub(super) fn use_workbench_header(
-    store: AppStore,
-    workspace: Signal<Workspace>,
-    project_browser: Signal<bool>,
-) -> HeaderBundle {
-    let runtime = store.runtime();
-    let (project_name, has_accepted) = match store.document.read().as_ref() {
-        Some(doc) => (doc.name.clone(), true),
-        None => ("Open project".into(), false),
-    };
-    let settings_open = use_signal(|| false);
-    let palette = command_palette::use_palette_state();
-    boardstudio_web_ui_shared::ui::command::use_command_registry();
-    library::use_project_tools();
-    let (ru, rr) = (runtime.clone(), runtime);
-    let on_undo = use_callback(move |()| {
-        let _ = ru.undo();
-    });
-    let on_redo = use_callback(move |()| {
-        let _ = rr.redo();
-    });
-    let on_export = use_callback(move |()| {
-        store.toggle_export();
-    });
-    command_palette::use_navigation_commands(
-        workspace,
-        project_browser,
-        has_accepted,
-        on_undo,
-        on_redo,
-        on_export,
-    );
-    HeaderBundle {
-        project_name,
-        settings_open,
-        palette,
-        on_undo,
-        on_redo,
-        on_export,
-    }
 }
 
 fn read_system_appearance() -> &'static str {

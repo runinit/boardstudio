@@ -14,6 +14,10 @@ pub struct DesignViewToolbarProps {
     pub footprints_visible: bool,
     pub on_view_mode: EventHandler<bool>,
     pub on_toggle_footprints: EventHandler<()>,
+    /// Hides the redundant bottom-left `2D | 3D` overlay once the stage renders
+    /// `CanvasBottomDock` (Pass 1D switches `WorkspaceChrome` onto the dock).
+    #[props(default)]
+    pub hide_bottom_view_switch: bool,
 }
 
 #[component]
@@ -46,6 +50,7 @@ pub fn DesignViewToolbar(props: DesignViewToolbarProps) -> Element {
             }
             }
         }
+        if !props.hide_bottom_view_switch {
         div { class: "absolute bottom-3 left-3 z-[11] flex gap-0.5 rounded-lg border border-border bg-card p-[3px] max-[760px]:left-2",
             ToggleGroup {
                 aria_label: "View mode",
@@ -72,6 +77,7 @@ pub fn DesignViewToolbar(props: DesignViewToolbarProps) -> Element {
                     ToggleItem { index: 0usize, class: "max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11", "Footprints" }
                 }
             }
+        }
         }
     }
 }

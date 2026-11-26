@@ -1,30 +1,58 @@
-//! In-flow (`collapsible: None`) look adapted from rust-ui `app_crates/registry/src/ui/sidenav.rs`
-//! at `7120636e68556ddd023a4ec8e083663c7b745318` (MIT, see `web/assets/licenses/rust-ui-MIT.txt`).
-//! No fixed viewport wrapper, scripts or private preference store. The caller supplies the existing
-//! `panels::use_panel_settings` signal; resize changes only its width, preserving saved modes.
+//! In-flow Sidenav adapted from rust-ui at `7120636e` (MIT, see
+//! `web/assets/licenses/rust-ui-MIT.txt`). The caller owns layout and preferences.
 
 use crate::dom;
-use crate::panels::{PanelSettings, PanelSide};
+use crate::panels::{DEFAULT_PANEL_WIDTH, PanelSettings, PanelSide};
 use crate::ui::class_merge::merge_classes;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
-#[derive(Clone, Copy, Debug)]
-struct ResizeDrag {
-    pointer_id: i32,
-    start_x: f64,
-    start_width: f64,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ResizeEdge {
+    Right,
+    Left,
+    Top,
 }
 
-impl ResizeDrag {
-    fn requested_width(self, pointer_id: i32, x: f64, grows_right: bool) -> Option<f64> {
-        (self.pointer_id == pointer_id && x.is_finite())
-            .then(|| self.start_width + (x - self.start_x) * if grows_right { 1.0 } else { -1.0 })
+impl ResizeEdge {
+    fn coordinate(self, event: &PointerEvent) -> f64 {
+        let point = event.client_coordinates();
+        if self == Self::Top { point.y } else { point.x }
+    }
+
+    fn direction(self) -> f64 {
+        if self == Self::Right { 1.0 } else { -1.0 }
+    }
+
+    fn keyboard_size(self, key: Key, step: f64, size: f64, min: f64, max: f64) -> Option<f64> {
+        let delta = match (self, key) {
+            (_, Key::Home) => return Some(min),
+            (_, Key::End) => return Some(max),
+            (Self::Top, Key::ArrowUp) => step,
+            (Self::Top, Key::ArrowDown) => -step,
+            (Self::Left | Self::Right, Key::ArrowRight) => step * self.direction(),
+            (Self::Left | Self::Right, Key::ArrowLeft) => -step * self.direction(),
+            _ => return None,
+        };
+        Some((size + delta).clamp(min, max))
     }
 }
 
-/// The in-flow Sidenav form. Visibility/collapsing and available workspace geometry belong to
-/// the integrating shell. `available_width` may reserve space for its canvas and opposite dock.
+#[derive(Clone, Copy)]
+struct ResizeDrag {
+    pointer_id: i32,
+    start_position: f64,
+    start_size: f64,
+}
+
+impl ResizeDrag {
+    fn requested_size(self, pointer_id: i32, position: f64, edge: ResizeEdge) -> Option<f64> {
+        (self.pointer_id == pointer_id && position.is_finite())
+            .then(|| self.start_size + (position - self.start_position) * edge.direction())
+    }
+}
+
+/// The in-flow Sidenav form. Visibility and available workspace geometry belong to the caller.
 #[component]
 pub fn Sidenav(
     side: PanelSide,
@@ -34,144 +62,153 @@ pub fn Sidenav(
     #[props(into, optional)] class: Option<String>,
     children: Element,
 ) -> Element {
-    let fallback = if side == PanelSide::Objects {
-        260.0
-    } else {
-        360.0
-    };
     let mut preview = use_signal(|| None::<f64>);
-    let drag = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None::<ResizeDrag>)));
-    let handle = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<dom::Element>)));
     let width = side.resize_width(
-        preview().or(settings().width).unwrap_or(fallback),
+        preview()
+            .or(settings().width)
+            .unwrap_or(DEFAULT_PANEL_WIDTH),
         available_width(),
     );
-    let maximum = side.resize_width(f64::MAX, available_width());
-    let minimum = side.minimum_width();
-    let grows_right = side == PanelSide::Objects;
-    let mut commit = move |width| {
-        let mut next = settings();
-        next.width = Some(side.resize_width(width, available_width()));
-        settings.set(next);
-    };
-    let mut finish = {
-        let drag = drag.clone();
-        let handle = handle.clone();
-        move |pointer_id| {
-            if drag
-                .get()
-                .is_some_and(|active| active.pointer_id == pointer_id)
-            {
-                drag.set(None);
-                if let Some(width) = preview() {
-                    commit(width);
-                }
-                preview.set(None);
-                if let Some(handle) = handle.borrow().as_ref() {
-                    dom::release_pointer(handle, pointer_id);
-                }
-            }
-        }
-    };
-    use_drop({
-        let drag = drag.clone();
-        let handle = handle.clone();
-        move || {
-            if let Some(active) = drag.take()
-                && let Some(handle) = handle.borrow().as_ref()
-            {
-                dom::release_pointer(handle, active.pointer_id);
-            }
-        }
-    });
     let class = merge_classes!(
         "relative flex flex-col shrink-0 min-h-0 h-full rounded-xl bg-sidenav text-sidenav-foreground shadow-sm",
         class.as_deref().unwrap_or("")
     );
-    let down_drag = drag.clone();
-    let move_drag = drag.clone();
-    let handle_slot = handle.clone();
-    let mut up = finish.clone();
-    let mut cancel = finish.clone();
+    let edge = if side == PanelSide::Objects {
+        ResizeEdge::Right
+    } else {
+        ResizeEdge::Left
+    };
     rsx! {
         aside {
             "data-slot": "sidenav", "data-side": side.storage_side(), "data-collapsible": "none",
-            role: "complementary", aria_label: aria_label.clone(), class,
+            aria_label: aria_label.clone(), class,
             style: "width:{width}px",
             div { "data-slot": "sidenav-content", class: "flex flex-col min-h-0 flex-1 overflow-auto p-4", {children} }
-            div {
-                "data-slot": "sidenav-resize", role: "separator", aria_label: "Resize {aria_label}",
-                aria_orientation: "vertical", aria_valuemin: "{minimum}", aria_valuemax: "{maximum}", aria_valuenow: "{width}",
-                tabindex: 0,
-                class: "absolute inset-y-0 w-3 cursor-col-resize touch-none select-none rounded-md hover:bg-sidenav-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidenav-ring [@media(pointer:coarse)]:w-control-touch",
-                style: if grows_right { "right:0" } else { "left:0" },
-                onmounted: move |event: MountedEvent| {
-                    *handle_slot.borrow_mut() = dom::mounted_element(&event.data());
-                },
-                onkeydown: move |event: KeyboardEvent| {
-                    let step = if event.modifiers().shift() { 40.0 } else { 20.0 };
-                    let requested = match event.key() {
-                        Key::ArrowRight => width + if grows_right { step } else { -step },
-                        Key::ArrowLeft => width + if grows_right { -step } else { step },
-                        Key::Home => minimum,
-                        Key::End => maximum,
-                        _ => return,
-                    };
-                    event.prevent_default(); event.stop_propagation();
-                    commit(side.resize_width(requested, available_width()));
-                },
-                onpointerdown: move |event: PointerEvent| {
-                    if event.trigger_button() != Some(MouseButton::Primary)
-                        || down_drag.get().is_some()
-                    {
-                        return;
-                    }
-                    let Some(target) = handle.borrow().clone() else { return; };
-                    if dom::try_capture_pointer(&target, event.pointer_id()).is_err() {
-                        return;
-                    }
-                    event.prevent_default(); event.stop_propagation();
-                    dom::focus(&target);
-                    down_drag.set(Some(ResizeDrag {
-                        pointer_id: event.pointer_id(),
-                        start_x: event.client_coordinates().x,
-                        start_width: width,
-                    }));
-                },
-                onpointermove: move |event: PointerEvent| {
-                    if let Some(requested) = move_drag.get().and_then(|active| {
-                        active.requested_width(
-                            event.pointer_id(),
-                            event.client_coordinates().x,
-                            grows_right,
-                        )
-                    }) {
-                        preview.set(Some(side.resize_width(requested, available_width())));
-                    }
-                },
-                onpointerup: move |event: PointerEvent| up(event.pointer_id()),
-                onpointercancel: move |event: PointerEvent| cancel(event.pointer_id()),
-                onlostpointercapture: move |event: PointerEvent| finish(event.pointer_id()),
+            PanelResizeHandle {
+                edge, label: format!("Resize {aria_label}"), size: width,
+                min: side.minimum_width(), max: side.resize_width(f64::MAX, available_width()),
+                on_preview: move |value| preview.set(value),
+                on_commit: move |width| settings.with_mut(|next| next.width = Some(width)),
             }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn PanelResizeHandle(
+    edge: ResizeEdge,
+    label: String,
+    size: f64,
+    min: f64,
+    max: f64,
+    #[props(into, optional)] controls: Option<String>,
+    on_preview: EventHandler<Option<f64>>,
+    on_commit: EventHandler<f64>,
+) -> Element {
+    let mut drag = use_signal(|| None::<ResizeDrag>);
+    let mut handle = use_signal(|| None::<dom::Element>);
+    let mut preview = use_signal(|| None::<f64>);
+    let mut finish = move |pointer_id, commit| {
+        if drag
+            .peek()
+            .is_some_and(|active| active.pointer_id == pointer_id)
+        {
+            drag.set(None);
+            if commit && let Some(size) = *preview.peek() {
+                on_commit.call(size.clamp(min, max));
+            }
+            preview.set(None);
+            on_preview.call(None);
+            if let Some(element) = handle.peek().as_ref() {
+                dom::release_pointer(element, pointer_id);
+            }
+        }
+    };
+    use_drop(move || {
+        if let (Some(active), Some(element)) = (*drag.peek(), handle.peek().as_ref()) {
+            dom::release_pointer(element, active.pointer_id);
+        }
+    });
+    rsx! {
+        div {
+            "data-slot": "sidenav-resize",
+            "data-edge": match edge { ResizeEdge::Top => "top", ResizeEdge::Left => "left", ResizeEdge::Right => "right" },
+            "data-dragging": drag().is_some().then_some(""),
+            class: "panel-resize-handle", role: "separator", aria_label: label, aria_controls: controls,
+            aria_orientation: if edge == ResizeEdge::Top { "horizontal" } else { "vertical" },
+            aria_valuemin: "{min}", aria_valuemax: "{max}", aria_valuenow: "{size}",
+            tabindex: 0,
+            onmounted: move |event| handle.set(dom::mounted_element(&event.data())),
+            onkeydown: move |event: KeyboardEvent| {
+                let step = if event.modifiers().shift() { 40.0 } else { 20.0 };
+                let Some(next) = edge.keyboard_size(event.key(), step, size, min, max) else { return; };
+                event.prevent_default();
+                event.stop_propagation();
+                on_commit.call(next);
+            },
+            onpointerdown: move |event: PointerEvent| {
+                if event.trigger_button() != Some(MouseButton::Primary) || drag.peek().is_some() {
+                    return;
+                }
+                let Some(target) = handle.peek().clone() else { return; };
+                if dom::try_capture_pointer(&target, event.pointer_id()).is_err() {
+                    return;
+                }
+                event.prevent_default();
+                event.stop_propagation();
+                dom::focus(&target);
+                drag.set(Some(ResizeDrag {
+                    pointer_id: event.pointer_id(),
+                    start_position: edge.coordinate(&event),
+                    start_size: size,
+                }));
+            },
+            onpointermove: move |event: PointerEvent| {
+                let requested = drag.peek().and_then(|active| {
+                    active.requested_size(event.pointer_id(), edge.coordinate(&event), edge)
+                });
+                if let Some(requested) = requested {
+                    event.stop_propagation();
+                    let next = requested.clamp(min, max);
+                    preview.set(Some(next));
+                    on_preview.call(Some(next));
+                }
+            },
+            onpointerup: move |event: PointerEvent| finish(event.pointer_id(), true),
+            onpointercancel: move |event: PointerEvent| finish(event.pointer_id(), false),
+            onlostpointercapture: move |event: PointerEvent| finish(event.pointer_id(), true),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ResizeDrag;
+    use super::*;
 
     #[test]
-    fn resize_delta_is_local_to_the_active_pointer_and_side() {
+    fn resize_delta_is_local_to_the_active_pointer_and_edge() {
         let drag = ResizeDrag {
             pointer_id: 7,
-            start_x: 700.0,
-            start_width: 300.0,
+            start_position: 700.0,
+            start_size: 300.0,
         };
-        assert_eq!(drag.requested_width(7, 750.0, true), Some(350.0));
-        assert_eq!(drag.requested_width(7, 750.0, false), Some(250.0));
-        assert_eq!(drag.requested_width(8, 750.0, true), None);
-        assert_eq!(drag.requested_width(7, f64::NAN, true), None);
-        assert_eq!(drag.requested_width(7, f64::INFINITY, false), None);
+        assert_eq!(
+            drag.requested_size(7, 750.0, ResizeEdge::Right),
+            Some(350.0)
+        );
+        assert_eq!(drag.requested_size(7, 750.0, ResizeEdge::Left), Some(250.0));
+        assert_eq!(drag.requested_size(7, 650.0, ResizeEdge::Top), Some(350.0));
+        assert_eq!(drag.requested_size(8, 750.0, ResizeEdge::Top), None);
+        assert_eq!(drag.requested_size(7, f64::NAN, ResizeEdge::Top), None);
+    }
+
+    #[test]
+    fn sheet_keyboard_resize_respects_axis_and_bounds() {
+        let size = |key, step| ResizeEdge::Top.keyboard_size(key, step, 300.0, 224.0, 320.0);
+        assert_eq!(size(Key::ArrowUp, 40.0), Some(320.0));
+        assert_eq!(size(Key::ArrowDown, 20.0), Some(280.0));
+        assert_eq!(size(Key::ArrowLeft, 20.0), None);
+        assert_eq!(size(Key::Home, 20.0), Some(224.0));
+        assert_eq!(size(Key::End, 20.0), Some(320.0));
     }
 }

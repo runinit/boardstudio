@@ -1,14 +1,13 @@
 //! Project-level context installation, Setup Guide composition, and exhaustive 7-arm
 //! workspace router.
 use super::actions::use_workbench_actions;
-use super::command_palette;
 use boardstudio_core::model::{HardwareTopology, HardwareTransport};
 use boardstudio_web_case::workspace::{
     CaseGuideBasicsPanel, CaseGuideFullSettingsPanel, CaseWorkspace, use_case_workspace_state,
 };
 use boardstudio_web_layout::workspace::{
-    EmptyBoardCanvas, ExportObjects, GuideControllerPickerPanel, GuideMatrixSetupPanel,
-    LayoutWorkspace, PcbAddObjectControl, PcbCommandToolbar, use_layout_runtime_providers,
+    EmptyBoardCanvas, GuideControllerPickerPanel, GuideMatrixSetupPanel, LayoutWorkspace,
+    PcbAddObjectControl, PcbCommandToolbar, use_layout_runtime_providers,
 };
 use boardstudio_web_parts::workspace::{PartsWorkspace, use_parts_workspace_state};
 use boardstudio_web_pcb::{
@@ -22,8 +21,8 @@ use boardstudio_web_ui_model::{
         SetupGuidePreferences, SetupGuidePreferencesSignal, SetupGuideStage, SetupWiringError,
     },
     state::{
-        ActiveSelectionKind, ActiveSvgSurface, Assembly3dMode, PreferenceStorageWarning,
-        SetupGuideRequest, TreeCellAnchorSlot,
+        ActiveSelectionKind, ActiveSvgSurface, Assembly3dMode, SetupGuideRequest,
+        TreeCellAnchorSlot,
     },
     tree::{LayoutSelectionKind, OwnedTreeCellAnchor},
     use_app_store,
@@ -31,12 +30,8 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     canvas_navigation::use_canvas_navigation_state,
     findings_inspector::use_finding_navigator,
-    panels::{
-        PanelMode, PanelSettings, PanelSide, RequestedWorkspacePanel, WorkspacePanelSettings,
-        is_compact_viewport, use_panel_settings,
-    },
+    panels::{RequestedWorkspacePanel, use_workspace_panel_settings},
     pcb_wiring::use_pcb_wiring_shared,
-    ui::command::{Command, use_commands},
 };
 use boardstudio_web_workspaces::{
     ExportWorkspace, KeycapsWorkspace, KeymapWorkspace,
@@ -62,17 +57,10 @@ fn WorkspaceRouter() -> Element {
     let store = use_app_store();
     let runtime = store.runtime();
     let adapter = use_context::<SelectionAdapter>();
-    let pref_warning = use_context::<PreferenceStorageWarning>().0;
     let created_request = use_context::<Signal<Option<SetupGuideRequest>>>();
     let requested_workspace_panel = use_context::<RequestedWorkspacePanel>().0;
 
-    // Project-scoped shared contexts (read directly by owning workspaces).
-    let objects_panel_settings = use_panel_settings(PanelSide::Objects, pref_warning);
-    let inspector_panel_settings = use_panel_settings(PanelSide::Inspector, pref_warning);
-    let panel_settings = WorkspacePanelSettings {
-        objects: objects_panel_settings,
-        inspector: inspector_panel_settings,
-    };
+    let panel_settings = use_workspace_panel_settings(store.panels);
     use_context_provider(|| panel_settings);
 
     let active_svg = use_hook(|| ActiveSvgSurface(Rc::new(RefCell::new(None))));
@@ -210,15 +198,6 @@ fn WorkspaceRouter() -> Element {
         }
     }
 
-    // Register shared Object palette commands and panel toggles.
-    use_shell_commands(
-        store,
-        panel_settings,
-        active_workspace,
-        guide.active,
-        actions.select_tree,
-    );
-
     match active_workspace {
         Workspace::Layout => rsx! { LayoutWorkspace { guide } },
         Workspace::Pcb => rsx! {
@@ -232,82 +211,6 @@ fn WorkspaceRouter() -> Element {
         Workspace::Case => rsx! { CaseWorkspace { guide } },
         Workspace::Keymap => rsx! { KeymapWorkspace { guide } },
         Workspace::Keycaps => rsx! { KeycapsWorkspace { guide } },
-        Workspace::Export => rsx! {
-            ExportWorkspace {
-                objects: Some(rsx! { ExportObjects {} }),
-                guide,
-            }
-        },
+        Workspace::Export => rsx! { ExportWorkspace {} },
     }
-}
-
-fn use_shell_commands(
-    store: boardstudio_web_ui_model::AppStore,
-    panels: WorkspacePanelSettings,
-    active_workspace: Workspace,
-    guide_active: bool,
-    on_select: EventHandler<boardstudio_web_ui_model::tree::TreeSelectRequest>,
-) {
-    let runtime = store.runtime();
-    let render_scope = store.scope.read().clone();
-    let token = (*store.snapshot_meta.read()).map(|meta| meta.token);
-    let has_editor_commands = matches!(
-        active_workspace,
-        Workspace::Layout
-            | Workspace::Pcb
-            | Workspace::Keycaps
-            | Workspace::Keymap
-            | Workspace::Case
-    );
-    let object_commands = use_memo(use_reactive(
-        (&token, &render_scope, &has_editor_commands),
-        move |(_, scope, has_commands)| {
-            let Some(scope) = scope else {
-                return vec![];
-            };
-            let model = runtime.model();
-            let resolved = store.resolved_document.read().as_ref().map(|d| d.0.clone());
-            command_palette::editor_commands(&model, resolved, has_commands, &scope, on_select)
-        },
-    ));
-    let mut commands = object_commands();
-    let toggle_panel = |mut requested: Signal<bool>,
-                        mut opposite: Signal<bool>,
-                        mut settings: Signal<PanelSettings>| {
-        if is_compact_viewport() {
-            let was_open = requested();
-            opposite.set(false);
-            requested.set(!was_open);
-        } else {
-            let mut current = settings();
-            current.mode = match current.mode {
-                PanelMode::Pinned => PanelMode::Collapsed,
-                PanelMode::Collapsed => PanelMode::Pinned,
-            };
-            settings.set(current);
-        }
-    };
-    let objects_open = store.panels.objects_open;
-    let inspect_open = store.panels.inspector_open;
-    let toggle_objects =
-        use_callback(move |()| toggle_panel(objects_open, inspect_open, panels.objects));
-    let toggle_inspector =
-        use_callback(move |()| toggle_panel(inspect_open, objects_open, panels.inspector));
-    if !guide_active && active_workspace != Workspace::Export {
-        commands.push(Command {
-            group: "View",
-            label: "Show/hide Objects".into(),
-            reason: None,
-            hint: None,
-            on_select: toggle_objects,
-        });
-        commands.push(Command {
-            group: "View",
-            label: "Show/hide Inspector".into(),
-            reason: None,
-            hint: None,
-            on_select: toggle_inspector,
-        });
-    }
-    use_commands(commands);
 }

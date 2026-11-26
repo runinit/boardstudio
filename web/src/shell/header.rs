@@ -1,22 +1,78 @@
-//! Header presentation and workspace tab navigation.
-use boardstudio_web_ui_model::Workspace;
+//! Workbench panel chrome and navigation for the full-bleed task screens.
+
+use boardstudio_web_ui_model::{Workspace, state::SetupGuideRequest, use_app_store};
 use boardstudio_web_ui_shared::{
-    DomEventListener,
-    project_menu::ThemePicker,
+    project_menu::{ThemePicker, durability_label},
     ui::{
         button::{Button, ButtonVariant},
         icons::ChevronDown,
-        kbd::Kbd,
         popover::{Popover, PopoverContent, PopoverTrigger},
     },
 };
+use boardstudio_web_workspaces::library::{ProjectBrowserState, ProjectHeaderMenu};
 use dioxus::prelude::*;
-use std::{cell::Cell, rc::Rc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The menu and Library can remount and restart their local request counters.
+pub(super) fn use_guide_request_relay() {
+    static NEXT_REQUEST: AtomicUsize = AtomicUsize::new(0);
+    let mut guide = use_context::<Signal<Option<SetupGuideRequest>>>();
+    let mut request = use_signal(|| None::<SetupGuideRequest>);
+    use_context_provider(|| request);
+    use_effect(move || {
+        if let Some(mut next) = request() {
+            let id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+            request.set(None);
+            next.request_id = format!("{}-shell-guide-{id}", next.project_id);
+            guide.set(Some(next));
+        }
+    });
+}
+
+pub(super) fn panel_header(on_collapse: EventHandler<()>) -> Element {
+    rsx! { PanelHeader { on_collapse } }
+}
 
 #[component]
-fn WorkspaceObjectNavigation(mut workspace: Signal<Workspace>) -> Element {
+fn PanelHeader(on_collapse: EventHandler<()>) -> Element {
+    use_guide_request_relay();
+    let store = use_app_store();
+    let mut settings_open = use_signal(|| false);
+    let project_name = store
+        .document
+        .read()
+        .as_ref()
+        .map_or_else(|| "Open project".into(), |doc| doc.name.clone());
+    let undo = store.runtime();
+    let redo = undo.clone();
     rsx! {
-        nav { class: "header-workspaces", aria_label: "Workspaces",
+        header { class: "workspace-panel-header",
+            LibraryButton {}
+            div { class: "workspace-project-selector display-font",
+                ProjectHeaderMenu {
+                    project_name,
+                    on_undo: move |_| { let _ = undo.undo(); },
+                    on_redo: move |_| { let _ = redo.redo(); },
+                    on_export: move |_| store.toggle_export(),
+                    on_settings: move |_| settings_open.set(true),
+                }
+            }
+            div { class: "workspace-theme-control", ThemePicker { open: settings_open } }
+            Button {
+                id: "workspace-panel-collapse", class: "workspace-panel-collapse", variant: ButtonVariant::Ghost,
+                aria_label: "Collapse workspace panel", aria_controls: "workspace-panel-sheet", aria_expanded: true,
+                onclick: move |_| on_collapse.call(()),
+                ChevronDown {}
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn WorkspaceTabs() -> Element {
+    let mut workspace = use_app_store().workspace;
+    rsx! {
+        nav { class: "workspace-panel-tabs", aria_label: "Workspaces",
             for name in Workspace::TABS {
                 Button {
                     key: "{name}", id: "m1-workspace-{name}", variant: ButtonVariant::Ghost,
@@ -30,45 +86,46 @@ fn WorkspaceObjectNavigation(mut workspace: Signal<Workspace>) -> Element {
 }
 
 #[component]
-fn HeaderSaveStatus(on_retry_save: EventHandler<()>) -> Element {
-    let (save_state, save_retryable) =
-        if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
-            let has_document = store.document.read().is_some();
-            let durability = store.durability.read();
-            let save_state = if !has_document {
-                "ready"
-            } else {
-                super::durability_state(&durability)
-            };
-            let save_retryable = !matches!(
-                &*durability,
-                boardstudio_application::Durability::Failed { reason, .. }
-                    if reason == boardstudio_web_host::host::CONFLICT
-            );
-            (save_state, save_retryable)
-        } else {
-            ("ready", true)
-        };
+pub(super) fn PanelFooter() -> Element {
+    let store = use_app_store();
+    rsx! {
+        footer { class: "workspace-panel-footer",
+            PanelSaveStatus {}
+            Button { id: "m1-tab-Export", aria_pressed: false, onclick: move |_| store.toggle_export(), "Export" }
+        }
+    }
+}
+
+#[component]
+fn PanelSaveStatus() -> Element {
+    let store = use_app_store();
+    let durability = store.durability.read();
+    let save_state = super::durability_state(&durability);
+    let label = durability_label(&durability);
+    let conflict = matches!(
+        &*durability,
+        boardstudio_application::Durability::Failed { reason, .. }
+            if reason == boardstudio_web_host::host::CONFLICT
+    );
     let mut save_open = use_signal(|| false);
     rsx! {
-        Popover { is_modal: false, open: save_open(), on_open_change: move |o| save_open.set(o),
-            PopoverTrigger { class: "header-save", "data-state": save_state, aria_haspopup: "dialog", aria_expanded: save_open(),
-                aria_label: match save_state { "saved" => "Saved locally", "saving" => "Saving locally", "failed" => "Local save failed", _ => "Local save status unavailable" },
-                span { class: "header-save-dot", "aria-hidden": "true" }
-                span { class: "header-save-label", match save_state { "saved" => "Saved", "saving" => "Saving…", "failed" => "Save failed", "ready" => "Ready", _ => "Pending" } }
+        Popover { is_modal: false, class: "workspace-save", open: save_open(), on_open_change: move |open| save_open.set(open),
+            PopoverTrigger { class: "workspace-save-trigger", "data-state": save_state, aria_haspopup: "dialog", aria_expanded: save_open(),
+                span { class: "workspace-save-dot", "aria-hidden": "true" }
+                span { aria_live: "polite", "{label}" }
             }
-            PopoverContent { id: "header-save-details", class: "header-save-content", aria_label: "Local save details",
+            PopoverContent { id: "header-save-details", aria_label: "Local save details",
                 div { role: "status",
                     match save_state {
                         "saved" => "Changes are saved in this browser.",
                         "saving" => "Saving changes in this browser…",
-                        "failed" if !save_retryable => boardstudio_web_host::host::CONFLICT,
+                        "failed" if conflict => boardstudio_web_host::host::CONFLICT,
                         "failed" => "Changes could not be saved locally.",
-                        _ => "Local save status is unavailable.",
+                        _ => "Local save is pending.",
                     }
                 }
-                if save_state == "failed" && save_retryable {
-                    Button { variant: ButtonVariant::Secondary, onclick: move |_| on_retry_save.call(()), "Retry save" }
+                if save_state == "failed" && !conflict {
+                    Button { variant: ButtonVariant::Secondary, onclick: move |_| store.runtime().retry_save(), "Retry save" }
                 }
             }
         }
@@ -76,80 +133,48 @@ fn HeaderSaveStatus(on_retry_save: EventHandler<()>) -> Element {
 }
 
 #[component]
-pub(super) fn Header(
-    project_menu: Element,
-    workspace: Signal<Workspace>,
-    show_workspaces: bool,
-    has_project: bool,
-    on_retry_save: EventHandler<()>,
-    mut settings_open: Signal<bool>,
-    palette_open: ReadSignal<bool>,
-    on_search: EventHandler<()>,
-    on_undo: EventHandler<()>,
-    on_redo: EventHandler<()>,
-    on_export: EventHandler<()>,
-    panel_controls: Element,
-) -> Element {
-    let query = use_hook(|| {
-        web_sys::window().and_then(|w| w.match_media("(max-width: 1250px)").ok().flatten())
-    });
-    let mut compact = use_signal(|| query.as_ref().is_some_and(|q| q.matches()));
-    let mut mobile_open_for = use_signal(|| None::<u64>);
-    let _viewport_guard = use_hook(move || {
-        Rc::new(query.as_ref().and_then(|q| {
-            let obs = q.clone();
-            DomEventListener::listen(q, "change", false, move |_| {
-                compact.set(obs.matches());
-                mobile_open_for.set(None);
-            })
-        }))
-    });
-    let current_workspace = workspace();
-    let workspace_visit = use_hook(|| Rc::new(Cell::new((current_workspace, 0u64))));
-    let (prev_ws, mut visit_id) = workspace_visit.get();
-    if prev_ws != current_workspace {
-        visit_id = visit_id.wrapping_add(1);
-        workspace_visit.set((current_workspace, visit_id));
-    }
-    let is_compact = compact();
-    let mobile_open = is_compact && (mobile_open_for() == Some(visit_id) || settings_open());
-
-    let export = Workspace::Export.as_str();
-    let commands = rsx! {
-        div { class: "header-commands",
-            if show_workspaces { WorkspaceObjectNavigation { workspace } }
-            Button { variant: ButtonVariant::Ghost, aria_label: "Search commands", aria_haspopup: "dialog", aria_expanded: palette_open(),
-                onclick: move |_| { mobile_open_for.set(None); settings_open.set(false); on_search.call(()); }, "Search" Kbd { "Ctrl/Cmd K" } }
-            if !is_compact { HeaderSaveStatus { on_retry_save } }
-            if has_project {
-                div { role: "group", aria_label: "Edit history", class: "header-history",
-                    Button { variant: ButtonVariant::Ghost, aria_label: "Undo", onclick: move |_| { mobile_open_for.set(None); settings_open.set(false); on_undo.call(()); }, "Undo" Kbd { "Ctrl/Cmd Z" } }
-                    Button { variant: ButtonVariant::Ghost, aria_label: "Redo", onclick: move |_| { mobile_open_for.set(None); settings_open.set(false); on_redo.call(()); }, "Redo" Kbd { "Ctrl/Cmd Shift Z / Ctrl Y" } }
-                }
-            }
-            {panel_controls}
-            ThemePicker { open: settings_open }
-            Button { id: "m1-tab-{export}", aria_label: export, aria_pressed: current_workspace == Workspace::Export, onclick: move |_| on_export.call(()), "{export}" }
-        }
-    };
+fn LibraryButton() -> Element {
+    let mut library = use_context::<ProjectBrowserState>().0;
     rsx! {
-        header { class: "workbench-header", "data-slot": "workbench-header",
-            div { class: "header-brand", role: "img", aria_label: "BoardStudio",
-                svg { view_box: "0 0 24 20", fill: "none", stroke: "currentColor", stroke_width: "var(--icon-stroke)", "aria-hidden": "true",
-                    rect { x: "1", y: "2", width: "22", height: "16", rx: "2" }
-                    path { d: "M1 7h22M1 12h22M6 2v10M12 2v10M18 2v10M5 12v6M19 12v6" }
-                }
-                span { "BoardStudio" }
+        Button {
+            class: "workspace-library-button", variant: ButtonVariant::Ghost,
+            aria_label: "Open project library", title: "Project library",
+            onclick: move |_| library.set(true),
+            span { "aria-hidden": "true", "←" }
+        }
+    }
+}
+
+#[component]
+pub(super) fn ExportNavigation() -> Element {
+    let store = use_app_store();
+    rsx! {
+        header { class: "workspace-task-navigation",
+            LibraryButton {}
+            Button {
+                id: "m1-tab-Export", variant: ButtonVariant::Secondary, aria_pressed: true,
+                aria_label: "Return to editor", onclick: move |_| store.toggle_export(), "Back to editor"
             }
-            {project_menu}
-            if !is_compact { {commands.clone()} }
-            if is_compact {
-                HeaderSaveStatus { on_retry_save }
-                Popover { is_modal: false, open: mobile_open, on_open_change: move |o: bool| { mobile_open_for.set(o.then_some(visit_id)); if !o { settings_open.set(false); } },
-                    PopoverTrigger { id: "header-mobile-trigger", aria_label: "Workbench menu", aria_haspopup: "dialog", aria_expanded: mobile_open, "Menu" ChevronDown {} }
-                    PopoverContent { id: "header-mobile-commands", class: "header-mobile-menu", aria_label: "Workbench menu", {commands} }
-                }
+            WorkspaceTabs {}
+        }
+    }
+}
+
+#[component]
+pub(super) fn LibraryNavigation(has_project: bool) -> Element {
+    let store = use_app_store();
+    let mut library = use_context::<ProjectBrowserState>().0;
+    rsx! {
+        header { class: "workspace-task-navigation",
+            if has_project {
+                Button { variant: ButtonVariant::Ghost, onclick: move |_| {
+                    if *store.workspace.peek() == Workspace::Export {
+                        store.toggle_export();
+                    }
+                    library.set(false);
+                }, "Return to editor" }
             }
+            div { class: "workspace-theme-control", ThemePicker {} }
         }
     }
 }

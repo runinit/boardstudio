@@ -1,6 +1,5 @@
-//! Thin BoardStudio page shell: bootstrap, theme, header, palette, and workspace router.
+//! BoardStudio page shell for bootstrapping, theme, and task navigation.
 mod actions;
-mod command_palette;
 mod header;
 pub(crate) mod notifications;
 pub(crate) mod router;
@@ -12,9 +11,9 @@ use boardstudio_web_layout::canvas_interaction::{CanvasEvent, CanvasMode, Layout
 use boardstudio_web_layout::workspace::use_layout_input;
 use boardstudio_web_runtime::runtime::Runtime;
 use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_shared::panels;
 use boardstudio_web_ui_shared::ui::card::Card;
-use boardstudio_web_workspaces::library::{Library, ProjectHeaderMenu};
+use boardstudio_web_ui_shared::{dom, panels};
+use boardstudio_web_workspaces::library::{Library, use_project_tools};
 use boardstudio_web_workspaces::setup::use_keyboard_creation;
 use dioxus::prelude::*;
 use std::{cell::Cell, rc::Rc};
@@ -47,22 +46,26 @@ fn WorkbenchApp() -> Element {
         project_created,
         new_keyboard_error,
     );
-    let runtime::HeaderBundle {
-        project_name,
-        mut settings_open,
-        palette,
-        on_undo,
-        on_redo,
-        on_export,
-    } = runtime::use_workbench_header(store, workspace, project_browser);
+    use_project_tools();
+    let panel_width = panels::use_panel_settings(panels::PanelSide::Inspector, preference_warning);
+    let sheet_height = use_signal(|| None);
+    use_context_provider(|| panels::RightPanelDimensions {
+        desktop: panel_width,
+        sheet_height,
+    });
+    use_context_provider(|| panels::RightPanelChrome {
+        header: header::panel_header,
+        tabs: rsx! { header::WorkspaceTabs {} },
+        footer: rsx! { header::PanelFooter {} },
+    });
     let layout_input = use_layout_input();
     let current_view = (workspace(), project_browser());
     let previous_view = use_hook(|| Rc::new(Cell::new(current_view)));
     let interaction = use_context::<LayoutInteraction>();
     let requested_workspace_panel = use_context::<panels::RequestedWorkspacePanel>().0;
     let mut ret_ws = return_workspace;
-    let mut obj_open = store.panels.objects_open;
-    let mut insp_open = store.panels.inspector_open;
+    let obj_open = store.panels.objects_open;
+    let insp_open = store.panels.inspector_open;
     use_effect(use_reactive((&current_view,), {
         let runtime = runtime.clone();
         move |(current,)| {
@@ -86,13 +89,6 @@ fn WorkbenchApp() -> Element {
                         insp_open,
                     );
                 }
-            } else {
-                if *obj_open.peek() {
-                    obj_open.set(false);
-                }
-                if *insp_open.peek() {
-                    insp_open.set(false);
-                }
             }
             // Catalogue and PCB placement can hand an already armed tool into Layout.
             if previous != current
@@ -113,8 +109,6 @@ fn WorkbenchApp() -> Element {
     let has_project = store.document.read().is_some();
     rsx! {
         link { rel: "stylesheet", href: "assets/workbench-base.css" }
-        link { rel: "stylesheet", href: "assets/header.css" }
-        link { rel: "stylesheet", href: "assets/command-palette.css" }
         link { rel: "stylesheet", href: "assets/shell.css" }
         link { rel: "stylesheet", href: "assets/firmware-keymap-panel.css" }
         link { rel: "stylesheet", href: "assets/tailwind.css" }
@@ -125,9 +119,7 @@ fn WorkbenchApp() -> Element {
             onpointermove: move |event| layout_input.pointermove(event),
             onpointerup: move |event| layout_input.pointerup(event),
             onmounted: move |event| async move {
-                if web_sys::window().and_then(|window| window.document())
-                    .and_then(|document| document.active_element())
-                    .is_some_and(|element| element.tag_name() == "BODY")
+                if dom::document_active_element().is_some_and(|element| dom::tag_name(&element) == "BODY")
                 {
                     let _ = event.set_focus(true).await;
                 }
@@ -144,37 +136,19 @@ fn WorkbenchApp() -> Element {
                             Workspace::Layout | Workspace::Pcb | Workspace::Keymap | Workspace::Keycaps
                         );
                     layout_input.keydown(&event, layout, canvas);
-                    if !shortcuts::handle_palette_shortcut(palette, &event) {
-                        shortcuts::handle_history_shortcut(runtime.clone(), event);
-                    }
+                    shortcuts::handle_history_shortcut(runtime.clone(), event);
                 }
             },
-            header::Header {
-                project_menu: rsx! { ProjectHeaderMenu { project_name, on_undo, on_redo, on_export,
-                    on_settings: move |_| settings_open.set(true),
-                } },
-                workspace,
-                show_workspaces: has_project && !project_browser(),
-                has_project,
-                on_retry_save: {
-                    let runtime = runtime.clone();
-                    move |_| runtime.retry_save()
-                },
-                settings_open,
-                palette_open: palette.open,
-                on_search: move |_| palette.show(),
-                on_undo,
-                on_redo,
-                on_export,
-                panel_controls: rsx! {
-                    if has_project && workspace() != Workspace::Export { panels::CompactPanelControls {} }
-                },
-            }
-            command_palette::CommandPalette { state: palette }
             if has_project {
-                div { class: "flex min-h-0 flex-1 flex-col", hidden: project_browser(), router::Editor {} }
+                div { class: "workbench-editor", hidden: project_browser(), inert: project_browser().then_some(""),
+                    if workspace() == Workspace::Export { header::ExportNavigation {} }
+                    router::Editor {}
+                }
             }
-            if project_browser() || !has_project { LibraryLanding {} }
+            if project_browser() || !has_project {
+                header::LibraryNavigation { has_project }
+            }
+            LibraryLanding { visible: project_browser() || !has_project }
             notifications::RuntimeNotifications {}
             if preference_warning() {
                 p { role: "status", "aria-live": "polite", class: "m-0 flex-none truncate border-t border-border bg-card px-3 py-[5px] text-xs text-muted-foreground",
@@ -189,7 +163,11 @@ fn WorkbenchApp() -> Element {
 }
 
 #[component]
-fn LibraryLanding() -> Element {
+fn LibraryLanding(visible: bool) -> Element {
+    header::use_guide_request_relay();
+    if !visible {
+        return rsx! {};
+    }
     rsx! {
         Card { class: "block min-h-0 w-full flex-1 overflow-hidden border-0 bg-canvas p-0 [&>[id=m1-library-landing-content]]:grid [&>[id=m1-library-landing-content]]:h-full [&>[id=m1-library-landing-content]]:min-h-0 [&>[id=m1-library-landing-content]]:w-full [&>[id=m1-library-landing-content]]:max-w-none [&>[id=m1-library-landing-content]]:grid-cols-[minmax(0,2.7fr)_minmax(280px,1fr)] [&>[id=m1-library-landing-content]]:gap-0 max-[1100px]:[&>[id=m1-library-landing-content]]:grid-cols-[minmax(0,1.8fr)_minmax(260px,1fr)] max-[760px]:overflow-auto max-[760px]:[&>[id=m1-library-landing-content]]:flex max-[760px]:[&>[id=m1-library-landing-content]]:h-auto max-[760px]:[&>[id=m1-library-landing-content]]:min-h-full max-[760px]:[&>[id=m1-library-landing-content]]:flex-col",
             Library { project_menu: false }
