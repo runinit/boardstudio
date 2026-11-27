@@ -4,6 +4,7 @@ impl Renderer {
     pub(super) fn accept_scene(&mut self, items: BuiltScene) -> Result<bool, JsValue> {
         self.focused_ids.clear();
         let mut previous = std::mem::take(&mut self.objects);
+        let was_empty = previous.is_empty();
         self.objects = items
             .objects
             .into_iter()
@@ -26,7 +27,7 @@ impl Renderer {
             self.bounds_radius = radius.max(0.1);
         }
         self.apply_state();
-        if !items.keep_camera {
+        if !items.keep_camera || (was_empty && !self.objects.is_empty()) {
             self.fit();
         } else {
             self.update_camera();

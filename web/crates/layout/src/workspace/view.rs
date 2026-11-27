@@ -33,8 +33,8 @@ use crate::workspace::runtime_providers::{
     LayoutRuntimeBundle, LayoutRuntimeHandle, board_visible_parts,
 };
 use crate::workspace::scene::{
-    Stage3dBridge, render_layout_canvas, scene_layers, use_canvas_selection_state,
-    use_live_stage_3d_bridge, use_outline_overlay,
+    Stage3dBridge, render_layout_canvas, use_canvas_selection_state, use_live_stage_3d_bridge,
+    use_outline_overlay,
 };
 use crate::workspace::selection_handlers::{
     layout_owner_is_current, tree_select_to_ui, use_command_toolbar_setup,
@@ -284,7 +284,6 @@ fn LayoutWorkspaceBody(
         document.clone(),
         scene.clone(),
         &render_scope.board_id,
-        scene_layers(&store.layers.hidden.read(), (store.layers.footprints)()),
     );
     let stage_3d = try_use_context::<Rc<Stage3dBridge>>();
     let canvas = render_layout_canvas(
@@ -1333,7 +1332,14 @@ mod stage_chrome_tests {
         let camera_revision = use_signal(|| 0_u64);
         let canvas_css_size = use_callback(|()| Some((500.0, 300.0)));
         let on_part_hover = use_callback(|_: Option<String>| {});
-        let render_viewer = use_callback(|_: Layout3dViewerInput| rsx! { canvas {} });
+        let render_viewer = use_callback(|viewer: Layout3dViewerInput| {
+            rsx! {
+                div { class: "viewport-3d-canvas-wrap",
+                    canvas {}
+                    {viewer.overlay}
+                }
+            }
+        });
         use_hook(|| {
             if projector_attached {
                 provide_context(Rc::new(Stage3dBridge {

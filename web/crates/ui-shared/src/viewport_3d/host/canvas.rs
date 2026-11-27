@@ -41,10 +41,11 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let mut status = use_signal(|| "Starting 3D preview…".to_owned());
     let local_transient = use_signal(TransientView::default);
     let transient = props.external_transient.unwrap_or(local_transient);
+    let context_bridge = try_use_context::<Viewport3dControlBridge>();
     let bridge = props.bridge.clone().or_else(|| {
         props
             .connect_stage_bridge
-            .then(try_use_context::<Viewport3dControlBridge>)
+            .then_some(context_bridge)
             .flatten()
     });
     let mounted = use_signal(|| false);
@@ -427,6 +428,9 @@ fn use_renderer_updates(
                         }
                     }
                     host.set_display_state(display_state(&display, &layer, &theme, transient)?)?;
+                    if let Some(bridge) = &interaction.bridge {
+                        bridge.bump_camera_revision();
+                    }
                     host.set_handles(handles_value(&handles)?)
                 })();
                 if let Err(error) = result {

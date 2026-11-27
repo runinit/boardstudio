@@ -297,6 +297,24 @@ class Smoke:
         print("PASS Stagger cancel", flush=True)
         self.commit_and_undo("Ctrl Offset handle", '[aria-label="Drag to offset column"]',
                              matrix_id, "columnLayout", ctrl=True)
+        before_3d = self.project()
+        self.button("3D")
+        wait_for(lambda: self.evaluate("""(() => {
+            if (document.querySelector('#stage-2d')) return false;
+            const wrap = document.querySelector('#stage-3d .viewport-3d-canvas-wrap');
+            const canvas = wrap?.querySelector('canvas[data-renderer-state="active"]');
+            const rail = wrap?.querySelector('#handleRail');
+            if (!wrap || !canvas || !rail || rail.hasAttribute('data-offscreen')) return false;
+            const wb = wrap.getBoundingClientRect(), rb = rail.getBoundingClientRect();
+            return rb.width > 0 && rb.height > 0 && rb.top >= wb.top && rb.bottom <= wb.bottom;
+        })()"""), "Layout 3D projected handle rail inside canvas wrap", 30)
+        require(self.project() == before_3d, "Switching Layout to 3D wrote an IndexedDB revision")
+        self.button("2D")
+        wait_for(lambda: self.evaluate(
+            "Boolean(document.querySelector('#stage-2d') && !document.querySelector('#stage-3d'))"),
+            "Layout 2D stage return", 15)
+        require(self.project() == before_3d, "Switching Layout back to 2D wrote an IndexedDB revision")
+        print("PASS Layout 3D handle rail and 2D/3D parity", flush=True)
 
     def prepare_collision(self):
         self.button("Open Case workspace")

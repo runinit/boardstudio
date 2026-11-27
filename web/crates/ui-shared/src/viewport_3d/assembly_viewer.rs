@@ -100,6 +100,10 @@ fn keycap_status(
     }
 }
 
+/// Payload for a 3D assembly stage click forwarded before default selection:
+/// `(picked_reference, client_x, client_y, modifiers)`.
+pub type AssemblyClientPick = (Option<String>, f64, f64, Modifiers);
+
 #[component]
 pub fn AssemblyViewer3d(
     #[props(default)] keycaps_fit: Option<KeycapsFitState>,
@@ -107,7 +111,7 @@ pub fn AssemblyViewer3d(
     #[props(default)] on_mounted_module_pick: Option<EventHandler<String>>,
     #[props(default)] on_part_pick: Option<EventHandler<String>>,
     #[props(default)] on_part_hover: Option<EventHandler<Option<String>>>,
-    #[props(default)] on_pick_at_client: Option<EventHandler<(f64, f64, Modifiers)>>,
+    #[props(default)] on_pick_at_client: Option<EventHandler<AssemblyClientPick>>,
     #[props(default)] on_empty_click: Option<EventHandler<()>>,
     #[props(default)] overlay: Option<Element>,
     #[props(default)] hide_inline_toolbar: bool,
@@ -205,34 +209,7 @@ pub fn AssemblyViewer3d(
                     {
                         return;
                     }
-                    if let Some(reference) = reference.as_deref()
-                        && let Some(accepted) = model.accepted.as_ref()
-                        && let Some(module_id) = preview.module_for_current_pick(
-                            accepted,
-                            &preview.owner.scope,
-                            preview.owner.source_generation,
-                            reference,
-                        )
-                    {
-                        if let Some(on_pick) = on_mounted_module_pick {
-                            on_pick.call(module_id);
-                        } else {
-                            submit_context(
-                                &runtime,
-                                &selection,
-                                ContextRequest {
-                                    scope: preview.owner.scope.clone(),
-                                    context: TreeContext::MountedModule {
-                                        board_id: preview.owner.scope.board_id.clone(),
-                                        module_id,
-                                    },
-                                    mode: SelectionMode::Replace,
-                                },
-                            );
-                        }
-                        return;
-                    }
-                    on_client_pick.call((client_x, client_y, modifiers));
+                    on_client_pick.call((reference, client_x, client_y, modifiers));
                 }
                 ViewerSignalKind::Picked(reference) => {
                     if on_pick_at_client.is_some() {

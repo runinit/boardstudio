@@ -212,7 +212,7 @@ pub fn DockLayout(
             min,
             max,
             resolve_sheet_height(
-                (dimensions.sheet_height)(),
+                (dimensions.sheet_height)().or(stored_sheet_height),
                 desk_height - 24.0,
                 viewport_height,
             ),

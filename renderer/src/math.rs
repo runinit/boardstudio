@@ -146,6 +146,33 @@ pub(crate) fn project_point(
     [x, y, 1.0]
 }
 
+/// Intersect a camera ray with the horizontal plane `Z = z`, rejecting parallel rays
+/// and hits behind the camera (`t <= 0`).
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn intersect_horizontal_plane(
+    origin: [f32; 3],
+    direction: [f32; 3],
+    z: f32,
+) -> Option<[f32; 3]> {
+    if !origin.iter().all(|v| v.is_finite())
+        || !direction.iter().all(|v| v.is_finite())
+        || !z.is_finite()
+        || direction[2].abs() < 1e-5
+    {
+        return None;
+    }
+    let t = (z - origin[2]) / direction[2];
+    if !t.is_finite() || t <= 0.0 {
+        return None;
+    }
+    let hit = [
+        origin[0] + direction[0] * t,
+        origin[1] + direction[1] * t,
+        z,
+    ];
+    hit.iter().all(|v| v.is_finite()).then_some(hit)
+}
+
 /// Project packed `[x0, y0, z0, ...]` world points into packed `[x0_px, y0_px, vis0, ...]`.
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn project_points_with_matrix(
@@ -283,5 +310,30 @@ mod projection_tests {
         assert!((packed[1] - 150.0).abs() < 1e-3);
         assert_eq!(packed[2], 1.0);
         assert_eq!(&packed[3..6], &[0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn rejects_behind_camera_and_parallel_plane_intersections() {
+        // Forward downward ray from z=50 hitting z=1.6.
+        let hit = intersect_horizontal_plane([10.0, 20.0, 50.0], [0.0, 0.0, -1.0], 1.6);
+        assert_eq!(hit, Some([10.0, 20.0, 1.6]));
+
+        // Ray pointing upward (above horizon) — plane z=1.6 is behind the eye (t < 0).
+        assert_eq!(
+            intersect_horizontal_plane([10.0, 20.0, 50.0], [0.0, 1.0, 0.2], 1.6),
+            None
+        );
+
+        // Ray origin already on the plane (t == 0).
+        assert_eq!(
+            intersect_horizontal_plane([0.0, 0.0, 1.6], [0.0, 0.0, -1.0], 1.6),
+            None
+        );
+
+        // Parallel to the plane.
+        assert_eq!(
+            intersect_horizontal_plane([0.0, 0.0, 50.0], [1.0, 0.0, 0.0], 1.6),
+            None
+        );
     }
 }

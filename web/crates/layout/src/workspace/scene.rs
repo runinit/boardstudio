@@ -133,20 +133,64 @@ pub(crate) struct Stage3dBridge {
 
 /// Wire these into the viewport's existing click (after orbit arbitration) and
 /// hover handlers. Route Layout picks here instead of the viewer's default
-/// key selection, and keep the viewer's mounted-module routing.
+/// key selection, and keep the viewer's mounted-module routing when idle.
 pub(crate) struct Layout3dViewerInput {
     pub on_part_pick: EventHandler<String>,
     pub on_part_hover: EventHandler<Option<String>>,
-    pub on_pick_at_client: EventHandler<(f64, f64, Modifiers)>,
+    pub on_pick_at_client: EventHandler<(Option<String>, f64, f64, Modifiers)>,
     pub focused_finding: Option<FocusedFinding>,
     pub on_mounted_module_pick: Option<EventHandler<String>>,
-    pub layers: SceneLayers,
+    pub overlay: Option<Element>,
 }
 
+/// Rigid 2D+elevation transform matching `renderer::math::physical_pcb_transform`
+/// when an enabled `board_reference` is present on the active Layout 3D preview.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BoardWorldTransform {
+    pub origin: Vec2,
+    pub rotation_deg: f64,
+    pub elevation: f32,
+}
+
+impl Default for BoardWorldTransform {
+    fn default() -> Self {
+        Self {
+            origin: Vec2 { x: 0.0, y: 0.0 },
+            rotation_deg: 0.0,
+            elevation: 0.0,
+        }
+    }
+}
+
+impl BoardWorldTransform {
+    pub(crate) fn local_to_world(self, point: [f32; 3]) -> [f32; 3] {
+        let (sin, cos) = self.rotation_deg.to_radians().sin_cos();
+        let lx = f64::from(point[0]);
+        let ly = f64::from(point[1]);
+        [
+            (self.origin.x + lx * cos - ly * sin) as f32,
+            (self.origin.y + lx * sin + ly * cos) as f32,
+            point[2] + self.elevation,
+        ]
+    }
+
+    pub(crate) fn world_to_local(self, point: [f32; 3]) -> [f32; 3] {
+        let (sin, cos) = self.rotation_deg.to_radians().sin_cos();
+        let dx = f64::from(point[0]) - self.origin.x;
+        let dy = f64::from(point[1]) - self.origin.y;
+        [
+            (dx * cos + dy * sin) as f32,
+            (-dx * sin + dy * cos) as f32,
+            point[2] - self.elevation,
+        ]
+    }
+}
+
+/// Nominal 3D elevation estimate (in board-local Z mm) for projecting Selection
+/// handle rails and anchor points above front/back keys and components.
 pub(crate) fn layout_part_top_z(
     document: &ProjectDoc,
     scene: &SceneDelta,
-    layers: SceneLayers,
     board_plane_z: f32,
     part_id: &str,
 ) -> Option<f32> {
@@ -161,9 +205,6 @@ pub(crate) fn layout_part_top_z(
         .iter()
         .find(|def| def.id == part.definition_id)
         .is_some_and(|def| matches!(def.kind, boardstudio_model::model::PartKind::Switch));
-    if (is_key && !layers.keys) || (!is_key && !layers.components) {
-        return None;
-    }
     Some(match part.side {
         boardstudio_model::model::Side::Front => {
             if is_key {
@@ -182,18 +223,35 @@ pub(crate) fn use_live_stage_3d_bridge(
     document: Arc<ProjectDoc>,
     scene: Arc<SceneDelta>,
     board_id: &str,
-    layers: SceneLayers,
 ) -> Stage3dBridge {
     let board_plane_z = document
         .boards
         .iter()
         .find(|board| board.id == board_id)
         .map_or(1.6_f32, |board| board.thickness as f32);
+    let board_transform = runtime
+        .layout_preview()
+        .and_then(|preview| {
+            preview
+                .board_reference
+                .as_ref()
+                .filter(|reference| reference.enabled)
+                .map(|reference| BoardWorldTransform {
+                    origin: reference.pose.at,
+                    rotation_deg: reference.pose.rotation,
+                    elevation: reference.elevation as f32,
+                })
+        })
+        .unwrap_or_default();
     let project_points: ProjectStagePoints = {
         let bridge = viewport_bridge.clone();
         Rc::new(move |points| {
+            let world: Vec<[f32; 3]> = points
+                .iter()
+                .map(|&point| board_transform.local_to_world(point))
+                .collect();
             bridge
-                .project_points(points)
+                .project_points(&world)
                 .into_iter()
                 .map(|point| ProjectedStagePoint {
                     x: point.x,
@@ -218,11 +276,15 @@ pub(crate) fn use_live_stage_3d_bridge(
     let part_top_z: PartTop = {
         let document = document.clone();
         let scene = scene.clone();
-        Rc::new(move |part_id| layout_part_top_z(&document, &scene, layers, board_plane_z, part_id))
+        Rc::new(move |part_id| layout_part_top_z(&document, &scene, board_plane_z, part_id))
     };
     let point_on_plane_at_client: PointOnPlane = {
         let bridge = viewport_bridge.clone();
-        Rc::new(move |x, y, z| bridge.point_on_plane_at_client(x, y, z))
+        Rc::new(move |x, y, z| {
+            bridge
+                .point_on_plane_at_client(x, y, z + board_transform.elevation)
+                .map(|world| board_transform.world_to_local(world))
+        })
     };
     let pick_at_client: PickStagePart = {
         let bridge = viewport_bridge.clone();
@@ -250,14 +312,13 @@ pub(crate) fn use_live_stage_3d_bridge(
     let render_viewer = {
         let bridge = viewport_bridge.clone();
         use_callback(move |viewer: Layout3dViewerInput| {
-            let _ = viewer.layers;
+            let _ = (viewer.on_part_pick, viewer.on_part_hover);
             rsx! {
                 AssemblyViewer3d {
                     focused_finding: viewer.focused_finding,
                     on_mounted_module_pick: viewer.on_mounted_module_pick,
-                    on_part_pick: Some(viewer.on_part_pick),
-                    on_part_hover: Some(viewer.on_part_hover),
                     on_pick_at_client: Some(viewer.on_pick_at_client),
+                    overlay: viewer.overlay,
                     bridge: Some(bridge.clone()),
                 }
             }
@@ -278,7 +339,7 @@ pub(crate) fn use_live_stage_3d_bridge(
 
 enum Layout3dPick {
     Part(String),
-    Client(f64, f64, Modifiers),
+    Client(Option<String>, f64, f64, Modifiers),
 }
 
 #[derive(Clone, Copy)]
@@ -306,23 +367,34 @@ fn use_projected_rail(
             width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0
         })
     });
-    let projection =
-        bridge.map(|bridge| (bridge.project_points.clone(), bridge.part_top_z.clone()));
+    let live_projection = use_hook(|| {
+        Rc::new(RefCell::new((
+            None::<(ProjectStagePoints, PartTop)>,
+            None::<(f64, f64)>,
+        )))
+    });
+    *live_projection.borrow_mut() = (
+        bridge.map(|bridge| (bridge.project_points.clone(), bridge.part_top_z.clone())),
+        size,
+    );
     let project = use_callback(move |parts: Vec<(String, Vec2)>| {
-        if let (Some((project, height)), Some(size)) = (&projection, size) {
+        let borrowed = live_projection.borrow();
+        if let (Some((project, height)), Some(size)) = (&borrowed.0, borrowed.1) {
             project_layout_parts(parts, height.as_ref(), project.as_ref(), size)
         } else {
             vec![None; parts.len()]
         }
     });
-    let intersection = bridge.map(|bridge| {
+    let live_intersection = use_hook(|| Rc::new(RefCell::new(None::<(PointOnPlane, f32)>)));
+    *live_intersection.borrow_mut() = bridge.map(|bridge| {
         (
             bridge.point_on_plane_at_client.clone(),
             bridge.board_plane_z,
         )
     });
     let plane = use_callback(move |(x, y): (f64, f64)| {
-        let (intersect, z) = intersection.as_ref()?;
+        let borrowed = live_intersection.borrow();
+        let (intersect, z) = borrowed.as_ref()?;
         let [wx, wy, _] = intersect(x, y, *z)?;
         let [dx, dy, _] = intersect(x + 1.0, y, *z)?;
         let scale = 1.0 / f64::from((dx - wx).hypot(dy - wy));
@@ -400,7 +472,9 @@ fn use_stage_dock_clearance(attached: bool) -> Signal<f64> {
         if !attached {
             return;
         }
-        let Some(stage) = dom::query("#stage-3d") else {
+        let Some(stage) =
+            dom::query("#stage-3d .viewport-3d-canvas-wrap").or_else(|| dom::query("#stage-3d"))
+        else {
             return;
         };
         let Some(dock) =
@@ -434,9 +508,10 @@ fn resolve_3d_part_selection_context(
     model: &ReadModel,
     part_id: &str,
     kind: objects::LayoutSelectionKind,
+    retained: Option<objects::TreeCellAnchor>,
 ) -> Option<(TreeContext, TreeContext)> {
     let hit = objects::context_for_part(model, part_id)?;
-    let context = objects::context_for_selection_kind(model, &hit, kind, None)
+    let context = objects::context_for_selection_kind(model, &hit, kind, retained.as_ref())
         .map_or_else(|| hit.clone(), |projection| projection.context);
     Some((hit, context))
 }
@@ -446,6 +521,7 @@ fn use_layout_assembly(
     bridge: Option<&Stage3dBridge>,
     focused_finding: Option<FocusedFinding>,
     on_mounted_module_pick: Option<EventHandler<String>>,
+    overlay: Option<Element>,
 ) -> Element {
     let runtime = input.store.runtime();
     let adapter = input.adapter.clone();
@@ -456,26 +532,45 @@ fn use_layout_assembly(
     let retained = input.bundle.tree_cell_anchor.clone();
     let inspector = input.bundle.matrix_transform_inspector.clone();
     let workspace = input.store.workspace;
-    let pick = bridge.map(|bridge| bridge.pick_at_client.clone());
-    let publish_hover = bridge.map(|bridge| bridge.on_part_hover);
-    let plane = bridge.map(|bridge| {
-        (
-            bridge.point_on_plane_at_client.clone(),
-            bridge.board_plane_z,
-        )
+    let live_pick = use_hook(|| {
+        Rc::new(RefCell::new((
+            None::<PickStagePart>,
+            None::<(PointOnPlane, f32)>,
+            owner.clone(),
+            scope.clone(),
+            on_mounted_module_pick,
+        )))
     });
+    *live_pick.borrow_mut() = (
+        bridge.map(|bridge| bridge.pick_at_client.clone()),
+        bridge.map(|bridge| {
+            (
+                bridge.point_on_plane_at_client.clone(),
+                bridge.board_plane_z,
+            )
+        }),
+        owner,
+        scope,
+        on_mounted_module_pick,
+    );
+    let live_hover = use_hook(|| Rc::new(RefCell::new(None::<EventHandler<Option<String>>>)));
+    *live_hover.borrow_mut() = bridge.map(|bridge| bridge.on_part_hover);
     let on_pick = use_callback(move |event: Layout3dPick| {
+        let (pick, plane, owner, scope, on_mounted_module_pick) = live_pick.borrow().clone();
         if pick.is_none() || !layout_owner_is_current(&runtime, workspace, &owner) {
             return;
         }
-        let (clicked, part, modifiers) = match event {
-            Layout3dPick::Part(id) => (None, Some(id), Modifiers::empty()),
-            Layout3dPick::Client(x, y, modifiers) => (Some((x, y)), None, modifiers),
+        let (clicked, raw_ref, part, modifiers) = match event {
+            Layout3dPick::Part(id) => (None, None, Some(id), Modifiers::empty()),
+            Layout3dPick::Client(reference, x, y, modifiers) => {
+                (Some((x, y)), reference, None, modifiers)
+            }
         };
         let pick_owner = (&*runtime, workspace, &adapter, &owner);
         let mode = interaction.current();
         if mode == Some(CanvasMode::PickingSplayOrigin) {
-            if let Some((x, y)) = clicked
+            if state.pending_splay_origin_pick().peek().is_some()
+                && let Some((x, y)) = clicked
                 && let Some((plane, z)) = &plane
                 && let Some([x, y, _]) = plane(x, y, *z)
             {
@@ -499,23 +594,69 @@ fn use_layout_assembly(
             return;
         }
         let model = runtime.model();
-        let Some(part_id) = part.or_else(|| {
+        // Mounted-module clicks route only when idle (never hijacking active pick modes).
+        if mode.is_none()
+            && let Some(reference) = raw_ref.as_deref()
+            && let Some(preview) = runtime.layout_preview()
+            && let Some(accepted) = model.accepted.as_ref()
+            && let Some(module_id) = preview.module_for_current_pick(
+                accepted,
+                &preview.owner.scope,
+                preview.owner.source_generation,
+                reference,
+            )
+        {
+            if let Some(on_pick) = on_mounted_module_pick {
+                on_pick.call(module_id);
+            } else {
+                submit_context(
+                    &runtime,
+                    &adapter,
+                    ContextRequest {
+                        scope: preview.owner.scope.clone(),
+                        context: TreeContext::MountedModule {
+                            board_id: preview.owner.scope.board_id.clone(),
+                            module_id,
+                        },
+                        mode: SelectionMode::Replace,
+                    },
+                );
+            }
+            return;
+        }
+        let resolved_from_ref = raw_ref.as_deref().and_then(|reference| {
+            let preview = runtime.layout_preview()?;
+            let accepted = model.accepted.as_ref()?;
+            preview.part_for_current_pick(
+                accepted,
+                &preview.owner.scope,
+                preview.owner.source_generation,
+                reference,
+                None,
+            )
+        });
+        let Some(part_id) = part.or(resolved_from_ref).or_else(|| {
             let (x, y) = clicked?;
             pick.as_ref()?(x, y)
         }) else {
             return;
         };
-        let Some((hit, context)) =
-            resolve_3d_part_selection_context(&model, &part_id, (state.selection_kind())())
-        else {
+        let retained_anchor = tree_cell_anchor_for_owner(&retained, &owner);
+        let Some((hit, context)) = resolve_3d_part_selection_context(
+            &model,
+            &part_id,
+            (state.selection_kind())(),
+            retained_anchor,
+        ) else {
             return;
         };
         if mode == Some(CanvasMode::PickingMatrixAnchor) {
-            if let TreeContext::Key {
-                matrix_id,
-                row,
-                column,
-            } = hit
+            if state.pending_anchor_pick().peek().is_some()
+                && let TreeContext::Key {
+                    matrix_id,
+                    row,
+                    column,
+                } = hit
             {
                 if inspector.projection().is_some_and(|projection| matches!(
                     &projection.fields,
@@ -580,16 +721,16 @@ fn use_layout_assembly(
         );
     });
     let on_part_pick = use_callback(move |id| on_pick.call(Layout3dPick::Part(id)));
-    let on_pick_at_client = use_callback(move |(x, y, modifiers)| {
-        on_pick.call(Layout3dPick::Client(x, y, modifiers));
+    let on_pick_at_client = use_callback(move |(reference, x, y, modifiers)| {
+        on_pick.call(Layout3dPick::Client(reference, x, y, modifiers));
     });
     let on_part_hover = use_callback(move |id: Option<String>| {
-        if let Some(publish) = publish_hover {
+        if let Some(publish) = *live_hover.borrow() {
             publish.call(id.filter(|_| interaction.current().is_none()));
         }
     });
     let Some(bridge) = bridge else {
-        return rsx! { AssemblyViewer3d { focused_finding, on_mounted_module_pick } };
+        return rsx! { AssemblyViewer3d { focused_finding, on_mounted_module_pick, overlay } };
     };
     bridge.render_viewer.call(Layout3dViewerInput {
         on_part_pick,
@@ -597,10 +738,7 @@ fn use_layout_assembly(
         on_pick_at_client,
         focused_finding,
         on_mounted_module_pick,
-        layers: scene_layers(
-            &input.store.layers.hidden.read(),
-            (input.store.layers.footprints)(),
-        ),
+        overlay,
     })
 }
 
@@ -623,17 +761,13 @@ pub(crate) fn render_layout_canvas(
         bridge,
         focused_keycaps_finding.clone(),
         on_mounted_module_pick,
+        stage.is_some().then_some(rails.clone()),
     );
     layout_stage(
         assembly_3d,
         || render_layout_svg(&input, focused_keycaps_finding, rails.clone()),
         status_pills,
-        || {
-            rsx! {
-                {assembly}
-                if stage.is_some() { {rails.clone()} }
-            }
-        },
+        || assembly,
     )
 }
 
@@ -1687,15 +1821,38 @@ mod stage_tests {
             (Kind::Part, part(id)),
         ] {
             assert_eq!(
-                resolve_3d_part_selection_context(&model, id, kind),
+                resolve_3d_part_selection_context(&model, id, kind, None),
                 Some((key.clone(), expected)),
             );
             assert_eq!(
-                resolve_3d_part_selection_context(&model, "part", kind),
+                resolve_3d_part_selection_context(&model, "part", kind, None),
                 Some((part("part"), part("part"))),
             );
         }
-        assert!(resolve_3d_part_selection_context(&model, "elsewhere", Kind::Matrix).is_none());
+        assert!(
+            resolve_3d_part_selection_context(&model, "elsewhere", Kind::Matrix, None).is_none()
+        );
+    }
+
+    #[test]
+    fn board_world_transform_roundtrips_pose_rotation_and_elevation() {
+        let transform = BoardWorldTransform {
+            origin: Vec2 { x: 25.0, y: -12.5 },
+            rotation_deg: 37.0,
+            elevation: 6.4,
+        };
+        let local = [14.0_f32, -8.5_f32, 1.6_f32];
+        let world = transform.local_to_world(local);
+        assert!((world[2] - 8.0).abs() < 1e-4);
+        let back = transform.world_to_local(world);
+        for i in 0..3 {
+            assert!(
+                (back[i] - local[i]).abs() < 1e-4,
+                "axis {i}: expected {}, got {}",
+                local[i],
+                back[i]
+            );
+        }
     }
 
     #[test]

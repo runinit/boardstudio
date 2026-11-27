@@ -172,17 +172,29 @@ pub fn WorkspaceChrome(
     } else {
         None
     };
-    // While the guide owns the panel, findings review renders above the guide
-    // (which stays mounted hidden + inert so its state survives review).
+    // While the guide owns the panel, findings review renders above the guide.
+    // Keep one stable wrapper tree so toggling findings never remounts the guide
+    // (preserving its local disclosure state and avoiding re-running onmounted focus).
     let guide_slot = match (guide.panel, guide_findings) {
-        (Some(panel), Some(findings)) => Some(rsx! {
-            div { class: "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto",
-                div { hidden: true, inert: Some(""), "aria-hidden": "true", {panel} }
-                {findings}
-            }
-        }),
+        (Some(panel), findings) => {
+            let guide_hidden = findings.is_some();
+            Some(rsx! {
+                div { class: "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto",
+                    div {
+                        class: if guide_hidden { "hidden" } else { "flex min-h-0 min-w-0 flex-1 flex-col" },
+                        hidden: guide_hidden,
+                        inert: guide_hidden.then_some(""),
+                        "aria-hidden": guide_hidden.then_some("true"),
+                        {panel}
+                    }
+                    if let Some(findings) = findings {
+                        {findings}
+                    }
+                }
+            })
+        }
         (None, Some(findings)) => Some(findings),
-        (panel, None) => panel,
+        (None, None) => None,
     };
 
     let stage_class = if is_export {

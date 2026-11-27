@@ -769,11 +769,14 @@ impl Renderer {
     #[wasm_bindgen(js_name = pointOnPlane)]
     pub fn point_on_plane(&self, x: f32, y: f32, z: f32) -> Float32Array {
         let (origin, direction) = self.ray(x, y);
-        if direction.z.abs() < 0.00001 {
-            return Float32Array::new_with_length(0);
+        match crate::math::intersect_horizontal_plane(
+            [origin.x, origin.y, origin.z],
+            [direction.x, direction.y, direction.z],
+            z,
+        ) {
+            Some(p) => Float32Array::from(p.as_slice()),
+            None => Float32Array::new_with_length(0),
         }
-        let p = origin + direction * ((z - origin.z) / direction.z);
-        Float32Array::from([p.x, p.y, p.z].as_slice())
     }
 
     /// Project flat `[x0, y0, z0, ...]` world-mm points into canvas-local device pixels

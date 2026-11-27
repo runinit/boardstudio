@@ -122,7 +122,7 @@ impl RendererPageHost {
             return Err("Renderer scene sequence must increase".into());
         }
         self.0.sequence.set(sequence);
-        let js = serde_wasm_bindgen::to_value(&input).map_err(|error| error.to_string())?;
+        let js = json_to_js(&input)?;
         let packet = stamp_scene(&js, sequence).map_err(js_error)?;
         if let Some(meshes) = meshes {
             attach_mesh_buffers(&packet, meshes).map_err(js_error)?;
@@ -138,13 +138,13 @@ impl RendererPageHost {
     }
 
     pub fn set_display_state(&self, state: serde_json::Value) -> Result<(), String> {
-        let state = serde_wasm_bindgen::to_value(&state).map_err(|error| error.to_string())?;
+        let state = json_to_js(&state)?;
         self.call("setState", std::slice::from_ref(&state))?;
         self.0.save(1, state)
     }
 
     pub fn set_handles(&self, handles: serde_json::Value) -> Result<(), String> {
-        let handles = serde_wasm_bindgen::to_value(&handles).map_err(|error| error.to_string())?;
+        let handles = json_to_js(&handles)?;
         self.call("setHandles", std::slice::from_ref(&handles))?;
         self.0.save(2, handles)
     }
@@ -638,6 +638,15 @@ fn attach_mesh_buffers(packet: &Object, meshes: &SceneMeshBuffers) -> Result<(),
     }
     Reflect::set(packet, &"models".into(), &models)?;
     Ok(())
+}
+
+/// Convert a JSON packet into plain JS objects (not ES `Map`s) so `Object.assign`
+/// in `stamp_scene` and property lookups in the 3D renderer receive every field.
+fn json_to_js(value: &serde_json::Value) -> Result<JsValue, String> {
+    use serde::Serialize;
+    value
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|error| error.to_string())
 }
 
 fn stamp_scene(input: &JsValue, sequence: u64) -> Result<Object, JsValue> {
