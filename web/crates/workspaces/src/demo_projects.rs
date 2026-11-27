@@ -1,9 +1,9 @@
 use boardstudio_application::CoreEngine;
 use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
-    Board, ColumnLayout, EditCommand, EditOperation, EditPhase, Follow, Layout, Material, Matrix,
-    MatrixAnchor, Mirror, Operation, OutlineFeature, OutlineSettings, PartDefinition, PartKind,
-    Pose2, ProjectDoc, RowLayout, Vec2,
+    Board, ColumnLayout, EditCommand, EditOperation, EditPhase, EnvelopeOrigin, EnvelopeSource,
+    Follow, Layout, Material, Matrix, MatrixAnchor, Mirror, Operation, OutlineFeature,
+    OutlineSettings, PartDefinition, PartKind, Pose2, ProjectDoc, RowLayout, Vec2,
 };
 
 #[derive(Clone, Copy)]
@@ -83,7 +83,10 @@ fn demo_shell(name: &str) -> ProjectDoc {
         name: "Demo switch".into(),
         kind: PartKind::Switch,
         keycap: Some(Vec2 { x: 18.0, y: 18.0 }),
-        envelope_source: None,
+        envelope_source: Some(EnvelopeSource {
+            courtyard: Some(EnvelopeOrigin::Authored),
+            keycap: Some(EnvelopeOrigin::Authored),
+        }),
         kicad_source: None,
         terminals: Default::default(),
         matrix_terminals: None,

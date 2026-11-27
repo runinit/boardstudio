@@ -274,7 +274,8 @@ fn sample_contours(members: &[PartsPreviewRecipeMember]) -> Vec<Contour> {
                 ]
             });
         let (sin, cos) = member.rotation.to_radians().sin_cos();
-        for p in member.definition.courtyard.iter().copied().chain(keycap) {
+        let courtyard = member.definition.effective_courtyard(None);
+        for p in courtyard.points.iter().copied().chain(keycap) {
             empty = false;
             let x = member.at.x + p.x * cos - p.y * sin;
             let y = member.at.y + p.x * sin + p.y * cos;

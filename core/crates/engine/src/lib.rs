@@ -36,6 +36,8 @@ pub use matrix::layout::proposed_creation_gap;
 use model::*;
 use std::collections::{BTreeMap, BTreeSet};
 mod apply;
+#[cfg(test)]
+mod courtyard_tests;
 #[path = "dispatch.rs"]
 mod dispatch;
 #[cfg(test)]

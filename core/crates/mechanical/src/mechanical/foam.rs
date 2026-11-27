@@ -1,6 +1,6 @@
 //! Foam layer geometry: fallback contours, clearances and exclusion subtraction.
 
-use super::{FloatPath, FloatShapes, convex_envelope, expanded_outline, transform_part_points};
+use super::{FloatPath, FloatShapes, expanded_outline, transform_part_points};
 use crate::geometry::{self, BooleanOverlayRule};
 use crate::model::*;
 
@@ -8,45 +8,13 @@ pub(super) fn fallback_foam_geometry(
     part: &Part,
     definition: &PartDefinition,
 ) -> Option<(Vec<Vec2>, &'static str)> {
-    if definition.courtyard.len() >= 3 {
-        return Some((definition.courtyard.clone(), "footprint courtyard"));
-    }
-
-    let mut pad_corners = Vec::new();
-    for pad in &definition.pads {
-        if !pad.at.x.is_finite()
-            || !pad.at.y.is_finite()
-            || !pad.size.x.is_finite()
-            || !pad.size.y.is_finite()
-            || pad.size.x <= 0.0
-            || pad.size.y <= 0.0
-        {
-            continue;
-        }
-        let (sin, cos) = pad.rotation.unwrap_or(0.0).to_radians().sin_cos();
-        pad_corners.extend(
-            crate::geometry2d::centered_rect(pad.size)
-                .into_iter()
-                .map(|corner| {
-                    crate::geometry2d::add(
-                        pad.at,
-                        crate::geometry2d::rotate_point(corner, sin, cos),
-                    )
-                }),
-        );
-    }
-    if pad_corners.len() >= 3 {
-        return Some((convex_envelope(pad_corners), "conservative pad bounds"));
-    }
-
-    let keycap = part.keycap.or(definition.keycap)?;
-    if !keycap.x.is_finite() || !keycap.y.is_finite() || keycap.x <= 0.0 || keycap.y <= 0.0 {
-        return None;
-    }
-    Some((
-        crate::geometry2d::centered_rect(keycap).to_vec(),
-        "keycap bounds",
-    ))
+    let effective = definition.effective_courtyard(part.keycap);
+    let source = match effective.source {
+        CourtyardSource::Authored => "footprint courtyard",
+        CourtyardSource::Inferred => "inferred footprint bounds",
+        CourtyardSource::Missing => return None,
+    };
+    Some((effective.points.into_owned(), source))
 }
 
 pub(super) fn expanded_clearance(

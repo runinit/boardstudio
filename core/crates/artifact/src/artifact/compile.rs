@@ -1,6 +1,6 @@
 use crate::model::{
-    ArtifactDiagnostic, ArtifactDiagnosticKind, CompiledFootprint, FootprintGeometry, PadShape,
-    PartDefinition, PartKind, Side, Vec2,
+    ArtifactDiagnostic, ArtifactDiagnosticKind, CompiledFootprint, CourtyardSource,
+    FootprintGeometry, PadShape, PartDefinition, PartKind, Side, Vec2,
 };
 use std::collections::BTreeSet;
 
@@ -13,7 +13,7 @@ pub fn compile_authored(
     let preview_svg = Some(preview_svg(&geometry)?);
     Ok(CompiledFootprint {
         definition: definition.clone(),
-        diagnostics: courtyard_diagnostics(definition, &geometry),
+        diagnostics: courtyard_diagnostics(definition),
         geometry,
         preview_svg,
     })
@@ -22,14 +22,30 @@ pub fn compile_authored(
 /// Warn whenever the compiled courtyard is not the authored one, so fabrication
 /// and export surfaces show an inferred (or absent) keep-out instead of silently
 /// trusting it.
-fn courtyard_diagnostics(
+fn courtyard_diagnostics(definition: &PartDefinition) -> Vec<ArtifactDiagnostic> {
+    let source = definition.effective_courtyard(None).source;
+    courtyard_warning(definition, source)
+        .map(|message| ArtifactDiagnostic {
+            kind: ArtifactDiagnosticKind::Approximation,
+            message,
+            target_id: Some(definition.id.clone()),
+            source_start: None,
+            source_end: None,
+        })
+        .into_iter()
+        .collect()
+}
+
+/// The non-blocking warning for an authored footprint whose courtyard is not
+/// authored; utilities never carry a keep-out.
+pub(super) fn courtyard_warning(
     definition: &PartDefinition,
-    geometry: &FootprintGeometry,
-) -> Vec<ArtifactDiagnostic> {
-    if definition.courtyard.len() >= 3 {
-        return Vec::new();
+    source: CourtyardSource,
+) -> Option<String> {
+    if source == CourtyardSource::Authored || definition.kind == PartKind::Utility {
+        return None;
     }
-    let message = if geometry.courtyard.len() >= 3 {
+    Some(if source == CourtyardSource::Inferred {
         format!(
             "Footprint {} has no authored courtyard; an approximate rectangle was inferred",
             definition.id
@@ -39,14 +55,7 @@ fn courtyard_diagnostics(
             "Footprint {} has no courtyard; exports omit its courtyard keep-out",
             definition.id
         )
-    };
-    vec![ArtifactDiagnostic {
-        kind: ArtifactDiagnosticKind::Approximation,
-        message,
-        target_id: Some(definition.id.clone()),
-        source_start: None,
-        source_end: None,
-    }]
+    })
 }
 
 pub(super) fn authored_geometry(
@@ -76,124 +85,11 @@ pub(super) fn authored_geometry(
         pad.net_id = None;
     }
     validate_geometry(definition, &geometry)?;
-    // Infer a fallback courtyard when an authored definition has no closed
-    // courtyard polygon (from pads -> keycap -> traces/vias) so 3D previews,
-    // Parts samples, and KiCad exports never hard-fail on bare footprints.
-    if geometry.courtyard.len() < 3 {
-        geometry.courtyard = infer_courtyard(definition, &geometry);
-    }
+    // Authored definitions without a closed courtyard polygon use the shared
+    // inferred rectangle so 3D previews, Parts samples, and KiCad exports
+    // never hard-fail on bare footprints.
+    geometry.courtyard = definition.effective_courtyard(None).points.into_owned();
     Ok(geometry)
-}
-
-const INFERRED_COURTYARD_MARGIN: f64 = 0.25;
-/// Cherry-MX-class switch housing footprint (mm), the keep-out a switch needs
-/// even when its definition carries only pads.
-const SWITCH_BODY_MM: f64 = 14.0;
-
-/// Axis-aligned `(min_x, min_y, max_x, max_y)`.
-type Rect = (f64, f64, f64, f64);
-
-/// Fallback courtyard for an authored definition without one. A switch (or any
-/// keycap part) covers its keycap or 14 mm housing together with its pads, so a
-/// pads-only rectangle never undercuts the body; otherwise pads, then copper.
-fn infer_courtyard(definition: &PartDefinition, geometry: &FootprintGeometry) -> Vec<Vec2> {
-    let pads = bounds(pad_corners(&geometry.pads), INFERRED_COURTYARD_MARGIN);
-    let body = definition
-        .keycap
-        .filter(|keycap| {
-            keycap.x.is_finite() && keycap.y.is_finite() && keycap.x > 0.0 && keycap.y > 0.0
-        })
-        .or_else(|| {
-            (definition.kind == PartKind::Switch).then_some(Vec2 {
-                x: SWITCH_BODY_MM,
-                y: SWITCH_BODY_MM,
-            })
-        })
-        .map(|size| (-size.x * 0.5, -size.y * 0.5, size.x * 0.5, size.y * 0.5));
-    let rect = match (body, pads) {
-        (Some(body), Some(pads)) => Some((
-            body.0.min(pads.0),
-            body.1.min(pads.1),
-            body.2.max(pads.2),
-            body.3.max(pads.3),
-        )),
-        (body, pads) => body.or(pads),
-    }
-    .or_else(|| bounds(copper_extents(geometry), INFERRED_COURTYARD_MARGIN));
-    rect.map_or_else(Vec::new, |(min_x, min_y, max_x, max_y)| {
-        vec![
-            Vec2 { x: min_x, y: min_y },
-            Vec2 { x: max_x, y: min_y },
-            Vec2 { x: max_x, y: max_y },
-            Vec2 { x: min_x, y: max_y },
-        ]
-    })
-}
-
-fn copper_extents(geometry: &FootprintGeometry) -> Vec<Vec2> {
-    let square = |at: Vec2, half: f64| {
-        [
-            Vec2 {
-                x: at.x - half,
-                y: at.y - half,
-            },
-            Vec2 {
-                x: at.x + half,
-                y: at.y + half,
-            },
-        ]
-    };
-    geometry
-        .traces
-        .iter()
-        .flat_map(|trace| {
-            [trace.start, trace.end]
-                .into_iter()
-                .flat_map(move |point| square(point, trace.width * 0.5))
-        })
-        .chain(
-            geometry
-                .vias
-                .iter()
-                .flat_map(|via| square(via.at, via.size * 0.5)),
-        )
-        .collect()
-}
-
-fn pad_corners(pads: &[crate::model::Pad]) -> Vec<Vec2> {
-    let mut corners = Vec::with_capacity(pads.len() * 4);
-    for pad in pads {
-        let hx = pad.size.x * 0.5;
-        let hy = pad.size.y * 0.5;
-        let angle = pad.rotation.unwrap_or(0.0).to_radians();
-        let (sin, cos) = angle.sin_cos();
-        for (dx, dy) in [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)] {
-            corners.push(Vec2 {
-                x: pad.at.x + dx * cos - dy * sin,
-                y: pad.at.y + dx * sin + dy * cos,
-            });
-        }
-    }
-    corners
-}
-
-fn bounds(points: Vec<Vec2>, margin: f64) -> Option<Rect> {
-    let mut iter = points.into_iter().filter(|point| finite_point(*point));
-    let first = iter.next()?;
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.x, first.x, first.y, first.y);
-    for point in iter {
-        min_x = min_x.min(point.x);
-        max_x = max_x.max(point.x);
-        min_y = min_y.min(point.y);
-        max_y = max_y.max(point.y);
-    }
-    let rect = (
-        min_x - margin,
-        min_y - margin,
-        max_x + margin,
-        max_y + margin,
-    );
-    (rect.2 > rect.0 && rect.3 > rect.1).then_some(rect)
 }
 
 pub fn validate_geometry(

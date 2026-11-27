@@ -344,10 +344,11 @@ pub(super) fn finalize_assembly(
             else {
                 continue;
             };
-            if definition.kind != PartKind::Switch && definition.courtyard.len() >= 3 {
+            let courtyard = definition.effective_courtyard(part.keycap);
+            if definition.kind != PartKind::Switch && courtyard.points.len() >= 3 {
                 mounting_contours.push(Contour {
                     hole: true,
-                    points: transform_part_points(part, &definition.courtyard),
+                    points: transform_part_points(part, &courtyard.points),
                 });
             }
             for pad in &definition.pads {

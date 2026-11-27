@@ -19,6 +19,7 @@ pub fn finish_preview(request: FinishExportRequest) -> Result<PcbPreview, Artifa
         .ok_or_else(|| validation("Preview returned no board"))?;
     let mut preview = crate::artifact::preview::board(&board.content, revision)?;
     preview.diagnostics.extend(support_diagnostics);
+    preview.diagnostics.extend(artifact.diagnostics);
     preview.diagnostics.sort();
     preview.diagnostics.dedup();
     Ok(preview)
@@ -54,6 +55,15 @@ fn missing_module_support_diagnostics(doc: &ProjectDoc, board_id: &str) -> Vec<S
             })
         })
         .collect()
+}
+
+/// The courtyard warning for an authored footprint that reaches fabrication;
+/// model-only (`visualOnly`) assembly members never do.
+fn courtyard_warning(definition: &PartDefinition, part: Option<&Part>) -> Option<String> {
+    if part.is_some_and(Part::is_visual_only) {
+        return None;
+    }
+    compile::courtyard_warning(definition, definition.effective_courtyard(None).source)
 }
 
 fn finish(
@@ -93,6 +103,7 @@ fn finish(
         }
         completed.push(forms);
     }
+    let mut diagnostics = BTreeSet::new();
     let (files, skipped_utilities) = match &plan.target {
         ExportTarget::Board { board_id } => (
             finish_board(
@@ -101,11 +112,12 @@ fn finish(
                 &completed,
                 &current_nets,
                 allow_incomplete_module_supports,
+                &mut diagnostics,
             )?,
             Vec::new(),
         ),
         ExportTarget::StandaloneFootprints { definition_ids } => {
-            finish_standalone(&plan, definition_ids, &completed)?
+            finish_standalone(&plan, definition_ids, &completed, &mut diagnostics)?
         }
     };
     Ok(ExportArtifact {
@@ -113,6 +125,7 @@ fn finish(
         revision: plan.revision,
         files,
         skipped_utilities,
+        diagnostics: diagnostics.into_iter().collect(),
     })
 }
 
@@ -405,6 +418,7 @@ fn finish_standalone(
     plan: &ExportPlan,
     definition_ids: &[String],
     results: &[Vec<String>],
+    diagnostics: &mut BTreeSet<String>,
 ) -> Result<(Vec<ArtifactFile>, Vec<String>), ArtifactError> {
     let definitions = plan
         .captured_document
@@ -498,6 +512,7 @@ fn finish_standalone(
         } else {
             let geometry =
                 compile::authored_geometry(definition, Side::Front).map_err(validation)?;
+            diagnostics.extend(courtyard_warning(definition, None));
             format!(
                 "{}\n",
                 disambiguate_standalone_footprint(
@@ -528,6 +543,7 @@ fn finish_board(
     results: &[Vec<String>],
     generated_nets: &[ReservedNet],
     allow_incomplete_module_supports: bool,
+    diagnostics: &mut BTreeSet<String>,
 ) -> Result<Vec<ArtifactFile>, ArtifactError> {
     let doc = &plan.captured_document;
     let (board, parts, definitions) = board_and_maps(doc, board_id)?;
@@ -644,6 +660,7 @@ fn finish_board(
         }
         let geometry =
             compile::authored_geometry(definition, part.side.clone()).map_err(validation)?;
+        diagnostics.extend(courtyard_warning(definition, Some(part)));
         let mut pad_net_map = BTreeMap::new();
         for pad in &geometry.pads {
             let pin_net = pin_map.get(&format!("{}\0{}", part_id, pad.id));

@@ -1,6 +1,6 @@
 use crate::model::{
-    CaseBody, CaseKind, Finding, FindingMarker, HardwareOutput, MatrixScene, MountKind, ProjectDoc,
-    ResolvedModule, Scope, Severity,
+    CaseBody, CaseKind, CourtyardSource, Finding, FindingMarker, HardwareOutput, MatrixScene,
+    MountKind, PartKind, ProjectDoc, ResolvedModule, Scope, Severity,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -212,6 +212,46 @@ impl<'a> Validator<'a> {
                         "Pad drill must be positive and finite",
                     );
                 }
+            }
+            // Generated and imported footprints own their courtyards; an authored
+            // one without a closed polygon falls back to the shared inferred
+            // rectangle, which fabrication should know about.
+            let fabricated: Vec<&str> = parts
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.parts_by_id
+                        .get(id)
+                        .is_some_and(|part| !part.is_visual_only())
+                })
+                .collect();
+            if def.generator.is_none()
+                && def.kicad_source.is_none()
+                && def.kind != PartKind::Utility
+                && def.courtyard.len() < 3
+                && !fabricated.is_empty()
+            {
+                let message = if def.effective_courtyard(None).source == CourtyardSource::Missing {
+                    format!(
+                        "Footprint {} has no courtyard; exports omit its courtyard keep-out",
+                        def.id
+                    )
+                } else {
+                    format!(
+                        "Footprint {} has no authored courtyard; an approximate rectangle was inferred",
+                        def.id
+                    )
+                };
+                findings.push(Finding {
+                    id: format!("definition:{}:courtyard-inferred", def.id),
+                    severity: Severity::Warning,
+                    scope: Scope::Pcb,
+                    message,
+                    target_ids: std::iter::once(def.id.as_str())
+                        .chain(fabricated)
+                        .map(str::to_owned)
+                        .collect(),
+                });
             }
         }
     }

@@ -134,8 +134,8 @@ fn no_model_foam_fallbacks_transform_union_and_warn() {
     assert!((front_holes[0].0 - 15.7).abs() < 0.01);
     assert!((front_holes[0].1 - 27.3).abs() < 0.01);
     assert_eq!(back_holes.len(), 1, "back-side pads clear only bottom foam");
-    assert!((back_holes[0].0 - 67.7).abs() < 0.01);
-    assert!((back_holes[0].1 - 70.3).abs() < 0.01);
+    assert!((back_holes[0].0 - 67.45).abs() < 0.01);
+    assert!((back_holes[0].1 - 70.55).abs() < 0.01);
     assert!(assembly.diagnostics.iter().any(|finding| {
         finding.id == "mechanical:foam-approximation:front-a"
             && finding.severity == Severity::Warning

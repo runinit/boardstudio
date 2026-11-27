@@ -153,3 +153,29 @@ fn custom_plate_stabilizers_rotate_into_the_plate_and_invalid_overrides_are_repo
         );
     }
 }
+
+#[test]
+fn foam_fallback_uses_the_shared_effective_courtyard() {
+    let definition: PartDefinition = serde_json::from_value(json!({
+        "id": "pad-part", "name": "Pad part", "kind": "custom", "courtyard": [],
+        "keycap": {"x": 10, "y": 6},
+        "pads": [{"id": "a", "number": "1", "shape": "rect",
+            "at": {"x": -6, "y": 0}, "size": {"x": 2, "y": 2}}]
+    }))
+    .unwrap();
+    let part = part_at("u1", "pad-part", 0.0, 0.0);
+    let (polygon, source) = fallback_foam_geometry(&part, &definition).unwrap();
+    assert_eq!(source, "inferred footprint bounds");
+    assert_eq!(
+        polygon,
+        definition
+            .effective_courtyard(part.keycap)
+            .points
+            .into_owned()
+    );
+    assert_eq!(polygon[0], Vec2 { x: -7.25, y: -3.0 });
+    assert_eq!(polygon[2], Vec2 { x: 5.0, y: 3.0 });
+
+    let bare = crate::test_support::definition("bare", "custom", None);
+    assert!(fallback_foam_geometry(&part, &bare).is_none());
+}

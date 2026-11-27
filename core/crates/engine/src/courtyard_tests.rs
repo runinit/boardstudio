@@ -1,0 +1,122 @@
+//! Live validation, outline-validation markers and the kernel part envelope all
+//! read the shared effective courtyard for an authored part without one.
+use super::*;
+use serde_json::{from_value, json};
+
+fn bounds(points: &[Vec2]) -> (f64, f64, f64, f64) {
+    points.iter().fold(
+        (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |(x0, y0, x1, y1), p| (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)),
+    )
+}
+
+fn assert_bounds(actual: (f64, f64, f64, f64), expected: (f64, f64, f64, f64), what: &str) {
+    let close = |a: f64, b: f64| (a - b).abs() < 0.01;
+    assert!(
+        close(actual.0, expected.0)
+            && close(actual.1, expected.1)
+            && close(actual.2, expected.2)
+            && close(actual.3, expected.3),
+        "{what}: {actual:?} != {expected:?}"
+    );
+}
+
+fn document(properties: serde_json::Value) -> ProjectDoc {
+    let mut doc = ProjectDoc::empty("courtyard", "Courtyard");
+    doc.boards.push(
+        from_value(json!({
+            "id": "pcb", "name": "PCB", "outlineIds": ["edge"], "partIds": ["u1"],
+            "netIds": [], "thickness": 1.6
+        }))
+        .unwrap(),
+    );
+    doc.outline.push(
+        from_value(json!({
+            "kind": "part-envelope", "id": "edge", "partIds": ["u1"], "margin": 0,
+            "operation": "add"
+        }))
+        .unwrap(),
+    );
+    doc.definitions.push(
+        from_value(json!({
+            "id": "pad-part", "name": "Pad part", "kind": "custom", "courtyard": [],
+            "keycap": {"x": 10, "y": 6},
+            "pads": [{"id": "a", "number": "1", "shape": "rect",
+                "at": {"x": -6, "y": 0}, "size": {"x": 2, "y": 2}}]
+        }))
+        .unwrap(),
+    );
+    doc.parts.push(
+        from_value(json!({
+            "id": "u1", "definitionId": "pad-part", "reference": "U1",
+            "pose": {"at": {"x": 50, "y": 50}, "rotation": 0}, "side": "front",
+            "properties": properties
+        }))
+        .unwrap(),
+    );
+    doc
+}
+
+#[test]
+fn validation_outline_and_markers_agree_on_an_inferred_courtyard() {
+    let doc = document(json!({}));
+    let local = bounds(&doc.definitions[0].effective_courtyard(None).points);
+    assert_bounds(local, (-7.25, -3.0, 5.0, 3.0), "effective courtyard");
+    let world = (
+        local.0 + 50.0,
+        local.1 + 50.0,
+        local.2 + 50.0,
+        local.3 + 50.0,
+    );
+
+    let scene = CoreEngine::new().open(doc).unwrap().scene;
+    let finding = scene
+        .findings
+        .iter()
+        .find(|finding| finding.id == "definition:pad-part:courtyard-inferred")
+        .expect("inferred courtyard warning");
+    assert_eq!(finding.severity, Severity::Warning);
+    assert_eq!(finding.target_ids, ["pad-part", "u1"]);
+    assert!(
+        !scene
+            .findings
+            .iter()
+            .any(|finding| finding.severity == Severity::Error),
+        "an authored part with pads and no courtyard is not a blocker: {:?}",
+        scene.findings
+    );
+
+    let outline = scene
+        .board_contours
+        .iter()
+        .find(|board| board.board_id == "pcb")
+        .and_then(|board| board.contours.iter().find(|contour| !contour.hole))
+        .expect("part envelope outline");
+    assert_bounds(bounds(&outline.points), world, "kernel part envelope");
+
+    let marker = scene
+        .finding_markers
+        .iter()
+        .find(|marker| marker.finding_id == finding.id)
+        .expect("courtyard warning marker");
+    assert_bounds(bounds(&marker.contours[0].points), world, "finding marker");
+}
+
+#[test]
+fn visual_only_parts_do_not_warn_about_courtyards() {
+    let scene = CoreEngine::new()
+        .open(document(json!({"visualOnly": true})))
+        .unwrap()
+        .scene;
+    assert!(
+        !scene
+            .findings
+            .iter()
+            .any(|finding| finding.id.ends_with("courtyard-inferred"))
+    );
+}
