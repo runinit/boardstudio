@@ -441,6 +441,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  word-spacing: -0.13em;
 }
 
 .workspace-theme-control { margin-inline-start: auto; }
@@ -819,18 +820,116 @@
 .objects-tree-meta {
   flex: none;
   margin-left: 6px;
-  font-size: 11px;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
   white-space: nowrap;
 }
 
+/* Compact OpenDesign typography and control density inside the Inspector pane */
+.dock-inspector [data-slot="field-group"] {
+  gap: 10px;
+}
+
+.dock-inspector [data-slot="field"] {
+  gap: 4px;
+}
+
+.dock-inspector [data-slot="field-label"] {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  color: var(--muted-foreground);
+}
+
+.dock-inspector [data-slot="field-description"],
+.dock-inspector [data-slot="field-error"] {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.dock-inspector :is([data-slot="input-group"], [data-slot="select-trigger"], [data-slot="combobox-input"]) {
+  height: 30px;
+  min-height: 30px;
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  background: var(--field);
+  font-size: 12px;
+}
+
+.dock-inspector [data-slot="input-group-control"] {
+  height: 100%;
+  min-height: 0;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.dock-inspector [data-slot="input-group-text"] {
+  padding-inline: 6px 8px;
+  font-size: 10px;
+  color: var(--muted-foreground);
+}
+
+.dock-inspector [data-slot="select-trigger"] {
+  padding: 0 8px;
+}
+
+.dock-inspector [data-slot="tabs-list"] {
+  height: 32px;
+  min-height: 32px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--muted);
+}
+
+.dock-inspector [data-slot="tabs-trigger"] {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.dock-inspector [data-slot="button"]:not(.rounded-full) {
+  height: 30px;
+  min-height: 30px;
+  padding-block: 0;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dock-inspector [data-relation-role] [data-slot="button"] {
+  height: auto;
+  min-height: 22px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
 .workspace-save-trigger[data-slot] {
   gap: 6px;
-  padding-inline: 6px;
+  height: auto;
+  min-height: 26px;
+  padding: 5px 6px;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  box-shadow: none;
+}
+
+.workspace-save-trigger[data-slot]:hover {
+  background: transparent;
+  color: var(--foreground);
 }
 
 .workspace-save-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
@@ -865,8 +964,13 @@
   .objects-add-btn,
   .objects-group-select,
   .objects-tree-disclosure,
-  .objects-tree-item {
+  .objects-tree-item,
+  .workspace-save-trigger[data-slot],
+  .dock-inspector :is([data-slot="input-group"], [data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="tabs-trigger"], [data-slot="button"]:not(.rounded-full)) {
     min-height: var(--control-touch);
+  }
+  .dock-inspector [data-slot="tabs-list"] {
+    height: auto;
   }
   .objects-tree-disclosure {
     min-width: var(--control-touch);
