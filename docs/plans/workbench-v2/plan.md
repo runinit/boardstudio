@@ -204,3 +204,84 @@ All three Wave 2 lanes have **strictly disjoint file ownership** so parallel wor
   4. Update any browser/page tests referencing old floating toolbar strips or command-registry expectations.
   5. Run `cargo fmt --all --check`, `python3 scripts/check.py repo tooling`, and full `python3 scripts/check.py` under blocking `~/.cache/tmp/boardstudio-build.lock`.
   6. Run 1 read-only Claude review (`isolation: "shared"`) auditing invariants (no UI `wasm-bindgen`, no DOM-cloning/`MutationObserver` loops, `hidden` + `inert` closed shelves, keyboard nav & Escape focus restoration, theme contrast, zero dead v1 toolbar/command code), fix any findings, update `docs/plans/workbench-v2/plan.md` to mark Wave 2 Done, and commit.
+
+---
+
+## Wave 3 Subagent Breakdown (3 Disjoint Parallel Lanes + Merge Pass)
+
+All three Wave 3 lanes have **strictly disjoint file ownership** so parallel worktrees merge cleanly. Every Anti-Trap Guardrail above remains non-negotiable (zero `wasm-bindgen`/`web-sys` in UI crates, zero `Closure::wrap`/`.forget()`, zero `MutationObserver` loops or `:has()` hacks, `hidden` + `inert` on inactive panels/shelves, downward `ui-shared::viewport_3d` dependency direction — no sideways `-> case` deps).
+
+### Lane 3A — Shared 2D/3D Stage Contract & `viewport_3d` Resize/Camera Alignment (`ui-shared` + `docks.css`/`shell.css`)
+- **Suggested delegate:** `antigravity` / `gemini-4-hydrogen` (`thought_level: "high"`, `isolation: "worktree"`)
+- **Goal:** Establish a clean, shared mutually-exclusive `#stage-2d` / `#stage-3d` full-bleed stage presentation contract in `ui-shared`, guarantee the 3D WebGL canvas resizes and updates its camera aspect on reveal, viewport resize, and right-panel resize/collapse, and align 3D camera zoom/fit/preset controls cleanly with `CanvasBottomDock` and the 42px stage toolbar.
+- **Exact owned files:**
+  - `web/crates/ui-shared/src/viewport_3d/host.rs`
+  - `web/crates/ui-shared/src/viewport_3d/host/canvas.rs`
+  - `web/crates/ui-shared/src/viewport_3d/host/controls.rs`
+  - `web/crates/ui-shared/src/viewport_3d/assembly_viewer.rs`
+  - `web/crates/ui-shared/src/canvas_status_footer.rs`
+  - `web/crates/ui-shared/src/canvas_surface.rs`
+  - `web/assets/docks.css`, `web/assets/shell.css`
+- **Design & implementation requirements:**
+  - Provide a tiny shared stage-layer helper (or consistent wrapper attributes `#stage-2d` / `#stage-3d` + `data-stage-mode="2d"|"3d"`) so every 2D/3D workspace renders **mutually exclusive**, full-bleed 2D and 3D layers (never mounting both live simultaneously).
+  - Verify `viewport_3d/host/canvas.rs` observes its stage container via `ui_shared::dom::observe_size` (`ResizeObserver`) and updates canvas pixel dimensions + renderer camera aspect immediately on reveal (`2D -> 3D`), window resize, desktop right-panel drag/collapse, and `<980px` bottom-sheet drag/collapse (respecting `prefers-reduced-motion` for camera tweens).
+  - Expose clean optional 3D camera action hooks (zoom in/out/reset, fit board, camera view presets `Iso`/`Top`/`Front`/`Side` when needed by 3D workspaces) via `ui-shared::viewport_3d` so `CanvasBottomDock` and the 42px stage toolbar work seamlessly in 3D without floating overlays fighting the dock.
+  - Keep `AssemblyViewer3d` and existing `WorkspaceCanvasOutput` / `CanvasBottomDock` APIs compiling for all workspace crates prior to Pass 3D merge.
+  - Add pure Rust unit tests covering mutually-exclusive stage mode selection and 3D resize/aspect-ratio invariants.
+- **Out of scope:** Do not touch `pcb/*`, `layout/*`, `workspaces/*`, `parts/*`, or `case/*`.
+- **Done condition:**
+  - `cargo test -p boardstudio-web-ui-shared --lib` passes.
+  - `cargo clippy -p boardstudio-web-ui-shared --lib -- -D warnings` passes.
+
+---
+
+### Lane 3B — Universal 2D/3D Switching for PCB, Layout, Keymap & Keycaps
+- **Suggested delegate:** `codex` / `gpt-6.2-sol` (`reasoningEffort: "high"`, `isolation: "worktree"`)
+- **Goal:** Wire mutually-exclusive `#stage-2d` / `#stage-3d` switching across **PCB**, **Layout**, **Keymap**, and **Keycaps** via `ui_shared::viewport_3d::assembly_viewer::AssemblyViewer3d` and `CanvasBottomDock`, preserving committed edits, selection, and Undo/Redo parity across mode switches.
+- **Exact owned files:**
+  - `web/crates/pcb/src/workspace.rs`
+  - `web/crates/layout/src/workspace/scene.rs`
+  - `web/crates/layout/src/workspace/view.rs`
+  - `web/crates/workspaces/src/keymap_workspace.rs`
+  - `web/crates/workspaces/src/keycaps_workspace.rs`
+- **Design & implementation requirements:**
+  - **PCB:** Wire `on_view_mode` (guarded via `design_consumer_view_mode_handler` or workspace-scoped `Assembly3dMode` handler) into `canvas_out.dock_state.render(None, Some(assembly_3d()), Some(on_view_mode))`; render mutually-exclusive `#stage-2d` (`PcbScene`) vs `#stage-3d` (`AssemblyViewer3d` with `on_mounted_module_pick: Some(actions.select_module)`), keeping `PcbLayerControls` cleanly scoped to 2D while preserving `Objects`, `Inspector`, and `PcbCommandToolbar` state across switches.
+  - **Layout, Keymap, Keycaps:** Wrap their mutually-exclusive 2D SVG and 3D `AssemblyViewer3d` branches with the consistent `#stage-2d` / `#stage-3d` full-bleed stage containers, ensure switching 2D <-> 3D never drops committed edits or clears valid selection, and verify Undo/Redo restores the same geometry & Inspector values in both modes.
+  - Ensure Layout's `Anchor` dock lane and 2D-only overlays behave cleanly when switching `2D <-> 3D` (leaving 3D direct editing parity for Wave 4).
+  - Add/update pure Rust unit tests in `pcb` / `layout` / `workspaces` covering 2D/3D mode transitions.
+- **Out of scope:** Do not edit `ui-shared/*`, `parts/*`, `case/*`, or `web/assets/*.css`.
+- **Done condition:**
+  - `cargo test -p boardstudio-web-pcb --lib`, `cargo test -p boardstudio-web-layout --lib`, and `cargo test -p boardstudio-web-workspaces --lib` pass.
+  - `cargo clippy -p boardstudio-web-pcb -p boardstudio-web-layout -p boardstudio-web-workspaces --lib -- -D warnings` passes.
+
+---
+
+### Lane 3C — Parts 2D/3D Dock Integration & Case 3D-Only Stage/Toolbar Completion
+- **Suggested delegate:** `muse` / `muse-spark-1.3` (`reasoningEffort: "max"`, `isolation: "worktree"`)
+- **Goal:** Unify **Parts** onto the same mutually-exclusive `#stage-2d` / `#stage-3d` + `CanvasBottomDock` `2D | 3D` contract (retiring its redundant internal 2D/3D toggle) and finalize **Case** as strictly **3D-only** (no `2D | 3D` switch anywhere, assembly visibility in `Objects`, display/camera controls cleanly integrated into the 42px stage toolbar without obstructing Case's collision check or action bar).
+- **Exact owned files:**
+  - `web/crates/parts/src/workspace.rs`
+  - `web/crates/parts/src/parts/preview.rs`
+  - `web/crates/parts/src/parts/preview_logic.rs`
+  - `web/crates/case/src/workspace.rs`
+  - `web/crates/case/src/cad_presentation.rs`
+  - `web/crates/case/src/case_viewport.rs`
+- **Design & implementation requirements:**
+  - **Parts:** Lift Parts' 2D/3D preview mode state so `WorkspaceChrome { status: Some(CanvasBottomDock { view_mode, on_view_mode, ... }) }` drives mutually-exclusive `#stage-2d` (footprint SVG preview) and `#stage-3d` (`Viewport3D` part preview), remove any redundant internal 2D/3D toggle button, preserve Parts preview layer controls, and keep missing/failed model previews explicit with retry/import actions.
+  - **Case (3D-only):** Ensure no `2D | 3D` switch ever renders in Case; keep the 3D assembly centered and full-bleed inside `#stage-3d`; complete the Wave 2 handoff by ensuring Case's assembly display (`Assembled | Exploded | Section`) and camera preset controls live cleanly in the stationary 42px stage toolbar rather than floating overlays over the 3D canvas; keep assembly visibility exclusively in `Objects`; preserve all export-ownership (`ADR-0016`) and collision-check invariants (`scripts/run-drag-browser.py --suite collision` must stay green).
+  - Add pure Rust unit tests in `parts` / `case` covering Parts 2D/3D toggle logic and Case 3D-only / display mode state.
+- **Out of scope:** Do not edit `ui-shared/*`, `pcb/*`, `layout/*`, `workspaces/*`, or `web/assets/*.css`.
+- **Done condition:**
+  - `cargo test -p boardstudio-web-parts --lib` and `cargo test -p boardstudio-web-case --lib` pass.
+  - `cargo clippy -p boardstudio-web-parts -p boardstudio-web-case --lib -- -D warnings` passes.
+
+---
+
+### Pass 3D — Coordinator Merge, Final Wiring, Full Gate & Read-Only Review
+- **Owner:** Coordinator (Wave 3 thread) + 1 read-only review delegate (`claudeAgent` / `claude-sonnet-5-5`, `effort: "medium"`, `isolation: "shared"`).
+- **Steps:**
+  1. Merge Lanes `3A`, `3B`, and `3C` into `plan/toolbar-v2` and immediately `git worktree remove` each merged worktree.
+  2. Wire any cross-lane hooks between `3A`'s shared stage/3D camera helpers and `3B`/`3C`'s workspaces (e.g., 3D zoom/fit/reset buttons in `CanvasBottomDock` or Case camera presets in the 42px toolbar).
+  3. Update any browser/WASM tests affected by Parts/PCB/Case 2D/3D chrome consolidation.
+  4. Run `cargo fmt --all --check`, `python3 scripts/check.py repo tooling`, and full `python3 scripts/check.py` under blocking `~/.cache/tmp/boardstudio-build.lock`.
+  5. Run 1 read-only Claude review (`isolation: "shared"`) auditing invariants (mutually-exclusive `#stage-2d` / `#stage-3d`, WebGL resize/aspect on panel resize & collapse, Case 3D-only + export ownership + collision layout, zero UI `wasm-bindgen`/`Closure::wrap`, `hidden` + `inert` draft preservation, zero dead v1 2D/3D toggles), fix any findings, update `docs/plans/workbench-v2/plan.md` to mark Wave 3 Done, and commit.
