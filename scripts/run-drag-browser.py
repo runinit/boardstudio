@@ -200,12 +200,17 @@ class Smoke:
     def scope(self, name):
         label = "Select " + name
         if self.evaluate("[...document.querySelectorAll('button')].some(el => "
-                         "el.getAttribute('aria-label') === arguments[0] && el.getClientRects().length)", label):
+                         "el.getAttribute('aria-label') === arguments[0] && el.getClientRects().length "
+                         "&& !el.closest('[inert]'))", label):
             self.button(label)
         else:
             self.click("#m1-layout-select-trigger")
             self.click("#m1-layout-toolbar-shelf button", label)
         self.click(HIT_AREA)
+        wait_for(lambda: self.evaluate(
+            "(() => { const s = document.querySelector('.toolbar-shelf'); "
+            "return !s || s.getBoundingClientRect().height < 1; })()"),
+            "toolbar shelf collapse", 5)
 
     def gesture(self, name, selector, scene, *, ctrl=False, cancel=False):
         self.browser.execute_sync("""
@@ -252,7 +257,7 @@ class Smoke:
         target = (self.evaluate("document.querySelector(arguments[0]).dataset.partId", PART)
                   if selector == HIT_AREA else selector.split('"')[1])
         require(down.get("part" if selector == HIT_AREA else "handle") == target,
-                f"{name}: pointerdown missed {target}")
+                f"{name}: pointerdown missed {target} (got {down})")
         require(len(moves) >= 2 and all(event["trusted"] and not event["ctrl"] for event in moves)
                 and any(event["type"] == "pointerup" and event["trusted"] for event in events),
                 f"{name}: incomplete trusted pointer gesture")

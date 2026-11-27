@@ -243,6 +243,13 @@ impl ViewportInteraction {
                 if let Some(host) = host {
                     let _ = host.focus_objects(&[]);
                 }
+                let (client_x, client_y) = pointer_point(event);
+                self.emit(ViewerSignalKind::StageClicked {
+                    reference: Some(id.clone()),
+                    client_x,
+                    client_y,
+                    modifiers: event.modifiers(),
+                });
                 self.emit(ViewerSignalKind::Picked(id));
             }
             PointerGesture::Orbit {
@@ -250,6 +257,13 @@ impl ViewportInteraction {
                 picked: None,
                 ..
             } if phase == HandleGesturePhase::End => {
+                let (client_x, client_y) = pointer_point(event);
+                self.emit(ViewerSignalKind::StageClicked {
+                    reference: None,
+                    client_x,
+                    client_y,
+                    modifiers: event.modifiers(),
+                });
                 self.emit(ViewerSignalKind::EmptyClicked);
             }
             PointerGesture::Handle { id, z, .. } => {

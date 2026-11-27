@@ -251,7 +251,7 @@ impl RendererPageHost {
         let scale_x = css_w / px_w;
         let scale_y = css_h / px_h;
         let mut result = Vec::with_capacity(points.len());
-        for chunk in values.chunks_exact(3) {
+        for chunk in values.as_chunks::<3>().0 {
             let px = f64::from(chunk[0]);
             let py = f64::from(chunk[1]);
             let visible = chunk[2] > 0.5 && px.is_finite() && py.is_finite();

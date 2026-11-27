@@ -77,6 +77,12 @@ pub enum ViewerSignalKind {
     Picked(String),
     Hovered(Option<String>),
     EmptyClicked,
+    StageClicked {
+        reference: Option<String>,
+        client_x: f64,
+        client_y: f64,
+        modifiers: Modifiers,
+    },
     LayerSelected(String),
     HandleGesture {
         phase: HandleGesturePhase,

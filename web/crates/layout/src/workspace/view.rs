@@ -33,7 +33,8 @@ use crate::workspace::runtime_providers::{
     LayoutRuntimeBundle, LayoutRuntimeHandle, board_visible_parts,
 };
 use crate::workspace::scene::{
-    Stage3dBridge, render_layout_canvas, use_canvas_selection_state, use_outline_overlay,
+    Stage3dBridge, render_layout_canvas, scene_layers, use_canvas_selection_state,
+    use_live_stage_3d_bridge, use_outline_overlay,
 };
 use crate::workspace::selection_handlers::{
     layout_owner_is_current, tree_select_to_ui, use_command_toolbar_setup,
@@ -275,6 +276,16 @@ fn LayoutWorkspaceBody(
         bundle.outline_inspector.as_ref(),
     );
     let field_preview = use_context::<FieldPreview>();
+    let viewport_3d_bridge = boardstudio_web_ui_shared::viewport_3d::use_viewport_3d_bridge();
+    use_context_provider(|| viewport_3d_bridge.clone());
+    let live_stage_3d = use_live_stage_3d_bridge(
+        viewport_3d_bridge,
+        runtime.clone(),
+        document.clone(),
+        scene.clone(),
+        &render_scope.board_id,
+        scene_layers(&store.layers.hidden.read(), (store.layers.footprints)()),
+    );
     let stage_3d = try_use_context::<Rc<Stage3dBridge>>();
     let canvas = render_layout_canvas(
         crate::workspace::scene::LayoutCanvasInputs {
@@ -305,7 +316,7 @@ fn LayoutWorkspaceBody(
                 field_preview,
             )
         },
-        stage_3d.as_deref(),
+        stage_3d.as_deref().or(Some(&live_stage_3d)),
     );
     let assembly_3d = layout_state.assembly_3d()();
     let anchor_status = ctx.selection.canvas_anchor_badge.as_ref().map(|badge| {
@@ -1337,7 +1348,7 @@ mod stage_chrome_tests {
                         ]
                     }),
                     canvas_css_size,
-                    camera_revision: Rc::new(move || camera_revision()),
+                    camera_revision: Rc::new(move || *camera_revision.read()),
                     part_top_z: Rc::new(|_| Some(2.0)),
                     board_plane_z: 0.0,
                     point_on_plane_at_client: Rc::new(|x, y, z| Some([x as f32, y as f32, z])),

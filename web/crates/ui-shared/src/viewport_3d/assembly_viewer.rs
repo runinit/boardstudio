@@ -107,6 +107,7 @@ pub fn AssemblyViewer3d(
     #[props(default)] on_mounted_module_pick: Option<EventHandler<String>>,
     #[props(default)] on_part_pick: Option<EventHandler<String>>,
     #[props(default)] on_part_hover: Option<EventHandler<Option<String>>>,
+    #[props(default)] on_pick_at_client: Option<EventHandler<(f64, f64, Modifiers)>>,
     #[props(default)] on_empty_click: Option<EventHandler<()>>,
     #[props(default)] overlay: Option<Element>,
     #[props(default)] hide_inline_toolbar: bool,
@@ -189,7 +190,54 @@ pub fn AssemblyViewer3d(
                 )
             };
             match event.kind {
+                ViewerSignalKind::StageClicked {
+                    reference,
+                    client_x,
+                    client_y,
+                    modifiers,
+                } => {
+                    let Some(on_client_pick) = on_pick_at_client else {
+                        return;
+                    };
+                    let model = runtime.model();
+                    if model.active_board_id != preview.owner.scope.board_id
+                        || model.active_instance_id != preview.owner.scope.instance_id
+                    {
+                        return;
+                    }
+                    if let Some(reference) = reference.as_deref()
+                        && let Some(accepted) = model.accepted.as_ref()
+                        && let Some(module_id) = preview.module_for_current_pick(
+                            accepted,
+                            &preview.owner.scope,
+                            preview.owner.source_generation,
+                            reference,
+                        )
+                    {
+                        if let Some(on_pick) = on_mounted_module_pick {
+                            on_pick.call(module_id);
+                        } else {
+                            submit_context(
+                                &runtime,
+                                &selection,
+                                ContextRequest {
+                                    scope: preview.owner.scope.clone(),
+                                    context: TreeContext::MountedModule {
+                                        board_id: preview.owner.scope.board_id.clone(),
+                                        module_id,
+                                    },
+                                    mode: SelectionMode::Replace,
+                                },
+                            );
+                        }
+                        return;
+                    }
+                    on_client_pick.call((client_x, client_y, modifiers));
+                }
                 ViewerSignalKind::Picked(reference) => {
+                    if on_pick_at_client.is_some() {
+                        return;
+                    }
                     let model = runtime.model();
                     if model.active_board_id != preview.owner.scope.board_id
                         || model.active_instance_id != preview.owner.scope.instance_id
@@ -259,6 +307,9 @@ pub fn AssemblyViewer3d(
                     on_hover.call(part_id);
                 }
                 ViewerSignalKind::EmptyClicked => {
+                    if on_pick_at_client.is_some() {
+                        return;
+                    }
                     if let Some(on_empty) = on_empty_click {
                         on_empty.call(());
                     }

@@ -134,7 +134,6 @@ pub(crate) struct Stage3dBridge {
 /// Wire these into the viewport's existing click (after orbit arbitration) and
 /// hover handlers. Route Layout picks here instead of the viewer's default
 /// key selection, and keep the viewer's mounted-module routing.
-#[allow(dead_code)] // Consumed by the connected assembly viewer in Pass 4D.
 pub(crate) struct Layout3dViewerInput {
     pub on_part_pick: EventHandler<String>,
     pub on_part_hover: EventHandler<Option<String>>,
@@ -142,6 +141,139 @@ pub(crate) struct Layout3dViewerInput {
     pub focused_finding: Option<FocusedFinding>,
     pub on_mounted_module_pick: Option<EventHandler<String>>,
     pub layers: SceneLayers,
+}
+
+pub(crate) fn layout_part_top_z(
+    document: &ProjectDoc,
+    scene: &SceneDelta,
+    layers: SceneLayers,
+    board_plane_z: f32,
+    part_id: &str,
+) -> Option<f32> {
+    let part = document.parts.iter().find(|part| part.id == part_id)?;
+    let is_key = scene.matrix_scenes.iter().any(|matrix| {
+        matrix
+            .cells
+            .iter()
+            .any(|cell| cell.member_id.as_deref() == Some(part_id))
+    }) || document
+        .definitions
+        .iter()
+        .find(|def| def.id == part.definition_id)
+        .is_some_and(|def| matches!(def.kind, boardstudio_model::model::PartKind::Switch));
+    if (is_key && !layers.keys) || (!is_key && !layers.components) {
+        return None;
+    }
+    Some(match part.side {
+        boardstudio_model::model::Side::Front => {
+            if is_key {
+                board_plane_z + 10.0
+            } else {
+                board_plane_z + 4.0
+            }
+        }
+        boardstudio_model::model::Side::Back => 0.0,
+    })
+}
+
+pub(crate) fn use_live_stage_3d_bridge(
+    viewport_bridge: boardstudio_web_ui_shared::viewport_3d::Viewport3dControlBridge,
+    runtime: Rc<crate::runtime::Runtime>,
+    document: Arc<ProjectDoc>,
+    scene: Arc<SceneDelta>,
+    board_id: &str,
+    layers: SceneLayers,
+) -> Stage3dBridge {
+    let board_plane_z = document
+        .boards
+        .iter()
+        .find(|board| board.id == board_id)
+        .map_or(1.6_f32, |board| board.thickness as f32);
+    let project_points: ProjectStagePoints = {
+        let bridge = viewport_bridge.clone();
+        Rc::new(move |points| {
+            bridge
+                .project_points(points)
+                .into_iter()
+                .map(|point| ProjectedStagePoint {
+                    x: point.x,
+                    y: point.y,
+                    visible: point.visible,
+                })
+                .collect()
+        })
+    };
+    let canvas_css_size = {
+        let bridge = viewport_bridge.clone();
+        use_callback(move |()| {
+            let (width, height) = bridge.canvas_css_size();
+            (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
+                .then_some((width, height))
+        })
+    };
+    let camera_revision: Rc<dyn Fn() -> u64> = {
+        let bridge = viewport_bridge.clone();
+        Rc::new(move || bridge.camera_revision())
+    };
+    let part_top_z: PartTop = {
+        let document = document.clone();
+        let scene = scene.clone();
+        Rc::new(move |part_id| layout_part_top_z(&document, &scene, layers, board_plane_z, part_id))
+    };
+    let point_on_plane_at_client: PointOnPlane = {
+        let bridge = viewport_bridge.clone();
+        Rc::new(move |x, y, z| bridge.point_on_plane_at_client(x, y, z))
+    };
+    let pick_at_client: PickStagePart = {
+        let bridge = viewport_bridge.clone();
+        let runtime = runtime.clone();
+        Rc::new(move |x, y| {
+            let reference = bridge.pick_at_client(x, y)?;
+            let preview = runtime.layout_preview()?;
+            let model = runtime.model();
+            let accepted = model.accepted.as_ref()?;
+            if model.active_board_id != preview.owner.scope.board_id
+                || model.active_instance_id != preview.owner.scope.instance_id
+            {
+                return None;
+            }
+            preview.part_for_current_pick(
+                accepted,
+                &preview.owner.scope,
+                preview.owner.source_generation,
+                &reference,
+                None,
+            )
+        })
+    };
+    let on_part_hover = use_callback(|_: Option<String>| {});
+    let render_viewer = {
+        let bridge = viewport_bridge.clone();
+        use_callback(move |viewer: Layout3dViewerInput| {
+            let _ = viewer.layers;
+            rsx! {
+                AssemblyViewer3d {
+                    focused_finding: viewer.focused_finding,
+                    on_mounted_module_pick: viewer.on_mounted_module_pick,
+                    on_part_pick: Some(viewer.on_part_pick),
+                    on_part_hover: Some(viewer.on_part_hover),
+                    on_pick_at_client: Some(viewer.on_pick_at_client),
+                    bridge: Some(bridge.clone()),
+                }
+            }
+        })
+    };
+    Stage3dBridge {
+        project_points,
+        canvas_css_size,
+        camera_revision,
+        part_top_z,
+        board_plane_z,
+        point_on_plane_at_client,
+        pick_at_client,
+        on_part_hover,
+        render_viewer,
+    }
 }
 
 enum Layout3dPick {

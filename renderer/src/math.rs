@@ -155,7 +155,7 @@ pub(crate) fn project_points_with_matrix(
     coords: &[f32],
 ) -> Vec<f32> {
     let mut out = Vec::with_capacity((coords.len() / 3) * 3);
-    for chunk in coords.chunks_exact(3) {
+    for chunk in coords.as_chunks::<3>().0 {
         let projected = project_point(
             view_projection,
             viewport_width,

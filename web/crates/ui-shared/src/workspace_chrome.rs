@@ -91,7 +91,9 @@ pub fn WorkspaceChrome(
     let navigator = try_use_context::<FindingNavigator>();
     let runtime = store.runtime();
     let is_export = workspace == Workspace::Export;
-    let viewport_3d_bridge = crate::viewport_3d::use_viewport_3d_bridge();
+    let local_viewport_3d_bridge = crate::viewport_3d::use_viewport_3d_bridge();
+    let viewport_3d_bridge = try_use_context::<crate::viewport_3d::Viewport3dControlBridge>()
+        .unwrap_or(local_viewport_3d_bridge);
     use_context_provider(|| viewport_3d_bridge);
 
     let objects_panel = if !is_export {
