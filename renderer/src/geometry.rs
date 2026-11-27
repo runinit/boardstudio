@@ -261,41 +261,60 @@ pub(crate) fn append_retained_drills<'a>(
     contours: &mut Vec<BoardContour<'a>>,
     drills: &'a [Vec<[f32; 2]>],
 ) {
+    const EDGE_TOLERANCE: f32 = 0.00001;
     fn edges(ring: &[[f32; 2]]) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
         ring.iter()
             .copied()
             .zip(ring.iter().copied().cycle().skip(1))
     }
     fn boundaries_meet(a: &[[f32; 2]], b: &[[f32; 2]]) -> bool {
-        const EDGE_TOLERANCE: f32 = 0.00001;
         a.iter()
             .any(|&point| polygon_near_edge(point, b, EDGE_TOLERANCE))
             || b.iter()
                 .any(|&point| polygon_near_edge(point, a, EDGE_TOLERANCE))
             || edges(a).any(|(p, q)| edges(b).any(|(r, s)| segments_cross(p, q, r, s)))
     }
+    let mut contour_bounds: Vec<[f32; 4]> = contours
+        .iter()
+        .map(|contour| bounds(contour.points))
+        .collect();
     for drill in drills.iter().filter(|drill| drill.len() >= 3) {
-        let inside = contours.iter().any(|contour| {
+        let drill_bounds = bounds(drill);
+        let inside = contours.iter().zip(&contour_bounds).any(|(contour, &cb)| {
             !contour.hole
+                && cb[0] <= drill_bounds[0]
+                && cb[1] <= drill_bounds[1]
+                && cb[2] >= drill_bounds[2]
+                && cb[3] >= drill_bounds[3]
                 && drill
                     .iter()
                     .all(|&point| polygon_contains(point, contour.points))
         });
-        if inside
-            && !contours.iter().any(|contour| {
-                boundaries_meet(drill, contour.points)
+        if !inside {
+            continue;
+        }
+        let padded_drill_bounds = [
+            drill_bounds[0] - EDGE_TOLERANCE,
+            drill_bounds[1] - EDGE_TOLERANCE,
+            drill_bounds[2] + EDGE_TOLERANCE,
+            drill_bounds[3] + EDGE_TOLERANCE,
+        ];
+        let conflicts = contours.iter().zip(&contour_bounds).any(|(contour, &cb)| {
+            overlap(padded_drill_bounds, cb)
+                && (boundaries_meet(drill, contour.points)
                     || (contour.hole
                         && (polygon_contains(drill[0], contour.points)
                             || contour
                                 .points
                                 .first()
-                                .is_some_and(|&point| polygon_contains(point, drill))))
-            })
-        {
+                                .is_some_and(|&point| polygon_contains(point, drill)))))
+        });
+        if !conflicts {
             contours.push(BoardContour {
                 points: drill,
                 hole: true,
             });
+            contour_bounds.push(drill_bounds);
         }
     }
 }

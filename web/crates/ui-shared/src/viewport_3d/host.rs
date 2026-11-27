@@ -1550,6 +1550,7 @@ mod host_tests {
         );
         assert_eq!(owner.sequence.get(), 1);
         assert_eq!(cached.identity.snapshot_token, accepted.token);
+        clear_warm_projection_cache();
     }
 
     #[test]

@@ -286,7 +286,7 @@ class Smoke:
             const done = arguments[0];
             import(new URL('assets/renderer/boardstudio_renderer_wasm.js', document.baseURI))
                 .then(({Renderer}) => {
-                    const probe = window.layoutDrag3d = {count: 0, frames: [], released: false};
+                    const probe = window.layoutDrag3d = {frames: [], released: false};
                     const submissions = () => Number(document.querySelector('#stage-3d canvas')
                         ?.dataset.sceneSubmissions || 0);
                     const center = body => {
