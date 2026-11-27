@@ -7,6 +7,7 @@
 use crate::Result;
 use crate::context::RenderContext;
 use crate::error::GeneratorError;
+use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
@@ -73,6 +74,13 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     let mut w = SexprWriter::kicad7(4096, rot);
     w.fp_head("ceoloide:diode_tht_sod123", side_layer(ref_side, "Cu"), p)
         .ref_prop(p, [0.0, 0.0], Some(rot), side_layer(ref_side, "SilkS"));
+
+    let courtyard = if p.flag("include_tht") {
+        [-5.02, -1.21, 5.02, 1.21]
+    } else {
+        [-2.35, -1.05, 2.35, 1.05]
+    };
+    emit_courtyard_rect(&mut w, side, reversible, courtyard);
 
     let (px, pw, ph) = if use_vishay {
         (1.675, 0.85, 0.85)

@@ -6,7 +6,7 @@
 //! Authors: @ergogen + @ceoloide improvements
 use crate::Result;
 use crate::context::RenderContext;
-use crate::generators::util::join_numbers;
+use crate::generators::util::{emit_courtyard_rect, join_numbers};
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
@@ -112,6 +112,8 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     );
 
     let dx = if reversible && !symmetric { 1.15 } else { 0.0 };
+    let hx = if reversible && !symmetric { 4.50 } else { 3.35 };
+    emit_courtyard_rect(&mut w, p.side(), reversible, [-hx, -2.25, hx, 12.65]);
     for &[x1, y1, x2, y2] in &OUTLINE {
         w.line([x1 + dx, y1, x2 + dx, y2], "Dwgs.User", 0.15);
     }

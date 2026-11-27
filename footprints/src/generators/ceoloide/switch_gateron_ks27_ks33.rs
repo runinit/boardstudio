@@ -8,6 +8,7 @@ use crate::Result;
 use crate::context::{NetRef, RenderContext};
 use crate::error::GeneratorError;
 use crate::generators::switch_shared::{emit_keycap_rect, outer_pad_rratio};
+use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, KeycapParameters, License};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
@@ -108,6 +109,21 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         1.0
     };
     // KS-33 feet define the mounting plane; hotswap mounts opposite the footprint.
+    let mut courtyard = [-7.0, -7.0, 7.0, 7.0];
+    if hotswap {
+        let ow = if reversible {
+            p.number("outer_pad_width_front")
+                .max(p.number("outer_pad_width_back"))
+        } else if side == "F" {
+            p.number("outer_pad_width_front")
+        } else {
+            p.number("outer_pad_width_back")
+        };
+        // The pad center also shifts outward when the width exceeds 2.6 mm.
+        let hx = (8.05 + ow / 2.0 + 0.25 + ((ow - 2.6) / 2.0).max(0.0)).max(7.80);
+        courtyard = [-hx, -7.0, hx, 8.175];
+    }
+
     let (model_cx, model_z, back) = (60.0, 3.25, side == "B");
     let model_rot = p
         .vec3("switch_3dmodel_xyz_rotation")?
@@ -149,6 +165,8 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         p.flag("include_centerhole_net")
             .then(|| p.net("CENTERHOLE")),
     );
+
+    emit_courtyard_rect(&mut w, side, reversible, courtyard);
 
     if p.flag("include_corner_marks") {
         w.style(StrokeStyle::StrokeLayer)

@@ -546,6 +546,35 @@ fn every_model_path_is_one_quoted_token() {
 }
 
 #[test]
+fn the_plated_oval_hole_courtyard_is_closed_and_can_be_disabled() {
+    let source = "ceoloide/mounting_hole_plated";
+    let with = forms(
+        source,
+        json!({"drill": 2.0, "drill_y": 3.0, "outline": 0.5}),
+    )
+    .unwrap();
+    let without = forms(
+        source,
+        json!({"drill": 2.0, "drill_y": 3.0, "outline": 0.5, "include_courtyard": false}),
+    )
+    .unwrap();
+    let with = boardstudio_footprints::geometry::geometry(&with).unwrap();
+    let without = boardstudio_footprints::geometry::geometry(&without).unwrap();
+    assert!(!with.courtyard_fallback);
+    assert_eq!(
+        with.courtyard,
+        vec![
+            Vec2 { x: -1.75, y: -2.25 },
+            Vec2 { x: 1.75, y: -2.25 },
+            Vec2 { x: 1.75, y: 2.25 },
+            Vec2 { x: -1.75, y: 2.25 },
+        ]
+    );
+    assert!(without.courtyard_fallback);
+    assert_eq!(with.pads, without.pads);
+}
+
+#[test]
 fn the_catalogue_lists_every_bundled_generator_with_shape() {
     let registry = bundled();
     let entries = registry.catalogue().unwrap();
@@ -569,6 +598,12 @@ fn the_catalogue_lists_every_bundled_generator_with_shape() {
             entry.courtyard.len() >= 3,
             "{} must have a physical outline envelope",
             entry.id
+        );
+        assert!(
+            entry.envelope_notice.is_none(),
+            "{} must have a closed authored courtyard: {:?}",
+            entry.id,
+            entry.envelope_notice
         );
     }
     for source in [

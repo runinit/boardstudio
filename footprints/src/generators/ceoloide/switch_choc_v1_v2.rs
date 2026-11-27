@@ -10,6 +10,7 @@ use crate::error::GeneratorError;
 use crate::generators::switch_shared::{
     CORNER_MARKS, emit_keycap_rect, emit_switch_routes, outer_pad_rratio,
 };
+use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, KeycapParameters, License};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
@@ -136,6 +137,21 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         3.4
     };
     let swapped = hotswap && p.flag("solder");
+    let mut courtyard = [-7.0, -7.0, 7.0, 7.0];
+    if hotswap {
+        let ow = if reversible {
+            p.number("outer_pad_width_front")
+                .max(p.number("outer_pad_width_back"))
+        } else if side == "F" {
+            p.number("outer_pad_width_front")
+        } else {
+            p.number("outer_pad_width_back")
+        };
+        // The pad center also shifts outward when the width exceeds 2.6 mm.
+        let hx = 8.275 + ow / 2.0 + 0.25 + ((ow - 2.6) / 2.0).max(0.0);
+        courtyard = [-hx, -8.45, hx, 7.0];
+    }
+
     let model_rot = if side == "B" {
         [180.0, 0.0, 0.0]
     } else {
@@ -154,6 +170,8 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         } else {
             "\n  (attr exclude_from_pos_files exclude_from_bom)"
         });
+
+    emit_courtyard_rect(&mut w, side, reversible, courtyard);
 
     let center_net = (plated && p.flag("include_centerhole_net")).then(|| p.net("CENTERHOLE"));
     if plated {

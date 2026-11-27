@@ -4,6 +4,20 @@ use serde_json::Value;
 use crate::context::RenderContext;
 use crate::error::{GeneratorError, Result};
 use crate::number::js_number;
+use crate::sexpr_writer::{SexprWriter, side_layer};
+
+pub(crate) fn emit_courtyard_rect(
+    w: &mut SexprWriter,
+    side: &str,
+    reversible: bool,
+    bounds: [f64; 4],
+) {
+    for face in ["F", "B"] {
+        if reversible || side == face {
+            w.rect(bounds, side_layer(face, "CrtYd"), 0.05, Some("none"));
+        }
+    }
+}
 
 /// `(xy x y) ` for each `[x, y]` of a list-of-pairs parameter.
 pub(crate) fn points_text(generator: &str, p: &RenderContext<'_>, name: &str) -> Result<String> {

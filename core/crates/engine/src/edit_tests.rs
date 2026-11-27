@@ -607,16 +607,11 @@ mod mechanical_edit_engine_tests {
     }
 
     fn template() -> PartDefinition {
-        serde_json::from_value(serde_json::json!({
-            "id":"generator:ceoloide/mounting_hole_npth", "name":"mounting hole npth",
-            "kind":"custom", "pads":[{"id":"pad-0", "number":"", "at":{"x":0,"y":0},
-                "size":{"x":2.2,"y":2.2}, "shape":"circle", "drill":2.2,"plated":false,"rotation":0}],
-            "courtyard":[{"x":-1.1,"y":-1.1},{"x":1.1,"y":-1.1},{"x":1.1,"y":1.1},{"x":-1.1,"y":1.1}],
-            "envelopeSource":{"courtyard":"generated"},
-            "envelopeNotice":"No closed courtyard is available; the outline uses physical graphics and pad extents.",
-            "generator":{"source":"ceoloide/mounting_hole_npth", "version":"bundled-1", "parameters":{}}
-        }))
-        .unwrap()
+        crate::generators::catalogue()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.id == "generator:ceoloide/mounting_hole_npth")
+            .unwrap()
     }
 
     fn edit_op(board_id: &str, change: MechanicalChange, mounting_hole: bool) -> EditOperation {

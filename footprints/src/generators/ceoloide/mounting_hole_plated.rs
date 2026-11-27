@@ -45,6 +45,7 @@ fn body(p: &RenderContext<'_>) -> Result<Vec<Expr>> {
     };
     let size_x = drill + p.number("outline") * 2.0;
     let size_y = drill_y + p.number("outline") * 2.0;
+    let include_courtyard = p.flag("include_courtyard");
     let courtyard_offset = 0.25;
     let courtyard_x = size_x / 2.0 + courtyard_offset;
     let courtyard_y = size_y / 2.0 + courtyard_offset;
@@ -78,7 +79,7 @@ fn body(p: &RenderContext<'_>) -> Result<Vec<Expr>> {
                 layers,
             ],
         ));
-        for side in ["F", "B"] {
+        for side in ["F", "B"].into_iter().filter(|_| include_courtyard) {
             items.push(form(
                 "fp_circle",
                 [
@@ -114,7 +115,7 @@ fn body(p: &RenderContext<'_>) -> Result<Vec<Expr>> {
             ("B", [-1.0, -1.0, 1.0, -1.0]),
             ("B", [1.0, 1.0, 1.0, -1.0]),
         ];
-        for (side, [sx, sy, ex, ey]) in edges {
+        for (side, [sx, sy, ex, ey]) in edges.into_iter().filter(|_| include_courtyard) {
             items.push(form(
                 "fp_line",
                 [

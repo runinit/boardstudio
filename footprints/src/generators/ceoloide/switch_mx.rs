@@ -7,6 +7,7 @@
 use crate::Result;
 use crate::context::RenderContext;
 use crate::generators::switch_shared::{CORNER_MARKS, emit_keycap_rect, emit_switch_routes};
+use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, KeycapParameters, License};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
@@ -90,6 +91,23 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     let mut w = SexprWriter::kicad7(8192, rot);
     w.fp_head("ceoloide:switch_mx", side_layer(side, "Cu"), p)
         .ref_prop(p, [0.0, -7.5], Some(180.0), side_layer(side, "SilkS"));
+
+    let mut courtyard = [-7.0_f64, -7.0, 7.0_f64, 7.0];
+    if hotswap {
+        let outer_half_height = p.number("outer_pad_height") / 2.0 + 0.25;
+        courtyard[1] = (-7.0_f64).min(-2.54 - outer_half_height);
+        courtyard[3] = 7.0_f64.max(-2.54 + outer_half_height);
+        let inner = 5.842 + 1.275 + 0.25;
+        if reversible || !back {
+            courtyard[0] = courtyard[0].min(-inner);
+            courtyard[2] = courtyard[2].max(5.81 + p.number("outer_pad_width_front") + 0.25);
+        }
+        if reversible || back {
+            courtyard[0] = courtyard[0].min(-5.81 - p.number("outer_pad_width_back") - 0.25);
+            courtyard[2] = courtyard[2].max(inner);
+        }
+    }
+    emit_courtyard_rect(&mut w, side, reversible, courtyard);
 
     let center_net = (plated && p.flag("include_centerhole_net")).then(|| p.net("CENTERHOLE"));
     if plated {

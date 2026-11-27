@@ -1,4 +1,6 @@
 //! Pads and the courtyard envelope measured from generated forms.
+use std::f64::consts::{PI, TAU};
+
 use serde::Serialize;
 
 use crate::error::{GeneratorError, Result};
@@ -145,6 +147,34 @@ pub fn geometry(forms: &[Expr]) -> Result<Geometry> {
             } else {
                 &mut body_points
             };
+            if graphic == "fp_circle"
+                && courtyard_graphic
+                && let (Some(center), Some(end)) = (child(item, "center"), child(item, "end"))
+            {
+                let center = point(center)?;
+                let end = point(end)?;
+                let radius = hypot(end.x - center.x, end.y - center.y);
+                let half_step = libm::acos(radius / (radius + 0.01));
+                if radius > 0.0 && half_step > 0.0 {
+                    let count = (PI / half_step).ceil().max(12.0) as usize;
+                    let vertex_radius = radius / cos(PI / count as f64);
+                    let polygon: Vec<_> = (0..count)
+                        .map(|index| {
+                            let angle = index as f64 * TAU / count as f64;
+                            Vec2 {
+                                x: center.x + vertex_radius * cos(angle),
+                                y: center.y + vertex_radius * sin(angle),
+                            }
+                        })
+                        .collect();
+                    // A circle repeated on both board faces has one outline.
+                    if !courtyard_polygons.contains(&polygon) {
+                        destination.extend(polygon.iter().copied());
+                        courtyard_polygons.push(polygon);
+                    }
+                    continue;
+                }
+            }
             for name in ["start", "end", "center", "mid", "xy"] {
                 for node in children(item, name) {
                     if node.len() >= 3 && !matches!(node[1], Expr::List(_)) {
@@ -195,21 +225,11 @@ pub fn geometry(forms: &[Expr]) -> Result<Geometry> {
     let mut closed = courtyard_polygons;
     closed.extend(join_segments(courtyard_segments));
     let has_closed = !closed.is_empty();
-    let source = if has_closed {
-        if closed.len() == 1 {
-            closed[0].clone()
-        } else {
-            bounds(&closed.concat())
-        }
-    } else if courtyard_points.len() >= 3 {
-        courtyard_points
-    } else {
-        body_points
-    };
-    let mut courtyard = if has_closed && closed.len() == 1 {
-        source
-    } else {
-        bounds(&source)
+    let mut courtyard = match closed.len() {
+        0 if courtyard_points.len() >= 3 => bounds(&courtyard_points),
+        0 => bounds(&body_points),
+        1 => closed.pop().unwrap_or_default(),
+        _ => bounds(&closed.concat()),
     };
     if courtyard.len() < 3 {
         let extents: Vec<Vec2> = pads

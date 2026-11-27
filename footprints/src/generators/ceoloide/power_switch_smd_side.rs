@@ -13,7 +13,7 @@ use crate::types::PartKind;
 
 static PARAMS: &[ParamSpec] = param_specs!(
     side, str("designator", "PWR"), bool("reversible", false), bool("invert_behavior", false),
-    bool("include_silkscreen", true), bool("include_courtyard", false),
+    bool("include_silkscreen", true), bool("include_courtyard", true),
     model_c("switch", "${KIPRJMOD}/models/boardstudio/infused-kim/Switch_Power.step", "[0,0,0]", "[-90,0,-90]", "[1,1,1]"),
     net_defaults[("from", "BAT_P"), ("to", "RAW")],
 );
