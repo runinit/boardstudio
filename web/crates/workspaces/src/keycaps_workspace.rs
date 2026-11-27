@@ -15,6 +15,7 @@ use crate::{
         KeycapsBoardSettingsEditor, KeycapsEditSource, KeycapsMatrixSettingsEditor,
         KeycapsSettingsEditor, project_selected_key, use_keycaps_settings_actions,
     },
+    keymap_workspace::design_stage,
     runtime::Runtime,
 };
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode, SnapshotToken};
@@ -301,39 +302,42 @@ fn KeycapsWorkspaceBody(
     } else {
         rsx! { section { class: "grid min-w-0 gap-2 p-3 text-foreground", "aria-label": "Selected keycap", h2 { "Keycaps unavailable" } p { "The current board has no Keycaps projection." } } }
     };
-    let canvas_view = if assembly_3d() {
-        // Keycaps 3D mounts the shared <Viewport3D /> host through the
-        // Keycaps crate viewer, with the focused finding wired to its
-        // camera focus.
-        rsx! {
-            AssemblyViewer3d {
-                keycaps_fit: fit.state,
-                focused_finding,
+    let canvas_view = design_stage(
+        assembly_3d(),
+        || {
+            if let Some(view) = keycaps_view {
+                rsx! {
+                    section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "Keycaps workspace",
+                        {svg_canvas_viewport(
+                            "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
+                            "Physical keycaps; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
+                            canvas_setup.scene_bounds.bounds,
+                            canvas_setup.handlers,
+                            None,
+                            rsx! {
+                                KeycapsCanvas {
+                                    view,
+                                    contours,
+                                    selected_ids: selected_part_ids.iter().cloned().collect(),
+                                    on_select_key,
+                                }
+                            },
+                        )}
+                    }
+                }
+            } else {
+                rsx! { p { role: "status", "Keycaps are unavailable for the current board." } }
             }
-        }
-    } else if let Some(view) = keycaps_view {
-        rsx! {
-            section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "Keycaps workspace",
-                {svg_canvas_viewport(
-                    "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
-                    "Physical keycaps; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-                    canvas_setup.scene_bounds.bounds,
-                    canvas_setup.handlers,
-                    None,
-                    rsx! {
-                        KeycapsCanvas {
-                            view,
-                            contours,
-                            selected_ids: selected_part_ids.iter().cloned().collect(),
-                            on_select_key,
-                        }
-                    },
-                )}
+        },
+        || {
+            rsx! {
+                AssemblyViewer3d {
+                    keycaps_fit: fit.state,
+                    focused_finding,
+                }
             }
-        }
-    } else {
-        rsx! { p { role: "status", "Keycaps are unavailable for the current board." } }
-    };
+        },
+    );
 
     rsx! {
         WorkspaceChrome {
@@ -486,3 +490,22 @@ fn use_projection(
 
 #[cfg(test)]
 mod behavior_tests;
+
+#[cfg(test)]
+#[test]
+fn keycaps_mode_switch_builds_only_the_visible_surface() {
+    for assembly_3d in [false, true, false] {
+        let stage = design_stage(
+            assembly_3d,
+            || {
+                assert!(!assembly_3d, "3D must skip the Keycaps SVG");
+                rsx! { svg {} }
+            },
+            || {
+                assert!(assembly_3d, "2D must skip the assembly viewer");
+                rsx! { canvas {} }
+            },
+        );
+        assert!(stage.is_ok());
+    }
+}

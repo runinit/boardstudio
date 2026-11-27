@@ -89,21 +89,102 @@ pub(crate) struct LayoutCanvasInputs<'a> {
     pub visible: &'a [&'a Part],
 }
 
-pub(crate) fn render_layout_canvas(input: LayoutCanvasInputs<'_>) -> Element {
+pub(crate) fn render_layout_canvas(
+    input: LayoutCanvasInputs<'_>,
+    status_pills: impl FnOnce() -> Element,
+) -> Element {
     let layout_assembly_3d = input.layout_state.assembly_3d();
     let focused_keycaps_finding: Option<FocusedFinding> =
         try_use_context::<FindingNavigator>().and_then(|nav| nav.current_focused_finding());
-    if layout_assembly_3d() {
-        let on_mounted_module_pick =
-            try_use_context::<WorkbenchActions>().map(|actions| actions.select_module);
-        return rsx! {
-            AssemblyViewer3d {
-                focused_finding: focused_keycaps_finding,
-                on_mounted_module_pick,
+    let on_mounted_module_pick =
+        try_use_context::<WorkbenchActions>().map(|actions| actions.select_module);
+    layout_stage(
+        layout_assembly_3d(),
+        || render_layout_svg(input, focused_keycaps_finding.clone()),
+        status_pills,
+        || {
+            rsx! {
+                AssemblyViewer3d {
+                    focused_finding: focused_keycaps_finding.clone(),
+                    on_mounted_module_pick,
+                }
             }
-        };
-    }
+        },
+    )
+}
 
+fn layout_stage(
+    assembly_3d: bool,
+    render_svg: impl FnOnce() -> Element,
+    status_pills: impl FnOnce() -> Element,
+    render_assembly: impl FnOnce() -> Element,
+) -> Element {
+    if assembly_3d {
+        rsx! {
+            div {
+                id: "stage-3d",
+                class: "stage-layer stage-layer-3d flex min-h-0 min-w-0 flex-1 flex-col",
+                "data-stage-mode": "3d",
+                {render_assembly()}
+            }
+        }
+    } else {
+        rsx! {
+            div {
+                id: "stage-2d",
+                class: "stage-layer stage-layer-2d flex min-h-0 min-w-0 flex-1 flex-col",
+                "data-stage-mode": "2d",
+                {render_svg()}
+                {status_pills()}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
+    use std::cell::Cell;
+
+    #[test]
+    fn layout_stage_switch_hides_and_restores_2d_status_pills() {
+        let pill_renders = Cell::new(0);
+        for (assembly_3d, mode, expected_pill_renders) in
+            [(false, "2d", 1), (true, "3d", 1), (false, "2d", 2)]
+        {
+            let stage = layout_stage(
+                assembly_3d,
+                || {
+                    assert!(!assembly_3d);
+                    rsx! { svg {} }
+                },
+                || {
+                    pill_renders.set(pill_renders.get() + 1);
+                    rsx! { div { role: "status" } }
+                },
+                || {
+                    assert!(assembly_3d);
+                    rsx! { canvas {} }
+                },
+            )
+            .expect("stage");
+            assert_eq!(pill_renders.get(), expected_pill_renders);
+            let [TemplateNode::Element { attrs, .. }] = stage.template.roots else {
+                panic!("expected one stage container");
+            };
+            assert!(attrs.iter().any(|attr| matches!(
+                attr,
+                TemplateAttribute::Static { name: "data-stage-mode", value, .. } if *value == mode
+            )));
+        }
+    }
+}
+
+fn render_layout_svg(
+    input: LayoutCanvasInputs<'_>,
+    focused_keycaps_finding: Option<FocusedFinding>,
+) -> Element {
     let bundle = input.bundle;
     let camera = input.camera;
     let bridge = match input
@@ -340,7 +421,7 @@ fn LayoutSvgViewport(
     let h = handlers.0;
     rsx! {
         svg {
-            class: "block h-full min-h-0 w-full touch-none bg-canvas",
+            class: "block h-full min-h-0 w-full flex-1 touch-none bg-canvas",
             view_box: "{view_box}",
             preserve_aspect_ratio: "xMidYMid meet",
             tabindex: "0",

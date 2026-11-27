@@ -30,7 +30,8 @@ use boardstudio_web_ui_shared::{
     pcb_wiring::SharedPcbWiring,
     position_inspector::PositionInspector,
     ui::toggle_group::{ToggleGroup, ToggleItem},
-    workbench_actions::WorkbenchActions,
+    viewport_3d::assembly_viewer::AssemblyViewer3d,
+    workbench_actions::{WorkbenchActions, design_consumer_view_mode_handler},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
@@ -100,6 +101,12 @@ fn PcbWorkspaceBody(
         revision: Some(snapshot.document.revision),
         workspace: (store.workspace)(),
     };
+    let on_view_mode = design_consumer_view_mode_handler(
+        runtime.clone(),
+        store.workspace,
+        layout_owner.clone(),
+        assembly_3d,
+    );
 
     let resolved_doc = PtrArc(document.clone());
     let canvas_out = use_workspace_canvas(WorkspaceCanvasInput {
@@ -208,32 +215,34 @@ fn PcbWorkspaceBody(
         gesture_host,
     );
 
-    let canvas = rsx! {
-        section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "PCB workspace",
-            {svg_canvas_viewport(
-                "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
-                "PCB layout; select a part with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-                canvas_out.scene_bounds.bounds,
-                canvas_out.handlers,
-                Some(on_empty_hit),
-                rsx! {
-                    PcbScene {
-                        snapshot: snapshot.clone(), document: resolved_doc.clone(), scope: render_scope.clone(), selected_ids: model.selected_part_ids.clone(), generation: render_scope.scope_epoch,
-                        on_part_hit, on_part_pointer_down, on_module_select: actions.select_module,
-                    }
-                },
-            )}
-        }
-    };
-
-    let layers = rsx! {
-        PcbLayerControls {
-            initially_open: false,
-            snapshot,
-            document: resolved_doc,
-            scope: render_scope,
-        }
-    };
+    let (canvas, layers) = pcb_stage(assembly_3d(), actions.select_module, || {
+        let canvas = rsx! {
+            section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "PCB workspace",
+                {svg_canvas_viewport(
+                    "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
+                    "PCB layout; select a part with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
+                    canvas_out.scene_bounds.bounds,
+                    canvas_out.handlers,
+                    Some(on_empty_hit),
+                    rsx! {
+                        PcbScene {
+                            snapshot: snapshot.clone(), document: resolved_doc.clone(), scope: render_scope.clone(), selected_ids: model.selected_part_ids.clone(), generation: render_scope.scope_epoch,
+                            on_part_hit, on_part_pointer_down, on_module_select: actions.select_module,
+                        }
+                    },
+                )}
+            }
+        };
+        let layers = rsx! {
+            PcbLayerControls {
+                initially_open: false,
+                snapshot,
+                document: resolved_doc,
+                scope: render_scope,
+            }
+        };
+        (canvas, layers)
+    });
 
     let toolbar = toolbar.map(|content| {
         rsx! {
@@ -249,13 +258,42 @@ fn PcbWorkspaceBody(
         WorkspaceChrome {
             workspace: Workspace::Pcb,
             objects: Some(objects),
-            layers: Some(layers),
+            layers,
             inspector: Some(inspector),
             toolbar,
             canvas,
-            status: Some(canvas_out.status),
+            status: Some(canvas_out.dock_state.render(None, Some(assembly_3d()), Some(on_view_mode))),
             guide,
         }
+    }
+}
+
+fn pcb_stage(
+    assembly_3d: bool,
+    on_mounted_module_pick: EventHandler<String>,
+    render_2d: impl FnOnce() -> (Element, Element),
+) -> (Element, Option<Element>) {
+    if assembly_3d {
+        let canvas = rsx! {
+            div {
+                id: "stage-3d",
+                class: "stage-layer stage-layer-3d flex min-h-0 min-w-0 flex-1 flex-col",
+                "data-stage-mode": "3d",
+                AssemblyViewer3d { on_mounted_module_pick: Some(on_mounted_module_pick) }
+            }
+        };
+        (canvas, None)
+    } else {
+        let (canvas, layers) = render_2d();
+        let stage = rsx! {
+            div {
+                id: "stage-2d",
+                class: "stage-layer stage-layer-2d flex min-h-0 min-w-0 flex-1 flex-col",
+                "data-stage-mode": "2d",
+                {canvas}
+            }
+        };
+        (stage, Some(layers))
     }
 }
 
@@ -277,6 +315,42 @@ fn PcbInspector(selected: bool, children: Element) -> Element {
             }
             div { hidden: !wiring(), inert: (!wiring()).then_some(""), {children} }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
+
+    #[test]
+    fn pcb_mode_switch_removes_and_restores_layer_controls_with_the_svg_stage() {
+        fn fixture() -> Element {
+            let pick = use_callback(|_: String| {});
+            for (assembly_3d, mode, id) in [
+                (false, "2d", "stage-2d"),
+                (true, "3d", "stage-3d"),
+                (false, "2d", "stage-2d"),
+            ] {
+                let (stage, layers) = pcb_stage(assembly_3d, pick, || {
+                    assert!(!assembly_3d, "3D must skip the SVG and PCB layer controls");
+                    (rsx! { svg {} }, rsx! { button {} })
+                });
+                assert_eq!(layers.is_some(), !assembly_3d);
+                let stage = stage.expect("stage");
+                let [TemplateNode::Element { attrs, .. }] = stage.template.roots else {
+                    panic!("expected one stage container");
+                };
+                for (name, value) in [("id", id), ("data-stage-mode", mode)] {
+                    assert!(attrs.iter().any(|attr| matches!(
+                        attr,
+                        TemplateAttribute::Static { name: n, value: v, .. } if *n == name && *v == value
+                    )));
+                }
+            }
+            rsx! {}
+        }
+        VirtualDom::new(fixture).rebuild_in_place();
     }
 }
 

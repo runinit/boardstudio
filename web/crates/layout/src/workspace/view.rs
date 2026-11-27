@@ -45,7 +45,7 @@ use boardstudio_web_ui_model::{
     AppStore, Workspace,
     finding_navigation::layout_finding_return_is_current,
     selection::{self, SelectionAdapter},
-    state::LayoutOwnerIdentity,
+    state::{FieldPreview, LayoutOwnerIdentity},
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
@@ -271,26 +271,36 @@ fn LayoutWorkspaceBody(
         canvas_out.surface_size,
         bundle.outline_inspector.as_ref(),
     );
-    let canvas_element = render_layout_canvas(crate::workspace::scene::LayoutCanvasInputs {
-        store,
-        layout_state,
-        scope: &render_scope,
-        snapshot: &snapshot,
-        model: &model,
-        owner: &owner,
-        camera: &canvas_out.scene_bounds,
-        svg: &canvas_out.svg,
-        zoom_surface_size: canvas_out.surface_size,
-        handlers: &handlers,
-        pointer: &pointer,
-        bundle: &bundle,
-        overlay: &overlay,
-        selection: &ctx.selection,
-        transform_actions: &ctx.transform,
-        canvas_aria_label: ctx.canvas_aria_label,
-        visible: &visible,
-    });
-    let pills = canvas_status_pills(&document, &bundle.part_placement, layout_state);
+    let field_preview = use_context::<FieldPreview>();
+    let canvas = render_layout_canvas(
+        crate::workspace::scene::LayoutCanvasInputs {
+            store,
+            layout_state,
+            scope: &render_scope,
+            snapshot: &snapshot,
+            model: &model,
+            owner: &owner,
+            camera: &canvas_out.scene_bounds,
+            svg: &canvas_out.svg,
+            zoom_surface_size: canvas_out.surface_size,
+            handlers: &handlers,
+            pointer: &pointer,
+            bundle: &bundle,
+            overlay: &overlay,
+            selection: &ctx.selection,
+            transform_actions: &ctx.transform,
+            canvas_aria_label: ctx.canvas_aria_label,
+            visible: &visible,
+        },
+        || {
+            canvas_status_pills(
+                &document,
+                &bundle.part_placement,
+                layout_state,
+                field_preview,
+            )
+        },
+    );
     let assembly_3d = layout_state.assembly_3d()();
     let anchor_status = (!assembly_3d)
         .then(|| {
@@ -372,10 +382,7 @@ fn LayoutWorkspaceBody(
             toolbar: Some(toolbar_triggers),
             toolbar_shelf,
             toolbar_shelf_open,
-            canvas: rsx! {
-                {canvas_element}
-                {pills}
-            },
+            canvas,
             canvas_overlay: Some(canvas_overlay),
             status: Some(dock),
             guide,
@@ -1212,8 +1219,8 @@ fn canvas_status_pills(
     document: &ProjectDoc,
     part_placement: &PartPlacementSession,
     layout_state: LayoutWorkspaceState,
+    FieldPreview(field_preview): FieldPreview,
 ) -> Element {
-    let field_preview = use_context::<boardstudio_web_ui_model::state::FieldPreview>().0;
     let placement_pill = part_placement.projection.as_ref().map(|placement| {
         rsx! {
             div {
