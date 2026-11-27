@@ -2,6 +2,7 @@
 use crate::canvas_surface::CameraActions;
 use crate::findings_inspector::FindingNavigator;
 use crate::ui::toggle_group::{ToggleGroup, ToggleItem};
+use crate::viewport_3d::Viewport3dControlBridge;
 use boardstudio_model::model::{Finding, Severity};
 use dioxus::prelude::*;
 use std::collections::HashSet;
@@ -204,6 +205,33 @@ pub fn findings_summary(errors: usize, warnings: usize) -> String {
     }
 }
 
+/// Source driving Zoom/Fit buttons in [`CanvasBottomDock`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockCameraSource {
+    None,
+    Explicit2D,
+    Bridge3D { active: bool },
+}
+
+/// Resolve whether dock Zoom/Fit actions come from explicit 2D handlers or the
+/// context/prop [`Viewport3dControlBridge`] when in 3D (or 3D-only Case) mode.
+#[must_use]
+pub const fn resolve_dock_camera_source(
+    view_mode: Option<bool>,
+    has_explicit_actions: bool,
+    bridge_active: Option<bool>,
+) -> DockCameraSource {
+    if has_explicit_actions {
+        DockCameraSource::Explicit2D
+    } else if !matches!(view_mode, Some(false))
+        && let Some(active) = bridge_active
+    {
+        DockCameraSource::Bridge3D { active }
+    } else {
+        DockCameraSource::None
+    }
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct CanvasBottomDockProps {
     /// Error/warning counts driving the severity dot + summary.
@@ -247,6 +275,9 @@ pub struct CanvasBottomDockProps {
     pub on_fit_board: Option<EventHandler<()>>,
     #[props(default)]
     pub on_fit_selection: Option<EventHandler<()>>,
+    /// Optional 3D viewport control bridge (falls back to context in 3D mode).
+    #[props(default)]
+    pub viewport_3d: Option<Viewport3dControlBridge>,
 }
 
 /// Single unified bottom canvas dock: accordion Findings/Anchor status on the left,
@@ -267,10 +298,57 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
     let findings_nav = try_use_context::<FindingNavigator>();
     let on_review_findings = props.on_review_findings;
     let show_switch = show_view_switch(props.view_mode, props.on_view_mode.is_some());
-    let has_right_controls = show_switch
-        || props.on_zoom_out.is_some()
+    let bridge_3d = props
+        .viewport_3d
+        .clone()
+        .or_else(try_use_context::<Viewport3dControlBridge>);
+    let has_explicit_actions = props.on_zoom_out.is_some()
         || props.on_zoom_in.is_some()
         || props.on_fit_board.is_some()
+        || props.on_fit_selection.is_some();
+    let camera_source = resolve_dock_camera_source(
+        props.view_mode,
+        has_explicit_actions,
+        bridge_3d.as_ref().map(Viewport3dControlBridge::is_active),
+    );
+    let using_3d_bridge = matches!(camera_source, DockCameraSource::Bridge3D { .. });
+    let bridge_active = matches!(camera_source, DockCameraSource::Bridge3D { active: true });
+    let on_zoom_out = props.on_zoom_out.or_else(|| {
+        using_3d_bridge.then(|| {
+            let bridge = bridge_3d.clone();
+            EventHandler::new(move |_| {
+                if let Some(bridge) = &bridge {
+                    bridge.zoom_out();
+                }
+            })
+        })
+    });
+    let on_zoom_in = props.on_zoom_in.or_else(|| {
+        using_3d_bridge.then(|| {
+            let bridge = bridge_3d.clone();
+            EventHandler::new(move |_| {
+                if let Some(bridge) = &bridge {
+                    bridge.zoom_in();
+                }
+            })
+        })
+    });
+    let on_fit_board = props.on_fit_board.or_else(|| {
+        using_3d_bridge.then(|| {
+            let bridge = bridge_3d.clone();
+            EventHandler::new(move |_| {
+                if let Some(bridge) = &bridge {
+                    bridge.fit();
+                }
+            })
+        })
+    });
+    let zoom_disabled = using_3d_bridge && !bridge_active;
+    let fit_board_disabled = !props.board_available || zoom_disabled;
+    let has_right_controls = show_switch
+        || on_zoom_out.is_some()
+        || on_zoom_in.is_some()
+        || on_fit_board.is_some()
         || props.on_fit_selection.is_some();
     let view_3d = props.view_mode == Some(true);
     let on_view_mode = props.on_view_mode;
@@ -366,53 +444,57 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                             ToggleItem { index: 1usize, "3D" }
                         }
                     }
-                    if props.on_zoom_out.is_some() || props.on_zoom_in.is_some() {
+                    if on_zoom_out.is_some() || on_zoom_in.is_some() {
                         if show_switch {
                             span { class: "ctrl-sep", aria_hidden: "true" }
                         }
-                        if let Some(zoom_out) = props.on_zoom_out {
+                        if let Some(zoom_out) = on_zoom_out {
                             button {
                                 class: "dock-ctrl",
                                 r#type: "button",
                                 aria_label: "Zoom out",
+                                disabled: zoom_disabled,
                                 onkeydown: crate::keyboard::stop_space_pan,
                                 onclick: move |_| zoom_out.call(()),
                                 "−"
                             }
                         }
-                        if let Some(zoom_reset) = props.on_zoom_reset {
-                            button {
-                                class: "dock-ctrl dock-zoom-reset",
-                                r#type: "button",
-                                aria_label: "Reset zoom",
-                                onkeydown: crate::keyboard::stop_space_pan,
-                                onclick: move |_| zoom_reset.call(()),
+                        if !using_3d_bridge {
+                            if let Some(zoom_reset) = props.on_zoom_reset {
+                                button {
+                                    class: "dock-ctrl dock-zoom-reset",
+                                    r#type: "button",
+                                    aria_label: "Reset zoom",
+                                    onkeydown: crate::keyboard::stop_space_pan,
+                                    onclick: move |_| zoom_reset.call(()),
+                                    ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
+                                }
+                            } else {
                                 ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
                             }
-                        } else {
-                            ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
                         }
-                        if let Some(zoom_in) = props.on_zoom_in {
+                        if let Some(zoom_in) = on_zoom_in {
                             button {
                                 class: "dock-ctrl",
                                 r#type: "button",
                                 aria_label: "Zoom in",
+                                disabled: zoom_disabled,
                                 onkeydown: crate::keyboard::stop_space_pan,
                                 onclick: move |_| zoom_in.call(()),
                                 "+"
                             }
                         }
                     }
-                    if props.on_fit_board.is_some() || props.on_fit_selection.is_some() {
-                        if show_switch || props.on_zoom_out.is_some() || props.on_zoom_in.is_some() {
+                    if on_fit_board.is_some() || props.on_fit_selection.is_some() {
+                        if show_switch || on_zoom_out.is_some() || on_zoom_in.is_some() {
                             span { class: "ctrl-sep", aria_hidden: "true" }
                         }
-                        if let Some(fit_board) = props.on_fit_board {
+                        if let Some(fit_board) = on_fit_board {
                             button {
                                 class: "dock-ctrl",
                                 r#type: "button",
                                 aria_label: "Fit board",
-                                disabled: !props.board_available,
+                                disabled: fit_board_disabled,
                                 onkeydown: crate::keyboard::stop_space_pan,
                                 onclick: move |_| fit_board.call(()),
                                 svg { class: "dock-icon", view_box: "0 0 16 16", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
@@ -531,5 +613,33 @@ mod dock_tests {
         assert_eq!(findings_summary(1, 0), "1 error");
         assert_eq!(findings_summary(1, 3), "1 error · 3 warnings");
         assert_eq!(findings_summary(2, 1), "2 errors · 1 warning");
+    }
+
+    #[test]
+    fn dock_camera_source_selects_explicit_2d_or_3d_bridge() {
+        assert_eq!(
+            resolve_dock_camera_source(Some(false), true, Some(true)),
+            DockCameraSource::Explicit2D
+        );
+        assert_eq!(
+            resolve_dock_camera_source(Some(false), false, Some(true)),
+            DockCameraSource::None
+        );
+        assert_eq!(
+            resolve_dock_camera_source(Some(true), false, Some(false)),
+            DockCameraSource::Bridge3D { active: false }
+        );
+        assert_eq!(
+            resolve_dock_camera_source(Some(true), false, Some(true)),
+            DockCameraSource::Bridge3D { active: true }
+        );
+        assert_eq!(
+            resolve_dock_camera_source(None, false, Some(true)),
+            DockCameraSource::Bridge3D { active: true }
+        );
+        assert_eq!(
+            resolve_dock_camera_source(Some(true), false, None),
+            DockCameraSource::None
+        );
     }
 }

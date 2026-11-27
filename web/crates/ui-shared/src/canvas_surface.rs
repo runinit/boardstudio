@@ -19,6 +19,80 @@ use crate::dom::{self, SvgElement};
 pub type SvgRef = Rc<RefCell<Option<SvgElement>>>;
 pub type CanvasBounds = ((f64, f64, f64, f64), f64, (f64, f64, f64, f64));
 
+/// Mutually exclusive stage presentation mode for 2D SVG vs 3D WebGL layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageMode {
+    Mode2D,
+    Mode3D,
+}
+
+impl StageMode {
+    #[must_use]
+    pub const fn from_assembly_3d(assembly_3d: bool) -> Self {
+        if assembly_3d {
+            Self::Mode3D
+        } else {
+            Self::Mode2D
+        }
+    }
+
+    #[must_use]
+    pub const fn is_3d(self) -> bool {
+        matches!(self, Self::Mode3D)
+    }
+
+    #[must_use]
+    pub const fn attrs(self) -> StageLayerAttrs {
+        stage_layer_attrs(self)
+    }
+}
+
+/// Canonical DOM attributes for a mutually exclusive `#stage-2d` or `#stage-3d` layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StageLayerAttrs {
+    pub id: &'static str,
+    pub data_stage_mode: &'static str,
+    pub class: &'static str,
+}
+
+#[must_use]
+pub const fn stage_layer_attrs(mode: StageMode) -> StageLayerAttrs {
+    match mode {
+        StageMode::Mode2D => StageLayerAttrs {
+            id: "stage-2d",
+            data_stage_mode: "2d",
+            class: "stage-layer stage-layer-2d",
+        },
+        StageMode::Mode3D => StageLayerAttrs {
+            id: "stage-3d",
+            data_stage_mode: "3d",
+            class: "stage-layer stage-layer-3d",
+        },
+    }
+}
+
+/// Full-bleed stage layer wrapper for mutually exclusive 2D SVG and 3D WebGL views.
+#[component]
+pub fn StageLayer(
+    mode: StageMode,
+    #[props(default)] class: Option<String>,
+    children: Element,
+) -> Element {
+    let attrs = stage_layer_attrs(mode);
+    let full_class = match class.as_deref().filter(|extra| !extra.is_empty()) {
+        Some(extra) => format!("{} {extra}", attrs.class),
+        None => attrs.class.to_owned(),
+    };
+    rsx! {
+        div {
+            id: attrs.id,
+            class: full_class,
+            "data-stage-mode": attrs.data_stage_mode,
+            {children}
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct CanvasEventHandlers {
     pub mount: EventHandler<MountedEvent>,
@@ -799,5 +873,43 @@ pub fn svg_canvas_viewport(
             on_extra_pointer_down,
             {children}
         }
+    }
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::{StageLayerAttrs, StageMode, stage_layer_attrs};
+
+    #[test]
+    fn stage_mode_and_attrs_are_mutually_exclusive() {
+        assert_eq!(StageMode::from_assembly_3d(false), StageMode::Mode2D);
+        assert_eq!(StageMode::from_assembly_3d(true), StageMode::Mode3D);
+        assert!(!StageMode::Mode2D.is_3d());
+        assert!(StageMode::Mode3D.is_3d());
+
+        assert_eq!(
+            stage_layer_attrs(StageMode::Mode2D),
+            StageLayerAttrs {
+                id: "stage-2d",
+                data_stage_mode: "2d",
+                class: "stage-layer stage-layer-2d",
+            }
+        );
+        assert_eq!(
+            stage_layer_attrs(StageMode::Mode3D),
+            StageLayerAttrs {
+                id: "stage-3d",
+                data_stage_mode: "3d",
+                class: "stage-layer stage-layer-3d",
+            }
+        );
+        assert_eq!(
+            StageMode::Mode2D.attrs(),
+            stage_layer_attrs(StageMode::Mode2D)
+        );
+        assert_eq!(
+            StageMode::Mode3D.attrs(),
+            stage_layer_attrs(StageMode::Mode3D)
+        );
     }
 }

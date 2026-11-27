@@ -105,6 +105,8 @@ pub fn AssemblyViewer3d(
     #[props(default)] keycaps_fit: Option<KeycapsFitState>,
     #[props(default)] focused_finding: Option<FocusedFinding>,
     #[props(default)] on_mounted_module_pick: Option<EventHandler<String>>,
+    #[props(default)] external_transient: Option<Signal<crate::viewport_3d::TransientView>>,
+    #[props(default)] hide_inline_toolbar: bool,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let selection = use_context::<SelectionAdapter>();
@@ -325,19 +327,19 @@ pub fn AssemblyViewer3d(
     });
 
     rsx! {
-        div { class: "flex min-h-0 flex-1 flex-col",
+        div { class: "viewport-3d-host",
             {keycap_status}
-            div { class: "flex min-h-0 flex-1 [&>div]:relative [&>div]:flex [&>div]:min-h-0 [&>div]:min-w-0 [&>div]:flex-1 [&>div]:flex-col [&>div>div:has(>canvas)]:relative [&>div>div:has(>canvas)]:flex [&>div>div:has(>canvas)]:min-h-[160px] [&>div>div:has(>canvas)]:min-w-0 [&>div>div:has(>canvas)]:flex-1 [&_canvas]:min-h-0 [&_canvas]:min-w-0 [&_canvas]:flex-1 [&_canvas]:border-0",
-                Viewport3D {
-                    source: ViewportSource::Layout(preview),
-                    keycaps_preview: keycaps.preview,
-                    model_rows,
-                    display: display(),
-                    resolved_theme: theme,
-                    on_signal,
-                    on_display_change,
-                    focus_request,
-                }
+            Viewport3D {
+                source: ViewportSource::Layout(preview),
+                keycaps_preview: keycaps.preview,
+                model_rows,
+                display: display(),
+                resolved_theme: theme,
+                on_signal,
+                on_display_change,
+                focus_request,
+                external_transient,
+                hide_inline_toolbar,
             }
         }
     }

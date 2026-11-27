@@ -200,6 +200,8 @@ pub fn Viewport3D(
     on_signal: EventHandler<ScopedViewerSignal>,
     on_display_change: EventHandler<ScopedDisplayChange>,
     #[props(default)] focus_request: Option<ViewerFocusRequest>,
+    #[props(default)] external_transient: Option<Signal<TransientView>>,
+    #[props(default)] hide_inline_toolbar: bool,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     // Targeted store subscriptions (downward ui-shared -> ui-model only). When
@@ -390,6 +392,8 @@ pub fn Viewport3D(
             edit_mode: case.and_then(|case| case.edit_mode),
             handle_preview: case.and_then(|case| case.handle_preview.clone()),
             focus_request,
+            external_transient,
+            hide_inline_toolbar,
     } }
 }
 
@@ -424,6 +428,7 @@ pub(crate) enum ViewerCanvasContext {
     Case,
     Parts,
     Layout,
+    Pcb,
     Keymap,
     Keycaps,
 }
@@ -440,6 +445,9 @@ impl ViewerCanvasContext {
             Self::Layout => {
                 "Interactive 3D Layout PCB assembly. Click a visible component to select its current Layout part; use the controls to navigate and change display."
             }
+            Self::Pcb => {
+                "Interactive 3D PCB assembly. Click a visible component to select its current PCB part; use the controls to navigate and change display."
+            }
             Self::Keymap => {
                 "Interactive 3D Keymap board preview. Click a visible current-board component or key to select it."
             }
@@ -454,6 +462,7 @@ impl ViewerCanvasContext {
             Self::Parts => "Fit sample",
             Self::Case => "Fit case",
             Self::Layout => "Fit layout",
+            Self::Pcb => "Fit PCB",
             Self::Keymap => "Fit Keymap",
             Self::Keycaps => "Fit Keycaps",
         }
@@ -464,9 +473,19 @@ impl ViewerCanvasContext {
             Self::Parts => "Parts sample",
             Self::Case => "Case",
             Self::Layout => "Layout",
+            Self::Pcb => "PCB",
             Self::Keymap => "Keymap",
             Self::Keycaps => "Keycaps",
         }
+    }
+}
+
+pub(crate) const fn layout_viewer_context(workspace: Workspace) -> ViewerCanvasContext {
+    match workspace {
+        Workspace::Pcb => ViewerCanvasContext::Pcb,
+        Workspace::Keymap => ViewerCanvasContext::Keymap,
+        Workspace::Keycaps => ViewerCanvasContext::Keycaps,
+        _ => ViewerCanvasContext::Layout,
     }
 }
 
@@ -529,11 +548,7 @@ impl ViewportSource {
                         preview.document.revision,
                     ),
                     pointer: Rc::as_ptr(preview) as usize,
-                    context: match workspace() {
-                        Workspace::Keymap => ViewerCanvasContext::Keymap,
-                        Workspace::Keycaps => ViewerCanvasContext::Keycaps,
-                        _ => ViewerCanvasContext::Layout,
-                    },
+                    context: layout_viewer_context(workspace()),
                     cad: None,
                     preview: None,
                     model_rows,
@@ -602,7 +617,7 @@ impl ViewportSource {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
-pub(crate) enum AssemblyView {
+pub enum AssemblyView {
     Assembled,
     Exploded,
     Section,
@@ -610,21 +625,21 @@ pub(crate) enum AssemblyView {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
-pub(crate) enum RenderMode {
+pub enum RenderMode {
     Shaded,
     Wireframe,
     Hybrid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct TransientView {
-    pub(crate) assembly: AssemblyView,
-    pub(crate) mode: RenderMode,
-    pub(crate) explode_amount: f32,
-    pub(crate) section_plane: &'static str,
-    pub(crate) section_position: f32,
-    pub(crate) show_section_plane: bool,
-    pub(crate) show_hidden: bool,
+pub struct TransientView {
+    pub assembly: AssemblyView,
+    pub mode: RenderMode,
+    pub explode_amount: f32,
+    pub section_plane: &'static str,
+    pub section_position: f32,
+    pub show_section_plane: bool,
+    pub show_hidden: bool,
 }
 
 impl Default for TransientView {
@@ -639,6 +654,209 @@ impl Default for TransientView {
             show_hidden: false,
         }
     }
+}
+
+/// Standard 3D camera orientation presets exposed to stage toolbars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraViewPreset {
+    Top,
+    Bottom,
+    Isometric,
+}
+
+impl CameraViewPreset {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Isometric => "isometric",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+            Self::Isometric => "Isometric",
+        }
+    }
+}
+
+/// Camera commands dispatched from `CanvasBottomDock` or the 42px stage toolbar
+/// to the currently mounted 3D viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Viewport3dCommand {
+    Fit,
+    ZoomIn,
+    ZoomOut,
+    OrbitLeft,
+    OrbitRight,
+    View(CameraViewPreset),
+}
+
+pub type Viewport3dDispatch = Rc<dyn Fn(Viewport3dCommand)>;
+
+#[derive(Default)]
+struct Viewport3dBridgeSlot {
+    next_token: u64,
+    active_token: Option<u64>,
+    dispatcher: Option<Viewport3dDispatch>,
+}
+
+/// Context-shareable bridge between the active mounted `<Viewport3D />` and external
+/// controls (`CanvasBottomDock` zoom/fit and workspace 42px stage toolbars).
+#[derive(Clone, Default)]
+pub struct Viewport3dControlBridge {
+    slot: Rc<RefCell<Viewport3dBridgeSlot>>,
+    pub transient: Option<Signal<TransientView>>,
+    active: Option<Signal<bool>>,
+}
+
+impl PartialEq for Viewport3dControlBridge {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.slot, &other.slot) && self.transient == other.transient
+    }
+}
+
+impl Viewport3dControlBridge {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn with_transient(transient: Signal<TransientView>) -> Self {
+        Self {
+            slot: Rc::new(RefCell::new(Viewport3dBridgeSlot::default())),
+            transient: Some(transient),
+            active: None,
+        }
+    }
+
+    /// Register the live 3D camera command dispatcher; returns an ownership token
+    /// used by [`Self::unregister`] so stale unmounts never clear a newer canvas.
+    pub fn register(&self, dispatcher: Viewport3dDispatch) -> u64 {
+        let token = {
+            let mut slot = self.slot.borrow_mut();
+            slot.next_token = slot.next_token.wrapping_add(1).max(1);
+            let token = slot.next_token;
+            slot.active_token = Some(token);
+            slot.dispatcher = Some(dispatcher);
+            token
+        };
+        if let Some(mut active) = self.active
+            && active.try_peek().is_ok_and(|cur| !*cur)
+        {
+            let _ = active.try_write().map(|mut cur| *cur = true);
+        }
+        token
+    }
+
+    /// Unregister the dispatcher only if `token` still owns the active slot.
+    pub fn unregister(&self, token: u64) {
+        let cleared = {
+            let mut slot = self.slot.borrow_mut();
+            if slot.active_token == Some(token) {
+                slot.active_token = None;
+                slot.dispatcher = None;
+                true
+            } else {
+                false
+            }
+        };
+        if cleared
+            && let Some(mut active) = self.active
+            && active.try_peek().is_ok_and(|cur| *cur)
+        {
+            let _ = active.try_write().map(|mut cur| *cur = false);
+        }
+    }
+
+    /// Whether a mounted 3D viewport is currently registered.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        if let Some(active) = self.active {
+            active()
+        } else {
+            self.slot.borrow().dispatcher.is_some()
+        }
+    }
+
+    /// Dispatch a camera command to the active 3D viewport; returns `false` when unmounted.
+    pub fn dispatch(&self, command: Viewport3dCommand) -> bool {
+        let dispatcher = self.slot.borrow().dispatcher.clone();
+        if let Some(dispatch) = dispatcher {
+            dispatch(command);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn fit(&self) -> bool {
+        self.dispatch(Viewport3dCommand::Fit)
+    }
+
+    pub fn zoom_in(&self) -> bool {
+        self.dispatch(Viewport3dCommand::ZoomIn)
+    }
+
+    pub fn zoom_out(&self) -> bool {
+        self.dispatch(Viewport3dCommand::ZoomOut)
+    }
+
+    pub fn orbit_left(&self) -> bool {
+        self.dispatch(Viewport3dCommand::OrbitLeft)
+    }
+
+    pub fn orbit_right(&self) -> bool {
+        self.dispatch(Viewport3dCommand::OrbitRight)
+    }
+
+    pub fn view(&self, preset: CameraViewPreset) -> bool {
+        self.dispatch(Viewport3dCommand::View(preset))
+    }
+
+    #[must_use]
+    pub fn transient_view(&self) -> Option<TransientView> {
+        self.transient.map(|signal| signal())
+    }
+
+    pub fn set_transient_view(&self, view: TransientView) -> bool {
+        let Some(mut signal) = self.transient else {
+            return false;
+        };
+        signal.set(view);
+        true
+    }
+
+    pub fn update_transient_view(&self, update: impl FnOnce(&mut TransientView)) -> bool {
+        let Some(mut signal) = self.transient else {
+            return false;
+        };
+        signal.with_mut(update);
+        true
+    }
+}
+
+/// Allocate a reactive [`Viewport3dControlBridge`] scoped to the calling component.
+pub fn use_viewport_3d_bridge() -> Viewport3dControlBridge {
+    let transient = use_signal(TransientView::default);
+    let active = use_signal(|| false);
+    let slot = use_hook(|| Rc::new(RefCell::new(Viewport3dBridgeSlot::default())));
+    Viewport3dControlBridge {
+        slot,
+        transient: Some(transient),
+        active: Some(active),
+    }
+}
+
+/// Whether the user requested reduced motion via CSS media query.
+#[must_use]
+pub fn prefers_reduced_motion() -> bool {
+    crate::dom::match_media("(prefers-reduced-motion: reduce)")
 }
 
 #[derive(Clone)]
@@ -702,4 +920,98 @@ fn handles_value(handles: &[ViewportHandle]) -> Result<serde_json::Value, String
         ])?);
     }
     Ok(serde_json::Value::Array(values))
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn pcb_canvas_context_metadata_and_mapping() {
+        assert_eq!(
+            layout_viewer_context(Workspace::Pcb),
+            ViewerCanvasContext::Pcb
+        );
+        assert_eq!(
+            layout_viewer_context(Workspace::Layout),
+            ViewerCanvasContext::Layout
+        );
+        assert_eq!(
+            layout_viewer_context(Workspace::Keymap),
+            ViewerCanvasContext::Keymap
+        );
+        assert_eq!(
+            layout_viewer_context(Workspace::Keycaps),
+            ViewerCanvasContext::Keycaps
+        );
+
+        assert_eq!(
+            ViewerCanvasContext::Pcb.accessible_name(),
+            "Interactive 3D PCB assembly. Click a visible component to select its current PCB part; use the controls to navigate and change display."
+        );
+        assert_eq!(ViewerCanvasContext::Pcb.fit_label(), "Fit PCB");
+        assert_eq!(ViewerCanvasContext::Pcb.name(), "PCB");
+    }
+
+    #[test]
+    fn transient_view_and_camera_presets_have_expected_defaults() {
+        let view = TransientView::default();
+        assert_eq!(view.assembly, AssemblyView::Assembled);
+        assert_eq!(view.mode, RenderMode::Hybrid);
+        assert_eq!(view.explode_amount, 1.0);
+        assert_eq!(view.section_plane, "YZ");
+        assert_eq!(view.section_position, 0.0);
+        assert!(view.show_section_plane);
+        assert!(!view.show_hidden);
+
+        assert_eq!(CameraViewPreset::Top.as_str(), "top");
+        assert_eq!(CameraViewPreset::Bottom.as_str(), "bottom");
+        assert_eq!(CameraViewPreset::Isometric.as_str(), "isometric");
+    }
+
+    #[test]
+    fn control_bridge_dispatches_and_guards_stale_unregisters() {
+        let bridge = Viewport3dControlBridge::new();
+        assert!(!bridge.is_active());
+        assert!(!bridge.fit());
+
+        let log_a = Rc::new(RefCell::new(Vec::new()));
+        let token_a = bridge.register({
+            let log = log_a.clone();
+            Rc::new(move |cmd| log.borrow_mut().push(cmd))
+        });
+        assert!(bridge.is_active());
+        assert!(bridge.zoom_in());
+        assert!(bridge.zoom_out());
+        assert!(bridge.fit());
+        assert!(bridge.view(CameraViewPreset::Top));
+        assert_eq!(
+            *log_a.borrow(),
+            vec![
+                Viewport3dCommand::ZoomIn,
+                Viewport3dCommand::ZoomOut,
+                Viewport3dCommand::Fit,
+                Viewport3dCommand::View(CameraViewPreset::Top),
+            ]
+        );
+
+        let log_b = Rc::new(RefCell::new(Vec::new()));
+        let token_b = bridge.register({
+            let log = log_b.clone();
+            Rc::new(move |cmd| log.borrow_mut().push(cmd))
+        });
+        // Stale unregister from A must not clear B's registration.
+        bridge.unregister(token_a);
+        assert!(bridge.is_active());
+        assert!(bridge.view(CameraViewPreset::Isometric));
+        assert_eq!(
+            *log_b.borrow(),
+            vec![Viewport3dCommand::View(CameraViewPreset::Isometric)]
+        );
+
+        bridge.unregister(token_b);
+        assert!(!bridge.is_active());
+        assert!(!bridge.fit());
+    }
 }

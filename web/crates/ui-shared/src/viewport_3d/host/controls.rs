@@ -1,5 +1,6 @@
 use super::{
-    AssemblyView, CaseDisplay, RenderMode, TransientView, ViewerCanvasContext, ViewportHandle,
+    AssemblyView, CameraViewPreset, CaseDisplay, RenderMode, TransientView, ViewerCanvasContext,
+    Viewport3dCommand, ViewportHandle,
 };
 use crate::inspector_fields::{SelectField, ToggleField};
 use crate::ui::{
@@ -45,6 +46,8 @@ pub(crate) fn ViewerChrome(
     camera: EventHandler<CameraAction>,
     select_layer: EventHandler<String>,
     change_display: EventHandler<CaseDisplay>,
+    #[props(default)] hide_inline_toolbar: bool,
+    on_wrapper_mount: EventHandler<MountedEvent>,
     children: Element,
 ) -> Element {
     let edit_groups = overlay
@@ -59,8 +62,9 @@ pub(crate) fn ViewerChrome(
         })
         .map(|(group, _)| group)
         .collect::<Vec<_>>();
+    let has_edit_groups = !edit_groups.is_empty();
     let case_edit_controls = rsx! {
-        if !edit_groups.is_empty() {
+        if has_edit_groups {
             ToggleGroup {
                 aria_label: "Edit mode",
                 pressed: Some(edit_mode().into_iter().collect()),
@@ -157,32 +161,41 @@ pub(crate) fn ViewerChrome(
         }
     });
 
+    let show_toolbar_row = !hide_inline_toolbar
+        || overlay.toolbar_leading.is_some()
+        || has_edit_groups
+        || overlay.toolbar_extra.is_some();
+
     rsx! {
-        div { class: "relative flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden",
+        div { class: "viewport-3d-host gap-1.5",
             style: (!inline).then_some("container-type: size"),
-            div { class: if inline { "relative z-[5] m-3 flex w-max max-w-[calc(100%-24px)] flex-none flex-wrap items-center self-start gap-1 overflow-visible rounded-2xl bg-toolbar p-[5px] shadow-[0_6px_18px_rgb(0_0_0/16%)] [&_[role=group]]:m-0 [&_[role=group]]:flex-none [&_[role=group]]:gap-0.5 [&_[role=group]]:p-0" } else { "relative flex flex-none flex-wrap items-center justify-center gap-1 rounded-md bg-toolbar p-1" },
-                {overlay.toolbar_leading}
-                if inline {
-                    div { class: "static flex flex-wrap items-center gap-0.5 border-0 bg-transparent p-0", role: "group", "aria-label": "Assembly camera",
-                        {camera_button("Fit", "Fit", "Fit model", camera, RendererPageHost::fit)}
-                        for (name, label, action) in CAMERA_VIEWS {
-                            {camera_button(name, name, label, camera, action)}
+            if show_toolbar_row {
+                div { class: if inline { "relative z-[5] m-3 flex w-max max-w-[calc(100%-24px)] flex-none flex-wrap items-center self-start gap-1 overflow-visible rounded-2xl bg-toolbar p-[5px] shadow-[0_6px_18px_rgb(0_0_0/16%)] [&_[role=group]]:m-0 [&_[role=group]]:flex-none [&_[role=group]]:gap-0.5 [&_[role=group]]:p-0" } else { "relative flex flex-none flex-wrap items-center justify-center gap-1 rounded-md bg-toolbar p-1" },
+                    {overlay.toolbar_leading}
+                    if !hide_inline_toolbar && inline {
+                        div { class: "static flex flex-wrap items-center gap-0.5 border-0 bg-transparent p-0", role: "group", "aria-label": "Assembly camera",
+                            {camera_button("Fit", "Fit", "Fit model", camera, RendererPageHost::fit)}
+                            for (name, label, action) in CAMERA_VIEWS {
+                                {camera_button(name, name, label, camera, action)}
+                            }
                         }
+                        {display_mode.clone()}
+                        {inline_hidden_toggle}
+                        if show_assembly_controls { {assembly_view.clone()} }
                     }
-                    {display_mode.clone()}
-                    {inline_hidden_toggle}
-                    if show_assembly_controls { {assembly_view.clone()} }
-                }
-                {case_edit_controls}
-                {overlay.toolbar_extra}
-                if !inline {
-                    {compact_view_controls(context, camera, show_hidden, display_mode, assembly_view, assembly_adjustments.clone())}
+                    {case_edit_controls}
+                    {overlay.toolbar_extra}
+                    if !hide_inline_toolbar && !inline {
+                        {compact_view_controls(context, camera, show_hidden, display_mode, assembly_view, assembly_adjustments.clone())}
+                    }
                 }
             }
-            if inline && show_assembly_controls {
+            if (inline || hide_inline_toolbar) && show_assembly_controls {
                 {assembly_adjustments}
             }
-            div { class: "relative flex min-h-[160px] min-w-0 flex-1 [&>canvas]:h-full [&>canvas]:min-h-0 [&>canvas]:min-w-0 [&>canvas]:w-full [&>canvas]:flex-1 [&>canvas]:border-0",
+            div { class: "viewport-3d-canvas-wrap",
+                "data-reduced-motion": super::prefers_reduced_motion().then_some("true"),
+                onmounted: move |event| on_wrapper_mount.call(event),
                 if let Some(reference) = overlay.selected_reference.as_deref() {
                     div { class: "pointer-events-none absolute bottom-14 left-3 z-[2] max-w-[min(70%,320px)] overflow-hidden truncate rounded-sm border border-border bg-card px-[9px] py-[7px] font-mono text-sm leading-[1.45] text-foreground", "aria-hidden": "true", "{reference}" }
                 }
@@ -357,17 +370,54 @@ fn compact_view_controls(
 
 pub(crate) type CameraAction = fn(&RendererPageHost) -> Result<(), String>;
 
+pub(crate) const fn viewport_command_action(command: Viewport3dCommand) -> CameraAction {
+    match command {
+        Viewport3dCommand::Fit => RendererPageHost::fit,
+        Viewport3dCommand::ZoomIn => |host| host.zoom(0.85),
+        Viewport3dCommand::ZoomOut => |host| host.zoom(1.15),
+        Viewport3dCommand::OrbitLeft => |host| host.orbit(-50.0, 0.0),
+        Viewport3dCommand::OrbitRight => |host| host.orbit(50.0, 0.0),
+        Viewport3dCommand::View(CameraViewPreset::Top) => |host| host.view("top"),
+        Viewport3dCommand::View(CameraViewPreset::Bottom) => |host| host.view("bottom"),
+        Viewport3dCommand::View(CameraViewPreset::Isometric) => |host| host.view("isometric"),
+    }
+}
+
 pub(crate) const CAMERA_VIEWS: [(&str, &str, CameraAction); 3] = [
-    ("Top", "Top view", |host| host.view("top")),
-    ("Bottom", "Bottom view", |host| host.view("bottom")),
-    ("Isometric", "Isometric view", |host| host.view("isometric")),
+    (
+        "Top",
+        "Top view",
+        viewport_command_action(Viewport3dCommand::View(CameraViewPreset::Top)),
+    ),
+    (
+        "Bottom",
+        "Bottom view",
+        viewport_command_action(Viewport3dCommand::View(CameraViewPreset::Bottom)),
+    ),
+    (
+        "Isometric",
+        "Isometric view",
+        viewport_command_action(Viewport3dCommand::View(CameraViewPreset::Isometric)),
+    ),
 ];
 
 const CAMERA_NAVIGATION: [(&str, CameraAction); 4] = [
-    ("Rotate left", |host| host.orbit(-50.0, 0.0)),
-    ("Rotate right", |host| host.orbit(50.0, 0.0)),
-    ("Zoom in", |host| host.zoom(0.85)),
-    ("Zoom out", |host| host.zoom(1.15)),
+    (
+        "Rotate left",
+        viewport_command_action(Viewport3dCommand::OrbitLeft),
+    ),
+    (
+        "Rotate right",
+        viewport_command_action(Viewport3dCommand::OrbitRight),
+    ),
+    (
+        "Zoom in",
+        viewport_command_action(Viewport3dCommand::ZoomIn),
+    ),
+    (
+        "Zoom out",
+        viewport_command_action(Viewport3dCommand::ZoomOut),
+    ),
 ];
 
 const ICON_CONTROL: &str = "max-[960px]:min-h-11 max-[960px]:min-w-11 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5]";

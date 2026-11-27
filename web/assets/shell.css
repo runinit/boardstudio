@@ -10,6 +10,7 @@
 .workspace-stage[data-workspace='case'] .canvas-bottom-dock { position: static; flex: none; padding: 6px 12px 8px; }
 .canvas-bottom-dock[hidden] { display: none; }
 .status-accordion, .canvas-dock-pill { pointer-events: auto; }
+.stage-layer-2d, .stage-layer-3d { position: relative; }
 
 /* Left group: accordion Findings + (Layout-only) Anchor status. */
 .status-accordion { flex: 0 1 auto; min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 2px; height: 34px; padding: 3px 5px; overflow: hidden; background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--theme-shadow-sm); }
