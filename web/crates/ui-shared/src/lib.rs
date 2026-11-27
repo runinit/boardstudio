@@ -54,7 +54,6 @@ pub mod layer_dock;
 pub mod layout_camera;
 pub mod model_asset_import;
 pub mod notifications;
-pub mod object_options;
 pub mod objects_tree;
 pub mod panels;
 pub mod pcb_wiring;

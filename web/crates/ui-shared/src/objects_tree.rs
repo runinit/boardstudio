@@ -3,12 +3,10 @@
 //! Layout-only forms (matrix setup, existing half, add-object popover) stay in
 //! `boardstudio-web-layout` and can pass their optional header/alert elements
 //! into this shared tree.
-use crate::inspector_fields::SelectField;
 use crate::keyboard::stop_space_pan;
 use crate::runtime::Runtime;
 use crate::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
-    button::{Button, ButtonSize, ButtonVariant},
     icons::ChevronDown,
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
 };
@@ -155,6 +153,7 @@ pub fn SharedObjectsTree(
     on_select: EventHandler<TreeSelectRequest>,
     on_navigate: EventHandler<(Scope, String, Option<String>)>,
     on_nudge: EventHandler<TreeNudgeRequest>,
+    #[props(default)] header_action: Option<Element>,
     #[props(default)] top_slot: Option<Element>,
     #[props(default)] placement_error: Option<String>,
     #[props(default)] hide_tree: bool,
@@ -287,35 +286,39 @@ pub fn SharedObjectsTree(
         expanded,
     };
     rsx! {
-        aside { class: "relative flex min-h-0 min-w-0 flex-1 flex-col bg-card [&>header]:hidden", "aria-label": "Objects",
+        aside { class: "objects-tree-pane", "aria-label": "Objects",
             onkeydown: stop_space_pan,
-            header { h2 { "Objects" } }
+            div { class: "objects-tree-header",
+                span { class: "objects-section-title", "Assembly tree" }
+                div { class: "objects-tree-actions",
+                    if !hide_tree {
+                        select {
+                            class: "objects-group-select",
+                            aria_label: "Group objects by",
+                            title: "Group objects by",
+                            value: "{grouping_choice()}",
+                            onchange: move |event: FormEvent| {
+                                let next = event.value() == "part";
+                                by_part.set(next);
+                                store_object_view(next);
+                            },
+                            option { value: "layout", selected: !group_by_part, "By layout" }
+                            option { value: "part", selected: group_by_part, "By part" }
+                        }
+                    }
+                    if let Some(action) = header_action { {action} }
+                }
+            }
             if let Some(top) = top_slot { {top} }
             if let Some(error) = placement_error {
                 Alert { variant: AlertVariant::Destructive, AlertDescription { "{error}" } }
             }
             if !hide_tree {
-                div { class: "border-b border-border px-2.5 py-2",
-                    SelectField {
-                        label: "Group".to_owned(),
-                        value: grouping_choice(),
-                        options: vec![
-                            ("layout".to_owned(), "By layout".to_owned()),
-                            ("part".to_owned(), "By part".to_owned()),
-                        ],
-                        aria_label: "Group objects by",
-                        on_commit: move |choice: String| {
-                            let next = choice == "part";
-                            by_part.set(next);
-                            store_object_view(next);
-                        },
-                    }
-                }
                 div { class: "flex min-h-0 flex-1 flex-col",
                     div {
                         role: "tree",
                         "aria-label": "CAD structure",
-                        class: "grid min-h-0 flex-1 content-start gap-0 overflow-auto overscroll-contain px-0 py-1",
+                        class: "objects-tree-list",
                         for item in items.iter().cloned() {
                             {
                                 let selected = item.context.as_ref().is_some_and(|context| {
@@ -343,8 +346,8 @@ pub fn SharedObjectsTree(
                                 rsx! {
                                     div {
                                         key: "{item.id}",
-                                        class: "flex min-h-10 min-w-0 items-center gap-0.5 pr-2",
-                                        style: "padding-left: {8 + item.level * 14}px",
+                                        class: "objects-tree-row",
+                                        style: "padding-left: {10 + item.level * 14}px",
                                         role: "treeitem",
                                         "aria-labelledby": "{tree_item_id}",
                                         "aria-level": "{item.level + 1}",
@@ -357,16 +360,15 @@ pub fn SharedObjectsTree(
                                                         let toggle_item = toggle_item.clone();
                                                         let d = d_toggle.clone();
                                                         rsx! {
-                                                            Button {
-                                                                attributes,
-                                                                variant: ButtonVariant::Ghost,
+                                                            button {
+                                                                r#type: "button",
                                                                 id: disclosure_id.clone(),
-                                                                class: "min-h-11 min-w-11",
+                                                                class: "objects-tree-disclosure",
                                                                 aria_label: disclosure_label.clone(),
                                                                 aria_expanded: is_expanded,
                                                                 onclick: move |_| toggle_tree(expanded, &d, on_toggle_extra, &toggle_item.id),
-                                                                size: ButtonSize::IconSm,
-                                                                ChevronDown { class: if is_expanded { "size-4" } else { "size-4 -rotate-90" } }
+                                                                ..attributes,
+                                                                ChevronDown { class: if is_expanded { "size-3" } else { "size-3 -rotate-90" } }
                                                             }
                                                         }
                                                     },
@@ -374,12 +376,12 @@ pub fn SharedObjectsTree(
                                                 TooltipContent { "{tooltip_label}" }
                                             }
                                         } else {
-                                            span { class: "grid h-6 min-h-6 w-5 shrink-0 place-items-center border-0 bg-transparent p-0 text-muted-foreground", "aria-hidden": "true" }
+                                            span { class: "objects-tree-spacer", "aria-hidden": "true" }
                                         }
-                                        Button {
-                                            variant: ButtonVariant::Secondary,
+                                        button {
+                                            r#type: "button",
                                             id: "{tree_item_id}",
-                                            class: if selected { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-[9px] rounded-[3px] border-primary bg-selected px-[5px] text-left text-selected-foreground [&_span]:text-selected-foreground" } else { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-[9px] rounded-[3px] border-transparent bg-transparent px-[5px] text-left hover:bg-accent" },
+                                            class: if selected { "objects-tree-item is-selected" } else { "objects-tree-item" },
                                             onclick: move |_| activate_row(&select_item, click_scope.clone(), activate_outline, handlers, &d_click),
                                             onkeydown: move |event: KeyboardEvent| {
                                                 let key = event.data().key().to_string();
@@ -412,12 +414,12 @@ pub fn SharedObjectsTree(
                                                     }
                                                 }
                                             },
-                                            span { class: "block size-[17px] shrink-0 text-muted-foreground [&_svg]:block [&_svg]:size-[17px]", {tree_glyph(item.kind)} }
-                                            span { class: if pcb_workspace { "min-w-0 shrink-0 overflow-visible text-sm font-[650] leading-normal text-foreground" } else { "min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm leading-normal text-foreground" },
+                                            span { class: "objects-tree-glyph", {tree_glyph(item.kind)} }
+                                            span { class: if pcb_workspace { "objects-tree-label font-semibold" } else { "objects-tree-label" },
                                                 "{item.label}"
                                             }
                                             if let Some(detail) = item.detail {
-                                                span { class: "ml-auto min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs text-muted-foreground", "{detail}" }
+                                                span { class: "objects-tree-meta", "{detail}" }
                                             }
                                         }
                                     }
@@ -427,7 +429,7 @@ pub fn SharedObjectsTree(
                     }
                 }
                 if pcb_workspace {
-                    footer { class: "flex shrink-0 flex-col gap-[5px] border-t border-border px-5 py-4 text-xs [&_span]:text-muted-foreground",
+                    footer { class: "flex shrink-0 flex-col gap-[5px] border-t border-border px-4 py-3 text-xs [&_span]:text-muted-foreground",
                         strong { "{pcb_title}" }
                         span { "{board_name} / PCB" }
                         span {

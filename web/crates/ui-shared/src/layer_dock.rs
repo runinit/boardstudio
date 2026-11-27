@@ -36,6 +36,11 @@ pub fn use_docked_layers(content: Element) -> Element {
     }
 }
 
+#[must_use]
+pub fn has_docked_layers() -> bool {
+    try_use_context::<LayerDock>().is_some_and(|LayerDock(slot)| slot.read().is_some())
+}
+
 #[component]
 pub fn LayerDockOutlet() -> Element {
     let LayerDock(slot) = use_context();

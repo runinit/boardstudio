@@ -1,7 +1,6 @@
 use crate::ui::{
     button::{Button, ButtonVariant},
     icons::ChevronDown,
-    popover::{Popover, PopoverContent, PopoverTrigger},
     sidenav::{PanelResizeHandle, ResizeEdge},
     tabs::{Tabs, TabsList, TabsTrigger},
 };
@@ -480,15 +479,10 @@ pub fn ObjectsPanel(
     children: Element,
 ) -> Element {
     let _ = (compact_open, settings);
-    let options = crate::object_options::use_object_options();
     rsx! {
         section { id: "m1-objects-panel", class: "dock-pane", aria_label: "Objects",
             header { class: "dock-heading",
                 h2 { "Objects" }
-                Popover { is_modal: false, class: "dock-options",
-                    PopoverTrigger { aria_label: "Objects options", "Options" }
-                    PopoverContent { aria_label: "Objects panel options", {options} }
-                }
             }
             {header_action}
             div { id: "m1-objects-panel-content", class: "dock-body", {children} }

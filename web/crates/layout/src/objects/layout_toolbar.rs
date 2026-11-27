@@ -9,10 +9,7 @@ pub use boardstudio_web_ui_model::state::{LayoutSnapSettings, TreeCellAnchor};
 use boardstudio_web_ui_shared::{
     dom,
     keyboard::stop_space_pan,
-    ui::{
-        icons::ChevronDown,
-        toggle_group::{ToggleGroup, ToggleItem},
-    },
+    ui::toggle_group::{ToggleGroup, ToggleItem},
 };
 use dioxus::prelude::*;
 use std::collections::HashSet;
@@ -90,8 +87,6 @@ pub struct LayoutToolbarConfig {
     pub on_snap_intent: EventHandler<LayoutSnapIntent>,
     pub has_selection_context: bool,
     pub on_show_relationships: EventHandler<()>,
-    pub on_open_inspector: Option<EventHandler<()>>,
-    pub selection_summary: Option<String>,
     pub view_controls: Option<Element>,
     pub inline: bool,
     pub visible: bool,
@@ -113,8 +108,6 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
         on_snap_intent,
         has_selection_context,
         on_show_relationships,
-        on_open_inspector,
-        selection_summary,
         view_controls,
         inline,
         visible,
@@ -131,22 +124,7 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
     let settings = snap_settings();
     let include_view = view_controls.is_some();
     let contents = match active {
-        Some(Menu::Select) => {
-            let summary = selection_summary.as_deref().unwrap_or("No selection");
-            rsx! {
-                {scope_choices(selection_kind, on_selection_kind)}
-                button {
-                    r#type: "button", class: "layout-toolbar-control",
-                    disabled: on_open_inspector.is_none() && !transform.properties_available,
-                    onclick: move |_| {
-                        close_layout_command_menu(open_menu);
-                        on_open_inspector.unwrap_or(transform.on_show_properties).call(());
-                    },
-                    "Open Inspector"
-                }
-                span { class: "layout-toolbar-note", "{summary}" }
-            }
-        }
+        Some(Menu::Select) => scope_choices(selection_kind, on_selection_kind),
         Some(Menu::Align) => rsx! {
             LayoutAlignToolbar { align, open_menu, show_relationships, has_selection_context, on_show_relationships }
         },
@@ -159,6 +137,17 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
         Some(Menu::View) => view_controls.unwrap_or_else(|| rsx! {}),
         None => rsx! {},
     };
+    let groups: &[Menu] = if include_view {
+        &[
+            Menu::Select,
+            Menu::Align,
+            Menu::Transform,
+            Menu::Snap,
+            Menu::View,
+        ]
+    } else {
+        &[Menu::Select, Menu::Align, Menu::Transform, Menu::Snap]
+    };
     let triggers = if visible {
         rsx! {
             div {
@@ -166,19 +155,21 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
                 id: "m1-layout-command-pill", class: "layout-toolbar-triggers",
                 role: "group", aria_label: command_label,
                 onkeydown: move |event| toolbar_keydown(open_menu, event),
-                for group in [Menu::Select, Menu::Align, Menu::Transform, Menu::Snap, Menu::View] {
-                    if group != Menu::View || include_view {
-                        {
-                            let (label, id) = group.trigger_meta();
-                            let expanded = active == Some(group);
-                            let summary = match group {
-                                Menu::Select => Some(selection_kind.label()),
-                                Menu::Snap => Some(snap_label(settings.snap_fraction)),
-                                _ => None,
-                            };
-                            rsx! {
+                for (index, &group) in groups.iter().enumerate() {
+                    {
+                        let (label, id) = group.trigger_meta();
+                        let expanded = active == Some(group);
+                        let summary = match group {
+                            Menu::Select => Some(selection_kind.label()),
+                            Menu::Snap => Some(snap_label(settings.snap_fraction)),
+                            _ => None,
+                        };
+                        rsx! {
+                            Fragment { key: "{id}",
+                                if index > 0 {
+                                    span { class: "layout-toolbar-sep", "aria-hidden": "true" }
+                                }
                                 button {
-                                    key: "{id}",
                                     id, r#type: "button", class: "layout-toolbar-trigger layout-toolbar-control",
                                     aria_label: label,
                                     "aria-description": summary,
@@ -189,10 +180,17 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
                                         open_menu.set(next);
                                     },
                                     span { "{label}" }
-                                    if let Some(value) = summary {
-                                        small { class: "layout-toolbar-summary", "{value}" }
+                                    svg {
+                                        class: "layout-toolbar-chevron",
+                                        "aria-hidden": "true",
+                                        view_box: "0 0 24 24",
+                                        fill: "none",
+                                        stroke: "currentColor",
+                                        stroke_width: "1.7",
+                                        stroke_linecap: "round",
+                                        stroke_linejoin: "round",
+                                        path { d: "m9 18 6-6-6-6" }
                                     }
-                                    ChevronDown { class: "layout-toolbar-chevron" }
                                 }
                                 if inline && expanded {
                                     div { id: SHELF_ID, class: "pcb-toolbar-lane", role: "group", aria_labelledby: id, {contents.clone()} }
@@ -238,8 +236,6 @@ pub fn LayoutCommandPill(
     on_snap_intent: EventHandler<LayoutSnapIntent>,
     has_selection_context: bool,
     on_show_relationships: EventHandler<()>,
-    #[props(default)] on_open_inspector: Option<EventHandler<()>>,
-    #[props(default)] selection_summary: Option<String>,
     #[props(default)] view_controls: Option<Element>,
     #[props(default)] inline: bool,
     #[props(default = true)] visible: bool,
@@ -257,8 +253,6 @@ pub fn LayoutCommandPill(
         on_snap_intent,
         has_selection_context,
         on_show_relationships,
-        on_open_inspector,
-        selection_summary,
         view_controls,
         inline,
         visible,
@@ -303,17 +297,34 @@ fn scope_choices(
 
 fn selection_icon(kind: LayoutSelectionKind) -> Element {
     use LayoutSelectionKind as K;
-    let p_path = "M7 2v4M13 2v4M7 14v4M13 14v4M2 7h4M2 13h4M14 7h4M14 13h4";
-    let (x, y, w, h, rx, d) = match kind {
-        K::Matrix => ("3", "3", "14", "14", "1", "M3 8h14M3 12h14M8 3v14M12 3v14"),
-        K::Row => ("2", "7", "16", "6", "1", "M7 7v6M13 7v6"),
-        K::Column => ("7", "2", "6", "16", "1", "M7 7h6M7 13h6"),
-        K::Key => ("3", "3", "14", "14", "3", "M6 13h8"),
-        K::Part => ("6", "6", "8", "8", "1", p_path),
-    };
     rsx! {
-        svg { class: "block size-[22px]! shrink-0 fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 20 20", "aria-hidden": "true",
-            rect { x, y, width: w, height: h, rx } path { d }
+        svg {
+            class: "block size-[18px]! shrink-0 fill-none stroke-current stroke-[1.7] [stroke-linecap:round] [stroke-linejoin:round]",
+            view_box: "0 0 24 24",
+            "aria-hidden": "true",
+            match kind {
+                K::Matrix => rsx! {
+                    rect { x: "3", y: "3", width: "7", height: "7", rx: "1" }
+                    rect { x: "14", y: "3", width: "7", height: "7", rx: "1" }
+                    rect { x: "3", y: "14", width: "7", height: "7", rx: "1" }
+                    rect { x: "14", y: "14", width: "7", height: "7", rx: "1" }
+                },
+                K::Row => rsx! {
+                    path { d: "M4 6h16M4 12h16M4 18h16" }
+                },
+                K::Column => rsx! {
+                    path { d: "M6 4v16M12 4v16M18 4v16" }
+                },
+                K::Key => rsx! {
+                    rect { x: "3", y: "5", width: "18", height: "14", rx: "2.5" }
+                    path { d: "M7 10h2M11 10h2M15 10h2M8 14h8" }
+                },
+                K::Part => rsx! {
+                    rect { x: "4", y: "4", width: "16", height: "16", rx: "2" }
+                    circle { cx: "9", cy: "10", r: "1.5" }
+                    path { d: "M12 15h4M8 15h1" }
+                },
+            }
         }
     }
 }

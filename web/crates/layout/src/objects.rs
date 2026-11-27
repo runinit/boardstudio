@@ -265,7 +265,6 @@ pub fn Objects(
     });
 
     let local_add_menu_open = use_signal(|| false);
-    let use_external_add_action = add_object_menu_open.is_some();
     let add_menu_open = add_object_menu_open.unwrap_or(local_add_menu_open);
     let add_menu_owner = (
         snapshot.session_epoch,
@@ -294,7 +293,7 @@ pub fn Objects(
         menu_tag.set((menu_owner.clone(), next));
     });
 
-    let top_slot = if let (
+    let (header_action, top_slot) = if let (
         Some(on_place_component),
         Some(layout_target),
         Some(parts_query),
@@ -305,26 +304,48 @@ pub fn Objects(
         parts_query,
         on_browse_parts,
     ) {
-        Some(rsx! {
-            AddObjectEntry {
-                menu_open: menu_open_effective,
-                set_menu_open,
-                show_trigger: !use_external_add_action,
-                on_select,
-                matrix_setup,
-                matrix_inspector,
-                existing_half,
-                snapshot: AcceptedSource(snapshot.clone()),
-                scope: active_scope.clone(),
-                selected_matrix_action: selected_matrix_action.clone(),
-                on_place_component,
-                layout_target,
-                parts_query,
-                on_browse_parts,
+        let toggle_menu = set_menu_open;
+        let action = rsx! {
+            button {
+                r#type: "button",
+                id: "m1-add-object-trigger",
+                class: "objects-add-btn",
+                aria_label: "Add object",
+                aria_expanded: menu_open_effective,
+                onclick: move |_| toggle_menu.call(!menu_open_effective),
+                svg {
+                    class: "size-[13px] fill-none stroke-current",
+                    "aria-hidden": "true",
+                    view_box: "0 0 24 24",
+                    stroke_width: "2",
+                    stroke_linecap: "round",
+                    path { d: "M12 5v14M5 12h14" }
+                }
+                "Add"
             }
-        })
+        };
+        let slot = (menu_open_effective || existing_half_active).then(|| {
+            rsx! {
+                AddObjectEntry {
+                    menu_open: menu_open_effective,
+                    set_menu_open,
+                    on_select,
+                    matrix_setup,
+                    matrix_inspector,
+                    existing_half,
+                    snapshot: AcceptedSource(snapshot.clone()),
+                    scope: active_scope.clone(),
+                    selected_matrix_action: selected_matrix_action.clone(),
+                    on_place_component,
+                    layout_target,
+                    parts_query,
+                    on_browse_parts,
+                }
+            }
+        });
+        (Some(action), slot)
     } else {
-        None
+        (None, None)
     };
 
     let runtime_select = runtime.clone();
@@ -361,6 +382,7 @@ pub fn Objects(
             on_select: on_shared_select,
             on_navigate,
             on_nudge,
+            header_action,
             top_slot,
             placement_error,
             hide_tree: menu_open_effective || existing_half_active,
@@ -375,7 +397,6 @@ pub fn Objects(
 fn AddObjectEntry(
     menu_open: bool,
     set_menu_open: EventHandler<bool>,
-    show_trigger: bool,
     on_select: EventHandler<TreeSelectRequest>,
     matrix_setup: Option<MatrixSetupController>,
     matrix_inspector: Option<MatrixInspectorHandle>,
@@ -392,7 +413,6 @@ fn AddObjectEntry(
     let mut matrix_actions_open = use_signal(|| true);
     let mut geometry_open = use_signal(|| true);
     let snapshot = snapshot.0;
-    let open_menu = menu_open;
     let matrix_open = matrix_setup
         .as_ref()
         .map(|mount| (mount.can_open, mount.on_open));
@@ -414,122 +434,100 @@ fn AddObjectEntry(
             ))
         });
     rsx! {
-            if show_trigger || open_menu {
-                div { class: if show_trigger { "relative shrink-0 border-b border-border px-2.5 py-2 [&>button]:min-h-[38px] [&>button]:w-full" } else { "relative shrink-0" },
-                    if show_trigger {
-                        Button {
-                            variant: ButtonVariant::Secondary,
-                            button_type: "button",
-                            id: "m1-add-object-trigger",
-                            aria_label: "Add object",
-                            class: "max-[760px]:min-h-control-touch!",
-                            aria_expanded: open_menu,
-                            onclick: move |_| set_menu_open.call(!menu_open),
-
-                            svg {
-                                class: "size-4 fill-none stroke-current stroke-[1.8] [stroke-linecap:round]",
-                                "aria-hidden": "true",
-                                view_box: "0 0 16 16",
-                                path { d: "M8 3v10M3 8h10" }
-                            }
-                            "Add object"
-
-                        }
+    if menu_open {
+        div { class: "relative shrink-0 px-3 pb-3",
+            section {
+                role: "region",
+                aria_label: "Add",
+                class: "relative mt-1 grid max-h-[calc(100dvh-168px)] gap-1.5 overflow-y-auto overscroll-contain bg-card [&_h3]:mb-[5px] [&_h3]:text-xs [&_button]:min-h-9 [&_button]:w-full [&_button]:text-left [&_small]:text-muted-foreground",
+                onkeydown: move |event: KeyboardEvent| {
+                    if event.key() == Key::Escape {
+                        event.prevent_default();
+                        event.stop_propagation();
+                        set_menu_open.call(false);
+                        focus_add_object();
                     }
-                    if open_menu {
-                        section {
-                            role: "region",
-                            aria_label: "Add",
-                            class: "relative mt-3 grid max-h-[calc(100dvh-168px)] gap-1.5 overflow-y-auto overscroll-contain bg-card [&_h3]:mb-[5px] [&_h3]:text-xs [&_button]:min-h-9 [&_button]:w-full [&_button]:text-left [&_small]:text-muted-foreground",
-                            onkeydown: move |event: KeyboardEvent| {
-                                if event.key() == Key::Escape {
-                                    event.prevent_default();
-                                    event.stop_propagation();
-                                    set_menu_open.call(false);
-                                    focus_add_object();
-                                }
-                            },
+                },
 
-                            Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
-    onclick: move |_| { set_menu_open.call(false); focus_add_object(); },
-                                "← Back to objects"
-                             }
-                            if let Some(scope) = scope.as_ref() {
-                                if let Some(board) = snapshot
-                                    .document
-                                    .boards
-                                    .iter()
-                                    .find(|board| board.id == scope.board_id)
-                                {
-                                    strong { class: "text-muted-foreground text-sm font-medium", "Add to {board.name}" }
-                                }
-                            }
-                            AddMenuSection {
-                                heading: "Layouts".to_owned(),
-                                open: layouts_open(),
-                                on_open_change: move |next| layouts_open.set(next),
-
-                                    if existing_half.visible {
-                                        AddMenuEntry {
-                                            label: "Mirror existing half…",
-                                            hint: "Create a linked half from an existing layout",
-                                            enabled: existing_half_open.0,
-                                            on_press: move |_| {
-                                                set_menu_open.call(false);
-                                                existing_half_open.1.call(());
-                                            },
-                                        }
-                                    }
-                                    if let Some((can_open, on_open)) = matrix_open {
-                                        AddMenuEntry {
-                                            label: "Matrix…",
-                                            hint: "Single or mirrored-pair rows, columns & key assemblies",
-                                            enabled: can_open,
-                                            on_press: move |_| {
-                                                set_menu_open.call(false);
-                                                on_open.call(());
-                                            },
-                                        }
-                                    }
-                            }
-                            if let Some((matrix_label, matrix_id, selection, mount)) = matrix_actions
+                Button { variant: ButtonVariant::Secondary,
+                    button_type: "button",
+                    onclick: move |_| { set_menu_open.call(false); focus_add_object(); },
+                    "← Back to objects"
+                }
+                        if let Some(scope) = scope.as_ref() {
+                            if let Some(board) = snapshot
+                                .document
+                                .boards
+                                .iter()
+                                .find(|board| board.id == scope.board_id)
                             {
-                                {
-                                    rsx! {
-                                        AddMenuSection {
-                                            heading: matrix_label,
-                                            open: matrix_actions_open(),
-                                            on_open_change: move |next| matrix_actions_open.set(next),
-                                            for (label, rows) in [("Add row", true), ("Add column", false)] {
-                                                {
-                                                    let selection = selection.clone();
-                                                    let mount = mount.clone();
-                                                    let matrix_id = matrix_id.clone();
-                                                    rsx! {
-                                                        AddMenuEntry {
-                                                            label: label,
-                                                            on_press: move |_| {
-                                                                set_menu_open.call(false);
-                                                                if let Some((scope, matrix_id)) = selection.clone() {
-                                                                    on_select.call(TreeSelectRequest {
-                                                                        scope: scope.clone(),
-                                                                        context: TreeContext::Matrix { matrix_id: matrix_id.clone() },
-                                                                        mode: SelectionMode::Replace,
-                                                                        outline_action: None,
-                                                                    });
-                                                                    publish_layout_target(
-                                                                        &mount.runtime.0,
-                                                                        Some(layout_target),
-                                                                        &scope,
-                                                                        &TreeContext::Matrix { matrix_id },
-                                                                    );
-                                                                }
-                                                                if let Err(message) = mount.grow(&matrix_id, rows) {
-                                                                    mount.runtime.0.report(message);
-                                                                }
-                                                            },
-                                                        }
+                                strong { class: "text-muted-foreground text-sm font-medium", "Add to {board.name}" }
+                            }
+                        }
+                        AddMenuSection {
+                            heading: "Layouts".to_owned(),
+                            open: layouts_open(),
+                            on_open_change: move |next| layouts_open.set(next),
+
+                                if existing_half.visible {
+                                    AddMenuEntry {
+                                        label: "Mirror existing half…",
+                                        hint: "Create a linked half from an existing layout",
+                                        enabled: existing_half_open.0,
+                                        on_press: move |_| {
+                                            set_menu_open.call(false);
+                                            existing_half_open.1.call(());
+                                        },
+                                    }
+                                }
+                                if let Some((can_open, on_open)) = matrix_open {
+                                    AddMenuEntry {
+                                        label: "Matrix…",
+                                        hint: "Single or mirrored-pair rows, columns & key assemblies",
+                                        enabled: can_open,
+                                        on_press: move |_| {
+                                            set_menu_open.call(false);
+                                            on_open.call(());
+                                        },
+                                    }
+                                }
+                        }
+                        if let Some((matrix_label, matrix_id, selection, mount)) = matrix_actions
+                        {
+                            {
+                                rsx! {
+                                    AddMenuSection {
+                                        heading: matrix_label,
+                                        open: matrix_actions_open(),
+                                        on_open_change: move |next| matrix_actions_open.set(next),
+                                        for (label, rows) in [("Add row", true), ("Add column", false)] {
+                                            {
+                                                let selection = selection.clone();
+                                                let mount = mount.clone();
+                                                let matrix_id = matrix_id.clone();
+                                                rsx! {
+                                                    AddMenuEntry {
+                                                        label: label,
+                                                        on_press: move |_| {
+                                                            set_menu_open.call(false);
+                                                            if let Some((scope, matrix_id)) = selection.clone() {
+                                                                on_select.call(TreeSelectRequest {
+                                                                    scope: scope.clone(),
+                                                                    context: TreeContext::Matrix { matrix_id: matrix_id.clone() },
+                                                                    mode: SelectionMode::Replace,
+                                                                    outline_action: None,
+                                                                });
+                                                                publish_layout_target(
+                                                                    &mount.runtime.0,
+                                                                    Some(layout_target),
+                                                                    &scope,
+                                                                    &TreeContext::Matrix { matrix_id },
+                                                                );
+                                                            }
+                                                            if let Err(message) = mount.grow(&matrix_id, rows) {
+                                                                mount.runtime.0.report(message);
+                                                            }
+                                                        },
                                                     }
                                                 }
                                             }
@@ -537,55 +535,55 @@ fn AddObjectEntry(
                                     }
                                 }
                             }
-                            section { "aria-label": "Parts",
-                                super::parts::AddObjectComponentChooser {
-                                    snapshot,
-                                    scope: scope.clone(),
-                                    layout_target,
-                                    query: parts_query,
-                                    on_browse: on_browse_parts,
-                                    on_place: EventHandler::new(move |action| {
-                                        set_menu_open.call(false);
-                                        on_place_component.call(action);
-                                    }),
-                                }
+                        }
+                        section { "aria-label": "Parts",
+                            super::parts::AddObjectComponentChooser {
+                                snapshot,
+                                scope: scope.clone(),
+                                layout_target,
+                                query: parts_query,
+                                on_browse: on_browse_parts,
+                                on_place: EventHandler::new(move |action| {
+                                    set_menu_open.call(false);
+                                    on_place_component.call(action);
+                                }),
                             }
-                            if let Some(scope) = scope.as_ref() {
-                                AddMenuSection {
-                                    heading: "Board geometry".to_owned(),
-                                    open: geometry_open(),
-                                    on_open_change: move |next| geometry_open.set(next),
-                                    AddMenuEntry {
-                                        label: "Board outline…",
-                                        on_press: {
-                                            let scope = scope.clone();
-                                            move |_| {
-                                                set_menu_open.call(false);
-                                                on_select.call(TreeSelectRequest {
-                                                    scope: scope.clone(),
-                                                    context: TreeContext::Outline {
-                                                        board_id: scope.board_id.clone(),
-                                                    },
-                                                    mode: SelectionMode::Replace,
-                                                    outline_action: None,
-                                                });
-                                            }
-                                        },
-                                    }
+                        }
+                        if let Some(scope) = scope.as_ref() {
+                            AddMenuSection {
+                                heading: "Board geometry".to_owned(),
+                                open: geometry_open(),
+                                on_open_change: move |next| geometry_open.set(next),
+                                AddMenuEntry {
+                                    label: "Board outline…",
+                                    on_press: {
+                                        let scope = scope.clone();
+                                        move |_| {
+                                            set_menu_open.call(false);
+                                            on_select.call(TreeSelectRequest {
+                                                scope: scope.clone(),
+                                                context: TreeContext::Outline {
+                                                    board_id: scope.board_id.clone(),
+                                                },
+                                                mode: SelectionMode::Replace,
+                                                outline_action: None,
+                                            });
+                                        }
+                                    },
                                 }
                             }
                         }
                     }
                 }
-            }
-            if let Some(projection) = existing_half.projection.clone() {
-                ExistingHalfSetup {
-                    projection,
-                    on_cancel: existing_half.on_cancel,
-                    on_create: existing_half.on_create,
-                }
+        }
+        if let Some(projection) = existing_half.projection.clone() {
+            ExistingHalfSetup {
+                projection,
+                on_cancel: existing_half.on_cancel,
+                on_create: existing_half.on_create,
             }
         }
+    }
 }
 
 /// One Add-menu collapsible section: identical trigger/content chrome; only the

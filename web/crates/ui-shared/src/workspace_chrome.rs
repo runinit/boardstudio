@@ -4,7 +4,7 @@
 //! providers with named child elements (`objects`, `inspector`, `toolbar`,
 //! `canvas`, `layers`, `status`, plus optional header/overlay slots).
 use crate::findings_inspector::{FindingNavigator, LayoutFindingsInspector};
-use crate::layer_dock::LayerDockOutlet;
+use crate::layer_dock::{LayerDockOutlet, has_docked_layers};
 use crate::panels::{DockLayout, InspectorPanel, ObjectsPanel, WorkspacePanelSettings};
 use boardstudio_web_ui_model::{
     Workspace,
@@ -105,9 +105,11 @@ pub fn WorkspaceChrome(
                 div { class: "min-h-0 min-w-0 flex-[1_1_auto] overflow-x-hidden overflow-y-auto",
                     {objects}
                 }
-                div { class: "relative mt-auto min-w-0 flex-none border-t border-border max-[760px]:[&_button]:min-h-control-touch [&>[data-slot=collapsible]]:overflow-visible [&_[id=m1-layers-list]]:absolute [&_[id=m1-layers-list]]:bottom-full [&_[id=m1-layers-list]]:left-0 [&_[id=m1-layers-list]]:z-30 [&_[id=m1-layers-list]]:w-full [&_[id=m1-layers-list]]:max-h-[min(65vh,520px)] [&_[id=m1-layers-list]]:overflow-auto [&_[id=m1-layers-list]]:rounded-t-xl [&_[id=m1-layers-list]]:border [&_[id=m1-layers-list]]:border-border-strong [&_[id=m1-layers-list]]:bg-card [&_[id=m1-layers-list]]:p-3",
-                    {layers}
-                    LayerDockOutlet {}
+                if layers.is_some() || has_docked_layers() {
+                    div { class: "relative mt-auto min-w-0 flex-none border-t border-border max-[760px]:[&_button]:min-h-control-touch [&>[data-slot=collapsible]]:overflow-visible [&_[id=m1-layers-list]]:absolute [&_[id=m1-layers-list]]:bottom-full [&_[id=m1-layers-list]]:left-0 [&_[id=m1-layers-list]]:z-30 [&_[id=m1-layers-list]]:w-full [&_[id=m1-layers-list]]:max-h-[min(65vh,520px)] [&_[id=m1-layers-list]]:overflow-auto [&_[id=m1-layers-list]]:rounded-t-xl [&_[id=m1-layers-list]]:border [&_[id=m1-layers-list]]:border-border-strong [&_[id=m1-layers-list]]:bg-card [&_[id=m1-layers-list]]:p-3",
+                        {layers}
+                        LayerDockOutlet {}
+                    }
                 }
                 {objects_footer}
             }

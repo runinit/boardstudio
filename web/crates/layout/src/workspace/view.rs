@@ -52,7 +52,6 @@ use boardstudio_web_ui_model::{
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
-    canvas_layers::{CanvasLayers, layout_groups},
     canvas_navigation::CanvasNavigationState,
     canvas_status_footer::{AnchorStatus, CanvasBottomDock, StatusFooter},
     canvas_surface::{SceneBounds, WorkspaceCanvasInput, use_workspace_canvas},
@@ -358,12 +357,6 @@ fn LayoutWorkspaceBody(
     };
     let ctx = Rc::new(ctx);
     let inspector_data = LayoutInspectorData(ctx.clone());
-    let selection_summary = ctx.context_summary.as_ref().map(|summary| {
-        summary.detail.as_ref().map_or_else(
-            || summary.title.clone(),
-            |detail| format!("{} · {detail}", summary.title),
-        )
-    });
     let has_selection_context =
         bundle.matrix_transform_inspector.is_active() || ctx.component_inspector.is_some();
 
@@ -374,8 +367,6 @@ fn LayoutWorkspaceBody(
         }
     };
     let inspector = rsx! { LayoutInspector { data: inspector_data } };
-    let objects_header_action = add_object_header_action(layout_state.add_object_menu_open());
-    let layers = Some(canvas_layers());
     let canvas_overlay = rsx! {
         objects::AddMatrixSurface {
             matrix_setup: bundle.matrix_setup.clone(),
@@ -391,7 +382,6 @@ fn LayoutWorkspaceBody(
             open_menu: layout_state.command_menu(),
             selection_kind: layout_state.selection_kind()(),
             snap_settings: layout_state.snap_settings().into(),
-            selection_summary,
             transform: ctx.transform.clone(),
             align: ctx.layout_align.clone(),
             view_controls: Some(
@@ -402,7 +392,6 @@ fn LayoutWorkspaceBody(
             has_selection_context,
             show_relationships: true,
             on_show_relationships: ctx.on_open_inspector,
-            on_open_inspector: Some(ctx.on_open_inspector),
             inline: false,
             visible: !guide.active,
         });
@@ -410,8 +399,6 @@ fn LayoutWorkspaceBody(
         WorkspaceChrome {
             workspace: Workspace::Layout,
             objects: Some(objects),
-            objects_header_action: Some(objects_header_action),
-            layers,
             inspector: Some(inspector),
             toolbar: Some(toolbar_triggers),
             toolbar_shelf,
@@ -420,31 +407,6 @@ fn LayoutWorkspaceBody(
             canvas_overlay: Some(canvas_overlay),
             status: Some(dock),
             guide,
-        }
-    }
-}
-
-fn add_object_header_action(mut menu_open: Signal<bool>) -> Element {
-    let open = menu_open();
-    rsx! {
-        div { class: "relative flex-none border-b border-border px-2.5 py-2 [&>button]:min-h-[38px] [&>button]:w-full",
-            Button {
-                variant: ButtonVariant::Secondary,
-                button_type: "button",
-                id: "m1-add-object-trigger",
-                aria_label: "Add object",
-                class: "max-[760px]:min-h-control-touch!",
-                onkeydown: stop_space_pan,
-                aria_expanded: open,
-                onclick: move |_| menu_open.set(!menu_open()),
-                svg {
-                    class: "size-4 fill-none stroke-current [stroke-linecap:round] [stroke-width:1.8]",
-                    "aria-hidden": "true",
-                    view_box: "0 0 16 16",
-                    path { d: "M8 3v10M3 8h10" }
-                }
-                "Add object"
-            }
         }
     }
 }
@@ -1231,18 +1193,6 @@ fn build_layout_keyboard_handlers(
     (keyboard, key_up)
 }
 
-fn canvas_layers() -> Element {
-    rsx! {
-        CanvasLayers {
-            initially_open: false,
-            trigger_label: "Canvas visibility".to_owned(),
-            trigger_id: String::from("m1-layers-trigger"),
-            list_id: String::from("m1-layers-list"),
-            groups: layout_groups(),
-        }
-    }
-}
-
 /// The canvas anchor readout behind a badge label: what the selection is
 /// placed from, in the persistent bottom-left pill.
 pub(crate) fn anchor_readout_text(label: &str) -> String {
@@ -1385,7 +1335,8 @@ mod stage_chrome_tests {
         let anchor = use_signal(|| None::<Scope>);
         use_context_provider(|| SelectionAdapter::new(context, anchor));
         use_layout_runtime_providers();
-        rsx! { LayoutWorkspace {} }
+        let on_browse_parts = use_callback(|()| {});
+        rsx! { LayoutWorkspace { on_browse_parts: Some(on_browse_parts) } }
     }
 
     #[test]
@@ -1404,7 +1355,6 @@ mod stage_chrome_tests {
                 "m1-layout-transform-trigger",
                 "m1-layout-snap-trigger",
                 "m1-layout-view-trigger",
-                "m1-layers-trigger",
                 "Anchor: SW1 origin",
             ] {
                 assert!(

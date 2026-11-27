@@ -454,6 +454,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                         ToggleGroup {
                             aria_label: "View mode",
                             class: "view-seg",
+                            horizontal: true,
                             pressed: Some(if view_3d { [1].into_iter().collect() } else { [0].into_iter().collect() }),
                             on_pressed_change: move |next: HashSet<usize>| {
                                 if let Some(handler) = &on_view_mode {
@@ -464,8 +465,8 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                                     }
                                 }
                             },
-                            ToggleItem { index: 0usize, "2D" }
-                            ToggleItem { index: 1usize, "3D" }
+                            ToggleItem { index: 0usize, title: "2D view", "2D" }
+                            ToggleItem { index: 1usize, title: "3D view", "3D" }
                         }
                     }
                     if on_zoom_out.is_some() || on_zoom_in.is_some() {
@@ -477,6 +478,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                                 class: "dock-ctrl",
                                 r#type: "button",
                                 aria_label: "Zoom out",
+                                title: "Zoom out",
                                 disabled: zoom_disabled,
                                 onkeydown: crate::keyboard::stop_space_pan,
                                 onclick: move |_| zoom_out.call(()),
@@ -489,6 +491,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                                     class: "dock-ctrl dock-zoom-reset",
                                     r#type: "button",
                                     aria_label: "Reset zoom",
+                                    title: "Reset zoom",
                                     onkeydown: crate::keyboard::stop_space_pan,
                                     onclick: move |_| zoom_reset.call(()),
                                     ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
@@ -502,6 +505,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                                 class: "dock-ctrl",
                                 r#type: "button",
                                 aria_label: "Zoom in",
+                                title: "Zoom in",
                                 disabled: zoom_disabled,
                                 onkeydown: crate::keyboard::stop_space_pan,
                                 onclick: move |_| zoom_in.call(()),
@@ -518,11 +522,12 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                                 class: "dock-ctrl",
                                 r#type: "button",
                                 aria_label: "Fit board",
+                                title: "Fit board",
                                 disabled: fit_board_disabled,
                                 onkeydown: crate::keyboard::stop_space_pan,
                                 onclick: move |_| fit_board.call(()),
-                                svg { class: "dock-icon", view_box: "0 0 16 16", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                                    path { d: "M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" }
+                                svg { class: "dock-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                                    path { d: "M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3m13 5h3a2 2 0 0 0 2-2v-3" }
                                 }
                                 span { class: "ctrl-label", "Fit" }
                             }
@@ -532,14 +537,14 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                                 class: "dock-ctrl",
                                 r#type: "button",
                                 aria_label: "Fit selection",
+                                title: "Fit selection",
                                 disabled: !props.selection_available,
                                 onkeydown: crate::keyboard::stop_space_pan,
                                 onclick: move |_| fit_selection.call(()),
-                                svg { class: "dock-icon", view_box: "0 0 16 16", fill: "none", stroke: "currentColor", stroke_width: "1.5", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
-                                    rect { x: "4", y: "4", width: "8", height: "8", rx: "1", stroke_dasharray: "2.5 2" }
-                                    circle { cx: "8", cy: "8", r: "1.25", fill: "currentColor", stroke: "none" }
+                                svg { class: "dock-icon", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.7", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                                    circle { cx: "12", cy: "12", r: "7" }
+                                    path { d: "M12 2v3m0 14v3M2 12h3m14 0h3" }
                                 }
-                                span { class: "ctrl-label", "Fit selection" }
                             }
                         }
                     }

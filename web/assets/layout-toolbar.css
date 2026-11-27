@@ -59,14 +59,18 @@
   flex: none;
   gap: 5px;
   box-sizing: border-box;
+  height: 30px;
   min-height: 30px;
   padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: calc(var(--radius) - 2px);
+  border-radius: 6px;
   background: transparent;
   color: var(--foreground);
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
+  box-shadow: none;
 }
 
 .layout-toolbar-control:is(button, select):enabled {
@@ -89,26 +93,29 @@
 }
 
 .layout-toolbar-trigger {
+  height: 28px;
+  min-height: 28px;
   font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--muted-foreground);
 }
 
-.layout-toolbar-summary {
-  padding: 2px 4px;
-  border-radius: 4px;
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 11px;
-  font-weight: 500;
+.layout-toolbar-sep {
+  width: 1px;
+  height: 18px;
+  flex: 0 0 auto;
+  margin: 0 2px;
+  background: var(--toolbar-border);
 }
 
 .layout-toolbar-chevron {
   width: 13px;
   height: 13px;
+  flex: none;
 }
 
 .layout-toolbar-trigger[aria-expanded='true'] .layout-toolbar-chevron {
-  transform: rotate(180deg);
+  transform: rotate(90deg);
 }
 
 .layout-toolbar-note,

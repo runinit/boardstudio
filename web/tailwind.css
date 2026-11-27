@@ -2,6 +2,7 @@
 @import "./assets/layout-toolbar.css";
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
+@import "./assets/shell.css";
 @import "./assets/docks.css";
 
 @source "./src/**/*.rs";

@@ -13,7 +13,7 @@
 
 /* Left group: accordion Findings + (Layout-only) Anchor status. */
 .status-accordion { flex: 0 1 auto; min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 2px; height: 34px; padding: 3px 5px; overflow: hidden; background: var(--card); background: color-mix(in srgb, var(--card) 94%, transparent); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--theme-shadow-sm); }
-.status-trigger { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--foreground); font-size: 11.5px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; }
+.status-trigger { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; height: 26px; min-height: 26px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--foreground); font-size: 11.5px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; }
 .status-trigger:hover, .status-trigger[aria-expanded='true'] { background: var(--selected); color: var(--selected-foreground); }
 .status-trigger:focus-visible, .status-lane-inner .status-link:focus-visible, .canvas-dock-pill .dock-ctrl:focus-visible, .canvas-dock-pill [data-slot='toggle-group-item']:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .status-trigger .chevron { width: 12px; height: 12px; flex: none; color: var(--muted-foreground); transition: transform 220ms cubic-bezier(.22,1,.36,1); }
@@ -30,17 +30,17 @@
 .status-lane-inner { min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 4px; overflow: hidden; white-space: nowrap; font-size: 11.5px; color: var(--muted-foreground); }
 .status-lane-inner > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .status-lane-inner .anchor-readout { color: var(--geometry-part); font-weight: 500; font-variant-numeric: tabular-nums; }
-.status-link { flex: 0 0 auto; height: 22px; padding: 0 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--muted); color: var(--foreground); font-size: 11px; font-weight: 600; cursor: pointer; }
+.status-link { flex: 0 0 auto; height: 22px; min-height: 22px; padding: 0 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--muted); color: var(--foreground); font-size: 11px; font-weight: 600; cursor: pointer; }
 .status-link:hover { background: var(--selected); color: var(--selected-foreground); border-color: var(--selected-foreground); }
 .canvas-dock-snap { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; color: var(--muted-foreground); font-size: 11.5px; }
 
 /* Right group: single coordinated 2D|3D + Zoom + Fit pill. */
-.canvas-dock-pill { display: inline-flex; align-items: center; gap: 2px; min-height: 34px; max-width: 100%; padding: 3px 5px; background: var(--card); background: color-mix(in srgb, var(--card) 94%, transparent); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--theme-shadow-sm); }
-.canvas-dock-pill .view-seg { display: inline-flex; align-items: center; gap: 2px; background: var(--muted); padding: 2px; border-radius: 7px; }
-.canvas-dock-pill .view-seg [data-slot='toggle-group-item'] { height: 24px; min-height: 24px; min-width: 30px; padding: 0 8px; border-radius: 5px; background: transparent; color: var(--muted-foreground); font-size: 11.5px; font-weight: 600; }
+.canvas-dock-pill { display: inline-flex; align-items: center; gap: 2px; height: 34px; min-height: 34px; max-width: 100%; padding: 3px 5px; background: var(--card); background: color-mix(in srgb, var(--card) 94%, transparent); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--theme-shadow-sm); }
+.canvas-dock-pill .view-seg { display: inline-flex; flex-direction: row; align-items: center; gap: 2px; background: var(--muted); padding: 2px; border: 0; border-radius: 7px; }
+.canvas-dock-pill .view-seg [data-slot='toggle-group-item'] { height: 24px; min-height: 24px; min-width: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-foreground); font-size: 11.5px; font-weight: 600; line-height: 1; box-shadow: none; }
 .canvas-dock-pill .view-seg [data-slot='toggle-group-item']:hover { background: var(--selected); color: var(--selected-foreground); }
 .canvas-dock-pill .view-seg [data-slot='toggle-group-item'][aria-pressed='true'], .canvas-dock-pill .view-seg [data-slot='toggle-group-item'][data-state='on'] { background: var(--card); color: var(--selected-foreground); box-shadow: var(--theme-shadow-sm); }
-.canvas-dock-pill .dock-ctrl { min-width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--foreground); font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; }
+.canvas-dock-pill .dock-ctrl { min-width: 26px; height: 26px; min-height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--foreground); font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; }
 .canvas-dock-pill .dock-ctrl:hover:not(:disabled) { background: var(--selected); color: var(--selected-foreground); }
 .canvas-dock-pill .dock-ctrl:disabled { opacity: .35; cursor: default; }
 .canvas-dock-pill .dock-icon { width: 14px; height: 14px; flex: none; }
