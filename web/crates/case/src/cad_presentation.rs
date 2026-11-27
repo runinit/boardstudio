@@ -10,9 +10,13 @@ use boardstudio_web_ui_shared::ui::{
     checkbox::{Checkbox, CheckboxState},
     collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     field::FieldLabel,
+    toggle_group::{ToggleGroup, ToggleItem},
+};
+use boardstudio_web_ui_shared::viewport_3d::{
+    AssemblyView, CameraViewPreset, RenderMode, Viewport3dControlBridge,
 };
 use dioxus::prelude::*;
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 use crate::case_generation_lifecycle::{
     AutomaticCaseGeneration, CaseGenerationOwner, CaseGeometryStatus, case_generation_title,
@@ -215,14 +219,15 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     })
 }
 
-/// Compact single-row Case generation/export controls for the stationary 42px
-/// stage toolbar. Shares [`CaseActions`] with [`CasePanel`]; the
-/// automatic-generation effect stays solely in `CasePanel`.
+/// Compact single-row Case generation, assembly display, camera preset, and
+/// export controls for the stationary 42px stage toolbar. Shares [`CaseActions`]
+/// with [`CasePanel`]; the automatic-generation effect stays solely in `CasePanel`.
 #[component]
 pub fn CaseToolbar() -> Element {
     let Some(actions) = use_case_actions(None) else {
         return rsx! {};
     };
+    let bridge = try_use_context::<Viewport3dControlBridge>();
     let live_preview_id = format!("case-live-preview-{}", dioxus::core::current_scope_id().0);
     let on_toggle = actions.on_toggle_live_preview;
     let on_generate = actions.on_generate;
@@ -233,8 +238,124 @@ pub fn CaseToolbar() -> Element {
     } else {
         CheckboxState::Unchecked
     };
+    let has_generated_bodies = actions
+        .current_scene
+        .as_ref()
+        .is_some_and(|scene| scene.result.bodies.iter().any(|body| body.id != "pcb"));
+    let transient = bridge
+        .as_ref()
+        .and_then(Viewport3dControlBridge::transient_view);
+    let camera_active = bridge
+        .as_ref()
+        .is_some_and(Viewport3dControlBridge::is_active);
     rsx! {
         div { class: "flex min-w-0 flex-1 flex-nowrap items-center gap-2", "data-workspace-toolbar": "case",
+            if let (Some(bridge), Some(view)) = (bridge.clone(), transient) {
+                if has_generated_bodies {
+                    {
+                        let bridge_assembly = bridge.clone();
+                        let assembly_index = match view.assembly {
+                            AssemblyView::Assembled => 0usize,
+                            AssemblyView::Exploded => 1usize,
+                            AssemblyView::Section => 2usize,
+                        };
+                        rsx! {
+                            ToggleGroup {
+                                aria_label: "Mechanical assembly view",
+                                horizontal: true,
+                                pressed: Some([assembly_index].into_iter().collect()),
+                                on_pressed_change: move |next: HashSet<usize>| {
+                                    let chosen = if next.contains(&1) {
+                                        Some(AssemblyView::Exploded)
+                                    } else if next.contains(&2) {
+                                        Some(AssemblyView::Section)
+                                    } else if next.contains(&0) {
+                                        Some(AssemblyView::Assembled)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(assembly) = chosen {
+                                        bridge_assembly.update_transient_view(|state| state.assembly = assembly);
+                                    }
+                                },
+                                ToggleItem { index: 0usize, aria_label: "Assembled", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Assembled" }
+                                ToggleItem { index: 1usize, aria_label: "Exploded", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Exploded" }
+                                ToggleItem { index: 2usize, aria_label: "Section", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Section" }
+                            }
+                        }
+                    }
+                }
+                {
+                    let bridge_mode = bridge.clone();
+                    let mode_index = match view.mode {
+                        RenderMode::Shaded => 0usize,
+                        RenderMode::Wireframe => 1usize,
+                        RenderMode::Hybrid => 2usize,
+                    };
+                    rsx! {
+                        ToggleGroup {
+                            aria_label: "Display mode",
+                            horizontal: true,
+                            pressed: Some([mode_index].into_iter().collect()),
+                            on_pressed_change: move |next: HashSet<usize>| {
+                                let chosen = if next.contains(&0) {
+                                    Some(RenderMode::Shaded)
+                                } else if next.contains(&1) {
+                                    Some(RenderMode::Wireframe)
+                                } else if next.contains(&2) {
+                                    Some(RenderMode::Hybrid)
+                                } else {
+                                    None
+                                };
+                                if let Some(mode) = chosen {
+                                    bridge_mode.update_transient_view(|state| state.mode = mode);
+                                }
+                            },
+                            ToggleItem { index: 0usize, aria_label: "Shaded", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Shaded" }
+                            ToggleItem { index: 1usize, aria_label: "Wireframe", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Wireframe" }
+                            ToggleItem { index: 2usize, aria_label: "Hybrid", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Hybrid" }
+                        }
+                    }
+                }
+                {
+                    let bridge_hidden = bridge.clone();
+                    rsx! {
+                        ToggleGroup {
+                            aria_label: "Hidden lines",
+                            horizontal: true,
+                            pressed: Some(if view.show_hidden { [0usize].into_iter().collect() } else { HashSet::new() }),
+                            on_pressed_change: move |next: HashSet<usize>| {
+                                let show_hidden = next.contains(&0);
+                                bridge_hidden.update_transient_view(|state| state.show_hidden = show_hidden);
+                            },
+                            ToggleItem { index: 0usize, aria_label: "Show hidden lines", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Hidden" }
+                        }
+                    }
+                }
+                div { class: "flex flex-none flex-nowrap items-center gap-1", role: "group", "aria-label": "Assembly camera",
+                    for (preset, short) in [
+                        (CameraViewPreset::Isometric, "Iso"),
+                        (CameraViewPreset::Top, "Top"),
+                        (CameraViewPreset::Bottom, "Bottom"),
+                    ] {
+                        {
+                            let bridge_cam = bridge.clone();
+                            rsx! {
+                                Button {
+                                    key: "{preset.as_str()}",
+                                    variant: ButtonVariant::Ghost,
+                                    button_type: "button",
+                                    aria_label: preset.label(),
+                                    class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11",
+                                    disabled: !camera_active,
+                                    onclick: move |_| { let _ = bridge_cam.view(preset); },
+                                    "{short}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             FieldLabel { class: "mx-1.5 flex flex-none items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground [@media(pointer:coarse)]:min-h-11", html_for: live_preview_id.clone(),
                 Checkbox {
                     id: live_preview_id.clone(),
@@ -418,7 +539,10 @@ pub(crate) fn case_dock_view_mode() -> Option<bool> {
 /// Case's stage layer identity, as `(id, data-stage-mode)`: always the 3D
 /// layer. Case never renders a `#stage-2d` branch.
 pub(crate) fn case_stage_layer_attrs() -> (&'static str, &'static str) {
-    ("stage-3d", "3d")
+    let attrs = boardstudio_web_ui_shared::canvas_surface::stage_layer_attrs(
+        boardstudio_web_ui_shared::canvas_surface::StageMode::Mode3D,
+    );
+    (attrs.id, attrs.data_stage_mode)
 }
 
 #[cfg(test)]

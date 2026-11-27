@@ -36,11 +36,10 @@ pub(crate) fn should_reset_preview_mode(
 /// Stage-layer identity for the mutually-exclusive 2D/3D branches, as
 /// `(id, data-stage-mode)`. The two branches never share an id.
 pub(crate) fn stage_layer_attrs(show_3d: bool) -> (&'static str, &'static str) {
-    if show_3d {
-        ("stage-3d", "3d")
-    } else {
-        ("stage-2d", "2d")
-    }
+    let attrs = boardstudio_web_ui_shared::canvas_surface::stage_layer_attrs(
+        boardstudio_web_ui_shared::canvas_surface::StageMode::from_assembly_3d(show_3d),
+    );
+    (attrs.id, attrs.data_stage_mode)
 }
 
 /// The dock offers the `2D | 3D` switch for footprint/assembly previews. A

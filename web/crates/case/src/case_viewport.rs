@@ -490,6 +490,9 @@ pub(crate) fn CaseViewport(
     // keycap feedback and collision findings stay non-overlapping siblings
     // below it inside `section[aria-label="Case assembly"]`.
     let (stage_id, stage_mode) = crate::cad_presentation::case_stage_layer_attrs();
+    let hide_inline_toolbar =
+        try_use_context::<boardstudio_web_ui_shared::viewport_3d::Viewport3dControlBridge>()
+            .is_some();
     rsx! {
         div { id: "{stage_id}", class: "stage-layer stage-layer-3d flex min-h-0 min-w-0 flex-1 flex-col", "data-stage-mode": "{stage_mode}",
             Viewport3D {
@@ -514,6 +517,7 @@ pub(crate) fn CaseViewport(
                 on_signal,
                 on_display_change,
                 focus_request,
+                hide_inline_toolbar,
             }
         }
         {keycaps_feedback}

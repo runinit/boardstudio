@@ -120,19 +120,20 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
             let Some(next) = size else {
                 return;
             };
-            if !has_valid_viewport_size(next) {
-                return;
-            }
             let previous = *settled_size.borrow();
             if previous == Some(next) {
                 return;
             }
             *settled_size.borrow_mut() = Some(next);
+            if !has_valid_viewport_size(next) {
+                return;
+            }
             let Some(host) = host.borrow().clone() else {
                 return;
             };
-            // First valid layout after a 0x0/1x1 mount must re-fit so camera framing
-            // uses the real viewport aspect; later container resizes preserve orbit/zoom.
+            // First valid layout at mount time is already fitted by `mount_with_meshes`;
+            // recovering from a 0x0/1x1 mount must re-fit so camera framing uses the real
+            // viewport aspect; later container resizes preserve orbit/zoom.
             if previous.is_none() {
                 return;
             }

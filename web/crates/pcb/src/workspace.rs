@@ -318,42 +318,6 @@ fn PcbInspector(selected: bool, children: Element) -> Element {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
-
-    #[test]
-    fn pcb_mode_switch_removes_and_restores_layer_controls_with_the_svg_stage() {
-        fn fixture() -> Element {
-            let pick = use_callback(|_: String| {});
-            for (assembly_3d, mode, id) in [
-                (false, "2d", "stage-2d"),
-                (true, "3d", "stage-3d"),
-                (false, "2d", "stage-2d"),
-            ] {
-                let (stage, layers) = pcb_stage(assembly_3d, pick, || {
-                    assert!(!assembly_3d, "3D must skip the SVG and PCB layer controls");
-                    (rsx! { svg {} }, rsx! { button {} })
-                });
-                assert_eq!(layers.is_some(), !assembly_3d);
-                let stage = stage.expect("stage");
-                let [TemplateNode::Element { attrs, .. }] = stage.template.roots else {
-                    panic!("expected one stage container");
-                };
-                for (name, value) in [("id", id), ("data-stage-mode", mode)] {
-                    assert!(attrs.iter().any(|attr| matches!(
-                        attr,
-                        TemplateAttribute::Static { name: n, value: v, .. } if *n == name && *v == value
-                    )));
-                }
-            }
-            rsx! {}
-        }
-        VirtualDom::new(fixture).rebuild_in_place();
-    }
-}
-
 pub fn pcb_source(
     store: AppStore,
     model: &ReadModel,
@@ -410,4 +374,40 @@ fn on_pcb_wiring_edit_board_handler(
         }
         selection::clear_selection(&runtime, &adapter);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
+
+    #[test]
+    fn pcb_mode_switch_removes_and_restores_layer_controls_with_the_svg_stage() {
+        fn fixture() -> Element {
+            let pick = use_callback(|_: String| {});
+            for (assembly_3d, mode, id) in [
+                (false, "2d", "stage-2d"),
+                (true, "3d", "stage-3d"),
+                (false, "2d", "stage-2d"),
+            ] {
+                let (stage, layers) = pcb_stage(assembly_3d, pick, || {
+                    assert!(!assembly_3d, "3D must skip the SVG and PCB layer controls");
+                    (rsx! { svg {} }, rsx! { button {} })
+                });
+                assert_eq!(layers.is_some(), !assembly_3d);
+                let stage = stage.expect("stage");
+                let [TemplateNode::Element { attrs, .. }] = stage.template.roots else {
+                    panic!("expected one stage container");
+                };
+                for (name, value) in [("id", id), ("data-stage-mode", mode)] {
+                    assert!(attrs.iter().any(|attr| matches!(
+                        attr,
+                        TemplateAttribute::Static { name: n, value: v, .. } if *n == name && *v == value
+                    )));
+                }
+            }
+            rsx! {}
+        }
+        VirtualDom::new(fixture).rebuild_in_place();
+    }
 }

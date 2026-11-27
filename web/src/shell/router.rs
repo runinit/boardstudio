@@ -74,6 +74,8 @@ fn WorkspaceRouter() -> Element {
     use_context_provider(|| active_selection_kind);
     let assembly_3d = Assembly3dMode(use_signal(|| false));
     use_context_provider(|| assembly_3d);
+    let viewport_3d_bridge = boardstudio_web_ui_shared::viewport_3d::use_viewport_3d_bridge();
+    use_context_provider(|| viewport_3d_bridge);
     let guide_preferences =
         SetupGuidePreferencesSignal(use_signal(|| None::<SetupGuidePreferences>));
     use_context_provider(|| guide_preferences);

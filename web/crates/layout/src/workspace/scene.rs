@@ -141,46 +141,6 @@ fn layout_stage(
     }
 }
 
-#[cfg(test)]
-mod stage_tests {
-    use super::*;
-    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
-    use std::cell::Cell;
-
-    #[test]
-    fn layout_stage_switch_hides_and_restores_2d_status_pills() {
-        let pill_renders = Cell::new(0);
-        for (assembly_3d, mode, expected_pill_renders) in
-            [(false, "2d", 1), (true, "3d", 1), (false, "2d", 2)]
-        {
-            let stage = layout_stage(
-                assembly_3d,
-                || {
-                    assert!(!assembly_3d);
-                    rsx! { svg {} }
-                },
-                || {
-                    pill_renders.set(pill_renders.get() + 1);
-                    rsx! { div { role: "status" } }
-                },
-                || {
-                    assert!(assembly_3d);
-                    rsx! { canvas {} }
-                },
-            )
-            .expect("stage");
-            assert_eq!(pill_renders.get(), expected_pill_renders);
-            let [TemplateNode::Element { attrs, .. }] = stage.template.roots else {
-                panic!("expected one stage container");
-            };
-            assert!(attrs.iter().any(|attr| matches!(
-                attr,
-                TemplateAttribute::Static { name: "data-stage-mode", value, .. } if *value == mode
-            )));
-        }
-    }
-}
-
 fn render_layout_svg(
     input: LayoutCanvasInputs<'_>,
     focused_keycaps_finding: Option<FocusedFinding>,
@@ -1186,4 +1146,44 @@ fn selection_geometry_anchor(
     );
     let y = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min) - 12.0 - 6.0 * scale;
     Some((x, y, scale))
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
+    use std::cell::Cell;
+
+    #[test]
+    fn layout_stage_switch_hides_and_restores_2d_status_pills() {
+        let pill_renders = Cell::new(0);
+        for (assembly_3d, mode, expected_pill_renders) in
+            [(false, "2d", 1), (true, "3d", 1), (false, "2d", 2)]
+        {
+            let stage = layout_stage(
+                assembly_3d,
+                || {
+                    assert!(!assembly_3d);
+                    rsx! { svg {} }
+                },
+                || {
+                    pill_renders.set(pill_renders.get() + 1);
+                    rsx! { div { role: "status" } }
+                },
+                || {
+                    assert!(assembly_3d);
+                    rsx! { canvas {} }
+                },
+            )
+            .expect("stage");
+            assert_eq!(pill_renders.get(), expected_pill_renders);
+            let [TemplateNode::Element { attrs, .. }] = stage.template.roots else {
+                panic!("expected one stage container");
+            };
+            assert!(attrs.iter().any(|attr| matches!(
+                attr,
+                TemplateAttribute::Static { name: "data-stage-mode", value, .. } if *value == mode
+            )));
+        }
+    }
 }
