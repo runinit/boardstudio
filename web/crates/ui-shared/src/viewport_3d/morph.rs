@@ -32,6 +32,10 @@ pub enum StageMorphPhase {
     Exiting3D {
         id: u64,
         tween: CameraMorphTween,
+        /// The outgoing 3D canvas painted a frame (`Settled3D`, or `Entering3D`
+        /// past its first frame). Without one there is nothing to fade from, so
+        /// the 2D backdrop stays fully visible instead of flashing blank.
+        revealed: bool,
     },
 }
 
@@ -126,8 +130,8 @@ pub const fn stage_nodes(phase: StageMorphPhase) -> StageNodes {
             exiting: false,
             inert: true,
         }),
-        StageMorphPhase::Exiting3D { .. } => Some(Stage3dPresentation {
-            canvas_hidden: false,
+        StageMorphPhase::Exiting3D { revealed, .. } => Some(Stage3dPresentation {
+            canvas_hidden: !revealed,
             exiting: true,
             inert: true,
         }),
@@ -170,6 +174,8 @@ pub fn board_midplane_z(document: &ProjectDoc, board_id: &str) -> f32 {
         * 0.5
 }
 
+/// Forced layout read of the live `#stage-3d` box. Called only on the single
+/// 3D -> 2D toggle render (never per frame), where `surface_size` is stale.
 fn stage_3d_css_size() -> Option<(f64, f64)> {
     let stage = crate::dom::get_element_by_id("stage-3d")?;
     let (_, _, width, height) = crate::dom::client_rect(&stage)?;
@@ -255,7 +261,10 @@ pub fn use_stage_morph(
             if assembly_3d {
                 // Re-entering mid-exit: `#stage-3d` is still mounted and visible, so
                 // turn back from the renderer's live pose instead of snapping to 2D.
-                let reentry = matches!(phase_cell.get(), StageMorphPhase::Exiting3D { .. });
+                let reentry = matches!(
+                    phase_cell.get(),
+                    StageMorphPhase::Exiting3D { revealed: true, .. }
+                );
                 phase_cell.set(StageMorphPhase::Entering3D {
                     id,
                     tween: CameraMorphTween {
@@ -267,8 +276,18 @@ pub fn use_stage_morph(
                     first_frame_ready: reentry,
                 });
             } else {
+                let revealed = matches!(
+                    phase_cell.get(),
+                    StageMorphPhase::Settled3D
+                        | StageMorphPhase::Entering3D {
+                            first_frame_ready: true,
+                            ..
+                        }
+                        | StageMorphPhase::Exiting3D { revealed: true, .. }
+                );
                 phase_cell.set(StageMorphPhase::Exiting3D {
                     id,
+                    revealed,
                     tween: CameraMorphTween {
                         id,
                         from: None,
@@ -354,6 +373,26 @@ pub fn use_stage_morph(
     }
 }
 
+/// `#stage-2d-morph` presentation. `revealed` is the leaf's live first-frame flag
+/// for the entering morph. An exit only crossfades (`exit-reveal`) from a 3D frame
+/// that actually painted; otherwise the backdrop stays `visible` throughout.
+const fn backdrop_state(presentation: Stage3dPresentation, revealed: bool) -> &'static str {
+    let canvas_shown = !presentation.canvas_hidden || revealed;
+    match (presentation.exiting, canvas_shown) {
+        (true, true) => "exit-reveal",
+        (false, true) => "hidden",
+        (_, false) => "visible",
+    }
+}
+
+/// `#stage-3d` `(canvas_hidden, inert)` for `presentation` and the live
+/// first-frame flag of the entering morph.
+const fn stage_3d_flags(presentation: Stage3dPresentation, revealed: bool) -> (bool, bool) {
+    let canvas_hidden = presentation.canvas_hidden && !revealed;
+    let inert = presentation.inert && (!presentation.canvas_hidden || !revealed);
+    (canvas_hidden, inert)
+}
+
 /// Leaf `#stage-2d-morph` backdrop wrapper: subscribes to `revealed_morph_id` in
 /// isolation so the 2D SVG fades out the instant `#stage-3d` paints its aligned
 /// top-down frame (preventing the 2D SVG from ghosting through the transparent
@@ -366,13 +405,7 @@ fn Stage2dBackdropLayer(
     children: Element,
 ) -> Element {
     let revealed = entering_id.is_some() && revealed_morph_id() == entering_id;
-    let backdrop_state = if presentation.exiting {
-        "exit-reveal"
-    } else if !presentation.canvas_hidden || revealed {
-        "hidden"
-    } else {
-        "visible"
-    };
+    let backdrop_state = backdrop_state(presentation, revealed);
     rsx! {
         div {
             id: "stage-2d-morph",
@@ -396,8 +429,7 @@ fn Stage3dLayer(
     children: Element,
 ) -> Element {
     let revealed = entering_id.is_some() && revealed_morph_id() == entering_id;
-    let canvas_hidden = presentation.canvas_hidden && !revealed;
-    let inert = presentation.inert && (!presentation.canvas_hidden || !revealed);
+    let (canvas_hidden, inert) = stage_3d_flags(presentation, revealed);
     rsx! {
         div {
             id: "stage-3d",
@@ -507,13 +539,31 @@ mod tests {
             ),
             (StageMorphPhase::Settled3D, false, false, Some(shown)),
             (
-                StageMorphPhase::Exiting3D { id: 3, tween },
+                StageMorphPhase::Exiting3D {
+                    id: 3,
+                    tween,
+                    revealed: true,
+                },
                 false,
                 true,
                 Some(Stage3dPresentation {
                     exiting: true,
                     inert: true,
                     ..shown
+                }),
+            ),
+            (
+                StageMorphPhase::Exiting3D {
+                    id: 3,
+                    tween,
+                    revealed: false,
+                },
+                false,
+                true,
+                Some(Stage3dPresentation {
+                    canvas_hidden: true,
+                    exiting: true,
+                    inert: true,
                 }),
             ),
         ] {
@@ -544,7 +594,11 @@ mod tests {
             tween,
             first_frame_ready: false,
         };
-        let exiting = StageMorphPhase::Exiting3D { id: 7, tween };
+        let exiting = StageMorphPhase::Exiting3D {
+            id: 7,
+            tween,
+            revealed: true,
+        };
         assert_eq!(entering.settled(7), Some(StageMorphPhase::Settled3D));
         assert_eq!(exiting.settled(7), Some(StageMorphPhase::Settled2D));
         assert_eq!(entering.settled(6), None);
@@ -587,8 +641,45 @@ mod tests {
         let exiting = StageMorphPhase::Exiting3D {
             id: 2,
             tween: exit_tween,
+            revealed: true,
         };
         assert!(exiting.keeps_3d_mounted());
         assert_eq!(exiting.active_tween(), Some(exit_tween));
+    }
+
+    #[test]
+    fn morph_layers_reveal_on_first_frame_and_never_blank_an_unrevealed_exit() {
+        let shown = Stage3dPresentation {
+            canvas_hidden: false,
+            exiting: false,
+            inert: false,
+        };
+        let entering = Stage3dPresentation {
+            canvas_hidden: true,
+            inert: true,
+            ..shown
+        };
+        let exit = |canvas_hidden| Stage3dPresentation {
+            canvas_hidden,
+            exiting: true,
+            inert: true,
+        };
+        // (presentation, live first-frame flag) -> (backdrop, canvas_hidden, inert)
+        for (presentation, revealed, backdrop, canvas_hidden, inert) in [
+            (entering, false, "visible", true, true),
+            (entering, true, "hidden", false, false),
+            (shown, false, "hidden", false, false),
+            (exit(false), false, "exit-reveal", false, true),
+            (exit(true), false, "visible", true, true),
+        ] {
+            assert_eq!(
+                (
+                    backdrop_state(presentation, revealed),
+                    stage_3d_flags(presentation, revealed)
+                ),
+                (backdrop, (canvas_hidden, inert)),
+                "{presentation:?} revealed={revealed}"
+            );
+        }
     }
 }

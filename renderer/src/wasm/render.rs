@@ -101,10 +101,22 @@ impl Renderer {
                         .then(|| self.state.colors.get("Gaskets"))
                         .flatten()
                 });
-            item.object.material.physical.albedo = color
+            let albedo = color
                 .and_then(|value| hex_rgb(value))
                 .map(|rgb| Srgba::new(rgb[0], rgb[1], rgb[2], item.base_color.a))
                 .unwrap_or(item.base_color);
+            let viewer_selected = self
+                .state
+                .selected_ids
+                .iter()
+                .any(|id| id == &item.id || item.groups.contains(id));
+            // Selection tints over (never replaces) the user's saved color so the
+            // part stays recognisable; the accent edge below carries the contrast.
+            item.object.material.physical.albedo = if viewer_selected {
+                selection_tint(albedo, &self.state.theme)
+            } else {
+                albedo
+            };
             item.edges.material.physical.render_states.depth_test = if self.state.show_hidden {
                 three_d::DepthTest::Always
             } else {
@@ -129,8 +141,9 @@ impl Renderer {
             item.object.material.section = clip;
             item.edges.material.section = clip;
             item.object.material.depth_only = self.state.mode == "wireframe";
-            let selected =
-                item.id == self.state.selected_layer || self.focused_ids.contains(&item.id);
+            let selected = viewer_selected
+                || item.id == self.state.selected_layer
+                || self.focused_ids.contains(&item.id);
             let line_emissive = if selected {
                 Srgba::new(255, 186, 58, 255)
             } else if self.state.mode == "wireframe" && self.state.theme == "dark" {
@@ -342,4 +355,21 @@ impl Renderer {
             base_color: cpu_material.albedo,
         }
     }
+}
+
+/// Blend `base` 40% toward the selection accent: amber on light themes, a
+/// brighter gold on dark ones so the tint reads against both canvas backgrounds.
+fn selection_tint(base: Srgba, theme: &str) -> Srgba {
+    let accent: [u8; 3] = if theme == "dark" {
+        [255, 200, 92]
+    } else {
+        [222, 140, 16]
+    };
+    let mix = |from: u8, to: u8| (f32::from(from) * 0.6 + f32::from(to) * 0.4).round() as u8;
+    Srgba::new(
+        mix(base.r, accent[0]),
+        mix(base.g, accent[1]),
+        mix(base.b, accent[2]),
+        base.a,
+    )
 }

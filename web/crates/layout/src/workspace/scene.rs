@@ -288,9 +288,10 @@ pub(crate) fn use_live_stage_3d_bridge(
     let pick_at_client: PickStagePart = {
         let bridge = viewport_bridge.clone();
         let runtime = runtime.clone();
+        let document = document.clone();
         Rc::new(move |x, y| {
             let reference = bridge.pick_at_client(x, y)?;
-            layout_part_for_pick(&runtime, &runtime.model(), &reference)
+            layout_part_for_pick(&runtime, &runtime.model(), &document, &reference)
         })
     };
     let render_viewer = {
@@ -325,15 +326,18 @@ pub(crate) fn use_live_stage_3d_bridge(
 /// Resolve a renderer pick reference to a part on the active Layout board. The
 /// canonical preview owns pick identity once ready; before that the procedural
 /// first frame keys every mesh by part id.
+///
+/// `resolved` is the store's memoized resolved document (mirrored halves
+/// materialized) for the procedural frame; the canonical preview carries its own.
 fn layout_part_for_pick(
     runtime: &crate::runtime::Runtime,
     model: &ReadModel,
+    resolved: &ProjectDoc,
     reference: &str,
 ) -> Option<String> {
     let accepted = model.accepted.as_ref()?;
-    let resolved = || boardstudio_application::resolved_document(&accepted.document);
     let Some(preview) = runtime.layout_preview() else {
-        return procedural_part_for_pick(&resolved(), &model.active_board_id, reference);
+        return procedural_part_for_pick(resolved, &model.active_board_id, reference);
     };
     if model.active_board_id != preview.owner.scope.board_id
         || model.active_instance_id != preview.owner.scope.instance_id
@@ -348,7 +352,13 @@ fn layout_part_for_pick(
             reference,
             None,
         )
-        .or_else(|| procedural_part_for_pick(&resolved(), &model.active_board_id, reference))
+        .or_else(|| {
+            procedural_part_for_pick(
+                &preview.resolved_document,
+                &model.active_board_id,
+                reference,
+            )
+        })
 }
 
 #[derive(Clone, Copy)]
@@ -558,6 +568,7 @@ fn use_layout_assembly(
     let retained = input.bundle.tree_cell_anchor.clone();
     let inspector = input.bundle.matrix_transform_inspector.clone();
     let workspace = input.store.workspace;
+    let store = input.store;
     let live_pick = use_hook(|| {
         Rc::new(RefCell::new((
             None::<PickStagePart>,
@@ -643,9 +654,14 @@ fn use_layout_assembly(
             }
             return;
         }
-        let resolved_from_ref = raw_ref
-            .as_deref()
-            .and_then(|reference| layout_part_for_pick(&runtime, &model, reference));
+        let resolved_from_ref =
+            raw_ref
+                .as_deref()
+                .zip(model.accepted.as_ref())
+                .and_then(|(reference, accepted)| {
+                    let resolved = store.resolved_document_or(accepted);
+                    layout_part_for_pick(&runtime, &model, &resolved, reference)
+                });
         let Some(part_id) = resolved_from_ref.or_else(|| {
             let (x, y) = clicked?;
             pick.as_ref()?(x, y)

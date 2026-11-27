@@ -671,12 +671,7 @@ impl Canvas {
             if canvas.active()
                 && let Err(error) = canvas.draw()
             {
-                canvas.lost.set(true);
-                let _ = canvas.mark("frame-failed");
-                canvas.emit_status(RendererStatus::Error(format!(
-                    "Renderer submission failed: {}",
-                    js_error(error)
-                )));
+                canvas.fail_frame(error);
             }
         }));
         let callback = self.weak_callback(|canvas| canvas.report(canvas.resize()));
@@ -740,6 +735,17 @@ impl Canvas {
         Ok(())
     }
 
+    /// Park the canvas after a failed draw: no further frames are scheduled and
+    /// input is refused until a `webglcontextrestored` replay succeeds.
+    fn fail_frame(&self, error: JsValue) {
+        self.lost.set(true);
+        let _ = self.mark("frame-failed");
+        self.emit_status(RendererStatus::Error(format!(
+            "Renderer submission failed: {}",
+            js_error(error)
+        )));
+    }
+
     fn draw(&self) -> Result<(), JsValue> {
         self.call("render", &[])?;
         let count = self.submissions.get().saturating_add(1);
@@ -793,7 +799,12 @@ impl Canvas {
                 // Resizing a WebGL2 canvas synchronously clears its drawing buffer;
                 // redraw in the same turn so panel/window resizes never flash blank.
                 let _ = self.cancel_frame();
-                self.draw()?;
+                // A failed redraw parks the canvas like a failed frame, but the
+                // resize bookkeeping below (`last_css_size`, `data-dpr`, `Resized`)
+                // still completes so a later restore measures a consistent canvas.
+                if let Err(error) = self.draw() {
+                    self.fail_frame(error);
+                }
             } else {
                 self.schedule()?;
             }
@@ -839,6 +850,10 @@ impl Canvas {
         self.report(release_renderer(&self.renderer.replace(next)));
         self.lost.set(false);
         self.resize()?;
+        if self.lost.get() {
+            // The restored renderer failed its first redraw; it stays `frame-failed`.
+            return Ok(());
+        }
         self.schedule()?;
         self.mark("active")?;
         self.emit_status(RendererStatus::ContextRestored);

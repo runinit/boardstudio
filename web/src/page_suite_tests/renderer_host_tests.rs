@@ -38,7 +38,7 @@ impl Fixture {
             const methods = ['setScene', 'setState', 'setHandles', 'resize', 'fit',
                 'render', 'dispose', 'free', 'orbit', 'zoom', 'view', 'pick',
                 'pointOnPlane', 'focusObjects', 'resetView'];
-            const control = { result: true, next: 0 };
+            const control = { result: true, next: 0, fail: '' };
             return {
                 control,
                 Renderer: function () {
@@ -46,7 +46,7 @@ impl Fixture {
                     for (const name of methods) {
                         this[name] = (...args) => {
                             log.push([id, name, ...args]);
-                            if (name === fail) throw new Error(name + ' failed');
+                            if (name === fail || name === control.fail) throw new Error(name + ' failed');
                             if (name === 'setScene') return control.result;
                             if (name === 'pointOnPlane') return new Float32Array([1, 2, 3]);
                             if (name === 'pick') return 'body';
@@ -320,6 +320,34 @@ async fn initialization_and_frame_failure_stop_and_release_the_renderer() {
     assert_eq!(frame.calls(1, "render").len(), 1);
     drop(host);
     assert_eq!(frame.calls(1, "free").len(), 1);
+}
+
+#[wasm_bindgen_test]
+async fn resize_redraw_failure_parks_the_canvas_and_restore_recovers() {
+    let (f, host) = mounted("");
+    assert!(host.submit_scene(serde_json::json!({}), 2).unwrap());
+    settle().await;
+    assert!(!f.calls(1, "render").is_empty());
+    let control = Reflect::get(&f.module, &"control".into()).unwrap();
+    Reflect::set(&control, &"fail".into(), &"render".into()).unwrap();
+    f.canvas.style().set_property("width", "131px").unwrap();
+    settle().await;
+    let dpr = web_sys::window().unwrap().device_pixel_ratio().max(1.0);
+    assert_eq!(f.state().as_deref(), Some("frame-failed"));
+    assert_eq!(f.canvas.width(), (131.0 * dpr).round() as u32);
+    assert_eq!(
+        f.canvas.get_attribute("data-dpr").as_deref(),
+        Some(dpr.to_string().as_str()),
+        "resize bookkeeping completes after the failed redraw"
+    );
+    assert!(host.fit().is_err(), "a parked canvas refuses input");
+
+    Reflect::set(&control, &"fail".into(), &"".into()).unwrap();
+    f.event("webglcontextrestored");
+    settle().await;
+    assert_eq!(f.state().as_deref(), Some("active"));
+    assert!(!f.calls(2, "render").is_empty());
+    host.dispose().unwrap();
 }
 
 #[wasm_bindgen_test]

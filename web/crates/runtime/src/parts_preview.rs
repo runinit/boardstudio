@@ -206,7 +206,7 @@ impl PartsPreviewCapture {
         };
         let path_assets = crate::case_preview::preview_model_paths(&sample_document);
         let request = authored_board_preview_request(
-            &sample_document,
+            &boardstudio_application::resolved_document(&sample_document),
             &sample_scope.board_id,
             &contours,
             &path_assets,

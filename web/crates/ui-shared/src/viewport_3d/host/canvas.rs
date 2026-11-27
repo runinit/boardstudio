@@ -11,6 +11,7 @@ use boardstudio_web_host::renderer_host::{
 pub(super) struct ViewportCanvas {
     pub projection: Rc<RendererSceneProjection>,
     pub overlay: ViewerOverlayConfig,
+    pub selected_ids: Vec<String>,
     pub canvas_context: ViewerCanvasContext,
     pub theme: String,
     pub owner: Rc<ViewerOwner>,
@@ -491,12 +492,17 @@ fn use_renderer_updates(
     // Layout's projected rail subscribes to it, so an unconditional bump re-renders
     // the stage and re-runs this effect in a loop while a selection is active.
     let applied_display = use_hook(|| Rc::new(RefCell::new(None::<serde_json::Value>)));
+    // `use_reactive` takes at most eight dependencies; selection travels with the layer.
+    let selection = (
+        props.overlay.selected_layer.clone(),
+        props.selected_ids.clone(),
+    );
     use_effect(use_reactive(
         (
             &props.projection,
             &interaction.handle_projection,
             &props.overlay.display,
-            &props.overlay.selected_layer,
+            &selection,
             &props.theme,
             &transient,
             &interaction.handles,
@@ -508,7 +514,7 @@ fn use_renderer_updates(
                 projection,
                 handle_projection,
                 display,
-                layer,
+                (layer, selected_ids),
                 theme,
                 transient,
                 handles,
@@ -543,16 +549,24 @@ fn use_renderer_updates(
                             projection.payload.warm_scene_key.clone(),
                         )? {
                             *interaction.applied.borrow_mut() = Some(identity.clone());
-                            if let Some(bridge) = &interaction.bridge {
+                            // Live drag frames keep the camera, so they must not
+                            // re-render every camera subscriber per pointer move.
+                            if !projection.payload.transient
+                                && let Some(bridge) = &interaction.bridge
+                            {
                                 bridge.bump_camera_revision();
                             }
                         }
                     }
-                    let state = display_state(&display, &layer, &theme, transient)?;
-                    if applied_display.borrow().as_ref() != Some(&state) {
+                    let state = display_state(&display, &layer, &selected_ids, &theme, transient)?;
+                    let previous = applied_display.borrow().clone();
+                    if previous.as_ref() != Some(&state) {
                         host.set_display_state(state.clone())?;
-                        *applied_display.borrow_mut() = Some(state);
-                        if let Some(bridge) = &interaction.bridge {
+                        *applied_display.borrow_mut() = Some(state.clone());
+                        // A selection highlight changes no geometry or camera pose.
+                        if !only_selection_changed(previous.as_ref(), &state)
+                            && let Some(bridge) = &interaction.bridge
+                        {
                             bridge.bump_camera_revision();
                         }
                     }

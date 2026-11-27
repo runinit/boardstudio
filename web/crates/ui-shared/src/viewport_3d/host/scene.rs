@@ -4,6 +4,7 @@ use crate::viewport_3d::geometry::{
     procedural_layout_bodies_filtered, reference_packet, transformed_module_mesh,
     transformed_module_points,
 };
+use boardstudio_model::model::PcbModel;
 use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -25,6 +26,7 @@ pub(super) fn project_source(
     let mut stack = &[][..];
     let mut module_bodies = Vec::new();
     let mut layout_document = None;
+    let mut layout_models = Vec::new();
     let mut reference = None;
     let mut selected_layer = "";
     let (thickness, contours, pcb) = match source {
@@ -77,36 +79,40 @@ pub(super) fn project_source(
                 .as_ref()
                 .filter(|reference| reference.enabled);
             selected_layer = "pcb";
-            let resolved = boardstudio_application::resolved_document(&preview.document);
-            let delivered_ids: BTreeSet<&str> = model_rows
+            // Placeholders are keyed by Part ID: a model delivered for one mirrored
+            // half never hides the other half's placeholder.
+            let delivered_parts: BTreeSet<&str> = model_rows
                 .into_iter()
                 .flat_map(|rows| rows.delivered.iter())
                 .filter(|model| model.matrix.is_none())
-                .map(|model| model.id.as_str())
+                .filter_map(|model| preview.model_parts.get(&model.id))
+                .map(String::as_str)
                 .collect();
-            let delivered_refs: BTreeSet<&str> = preview
+            bodies.extend(procedural_layout_bodies_filtered(
+                &preview.resolved_document,
+                Some(&preview.transforms),
+                &identity.scope.board_id,
+                preview.preview.thickness,
+                &delivered_parts,
+                &cad_keycap_parts(keycaps_preview),
+            ));
+            // Name each delivered model after its Part so renderer picks and
+            // selection highlights address one half, not a shared reference.
+            layout_models = preview
                 .preview
                 .models
                 .iter()
-                .filter(|model| delivered_ids.contains(model.id.as_str()))
-                .map(|model| model.reference.as_str())
+                .map(|model| PcbModel {
+                    reference: preview
+                        .model_parts
+                        .get(&model.id)
+                        .map_or_else(|| model.reference.clone(), Clone::clone),
+                    ..model.clone()
+                })
                 .collect();
-            let cad_keycap_parts: BTreeSet<&str> = keycaps_preview
-                .into_iter()
-                .flat_map(|keycaps| keycaps.bodies.iter())
-                .filter_map(|body| body.id.strip_prefix("keycap:"))
-                .collect();
-            bodies.extend(procedural_layout_bodies_filtered(
-                &resolved,
-                None,
-                &identity.scope.board_id,
-                preview.preview.thickness,
-                &delivered_refs,
-                &cad_keycap_parts,
-            ));
             module_bodies = layout_module_bodies(
                 &preview.module_scenes,
-                &preview.document,
+                &preview.resolved_document,
                 &identity.scope.board_id,
                 preview.preview.thickness,
             );
@@ -116,7 +122,7 @@ pub(super) fn project_source(
                     body["name"].as_str().unwrap_or_default().to_owned(),
                 )
             }));
-            layout_document = Some(preview.document.as_ref());
+            layout_document = Some(preview.resolved_document.as_ref());
             (
                 preview.preview.thickness,
                 &preview.contours,
@@ -127,19 +133,13 @@ pub(super) fn project_source(
             selected_layer = "pcb";
             // Same board-local -> world placement the canonical preview captures.
             reference = enabled_board_reference(&procedural.document, &identity.scope.board_id);
-            let empty_refs = BTreeSet::new();
-            let cad_keycap_parts: BTreeSet<&str> = keycaps_preview
-                .into_iter()
-                .flat_map(|keycaps| keycaps.bodies.iter())
-                .filter_map(|body| body.id.strip_prefix("keycap:"))
-                .collect();
             bodies.extend(procedural_layout_bodies_filtered(
                 &procedural.document,
                 Some(&procedural.scene.transforms),
                 &identity.scope.board_id,
                 procedural.thickness,
-                &empty_refs,
-                &cad_keycap_parts,
+                &BTreeSet::new(),
+                &cad_keycap_parts(keycaps_preview),
             ));
             module_bodies = layout_module_bodies(
                 &procedural.scene.module_scenes,
@@ -177,7 +177,17 @@ pub(super) fn project_source(
         "keepCamera": true,
         "selectedLayer": selected_layer,
         "hidden": [],
-        "board": board_packet(0, thickness, contours, pcb),
+        "board": board_packet(
+            0,
+            thickness,
+            contours,
+            pcb,
+            if matches!(source, ViewportSource::Layout(_)) {
+                &layout_models
+            } else {
+                pcb.map_or(&[][..], |pcb| &pcb.models)
+            },
+        ),
         "reference": reference.map(reference_packet),
         "mechanicalStack": stack,
         "moduleBodies": module_bodies
@@ -187,7 +197,17 @@ pub(super) fn project_source(
         input,
         meshes: SceneMeshBuffers { bodies, models },
         layers,
+        transient: matches!(source, ViewportSource::ProceduralLayout(procedural) if procedural.transient_preview),
     })
+}
+
+/// Parts whose keycap is a generated CAD body, so no procedural keycap is drawn.
+fn cad_keycap_parts(keycaps_preview: Option<&KeycapsCadPreview>) -> BTreeSet<&str> {
+    keycaps_preview
+        .into_iter()
+        .flat_map(|keycaps| keycaps.bodies.iter())
+        .filter_map(|body| body.id.strip_prefix("keycap:"))
+        .collect()
 }
 
 /// Pointer identity of a shared allocation. Holding the `Weak` keeps the

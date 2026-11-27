@@ -148,6 +148,37 @@ fn cached_procedural_snapshot(
     Some(snapshot)
 }
 
+/// The store's memoized resolved document for `accepted`; without a store (standalone
+/// examples) resolve once, sharing `accepted.document` when it has no mirrored halves.
+fn resolved_document_for(
+    store: Option<boardstudio_web_ui_model::AppStore>,
+    accepted: &AcceptedSnapshot,
+) -> std::sync::Arc<boardstudio_model::model::ProjectDoc> {
+    if let Some(store) = store {
+        return store.resolved_document_or(accepted);
+    }
+    match boardstudio_application::resolved_document(&accepted.document) {
+        std::borrow::Cow::Borrowed(_) => accepted.document.clone(),
+        std::borrow::Cow::Owned(document) => std::sync::Arc::new(document),
+    }
+}
+
+/// Renderer object IDs that show a selected Part: its housing or delivered model
+/// (Layout names delivered models after their exact Part, so mirrored halves that
+/// share a `reference` highlight independently) and its CAD keycap and legend.
+fn selection_highlight_ids(part_ids: &[String]) -> Vec<String> {
+    part_ids
+        .iter()
+        .flat_map(|id| {
+            [
+                id.clone(),
+                format!("keycap:{id}"),
+                format!("keycap-legend:{id}"),
+            ]
+        })
+        .collect()
+}
+
 /// Payload for a 3D assembly stage click forwarded before default selection:
 /// `(picked_reference, client_x, client_y, modifiers)`.
 pub type AssemblyClientPick = (Option<String>, f64, f64, Modifiers);
@@ -160,7 +191,6 @@ pub fn AssemblyViewer3d(
     #[props(default)] on_pick_at_client: Option<EventHandler<AssemblyClientPick>>,
     #[props(default)] on_empty_click: Option<EventHandler<()>>,
     #[props(default)] overlay: Option<Element>,
-    #[props(default = true)] hide_inline_toolbar: bool,
     #[props(default)] bridge: Option<Viewport3dControlBridge>,
     #[props(default)] morph_tween: Option<CameraMorphTween>,
     #[props(default)] on_morph_settled: Option<EventHandler<u64>>,
@@ -209,14 +239,7 @@ pub fn AssemblyViewer3d(
             .scope()
             .zip(model.accepted.as_ref())
             .and_then(|(scope, accepted)| {
-                let resolved = store
-                    .map(|store| store.resolved_document_or(accepted))
-                    .unwrap_or_else(|| {
-                        std::sync::Arc::new(
-                            boardstudio_application::resolved_document(&accepted.document)
-                                .into_owned(),
-                        )
-                    });
+                let resolved = resolved_document_for(store, accepted);
                 let (scene, transient_preview) = match live_display_preview.as_ref() {
                     Some(preview_scene) => (preview_scene, true),
                     None => (&accepted.scene, false),
@@ -276,7 +299,10 @@ pub fn AssemblyViewer3d(
                                    reference: &str|
              -> Option<String> {
                 let Some(preview) = preview.as_ref() else {
-                    let resolved = boardstudio_application::resolved_document(&accepted.document);
+                    let resolved = procedural_fallback.as_ref().map_or_else(
+                        || resolved_document_for(store, accepted),
+                        |procedural| procedural.document.clone(),
+                    );
                     return procedural_part_for_pick(&resolved, &event_scope.board_id, reference);
                 };
                 let body_ids = keycaps_preview
@@ -310,9 +336,11 @@ pub fn AssemblyViewer3d(
                         pick_source.as_ref(),
                     )
                     .or_else(|| {
-                        let resolved =
-                            boardstudio_application::resolved_document(&accepted.document);
-                        procedural_part_for_pick(&resolved, &event_scope.board_id, reference)
+                        procedural_part_for_pick(
+                            &preview.resolved_document,
+                            &event_scope.board_id,
+                            reference,
+                        )
                     })
             };
             match event.kind {
@@ -447,22 +475,24 @@ pub fn AssemblyViewer3d(
         (None, Some(procedural)) => ViewportSource::ProceduralLayout(procedural),
         (None, None) => {
             return rsx! {
-                div {
-                    if let Some(banner) = error_banner {
-                        {banner}
-                    } else {
-                        div { role: "status", class: "m-0 px-3 py-2",
-                            Callout { variant: CalloutVariant::Info,
-                                if runtime.layout_preview_pending() || has_request { Spinner {} }
-                                if has_request {
-                                    "Preparing canonical board preview…"
-                                } else {
-                                    "Open a project and select a board to view its assembly."
+                div { class: "viewport-3d-host",
+                    div { class: "viewport-3d-banners",
+                        if let Some(banner) = error_banner {
+                            {banner}
+                        } else {
+                            div { role: "status", class: "m-0 px-3 py-2",
+                                Callout { variant: CalloutVariant::Info,
+                                    if runtime.layout_preview_pending() || has_request { Spinner {} }
+                                    if has_request {
+                                        "Preparing canonical board preview…"
+                                    } else {
+                                        "Open a project and select a board to view its assembly."
+                                    }
                                 }
                             }
                         }
+                        {keycap_status}
                     }
-                    {keycap_status}
                 }
             };
         }
@@ -508,40 +538,10 @@ pub fn AssemblyViewer3d(
         })
     });
 
-    // Highlight currently selected parts on the 3D scene via DisplayState colors
-    // without yanking the camera (unlike `focus_objects`) or mutating user colors.
-    const SELECTION_HIGHLIGHT_HEX: &str = "#5c9ce6";
-    let mut effective_display = display();
-    {
-        let model = runtime.model();
-        if !model.selected_part_ids.is_empty()
-            && let Some(accepted) = model.accepted.as_ref()
-        {
-            let resolved = store
-                .map(|store| store.resolved_document_or(accepted))
-                .unwrap_or_else(|| {
-                    std::sync::Arc::new(
-                        boardstudio_application::resolved_document(&accepted.document).into_owned(),
-                    )
-                });
-            for part_id in &model.selected_part_ids {
-                effective_display
-                    .colors
-                    .entry(part_id.clone())
-                    .or_insert_with(|| SELECTION_HIGHLIGHT_HEX.to_owned());
-                effective_display
-                    .colors
-                    .entry(format!("keycap:{part_id}"))
-                    .or_insert_with(|| SELECTION_HIGHLIGHT_HEX.to_owned());
-                if let Some(part) = resolved.parts.iter().find(|part| &part.id == part_id) {
-                    effective_display
-                        .colors
-                        .entry(part.reference.clone())
-                        .or_insert_with(|| SELECTION_HIGHLIGHT_HEX.to_owned());
-                }
-            }
-        }
-    }
+    // Highlight selected parts through the renderer's transient `selectedIds`
+    // without yanking the camera (unlike `focus_objects`). The saved `CaseDisplay`
+    // is never touched, so layer toggles and color picks cannot persist it.
+    let selected_ids = selection_highlight_ids(&runtime.model().selected_part_ids);
 
     // One template for the procedural and canonical sources: the upgrade only
     // changes props, so the same `MountedCanvas` (and WebGL2 context) keeps its
@@ -549,18 +549,22 @@ pub fn AssemblyViewer3d(
     let keycaps_preview = keycaps.preview.filter(|_| preview.is_some());
     rsx! {
         div { class: "viewport-3d-host",
-            {error_banner}
-            {keycap_status}
+            div { class: "viewport-3d-banners",
+                {error_banner}
+                {keycap_status}
+            }
             Viewport3D {
                 source,
                 keycaps_preview,
                 model_rows,
-                display: effective_display,
+                display: display(),
+                selected_ids,
                 resolved_theme: theme,
                 on_signal,
                 on_display_change,
                 focus_request,
-                hide_inline_toolbar,
+                // Every caller drives the 3D controls from its unified stage toolbar.
+                hide_inline_toolbar: true,
                 bridge,
                 overlay,
                 morph_tween,

@@ -299,6 +299,28 @@
   overflow: hidden;
 }
 
+/* Status and error banners overlay the top of the 3D stage instead of pushing
+ * the canvas down, and drop below an open floating `.toolbar-shelf` (41px items
+ * plus its borders) so they are never hidden underneath it. */
+.viewport-3d-banners {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.viewport-3d-banners > * {
+  pointer-events: auto;
+}
+
+.workspace-stage:has(.stage-toolbar[data-shelf-open='true']) .viewport-3d-banners {
+  top: 43px;
+}
+
 .viewport-3d-canvas-wrap {
   position: relative;
   display: flex;

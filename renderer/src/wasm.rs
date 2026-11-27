@@ -964,6 +964,9 @@ struct DisplayState {
     colors: std::collections::HashMap<String, String>,
     hidden: Vec<String>,
     selected_layer: String,
+    /// Transient viewer selection (part / `keycap:{part}` / model ids). Kept apart
+    /// from the user-saved `colors` so highlighting never leaks into `CaseDisplay`.
+    selected_ids: Vec<String>,
     view: String,
     mode: String,
     theme: String,

@@ -1,4 +1,7 @@
-use crate::model::{CompiledFootprint, FootprintGeometry, PadShape, PartDefinition, Side, Vec2};
+use crate::model::{
+    ArtifactDiagnostic, ArtifactDiagnosticKind, CompiledFootprint, FootprintGeometry, PadShape,
+    PartDefinition, PartKind, Side, Vec2,
+};
 use std::collections::BTreeSet;
 
 /// Compile authored geometry. Generated parts must use their generator pipeline.
@@ -10,10 +13,40 @@ pub fn compile_authored(
     let preview_svg = Some(preview_svg(&geometry)?);
     Ok(CompiledFootprint {
         definition: definition.clone(),
+        diagnostics: courtyard_diagnostics(definition, &geometry),
         geometry,
-        diagnostics: vec![],
         preview_svg,
     })
+}
+
+/// Warn whenever the compiled courtyard is not the authored one, so fabrication
+/// and export surfaces show an inferred (or absent) keep-out instead of silently
+/// trusting it.
+fn courtyard_diagnostics(
+    definition: &PartDefinition,
+    geometry: &FootprintGeometry,
+) -> Vec<ArtifactDiagnostic> {
+    if definition.courtyard.len() >= 3 {
+        return Vec::new();
+    }
+    let message = if geometry.courtyard.len() >= 3 {
+        format!(
+            "Footprint {} has no authored courtyard; an approximate rectangle was inferred",
+            definition.id
+        )
+    } else {
+        format!(
+            "Footprint {} has no courtyard; exports omit its courtyard keep-out",
+            definition.id
+        )
+    };
+    vec![ArtifactDiagnostic {
+        kind: ArtifactDiagnosticKind::Approximation,
+        message,
+        target_id: Some(definition.id.clone()),
+        source_start: None,
+        source_end: None,
+    }]
 }
 
 pub(super) fn authored_geometry(
@@ -53,52 +86,78 @@ pub(super) fn authored_geometry(
 }
 
 const INFERRED_COURTYARD_MARGIN: f64 = 0.25;
+/// Cherry-MX-class switch housing footprint (mm), the keep-out a switch needs
+/// even when its definition carries only pads.
+const SWITCH_BODY_MM: f64 = 14.0;
 
+/// Axis-aligned `(min_x, min_y, max_x, max_y)`.
+type Rect = (f64, f64, f64, f64);
+
+/// Fallback courtyard for an authored definition without one. A switch (or any
+/// keycap part) covers its keycap or 14 mm housing together with its pads, so a
+/// pads-only rectangle never undercuts the body; otherwise pads, then copper.
 fn infer_courtyard(definition: &PartDefinition, geometry: &FootprintGeometry) -> Vec<Vec2> {
-    if let Some(rect) = bounds_rect(pad_corners(&geometry.pads), INFERRED_COURTYARD_MARGIN) {
-        return rect;
+    let pads = bounds(pad_corners(&geometry.pads), INFERRED_COURTYARD_MARGIN);
+    let body = definition
+        .keycap
+        .filter(|keycap| {
+            keycap.x.is_finite() && keycap.y.is_finite() && keycap.x > 0.0 && keycap.y > 0.0
+        })
+        .or_else(|| {
+            (definition.kind == PartKind::Switch).then_some(Vec2 {
+                x: SWITCH_BODY_MM,
+                y: SWITCH_BODY_MM,
+            })
+        })
+        .map(|size| (-size.x * 0.5, -size.y * 0.5, size.x * 0.5, size.y * 0.5));
+    let rect = match (body, pads) {
+        (Some(body), Some(pads)) => Some((
+            body.0.min(pads.0),
+            body.1.min(pads.1),
+            body.2.max(pads.2),
+            body.3.max(pads.3),
+        )),
+        (body, pads) => body.or(pads),
     }
-    if let Some(keycap) = definition.keycap
-        && keycap.x.is_finite()
-        && keycap.y.is_finite()
-        && keycap.x > 0.0
-        && keycap.y > 0.0
-    {
-        let hx = keycap.x * 0.5;
-        let hy = keycap.y * 0.5;
-        return vec![
-            Vec2 { x: -hx, y: -hy },
-            Vec2 { x: hx, y: -hy },
-            Vec2 { x: hx, y: hy },
-            Vec2 { x: -hx, y: hy },
-        ];
-    }
-    let mut copper = Vec::new();
-    for trace in &geometry.traces {
-        let half = trace.width * 0.5;
-        for pt in [trace.start, trace.end] {
-            copper.push(Vec2 {
-                x: pt.x - half,
-                y: pt.y - half,
-            });
-            copper.push(Vec2 {
-                x: pt.x + half,
-                y: pt.y + half,
-            });
-        }
-    }
-    for via in &geometry.vias {
-        let half = via.size * 0.5;
-        copper.push(Vec2 {
-            x: via.at.x - half,
-            y: via.at.y - half,
-        });
-        copper.push(Vec2 {
-            x: via.at.x + half,
-            y: via.at.y + half,
-        });
-    }
-    bounds_rect(copper, INFERRED_COURTYARD_MARGIN).unwrap_or_default()
+    .or_else(|| bounds(copper_extents(geometry), INFERRED_COURTYARD_MARGIN));
+    rect.map_or_else(Vec::new, |(min_x, min_y, max_x, max_y)| {
+        vec![
+            Vec2 { x: min_x, y: min_y },
+            Vec2 { x: max_x, y: min_y },
+            Vec2 { x: max_x, y: max_y },
+            Vec2 { x: min_x, y: max_y },
+        ]
+    })
+}
+
+fn copper_extents(geometry: &FootprintGeometry) -> Vec<Vec2> {
+    let square = |at: Vec2, half: f64| {
+        [
+            Vec2 {
+                x: at.x - half,
+                y: at.y - half,
+            },
+            Vec2 {
+                x: at.x + half,
+                y: at.y + half,
+            },
+        ]
+    };
+    geometry
+        .traces
+        .iter()
+        .flat_map(|trace| {
+            [trace.start, trace.end]
+                .into_iter()
+                .flat_map(move |point| square(point, trace.width * 0.5))
+        })
+        .chain(
+            geometry
+                .vias
+                .iter()
+                .flat_map(|via| square(via.at, via.size * 0.5)),
+        )
+        .collect()
 }
 
 fn pad_corners(pads: &[crate::model::Pad]) -> Vec<Vec2> {
@@ -118,7 +177,7 @@ fn pad_corners(pads: &[crate::model::Pad]) -> Vec<Vec2> {
     corners
 }
 
-fn bounds_rect(points: Vec<Vec2>, margin: f64) -> Option<Vec<Vec2>> {
+fn bounds(points: Vec<Vec2>, margin: f64) -> Option<Rect> {
     let mut iter = points.into_iter().filter(|point| finite_point(*point));
     let first = iter.next()?;
     let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.x, first.x, first.y, first.y);
@@ -128,18 +187,13 @@ fn bounds_rect(points: Vec<Vec2>, margin: f64) -> Option<Vec<Vec2>> {
         min_y = min_y.min(point.y);
         max_y = max_y.max(point.y);
     }
-    min_x -= margin;
-    max_x += margin;
-    min_y -= margin;
-    max_y += margin;
-    ((max_x - min_x) > 0.0 && (max_y - min_y) > 0.0).then(|| {
-        vec![
-            Vec2 { x: min_x, y: min_y },
-            Vec2 { x: max_x, y: min_y },
-            Vec2 { x: max_x, y: max_y },
-            Vec2 { x: min_x, y: max_y },
-        ]
-    })
+    let rect = (
+        min_x - margin,
+        min_y - margin,
+        max_x + margin,
+        max_y + margin,
+    );
+    (rect.2 > rect.0 && rect.3 > rect.1).then_some(rect)
 }
 
 pub fn validate_geometry(
@@ -408,5 +462,54 @@ mod tests {
         let compiled_bare = compile_authored(&bare, Side::Front).unwrap();
         assert!(compiled_bare.geometry.courtyard.is_empty());
         assert!(compiled_bare.preview_svg.is_some());
+
+        for compiled in [&compiled_pads, &compiled_keycap, &compiled_bare] {
+            assert_eq!(compiled.diagnostics.len(), 1);
+            assert_eq!(
+                compiled.diagnostics[0].kind,
+                ArtifactDiagnosticKind::Approximation
+            );
+            assert_eq!(
+                compiled.diagnostics[0].target_id.as_deref(),
+                Some("authored-diode")
+            );
+        }
+        assert!(
+            compile_authored(&definition(), Side::Front)
+                .unwrap()
+                .diagnostics
+                .is_empty(),
+            "an authored courtyard is trusted as-is"
+        );
+    }
+
+    #[test]
+    fn switch_without_courtyard_never_shrinks_to_its_pads() {
+        let mut switch = definition();
+        switch.kind = PartKind::Switch;
+        switch.courtyard.clear();
+        let courtyard = compile_authored(&switch, Side::Front)
+            .unwrap()
+            .geometry
+            .courtyard;
+        assert_eq!(
+            courtyard,
+            vec![
+                Vec2 { x: -7.0, y: -7.0 },
+                Vec2 { x: 7.0, y: -7.0 },
+                Vec2 { x: 7.0, y: 7.0 },
+                Vec2 { x: -7.0, y: 7.0 },
+            ],
+            "a lone 1 mm pad still yields the 14 mm housing keep-out"
+        );
+
+        switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+        switch.pads[0].at = Vec2 { x: -9.5, y: 0.0 };
+        let courtyard = compile_authored(&switch, Side::Front)
+            .unwrap()
+            .geometry
+            .courtyard;
+        assert_eq!(courtyard[0], Vec2 { x: -10.25, y: -9.0 });
+        assert_eq!(courtyard[2], Vec2 { x: 9.0, y: 9.0 });
     }
 }

@@ -337,6 +337,8 @@ impl BoardPreviewRequest {
     }
 }
 
+/// `document` must already be resolved (`boardstudio_application::resolved_document`):
+/// re-resolving a resolved document would project its mirrored halves twice.
 pub(crate) fn capture_board_preview_request(
     document: &ProjectDoc,
     board_id: &str,
@@ -382,6 +384,7 @@ pub(crate) fn capture_board_preview_request(
     })
 }
 
+/// `document` must already be resolved; see [`capture_board_preview_request`].
 pub(crate) fn authored_board_preview_request(
     document: &ProjectDoc,
     board_id: &str,
@@ -392,7 +395,7 @@ pub(crate) fn authored_board_preview_request(
     PrepareExportRequest {
         snapshot_token: request_token,
         expected_revision: document.revision,
-        document: boardstudio_application::resolved_document(document).into_owned(),
+        document: document.clone(),
         target: ExportTarget::Board {
             board_id: board_id.to_owned(),
         },

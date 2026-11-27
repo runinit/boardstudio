@@ -206,6 +206,27 @@ fn rotated_oblong_uses_absolute_angle_and_back_side_canonical_mirror() {
 }
 
 #[test]
+fn footprint_without_any_courtyard_exports_no_courtyard_lines() {
+    let mut definition = asymmetric_definition();
+    definition.courtyard.clear();
+    definition.pads.clear();
+    definition.keycap = None;
+    let geometry = compile::authored_geometry(&definition, Side::Front).unwrap();
+    assert!(geometry.courtyard.is_empty());
+    let footprint = native_footprint(
+        &definition,
+        &geometry,
+        "empty-courtyard",
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(footprint.contains("(property \"Reference\""));
+    assert!(!footprint.contains("CrtYd"));
+}
+
+#[test]
 fn native_models_use_safe_project_paths_and_kicad_axis_transforms() {
     let mut definition = asymmetric_definition();
     definition.models = Some(vec![PartModel {

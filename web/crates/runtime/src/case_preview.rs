@@ -10,9 +10,12 @@ use crate::model_delivery::{
     impl_preview_snapshot,
 };
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
-use boardstudio_model::model::{BoardReference, PcbPreview, ProjectDoc};
+use boardstudio_model::model::{BoardReference, Part, PcbPreview, ProjectDoc, Transform, Vec2};
 use boardstudio_web_host::cad_jobs::{captured_case_document, captured_case_scene};
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CasePreviewOwnerIdentity {
@@ -75,31 +78,95 @@ impl PartialEq for NativePreviewSnapshot {
 
 impl Eq for NativePreviewSnapshot {}
 
-/// Resolve a renderer-picked preview reference to the unique Part on the
-/// preview's accepted board. Decoded mesh ownership stays keyed by model ID;
-/// the renderer emits its model reference for picks.
-pub fn part_for_native_preview_reference(
+/// KiCad writes footprint placements to 1e-4 mm; anything closer is the same seat.
+const MODEL_POSE_TOLERANCE_MM: f64 = 1e-3;
+
+/// Map each preview model ID to the board Part it renders, against a resolved
+/// `document`. Mirrored halves share `part.reference`, so several candidates are
+/// disambiguated by the model's KiCad placement, which `kicad.rs` writes as
+/// `(x, -y)` of the part's evaluated pose (`transforms`) or its stored pose.
+/// Models matching no Part, or more than one, are left unmapped.
+pub fn preview_model_part_ids(
     document: &ProjectDoc,
+    transforms: &[Transform],
     board_id: &str,
     preview: &PcbPreview,
-    model_reference: &str,
+) -> BTreeMap<String, String> {
+    let Some(board) = document.boards.iter().find(|board| board.id == board_id) else {
+        return BTreeMap::new();
+    };
+    let on_board: BTreeSet<&str> = board.part_ids.iter().map(String::as_str).collect();
+    let mut by_reference: BTreeMap<&str, Vec<&Part>> = BTreeMap::new();
+    for part in document
+        .parts
+        .iter()
+        .filter(|part| on_board.contains(part.id.as_str()))
+    {
+        by_reference
+            .entry(part.reference.as_str())
+            .or_default()
+            .push(part);
+    }
+    let evaluated: BTreeMap<&str, Vec2> = transforms
+        .iter()
+        .map(|transform| (transform.id.as_str(), transform.pose.at))
+        .collect();
+    let seated = |part: &Part, at: Vec2| {
+        let near = |pose: Vec2| {
+            (pose.x - at.x).abs() < MODEL_POSE_TOLERANCE_MM
+                && (-pose.y - at.y).abs() < MODEL_POSE_TOLERANCE_MM
+        };
+        near(part.pose.at)
+            || evaluated
+                .get(part.id.as_str())
+                .is_some_and(|pose| near(*pose))
+    };
+    preview
+        .models
+        .iter()
+        .filter_map(|model| {
+            let part = match by_reference.get(model.reference.as_str())?.as_slice() {
+                [only] => *only,
+                halves => {
+                    let mut hits = halves.iter().filter(|part| seated(part, model.pose.at));
+                    let hit = hits.next()?;
+                    if hits.next().is_some() {
+                        return None;
+                    }
+                    *hit
+                }
+            };
+            Some((model.id.clone(), part.id.clone()))
+        })
+        .collect()
+}
+
+/// Resolve a renderer pick to the unique Part on the preview's board. Case picks
+/// carry the model reference; Layout renames delivered models to their mapped
+/// Part ID (see [`preview_model_part_ids`]), so either form resolves here.
+pub fn part_for_native_preview_reference(
+    document: &ProjectDoc,
+    transforms: &[Transform],
+    board_id: &str,
+    preview: &PcbPreview,
+    pick: &str,
 ) -> Option<String> {
     if preview.revision != document.revision {
         return None;
     }
-    if !preview
+    let parts = preview_model_part_ids(document, transforms, board_id, preview);
+    let mut matches = preview
         .models
         .iter()
-        .any(|model| model.reference == model_reference)
-    {
-        return None;
-    }
-    let board = document.boards.iter().find(|board| board.id == board_id)?;
-    let mut parts = document.parts.iter().filter(|part| {
-        part.reference == model_reference && board.part_ids.iter().any(|id| id == &part.id)
-    });
+        .filter_map(|model| {
+            let part = parts.get(&model.id);
+            (model.reference == pick || part.is_some_and(|part| part == pick)).then_some(part)
+        })
+        .peekable();
+    matches.peek()?;
+    let mut parts = matches.collect::<Option<BTreeSet<&String>>>()?.into_iter();
     let part = parts.next()?;
-    parts.next().is_none().then(|| part.id.clone())
+    parts.next().is_none().then(|| part.clone())
 }
 
 /// Validate the producer-owned source/renderer identity before resolving a
@@ -124,6 +191,7 @@ pub fn native_preview_pick_part_id(
     }
     part_for_native_preview_reference(
         &preview.accepted_document,
+        &[],
         &owner.scope.board_id,
         &preview.preview,
         model_reference,
@@ -166,7 +234,7 @@ pub fn capture_native_preview(
         request_token.clone(),
     );
     let request = capture_board_preview_request(
-        &document,
+        &boardstudio_application::resolved_document(&document),
         &scope.board_id,
         &contours,
         &path_assets,
@@ -300,11 +368,12 @@ mod native_preview_pick_tests {
     fn picked_renderer_reference_resolves_to_board_part_and_not_asset_or_mesh_id() {
         let (document, preview) = source();
         assert_eq!(
-            part_for_native_preview_reference(&document, "left", &preview, "left-U1"),
+            part_for_native_preview_reference(&document, &[], "left", &preview, "left-U1"),
             Some("left/U1".into())
         );
         assert!(
-            part_for_native_preview_reference(&document, "left", &preview, "left-U1:0").is_none(),
+            part_for_native_preview_reference(&document, &[], "left", &preview, "left-U1:0")
+                .is_none(),
             "renderer picks carry references, not model IDs or asset IDs"
         );
         let mut repeated_model_reference = preview.clone();
@@ -315,6 +384,7 @@ mod native_preview_pick_tests {
         assert_eq!(
             part_for_native_preview_reference(
                 &document,
+                &[],
                 "left",
                 &repeated_model_reference,
                 "left-U1"
@@ -332,9 +402,60 @@ mod native_preview_pick_tests {
             .part_ids
             .push("left/other".into());
         assert!(
-            part_for_native_preview_reference(&duplicate_reference, "left", &preview, "left-U1")
-                .is_none(),
+            part_for_native_preview_reference(
+                &duplicate_reference,
+                &[],
+                "left",
+                &preview,
+                "left-U1"
+            )
+            .is_none(),
             "ambiguous board references must not select an arbitrary Part"
+        );
+    }
+
+    #[test]
+    fn mirrored_halves_sharing_a_reference_resolve_by_model_placement() {
+        let (mut document, mut preview) = source();
+        let mut mirrored = document.parts[0].clone();
+        mirrored.id = "mirror/left/U1".into();
+        mirrored.pose.at = Vec2 { x: -40.0, y: 5.0 };
+        document.parts.push(mirrored);
+        document.boards[0].part_ids.push("mirror/left/U1".into());
+        // Matrix-evaluated seat of the mirrored half differs from its stored pose.
+        let transforms = [Transform {
+            id: "mirror/left/U1".into(),
+            pose: Pose2 {
+                at: Vec2 { x: -42.0, y: 6.0 },
+                rotation: 0.0,
+            },
+        }];
+        let mut second = preview.models[0].clone();
+        second.id = "left-U1:1".into();
+        second.pose.at = Vec2 { x: -42.0, y: -6.0 };
+        preview.models.push(second);
+        assert_eq!(
+            preview_model_part_ids(&document, &transforms, "left", &preview),
+            BTreeMap::from([
+                ("left-U1:0".to_owned(), "left/U1".to_owned()),
+                ("left-U1:1".to_owned(), "mirror/left/U1".to_owned()),
+            ])
+        );
+        assert_eq!(
+            part_for_native_preview_reference(
+                &document,
+                &transforms,
+                "left",
+                &preview,
+                "mirror/left/U1"
+            ),
+            Some("mirror/left/U1".into()),
+            "a renamed mirrored-half model picks its own half"
+        );
+        assert!(
+            part_for_native_preview_reference(&document, &transforms, "left", &preview, "left-U1")
+                .is_none(),
+            "a bare shared reference never picks either half"
         );
     }
 

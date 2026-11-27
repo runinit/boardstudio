@@ -12,7 +12,7 @@ use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 #[cfg(test)]
 use boardstudio_model::model::{Asset, ExportTarget};
 use boardstudio_model::model::{
-    BoardReference, Contour, KeycapSpec, PcbPreview, ProjectDoc, ResolvedModule,
+    BoardReference, Contour, KeycapSpec, PcbPreview, ProjectDoc, ResolvedModule, Transform,
 };
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
@@ -33,7 +33,14 @@ pub type LayoutSourceLease = PreviewLease<LayoutSourceIdentity>;
 pub struct LayoutSourceCapture {
     pub owner: LayoutSourceIdentity,
     pub lease: Rc<LayoutSourceLease>,
+    /// The accepted (authored) document; identity checks compare its address.
     pub document: Arc<ProjectDoc>,
+    /// `document` with mirrored halves materialized, resolved once per capture
+    /// (the same `Arc` as `document` when it has no mirrored pairs).
+    pub resolved_document: Arc<ProjectDoc>,
+    /// Evaluated part poses from the same accepted SceneDelta (matrix anchors,
+    /// half-frame offsets) so placeholders sit where Core places the parts.
+    pub transforms: Arc<[Transform]>,
     /// Current resolved modules from the same accepted SceneDelta as this capture.
     pub module_scenes: Vec<ResolvedModule>,
     pub contours: Vec<Contour>,
@@ -46,6 +53,11 @@ pub struct LayoutPreviewSnapshot {
     pub owner: LayoutSourceIdentity,
     pub lease: Rc<LayoutSourceLease>,
     pub document: Arc<ProjectDoc>,
+    pub resolved_document: Arc<ProjectDoc>,
+    pub transforms: Arc<[Transform]>,
+    /// Preview model ID -> the board Part it renders (mirrored halves disambiguated
+    /// by placement); see `case_preview::preview_model_part_ids`.
+    pub model_parts: BTreeMap<String, String>,
     /// Board-scoped resolved modules captured with the accepted Layout source.
     pub module_scenes: Vec<ResolvedModule>,
     pub contours: Vec<Contour>,
@@ -115,8 +127,13 @@ impl LayoutSourceCapture {
         if !accepted_matches_scope(snapshot, scope) {
             return Err("Layout preview scope does not match its accepted source".into());
         }
+        let resolved_document = match boardstudio_application::resolved_document(&snapshot.document)
+        {
+            std::borrow::Cow::Borrowed(_) => snapshot.document.clone(),
+            std::borrow::Cow::Owned(resolved) => Arc::new(resolved),
+        };
         let contours = capture_board_contours(
-            &snapshot.document,
+            &resolved_document,
             &snapshot.scene,
             &scope.board_id,
             "accepted Layout",
@@ -124,7 +141,7 @@ impl LayoutSourceCapture {
         )?;
 
         let request = capture_board_preview_request(
-            &snapshot.document,
+            &resolved_document,
             &scope.board_id,
             &contours,
             &model_paths,
@@ -138,7 +155,7 @@ impl LayoutSourceCapture {
             .module_scenes
             .iter()
             .filter(|resolved| {
-                snapshot.document.modules.iter().any(|module| {
+                resolved_document.modules.iter().any(|module| {
                     module.id == resolved.id && module.host_board_id == scope.board_id
                 })
             })
@@ -148,6 +165,8 @@ impl LayoutSourceCapture {
             lease: LayoutSourceLease::new(owner.clone()),
             owner,
             document: snapshot.document.clone(),
+            resolved_document,
+            transforms: Arc::from(snapshot.scene.transforms.as_slice()),
             module_scenes,
             contours,
             path_assets: model_paths,
@@ -161,10 +180,19 @@ impl LayoutSourceCapture {
         if preview.revision != self.document.revision {
             return Err("Core returned a Layout board preview for another revision".into());
         }
+        let model_parts = crate::case_preview::preview_model_part_ids(
+            &self.resolved_document,
+            &self.transforms,
+            &self.owner.scope.board_id,
+            &preview,
+        );
         Ok(LayoutPreviewSnapshot {
             owner: self.owner.clone(),
             lease: self.lease.clone(),
             document: self.document.clone(),
+            resolved_document: self.resolved_document.clone(),
+            transforms: self.transforms.clone(),
+            model_parts,
             module_scenes: self.module_scenes.clone(),
             contours: self.contours.clone(),
             path_assets: self.path_assets.clone(),
@@ -220,7 +248,7 @@ impl LayoutPreviewSnapshot {
         })?;
         (self.is_current_for_pick(snapshot, scope, source_generation)
             && self
-                .document
+                .resolved_document
                 .modules
                 .iter()
                 .any(|m| m.id == module_id && m.host_board_id == scope.board_id))
@@ -265,12 +293,12 @@ impl LayoutPreviewSnapshot {
                 return None;
             }
             let board = self
-                .document
+                .resolved_document
                 .boards
                 .iter()
                 .find(|board| board.id == scope.board_id)?;
             let mut matching_parts = self
-                .document
+                .resolved_document
                 .parts
                 .iter()
                 .filter(|part| part.id == spec.id && board.part_ids.contains(&part.id));
@@ -278,7 +306,8 @@ impl LayoutPreviewSnapshot {
             return matching_parts.next().is_none().then(|| part.id.clone());
         }
         crate::case_preview::part_for_native_preview_reference(
-            &self.document,
+            &self.resolved_document,
+            &self.transforms,
             &scope.board_id,
             &self.preview,
             model_reference,

@@ -93,7 +93,7 @@ thread_local! {
 }
 
 /// Drop the warm 3D projection payload and the parked WebGL2 renderer.
-pub fn release_warm_3d() {
+fn release_warm_3d() {
     crate::viewport_3d::clear_warm_projection_cache();
     boardstudio_web_host::renderer_host::clear_warm_pool();
 }
@@ -123,9 +123,10 @@ pub fn use_warm_3d_scope_lifetime(scope: Signal<Option<boardstudio_application::
 
 /// Called by every workspace root that shows the canonical Layout preview in 3D
 /// (Layout, PCB, Keymap, Keycaps). While one is mounted, a same-board preview stays
-/// warm across its 2D <-> 3D toggles; a board/project switch retires it at once, and
-/// leaving for a workspace that holds no retention (Case, Parts, …) retires it on
-/// the next frame so multi-MB meshes are not held indefinitely.
+/// warm across its 2D <-> 3D toggles; leaving for a workspace that holds no
+/// retention (Case, Parts, …) retires it on the next frame so multi-MB meshes are
+/// not held indefinitely. Board/project switches and closes are released solely by
+/// [`use_warm_3d_scope_lifetime`] at the app shell.
 pub fn use_layout_preview_retention(runtime: Rc<Runtime>) {
     if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
         let _ = store.scope.read();
@@ -152,17 +153,10 @@ pub fn use_layout_preview_retention(runtime: Rc<Runtime>) {
             });
         }
     });
-    let retained_scope = use_hook(|| Rc::new(RefCell::new(runtime.scope())));
     use_effect(use_reactive((&key,), move |(key,)| {
-        // A board/project switch or close retires the cached payload and the parked
-        // renderer still holding the old board's meshes. Same-scope edits only
-        // replace the single cache slot (and the parked renderer's next `setScene`
-        // replaces its meshes); clearing on them would also evict the entry a
-        // mounted 3D view just projected, so its next 2D <-> 3D toggle re-projects.
-        let scope = key.as_ref().map(|(scope, _)| scope.clone());
-        if retained_scope.replace(scope.clone()) != scope {
-            release_warm_3d();
-        }
+        // Same-scope edits only replace the single cache slot (and the parked
+        // renderer's next `setScene` replaces its meshes); clearing on them would
+        // also evict the entry a mounted 3D view just projected.
         runtime.reconcile_layout_source_request(key.as_ref().map(|(scope, token)| (scope, *token)));
     }));
 }

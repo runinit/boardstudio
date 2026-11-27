@@ -183,6 +183,9 @@ struct ProjectedScenePayload {
     input: serde_json::Value,
     meshes: boardstudio_web_host::renderer_host::SceneMeshBuffers,
     layers: Vec<(String, String)>,
+    /// A live drag/transform frame (`display_preview`): its `keepCamera` scene
+    /// never moves the camera, so submitting it must not bump `camera_revision`.
+    transient: bool,
 }
 
 struct RendererSceneProjection {
@@ -255,6 +258,9 @@ pub fn Viewport3D(
     model_rows: Option<ModelDeliveryRows>,
     #[props(default = "pcb".to_owned())] selected_layer: String,
     display: CaseDisplay,
+    /// Transient selection highlight (renderer object IDs); never saved in `display`.
+    #[props(default)]
+    selected_ids: Vec<String>,
     resolved_theme: String,
     on_signal: EventHandler<ScopedViewerSignal>,
     on_display_change: EventHandler<ScopedDisplayChange>,
@@ -467,6 +473,7 @@ pub fn Viewport3D(
     rsx! { MountedCanvas {
             projection,
             overlay,
+            selected_ids,
             canvas_context: view.context,
             theme,
             owner,
@@ -1109,12 +1116,14 @@ impl CaseHandleProjection {
 fn display_state(
     display: &CaseDisplay,
     selected_layer: &str,
+    selected_ids: &[String],
     theme: &str,
     transient: TransientView,
 ) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({
         "hidden": &display.hidden,
         "selectedLayer": selected_layer,
+        "selectedIds": selected_ids,
         "view": Into::<&'static str>::into(transient.assembly),
         "mode": Into::<&'static str>::into(transient.mode),
         "theme": theme,
@@ -1125,6 +1134,19 @@ fn display_state(
         "showHidden": transient.show_hidden,
         "colors": &display.colors,
     }))
+}
+
+/// Whether `next` differs from the last applied display state only in its
+/// transient `selectedIds` highlight.
+fn only_selection_changed(previous: Option<&serde_json::Value>, next: &serde_json::Value) -> bool {
+    let without_selection = |state: &serde_json::Value| {
+        let mut state = state.clone();
+        if let Some(map) = state.as_object_mut() {
+            map.remove("selectedIds");
+        }
+        state
+    };
+    previous.is_some_and(|previous| without_selection(previous) == without_selection(next))
 }
 
 fn handles_value(handles: &[ViewportHandle]) -> Result<serde_json::Value, String> {
@@ -1398,6 +1420,7 @@ mod host_tests {
                     input: serde_json::json!({}),
                     meshes: Default::default(),
                     layers: Vec::new(),
+                    transient: false,
                 })
             })
             .expect("payload")
@@ -1466,6 +1489,40 @@ mod host_tests {
         fetch(key(&base, "dark", None));
         assert_eq!(projected.get(), projections + 1);
         clear_warm_projection_cache();
+    }
+
+    #[test]
+    fn selection_highlight_rides_beside_the_saved_display_without_mutating_it() {
+        let display = CaseDisplay {
+            hidden: vec!["Keycaps".into()],
+            colors: [("sw1".to_owned(), "#112233".to_owned())].into(),
+        };
+        let saved = display.clone();
+        let idle = display_state(&display, "pcb", &[], "dark", TransientView::default()).unwrap();
+        let selected = display_state(
+            &display,
+            "pcb",
+            &["sw1".to_owned(), "keycap:sw1".to_owned()],
+            "dark",
+            TransientView::default(),
+        )
+        .unwrap();
+        assert_eq!(display, saved);
+        assert_eq!(selected["colors"], serde_json::json!({ "sw1": "#112233" }));
+        assert_eq!(selected["hidden"], serde_json::json!(["Keycaps"]));
+        assert_eq!(
+            selected["selectedIds"],
+            serde_json::json!(["sw1", "keycap:sw1"])
+        );
+        assert!(only_selection_changed(Some(&idle), &selected));
+        assert!(!only_selection_changed(None, &selected));
+        let recolored = CaseDisplay {
+            colors: [("sw1".to_owned(), "#445566".to_owned())].into(),
+            ..display
+        };
+        let recolored =
+            display_state(&recolored, "pcb", &[], "dark", TransientView::default()).unwrap();
+        assert!(!only_selection_changed(Some(&idle), &recolored));
     }
 
     #[test]
