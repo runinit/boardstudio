@@ -3,7 +3,7 @@ use super::interaction::{
     PointerOwner, ViewportInteraction, cancel_handle_capture, cancel_superseded_pointer,
 };
 use super::*;
-use boardstudio_web_host::renderer_host::{RendererStatus, renderer_module};
+use boardstudio_web_host::renderer_host::{CanvasAttributes, RendererStatus, renderer_module};
 
 #[derive(Props, Clone, PartialEq)]
 pub(super) struct ViewportCanvas {
@@ -176,6 +176,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let mount_host = use_renderer_mount(
         &interaction,
         &props.projection,
+        props.canvas_context,
         mounted,
         submitted.clone(),
         (props.morph_tween, morph),
@@ -241,11 +242,8 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
             change_display,
             hide_inline_toolbar: props.hide_inline_toolbar,
             stage_overlay: props.stage_overlay,
-                canvas {
-                    style: "width:100%;height:100%;display:block",
-                    tabindex: "0", role: "img",
-                    "aria-label": "{props.canvas_context.accessible_name()}",
-                    "data-case-viewer-canvas": (props.canvas_context == ViewerCanvasContext::Case).then_some("true"),
+                div {
+                    class: "viewport-3d-canvas-slot",
                     onmounted: mount_host,
                     onpointerdown: interaction.bind_pointer(ViewportInteraction::down),
                     onpointermove: interaction.bind_pointer(ViewportInteraction::pointer_move),
@@ -291,6 +289,7 @@ impl MorphCallbacks {
 fn use_renderer_mount(
     interaction: &Rc<ViewportInteraction>,
     projection: &Rc<RendererSceneProjection>,
+    canvas_context: ViewerCanvasContext,
     mut mounted: Signal<bool>,
     submitted: Rc<Cell<u64>>,
     morph: (
@@ -312,7 +311,7 @@ fn use_renderer_mount(
             interaction.owner.identity.borrow_mut().take();
             interaction.cancel_capture();
             if let Some(host) = interaction.host.borrow_mut().take() {
-                let _ = host.dispose();
+                let _ = host.park();
             }
         }
     });
@@ -399,22 +398,28 @@ fn use_renderer_mount(
                     }
                 })
             };
+            let initial_pose_cmd = tween.map(|tween| {
+                crate::viewport_3d::camera::encode_renderer_pose_command(
+                    tween.from.unwrap_or(tween.to),
+                )
+            });
             match loaded.and_then(|module| {
-                RendererPageHost::mount_with_meshes(
+                RendererPageHost::acquire_pooled_with_meshes(
                     &module,
                     element,
+                    CanvasAttributes {
+                        accessible_name: canvas_context.accessible_name(),
+                        case_viewer: canvas_context == ViewerCanvasContext::Case,
+                    },
                     projection.input.clone(),
                     Some(&projection.meshes),
                     identity.renderer_sequence,
+                    projection.warm_scene_key.clone(),
+                    initial_pose_cmd.as_deref(),
                     report,
                 )
             }) {
                 Ok(host) => {
-                    if let Some(pose) = tween.map(|tween| tween.from.unwrap_or(tween.to)) {
-                        let _ = host.view(
-                            &crate::viewport_3d::camera::encode_renderer_pose_command(pose),
-                        );
-                    }
                     *interaction.host.borrow_mut() = Some(Rc::new(host));
                     submitted.set(identity.renderer_sequence);
                     *interaction.applied.borrow_mut() = Some(identity);
@@ -495,10 +500,11 @@ fn use_renderer_updates(
                 let result = (|| {
                     if submitted.get() < identity.renderer_sequence {
                         submitted.set(identity.renderer_sequence);
-                        if host.submit_scene_with_meshes(
+                        if host.submit_scene_with_meshes_keyed(
                             projection.input.clone(),
                             Some(&projection.meshes),
                             identity.renderer_sequence,
+                            projection.warm_scene_key.clone(),
                         )? {
                             *interaction.applied.borrow_mut() = Some(identity.clone());
                             if let Some(bridge) = &interaction.bridge {

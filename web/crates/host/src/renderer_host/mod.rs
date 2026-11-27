@@ -29,6 +29,13 @@ pub struct ProjectedPoint {
     pub visible: bool,
 }
 
+/// Accessibility and DOM attributes applied to the pooled 3D `<canvas>` on mount/reattach.
+#[derive(Clone, Copy, Debug)]
+pub struct CanvasAttributes<'a> {
+    pub accessible_name: &'a str,
+    pub case_viewer: bool,
+}
+
 /// Typed mesh payload transferred to the 3D renderer as `Float32Array` buffers instead of
 /// JSON number arrays, avoiding per-coordinate JS/WASM boundary calls.
 #[derive(Clone, Default)]

@@ -141,12 +141,62 @@ pub(super) fn project_source(
         "mechanicalStack": stack,
         "moduleBodies": module_bodies
     });
+    let warm_scene_key = warm_scene_key(source, &identity, theme, model_rows, keycaps_preview);
     Ok(RendererSceneProjection {
         identity,
+        warm_scene_key,
         input,
         meshes: SceneMeshBuffers { bodies, models },
         layers,
     })
+}
+
+/// Deterministic value-based cache key identifying the exact uploaded 3D scene
+/// for warm WebGL2 host reuse across 2D <-> 3D toggles. Returns `None` for
+/// interactive Case/Parts sources so they always submit fresh scenes.
+fn warm_scene_key(
+    source: &ViewportSource,
+    identity: &ViewerIdentity,
+    theme: &str,
+    model_rows: Option<&ModelDeliveryRows>,
+    keycaps_preview: Option<&KeycapsCadPreview>,
+) -> Option<String> {
+    use std::fmt::Write as _;
+
+    match source {
+        ViewportSource::Layout(preview) => {
+            let mut key = format!(
+                "layout:{}:{}:{}:{}:{}:{}:{}:{}:{}:{theme}",
+                preview.owner.scope.session_epoch.0,
+                preview.owner.scope.document_id,
+                preview.owner.scope.scope_epoch,
+                preview.owner.scope.board_id,
+                preview.owner.scope.instance_id.as_deref().unwrap_or(""),
+                preview.owner.snapshot_token.0,
+                preview.owner.source_generation,
+                preview.document.revision,
+                keycaps_preview.map_or(0, |k| k.generation),
+            );
+            if let Some(rows) = model_rows {
+                let _ = write!(&mut key, ":m{}", rows.delivered.len());
+                for model in &rows.delivered {
+                    let _ = write!(&mut key, ",{}={}", model.id, model.mesh.positions.len());
+                }
+            }
+            Some(key)
+        }
+        ViewportSource::ProceduralLayout(procedural) => Some(format!(
+            "procedural:{}:{}:{}:{}:{}:{}:{}:{theme}",
+            procedural.scope.session_epoch.0,
+            procedural.scope.document_id,
+            procedural.scope.scope_epoch,
+            procedural.scope.board_id,
+            procedural.scope.instance_id.as_deref().unwrap_or(""),
+            procedural.snapshot_token.0,
+            identity.revision,
+        )),
+        ViewportSource::Case(_) | ViewportSource::Parts(_, _) => None,
+    }
 }
 
 pub(super) fn js_obj(

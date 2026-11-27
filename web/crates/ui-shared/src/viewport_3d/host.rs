@@ -178,6 +178,7 @@ struct ProjectionCache {
 
 struct RendererSceneProjection {
     identity: ViewerIdentity,
+    warm_scene_key: Option<String>,
     input: serde_json::Value,
     meshes: boardstudio_web_host::renderer_host::SceneMeshBuffers,
     layers: Vec<(String, String)>,

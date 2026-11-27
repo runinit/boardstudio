@@ -1,5 +1,7 @@
 //! Packaged renderer initialization and lifetime of a canvas attachment.
-use super::{ProjectedPoint, RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status};
+use super::{
+    CanvasAttributes, ProjectedPoint, RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status,
+};
 use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Function, Object, Promise, Reflect};
 use std::{
@@ -21,11 +23,17 @@ struct Canvas {
     window: Window,
     constructor: Function,
     renderer: RefCell<JsValue>,
-    status: Status,
+    status: RefCell<Status>,
     // The first entry is the last accepted scene. Keep the packets for context restoration.
     packets: RefCell<[Option<JsValue>; 3]>,
+    // Per-mount caller sequence guard (resets on warm reattach).
     sequence: Cell<u64>,
+    // Strictly monotonic revision stamped for the underlying WASM `Renderer` across warm reattaches.
+    renderer_sequence: Cell<u64>,
+    // Value-based identity of the last accepted scene uploaded to this `Renderer`.
+    scene_key: RefCell<Option<String>>,
     disposed: Cell<bool>,
+    parked: Cell<bool>,
     lost: Cell<bool>,
     submissions: Cell<u32>,
     frame: Cell<Option<i32>>,
@@ -34,6 +42,59 @@ struct Canvas {
     listeners: RefCell<Vec<Listener>>,
     dpr: RefCell<Option<Listener>>,
     last_css_size: Cell<(f64, f64)>,
+}
+
+thread_local! {
+    static WARM_POOL: RefCell<Option<Rc<Canvas>>> = const { RefCell::new(None) };
+}
+
+/// Dispose and release any parked warm WebGL2 renderer host.
+pub fn clear_warm_pool() {
+    if let Some(canvas) = WARM_POOL.with(|slot| slot.borrow_mut().take()) {
+        canvas.parked.set(false);
+        let _ = dispose_canvas(&canvas);
+    }
+}
+
+fn take_warm(constructor: &Function) -> Option<Rc<Canvas>> {
+    let warm = WARM_POOL.with(|slot| slot.borrow_mut().take())?;
+    let reusable = Object::is(warm.constructor.as_ref(), constructor.as_ref())
+        && !warm.disposed.get()
+        && !warm.lost.get();
+    if reusable {
+        Some(warm)
+    } else {
+        warm.parked.set(false);
+        let _ = dispose_canvas(&warm);
+        None
+    }
+}
+
+fn apply_canvas_attrs(
+    canvas: &HtmlCanvasElement,
+    attrs: CanvasAttributes<'_>,
+) -> Result<(), JsValue> {
+    canvas.set_attribute("style", "width:100%;height:100%;display:block")?;
+    canvas.set_attribute("tabindex", "0")?;
+    canvas.set_attribute("role", "img")?;
+    canvas.set_attribute("aria-label", attrs.accessible_name)?;
+    if attrs.case_viewer {
+        canvas.set_attribute("data-case-viewer-canvas", "true")?;
+    } else {
+        canvas.remove_attribute("data-case-viewer-canvas")?;
+    }
+    Ok(())
+}
+
+fn attach_canvas_to_container(
+    container: &web_sys::Element,
+    canvas: &HtmlCanvasElement,
+) -> Result<(), JsValue> {
+    while let Some(child) = container.first_child() {
+        container.remove_child(&child)?;
+    }
+    container.append_child(canvas)?;
+    Ok(())
 }
 
 const PACKETS: [&str; 3] = ["setScene", "setState", "setHandles"];
@@ -84,10 +145,13 @@ impl RendererPageHost {
             element,
             constructor,
             renderer: RefCell::new(renderer),
-            status,
+            status: RefCell::new(status),
             packets: RefCell::new([None, None, None]),
             sequence: Cell::new(0),
+            renderer_sequence: Cell::new(0),
+            scene_key: RefCell::new(None),
             disposed: Cell::new(false),
+            parked: Cell::new(false),
             lost: Cell::new(false),
             submissions: Cell::new(0),
             frame: Cell::new(None),
@@ -107,8 +171,100 @@ impl RendererPageHost {
         Ok(host)
     }
 
+    /// Acquire a warm pooled WebGL2 `<canvas>` (or create a fresh one), attach it
+    /// inside `container`, and skip `setScene` when `scene_key` matches the scene
+    /// already uploaded on the warm renderer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn acquire_pooled_with_meshes(
+        module: &RendererModule,
+        container: crate::dom::Element,
+        attrs: CanvasAttributes<'_>,
+        input: serde_json::Value,
+        meshes: Option<&SceneMeshBuffers>,
+        sequence: u64,
+        scene_key: Option<String>,
+        initial_pose: Option<&str>,
+        status: Status,
+    ) -> Result<Self, String> {
+        let constructor = Reflect::get(&module.0, &"Renderer".into())
+            .and_then(JsCast::dyn_into::<Function>)
+            .map_err(js_error)?;
+        let container = container.as_web_sys();
+        if let Some(canvas) = take_warm(&constructor) {
+            canvas.parked.set(false);
+            canvas.listeners.borrow_mut().clear();
+            canvas.sequence.set(0);
+            canvas.last_css_size.set((0.0, 0.0));
+            *canvas.status.borrow_mut() = status;
+            apply_canvas_attrs(&canvas.element, attrs).map_err(js_error)?;
+            attach_canvas_to_container(container, &canvas.element).map_err(js_error)?;
+            let host = Self(canvas);
+            host.0.install().map_err(js_error)?;
+            let reuse_scene = scene_key.is_some() && *host.0.scene_key.borrow() == scene_key;
+            if reuse_scene {
+                host.0.sequence.set(sequence);
+                let _ = host.focus_objects(&[]);
+            } else if !host.submit_scene_with_meshes_keyed(input, meshes, sequence, scene_key)? {
+                return Err("The renderer rejected its initial scene".into());
+            }
+            host.set_handles(serde_json::json!([]))?;
+            host.0.resize().map_err(js_error)?;
+            if let Some(pose) = initial_pose {
+                host.view(pose)?;
+            } else {
+                host.fit()?;
+            }
+            host.0.mark("active").map_err(js_error)?;
+            return Ok(host);
+        }
+
+        let window = web_sys::window().ok_or("Renderer window unavailable")?;
+        let document = window.document().ok_or("Renderer document unavailable")?;
+        let element: HtmlCanvasElement = document
+            .create_element("canvas")
+            .map_err(js_error)?
+            .dyn_into()
+            .map_err(|_| "Created 3D element is not a canvas".to_string())?;
+        apply_canvas_attrs(&element, attrs).map_err(js_error)?;
+        attach_canvas_to_container(container, &element).map_err(js_error)?;
+        let renderer = Reflect::construct(&constructor, &Array::of1(&element)).map_err(js_error)?;
+        let host = Self(Rc::new(Canvas {
+            window,
+            element,
+            constructor,
+            renderer: RefCell::new(renderer),
+            status: RefCell::new(status),
+            packets: RefCell::new([None, None, None]),
+            sequence: Cell::new(0),
+            renderer_sequence: Cell::new(0),
+            scene_key: RefCell::new(None),
+            disposed: Cell::new(false),
+            parked: Cell::new(false),
+            lost: Cell::new(false),
+            submissions: Cell::new(0),
+            frame: Cell::new(None),
+            frame_callback: RefCell::new(None),
+            observer: RefCell::new(None),
+            listeners: RefCell::new(Vec::new()),
+            dpr: RefCell::new(None),
+            last_css_size: Cell::new((0.0, 0.0)),
+        }));
+        host.0.install().map_err(js_error)?;
+        if !host.submit_scene_with_meshes_keyed(input, meshes, sequence, scene_key)? {
+            return Err("The renderer rejected its initial scene".into());
+        }
+        host.0.resize().map_err(js_error)?;
+        if let Some(pose) = initial_pose {
+            host.view(pose)?;
+        } else {
+            host.fit()?;
+        }
+        host.0.mark("active").map_err(js_error)?;
+        Ok(host)
+    }
+
     pub fn submit_scene(&self, input: serde_json::Value, sequence: u64) -> Result<bool, String> {
-        self.submit_scene_with_meshes(input, None, sequence)
+        self.submit_scene_with_meshes_keyed(input, None, sequence, None)
     }
 
     pub fn submit_scene_with_meshes(
@@ -117,13 +273,30 @@ impl RendererPageHost {
         meshes: Option<&SceneMeshBuffers>,
         sequence: u64,
     ) -> Result<bool, String> {
+        self.submit_scene_with_meshes_keyed(input, meshes, sequence, None)
+    }
+
+    pub fn submit_scene_with_meshes_keyed(
+        &self,
+        input: serde_json::Value,
+        meshes: Option<&SceneMeshBuffers>,
+        sequence: u64,
+        scene_key: Option<String>,
+    ) -> Result<bool, String> {
         self.0.ensure_active()?;
         if sequence <= self.0.sequence.get() {
             return Err("Renderer scene sequence must increase".into());
         }
         self.0.sequence.set(sequence);
+        let renderer_sequence = self
+            .0
+            .renderer_sequence
+            .get()
+            .saturating_add(1)
+            .max(sequence);
+        self.0.renderer_sequence.set(renderer_sequence);
         let js = json_to_js(&input)?;
-        let packet = stamp_scene(&js, sequence).map_err(js_error)?;
+        let packet = stamp_scene(&js, renderer_sequence).map_err(js_error)?;
         if let Some(meshes) = meshes {
             attach_mesh_buffers(&packet, meshes).map_err(js_error)?;
         }
@@ -132,6 +305,7 @@ impl RendererPageHost {
             .as_bool()
             .ok_or("Renderer setScene returned no scene acceptance result")?;
         if accepted {
+            *self.0.scene_key.borrow_mut() = scene_key;
             self.0.save(0, packet.into())?;
         }
         Ok(accepted)
@@ -320,37 +494,85 @@ impl RendererPageHost {
         Ok(value)
     }
 
-    pub fn dispose(&self) -> Result<(), String> {
+    /// Detach the `<canvas>` from the DOM and keep the WebGL2 context, compiled
+    /// shaders, and uploaded GPU meshes warm in a bounded single-slot pool for
+    /// instant reattach on the next 3D mount. Falls back to `dispose()` if the
+    /// context is lost or already disposed.
+    pub fn park(&self) -> Result<(), String> {
         let c = &self.0;
-        if c.disposed.replace(true) {
+        if c.disposed.get() || c.parked.get() {
             return Ok(());
         }
+        if c.lost.get() {
+            return self.dispose();
+        }
+        c.parked.set(true);
         if let Some((observer, _)) = c.observer.borrow_mut().take() {
             observer.disconnect();
         }
         c.listeners.borrow_mut().clear();
         c.dpr.borrow_mut().take();
-        let errors: Vec<_> = [
-            c.cancel_frame(),
-            release_renderer(&c.renderer.borrow()),
-            release_context(&c.element),
-        ]
-        .into_iter()
-        .filter_map(Result::err)
-        .map(js_error)
-        .collect();
+        let _ = c.cancel_frame();
         c.frame_callback.borrow_mut().take();
-        c.mark(if errors.is_empty() {
-            "disposed"
-        } else {
-            "dispose-failed"
-        })
-        .map_err(js_error)?;
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("; "))
+        *c.status.borrow_mut() = Rc::new(|_| {});
+        c.element.remove();
+        let _ = c.mark("parked");
+        if let Ok(listener) = c.listen(c.element.as_ref(), "webglcontextlost") {
+            c.listeners.borrow_mut().push(listener);
         }
+        let evicted = WARM_POOL.with(|slot| slot.borrow_mut().replace(Rc::clone(c)));
+        if let Some(previous) = evicted
+            && !Rc::ptr_eq(&previous, c)
+        {
+            previous.parked.set(false);
+            let _ = dispose_canvas(&previous);
+        }
+        Ok(())
+    }
+
+    pub fn dispose(&self) -> Result<(), String> {
+        if self.0.parked.replace(false) {
+            WARM_POOL.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.as_ref().is_some_and(|warm| Rc::ptr_eq(warm, &self.0)) {
+                    slot.take();
+                }
+            });
+        }
+        dispose_canvas(&self.0)
+    }
+}
+
+fn dispose_canvas(c: &Canvas) -> Result<(), String> {
+    if c.disposed.replace(true) {
+        return Ok(());
+    }
+    if let Some((observer, _)) = c.observer.borrow_mut().take() {
+        observer.disconnect();
+    }
+    c.listeners.borrow_mut().clear();
+    c.dpr.borrow_mut().take();
+    c.scene_key.borrow_mut().take();
+    let errors: Vec<_> = [
+        c.cancel_frame(),
+        release_renderer(&c.renderer.borrow()),
+        release_context(&c.element),
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .map(js_error)
+    .collect();
+    c.frame_callback.borrow_mut().take();
+    c.mark(if errors.is_empty() {
+        "disposed"
+    } else {
+        "dispose-failed"
+    })
+    .map_err(js_error)?;
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
     }
 }
 
@@ -368,15 +590,23 @@ impl RendererPageHost {
 
 impl Drop for RendererPageHost {
     fn drop(&mut self) {
+        if self.0.parked.get() {
+            return;
+        }
         if let Err(error) = self.dispose() {
-            (self.0.status)(RendererStatus::Error(error));
+            self.0.emit_status(RendererStatus::Error(error));
         }
     }
 }
 
 impl Canvas {
+    fn emit_status(&self, event: RendererStatus) {
+        let cb = self.status.borrow().clone();
+        cb(event);
+    }
+
     fn active(&self) -> bool {
-        !self.disposed.get() && !self.lost.get()
+        !self.disposed.get() && !self.parked.get() && !self.lost.get()
     }
 
     fn ensure_active(&self) -> Result<(), String> {
@@ -411,7 +641,7 @@ impl Canvas {
             {
                 canvas.lost.set(true);
                 let _ = canvas.mark("frame-failed");
-                (canvas.status)(RendererStatus::Error(format!(
+                canvas.emit_status(RendererStatus::Error(format!(
                     "Renderer submission failed: {}",
                     js_error(error)
                 )));
@@ -445,7 +675,7 @@ impl Canvas {
                     "webglcontextlost" => {
                         event.prevent_default();
                         c.lost.set(true);
-                        (c.status)(RendererStatus::ContextLost);
+                        c.emit_status(RendererStatus::ContextLost);
                         c.cancel_frame().and(c.mark("context-lost"))
                     }
                     "webglcontextrestored" => c.restore(),
@@ -463,7 +693,7 @@ impl Canvas {
 
     fn report(&self, result: Result<(), JsValue>) {
         if let Err(error) = result {
-            (self.status)(RendererStatus::Error(js_error(error)));
+            self.emit_status(RendererStatus::Error(js_error(error)));
         }
     }
 
@@ -534,7 +764,7 @@ impl Canvas {
         }
         canvas.set_attribute("data-dpr", &dpr.to_string())?;
         if pixel_changed || css_changed {
-            (self.status)(RendererStatus::Resized);
+            self.emit_status(RendererStatus::Resized);
         }
         Ok(())
     }
@@ -572,7 +802,7 @@ impl Canvas {
         self.resize()?;
         self.schedule()?;
         self.mark("active")?;
-        (self.status)(RendererStatus::ContextRestored);
+        self.emit_status(RendererStatus::ContextRestored);
         Ok(())
     }
 }

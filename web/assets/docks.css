@@ -292,7 +292,9 @@
   overflow: hidden;
 }
 
-.viewport-3d-canvas-wrap > canvas {
+.viewport-3d-canvas-wrap > canvas,
+.viewport-3d-canvas-wrap > .viewport-3d-canvas-slot,
+.viewport-3d-canvas-slot > canvas {
   position: absolute;
   inset: 0;
   display: block;

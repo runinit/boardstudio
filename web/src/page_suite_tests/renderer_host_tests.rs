@@ -5,7 +5,9 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
 }
 
 use boardstudio_web_host::dom::Element;
-use boardstudio_web_host::renderer_host::{RendererModule, RendererPageHost};
+use boardstudio_web_host::renderer_host::{
+    CanvasAttributes, RendererModule, RendererPageHost, clear_warm_pool,
+};
 use gloo_timers::future::TimeoutFuture;
 use js_sys::{Array, Function, Object, Reflect};
 use std::rc::Rc;
@@ -249,4 +251,118 @@ async fn initialization_and_frame_failure_stop_and_release_the_renderer() {
     assert_eq!(frame.calls(1, "render").len(), 1);
     drop(host);
     assert_eq!(frame.calls(1, "free").len(), 1);
+}
+
+#[wasm_bindgen_test]
+async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
+    clear_warm_pool();
+    let fixture = Fixture::new("");
+    let document = web_sys::window().unwrap().document().unwrap();
+    let slot_a = document.create_element("div").unwrap();
+    slot_a
+        .set_attribute("style", "width:100px;height:80px;display:block")
+        .unwrap();
+    let slot_b = document.create_element("div").unwrap();
+    slot_b
+        .set_attribute("style", "width:120px;height:90px;display:block")
+        .unwrap();
+    document.body().unwrap().append_child(&slot_a).unwrap();
+    document.body().unwrap().append_child(&slot_b).unwrap();
+
+    let module = RendererModule::for_tests(fixture.module.clone());
+    let attrs = CanvasAttributes {
+        accessible_name: "Pooled 3D test",
+        case_viewer: false,
+    };
+
+    // First acquire: cold construct + initial setScene + pose command (skips fit).
+    let host_a = RendererPageHost::acquire_pooled_with_meshes(
+        &module,
+        Element::from(slot_a.clone()),
+        attrs,
+        serde_json::json!({}),
+        None,
+        1,
+        Some("layout:board-1".to_owned()),
+        Some("pose:0,0,0,-1.57,1.57,100,8"),
+        Rc::new(|_| {}),
+    )
+    .unwrap();
+    settle().await;
+    let canvas_a = slot_a.query_selector("canvas").unwrap().unwrap();
+    assert_eq!(
+        canvas_a.get_attribute("data-renderer-state").as_deref(),
+        Some("active")
+    );
+    assert_eq!(fixture.calls(1, "setScene").len(), 1);
+    assert_eq!(fixture.calls(1, "fit").len(), 0);
+    assert_eq!(fixture.calls(1, "view").len(), 1);
+
+    // Park detaches the canvas from the DOM without disposing or freeing the renderer.
+    host_a.park().unwrap();
+    drop(host_a);
+    assert!(slot_a.query_selector("canvas").unwrap().is_none());
+    assert_eq!(fixture.calls(1, "free").len(), 0);
+    assert_eq!(fixture.calls(1, "dispose").len(), 0);
+
+    // Second acquire with the SAME scene_key reuses Renderer #1 and skips setScene.
+    let host_b = RendererPageHost::acquire_pooled_with_meshes(
+        &module,
+        Element::from(slot_b.clone()),
+        attrs,
+        serde_json::json!({}),
+        None,
+        1,
+        Some("layout:board-1".to_owned()),
+        Some("pose:0,0,0,-1.57,1.57,100,8"),
+        Rc::new(|_| {}),
+    )
+    .unwrap();
+    settle().await;
+    let canvas_b = slot_b.query_selector("canvas").unwrap().unwrap();
+    assert!(Object::is(canvas_a.as_ref(), canvas_b.as_ref()));
+    assert_eq!(fixture.calls(2, "setScene").len(), 0);
+    assert_eq!(fixture.calls(1, "setScene").len(), 1);
+    assert_eq!(fixture.calls(1, "focusObjects").len(), 1);
+
+    // Third acquire with a DIFFERENT scene_key still reuses Renderer #1 and stamps
+    // a strictly monotonic internal revision (> 1) even though caller sequence resets to 1.
+    host_b.park().unwrap();
+    drop(host_b);
+    let host_c = RendererPageHost::acquire_pooled_with_meshes(
+        &module,
+        Element::from(slot_a.clone()),
+        CanvasAttributes {
+            accessible_name: "Case test",
+            case_viewer: true,
+        },
+        serde_json::json!({}),
+        None,
+        1,
+        Some("layout:board-2".to_owned()),
+        None,
+        Rc::new(|_| {}),
+    )
+    .unwrap();
+    settle().await;
+    let canvas_c = slot_a.query_selector("canvas").unwrap().unwrap();
+    assert!(Object::is(canvas_a.as_ref(), canvas_c.as_ref()));
+    assert_eq!(
+        canvas_c.get_attribute("data-case-viewer-canvas").as_deref(),
+        Some("true")
+    );
+    let scenes = fixture.calls(1, "setScene");
+    assert_eq!(scenes.len(), 2);
+    let rev2 = Reflect::get(&scenes[1].get(2), &"revision".into())
+        .unwrap()
+        .as_f64();
+    assert_eq!(rev2, Some(2.0));
+    assert_eq!(fixture.calls(1, "fit").len(), 1);
+
+    host_c.park().unwrap();
+    drop(host_c);
+    clear_warm_pool();
+    assert_eq!(fixture.calls(1, "free").len(), 1);
+    slot_a.remove();
+    slot_b.remove();
 }

@@ -2,7 +2,7 @@
 //!
 //! Mounting always fails (there is no WebGL without a browser); the query
 //! methods return inert defaults so natively compiled viewport code links.
-use super::{ProjectedPoint, SceneMeshBuffers, Status};
+use super::{CanvasAttributes, ProjectedPoint, SceneMeshBuffers, Status};
 
 /// Inert renderer module handle; [`renderer_module`] always fails natively.
 pub struct RendererModule;
@@ -39,6 +39,21 @@ impl RendererPageHost {
         Err("3D renderer is unavailable in this build".into())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn acquire_pooled_with_meshes(
+        _module: &RendererModule,
+        _container: crate::dom::Element,
+        _attrs: CanvasAttributes<'_>,
+        _input: serde_json::Value,
+        _meshes: Option<&SceneMeshBuffers>,
+        _sequence: u64,
+        _scene_key: Option<String>,
+        _initial_pose: Option<&str>,
+        _status: Status,
+    ) -> Result<Self, String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
     pub fn submit_scene(&self, _input: serde_json::Value, _sequence: u64) -> Result<bool, String> {
         Err("3D renderer is unavailable in this build".into())
     }
@@ -48,6 +63,16 @@ impl RendererPageHost {
         _input: serde_json::Value,
         _meshes: Option<&SceneMeshBuffers>,
         _sequence: u64,
+    ) -> Result<bool, String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn submit_scene_with_meshes_keyed(
+        &self,
+        _input: serde_json::Value,
+        _meshes: Option<&SceneMeshBuffers>,
+        _sequence: u64,
+        _scene_key: Option<String>,
     ) -> Result<bool, String> {
         Err("3D renderer is unavailable in this build".into())
     }
@@ -112,7 +137,14 @@ impl RendererPageHost {
         (0.0, 0.0)
     }
 
+    pub fn park(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     pub fn dispose(&self) -> Result<(), String> {
         Ok(())
     }
 }
+
+/// Dispose any parked warm WebGL2 renderer host (no-op natively).
+pub fn clear_warm_pool() {}
