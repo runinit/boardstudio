@@ -13,6 +13,7 @@ use super::assembly_projection::{assembly_layers_with_stack, physical_component_
 use super::camera::ProjectionInputs;
 use crate::case_display::CaseDisplay;
 use boardstudio_application::{Scope, SnapshotToken};
+pub use boardstudio_web_host::renderer_host::ProjectedPoint;
 use boardstudio_web_host::renderer_host::RendererPageHost;
 use boardstudio_web_runtime::case_preview::NativePreviewSnapshot;
 use boardstudio_web_runtime::layout_viewer_source::LayoutPreviewSnapshot;
@@ -74,6 +75,8 @@ pub enum HandleGesturePhase {
 pub enum ViewerSignalKind {
     Failed(String),
     Picked(String),
+    Hovered(Option<String>),
+    EmptyClicked,
     LayerSelected(String),
     HandleGesture {
         phase: HandleGesturePhase,
@@ -203,6 +206,9 @@ pub fn Viewport3D(
     #[props(default)] external_transient: Option<Signal<TransientView>>,
     #[props(default)] hide_inline_toolbar: bool,
     #[props(default = true)] connect_stage_bridge: bool,
+    #[props(default)] enable_hover: bool,
+    #[props(default)] bridge: Option<Viewport3dControlBridge>,
+    #[props(default)] overlay: Option<Element>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     // Targeted store subscriptions (downward ui-shared -> ui-model only). When
@@ -366,6 +372,7 @@ pub fn Viewport3D(
             _ => format!("Mounted-module model: {}", module_model_errors.join("; ")),
         })
     };
+    let stage_overlay = overlay;
     let overlay = ViewerOverlayConfig {
         layers: projection.layers.clone(),
         assembly_layers,
@@ -396,6 +403,9 @@ pub fn Viewport3D(
             external_transient,
             hide_inline_toolbar,
             connect_stage_bridge,
+            enable_hover,
+            bridge,
+            stage_overlay,
     } }
 }
 
@@ -699,19 +709,36 @@ pub enum Viewport3dCommand {
 }
 
 pub type Viewport3dDispatch = Rc<dyn Fn(Viewport3dCommand)>;
+pub type Viewport3dProjectPoints = Rc<dyn Fn(&[[f32; 3]]) -> Vec<ProjectedPoint>>;
+pub type Viewport3dCanvasCssSize = Rc<dyn Fn() -> (f64, f64)>;
+pub type Viewport3dPickAtClient = Rc<dyn Fn(f64, f64) -> Option<String>>;
+pub type Viewport3dPointOnPlaneAtClient = Rc<dyn Fn(f64, f64, f32) -> Option<[f32; 3]>>;
+
+/// Pure-Rust command and projection/pick query hooks registered by a mounted `<Viewport3D />`.
+#[derive(Clone)]
+pub struct Viewport3dQueries {
+    pub dispatch: Viewport3dDispatch,
+    pub project_points: Viewport3dProjectPoints,
+    pub canvas_css_size: Viewport3dCanvasCssSize,
+    pub pick_at_client: Viewport3dPickAtClient,
+    pub point_on_plane_at_client: Viewport3dPointOnPlaneAtClient,
+}
 
 #[derive(Default)]
 struct Viewport3dBridgeSlot {
     next_token: u64,
-    entries: Vec<(u64, Viewport3dDispatch)>,
+    camera_revision: u64,
+    entries: Vec<(u64, Viewport3dQueries)>,
 }
 
 /// Workspace-scoped bridge between the active main-stage `<Viewport3D />` and
-/// stage controls (`CanvasBottomDock` zoom/fit and Case's 42px camera presets).
+/// stage controls (`CanvasBottomDock` zoom/fit, Case's 42px camera presets, and
+/// pure-Dioxus projected 3D stage overlays).
 #[derive(Clone, Default)]
 pub struct Viewport3dControlBridge {
     slot: Rc<RefCell<Viewport3dBridgeSlot>>,
     active: Option<Signal<bool>>,
+    camera_revision: Option<Signal<u64>>,
 }
 
 impl PartialEq for Viewport3dControlBridge {
@@ -730,11 +757,32 @@ impl Viewport3dControlBridge {
     /// used by [`Self::unregister`] so overlapping or stale unmounts restore any
     /// remaining live registrant cleanly.
     pub fn register(&self, dispatcher: Viewport3dDispatch) -> u64 {
+        self.register_viewport(Viewport3dQueries {
+            dispatch: dispatcher,
+            project_points: Rc::new(|points| {
+                vec![
+                    ProjectedPoint {
+                        x: 0.0,
+                        y: 0.0,
+                        visible: false,
+                    };
+                    points.len()
+                ]
+            }),
+            canvas_css_size: Rc::new(|| (0.0, 0.0)),
+            pick_at_client: Rc::new(|_, _| None),
+            point_on_plane_at_client: Rc::new(|_, _, _| None),
+        })
+    }
+
+    /// Register a live 3D viewport with camera commands plus pure-Rust projection,
+    /// canvas CSS size, pick, and Z-plane query hooks.
+    pub fn register_viewport(&self, queries: Viewport3dQueries) -> u64 {
         let token = {
             let mut slot = self.slot.borrow_mut();
             slot.next_token = slot.next_token.wrapping_add(1).max(1);
             let token = slot.next_token;
-            slot.entries.push((token, dispatcher));
+            slot.entries.push((token, queries));
             token
         };
         if let Some(mut active) = self.active
@@ -748,17 +796,22 @@ impl Viewport3dControlBridge {
     /// Unregister the dispatcher matching `token`, preserving any remaining live
     /// registrant on the stack.
     pub fn unregister(&self, token: u64) {
-        let now_empty = {
+        let (now_empty, top_changed) = {
             let mut slot = self.slot.borrow_mut();
+            let prev_top = slot.entries.last().map(|(entry_token, _)| *entry_token);
             slot.entries
                 .retain(|(entry_token, _)| *entry_token != token);
-            slot.entries.is_empty()
+            let next_top = slot.entries.last().map(|(entry_token, _)| *entry_token);
+            (slot.entries.is_empty(), prev_top != next_top)
         };
         if now_empty
             && let Some(mut active) = self.active
             && active.try_peek().is_ok_and(|cur| *cur)
         {
             let _ = active.try_write().map(|mut cur| *cur = false);
+        }
+        if top_changed {
+            self.bump_camera_revision();
         }
     }
 
@@ -772,6 +825,96 @@ impl Viewport3dControlBridge {
         }
     }
 
+    /// Monotonic camera/canvas-size revision. Subscribes reactively in Dioxus
+    /// scopes when allocated via [`use_viewport_3d_bridge`], bumping on mount,
+    /// scene update, orbit, zoom, fit, view preset, focus, resize, and unmount.
+    #[must_use]
+    pub fn camera_revision(&self) -> u64 {
+        if let Some(camera_revision) = self.camera_revision {
+            camera_revision()
+        } else {
+            self.slot.borrow().camera_revision
+        }
+    }
+
+    /// Increment the camera revision counter and notify reactive subscribers.
+    pub fn bump_camera_revision(&self) {
+        let next = {
+            let mut slot = self.slot.borrow_mut();
+            slot.camera_revision = slot.camera_revision.wrapping_add(1);
+            slot.camera_revision
+        };
+        if let Some(mut camera_revision) = self.camera_revision {
+            let _ = camera_revision.try_write().map(|mut cur| *cur = next);
+        }
+    }
+
+    /// Project world-mm points into canvas-local CSS pixels. Returns `visible: false`
+    /// points when no 3D viewport is mounted.
+    #[must_use]
+    pub fn project_points(&self, points: &[[f32; 3]]) -> Vec<ProjectedPoint> {
+        let query = self
+            .slot
+            .borrow()
+            .entries
+            .last()
+            .map(|(_, entry)| entry.project_points.clone());
+        if let Some(query) = query {
+            query(points)
+        } else {
+            vec![
+                ProjectedPoint {
+                    x: 0.0,
+                    y: 0.0,
+                    visible: false,
+                };
+                points.len()
+            ]
+        }
+    }
+
+    /// Current canvas size in CSS pixels, or `(0.0, 0.0)` when unmounted.
+    #[must_use]
+    pub fn canvas_css_size(&self) -> (f64, f64) {
+        let query = self
+            .slot
+            .borrow()
+            .entries
+            .last()
+            .map(|(_, entry)| entry.canvas_css_size.clone());
+        query.map_or((0.0, 0.0), |query| query())
+    }
+
+    /// Hit-test the 3D scene at client CSS coordinates `(client_x, client_y)`.
+    #[must_use]
+    pub fn pick_at_client(&self, client_x: f64, client_y: f64) -> Option<String> {
+        let query = self
+            .slot
+            .borrow()
+            .entries
+            .last()
+            .map(|(_, entry)| entry.pick_at_client.clone());
+        query.and_then(|query| query(client_x, client_y))
+    }
+
+    /// Intersect the camera ray at client CSS coordinates `(client_x, client_y)`
+    /// with the horizontal plane `Z = z` in world mm.
+    #[must_use]
+    pub fn point_on_plane_at_client(
+        &self,
+        client_x: f64,
+        client_y: f64,
+        z: f32,
+    ) -> Option<[f32; 3]> {
+        let query = self
+            .slot
+            .borrow()
+            .entries
+            .last()
+            .map(|(_, entry)| entry.point_on_plane_at_client.clone());
+        query.and_then(|query| query(client_x, client_y, z))
+    }
+
     /// Dispatch a camera command to the active 3D viewport; returns `false` when unmounted.
     pub fn dispatch(&self, command: Viewport3dCommand) -> bool {
         let dispatcher = self
@@ -779,7 +922,7 @@ impl Viewport3dControlBridge {
             .borrow()
             .entries
             .last()
-            .map(|(_, dispatch)| dispatch.clone());
+            .map(|(_, entry)| entry.dispatch.clone());
         if let Some(dispatch) = dispatcher {
             dispatch(command);
             true
@@ -808,10 +951,12 @@ impl Viewport3dControlBridge {
 /// Allocate a reactive [`Viewport3dControlBridge`] scoped to the calling component.
 pub fn use_viewport_3d_bridge() -> Viewport3dControlBridge {
     let active = use_signal(|| false);
+    let camera_revision = use_signal(|| 0_u64);
     let slot = use_hook(|| Rc::new(RefCell::new(Viewport3dBridgeSlot::default())));
     Viewport3dControlBridge {
         slot,
         active: Some(active),
+        camera_revision: Some(camera_revision),
     }
 }
 
@@ -975,5 +1120,81 @@ mod host_tests {
         bridge.unregister(token_a);
         assert!(!bridge.is_active());
         assert!(!bridge.fit());
+    }
+
+    #[test]
+    fn control_bridge_delegates_projection_pick_plane_and_camera_revision() {
+        let bridge = Viewport3dControlBridge::new();
+        assert_eq!(bridge.camera_revision(), 0);
+        assert_eq!(bridge.canvas_css_size(), (0.0, 0.0));
+        assert_eq!(bridge.pick_at_client(10.0, 20.0), None);
+        assert_eq!(bridge.point_on_plane_at_client(10.0, 20.0, 1.6), None);
+        assert_eq!(
+            bridge.project_points(&[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]),
+            vec![
+                ProjectedPoint {
+                    x: 0.0,
+                    y: 0.0,
+                    visible: false,
+                },
+                ProjectedPoint {
+                    x: 0.0,
+                    y: 0.0,
+                    visible: false,
+                },
+            ]
+        );
+
+        let token = bridge.register_viewport(Viewport3dQueries {
+            dispatch: Rc::new(|_| {}),
+            project_points: Rc::new(|points| {
+                points
+                    .iter()
+                    .map(|p| ProjectedPoint {
+                        x: f64::from(p[0]) * 10.0 + 400.0,
+                        y: 300.0 - f64::from(p[1]) * 10.0,
+                        visible: p[2] >= 0.0,
+                    })
+                    .collect()
+            }),
+            canvas_css_size: Rc::new(|| (800.0, 600.0)),
+            pick_at_client: Rc::new(|x, y| (x > 100.0 && y > 100.0).then(|| "part-1".to_owned())),
+            point_on_plane_at_client: Rc::new(|x, y, z| Some([x as f32, y as f32, z])),
+        });
+
+        assert_eq!(bridge.canvas_css_size(), (800.0, 600.0));
+        assert_eq!(
+            bridge.project_points(&[[1.0, 2.0, 0.0], [0.0, 0.0, -1.0]]),
+            vec![
+                ProjectedPoint {
+                    x: 410.0,
+                    y: 280.0,
+                    visible: true,
+                },
+                ProjectedPoint {
+                    x: 400.0,
+                    y: 300.0,
+                    visible: false,
+                },
+            ]
+        );
+        assert_eq!(bridge.pick_at_client(50.0, 50.0), None);
+        assert_eq!(
+            bridge.pick_at_client(150.0, 150.0).as_deref(),
+            Some("part-1")
+        );
+        assert_eq!(
+            bridge.point_on_plane_at_client(12.5, 24.0, 1.6),
+            Some([12.5, 24.0, 1.6])
+        );
+
+        bridge.bump_camera_revision();
+        bridge.bump_camera_revision();
+        assert_eq!(bridge.camera_revision(), 2);
+
+        bridge.unregister(token);
+        assert_eq!(bridge.camera_revision(), 3);
+        assert_eq!(bridge.canvas_css_size(), (0.0, 0.0));
+        assert_eq!(bridge.pick_at_client(150.0, 150.0), None);
     }
 }

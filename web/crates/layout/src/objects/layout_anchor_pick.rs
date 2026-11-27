@@ -134,6 +134,39 @@ fn item_label(document: &ProjectDoc, owner: &AnchorPickOwner) -> String {
     }
 }
 
+fn toggle_rail_anchor_pick(
+    interaction: LayoutInteraction,
+    mut armed: Signal<bool>,
+    disarm: impl Fn() + 'static,
+) -> bool {
+    if *armed.peek() {
+        disarm();
+    } else if interaction.begin(CanvasMode::PickingRailAnchor) {
+        armed.set(true);
+        interaction.on_cancel(disarm);
+        return true;
+    }
+    false
+}
+
+type AnchorProjection = Callback<Vec<(String, Vec2)>, Vec<Option<(f64, f64)>>>;
+
+/// Supplies the rail's current placement and inserts the picker's Anchor button.
+#[derive(Clone)]
+pub struct ProjectedRailRenderer(Rc<dyn Fn(Option<Element>) -> Element>);
+
+impl<F: Fn(Option<Element>) -> Element + 'static> From<F> for ProjectedRailRenderer {
+    fn from(render: F) -> Self {
+        Self(Rc::new(render))
+    }
+}
+
+impl PartialEq for ProjectedRailRenderer {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[component]
 pub fn LayoutAnchorPickOverlay(
     runtime: LayoutTransformRuntime,
@@ -146,6 +179,8 @@ pub fn LayoutAnchorPickOverlay(
     view_y: f64,
     width: f64,
     height: f64,
+    #[props(default)] project: Option<AnchorProjection>,
+    #[props(default)] projected_rail: Option<ProjectedRailRenderer>,
 ) -> Element {
     let _ = surface_size.map(|size| size());
     let runtime = runtime.0;
@@ -182,57 +217,17 @@ pub fn LayoutAnchorPickOverlay(
         }
     });
 
+    let source = try_use_context::<FieldPreviewSourceSlot>().and_then(|slot| slot.current());
     let Some(accepted) = runtime.model().accepted else {
         return rsx! {};
     };
     let document = accepted.document.clone();
-    let scenes: Vec<MatrixScene> = try_use_context::<FieldPreviewSourceSlot>()
-        .and_then(|slot| slot.current())
-        .map(|source| source.scene.matrix_scenes.clone())
-        .unwrap_or_default();
+    let scenes = source
+        .as_ref()
+        .map_or(&[][..], |source| source.scene.matrix_scenes.as_slice());
     let Some(projected) = anchor_pick_candidates(&document, &context) else {
-        return rsx! {};
+        return projected_rail.map_or_else(|| rsx! {}, |rail| (rail.0)(None));
     };
-    let px = world_per_screen(&surface, width, height);
-    let rail_points: Vec<Vec2> = match &pick_owner {
-        AnchorPickOwner::Matrix { projection, .. } => {
-            let points: Vec<Vec2> = projection
-                .cells
-                .iter()
-                .filter(|cell| cell.enabled)
-                .map(|cell| cell.pose.at)
-                .collect();
-            if points.is_empty() {
-                projection
-                    .cells
-                    .first()
-                    .map(|cell| vec![cell.pose.at])
-                    .unwrap_or_default()
-            } else {
-                points
-            }
-        }
-        AnchorPickOwner::Part { part_id } => {
-            let Some(part) = document.parts.iter().find(|part| part.id == *part_id) else {
-                return rsx! {};
-            };
-            let top = super::layout_rail::part_courtyard_top(&document, &part.definition_id);
-            let at = evaluated_part_pose(&document, part).at;
-            vec![Vec2 {
-                x: at.x,
-                y: at.y + top,
-            }]
-        }
-    };
-    let Some(layout) = rail_over_points(&rail_points, rail_slots, px) else {
-        return rsx! {};
-    };
-    let (token_x, token_y) = layout
-        .token_centers
-        .last()
-        .copied()
-        .unwrap_or((layout.rail.x, layout.rail.y));
-    let (fill, stroke) = token_paint(armed(), false);
     let current = projected
         .keys
         .iter()
@@ -346,16 +341,104 @@ pub fn LayoutAnchorPickOverlay(
     let toggle = {
         let current = current.clone();
         Rc::new(move || {
-            if armed() {
-                disarm();
-            } else if interaction.begin(mode) {
-                let mut armed = armed;
-                armed.set(true);
-                interaction.on_cancel(disarm);
+            if toggle_rail_anchor_pick(interaction, armed, disarm) {
                 choose(current.clone());
             }
         })
     };
+    if let (Some(project), Some(rail)) = (project, projected_rail) {
+        let is_armed = armed();
+        let button = rsx! {
+            button {
+                r#type: "button",
+                "data-pick": "anchor",
+                aria_label: "Pick anchor",
+                aria_pressed: is_armed,
+                aria_controls: "anchorPoints",
+                onclick: move |_| toggle(),
+                svg { view_box: "-8 -8 16 16", "aria-hidden": "true",
+                    path { d: "{GLYPH_ANCHOR}", fill: "none", stroke: "currentColor", stroke_width: "1.5" }
+                }
+            }
+        };
+        let anchors = is_armed.then(|| {
+            projected_anchor_points(
+                &document,
+                scenes,
+                &projected,
+                project,
+                hover_ring,
+                commit_pick,
+            )
+        });
+        let moved = if is_armed {
+            preview()
+                .into_iter()
+                .filter(|(id, pose)| current_poses.get(id).is_some_and(|current| current != pose))
+                .map(|(id, pose)| (id, pose.at))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let preview_points = project.call(moved);
+        return rsx! {
+            {(rail.0)(Some(button))}
+            div {
+                id: "anchorPoints",
+                class: "anchor-points",
+                hidden: !is_armed,
+                inert: (!is_armed).then_some(""),
+                {anchors}
+                for (x, y) in preview_points.into_iter().flatten() {
+                    span { class: "anchor-point-preview", "data-anchor-pick-preview": "true",
+                        aria_hidden: "true", style: "left:{x}px;top:{y}px" }
+                }
+            }
+            if let Some(toast) = feedback().toast {
+                div { class: "layout-stage-toast", role: "status", "{toast.text()} · 1 Undo step" }
+            }
+        };
+    }
+    let px = world_per_screen(&surface, width, height);
+    let rail_points: Vec<Vec2> = match &pick_owner {
+        AnchorPickOwner::Matrix { projection, .. } => {
+            let points: Vec<Vec2> = projection
+                .cells
+                .iter()
+                .filter(|cell| cell.enabled)
+                .map(|cell| cell.pose.at)
+                .collect();
+            if points.is_empty() {
+                projection
+                    .cells
+                    .first()
+                    .map(|cell| vec![cell.pose.at])
+                    .unwrap_or_default()
+            } else {
+                points
+            }
+        }
+        AnchorPickOwner::Part { part_id } => {
+            let Some(part) = document.parts.iter().find(|part| part.id == *part_id) else {
+                return rsx! {};
+            };
+            let top = super::layout_rail::part_courtyard_top(&document, &part.definition_id);
+            let at = evaluated_part_pose(&document, part).at;
+            vec![Vec2 {
+                x: at.x,
+                y: at.y + top,
+            }]
+        }
+    };
+    let Some(layout) = rail_over_points(&rail_points, rail_slots, px) else {
+        return rsx! {};
+    };
+    let (token_x, token_y) = layout
+        .token_centers
+        .last()
+        .copied()
+        .unwrap_or((layout.rail.x, layout.rail.y));
+    let (fill, stroke) = token_paint(armed(), false);
     let layout_id = owner_layout(&document, &context);
     let face = token_face(
         fill,
@@ -385,7 +468,7 @@ pub fn LayoutAnchorPickOverlay(
         if armed() {
             for (key, target, pose) in projected.keys.iter().filter_map(|key| {
                 let target = PickTarget { matrix_id: key.matrix_id.clone(), row: key.row, column: key.column };
-                candidate_pose(&scenes, &target).map(|pose| (key, target, pose))
+                candidate_pose(scenes, &target).map(|pose| (key, target, pose))
             }) {
                 {
                     let hovered = hovered_target().is_some_and(|hover| hover == target);
@@ -436,6 +519,84 @@ pub fn LayoutAnchorPickOverlay(
     }
 }
 
+/// Only the shared resolver's live key candidates enter the projected picker.
+fn projected_anchor_candidates(
+    candidates: &AnchorPickCandidates,
+    scenes: &[MatrixScene],
+    project: impl FnOnce(Vec<(String, Vec2)>) -> Vec<Option<(f64, f64)>>,
+) -> Vec<(PickTarget, bool, (f64, f64))> {
+    let candidates: Vec<_> = candidates
+        .keys
+        .iter()
+        .filter_map(|key| {
+            let scene = scenes
+                .iter()
+                .find(|scene| scene.matrix_id == key.matrix_id)?;
+            let cell = scene
+                .cells
+                .iter()
+                .find(|cell| cell.enabled && cell.row == key.row && cell.column == key.column)?;
+            let target = PickTarget {
+                matrix_id: key.matrix_id.clone(),
+                row: key.row,
+                column: key.column,
+            };
+            Some((target, key.current, (cell.member_id.clone()?, cell.pose.at)))
+        })
+        .collect();
+    let positions = project(
+        candidates
+            .iter()
+            .map(|(_, _, position)| position.clone())
+            .collect(),
+    );
+    candidates
+        .into_iter()
+        .zip(positions)
+        .filter_map(|((target, current, _), point)| Some((target, current, point?)))
+        .collect()
+}
+
+fn projected_anchor_points(
+    document: &ProjectDoc,
+    scenes: &[MatrixScene],
+    candidates: &AnchorPickCandidates,
+    project: AnchorProjection,
+    hover: Rc<dyn Fn(Option<PickTarget>)>,
+    commit: Rc<dyn Fn(PickTarget)>,
+) -> Element {
+    let points =
+        projected_anchor_candidates(candidates, scenes, |positions| project.call(positions));
+    rsx! {
+        for (target, current, (x, y)) in points {
+            {
+                let id = format!("{}:{}:{}", target.matrix_id, target.row, target.column);
+                let label = anchor_key_label(document, &target.matrix_id, target.row, target.column);
+                let class = if current { "anchor-point is-set" } else { "anchor-point" };
+                let (enter, leave, focus, blur, commit) = (hover.clone(), hover.clone(), hover.clone(), hover.clone(), commit.clone());
+                let (hover_target, focus_target) = (target.clone(), target.clone());
+                rsx! {
+                    button {
+                        key: "{id}",
+                        r#type: "button",
+                        class,
+                        "data-anchor-pick-candidate": "true",
+                        "data-anchor": "{id}",
+                        aria_label: if current { "Current anchor: {label}" } else { "Anchor to {label}" },
+                        disabled: current,
+                        style: "left:{x}px;top:{y}px",
+                        onpointerenter: move |_| enter(Some(hover_target.clone())),
+                        onpointerleave: move |_| leave(None),
+                        onfocus: move |_| focus(Some(focus_target.clone())),
+                        onblur: move |_| blur(None),
+                        onclick: move |_| commit(target.clone()),
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The display-only major targets (parts and the half origin): dimmed rings that never commit.
 fn major_rings(
     projected: &AnchorPickCandidates,
@@ -463,4 +624,106 @@ fn major_rings(
             Some((major.current, pose, label))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::test_support::{one_key_scene, scene};
+    use boardstudio_web_layout_core::anchor_pick::AnchorKeyCandidate;
+
+    #[test]
+    fn shared_anchor_pick_esc_and_second_press_cancel_without_an_edit() {
+        use crate::canvas_interaction::{CanvasEvent, CanvasKey};
+        use std::cell::Cell;
+
+        type Probe = Rc<Cell<Option<(LayoutInteraction, Signal<bool>)>>>;
+        fn mount() -> Element {
+            let probe = use_context::<Probe>();
+            probe.set(Some((
+                crate::canvas_interaction::use_layout_interaction(),
+                use_signal(|| false),
+            )));
+            rsx! {}
+        }
+
+        let runtime =
+            crate::ported_suite::open_runtime(crate::workspace::test_support::switch_document(
+                "anchor-cancel",
+                "Anchor cancel",
+                &["part"],
+            ));
+        let revision = crate::ported_suite::revision(&runtime);
+        let probe = Probe::default();
+        let mut dom = VirtualDom::new(mount);
+        dom.provide_root_context(probe.clone());
+        dom.rebuild_in_place();
+        let (interaction, armed) = probe.get().expect("picker mounted");
+        let disarm = move || {
+            interaction.end(CanvasMode::PickingRailAnchor);
+            let mut armed = armed;
+            armed.set(false);
+        };
+        for escape in [true, false] {
+            assert!(toggle_rail_anchor_pick(interaction, armed, disarm));
+            assert_eq!(interaction.current(), Some(CanvasMode::PickingRailAnchor));
+            if escape {
+                interaction.handle(CanvasEvent::KeyDown {
+                    key: CanvasKey::Escape,
+                    layout: true,
+                    canvas: true,
+                    typing: false,
+                    prevented: false,
+                });
+            } else {
+                assert!(!toggle_rail_anchor_pick(interaction, armed, disarm));
+            }
+            assert!(!*armed.peek());
+            assert_eq!(interaction.current(), None);
+            assert_eq!(crate::ported_suite::revision(&runtime), revision);
+        }
+    }
+
+    #[test]
+    fn projected_picker_omits_missing_and_offscreen_keys_and_marks_current() {
+        let scenes = scene(&[
+            one_key_scene("current", 1.0, 2.0, &[]),
+            one_key_scene("offscreen", 3.0, 4.0, &[]),
+            one_key_scene("excluded", 5.0, 6.0, &[]),
+        ]);
+        let candidates = AnchorPickCandidates {
+            keys: ["current", "missing", "offscreen"]
+                .into_iter()
+                .map(|id| AnchorKeyCandidate {
+                    matrix_id: id.to_owned(),
+                    row: 0,
+                    column: 0,
+                    current: id == "current",
+                })
+                .collect(),
+            majors: vec![],
+        };
+        let actual = projected_anchor_candidates(&candidates, &scenes.matrix_scenes, |points| {
+            assert_eq!(
+                points,
+                vec![
+                    ("matrix/current/r0c0".to_owned(), Vec2 { x: 1.0, y: 2.0 }),
+                    ("matrix/offscreen/r0c0".to_owned(), Vec2 { x: 3.0, y: 4.0 }),
+                ]
+            );
+            vec![Some((20.0, 30.0)), None]
+        });
+        assert_eq!(
+            actual,
+            vec![(
+                PickTarget {
+                    matrix_id: "current".into(),
+                    row: 0,
+                    column: 0
+                },
+                true,
+                (20.0, 30.0)
+            )]
+        );
+    }
 }

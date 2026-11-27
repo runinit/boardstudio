@@ -22,6 +22,9 @@ pub(super) struct ViewportCanvas {
     pub external_transient: Option<Signal<TransientView>>,
     pub hide_inline_toolbar: bool,
     pub connect_stage_bridge: bool,
+    pub enable_hover: bool,
+    pub bridge: Option<Viewport3dControlBridge>,
+    pub stage_overlay: Option<Element>,
 }
 
 // The canvas can disappear when a source lease is revoked. Give its WebGL
@@ -38,29 +41,89 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let mut status = use_signal(|| "Starting 3D preview…".to_owned());
     let local_transient = use_signal(TransientView::default);
     let transient = props.external_transient.unwrap_or(local_transient);
-    let bridge = props
-        .connect_stage_bridge
-        .then(try_use_context::<Viewport3dControlBridge>)
-        .flatten();
+    let bridge = props.bridge.clone().or_else(|| {
+        props
+            .connect_stage_bridge
+            .then(try_use_context::<Viewport3dControlBridge>)
+            .flatten()
+    });
     let mounted = use_signal(|| false);
     let host = use_hook(|| Rc::new(RefCell::new(None::<Rc<RendererPageHost>>)));
     let canvas = use_hook(|| Rc::new(RefCell::new(None::<crate::dom::Element>)));
     let pointer = use_hook(|| Rc::new(RefCell::new(None::<PointerOwner>)));
     let applied = use_hook(|| Rc::new(RefCell::new(None::<ViewerIdentity>)));
+    let last_hovered = use_hook(|| Rc::new(RefCell::new(None::<String>)));
     let submitted = use_hook(|| Rc::new(Cell::new(0)));
 
     let bridge_token = use_hook(|| {
         bridge.as_ref().map(|bridge| {
-            let host = host.clone();
-            bridge.register(Rc::new(move |command: Viewport3dCommand| {
-                let mut status = status;
-                let action = viewport_command_action(command);
-                if let Some(host) = host.borrow().as_ref()
-                    && let Err(error) = action(host)
-                {
-                    let _ = status.try_write().map(|mut cur| *cur = error);
-                }
-            }))
+            let dispatch = {
+                let host = host.clone();
+                let bridge = bridge.clone();
+                Rc::new(move |command: Viewport3dCommand| {
+                    let mut status = status;
+                    let action = viewport_command_action(command);
+                    if let Some(host) = host.borrow().as_ref() {
+                        match action(host) {
+                            Ok(()) => bridge.bump_camera_revision(),
+                            Err(error) => {
+                                let _ = status.try_write().map(|mut cur| *cur = error);
+                            }
+                        }
+                    }
+                })
+            };
+            let project_points = {
+                let host = host.clone();
+                Rc::new(move |points: &[[f32; 3]]| {
+                    host.borrow()
+                        .as_ref()
+                        .and_then(|host| host.project_points(points).ok())
+                        .unwrap_or_else(|| {
+                            vec![
+                                ProjectedPoint {
+                                    x: 0.0,
+                                    y: 0.0,
+                                    visible: false,
+                                };
+                                points.len()
+                            ]
+                        })
+                })
+            };
+            let canvas_css_size = {
+                let host = host.clone();
+                Rc::new(move || {
+                    host.borrow()
+                        .as_ref()
+                        .map_or((0.0, 0.0), |host| host.canvas_css_size())
+                })
+            };
+            let pick_at_client = {
+                let host = host.clone();
+                Rc::new(move |client_x: f64, client_y: f64| {
+                    host.borrow()
+                        .as_ref()
+                        .and_then(|host| host.pick_at_client(client_x, client_y).ok().flatten())
+                })
+            };
+            let point_on_plane_at_client = {
+                let host = host.clone();
+                Rc::new(move |client_x: f64, client_y: f64, z: f32| {
+                    host.borrow().as_ref().and_then(|host| {
+                        host.point_on_plane_at_client(client_x, client_y, z)
+                            .ok()
+                            .flatten()
+                    })
+                })
+            };
+            bridge.register_viewport(Viewport3dQueries {
+                dispatch,
+                project_points,
+                canvas_css_size,
+                pick_at_client,
+                point_on_plane_at_client,
+            })
         })
     });
     use_drop({
@@ -91,6 +154,9 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         handle_projection: props.handle_projection.clone(),
         on_signal: props.on_signal,
         status,
+        bridge: bridge.clone(),
+        enable_hover: props.enable_hover,
+        last_hovered,
     });
     let mount_host =
         use_renderer_mount(&interaction, &props.projection, mounted, submitted.clone());
@@ -118,11 +184,19 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
             }
         }
     });
-    let camera = EventHandler::new(move |action: CameraAction| {
-        if let Some(host) = host.borrow().as_ref()
-            && let Err(error) = action(host)
-        {
-            status.set(error);
+    let camera = EventHandler::new({
+        let bridge = bridge.clone();
+        move |action: CameraAction| {
+            if let Some(host) = host.borrow().as_ref() {
+                match action(host) {
+                    Ok(()) => {
+                        if let Some(bridge) = &bridge {
+                            bridge.bump_camera_revision();
+                        }
+                    }
+                    Err(error) => status.set(error),
+                }
+            }
         }
     });
     rsx! {
@@ -136,6 +210,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
             select_layer,
             change_display,
             hide_inline_toolbar: props.hide_inline_toolbar,
+            stage_overlay: props.stage_overlay,
                 canvas {
                     style: "width:100%;height:100%;display:block",
                     tabindex: "0", role: "img",
@@ -143,9 +218,10 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
                     "data-case-viewer-canvas": (props.canvas_context == ViewerCanvasContext::Case).then_some("true"),
                     onmounted: mount_host,
                     onpointerdown: interaction.bind_pointer(ViewportInteraction::down),
-                    onpointermove: interaction.bind_pointer(ViewportInteraction::drag),
+                    onpointermove: interaction.bind_pointer(ViewportInteraction::pointer_move),
                     onpointerup: interaction.bind_pointer(|view, event| view.finish(event, HandleGesturePhase::End)),
                     onpointercancel: on_pointer_cancel,
+                    onpointerleave: interaction.bind_pointer(ViewportInteraction::pointer_leave),
                     onlostpointercapture: on_pointer_cancel,
                     onkeydown: interaction.bind_key(ViewportInteraction::key),
                     onwheel: interaction.bind_wheel(ViewportInteraction::wheel),
@@ -203,6 +279,7 @@ fn use_renderer_mount(
                 let owner = Rc::downgrade(&interaction.owner);
                 let pointer = interaction.pointer.clone();
                 let canvas = interaction.canvas.clone();
+                let bridge = interaction.bridge.clone();
                 let live = live.clone();
                 Rc::new(move |event| {
                     let mut mounted = mounted;
@@ -215,6 +292,9 @@ fn use_renderer_mount(
                         RendererStatus::ContextRestored => {
                             mounted.set(true);
                             status.set("3D preview ready.".into());
+                            if let Some(bridge) = &bridge {
+                                bridge.bump_camera_revision();
+                            }
                         }
                         RendererStatus::ContextLost => {
                             mounted.set(false);
@@ -230,6 +310,13 @@ fn use_renderer_mount(
                                     },
                                     (),
                                 );
+                            }
+                        }
+                        RendererStatus::Resized => {
+                            if (source.0)()
+                                && let Some(bridge) = &bridge
+                            {
+                                bridge.bump_camera_revision();
                             }
                         }
                         RendererStatus::Error(error) if (source.0)() => {
@@ -261,6 +348,9 @@ fn use_renderer_mount(
                     *interaction.applied.borrow_mut() = Some(identity);
                     mounted.set(true);
                     status.set("3D preview ready.".into());
+                    if let Some(bridge) = &interaction.bridge {
+                        bridge.bump_camera_revision();
+                    }
                 }
                 Err(error) => {
                     status.set(format!("3D preview unavailable: {error}"));
@@ -331,6 +421,9 @@ fn use_renderer_updates(
                             identity.renderer_sequence,
                         )? {
                             *interaction.applied.borrow_mut() = Some(identity.clone());
+                            if let Some(bridge) = &interaction.bridge {
+                                bridge.bump_camera_revision();
+                            }
                         }
                     }
                     host.set_display_state(display_state(&display, &layer, &theme, transient)?)?;
@@ -367,7 +460,13 @@ fn use_renderer_updates(
                     Ok(false) => {
                         status.set("Finding geometry is not available in this 3D scene.".into())
                     }
-                    Ok(true) => {}
+                    Ok(true) => {
+                        if !ids.is_empty()
+                            && let Some(bridge) = &interaction.bridge
+                        {
+                            bridge.bump_camera_revision();
+                        }
+                    }
                     Err(error) => interaction.fail(error),
                 }
             }

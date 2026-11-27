@@ -7,7 +7,7 @@ use super::layout_toolbar::{GestureSnapInputs, LayoutSnapSettings};
 use crate::canvas_interaction::{
     ActiveRailDrag, CanvasEvent, CanvasMode, GestureSeed, InteractionEffect, LayoutInteraction,
     PointerSample, RailBodyDrag, RailDragKind, RailDragSeed, begin_body_drag, client_point,
-    release_capture, submit_gesture_step,
+    submit_gesture_step,
 };
 use crate::matrix_relations;
 use crate::matrix_transform_operation::{
@@ -160,6 +160,8 @@ pub(super) fn rail_backdrop(
     rsx! { g { "aria-hidden": "true", transform: "translate({cx} {cy}) scale({px} {-px})", style: "pointer-events:none", rect { x: "{-w / 2.0}", y: "-11", width: "{w}", height: "22", rx: "6", style: "{st}" } } }
 }
 
+type StagePlane = Callback<(f64, f64), Option<(Vec2, f64)>>;
+
 #[derive(Clone)]
 struct RailView {
     runtime: Rc<Runtime>,
@@ -176,10 +178,14 @@ struct RailView {
     preview: Option<FieldPreview>,
     preview_source: Option<FieldPreviewSource>,
     affect: MatrixSplayAffect,
+    stage_plane: Option<StagePlane>,
 }
 
 impl RailView {
     fn world_pt(&self, ptr: &PointerSample) -> Option<(Vec2, f64)> {
+        if let Some(plane) = self.stage_plane {
+            return plane.call(client_point(ptr));
+        }
         let (x, y, w, h) = self.view;
         let borrowed = self.surface.borrow();
         let element = borrowed
@@ -201,43 +207,55 @@ impl RailView {
             c.popup_at = Some((pt.x + 18.0 * self.px, pt.y - 18.0 * self.px));
         }
     }
-    fn end_drag(&self, id: i32) {
+    fn end_drag(&self, capture: &dom::Element, id: i32) {
         // Drag leaves CanvasInteraction state before release_capture dispatches lostpointercapture.
-        release_capture(&self.surface, id);
+        if dom::has_pointer_capture(capture, id) {
+            dom::release_pointer(capture, id);
+        }
         let mut ch = self.chrome;
         if let Ok(mut c) = ch.try_write() {
             c.popup_at = None;
             c.guide = None;
         }
     }
-    fn rail_input<'a>(
-        &'a self,
-        st: (f64, f64),
+    /// Client movement on the perspective canvas is measured by two plane intersections.
+    fn projected_delta(&self, start: (f64, f64), point: Vec2) -> Option<Vec2> {
+        let (origin, _) = self.stage_plane?.call(start)?;
+        Some(Vec2 {
+            x: point.x - origin.x,
+            y: point.y - origin.y,
+        })
+    }
+
+    fn rail_input(
+        &self,
+        start: (f64, f64),
         ptr: &PointerSample,
         point: Vec2,
-    ) -> Option<RailInput<'a>> {
-        let borrowed = self.surface.borrow();
-        let surface = borrowed.as_ref()?;
-        let (_, _, rw, rh) = dom::client_rect(&dom::Element::from(surface.clone()))?;
-        if rw <= 0.0 || rh <= 0.0 {
-            return None;
-        }
-        let (_, _, w, h) = self.view;
-        let dx = (f64::from(ptr.client_x()) - st.0) * w / rw;
-        let dy = -(f64::from(ptr.client_y()) - st.1) * h / rh;
-        let (world_delta, alt, tolerance) = (Vec2 { x: dx, y: dy }, ptr.alt_key(), w / rw * 8.0);
-        let (pitch, snap_fraction, geometry_snap) = (
-            self.snap.pitch,
-            self.snap.snap_fraction,
-            self.snap.geometry_snap,
-        );
+        scale: f64,
+    ) -> Option<RailInput<'_>> {
+        let (world_delta, tolerance) = if self.stage_plane.is_some() {
+            (self.projected_delta(start, point)?, 8.0 / scale)
+        } else {
+            // The SVG rail already accounts for the individual axes of its client rect.
+            let borrowed = self.surface.borrow();
+            let surface = borrowed.as_ref()?;
+            let (_, _, rw, rh) = dom::client_rect(&dom::Element::from(surface.clone()))?;
+            if rw <= 0.0 || rh <= 0.0 {
+                return None;
+            }
+            let (_, _, w, h) = self.view;
+            let dx = (f64::from(ptr.client_x()) - start.0) * w / rw;
+            let dy = -(f64::from(ptr.client_y()) - start.1) * h / rh;
+            (Vec2 { x: dx, y: dy }, w / rw * 8.0)
+        };
         Some(RailInput {
             point,
             world_delta,
-            alt,
-            pitch,
-            snap_fraction,
-            geometry_snap,
+            alt: ptr.alt_key(),
+            pitch: self.snap.pitch,
+            snap_fraction: self.snap.snap_fraction,
+            geometry_snap: self.snap.geometry_snap,
             origins: &self.origins,
             tolerance,
         })
@@ -337,7 +355,7 @@ fn clear_rail_preview(rt: &Rc<Runtime>, a: &ActiveRailDrag) {
     rt.clear_preview(a.token, a.revision, &a.board_id, &a.transaction_id);
 }
 
-fn cancel_active_rail_drag(view: &RailView, active: &ActiveRailDrag) {
+fn cancel_active_rail_drag(view: &RailView, capture: &dom::Element, active: &ActiveRailDrag) {
     match &active.kind {
         RailDragKind::Body(b) if b.last_sample.is_some() => {
             view.runtime.gesture_cancel(i64::from(active.pointer_id));
@@ -348,7 +366,7 @@ fn cancel_active_rail_drag(view: &RailView, active: &ActiveRailDrag) {
     // The drag must leave CanvasInteraction state before release_capture runs because
     // release_pointer_capture dispatches lostpointercapture (CanvasInteraction transitions
     // out of Dragging*Rail before on_cancel invokes this callback).
-    view.end_drag(active.pointer_id);
+    view.end_drag(capture, active.pointer_id);
     let mut fb = view.feedback;
     if let Ok(mut st) = fb.try_write() {
         *st = advance_feedback(&st, FeedbackEvent::Dismiss);
@@ -368,13 +386,25 @@ fn start_rail_drag(view: &RailView, event: &PointerEvent, tool: T) {
     if ptr.button() != 0 || view.interaction.current().is_some() {
         return;
     }
+    let handle = dom::event_target(event)
+        .and_then(|target| dom::closest(&target, "[data-transform-handle]"));
+    let capture = if view.stage_plane.is_some() {
+        handle
+            .as_ref()
+            .and_then(|target| dom::closest(target, "#handleRail"))
+    } else {
+        view.surface.borrow().clone().map(dom::Element::from)
+    };
+    let Some(capture) = capture else {
+        return;
+    };
     let model = view.runtime.model();
     // Sync Ctrl before reading quick-offset: handles stop propagation, so the latched state may be stale.
     view.interaction.sync_control(ptr.ctrl_key());
     let quick = ptr.ctrl_key() || view.interaction.peek_control_down();
     if let (Some(snap), Some(scope)) = (model.accepted.as_ref(), view.runtime.scope())
         && drag_session_is_ready(&model, Some(snap.document.revision))
-        && let (Some((pt, _)), Some(cap)) = (view.world_pt(&ptr), view.surface.borrow().clone())
+        && let Some((pt, _)) = view.world_pt(&ptr)
         && let Some((kind, is_mtx)) = tool_seed(&view.target, tool, &view.affect, snap, pt, quick)
     {
         let transaction_id = format!("layout-transform-{}", view.runtime.operation().0);
@@ -397,32 +427,43 @@ fn start_rail_drag(view: &RailView, event: &PointerEvent, tool: T) {
         } else {
             GestureSeed::PartRail(raw)
         };
-        let h = dom::event_target(event)
-            .and_then(|target| dom::closest(&target, "[data-transform-handle]"));
-        if view.interaction.capture_drag(
-            ptr.pointer_id(),
-            client_point(&ptr),
-            ptr.ctrl_key(),
-            seed,
-            &cap,
-            h.as_ref(),
-        ) {
-            event.prevent_default();
-            event.stop_propagation();
-            let (cv, pv) = (view.clone(), view.clone());
-            view.interaction.on_cancel(move || {
-                if let Some(c) = cv.interaction.take_canceled_rail_drag() {
-                    cancel_active_rail_drag(&cv, &c);
-                }
-            });
-            view.interaction
-                .on_pointer(move |p, rel| handle_rail_pointer(&pv, p, rel));
-            view.set_popup(pt);
+        let id = ptr.pointer_id();
+        let mode = seed.mode();
+        if view.interaction.handle(CanvasEvent::PointerDown {
+            id,
+            client: client_point(&ptr),
+            control: ptr.ctrl_key(),
+            seed: Some(seed),
+        }) != [InteractionEffect::CapturePointer(id)]
+        {
+            return;
         }
+        if dom::try_capture_pointer(&capture, id).is_err() {
+            view.interaction.end(mode);
+            return;
+        }
+        event.prevent_default();
+        event.stop_propagation();
+        dom::focus_prevent_scroll(handle.as_ref().unwrap_or(&capture));
+        let (cv, pv) = (view.clone(), view.clone());
+        let cancel_capture = capture.clone();
+        view.interaction.on_cancel(move || {
+            if let Some(c) = cv.interaction.take_canceled_rail_drag() {
+                cancel_active_rail_drag(&cv, &cancel_capture, &c);
+            }
+        });
+        view.interaction
+            .on_pointer(move |p, rel| handle_rail_pointer(&pv, &capture, p, rel));
+        view.set_popup(pt);
     }
 }
 
-fn handle_rail_pointer(view: &RailView, event: &PointerEvent, released: bool) {
+fn handle_rail_pointer(
+    view: &RailView,
+    capture: &dom::Element,
+    event: &PointerEvent,
+    released: bool,
+) {
     let ptr = PointerSample::from_event(event);
     let id = ptr.pointer_id();
     let Some(active) = view.interaction.rail_drag().filter(|a| a.pointer_id == id) else {
@@ -434,17 +475,17 @@ fn handle_rail_pointer(view: &RailView, event: &PointerEvent, released: bool) {
         body_rail_moved(view, &ptr, &active, body, released);
         if released {
             view.interaction.pointer_up(id);
-            view.end_drag(id);
+            view.end_drag(capture, id);
         }
         return;
     }
     let RailDragKind::Gesture(gesture) = &active.kind else {
         return;
     };
-    let smp = view.world_pt(&ptr).and_then(|(pt, _)| {
+    let smp = view.world_pt(&ptr).and_then(|(pt, scale)| {
         Some((
             pt,
-            gesture.sample(&view.rail_input(active.start_client, &ptr, pt)?)?,
+            gesture.sample(&view.rail_input(active.start_client, &ptr, pt, scale)?)?,
         ))
     });
     let (target, tx, lbl) = (
@@ -510,7 +551,7 @@ fn handle_rail_pointer(view: &RailView, event: &PointerEvent, released: bool) {
             );
         }
     }
-    view.end_drag(id);
+    view.end_drag(capture, id);
 }
 
 /// A detached part's Move drives the session body-drag gesture past the shipped threshold.
@@ -526,19 +567,23 @@ fn body_rail_moved(
         return;
     }
     let world = view.world_pt(ptr);
-    let sample = world.map(|(_, sc)| {
-        let (dx, dy) = (
-            (client.0 - active.start_client.0) / sc,
-            (client.1 - active.start_client.1) / sc,
-        );
-        (
+    let sample = world.and_then(|(point, sc)| {
+        let delta = if view.stage_plane.is_some() {
+            view.projected_delta(active.start_client, point)?
+        } else {
             Vec2 {
-                x: body.start_at.x + dx,
-                y: body.start_at.y - dy,
+                x: (client.0 - active.start_client.0) / sc,
+                y: (active.start_client.1 - client.1) / sc,
+            }
+        };
+        Some((
+            Vec2 {
+                x: body.start_at.x + delta.x,
+                y: body.start_at.y + delta.y,
             },
             sc,
             ptr.alt_key(),
-        )
+        ))
     });
     if let Some((at, sc, alt)) = sample.or(body.last_sample.filter(|_| finishing)) {
         let (rt, inter, id) = (&view.runtime, view.interaction, active.pointer_id);
@@ -954,12 +999,18 @@ pub fn LayoutRailOverlay(
     view_y: f64,
     width: f64,
     height: f64,
+    #[props(default)] stage_size: Option<(f64, f64)>,
+    #[props(default)] stage_anchor: Option<(f64, f64)>,
+    #[props(default)] dock_clearance: f64,
+    #[props(default)] stage_plane: Option<StagePlane>,
+    #[props(default)] anchor_button: Option<Element>,
 ) -> Element {
     let _ = surface_size.map(|s| s());
     let runtime = runtime.0;
     let interaction = use_context::<LayoutInteraction>();
     let _ = interaction.version();
     let control = interaction.control_down();
+    let shelf_open = use_signal(|| false);
     let (feedback, toast_gen, chrome) = (
         use_signal(FeedbackState::default),
         use_signal(|| 0_u64),
@@ -999,6 +1050,7 @@ pub fn LayoutRailOverlay(
         preview: try_use_context::<FieldPreview>(),
         preview_source,
         affect: splay_affect(),
+        stage_plane,
     };
     use_drop(move || abandon_rail_drag(interaction, mode));
     let ctx_key = match &target {
@@ -1011,7 +1063,7 @@ pub fn LayoutRailOverlay(
     let Some(accepted) = accepted else {
         return rsx! {};
     };
-    let (tokens, points, origin_pt) = match &target {
+    let (mut tokens, points, origin_pt) = match &target {
         RailTarget::Matrix {
             matrix,
             projection,
@@ -1047,6 +1099,26 @@ pub fn LayoutRailOverlay(
             )
         }
     };
+    if let Some(size) = stage_size {
+        if origin_pt.is_some() && tools.contains(&T::Origin) {
+            tokens.push(Token(
+                T::Origin,
+                "Drag to move splay origin",
+                String::new(),
+                0.0,
+                None,
+                false,
+            ));
+        }
+        return projected_handle_rail(
+            &rv,
+            tokens,
+            control,
+            (stage_anchor, size, dock_clearance),
+            anchor_button,
+            shelf_open,
+        );
+    }
     let slots = tokens.len() + usize::from(tools.contains(&T::Anchor));
     let Some(layout) =
         rail_over_points(&points, slots.max(1), px).filter(|_| !tokens.is_empty() || slots > 0)
@@ -1068,6 +1140,140 @@ pub fn LayoutRailOverlay(
         }
         if let Some(origin) = origin_pt { {origin_handle(&rv, origin, px)} }
         {super::layout_rail_chrome::feedback_chrome(&fb_st, true, ch_st.popup_at, Some(&layout), px, (view_x, view_y, width))}
+    }
+}
+
+fn projected_handle_rail(
+    view: &RailView,
+    tokens: Vec<Token>,
+    control: bool,
+    (anchor, stage_size, dock_clearance): (Option<(f64, f64)>, (f64, f64), f64),
+    anchor_button: Option<Element>,
+    mut open: Signal<bool>,
+) -> Element {
+    let interaction = view.interaction;
+    let target_px = if dom::match_media("(pointer: coarse)") {
+        44.0
+    } else {
+        18.0
+    };
+    let base_count = usize::from(!tokens.is_empty())
+        + usize::from(tokens.len() > 1)
+        + usize::from(anchor_button.is_some());
+    let base_width = 8.0 + (target_px + 3.0) * base_count as f64 - 3.0;
+    let shelf_width = (target_px + 3.0) * tokens.len().saturating_sub(1) as f64;
+    let placement = super::layout_rail_chrome::compute_handle_rail_placement(
+        anchor,
+        stage_size,
+        dock_clearance,
+        (base_width, target_px + 6.0),
+        shelf_width,
+    );
+    let offscreen = placement.is_none();
+    let (x, y, opens_left, room) = placement.unwrap_or_default();
+    let class = if opens_left {
+        "handle-rail opens-left"
+    } else {
+        "handle-rail"
+    };
+    let mut buttons = tokens
+        .into_iter()
+        .enumerate()
+        .map(|(idx, token)| projected_rail_token(view, token, control, idx));
+    let primary = buttons.next();
+    let has_shelf = shelf_width > 0.0;
+    let expanded = open() && has_shelf;
+    let state = (view.feedback)();
+    rsx! {
+        div {
+            id: "handleRail",
+            class,
+            "data-offscreen": offscreen.then_some("true"),
+            hidden: offscreen,
+            inert: (offscreen).then_some(""),
+            style: "left:{x}px;top:{y}px;--rail-room:{room}px",
+            onpointerdown: move |event: PointerEvent| event.stop_propagation(),
+            onpointermove: move |event: PointerEvent| { interaction.route_pointer(&event, false); },
+            onpointerup: move |event: PointerEvent| { interaction.route_pointer(&event, true); },
+            onpointercancel: move |event: PointerEvent| interaction.cancel(event.pointer_id()),
+            onlostpointercapture: move |event: PointerEvent| interaction.cancel(event.pointer_id()),
+            div { class: "rail-card",
+                div { class: "rail-base",
+                    {primary}
+                    {anchor_button}
+                    if has_shelf {
+                        button {
+                            r#type: "button",
+                            aria_label: "More transform handles",
+                            aria_controls: "handleRailShelf",
+                            aria_expanded: expanded,
+                            onclick: move |_| open.set(!expanded),
+                            if opens_left != expanded { "‹" } else { "›" }
+                        }
+                    }
+                }
+                if has_shelf {
+                    div {
+                        id: "handleRailShelf",
+                        class: "rail-shelf",
+                        "data-open": expanded,
+                        hidden: !expanded,
+                        inert: (!expanded).then_some(""),
+                        div { class: "rail-options", for button in buttons { {button} } }
+                    }
+                }
+            }
+            if let Some(popup) = state.popup {
+                output { class: "rail-value", "{popup.name} {popup.value}" }
+            }
+        }
+        if let Some(toast) = state.toast {
+            div { class: "layout-stage-toast", role: "status", "{toast.text()} · 1 Undo step" }
+        }
+    }
+}
+
+fn projected_rail_token(view: &RailView, token: Token, control: bool, idx: usize) -> Element {
+    let Token(tool, label, value, angle, _, disabled) = token;
+    let quick = control && matches!(tool, T::Stagger | T::Offset);
+    let active = view
+        .interaction
+        .rail_drag()
+        .is_some_and(|drag| drag.tool_label == tool.label());
+    let (drag, nudge, hover, leave, focus, blur) = (
+        view.clone(),
+        view.clone(),
+        view.clone(),
+        view.clone(),
+        view.clone(),
+        view.clone(),
+    );
+    let hover_value = value.clone();
+    rsx! {
+        button {
+            key: "{tool.label()}",
+            r#type: "button",
+            "data-transform-handle": "true",
+            aria_label: label,
+            aria_pressed: active,
+            disabled,
+            title: "{label} · {value}",
+            onpointerdown: move |event: PointerEvent| {
+                if let RailTarget::Part { on_focus_half, .. } = &drag.target { on_focus_half.call(()); }
+                start_rail_drag(&drag, &event, tool);
+            },
+            onkeydown: move |event: KeyboardEvent| handle_token_keydown(&nudge, tool, &event),
+            onpointerenter: move |_| hover.choose_token(Some(idx), tool, tool.label(), &hover_value),
+            onpointerleave: move |_| leave.blur_token(true),
+            onfocus: move |_| focus.choose_token(None, tool, tool.label(), &value),
+            onblur: move |_| blur.blur_token(false),
+            if tool == T::Origin { "⊙" }
+            else {
+                svg { view_box: "-8 -8 16 16", "aria-hidden": "true",
+                    {glyph(tool, quick, angle, "currentColor")}
+                }
+            }
+        }
     }
 }
 

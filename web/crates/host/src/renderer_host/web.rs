@@ -1,5 +1,5 @@
 //! Packaged renderer initialization and lifetime of a canvas attachment.
-use super::{RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status};
+use super::{ProjectedPoint, RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status};
 use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Function, Object, Promise, Reflect};
 use std::{
@@ -33,6 +33,7 @@ struct Canvas {
     observer: RefCell<Option<Observer>>,
     listeners: RefCell<Vec<Listener>>,
     dpr: RefCell<Option<Listener>>,
+    last_css_size: Cell<(f64, f64)>,
 }
 
 const PACKETS: [&str; 3] = ["setScene", "setState", "setHandles"];
@@ -94,6 +95,7 @@ impl RendererPageHost {
             observer: RefCell::new(None),
             listeners: RefCell::new(Vec::new()),
             dpr: RefCell::new(None),
+            last_css_size: Cell::new((0.0, 0.0)),
         }));
         host.0.install().map_err(js_error)?;
         if !host.submit_scene_with_meshes(input, meshes, sequence)? {
@@ -203,6 +205,84 @@ impl RendererPageHost {
                     .ok_or_else(|| "Non-finite renderer world point".into())
             }
             _ => Err("Invalid renderer world point length".into()),
+        }
+    }
+
+    pub fn project_points(&self, points: &[[f32; 3]]) -> Result<Vec<ProjectedPoint>, String> {
+        if points.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.0.ensure_active()?;
+        let canvas = &self.0.element;
+        let rect = canvas.get_bounding_client_rect();
+        let css_w = rect.width();
+        let css_h = rect.height();
+        let px_w = f64::from(canvas.width());
+        let px_h = f64::from(canvas.height());
+        if !css_w.is_finite()
+            || !css_h.is_finite()
+            || css_w <= 0.0
+            || css_h <= 0.0
+            || px_w <= 0.0
+            || px_h <= 0.0
+        {
+            return Ok(vec![
+                ProjectedPoint {
+                    x: 0.0,
+                    y: 0.0,
+                    visible: false,
+                };
+                points.len()
+            ]);
+        }
+        let mut coords = Vec::with_capacity(points.len() * 3);
+        for p in points {
+            coords.extend_from_slice(p);
+        }
+        let coords_js = Float32Array::from(coords.as_slice());
+        let projected = self
+            .call("projectPoints", &[coords_js.into()])?
+            .dyn_into::<Float32Array>()
+            .map_err(|_| "Invalid renderer projected points")?;
+        let values = projected.to_vec();
+        if values.len() != points.len().saturating_mul(3) {
+            return Err("Invalid renderer projected points length".into());
+        }
+        let scale_x = css_w / px_w;
+        let scale_y = css_h / px_h;
+        let mut result = Vec::with_capacity(points.len());
+        for chunk in values.chunks_exact(3) {
+            let px = f64::from(chunk[0]);
+            let py = f64::from(chunk[1]);
+            let visible = chunk[2] > 0.5 && px.is_finite() && py.is_finite();
+            if visible {
+                result.push(ProjectedPoint {
+                    x: px * scale_x,
+                    y: py * scale_y,
+                    visible: true,
+                });
+            } else {
+                result.push(ProjectedPoint {
+                    x: 0.0,
+                    y: 0.0,
+                    visible: false,
+                });
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn canvas_css_size(&self) -> (f64, f64) {
+        if !self.0.active() {
+            return (0.0, 0.0);
+        }
+        let rect = self.0.element.get_bounding_client_rect();
+        let width = rect.width();
+        let height = rect.height();
+        if width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0 {
+            (width, height)
+        } else {
+            (0.0, 0.0)
         }
     }
 
@@ -420,7 +500,11 @@ impl Canvas {
         let dpr = self.window.device_pixel_ratio().max(1.0);
         let scale = |length: i32| (f64::from(length) * dpr).round().max(1.0) as u32;
         let (width, height) = (scale(canvas.client_width()), scale(canvas.client_height()));
-        if (canvas.width(), canvas.height()) != (width, height) {
+        let rect = canvas.get_bounding_client_rect();
+        let css_size = (rect.width(), rect.height());
+        let pixel_changed = (canvas.width(), canvas.height()) != (width, height);
+        let css_changed = self.last_css_size.get() != css_size;
+        if pixel_changed {
             canvas.set_width(width);
             canvas.set_height(height);
             self.call("resize", &[width.into(), height.into()])?;
@@ -432,7 +516,14 @@ impl Canvas {
             canvas.set_attribute("data-resize-count", &count.to_string())?;
             self.schedule()?;
         }
-        canvas.set_attribute("data-dpr", &dpr.to_string())
+        if css_changed {
+            self.last_css_size.set(css_size);
+        }
+        canvas.set_attribute("data-dpr", &dpr.to_string())?;
+        if pixel_changed || css_changed {
+            (self.status)(RendererStatus::Resized);
+        }
+        Ok(())
     }
 
     fn replay(&self, canvas: &HtmlCanvasElement, next: &JsValue) -> Result<(), JsValue> {

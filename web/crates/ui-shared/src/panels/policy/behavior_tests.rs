@@ -48,6 +48,52 @@ fn sheet_height_reserves_stage_space_and_fits_short_desks() {
 }
 
 #[test]
+fn sheet_height_storage_round_trips_and_rejects_invalid_values() {
+    assert_eq!(encode_sheet_height(320.0).as_deref(), Some("320"));
+    assert_eq!(encode_sheet_height(272.5).as_deref(), Some("272.5"));
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -40.0] {
+        assert_eq!(encode_sheet_height(invalid), None, "height {invalid}");
+    }
+
+    assert_eq!(decode_sheet_height(Some("320")), Some(320.0));
+    assert_eq!(decode_sheet_height(Some("  272.5  ")), Some(272.5));
+    for invalid in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("tall"),
+        Some("{\"height\":300}"),
+        Some("NaN"),
+        Some("inf"),
+        Some("-inf"),
+        Some("-40"),
+        Some("0"),
+    ] {
+        assert_eq!(decode_sheet_height(invalid), None, "raw {invalid:?}");
+    }
+
+    for height in [224.0, 300.0, 408.0] {
+        let encoded = encode_sheet_height(height).expect("finite positive height encodes");
+        assert_eq!(decode_sheet_height(Some(&encoded)), Some(height));
+    }
+}
+
+#[test]
+fn sheet_height_resolves_into_live_viewport_bounds() {
+    // (600.0 available, 600.0 viewport) bounds are (224.0, 408.0); default 270.0.
+    assert_eq!(resolve_sheet_height(Some(300.0), 600.0, 600.0), 300.0);
+    assert_eq!(resolve_sheet_height(Some(100.0), 600.0, 600.0), 224.0);
+    assert_eq!(resolve_sheet_height(Some(900.0), 600.0, 600.0), 408.0);
+    assert_eq!(resolve_sheet_height(Some(-50.0), 600.0, 600.0), 224.0);
+    assert_eq!(resolve_sheet_height(Some(f64::NAN), 600.0, 600.0), 270.0);
+    assert_eq!(resolve_sheet_height(None, 600.0, 600.0), 270.0);
+    // Short desk: the default itself clamps into (124.0, 124.0).
+    assert_eq!(resolve_sheet_height(None, 200.0, 400.0), 124.0);
+    assert_eq!(resolve_sheet_height(Some(300.0), 200.0, 400.0), 124.0);
+    assert_eq!(resolve_sheet_height(Some(50.0), 200.0, 400.0), 124.0);
+}
+
+#[test]
 fn tree_selection_never_collapses_desktop_panel_or_steals_tree_focus() {
     use boardstudio_web_ui_model::tree::TreeContext;
     let board = TreeContext::Board {

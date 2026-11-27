@@ -12,7 +12,8 @@ pub use policy::{
     should_close_panels_on_matrix_place, tree_selection_panel_update,
 };
 use policy::{
-    MAX_PANEL_WIDTH, decode_settings, initial_sheet_height, set_bool, sheet_height_bounds,
+    MAX_PANEL_WIDTH, decode_settings, decode_sheet_height, encode_sheet_height,
+    resolve_sheet_height, set_bool, sheet_height_bounds,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -162,6 +163,15 @@ pub fn DockLayout(
         desktop: fallback_width,
         sheet_height: fallback_height,
     });
+    let mut sheet_height = dimensions.sheet_height;
+    let stored_sheet_height = use_hook(read_sheet_height);
+    use_effect(move || {
+        if sheet_height().is_none()
+            && let Some(height) = stored_sheet_height
+        {
+            sheet_height.set(Some(height));
+        }
+    });
     let viewport = use_viewport_size();
     let (viewport_width, viewport_height) = viewport();
     let mut desk_size = use_signal(|| None);
@@ -201,7 +211,11 @@ pub fn DockLayout(
         (
             min,
             max,
-            (dimensions.sheet_height)().unwrap_or(initial_sheet_height(viewport_height)),
+            resolve_sheet_height(
+                (dimensions.sheet_height)(),
+                desk_height - 24.0,
+                viewport_height,
+            ),
         )
     } else {
         let min = side.minimum_width();
@@ -267,6 +281,7 @@ pub fn DockLayout(
                         on_commit: move |next| {
                             if narrow {
                                 dimensions.sheet_height.set(Some(next));
+                                write_sheet_height(next);
                             } else {
                                 dimensions.desktop.with_mut(|settings| settings.width = Some(next));
                             }
@@ -385,6 +400,18 @@ fn write_settings(side: PanelSide, value: PanelSettings, mut storage_warning: Si
     .is_err()
     {
         storage_warning.set(true);
+    }
+}
+
+const SHEET_HEIGHT_STORAGE_KEY: &str = "boardstudio:v2:panel:sheet-height";
+
+fn read_sheet_height() -> Option<f64> {
+    decode_sheet_height(dom::storage_get(SHEET_HEIGHT_STORAGE_KEY).as_deref())
+}
+
+fn write_sheet_height(height: f64) {
+    if let Some(encoded) = encode_sheet_height(height) {
+        dom::storage_set(SHEET_HEIGHT_STORAGE_KEY, &encoded);
     }
 }
 

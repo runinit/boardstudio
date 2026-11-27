@@ -18,6 +18,29 @@ pub fn initial_sheet_height(viewport_height: f64) -> f64 {
     DEFAULT_SHEET_HEIGHT.min(viewport_height * 0.45)
 }
 
+/// Decode a persisted narrow bottom-sheet height. `None` for missing,
+/// malformed, non-finite, or non-positive values.
+pub fn decode_sheet_height(raw: Option<&str>) -> Option<f64> {
+    raw.and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+}
+
+/// Encode a committed sheet height for browser storage. `None` for values
+/// that must never persist (non-finite or non-positive).
+pub fn encode_sheet_height(height: f64) -> Option<String> {
+    (height.is_finite() && height > 0.0).then(|| height.to_string())
+}
+
+/// Resolve the narrow bottom-sheet height: the stored value clamped into the
+/// live viewport/available bounds, or the default when missing or non-finite.
+pub fn resolve_sheet_height(stored: Option<f64>, available: f64, viewport_height: f64) -> f64 {
+    let (minimum, maximum) = sheet_height_bounds(available, viewport_height);
+    stored
+        .filter(|value| value.is_finite())
+        .unwrap_or_else(|| initial_sheet_height(viewport_height))
+        .clamp(minimum, maximum)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PanelSide {
     Objects,

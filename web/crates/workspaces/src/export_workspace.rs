@@ -173,7 +173,7 @@ pub fn ExportWorkspace(
             "aria-label": "Export package",
             header { class: "col-start-1",
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| workspace.set(back), "Back to {back}" }
-                h1 { class: "mt-2 mb-3 text-[32px]", "Export package" }
+                h1 { class: "display-font mt-2 mb-3 text-[30px] font-normal leading-tight max-[520px]:text-[23px]", "Export package" }
                 p { class: "m-0 text-base text-muted-foreground", "Choose a handoff for {board_name}. Downloads use the current committed design." }
             }
             div { class: "col-start-2 row-start-1 row-span-6 flex min-w-0 flex-col gap-4",

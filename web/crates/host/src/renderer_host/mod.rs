@@ -17,7 +17,16 @@ pub use backend::*;
 pub enum RendererStatus {
     ContextLost,
     ContextRestored,
+    Resized,
     Error(String),
+}
+
+/// A 3D world point projected into canvas-local CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectedPoint {
+    pub x: f64,
+    pub y: f64,
+    pub visible: bool,
 }
 
 /// Typed mesh payload transferred to the 3D renderer as `Float32Array` buffers instead of
