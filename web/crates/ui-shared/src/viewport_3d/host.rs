@@ -500,6 +500,9 @@ pub struct ProceduralLayoutSnapshot {
     pub scene: std::sync::Arc<boardstudio_model::model::SceneDelta>,
     pub contours: Vec<boardstudio_model::model::Contour>,
     pub thickness: f64,
+    /// True while reflecting a live drag/transform `display_preview`; bypasses
+    /// `WARM_PROJECTION_CACHE` so cancelling a drag still hits the committed scene.
+    pub transient_preview: bool,
 }
 
 impl PartialEq for ProceduralLayoutSnapshot {
@@ -507,6 +510,7 @@ impl PartialEq for ProceduralLayoutSnapshot {
         self.scope == other.scope
             && self.snapshot_token == other.snapshot_token
             && self.revision == other.revision
+            && self.transient_preview == other.transient_preview
             && std::sync::Arc::ptr_eq(&self.document, &other.document)
             && std::sync::Arc::ptr_eq(&self.scene, &other.scene)
     }
@@ -1335,6 +1339,7 @@ mod host_tests {
             scene,
             contours: Vec::new(),
             thickness: 1.6,
+            transient_preview: false,
         }))
     }
 

@@ -277,13 +277,18 @@ pub(super) fn warm_scene_key(
             preview: SameRc(Rc::downgrade(preview)),
             models: warm_models(model_rows),
         },
-        ViewportSource::ProceduralLayout(procedural) => WarmSource::Procedural {
-            scope: procedural.scope.clone(),
-            token: procedural.snapshot_token,
-            revision: procedural.revision,
-            document: SameArc(std::sync::Arc::downgrade(&procedural.document)),
-            scene: SameArc(std::sync::Arc::downgrade(&procedural.scene)),
-        },
+        ViewportSource::ProceduralLayout(procedural) => {
+            if procedural.transient_preview {
+                return None;
+            }
+            WarmSource::Procedural {
+                scope: procedural.scope.clone(),
+                token: procedural.snapshot_token,
+                revision: procedural.revision,
+                document: SameArc(std::sync::Arc::downgrade(&procedural.document)),
+                scene: SameArc(std::sync::Arc::downgrade(&procedural.scene)),
+            }
+        }
         ViewportSource::Case(_) | ViewportSource::Parts(_, _) => return None,
     };
     let keycaps = match keycaps_preview {

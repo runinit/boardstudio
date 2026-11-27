@@ -111,13 +111,16 @@ fn cached_procedural_snapshot(
     scope: Scope,
     accepted: &AcceptedSnapshot,
     resolved_document: &std::sync::Arc<boardstudio_model::model::ProjectDoc>,
+    scene: &std::sync::Arc<boardstudio_model::model::SceneDelta>,
+    transient_preview: bool,
 ) -> Option<Rc<ProceduralLayoutSnapshot>> {
     if let Some(cached) = cache.borrow().as_ref().filter(|cached| {
         cached.scope == scope
             && cached.snapshot_token == accepted.token
             && cached.revision == accepted.document.revision
+            && cached.transient_preview == transient_preview
             && std::sync::Arc::ptr_eq(&cached.document, resolved_document)
-            && std::sync::Arc::ptr_eq(&cached.scene, &accepted.scene)
+            && std::sync::Arc::ptr_eq(&cached.scene, scene)
     }) {
         return Some(cached.clone());
     }
@@ -125,8 +128,7 @@ fn cached_procedural_snapshot(
         .boards
         .iter()
         .find(|board| board.id == scope.board_id)?;
-    let contours = accepted
-        .scene
+    let contours = scene
         .board_contours
         .iter()
         .find(|entry| entry.board_id == scope.board_id)
@@ -138,8 +140,9 @@ fn cached_procedural_snapshot(
         snapshot_token: accepted.token,
         revision: accepted.document.revision,
         document: resolved_document.clone(),
-        scene: accepted.scene.clone(),
+        scene: scene.clone(),
         contours,
+        transient_preview,
     });
     *cache.borrow_mut() = Some(snapshot.clone());
     Some(snapshot)
@@ -167,13 +170,26 @@ pub fn AssemblyViewer3d(
     let store = boardstudio_web_ui_model::try_use_app_store();
     if let Some(store) = store {
         let _ = store.selection.read();
+        let _ = store.display_preview.read();
     }
     let selection = use_context::<SelectionAdapter>();
     let theme = use_context::<ResolvedAppearance>().0;
 
-    // Hold the canonical request until the 2D <-> 3D morph settles so the
-    // procedural scene animates unblocked; it upgrades in place afterwards.
-    let (preview, has_request) = use_layout_preview_source(runtime.clone(), morph_tween.is_some());
+    let live_display_preview = runtime.model().display_preview;
+    // Hold the canonical request until the 2D <-> 3D morph or active live drag
+    // preview settles so procedural updates animate unblocked in place.
+    let (canonical_preview, has_request) = use_layout_preview_source(
+        runtime.clone(),
+        morph_tween.is_some() || live_display_preview.is_some(),
+    );
+    // During an active live drag/transform preview (`display_preview`), render
+    // the live procedural scene with real-time part transforms and board contours;
+    // cancelling returns straight to the warm canonical preview.
+    let preview = if live_display_preview.is_some() {
+        None
+    } else {
+        canonical_preview
+    };
     let procedural_cache = use_hook(|| Rc::new(RefCell::new(None::<Rc<ProceduralLayoutSnapshot>>)));
     let keycaps = use_keycaps_cad_preview(
         runtime.clone(),
@@ -201,7 +217,18 @@ pub fn AssemblyViewer3d(
                                 .into_owned(),
                         )
                     });
-                cached_procedural_snapshot(&procedural_cache, scope, accepted, &resolved)
+                let (scene, transient_preview) = match live_display_preview.as_ref() {
+                    Some(preview_scene) => (preview_scene, true),
+                    None => (&accepted.scene, false),
+                };
+                cached_procedural_snapshot(
+                    &procedural_cache,
+                    scope,
+                    accepted,
+                    &resolved,
+                    scene,
+                    transient_preview,
+                )
             })
     } else {
         procedural_cache.borrow_mut().take();
@@ -572,12 +599,24 @@ mod tests {
             scene: empty_scene(1),
         };
         let cache = RefCell::new(None);
-        let first =
-            cached_procedural_snapshot(&cache, scope.clone(), &accepted, &accepted.document)
-                .unwrap();
-        let again =
-            cached_procedural_snapshot(&cache, scope.clone(), &accepted, &accepted.document)
-                .unwrap();
+        let first = cached_procedural_snapshot(
+            &cache,
+            scope.clone(),
+            &accepted,
+            &accepted.document,
+            &accepted.scene,
+            false,
+        )
+        .unwrap();
+        let again = cached_procedural_snapshot(
+            &cache,
+            scope.clone(),
+            &accepted,
+            &accepted.document,
+            &accepted.scene,
+            false,
+        )
+        .unwrap();
         assert!(
             Rc::ptr_eq(&first, &again),
             "re-renders reuse one projection source"
@@ -588,17 +627,45 @@ mod tests {
             scene: empty_scene(2),
             ..accepted.clone()
         };
-        let next =
-            cached_procedural_snapshot(&cache, scope.clone(), &edited, &edited.document).unwrap();
+        let next = cached_procedural_snapshot(
+            &cache,
+            scope.clone(),
+            &edited,
+            &edited.document,
+            &edited.scene,
+            false,
+        )
+        .unwrap();
         assert!(!Rc::ptr_eq(&first, &next));
         assert_eq!(next.snapshot_token, SnapshotToken(5));
+
+        let live_drag = empty_scene(3);
+        let dragging = cached_procedural_snapshot(
+            &cache,
+            scope.clone(),
+            &edited,
+            &edited.document,
+            &live_drag,
+            true,
+        )
+        .unwrap();
+        assert!(!Rc::ptr_eq(&next, &dragging));
+        assert!(dragging.transient_preview);
 
         let other_board = Scope {
             board_id: "missing".into(),
             ..scope
         };
         assert!(
-            cached_procedural_snapshot(&cache, other_board, &edited, &edited.document).is_none()
+            cached_procedural_snapshot(
+                &cache,
+                other_board,
+                &edited,
+                &edited.document,
+                &edited.scene,
+                false,
+            )
+            .is_none()
         );
     }
 }
