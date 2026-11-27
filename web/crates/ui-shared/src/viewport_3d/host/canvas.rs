@@ -411,10 +411,10 @@ fn use_renderer_mount(
                         accessible_name: canvas_context.accessible_name(),
                         case_viewer: canvas_context == ViewerCanvasContext::Case,
                     },
-                    projection.input.clone(),
-                    Some(&projection.meshes),
+                    projection.payload.input.clone(),
+                    Some(&projection.payload.meshes),
                     identity.renderer_sequence,
-                    projection.warm_scene_key.clone(),
+                    projection.payload.warm_scene_key.clone(),
                     initial_pose_cmd.as_deref(),
                     report,
                 )
@@ -501,10 +501,10 @@ fn use_renderer_updates(
                     if submitted.get() < identity.renderer_sequence {
                         submitted.set(identity.renderer_sequence);
                         if host.submit_scene_with_meshes_keyed(
-                            projection.input.clone(),
-                            Some(&projection.meshes),
+                            projection.payload.input.clone(),
+                            Some(&projection.payload.meshes),
                             identity.renderer_sequence,
-                            projection.warm_scene_key.clone(),
+                            projection.payload.warm_scene_key.clone(),
                         )? {
                             *interaction.applied.borrow_mut() = Some(identity.clone());
                             if let Some(bridge) = &interaction.bridge {

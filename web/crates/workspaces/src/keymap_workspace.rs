@@ -30,7 +30,10 @@ use boardstudio_web_ui_shared::{
         StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_view_shelf,
         use_stage_toolbar_state,
     },
-    viewport_3d::assembly_viewer::AssemblyViewer3d,
+    viewport_3d::{
+        assembly_viewer::AssemblyViewer3d,
+        morph::{board_midplane_z, render_morphed_stage, use_stage_morph},
+    },
     workbench_actions::{
         design_consumer_view_mode_handler, design_key_select_handler, jump_to_inspector_selector,
         toggle_footprints,
@@ -106,6 +109,7 @@ fn KeymapWorkspaceBody(
     });
     let model = Rc::new(runtime.model());
     let document = store.resolved_document_or(&snapshot);
+    let target_z = board_midplane_z(&document, &render_scope.board_id);
     let scene = model
         .display_preview
         .clone()
@@ -363,23 +367,43 @@ fn KeymapWorkspaceBody(
             }
         }
     };
-    let canvas_view = design_stage(
-        assembly_3d(),
+    let is_3d = assembly_3d();
+    let morph = use_stage_morph(
+        is_3d,
+        true,
+        store.camera,
+        canvas_setup.scene_bounds.bounds,
+        canvas_setup.surface_size,
+        target_z,
+    );
+    let render_keymap_2d = |handlers| {
+        if let Some(view) = view.clone() {
+            svg_canvas_viewport(
+                "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
+                "Keymap layout; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
+                canvas_setup.scene_bounds.bounds,
+                handlers,
+                None,
+                rsx! { KeymapCanvas { view, contours: contours.clone(), selected_ids: selected_ids.clone(), on_select_key } },
+            )
+        } else {
+            rsx! { p { class: "my-2 text-base text-muted-foreground", role: "status", "Keymap is unavailable for the current board." } }
+        }
+    };
+    let canvas_view = render_morphed_stage(
+        morph.nodes,
+        || render_keymap_2d(canvas_setup.handlers),
+        || render_keymap_2d(Some(morph.inert_handlers)),
         || {
-            if let Some(view) = view {
-                svg_canvas_viewport(
-                    "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
-                    "Keymap layout; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-                    canvas_setup.scene_bounds.bounds,
-                    canvas_setup.handlers,
-                    None,
-                    rsx! { KeymapCanvas { view, contours, selected_ids, on_select_key } },
-                )
-            } else {
-                rsx! { p { class: "my-2 text-base text-muted-foreground", role: "status", "Keymap is unavailable for the current board." } }
+            rsx! {
+                AssemblyViewer3d {
+                    keycaps_fit: fit.state,
+                    morph_tween: morph.tween,
+                    on_morph_settled: Some(morph.on_settled),
+                    on_first_frame: Some(morph.on_first_frame),
+                }
             }
         },
-        || rsx! { AssemblyViewer3d { keycaps_fit: fit.state } },
     );
 
     rsx! {
@@ -391,34 +415,8 @@ fn KeymapWorkspaceBody(
             toolbar_shelf,
             toolbar_shelf_open,
             canvas: canvas_view,
-            status: Some(canvas_setup.dock_state.render(None, Some(assembly_3d()), Some(on_view_mode))),
+            status: Some(canvas_setup.dock_state.render(None, Some(is_3d), Some(on_view_mode))),
             guide,
-        }
-    }
-}
-
-pub(crate) fn design_stage(
-    assembly_3d: bool,
-    render_2d: impl FnOnce() -> Element,
-    render_3d: impl FnOnce() -> Element,
-) -> Element {
-    if assembly_3d {
-        rsx! {
-            div {
-                id: "stage-3d",
-                class: "stage-layer stage-layer-3d",
-                "data-stage-mode": "3d",
-                {render_3d()}
-            }
-        }
-    } else {
-        rsx! {
-            div {
-                id: "stage-2d",
-                class: "stage-layer stage-layer-2d",
-                "data-stage-mode": "2d",
-                {render_2d()}
-            }
         }
     }
 }
@@ -524,27 +522,45 @@ mod tests {
     use super::*;
     use crate::keymap::{KeymapKey, KeymapView};
     use boardstudio_model::model::{Contour, Pose2, Vec2};
-    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
+    use boardstudio_web_ui_shared::viewport_3d::morph::{StageMorphPhase, stage_nodes};
+    use dioxus::dioxus_core::DynamicNode;
     use std::rc::Rc;
 
     #[test]
     fn keymap_uses_the_stage_id_and_mode_for_the_selected_surface() {
-        for (assembly_3d, id, mode) in [
-            (false, "stage-2d", "2d"),
-            (true, "stage-3d", "3d"),
-            (false, "stage-2d", "2d"),
+        for (assembly_3d, expect_2d, expect_3d) in [
+            (false, true, false),
+            (true, false, true),
+            (false, true, false),
         ] {
-            let stage = design_stage(assembly_3d, || rsx! { svg {} }, || rsx! { canvas {} })
-                .expect("stage");
-            let [TemplateNode::Element { attrs, .. }] = stage.template.roots else {
-                panic!("expected one stage container");
-            };
-            for (name, value) in [("id", id), ("data-stage-mode", mode)] {
-                assert!(attrs.iter().any(|attr| matches!(
-                    attr,
-                    TemplateAttribute::Static { name: n, value: v, .. } if *n == name && *v == value
-                )));
-            }
+            let mut built_2d = false;
+            let mut built_backdrop = false;
+            let mut built_3d = false;
+            let stage = render_morphed_stage(
+                stage_nodes(StageMorphPhase::from_assembly_3d(assembly_3d)),
+                || {
+                    built_2d = true;
+                    rsx! { svg {} }
+                },
+                || {
+                    built_backdrop = true;
+                    rsx! { svg {} }
+                },
+                || {
+                    built_3d = true;
+                    rsx! { canvas {} }
+                },
+            )
+            .expect("stage");
+            assert_eq!(built_2d, expect_2d);
+            assert!(!built_backdrop);
+            assert_eq!(built_3d, expect_3d);
+            assert!(
+                stage
+                    .dynamic_nodes
+                    .iter()
+                    .any(|node| matches!(node, DynamicNode::Fragment(_)))
+            );
         }
     }
 

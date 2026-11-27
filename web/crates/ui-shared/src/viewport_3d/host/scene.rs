@@ -141,22 +141,30 @@ pub(super) fn project_source(
         "mechanicalStack": stack,
         "moduleBodies": module_bodies
     });
-    let warm_scene_key = warm_scene_key(source, &identity, theme, model_rows, keycaps_preview);
+    let warm_scene_key = warm_scene_key(
+        source,
+        identity.revision,
+        theme,
+        model_rows,
+        keycaps_preview,
+    );
     Ok(RendererSceneProjection {
         identity,
-        warm_scene_key,
-        input,
-        meshes: SceneMeshBuffers { bodies, models },
-        layers,
+        payload: Rc::new(ProjectedScenePayload {
+            warm_scene_key,
+            input,
+            meshes: SceneMeshBuffers { bodies, models },
+            layers,
+        }),
     })
 }
 
 /// Deterministic value-based cache key identifying the exact uploaded 3D scene
 /// for warm WebGL2 host reuse across 2D <-> 3D toggles. Returns `None` for
 /// interactive Case/Parts sources so they always submit fresh scenes.
-fn warm_scene_key(
+pub(super) fn warm_scene_key(
     source: &ViewportSource,
-    identity: &ViewerIdentity,
+    revision: u64,
     theme: &str,
     model_rows: Option<&ModelDeliveryRows>,
     keycaps_preview: Option<&KeycapsCadPreview>,
@@ -193,7 +201,7 @@ fn warm_scene_key(
             procedural.scope.board_id,
             procedural.scope.instance_id.as_deref().unwrap_or(""),
             procedural.snapshot_token.0,
-            identity.revision,
+            revision,
         )),
         ViewportSource::Case(_) | ViewportSource::Parts(_, _) => None,
     }

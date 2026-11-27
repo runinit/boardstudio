@@ -176,12 +176,31 @@ struct ProjectionCache {
     projection: Rc<RendererSceneProjection>,
 }
 
-struct RendererSceneProjection {
-    identity: ViewerIdentity,
+struct ProjectedScenePayload {
     warm_scene_key: Option<String>,
     input: serde_json::Value,
     meshes: boardstudio_web_host::renderer_host::SceneMeshBuffers,
     layers: Vec<(String, String)>,
+}
+
+struct RendererSceneProjection {
+    identity: ViewerIdentity,
+    payload: Rc<ProjectedScenePayload>,
+}
+
+thread_local! {
+    /// Single-slot warm scene payload cache paired with the warm WebGL2 host pool.
+    /// Avoids re-serializing `board_packet` JSON and re-building mesh vectors on
+    /// repeat 2D <-> 3D mounts of the same unchanged board scene.
+    static WARM_PROJECTION_CACHE: RefCell<Option<(String, Rc<ProjectedScenePayload>)>> =
+        const { RefCell::new(None) };
+}
+
+/// Release any cached warm 3D scene projection payload.
+pub fn clear_warm_projection_cache() {
+    WARM_PROJECTION_CACHE.with(|slot| {
+        slot.borrow_mut().take();
+    });
 }
 
 #[derive(Clone)]
@@ -287,15 +306,40 @@ pub fn Viewport3D(
     let projection = if let Some(cached) = cached {
         cached
     } else {
+        let candidate_key = warm_scene_key(
+            &source,
+            view.identity.2,
+            &theme,
+            matching_model_rows,
+            keycaps_preview.as_ref(),
+        );
+        let warm_payload = candidate_key.as_deref().and_then(|key| {
+            WARM_PROJECTION_CACHE.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .filter(|(cached_key, _)| cached_key == key)
+                    .map(|(_, payload)| payload.clone())
+            })
+        });
         let projected = owner.next(view.identity).and_then(|identity| {
-            project_source(
-                &source,
-                identity,
-                &theme,
-                matching_preview.map(Rc::as_ref),
-                matching_model_rows,
-                keycaps_preview.as_ref(),
-            )
+            if let Some(payload) = warm_payload {
+                Ok(RendererSceneProjection { identity, payload })
+            } else {
+                let projection = project_source(
+                    &source,
+                    identity,
+                    &theme,
+                    matching_preview.map(Rc::as_ref),
+                    matching_model_rows,
+                    keycaps_preview.as_ref(),
+                )?;
+                if let Some(key) = projection.payload.warm_scene_key.clone() {
+                    WARM_PROJECTION_CACHE.with(|slot| {
+                        *slot.borrow_mut() = Some((key, projection.payload.clone()));
+                    });
+                }
+                Ok(projection)
+            }
         });
         let projection = match projected {
             Ok(projection) => Rc::new(projection),
@@ -330,6 +374,7 @@ pub fn Viewport3D(
         })
     });
     let generated_layers = projection
+        .payload
         .layers
         .iter()
         .filter(|(id, _)| id != "pcb")
@@ -384,7 +429,7 @@ pub fn Viewport3D(
     };
     let stage_overlay = overlay;
     let overlay = ViewerOverlayConfig {
-        layers: projection.layers.clone(),
+        layers: projection.payload.layers.clone(),
         assembly_layers,
         component_layers,
         selectable_layers,
@@ -1253,5 +1298,93 @@ mod host_tests {
         assert_eq!(bridge.camera_revision(), 3);
         assert_eq!(bridge.canvas_css_size(), (0.0, 0.0));
         assert_eq!(bridge.pick_at_client(150.0, 150.0), None);
+    }
+
+    #[test]
+    fn warm_scene_key_and_projection_cache_hit_and_clear() {
+        let scope = Scope {
+            session_epoch: boardstudio_application::SessionEpoch(1),
+            scope_epoch: 2,
+            document_id: "doc-1".to_owned(),
+            board_id: "board-a".to_owned(),
+            instance_id: None,
+        };
+        let procedural = ViewportSource::ProceduralLayout(Rc::new(ProceduralLayoutSnapshot {
+            scope: scope.clone(),
+            snapshot_token: SnapshotToken(5),
+            revision: 3,
+            document: std::sync::Arc::new(boardstudio_model::model::ProjectDoc::empty(
+                "doc-1", "Test",
+            )),
+            scene: std::sync::Arc::new(boardstudio_model::model::SceneDelta {
+                module_scenes: Vec::new(),
+                revision: 3,
+                transaction_id: String::new(),
+                changed_ids: Vec::new(),
+                transforms: Vec::new(),
+                matrix_scenes: Vec::new(),
+                contours: Vec::new(),
+                board_contours: Vec::new(),
+                board_readiness: Vec::new(),
+                board_outline_scenes: Vec::new(),
+                finding_markers: Vec::new(),
+                findings: Vec::new(),
+                readiness: boardstudio_model::model::Readiness {
+                    layout: true,
+                    outline: true,
+                    pcb: true,
+                    case_ready: false,
+                },
+            }),
+            contours: Vec::new(),
+            thickness: 1.6,
+        }));
+        let key_dark = warm_scene_key(&procedural, 3, "dark", None, None);
+        let key_dark_repeat = warm_scene_key(&procedural, 3, "dark", None, None);
+        let key_light = warm_scene_key(&procedural, 3, "light", None, None);
+        let key_rev4 = warm_scene_key(&procedural, 4, "dark", None, None);
+        assert_eq!(key_dark, key_dark_repeat);
+        assert!(key_dark.is_some());
+        assert_ne!(key_dark, key_light);
+        assert_ne!(key_dark, key_rev4);
+
+        let case_source = ViewportSource::Case(CaseViewerSource {
+            scene: None,
+            preview: None,
+            toolbar_extra: None,
+            edit_labels: Vec::new(),
+            edit_mode: None,
+            handle_source: None,
+            handles: Vec::new(),
+            handle_preview: None,
+            gesture_message: None,
+            selected_reference: None,
+        });
+        assert_eq!(warm_scene_key(&case_source, 3, "dark", None, None), None);
+
+        let key = key_dark.expect("procedural key");
+        let payload = Rc::new(ProjectedScenePayload {
+            warm_scene_key: Some(key.clone()),
+            input: serde_json::json!({ "kind": "assembly" }),
+            meshes: boardstudio_web_host::renderer_host::SceneMeshBuffers {
+                bodies: Vec::new(),
+                models: Vec::new(),
+            },
+            layers: vec![("pcb".to_owned(), "PCB".to_owned())],
+        });
+        WARM_PROJECTION_CACHE.with(|slot| {
+            *slot.borrow_mut() = Some((key.clone(), payload.clone()));
+        });
+        let cached = WARM_PROJECTION_CACHE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .filter(|(cached_key, _)| cached_key == &key)
+                .map(|(_, value)| value.clone())
+        });
+        assert!(cached.is_some_and(|hit| Rc::ptr_eq(&hit, &payload)));
+
+        clear_warm_projection_cache();
+        let after_clear = WARM_PROJECTION_CACHE.with(|slot| slot.borrow().is_some());
+        assert!(!after_clear);
     }
 }

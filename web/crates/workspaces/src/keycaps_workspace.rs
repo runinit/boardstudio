@@ -14,7 +14,6 @@ use crate::{
         KeycapsBoardSettingsEditor, KeycapsEditSource, KeycapsMatrixSettingsEditor,
         KeycapsSettingsEditor, project_selected_key, use_keycaps_settings_actions,
     },
-    keymap_workspace::design_stage,
     runtime::Runtime,
 };
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode, SnapshotToken};
@@ -43,7 +42,10 @@ use boardstudio_web_ui_shared::{
         StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
         stage_view_shelf, use_stage_toolbar_state,
     },
-    viewport_3d::assembly_viewer::AssemblyViewer3d,
+    viewport_3d::{
+        assembly_viewer::AssemblyViewer3d,
+        morph::{board_midplane_z, render_morphed_stage, use_stage_morph},
+    },
     workbench_actions::{
         WorkbenchActions, design_consumer_view_mode_handler, design_key_select_handler,
         jump_to_inspector_selector, toggle_footprints,
@@ -430,38 +432,52 @@ fn KeycapsWorkspaceBody(
             }
         }
     };
-    let canvas_view = design_stage(
-        assembly_3d(),
-        || {
-            if let Some(view) = keycaps_view {
-                rsx! {
-                    section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "Keycaps workspace",
-                        {svg_canvas_viewport(
-                            "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
-                            "Physical keycaps; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-                            canvas_setup.scene_bounds.bounds,
-                            canvas_setup.handlers,
-                            None,
-                            rsx! {
-                                KeycapsCanvas {
-                                    view,
-                                    contours,
-                                    selected_ids: selected_part_ids.iter().cloned().collect(),
-                                    on_select_key,
-                                }
-                            },
-                        )}
-                    }
+    let is_3d = assembly_3d();
+    let morph = use_stage_morph(
+        is_3d,
+        true,
+        store.camera,
+        canvas_setup.scene_bounds.bounds,
+        canvas_setup.surface_size,
+        board_midplane_z(&document, &render_scope.board_id),
+    );
+    let render_keycaps_2d = |handlers| {
+        if let Some(view) = keycaps_view.clone() {
+            rsx! {
+                section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "Keycaps workspace",
+                    {svg_canvas_viewport(
+                        "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
+                        "Physical keycaps; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
+                        canvas_setup.scene_bounds.bounds,
+                        handlers,
+                        None,
+                        rsx! {
+                            KeycapsCanvas {
+                                view,
+                                contours: contours.clone(),
+                                selected_ids: selected_part_ids.iter().cloned().collect(),
+                                on_select_key,
+                            }
+                        },
+                    )}
                 }
-            } else {
-                rsx! { p { role: "status", "Keycaps are unavailable for the current board." } }
             }
-        },
+        } else {
+            rsx! { p { role: "status", "Keycaps are unavailable for the current board." } }
+        }
+    };
+    let canvas_view = render_morphed_stage(
+        morph.nodes,
+        || render_keycaps_2d(canvas_setup.handlers),
+        || render_keycaps_2d(Some(morph.inert_handlers)),
         || {
             rsx! {
                 AssemblyViewer3d {
                     keycaps_fit: fit.state,
                     focused_finding,
+                    morph_tween: morph.tween,
+                    on_morph_settled: Some(morph.on_settled),
+                    on_first_frame: Some(morph.on_first_frame),
                 }
             }
         },
@@ -476,7 +492,7 @@ fn KeycapsWorkspaceBody(
             toolbar_shelf,
             toolbar_shelf_open,
             canvas: canvas_view,
-            status: Some(canvas_setup.dock_state.render(None, Some(assembly_3d()), Some(on_view_mode))),
+            status: Some(canvas_setup.dock_state.render(None, Some(is_3d), Some(on_view_mode))),
             guide,
         }
     }
@@ -624,12 +640,17 @@ mod behavior_tests;
 #[cfg(test)]
 #[test]
 fn keycaps_mode_switch_builds_only_the_visible_surface() {
+    use boardstudio_web_ui_shared::viewport_3d::morph::{StageMorphPhase, stage_nodes};
+
     for assembly_3d in [false, true, false] {
-        let stage = design_stage(
-            assembly_3d,
+        let stage = render_morphed_stage(
+            stage_nodes(StageMorphPhase::from_assembly_3d(assembly_3d)),
             || {
                 assert!(!assembly_3d, "3D must skip the Keycaps SVG");
                 rsx! { svg {} }
+            },
+            || {
+                panic!("settled phases must skip the morph backdrop");
             },
             || {
                 assert!(assembly_3d, "2D must skip the assembly viewer");

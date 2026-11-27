@@ -30,7 +30,10 @@ use boardstudio_web_ui_shared::{
     pcb_wiring::SharedPcbWiring,
     position_inspector::PositionInspector,
     ui::toggle_group::{ToggleGroup, ToggleItem},
-    viewport_3d::assembly_viewer::AssemblyViewer3d,
+    viewport_3d::{
+        assembly_viewer::AssemblyViewer3d,
+        morph::{board_midplane_z, render_morphed_stage, use_stage_morph},
+    },
     workbench_actions::{WorkbenchActions, design_consumer_view_mode_handler},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
@@ -232,39 +235,60 @@ fn PcbWorkspaceBody(
     let focused_finding =
         try_use_context::<boardstudio_web_ui_shared::findings_inspector::FindingNavigator>()
             .and_then(|nav| nav.current_focused_finding());
-    let (canvas, layers) = pcb_stage(
-        assembly_3d(),
-        actions.select_module,
-        focused_finding,
+    let is_3d = assembly_3d();
+    let morph = use_stage_morph(
+        is_3d,
+        true,
+        store.camera,
+        canvas_out.scene_bounds.bounds,
+        canvas_out.surface_size,
+        board_midplane_z(&resolved_doc, &render_scope.board_id),
+    );
+    let render_pcb_2d = |handlers, empty_hit| {
+        rsx! {
+            section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "PCB workspace",
+                {svg_canvas_viewport(
+                    "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
+                    "PCB layout; select a part with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
+                    canvas_out.scene_bounds.bounds,
+                    handlers,
+                    empty_hit,
+                    rsx! {
+                        PcbScene {
+                            snapshot: snapshot.clone(), document: resolved_doc.clone(), scope: render_scope.clone(), selected_ids: model.selected_part_ids.clone(), generation: render_scope.scope_epoch,
+                            on_part_hit, on_part_pointer_down, on_module_select: actions.select_module,
+                        }
+                    },
+                )}
+            }
+        }
+    };
+    let canvas = render_morphed_stage(
+        morph.nodes,
+        || render_pcb_2d(canvas_out.handlers, Some(on_empty_hit)),
+        || render_pcb_2d(Some(morph.inert_handlers), None),
         || {
-            let canvas = rsx! {
-                section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "PCB workspace",
-                    {svg_canvas_viewport(
-                        "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
-                        "PCB layout; select a part with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-                        canvas_out.scene_bounds.bounds,
-                        canvas_out.handlers,
-                        Some(on_empty_hit),
-                        rsx! {
-                            PcbScene {
-                                snapshot: snapshot.clone(), document: resolved_doc.clone(), scope: render_scope.clone(), selected_ids: model.selected_part_ids.clone(), generation: render_scope.scope_epoch,
-                                on_part_hit, on_part_pointer_down, on_module_select: actions.select_module,
-                            }
-                        },
-                    )}
+            rsx! {
+                AssemblyViewer3d {
+                    focused_finding,
+                    on_mounted_module_pick: Some(actions.select_module),
+                    morph_tween: morph.tween,
+                    on_morph_settled: Some(morph.on_settled),
+                    on_first_frame: Some(morph.on_first_frame),
                 }
-            };
-            let layers = rsx! {
-                PcbLayerControls {
-                    initially_open: false,
-                    snapshot,
-                    document: resolved_doc,
-                    scope: render_scope,
-                }
-            };
-            (canvas, layers)
+            }
         },
     );
+    let layers = (!is_3d).then(|| {
+        rsx! {
+            PcbLayerControls {
+                initially_open: false,
+                snapshot,
+                document: resolved_doc,
+                scope: render_scope,
+            }
+        }
+    });
 
     rsx! {
         WorkspaceChrome {
@@ -276,42 +300,9 @@ fn PcbWorkspaceBody(
             toolbar_shelf,
             toolbar_shelf_open,
             canvas,
-            status: Some(canvas_out.dock_state.render(None, Some(assembly_3d()), Some(on_view_mode))),
+            status: Some(canvas_out.dock_state.render(None, Some(is_3d), Some(on_view_mode))),
             guide,
         }
-    }
-}
-
-fn pcb_stage(
-    assembly_3d: bool,
-    on_mounted_module_pick: EventHandler<String>,
-    focused_finding: Option<boardstudio_web_ui_model::finding_navigation::FocusedFinding>,
-    render_2d: impl FnOnce() -> (Element, Element),
-) -> (Element, Option<Element>) {
-    if assembly_3d {
-        let canvas = rsx! {
-            div {
-                id: "stage-3d",
-                class: "stage-layer stage-layer-3d",
-                "data-stage-mode": "3d",
-                AssemblyViewer3d {
-                    focused_finding,
-                    on_mounted_module_pick: Some(on_mounted_module_pick),
-                }
-            }
-        };
-        (canvas, None)
-    } else {
-        let (canvas, layers) = render_2d();
-        let stage = rsx! {
-            div {
-                id: "stage-2d",
-                class: "stage-layer stage-layer-2d",
-                "data-stage-mode": "2d",
-                {canvas}
-            }
-        };
-        (stage, Some(layers))
     }
 }
 
@@ -397,35 +388,44 @@ fn on_pcb_wiring_edit_board_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
+    use boardstudio_web_ui_shared::viewport_3d::morph::{StageMorphPhase, stage_nodes};
+    use dioxus::dioxus_core::DynamicNode;
 
     #[test]
     fn pcb_mode_switch_removes_and_restores_layer_controls_with_the_svg_stage() {
-        fn fixture() -> Element {
-            let pick = use_callback(|_: String| {});
-            for (assembly_3d, mode, id) in [
-                (false, "2d", "stage-2d"),
-                (true, "3d", "stage-3d"),
-                (false, "2d", "stage-2d"),
-            ] {
-                let (stage, layers) = pcb_stage(assembly_3d, pick, None, || {
-                    assert!(!assembly_3d, "3D must skip the SVG and PCB layer controls");
-                    (rsx! { svg {} }, rsx! { button {} })
-                });
-                assert_eq!(layers.is_some(), !assembly_3d);
-                let stage = stage.expect("stage");
-                let [TemplateNode::Element { attrs, .. }] = stage.template.roots else {
-                    panic!("expected one stage container");
-                };
-                for (name, value) in [("id", id), ("data-stage-mode", mode)] {
-                    assert!(attrs.iter().any(|attr| matches!(
-                        attr,
-                        TemplateAttribute::Static { name: n, value: v, .. } if *n == name && *v == value
-                    )));
-                }
-            }
-            rsx! {}
+        for (assembly_3d, expect_2d, expect_3d) in [
+            (false, true, false),
+            (true, false, true),
+            (false, true, false),
+        ] {
+            let mut built_2d = false;
+            let mut built_backdrop = false;
+            let mut built_3d = false;
+            let stage = render_morphed_stage(
+                stage_nodes(StageMorphPhase::from_assembly_3d(assembly_3d)),
+                || {
+                    built_2d = true;
+                    rsx! { svg {} }
+                },
+                || {
+                    built_backdrop = true;
+                    rsx! { svg {} }
+                },
+                || {
+                    built_3d = true;
+                    rsx! { canvas {} }
+                },
+            )
+            .expect("stage");
+            assert_eq!(built_2d, expect_2d);
+            assert!(!built_backdrop);
+            assert_eq!(built_3d, expect_3d);
+            assert!(
+                stage
+                    .dynamic_nodes
+                    .iter()
+                    .any(|node| matches!(node, DynamicNode::Fragment(_)))
+            );
         }
-        VirtualDom::new(fixture).rebuild_in_place();
     }
 }

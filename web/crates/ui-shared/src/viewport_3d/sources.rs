@@ -115,6 +115,7 @@ pub fn use_layout_preview_retention(runtime: Rc<Runtime>) {
             boardstudio_web_host::dom::request_frame(move || {
                 if LAYOUT_PREVIEW_RETAINERS.with(Cell::get) == 0 {
                     runtime.reconcile_layout_source_request(None);
+                    crate::viewport_3d::clear_warm_projection_cache();
                 }
             });
         }
