@@ -1,6 +1,6 @@
 use super::*;
 use crate::dom;
-use crate::viewport_3d::camera::{crossed_drag_threshold, wheel_zoom};
+use crate::viewport_3d::camera::{MorphCameraPose, crossed_drag_threshold, wheel_zoom};
 
 pub(super) struct ViewportInteraction {
     pub host: Rc<RefCell<Option<Rc<RendererPageHost>>>>,
@@ -17,6 +17,8 @@ pub(super) struct ViewportInteraction {
     pub bridge: Option<Viewport3dControlBridge>,
     pub enable_hover: bool,
     pub last_hovered: Rc<RefCell<Option<String>>>,
+    pub morph_token: Rc<Cell<u64>>,
+    pub live_pose: Rc<Cell<Option<MorphCameraPose>>>,
 }
 
 impl ViewportInteraction {
@@ -199,9 +201,17 @@ impl ViewportInteraction {
                 last, start, moved, ..
             } => {
                 *moved |= crossed_drag_threshold(*start, point);
-                if let Err(error) = host.orbit(point.0 - last.0, point.1 - last.1) {
+                let dx = point.0 - last.0;
+                let dy = point.1 - last.1;
+                if let Err(error) = host.orbit(dx, dy) {
                     self.fail(error);
                 } else {
+                    self.morph_token.set(self.morph_token.get().wrapping_add(1));
+                    if let Some(mut pose) = self.live_pose.get() {
+                        pose.yaw -= (dx as f32) * 0.006;
+                        pose.pitch = (pose.pitch + (dy as f32) * 0.006).clamp(-1.55, 1.55);
+                        self.live_pose.set(Some(pose));
+                    }
                     self.bump_camera_revision();
                 }
                 *last = point;
@@ -311,8 +321,16 @@ impl ViewportInteraction {
             dioxus::html::geometry::WheelDelta::Pages(delta) => delta.y,
         };
         if let Some(host) = self.host.borrow().as_ref().cloned() {
-            match host.zoom(wheel_zoom(delta_y)) {
-                Ok(()) => self.bump_camera_revision(),
+            let factor = wheel_zoom(delta_y);
+            match host.zoom(factor) {
+                Ok(()) => {
+                    self.morph_token.set(self.morph_token.get().wrapping_add(1));
+                    if let Some(mut pose) = self.live_pose.get() {
+                        pose.distance = (pose.distance * (factor as f32)).max(0.1);
+                        self.live_pose.set(Some(pose));
+                    }
+                    self.bump_camera_revision();
+                }
                 Err(error) => self.fail(error),
             }
         }

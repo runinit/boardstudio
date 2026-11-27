@@ -1,7 +1,7 @@
 use super::*;
 use crate::viewport_3d::geometry::{
-    board_packet, keycap_style, layout_module_bodies, reference_packet, transformed_module_mesh,
-    transformed_module_points,
+    board_packet, keycap_style, layout_module_bodies, procedural_layout_bodies, reference_packet,
+    transformed_module_mesh, transformed_module_points,
 };
 use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
 use serde_json::{Value, json};
@@ -89,6 +89,29 @@ pub(super) fn project_source(
                 &preview.contours,
                 Some(&preview.preview),
             )
+        }
+        ViewportSource::ProceduralLayout(procedural) => {
+            selected_layer = "pcb";
+            bodies.extend(procedural_layout_bodies(
+                &procedural.document,
+                &procedural.scene,
+                &identity.scope.board_id,
+                procedural.thickness,
+                theme,
+            ));
+            module_bodies = layout_module_bodies(
+                &procedural.scene.module_scenes,
+                &procedural.document,
+                &identity.scope.board_id,
+                procedural.thickness,
+            );
+            layers.extend(module_bodies.iter().map(|body| {
+                (
+                    body["id"].as_str().unwrap_or_default().to_owned(),
+                    body["name"].as_str().unwrap_or_default().to_owned(),
+                )
+            }));
+            (procedural.thickness, &procedural.contours, None)
         }
         ViewportSource::Parts(preview, _) => {
             let board = preview

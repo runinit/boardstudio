@@ -1,5 +1,9 @@
-use boardstudio_model::model::{BoardReference, Contour, KeycapSpec, PcbPreview};
+use boardstudio_model::model::{
+    BoardReference, Contour, KeycapSpec, PartKind, PcbPreview, ProjectDoc, SceneDelta, Side, Vec2,
+};
+use boardstudio_web_host::renderer_host::SceneMeshEntry;
 use serde_json::{Value, json};
+use std::{collections::BTreeMap, rc::Rc};
 
 pub(super) fn board_packet(
     revision: u64,
@@ -164,6 +168,210 @@ pub(super) fn layout_module_bodies(
             bodies
         })
         .collect()
+}
+
+fn push_tapered_prism(
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    center: Vec2,
+    rotation_deg: f64,
+    bottom: (f32, f32),
+    top: (f32, f32),
+    z_range: (f32, f32),
+) {
+    let (bw, bd) = (bottom.0 * 0.5, bottom.1 * 0.5);
+    let (tw, td) = (top.0 * 0.5, top.1 * 0.5);
+    let (z0, z1) = z_range;
+    let (sin, cos) = (rotation_deg as f32).to_radians().sin_cos();
+    let xform = |lx: f32, ly: f32, z: f32| -> [f32; 3] {
+        [
+            center.x as f32 + lx * cos - ly * sin,
+            center.y as f32 + lx * sin + ly * cos,
+            z,
+        ]
+    };
+    let c = [
+        xform(-bw, -bd, z0),
+        xform(bw, -bd, z0),
+        xform(bw, bd, z0),
+        xform(-bw, bd, z0),
+        xform(-tw, -td, z1),
+        xform(tw, -td, z1),
+        xform(tw, td, z1),
+        xform(-tw, td, z1),
+    ];
+    let quads = [
+        [3, 2, 1, 0], // bottom
+        [4, 5, 6, 7], // top
+        [0, 1, 5, 4], // front (-y)
+        [1, 2, 6, 5], // right (+x)
+        [2, 3, 7, 6], // back (+y)
+        [3, 0, 4, 7], // left (-x)
+    ];
+    for [i0, i1, i2, i3] in quads {
+        let (p0, p1, p2, p3) = (c[i0], c[i1], c[i2], c[i3]);
+        let ax = p1[0] - p0[0];
+        let ay = p1[1] - p0[1];
+        let az = p1[2] - p0[2];
+        let bx = p2[0] - p0[0];
+        let by = p2[1] - p0[1];
+        let bz = p2[2] - p0[2];
+        let nx = ay * bz - az * by;
+        let ny = az * bx - ax * bz;
+        let nz = ax * by - ay * bx;
+        let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
+        let n = [nx / len, ny / len, nz / len];
+        for p in [p0, p1, p2, p0, p2, p3] {
+            positions.extend_from_slice(&p);
+            normals.extend_from_slice(&n);
+        }
+    }
+}
+
+/// Build fast synchronous procedural 3D meshes (switches, keycaps, and parts)
+/// directly from `ProjectDoc` + `SceneDelta` so frame 0 renders immediately
+/// without waiting on `preview_pcb` or vendor `.wrl`/`.step` decoding.
+pub(super) fn procedural_layout_bodies(
+    document: &ProjectDoc,
+    scene: &SceneDelta,
+    board_id: &str,
+    thickness: f64,
+    theme: &str,
+) -> Vec<SceneMeshEntry> {
+    let visible = boardstudio_web_ui_model::tree::board_visible_parts(document, board_id);
+    let definitions: BTreeMap<_, _> = document
+        .definitions
+        .iter()
+        .map(|def| (def.id.as_str(), def))
+        .collect();
+    let transforms: BTreeMap<_, _> = scene
+        .transforms
+        .iter()
+        .map(|t| (t.id.as_str(), t.pose))
+        .collect();
+    let keycap_color = if theme == "dark" {
+        "#323846"
+    } else {
+        "#f1f4f8"
+    };
+    let switch_color = if theme == "dark" {
+        "#505a6b"
+    } else {
+        "#7d8a99"
+    };
+    let part_color = if theme == "dark" {
+        "#7c899b"
+    } else {
+        "#596c86"
+    };
+    let board_top = thickness as f32;
+    let mut entries = Vec::with_capacity(visible.len() * 2);
+    for part in visible {
+        let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
+            continue;
+        };
+        let pose = transforms
+            .get(part.id.as_str())
+            .copied()
+            .unwrap_or(part.pose);
+        let dir = if part.side == Side::Back { -1.0 } else { 1.0 };
+        let z_base = if part.side == Side::Back {
+            0.0
+        } else {
+            board_top
+        };
+        if definition.kind == PartKind::Switch {
+            let cap = part
+                .keycap
+                .or(definition.keycap)
+                .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
+            let (mut sw_pos, mut sw_norm) = (Vec::with_capacity(108), Vec::with_capacity(108));
+            push_tapered_prism(
+                &mut sw_pos,
+                &mut sw_norm,
+                pose.at,
+                pose.rotation,
+                (14.0, 14.0),
+                (13.2, 13.2),
+                (z_base, z_base + dir * 3.2),
+            );
+            entries.push(SceneMeshEntry {
+                id: part.id.clone(),
+                name: Some(part.reference.clone()),
+                color: Some(switch_color.to_owned()),
+                positions: Rc::from(sw_pos),
+                normals: Rc::from(sw_norm),
+                colors: None,
+                lines: None,
+            });
+            let (mut cap_pos, mut cap_norm) = (Vec::with_capacity(108), Vec::with_capacity(108));
+            let bw = (cap.x as f32 - 0.9).max(6.0);
+            let bd = (cap.y as f32 - 0.9).max(6.0);
+            push_tapered_prism(
+                &mut cap_pos,
+                &mut cap_norm,
+                pose.at,
+                pose.rotation,
+                (bw, bd),
+                ((bw - 3.6).max(4.0), (bd - 3.6).max(4.0)),
+                (z_base + dir * 3.2, z_base + dir * 9.0),
+            );
+            entries.push(SceneMeshEntry {
+                id: part.id.clone(),
+                name: Some(part.reference.clone()),
+                color: Some(keycap_color.to_owned()),
+                positions: Rc::from(cap_pos),
+                normals: Rc::from(cap_norm),
+                colors: None,
+                lines: None,
+            });
+        } else {
+            let (min_x, max_x, min_y, max_y) = definition.courtyard.iter().fold(
+                (
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                ),
+                |(x0, x1, y0, y1), p| (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y)),
+            );
+            let w = if min_x.is_finite() {
+                (max_x - min_x).clamp(2.0, 60.0) as f32
+            } else {
+                8.0
+            };
+            let d = if min_y.is_finite() {
+                (max_y - min_y).clamp(2.0, 60.0) as f32
+            } else {
+                8.0
+            };
+            let h = match definition.kind {
+                PartKind::Encoder => 6.0,
+                PartKind::Controller => 3.6,
+                _ => 2.4,
+            };
+            let (mut pos, mut norm) = (Vec::with_capacity(108), Vec::with_capacity(108));
+            push_tapered_prism(
+                &mut pos,
+                &mut norm,
+                pose.at,
+                pose.rotation,
+                (w, d),
+                (w * 0.96, d * 0.96),
+                (z_base, z_base + dir * h),
+            );
+            entries.push(SceneMeshEntry {
+                id: part.id.clone(),
+                name: Some(part.reference.clone()),
+                color: Some(part_color.to_owned()),
+                positions: Rc::from(pos),
+                normals: Rc::from(norm),
+                colors: None,
+                lines: None,
+            });
+        }
+    }
+    entries
 }
 
 #[cfg(test)]
@@ -380,5 +588,63 @@ mod tests {
             transformed_module_points(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &matrix),
             [12.0, 26.0, 42.0, 18.0, 35.0, 54.0],
         );
+    }
+
+    #[test]
+    fn procedural_layout_bodies_generate_switch_keycap_and_component_meshes() {
+        use boardstudio_model::model::{Part, PartDefinition, Pose2, Side, Transform, Vec2};
+        use boardstudio_web_runtime::test_support::{TestDoc, empty_scene};
+
+        let doc = TestDoc::new("proc")
+            .board("board-1", &["sw1", "u1"])
+            .part("sw1", 0.0, 0.0)
+            .with(|doc| {
+                let mut mcu_def: PartDefinition = doc.definitions[0].clone();
+                mcu_def.id = "def-mcu".into();
+                mcu_def.name = "Controller".into();
+                mcu_def.kind = PartKind::Controller;
+                mcu_def.courtyard = vec![
+                    Vec2 { x: -9.0, y: -17.0 },
+                    Vec2 { x: 9.0, y: -17.0 },
+                    Vec2 { x: 9.0, y: 17.0 },
+                    Vec2 { x: -9.0, y: 17.0 },
+                ];
+                doc.definitions.push(mcu_def);
+                doc.parts.push(Part {
+                    id: "u1".into(),
+                    definition_id: "def-mcu".into(),
+                    reference: "U1".into(),
+                    pose: Pose2 {
+                        at: Vec2 { x: 30.0, y: 10.0 },
+                        rotation: 0.0,
+                    },
+                    side: Side::Front,
+                    anchor: None,
+                    keycap: None,
+                    outline: None,
+                    locked: None,
+                    properties: None,
+                    generator_parameters: None,
+                });
+            })
+            .build();
+        let mut scene = (*empty_scene(1)).clone();
+        scene.transforms = vec![Transform {
+            id: "sw1".into(),
+            pose: Pose2 {
+                at: Vec2 { x: 5.0, y: -5.0 },
+                rotation: 15.0,
+            },
+        }];
+        let bodies = procedural_layout_bodies(&doc, &scene, "board-1", 1.6, "dark");
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies[0].id, "sw1");
+        assert_eq!(bodies[1].id, "sw1");
+        assert_eq!(bodies[2].id, "u1");
+        for entry in &bodies {
+            assert_eq!(entry.positions.len(), 108);
+            assert_eq!(entry.normals.len(), 108);
+            assert!(entry.positions.iter().all(|v| v.is_finite()));
+        }
     }
 }

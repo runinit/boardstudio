@@ -173,14 +173,12 @@ impl Renderer {
             self.yaw.sin() * horizontal,
             self.pitch.sin(),
         );
-        let up = if direction.z.abs() > 0.98 {
-            Vec3::new(0.0, 1.0, 0.0)
-        } else {
-            Vec3::new(0.0, 0.0, 1.0)
-        };
+        let [ux, uy, uz] = crate::math::camera_up_for_angles(self.yaw, self.pitch);
+        let up = Vec3::new(ux, uy, uz);
         let radius = self.bounds_radius.max(0.1);
-        let near = (self.distance - radius * 1.5).max(radius * 0.001).max(0.01);
-        let far = (self.distance + radius * 1.5).max(near + radius);
+        let extent = radius * 1.5 + (self.target - self.bounds_center).magnitude();
+        let near = (self.distance - extent).max(radius * 0.001).max(0.01);
+        let far = (self.distance + extent).max(near + radius);
         self.light.direction = (-direction + Vec3::new(-0.5, 0.2, -0.7)).normalize();
         self.fill.direction = (-direction + Vec3::new(0.8, -0.6, 0.1)).normalize();
         self.camera = Camera::new_perspective(
@@ -188,7 +186,7 @@ impl Renderer {
             self.target + direction * self.distance,
             self.target,
             up,
-            three_d::radians(FOV_Y_DEGREES.to_radians()),
+            three_d::radians(self.fov_y_degrees.to_radians()),
             near,
             far,
         );
@@ -223,13 +221,25 @@ impl Renderer {
                 ]
             })
             .collect();
-        let data = MeshData {
-            positions: item.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
-            normals: vec![],
-            indices: item.indices.clone(),
-            colors: None,
-        };
-        let edge_data = item.edges.unwrap_or_else(|| edge_mesh(&data));
+        let skip_feature_edges = !item.lines.is_empty()
+            || item
+                .groups
+                .iter()
+                .any(|g| matches!(g.as_str(), "Copper" | "Mask" | "Silkscreen"))
+            || item.indices.len() / 3 > 2500;
+        let edge_data = item.edges.unwrap_or_else(|| {
+            if skip_feature_edges {
+                MeshData::default()
+            } else {
+                let data = MeshData {
+                    positions: item.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
+                    normals: vec![],
+                    indices: item.indices.clone(),
+                    colors: None,
+                };
+                edge_mesh(&data)
+            }
+        });
         let edge_cpu = CpuMesh {
             positions: Positions::F32(
                 edge_data
