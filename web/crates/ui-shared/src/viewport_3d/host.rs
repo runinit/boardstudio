@@ -202,6 +202,7 @@ pub fn Viewport3D(
     #[props(default)] focus_request: Option<ViewerFocusRequest>,
     #[props(default)] external_transient: Option<Signal<TransientView>>,
     #[props(default)] hide_inline_toolbar: bool,
+    #[props(default = true)] connect_stage_bridge: bool,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     // Targeted store subscriptions (downward ui-shared -> ui-model only). When
@@ -394,6 +395,7 @@ pub fn Viewport3D(
             focus_request,
             external_transient,
             hide_inline_toolbar,
+            connect_stage_bridge,
     } }
 }
 
@@ -701,22 +703,20 @@ pub type Viewport3dDispatch = Rc<dyn Fn(Viewport3dCommand)>;
 #[derive(Default)]
 struct Viewport3dBridgeSlot {
     next_token: u64,
-    active_token: Option<u64>,
-    dispatcher: Option<Viewport3dDispatch>,
+    entries: Vec<(u64, Viewport3dDispatch)>,
 }
 
-/// Context-shareable bridge between the active mounted `<Viewport3D />` and external
-/// controls (`CanvasBottomDock` zoom/fit and workspace 42px stage toolbars).
+/// Workspace-scoped bridge between the active main-stage `<Viewport3D />` and
+/// stage controls (`CanvasBottomDock` zoom/fit and Case's 42px camera presets).
 #[derive(Clone, Default)]
 pub struct Viewport3dControlBridge {
     slot: Rc<RefCell<Viewport3dBridgeSlot>>,
-    pub transient: Option<Signal<TransientView>>,
     active: Option<Signal<bool>>,
 }
 
 impl PartialEq for Viewport3dControlBridge {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.slot, &other.slot) && self.transient == other.transient
+        Rc::ptr_eq(&self.slot, &other.slot)
     }
 }
 
@@ -726,24 +726,15 @@ impl Viewport3dControlBridge {
         Self::default()
     }
 
-    #[must_use]
-    pub fn with_transient(transient: Signal<TransientView>) -> Self {
-        Self {
-            slot: Rc::new(RefCell::new(Viewport3dBridgeSlot::default())),
-            transient: Some(transient),
-            active: None,
-        }
-    }
-
     /// Register the live 3D camera command dispatcher; returns an ownership token
-    /// used by [`Self::unregister`] so stale unmounts never clear a newer canvas.
+    /// used by [`Self::unregister`] so overlapping or stale unmounts restore any
+    /// remaining live registrant cleanly.
     pub fn register(&self, dispatcher: Viewport3dDispatch) -> u64 {
         let token = {
             let mut slot = self.slot.borrow_mut();
             slot.next_token = slot.next_token.wrapping_add(1).max(1);
             let token = slot.next_token;
-            slot.active_token = Some(token);
-            slot.dispatcher = Some(dispatcher);
+            slot.entries.push((token, dispatcher));
             token
         };
         if let Some(mut active) = self.active
@@ -754,19 +745,16 @@ impl Viewport3dControlBridge {
         token
     }
 
-    /// Unregister the dispatcher only if `token` still owns the active slot.
+    /// Unregister the dispatcher matching `token`, preserving any remaining live
+    /// registrant on the stack.
     pub fn unregister(&self, token: u64) {
-        let cleared = {
+        let now_empty = {
             let mut slot = self.slot.borrow_mut();
-            if slot.active_token == Some(token) {
-                slot.active_token = None;
-                slot.dispatcher = None;
-                true
-            } else {
-                false
-            }
+            slot.entries
+                .retain(|(entry_token, _)| *entry_token != token);
+            slot.entries.is_empty()
         };
-        if cleared
+        if now_empty
             && let Some(mut active) = self.active
             && active.try_peek().is_ok_and(|cur| *cur)
         {
@@ -780,13 +768,18 @@ impl Viewport3dControlBridge {
         if let Some(active) = self.active {
             active()
         } else {
-            self.slot.borrow().dispatcher.is_some()
+            !self.slot.borrow().entries.is_empty()
         }
     }
 
     /// Dispatch a camera command to the active 3D viewport; returns `false` when unmounted.
     pub fn dispatch(&self, command: Viewport3dCommand) -> bool {
-        let dispatcher = self.slot.borrow().dispatcher.clone();
+        let dispatcher = self
+            .slot
+            .borrow()
+            .entries
+            .last()
+            .map(|(_, dispatch)| dispatch.clone());
         if let Some(dispatch) = dispatcher {
             dispatch(command);
             true
@@ -807,56 +800,19 @@ impl Viewport3dControlBridge {
         self.dispatch(Viewport3dCommand::ZoomOut)
     }
 
-    pub fn orbit_left(&self) -> bool {
-        self.dispatch(Viewport3dCommand::OrbitLeft)
-    }
-
-    pub fn orbit_right(&self) -> bool {
-        self.dispatch(Viewport3dCommand::OrbitRight)
-    }
-
     pub fn view(&self, preset: CameraViewPreset) -> bool {
         self.dispatch(Viewport3dCommand::View(preset))
-    }
-
-    #[must_use]
-    pub fn transient_view(&self) -> Option<TransientView> {
-        self.transient.map(|signal| signal())
-    }
-
-    pub fn set_transient_view(&self, view: TransientView) -> bool {
-        let Some(mut signal) = self.transient else {
-            return false;
-        };
-        signal.set(view);
-        true
-    }
-
-    pub fn update_transient_view(&self, update: impl FnOnce(&mut TransientView)) -> bool {
-        let Some(mut signal) = self.transient else {
-            return false;
-        };
-        signal.with_mut(update);
-        true
     }
 }
 
 /// Allocate a reactive [`Viewport3dControlBridge`] scoped to the calling component.
 pub fn use_viewport_3d_bridge() -> Viewport3dControlBridge {
-    let transient = use_signal(TransientView::default);
     let active = use_signal(|| false);
     let slot = use_hook(|| Rc::new(RefCell::new(Viewport3dBridgeSlot::default())));
     Viewport3dControlBridge {
         slot,
-        transient: Some(transient),
         active: Some(active),
     }
-}
-
-/// Whether the user requested reduced motion via CSS media query.
-#[must_use]
-pub fn prefers_reduced_motion() -> bool {
-    crate::dom::match_media("(prefers-reduced-motion: reduce)")
 }
 
 #[derive(Clone)]
@@ -1001,16 +957,22 @@ mod host_tests {
             let log = log_b.clone();
             Rc::new(move |cmd| log.borrow_mut().push(cmd))
         });
-        // Stale unregister from A must not clear B's registration.
-        bridge.unregister(token_a);
-        assert!(bridge.is_active());
         assert!(bridge.view(CameraViewPreset::Isometric));
         assert_eq!(
             *log_b.borrow(),
             vec![Viewport3dCommand::View(CameraViewPreset::Isometric)]
         );
 
+        // Unregistering the newer registrant B must restore the live older registrant A.
         bridge.unregister(token_b);
+        assert!(bridge.is_active());
+        assert!(bridge.fit());
+        assert_eq!(log_a.borrow().last(), Some(&Viewport3dCommand::Fit));
+
+        // Stale unregister from B does not affect A; unregistering A clears the bridge.
+        bridge.unregister(token_b);
+        assert!(bridge.is_active());
+        bridge.unregister(token_a);
         assert!(!bridge.is_active());
         assert!(!bridge.fit());
     }

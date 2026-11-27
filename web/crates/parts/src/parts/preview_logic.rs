@@ -33,15 +33,6 @@ pub(crate) fn should_reset_preview_mode(
     previous.is_some_and(|(id, activation)| id != current.0 || activation != current.1)
 }
 
-/// Stage-layer identity for the mutually-exclusive 2D/3D branches, as
-/// `(id, data-stage-mode)`. The two branches never share an id.
-pub(crate) fn stage_layer_attrs(show_3d: bool) -> (&'static str, &'static str) {
-    let attrs = boardstudio_web_ui_shared::canvas_surface::stage_layer_attrs(
-        boardstudio_web_ui_shared::canvas_surface::StageMode::from_assembly_3d(show_3d),
-    );
-    (attrs.id, attrs.data_stage_mode)
-}
-
 /// The dock offers the `2D | 3D` switch for footprint/assembly previews. A
 /// selected module source preview has no 2D/3D toggle, so the dock omits both
 /// the view mode and its handler there.
@@ -545,13 +536,6 @@ mod tests {
         assert!(should_reset_preview_mode(Some(("a", 1)), ("b", 1)));
         assert!(should_reset_preview_mode(Some(("a", 1)), ("a", 2)));
         assert!(should_reset_preview_mode(Some(("a", 1)), ("b", 2)));
-    }
-
-    #[test]
-    fn stage_layers_carry_distinct_mutually_exclusive_modes() {
-        assert_eq!(stage_layer_attrs(false), ("stage-2d", "2d"));
-        assert_eq!(stage_layer_attrs(true), ("stage-3d", "3d"));
-        assert_ne!(stage_layer_attrs(false).0, stage_layer_attrs(true).0);
     }
 
     #[test]

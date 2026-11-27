@@ -215,34 +215,42 @@ fn PcbWorkspaceBody(
         gesture_host,
     );
 
-    let (canvas, layers) = pcb_stage(assembly_3d(), actions.select_module, || {
-        let canvas = rsx! {
-            section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "PCB workspace",
-                {svg_canvas_viewport(
-                    "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
-                    "PCB layout; select a part with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-                    canvas_out.scene_bounds.bounds,
-                    canvas_out.handlers,
-                    Some(on_empty_hit),
-                    rsx! {
-                        PcbScene {
-                            snapshot: snapshot.clone(), document: resolved_doc.clone(), scope: render_scope.clone(), selected_ids: model.selected_part_ids.clone(), generation: render_scope.scope_epoch,
-                            on_part_hit, on_part_pointer_down, on_module_select: actions.select_module,
-                        }
-                    },
-                )}
-            }
-        };
-        let layers = rsx! {
-            PcbLayerControls {
-                initially_open: false,
-                snapshot,
-                document: resolved_doc,
-                scope: render_scope,
-            }
-        };
-        (canvas, layers)
-    });
+    let focused_finding =
+        try_use_context::<boardstudio_web_ui_shared::findings_inspector::FindingNavigator>()
+            .and_then(|nav| nav.current_focused_finding());
+    let (canvas, layers) = pcb_stage(
+        assembly_3d(),
+        actions.select_module,
+        focused_finding,
+        || {
+            let canvas = rsx! {
+                section { class: "flex min-h-0 min-w-0 flex-1", "aria-label": "PCB workspace",
+                    {svg_canvas_viewport(
+                        "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
+                        "PCB layout; select a part with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
+                        canvas_out.scene_bounds.bounds,
+                        canvas_out.handlers,
+                        Some(on_empty_hit),
+                        rsx! {
+                            PcbScene {
+                                snapshot: snapshot.clone(), document: resolved_doc.clone(), scope: render_scope.clone(), selected_ids: model.selected_part_ids.clone(), generation: render_scope.scope_epoch,
+                                on_part_hit, on_part_pointer_down, on_module_select: actions.select_module,
+                            }
+                        },
+                    )}
+                }
+            };
+            let layers = rsx! {
+                PcbLayerControls {
+                    initially_open: false,
+                    snapshot,
+                    document: resolved_doc,
+                    scope: render_scope,
+                }
+            };
+            (canvas, layers)
+        },
+    );
 
     let toolbar = toolbar.map(|content| {
         rsx! {
@@ -271,15 +279,19 @@ fn PcbWorkspaceBody(
 fn pcb_stage(
     assembly_3d: bool,
     on_mounted_module_pick: EventHandler<String>,
+    focused_finding: Option<boardstudio_web_ui_model::finding_navigation::FocusedFinding>,
     render_2d: impl FnOnce() -> (Element, Element),
 ) -> (Element, Option<Element>) {
     if assembly_3d {
         let canvas = rsx! {
             div {
                 id: "stage-3d",
-                class: "stage-layer stage-layer-3d flex min-h-0 min-w-0 flex-1 flex-col",
+                class: "stage-layer stage-layer-3d",
                 "data-stage-mode": "3d",
-                AssemblyViewer3d { on_mounted_module_pick: Some(on_mounted_module_pick) }
+                AssemblyViewer3d {
+                    focused_finding,
+                    on_mounted_module_pick: Some(on_mounted_module_pick),
+                }
             }
         };
         (canvas, None)
@@ -288,7 +300,7 @@ fn pcb_stage(
         let stage = rsx! {
             div {
                 id: "stage-2d",
-                class: "stage-layer stage-layer-2d flex min-h-0 min-w-0 flex-1 flex-col",
+                class: "stage-layer stage-layer-2d",
                 "data-stage-mode": "2d",
                 {canvas}
             }
@@ -390,7 +402,7 @@ mod tests {
                 (true, "3d", "stage-3d"),
                 (false, "2d", "stage-2d"),
             ] {
-                let (stage, layers) = pcb_stage(assembly_3d, pick, || {
+                let (stage, layers) = pcb_stage(assembly_3d, pick, None, || {
                     assert!(!assembly_3d, "3D must skip the SVG and PCB layer controls");
                     (rsx! { svg {} }, rsx! { button {} })
                 });

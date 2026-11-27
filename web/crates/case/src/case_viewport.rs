@@ -489,12 +489,14 @@ pub(crate) fn CaseViewport(
     // Case is 3D-only: the viewport always fills the 3D stage layer while
     // keycap feedback and collision findings stay non-overlapping siblings
     // below it inside `section[aria-label="Case assembly"]`.
-    let (stage_id, stage_mode) = crate::cad_presentation::case_stage_layer_attrs();
-    let hide_inline_toolbar =
-        try_use_context::<boardstudio_web_ui_shared::viewport_3d::Viewport3dControlBridge>()
-            .is_some();
+    let stage = boardstudio_web_ui_shared::canvas_surface::stage_layer_attrs(
+        boardstudio_web_ui_shared::canvas_surface::StageMode::Mode3D,
+    );
+    let case_transient =
+        try_use_context::<crate::cad_presentation::CaseTransientView>().map(|slot| slot.0);
+    let hide_inline_toolbar = case_transient.is_some();
     rsx! {
-        div { id: "{stage_id}", class: "stage-layer stage-layer-3d flex min-h-0 min-w-0 flex-1 flex-col", "data-stage-mode": "{stage_mode}",
+        div { id: "{stage.id}", class: "{stage.class}", "data-stage-mode": "{stage.data_stage_mode}",
             Viewport3D {
                 source: ViewportSource::Case(CaseViewerSource {
                     scene: displayed_scene,
@@ -517,6 +519,7 @@ pub(crate) fn CaseViewport(
                 on_signal,
                 on_display_change,
                 focus_request,
+                external_transient: case_transient,
                 hide_inline_toolbar,
             }
         }

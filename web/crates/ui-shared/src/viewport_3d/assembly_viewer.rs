@@ -105,8 +105,6 @@ pub fn AssemblyViewer3d(
     #[props(default)] keycaps_fit: Option<KeycapsFitState>,
     #[props(default)] focused_finding: Option<FocusedFinding>,
     #[props(default)] on_mounted_module_pick: Option<EventHandler<String>>,
-    #[props(default)] external_transient: Option<Signal<crate::viewport_3d::TransientView>>,
-    #[props(default)] hide_inline_toolbar: bool,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let selection = use_context::<SelectionAdapter>();
@@ -338,8 +336,6 @@ pub fn AssemblyViewer3d(
                 on_signal,
                 on_display_change,
                 focus_request,
-                external_transient,
-                hide_inline_toolbar,
             }
         }
     }

@@ -123,7 +123,7 @@ fn layout_stage(
         rsx! {
             div {
                 id: "stage-3d",
-                class: "stage-layer stage-layer-3d flex min-h-0 min-w-0 flex-1 flex-col",
+                class: "stage-layer stage-layer-3d",
                 "data-stage-mode": "3d",
                 {render_assembly()}
             }
@@ -132,7 +132,7 @@ fn layout_stage(
         rsx! {
             div {
                 id: "stage-2d",
-                class: "stage-layer stage-layer-2d flex min-h-0 min-w-0 flex-1 flex-col",
+                class: "stage-layer stage-layer-2d",
                 "data-stage-mode": "2d",
                 {render_svg()}
                 {status_pills()}

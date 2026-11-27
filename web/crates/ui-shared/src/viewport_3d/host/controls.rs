@@ -47,7 +47,6 @@ pub(crate) fn ViewerChrome(
     select_layer: EventHandler<String>,
     change_display: EventHandler<CaseDisplay>,
     #[props(default)] hide_inline_toolbar: bool,
-    on_wrapper_mount: EventHandler<MountedEvent>,
     children: Element,
 ) -> Element {
     let edit_groups = overlay
@@ -194,8 +193,6 @@ pub(crate) fn ViewerChrome(
                 {assembly_adjustments}
             }
             div { class: "viewport-3d-canvas-wrap",
-                "data-reduced-motion": super::prefers_reduced_motion().then_some("true"),
-                onmounted: move |event| on_wrapper_mount.call(event),
                 if let Some(reference) = overlay.selected_reference.as_deref() {
                     div { class: "pointer-events-none absolute bottom-14 left-3 z-[2] max-w-[min(70%,320px)] overflow-hidden truncate rounded-sm border border-border bg-card px-[9px] py-[7px] font-mono text-sm leading-[1.45] text-foreground", "aria-hidden": "true", "{reference}" }
                 }

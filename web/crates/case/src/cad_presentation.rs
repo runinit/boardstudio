@@ -13,10 +13,15 @@ use boardstudio_web_ui_shared::ui::{
     toggle_group::{ToggleGroup, ToggleItem},
 };
 use boardstudio_web_ui_shared::viewport_3d::{
-    AssemblyView, CameraViewPreset, RenderMode, Viewport3dControlBridge,
+    AssemblyView, CameraViewPreset, RenderMode, TransientView, Viewport3dControlBridge,
 };
 use dioxus::prelude::*;
 use std::{collections::HashSet, rc::Rc};
+
+/// Case-scoped transient 3D view state (`Assembled | Exploded | Section`, render
+/// mode, hidden lines) shared strictly between [`CaseToolbar`] and `CaseViewport`.
+#[derive(Clone, Copy)]
+pub(crate) struct CaseTransientView(pub Signal<TransientView>);
 
 use crate::case_generation_lifecycle::{
     AutomaticCaseGeneration, CaseGenerationOwner, CaseGeometryStatus, case_generation_title,
@@ -228,6 +233,7 @@ pub fn CaseToolbar() -> Element {
         return rsx! {};
     };
     let bridge = try_use_context::<Viewport3dControlBridge>();
+    let case_transient = try_use_context::<CaseTransientView>().map(|slot| slot.0);
     let live_preview_id = format!("case-live-preview-{}", dioxus::core::current_scope_id().0);
     let on_toggle = actions.on_toggle_live_preview;
     let on_generate = actions.on_generate;
@@ -242,24 +248,26 @@ pub fn CaseToolbar() -> Element {
         .current_scene
         .as_ref()
         .is_some_and(|scene| scene.result.bodies.iter().any(|body| body.id != "pcb"));
-    let transient = bridge
-        .as_ref()
-        .and_then(Viewport3dControlBridge::transient_view);
     let camera_active = bridge
         .as_ref()
         .is_some_and(Viewport3dControlBridge::is_active);
     rsx! {
         div { class: "flex min-w-0 flex-1 flex-nowrap items-center gap-2", "data-workspace-toolbar": "case",
-            if let (Some(bridge), Some(view)) = (bridge.clone(), transient) {
-                if has_generated_bodies {
-                    {
-                        let bridge_assembly = bridge.clone();
-                        let assembly_index = match view.assembly {
-                            AssemblyView::Assembled => 0usize,
-                            AssemblyView::Exploded => 1usize,
-                            AssemblyView::Section => 2usize,
-                        };
-                        rsx! {
+            if let Some(mut transient) = case_transient {
+                {
+                    let view = transient();
+                    let assembly_index = match view.assembly {
+                        AssemblyView::Assembled => 0usize,
+                        AssemblyView::Exploded => 1usize,
+                        AssemblyView::Section => 2usize,
+                    };
+                    let mode_index = match view.mode {
+                        RenderMode::Shaded => 0usize,
+                        RenderMode::Wireframe => 1usize,
+                        RenderMode::Hybrid => 2usize,
+                    };
+                    rsx! {
+                        if has_generated_bodies {
                             ToggleGroup {
                                 aria_label: "Mechanical assembly view",
                                 horizontal: true,
@@ -275,7 +283,7 @@ pub fn CaseToolbar() -> Element {
                                         None
                                     };
                                     if let Some(assembly) = chosen {
-                                        bridge_assembly.update_transient_view(|state| state.assembly = assembly);
+                                        transient.with_mut(|state| state.assembly = assembly);
                                     }
                                 },
                                 ToggleItem { index: 0usize, aria_label: "Assembled", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Assembled" }
@@ -283,16 +291,6 @@ pub fn CaseToolbar() -> Element {
                                 ToggleItem { index: 2usize, aria_label: "Section", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Section" }
                             }
                         }
-                    }
-                }
-                {
-                    let bridge_mode = bridge.clone();
-                    let mode_index = match view.mode {
-                        RenderMode::Shaded => 0usize,
-                        RenderMode::Wireframe => 1usize,
-                        RenderMode::Hybrid => 2usize,
-                    };
-                    rsx! {
                         ToggleGroup {
                             aria_label: "Display mode",
                             horizontal: true,
@@ -308,30 +306,27 @@ pub fn CaseToolbar() -> Element {
                                     None
                                 };
                                 if let Some(mode) = chosen {
-                                    bridge_mode.update_transient_view(|state| state.mode = mode);
+                                    transient.with_mut(|state| state.mode = mode);
                                 }
                             },
                             ToggleItem { index: 0usize, aria_label: "Shaded", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Shaded" }
                             ToggleItem { index: 1usize, aria_label: "Wireframe", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Wireframe" }
                             ToggleItem { index: 2usize, aria_label: "Hybrid", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Hybrid" }
                         }
-                    }
-                }
-                {
-                    let bridge_hidden = bridge.clone();
-                    rsx! {
                         ToggleGroup {
                             aria_label: "Hidden lines",
                             horizontal: true,
                             pressed: Some(if view.show_hidden { [0usize].into_iter().collect() } else { HashSet::new() }),
                             on_pressed_change: move |next: HashSet<usize>| {
                                 let show_hidden = next.contains(&0);
-                                bridge_hidden.update_transient_view(|state| state.show_hidden = show_hidden);
+                                transient.with_mut(|state| state.show_hidden = show_hidden);
                             },
                             ToggleItem { index: 0usize, aria_label: "Show hidden lines", class: "flex-none whitespace-nowrap px-2 text-xs [@media(pointer:coarse)]:min-h-11", "Hidden" }
                         }
                     }
                 }
+            }
+            if let Some(bridge) = bridge {
                 div { class: "flex flex-none flex-nowrap items-center gap-1", role: "group", "aria-label": "Assembly camera",
                     for (preset, short) in [
                         (CameraViewPreset::Isometric, "Iso"),
@@ -511,7 +506,7 @@ pub fn CasePanel(
             }
             {viewport}
             if show_inline_controls {
-                div { class: "order-10 flex flex-none items-center border-t border-border bg-card px-3 py-1.5",
+                div { class: "order-10 flex min-w-0 flex-none items-center overflow-x-auto border-t border-border bg-card px-3 py-1.5",
                     CaseToolbar {}
                 }
             }
@@ -528,30 +523,4 @@ fn exact_scene(owner: &CaseGenerationOwner, scene: &CadScene) -> bool {
         scene.prepared.revision,
         scene.exact,
     )
-}
-
-/// Case is strictly 3D-only: the dock never offers a `2D | 3D` switch, so the
-/// view mode passed to the status summary is always `None` (with no handler).
-pub(crate) fn case_dock_view_mode() -> Option<bool> {
-    None
-}
-
-/// Case's stage layer identity, as `(id, data-stage-mode)`: always the 3D
-/// layer. Case never renders a `#stage-2d` branch.
-pub(crate) fn case_stage_layer_attrs() -> (&'static str, &'static str) {
-    let attrs = boardstudio_web_ui_shared::canvas_surface::stage_layer_attrs(
-        boardstudio_web_ui_shared::canvas_surface::StageMode::Mode3D,
-    );
-    (attrs.id, attrs.data_stage_mode)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn case_is_strictly_3d_only() {
-        assert_eq!(case_dock_view_mode(), None);
-        assert_eq!(case_stage_layer_attrs(), ("stage-3d", "3d"));
-    }
 }

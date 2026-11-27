@@ -148,6 +148,14 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let runtime = store.runtime();
     let model = Rc::new(runtime.model());
     let scope = scope_slice.or_else(|| runtime.scope());
+    let mut case_transient =
+        use_signal(boardstudio_web_ui_shared::viewport_3d::TransientView::default);
+    let last_transient_scope = use_hook(|| std::cell::RefCell::new(scope.clone()));
+    if *last_transient_scope.borrow() != scope {
+        *last_transient_scope.borrow_mut() = scope.clone();
+        case_transient.set(boardstudio_web_ui_shared::viewport_3d::TransientView::default());
+    }
+    use_context_provider(|| crate::cad_presentation::CaseTransientView(case_transient));
     let instance_scope_pending = !store.instance_selection.is_current(&model);
 
     let on_show_mechanical_finding =
@@ -350,16 +358,23 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     } else {
         rsx! { crate::cad_presentation::CaseToolbar {} }
     };
+    let has_generated_bodies = scene
+        .as_ref()
+        .is_some_and(|s| s.result.bodies.iter().any(|body| body.id != "pcb"));
+    if !has_generated_bodies
+        && case_transient.peek().assembly
+            != boardstudio_web_ui_shared::viewport_3d::AssemblyView::Assembled
+    {
+        case_transient.with_mut(|view| {
+            view.assembly = boardstudio_web_ui_shared::viewport_3d::AssemblyView::Assembled;
+        });
+    }
     let presented = snapshot
         .as_ref()
         .map(|snap| presented_findings(&snap.scene.findings, &snap.document))
         .unwrap_or_default();
     // Case is strictly 3D-only: the dock never renders a 2D | 3D switch.
-    let status = StatusFooter::from_findings(&presented).summary(
-        100.0,
-        crate::cad_presentation::case_dock_view_mode(),
-        None,
-    );
+    let status = StatusFooter::from_findings(&presented).summary(100.0, None, None);
 
     rsx! {
         WorkspaceChrome {

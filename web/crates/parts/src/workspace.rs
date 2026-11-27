@@ -284,8 +284,18 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         }
     };
     // The dock owns the 2D | 3D switch for footprint/assembly previews; a
-    // selected module source preview has no 2D/3D toggle.
-    let preview_3d = state.preview_3d();
+    // selected module source preview has no 2D/3D toggle. Reset to 2D whenever
+    // the selected item or assembly preset changes (including across module
+    // previews that unmount `PartsPreviewPanel`).
+    let mut preview_3d = state.preview_3d();
+    let selection_key = (scope.clone(), selected(), assembly_selection());
+    let last_selection_key = use_hook(|| std::cell::RefCell::new(selection_key.clone()));
+    if *last_selection_key.borrow() != selection_key {
+        *last_selection_key.borrow_mut() = selection_key;
+        if *preview_3d.peek() {
+            preview_3d.set(false);
+        }
+    }
     let mut preview_3d_for_handler = preview_3d;
     let view_mode_handler = use_callback(move |show_3d: bool| preview_3d_for_handler.set(show_3d));
     let offers_view_switch = parts_stage_offers_view_switch(selected(), &scope);

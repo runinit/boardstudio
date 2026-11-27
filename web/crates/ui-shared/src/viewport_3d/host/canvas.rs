@@ -21,16 +21,7 @@ pub(super) struct ViewportCanvas {
     pub focus_request: Option<ViewerFocusRequest>,
     pub external_transient: Option<Signal<TransientView>>,
     pub hide_inline_toolbar: bool,
-}
-
-#[must_use]
-fn has_valid_viewport_size(size: (f64, f64)) -> bool {
-    size.0.is_finite() && size.1.is_finite() && size.0 > 1.0 && size.1 > 1.0
-}
-
-#[must_use]
-fn should_refit_on_resize(previous: Option<(f64, f64)>, next: (f64, f64)) -> bool {
-    has_valid_viewport_size(next) && !previous.is_some_and(has_valid_viewport_size)
+    pub connect_stage_bridge: bool,
 }
 
 // The canvas can disappear when a source lease is revoked. Give its WebGL
@@ -46,20 +37,17 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let edit_mode = props.edit_mode.unwrap_or(local_edit_mode);
     let mut status = use_signal(|| "Starting 3D preview…".to_owned());
     let local_transient = use_signal(TransientView::default);
-    let bridge = try_use_context::<Viewport3dControlBridge>();
-    let transient = props
-        .external_transient
-        .or_else(|| bridge.as_ref().and_then(|bridge| bridge.transient))
-        .unwrap_or(local_transient);
+    let transient = props.external_transient.unwrap_or(local_transient);
+    let bridge = props
+        .connect_stage_bridge
+        .then(try_use_context::<Viewport3dControlBridge>)
+        .flatten();
     let mounted = use_signal(|| false);
     let host = use_hook(|| Rc::new(RefCell::new(None::<Rc<RendererPageHost>>)));
     let canvas = use_hook(|| Rc::new(RefCell::new(None::<crate::dom::Element>)));
     let pointer = use_hook(|| Rc::new(RefCell::new(None::<PointerOwner>)));
     let applied = use_hook(|| Rc::new(RefCell::new(None::<ViewerIdentity>)));
     let submitted = use_hook(|| Rc::new(Cell::new(0)));
-    let mut wrapper_size = use_signal(|| None::<(f64, f64)>);
-    let wrapper_observer = use_hook(|| Rc::new(RefCell::new(None::<crate::dom::ResizeObserver>)));
-    let settled_size = use_hook(|| Rc::new(RefCell::new(None::<(f64, f64)>)));
 
     let bridge_token = use_hook(|| {
         bridge.as_ref().map(|bridge| {
@@ -77,9 +65,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     });
     use_drop({
         let bridge = bridge.clone();
-        let wrapper_observer = wrapper_observer.clone();
         move || {
-            wrapper_observer.borrow_mut().take();
             if let (Some(bridge), Some(token)) = (bridge, bridge_token) {
                 bridge.unregister(token);
             }
@@ -109,60 +95,6 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let mount_host =
         use_renderer_mount(&interaction, &props.projection, mounted, submitted.clone());
     use_renderer_updates(&props, transient(), mounted(), &interaction, submitted);
-    use_effect(use_reactive((&wrapper_size(), &mounted()), {
-        let host = host.clone();
-        let settled_size = settled_size.clone();
-        move |(size, mounted)| {
-            if !mounted {
-                *settled_size.borrow_mut() = None;
-                return;
-            }
-            let Some(next) = size else {
-                return;
-            };
-            let previous = *settled_size.borrow();
-            if previous == Some(next) {
-                return;
-            }
-            *settled_size.borrow_mut() = Some(next);
-            if !has_valid_viewport_size(next) {
-                return;
-            }
-            let Some(host) = host.borrow().clone() else {
-                return;
-            };
-            // First valid layout at mount time is already fitted by `mount_with_meshes`;
-            // recovering from a 0x0/1x1 mount must re-fit so camera framing uses the real
-            // viewport aspect; later container resizes preserve orbit/zoom.
-            if previous.is_none() {
-                return;
-            }
-            if should_refit_on_resize(previous, next) {
-                let _ = host.fit();
-            } else {
-                let _ = host.zoom(1.0);
-            }
-        }
-    }));
-
-    let on_wrapper_mount = EventHandler::new({
-        let wrapper_observer = wrapper_observer.clone();
-        move |event: MountedEvent| {
-            let Some(element) = crate::dom::mounted_element(&event.data()) else {
-                return;
-            };
-            if let Some((_, _, width, height)) = crate::dom::client_rect(&element) {
-                wrapper_size.set(Some((width, height)));
-            }
-            *wrapper_observer.borrow_mut() =
-                crate::dom::observe_size(&element, move |width, height| {
-                    let next = (width, height);
-                    if wrapper_size.try_peek().is_ok_and(|cur| *cur != Some(next)) {
-                        let _ = wrapper_size.try_write().map(|mut cur| *cur = Some(next));
-                    }
-                });
-        }
-    });
 
     let on_pointer_cancel = EventHandler::new(
         interaction.bind_pointer(|view, event| view.finish(event, HandleGesturePhase::Cancel)),
@@ -204,7 +136,6 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
             select_layer,
             change_display,
             hide_inline_toolbar: props.hide_inline_toolbar,
-            on_wrapper_mount,
                 canvas {
                     style: "width:100%;height:100%;display:block",
                     tabindex: "0", role: "img",
@@ -442,26 +373,4 @@ fn use_renderer_updates(
             }
         },
     ));
-}
-
-#[cfg(test)]
-mod canvas_tests {
-    use super::{has_valid_viewport_size, should_refit_on_resize};
-
-    #[test]
-    fn resize_refit_triggers_only_when_recovering_from_unset_or_zero_size() {
-        assert!(!has_valid_viewport_size((0.0, 0.0)));
-        assert!(!has_valid_viewport_size((1.0, 500.0)));
-        assert!(!has_valid_viewport_size((f64::NAN, 500.0)));
-        assert!(has_valid_viewport_size((800.0, 600.0)));
-
-        assert!(should_refit_on_resize(None, (800.0, 600.0)));
-        assert!(should_refit_on_resize(Some((0.0, 0.0)), (800.0, 600.0)));
-        assert!(should_refit_on_resize(Some((1.0, 1.0)), (800.0, 600.0)));
-        assert!(!should_refit_on_resize(
-            Some((800.0, 600.0)),
-            (1160.0, 600.0)
-        ));
-        assert!(!should_refit_on_resize(Some((800.0, 600.0)), (0.0, 0.0)));
-    }
 }

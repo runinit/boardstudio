@@ -71,28 +71,6 @@ pub const fn stage_layer_attrs(mode: StageMode) -> StageLayerAttrs {
     }
 }
 
-/// Full-bleed stage layer wrapper for mutually exclusive 2D SVG and 3D WebGL views.
-#[component]
-pub fn StageLayer(
-    mode: StageMode,
-    #[props(default)] class: Option<String>,
-    children: Element,
-) -> Element {
-    let attrs = stage_layer_attrs(mode);
-    let full_class = match class.as_deref().filter(|extra| !extra.is_empty()) {
-        Some(extra) => format!("{} {extra}", attrs.class),
-        None => attrs.class.to_owned(),
-    };
-    rsx! {
-        div {
-            id: attrs.id,
-            class: full_class,
-            "data-stage-mode": attrs.data_stage_mode,
-            {children}
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct CanvasEventHandlers {
     pub mount: EventHandler<MountedEvent>,

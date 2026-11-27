@@ -215,6 +215,9 @@ pub enum DockCameraSource {
 
 /// Resolve whether dock Zoom/Fit actions come from explicit 2D handlers or the
 /// context/prop [`Viewport3dControlBridge`] when in 3D (or 3D-only Case) mode.
+/// When `view_mode` is `None` (no `2D | 3D` switch), only an active 3D viewport
+/// activates the bridge so 2D-only views without a switch (e.g. Parts module
+/// source previews) never show permanently disabled Zoom/Fit buttons.
 #[must_use]
 pub const fn resolve_dock_camera_source(
     view_mode: Option<bool>,
@@ -223,12 +226,12 @@ pub const fn resolve_dock_camera_source(
 ) -> DockCameraSource {
     if has_explicit_actions {
         DockCameraSource::Explicit2D
-    } else if !matches!(view_mode, Some(false))
-        && let Some(active) = bridge_active
-    {
-        DockCameraSource::Bridge3D { active }
     } else {
-        DockCameraSource::None
+        match (view_mode, bridge_active) {
+            (Some(true), Some(active)) => DockCameraSource::Bridge3D { active },
+            (None, Some(true)) => DockCameraSource::Bridge3D { active: true },
+            _ => DockCameraSource::None,
+        }
     }
 }
 
@@ -636,6 +639,10 @@ mod dock_tests {
         assert_eq!(
             resolve_dock_camera_source(None, false, Some(true)),
             DockCameraSource::Bridge3D { active: true }
+        );
+        assert_eq!(
+            resolve_dock_camera_source(None, false, Some(false)),
+            DockCameraSource::None
         );
         assert_eq!(
             resolve_dock_camera_source(Some(true), false, None),

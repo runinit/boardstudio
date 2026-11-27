@@ -405,12 +405,9 @@ pub fn PartsPreviewPanel(
             },
         }}
     };
-    let (stage_id, stage_mode) = stage_layer_attrs(show_3d());
-    let stage_class = if show_3d() {
-        "stage-layer stage-layer-3d flex min-h-0 min-w-0 flex-1 flex-col"
-    } else {
-        "stage-layer stage-layer-2d flex min-h-0 min-w-0 flex-1 flex-col"
-    };
+    let stage = boardstudio_web_ui_shared::canvas_surface::stage_layer_attrs(
+        boardstudio_web_ui_shared::canvas_surface::StageMode::from_assembly_3d(show_3d()),
+    );
     rsx! {
         section { class: "relative order-2 flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-xl bg-card shadow-sm [section[aria-roledescription=carousel]_&]:order-none [section[aria-roledescription=carousel]_&]:min-h-[260px] [section[aria-roledescription=carousel]_&]:h-[320px] [section[aria-roledescription=carousel]_&]:p-3 [section[aria-roledescription=carousel]_&]:bg-canvas", "aria-label": "Parts footprint preview",
             h2 { class: "flex-none min-h-[72px] m-0 pt-5 pr-[120px] pb-5 pl-4 text-lg [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:p-0 [section[aria-roledescription=carousel]_&]:text-base", "{preview_title.as_deref().map(str::to_owned).unwrap_or_else(|| super::placement_label(&definition).to_owned())}" }
@@ -427,7 +424,7 @@ pub fn PartsPreviewPanel(
             if dock_driven {
                 // Mutually-exclusive full-bleed stage layer: exactly one of the
                 // 2D/3D branches renders inside, never both simultaneously.
-                div { id: "{stage_id}", class: "{stage_class}", "data-stage-mode": "{stage_mode}",
+                div { id: "{stage.id}", class: "{stage.class}", "data-stage-mode": "{stage.data_stage_mode}",
                     if show_3d() { {content_3d.clone()} } else { {content_2d.clone()} }
                 }
             } else if show_3d() {
@@ -499,6 +496,7 @@ fn PartsSampleViewer(
                 resolved_theme: theme().to_owned(),
                 on_signal,
                 on_display_change,
+                connect_stage_bridge: dock_driven,
             }
         }
     }
