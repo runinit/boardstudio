@@ -100,7 +100,21 @@ pub(super) fn PanelFooter() -> Element {
     rsx! {
         footer { class: "workspace-panel-footer",
             PanelSaveStatus {}
-            Button { id: "m1-tab-Export", aria_pressed: false, onclick: move |_| store.toggle_export(), "Export" }
+            Button {
+                id: "m1-tab-Export",
+                aria_pressed: false,
+                onclick: move |_| store.toggle_export(),
+                svg {
+                    class: "size-[15px] fill-none stroke-current",
+                    "aria-hidden": "true",
+                    view_box: "0 0 24 24",
+                    stroke_width: "1.8",
+                    stroke_linecap: "round",
+                    stroke_linejoin: "round",
+                    path { d: "M12 3v12m0 0 4-4m-4 4-4-4M4 17v3h16v-3" }
+                }
+                "Export"
+            }
         }
     }
 }
@@ -149,7 +163,17 @@ fn LibraryButton() -> Element {
             class: "workspace-library-button", variant: ButtonVariant::Ghost,
             aria_label: "Open project library", title: "Project library",
             onclick: move |_| library.set(true),
-            span { "aria-hidden": "true", "←" }
+            span { class: "inline-flex items-center justify-center", "aria-hidden": "true",
+                svg {
+                    class: "size-[17px] fill-none stroke-current",
+                    "aria-hidden": "true",
+                    view_box: "0 0 24 24",
+                    stroke_width: "1.8",
+                    stroke_linecap: "round",
+                    stroke_linejoin: "round",
+                    path { d: "M3 5h4v14H3zM9 5h4v14H9zM15 6l4-1 3 13-4 1z" }
+                }
+            }
         }
     }
 }

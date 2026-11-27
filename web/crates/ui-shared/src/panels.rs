@@ -157,6 +157,9 @@ pub fn DockLayout(
     let state = use_context::<CompactPanelState>();
     let chrome = try_use_context::<RightPanelChrome>();
     let dimensions = try_use_context::<RightPanelDimensions>();
+    let preference_warning =
+        try_use_context::<boardstudio_web_ui_model::state::PreferenceStorageWarning>()
+            .map(|warning| warning.0);
     let fallback_width = use_signal(PanelSettings::default_pinned);
     let fallback_height = use_signal(|| None);
     let mut dimensions = dimensions.unwrap_or(RightPanelDimensions {
@@ -281,7 +284,7 @@ pub fn DockLayout(
                         on_commit: move |next| {
                             if narrow {
                                 dimensions.sheet_height.set(Some(next));
-                                write_sheet_height(next);
+                                write_sheet_height(next, preference_warning);
                             } else {
                                 dimensions.desktop.with_mut(|settings| settings.width = Some(next));
                             }
@@ -307,8 +310,12 @@ pub fn DockLayout(
                         on_value_change: move |value: String| {
                             select_panel(state, Some(if value == "objects" { PanelSide::Objects } else { PanelSide::Inspector }));
                         },
-                        div { class: "workspace-panel-switcher", hidden: split || guide_active,
+                        div {
+                            class: "workspace-panel-switcher",
+                            "data-active": match shown { PanelSide::Objects => "objects", PanelSide::Inspector => "inspect" },
+                            hidden: split || guide_active,
                             TabsList { aria_label: "Panel section",
+                                span { class: "workspace-seg-indicator", "aria-hidden": "true" }
                                 for (index, side, disabled) in [
                                     (0usize, PanelSide::Objects, objects.is_none()),
                                     (1usize, PanelSide::Inspector, inspector.is_none()),
@@ -409,9 +416,12 @@ fn read_sheet_height() -> Option<f64> {
     decode_sheet_height(dom::storage_get(SHEET_HEIGHT_STORAGE_KEY).as_deref())
 }
 
-fn write_sheet_height(height: f64) {
-    if let Some(encoded) = encode_sheet_height(height) {
-        dom::storage_set(SHEET_HEIGHT_STORAGE_KEY, &encoded);
+fn write_sheet_height(height: f64, storage_warning: Option<Signal<bool>>) {
+    if let Some(encoded) = encode_sheet_height(height)
+        && dom::storage_set_checked(SHEET_HEIGHT_STORAGE_KEY, &encoded).is_err()
+        && let Some(mut warning) = storage_warning
+    {
+        warning.set(true);
     }
 }
 

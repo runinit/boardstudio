@@ -240,19 +240,37 @@ pub fn WorkspaceChrome(
                             r#type: "button",
                             class: "toolbar-history-btn",
                             aria_label: "Undo",
-                            title: "Undo",
+                            title: "Undo (Ctrl+Z)",
                             onkeydown: crate::keyboard::stop_space_pan,
                             onclick: move |_| { let _ = undo_rt.undo(); },
-                            "Undo"
+                            svg {
+                                class: "size-[15px] fill-none stroke-current",
+                                "aria-hidden": "true",
+                                view_box: "0 0 24 24",
+                                stroke_width: "1.8",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                path { d: "M9 14 4 9l5-5" }
+                                path { d: "M4 9h11a5 5 0 0 1 0 10h-3" }
+                            }
                         }
                         button {
                             r#type: "button",
                             class: "toolbar-history-btn",
                             aria_label: "Redo",
-                            title: "Redo",
+                            title: "Redo (Ctrl+Shift+Z)",
                             onkeydown: crate::keyboard::stop_space_pan,
                             onclick: move |_| { let _ = redo_rt.redo(); },
-                            "Redo"
+                            svg {
+                                class: "size-[15px] fill-none stroke-current",
+                                "aria-hidden": "true",
+                                view_box: "0 0 24 24",
+                                stroke_width: "1.8",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                path { d: "m15 14 5-5-5-5" }
+                                path { d: "M20 9H9a5 5 0 0 0 0 10h3" }
+                            }
                         }
                     }
                     if let Some(shelf) = toolbar_shelf {
