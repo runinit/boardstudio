@@ -7,7 +7,7 @@ use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope,
 use boardstudio_core_mechanical::electrical::{ElectricalMode, ElectricalPlan};
 
 /// Shared outer section shell for the wiring panels.
-pub(crate) const WIRING_SECTION_CLS: &str = "flex flex-1 flex-col min-w-0 min-h-0 overflow-auto overscroll-contain p-4 text-foreground [&_h2]:mt-0 [&_h2]:mb-2 [&_h2]:text-lg [&_h3]:mt-[18px] [&_h3]:mb-2 [&_h3]:text-xs [&_h3]:text-muted-foreground [&_p]:my-2 [&_p]:text-xs [&_p]:leading-normal [&_p]:text-muted-foreground";
+pub(crate) const WIRING_SECTION_CLS: &str = "flex flex-1 flex-col min-w-0 min-h-0 text-foreground [&_h2]:mt-0 [&_h2]:mb-2 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:mb-1.5 [&_h3]:text-[11px] [&_h3]:font-bold [&_h3]:uppercase [&_h3]:tracking-[0.08em] [&_h3]:text-muted-foreground [&_p]:my-1.5 [&_p]:text-xs [&_p]:leading-normal [&_p]:text-muted-foreground";
 /// Shared bordered card wrapper for the wiring detail groups.
 pub(crate) const WIRING_CARD_CLS: &str = "mt-2.5 pt-0.5 border-t border-border [&_ul]:grid [&_ul]:gap-[7px] [&_ul]:my-2 [&_ul]:p-0 [&_ul]:list-none [&_li]:flex [&_li]:justify-between [&_li]:gap-2 [&_li]:text-xs";
 use boardstudio_model::model::{EditOperation, PartDefinition, PartKind, ProjectDoc};
@@ -264,6 +264,7 @@ fn BoardWiring(
 ) -> Element {
     let props = &inspector;
     let store = use_app_store();
+    let mut net_filter = use_signal(|| "all");
     let source = props.source.clone();
     let document = &props.source.document;
     let board_id = props.source.identity.scope.board_id.clone();
@@ -361,38 +362,92 @@ fn BoardWiring(
     let on_choose_controller = props.on_choose_controller;
     let board_failure_message = board_failure.error();
     let remap = remap_feedback().filter(|(id, _)| *id == board_id);
-    rsx! {
-        section { class: "{WIRING_SECTION_CLS} gap-4", aria_label: "Electrical wiring",
-            p { class: "!m-0 !text-[11px]", "{board.name} / PCB" }
-            header { class: "flex items-start justify-between gap-3 [&_h2]:!m-0 [&_p]:!mt-[5px] [&_p]:!mb-0",
-                div { h2 { "Routing & nets" } p { "{controller_name}" } }
-                span { class: "border border-border rounded-[3px] px-1.5 py-[3px] text-muted-foreground font-mono text-[11px] uppercase", "{mode::mode_text(mode)}" }
+    let board_nets: Vec<_> = document
+        .nets
+        .iter()
+        .filter(|net| part_connections::net_on_board(net, board))
+        .collect();
+    let total_nets = board_nets.len();
+    let active_net_filter = net_filter();
+    let filtered_nets: Vec<_> = board_nets
+        .iter()
+        .copied()
+        .filter(|net| match active_net_filter {
+            "row" => {
+                let upper = net.name.to_ascii_uppercase();
+                upper.starts_with("ROW") || upper.contains("_ROW")
             }
-            div { class: "border-t border-border py-4 [&_ul]:list-none [&_ul]:m-0 [&_ul]:p-0 [&_li]:flex [&_li]:items-baseline [&_li]:justify-between [&_li]:gap-2 [&_li]:py-1.5 [&_li]:border-b [&_li]:border-border [&_li_span]:text-muted-foreground [&_li_span]:text-xs", InspectorSection { default_open: true, title: "Nets",
-                ul {
-                    for net in document.nets.iter().filter(|net| part_connections::net_on_board(net, board)) {
-                        li { key: "{net.id}", strong { "{net.name}" } span { "{net.pins.len()} pins" } }
+            "col" => {
+                let upper = net.name.to_ascii_uppercase();
+                upper.starts_with("COL") || upper.contains("_COL")
+            }
+            "other" => {
+                let upper = net.name.to_ascii_uppercase();
+                !upper.starts_with("ROW")
+                    && !upper.contains("_ROW")
+                    && !upper.starts_with("COL")
+                    && !upper.contains("_COL")
+            }
+            _ => true,
+        })
+        .collect();
+    rsx! {
+        section { class: "{WIRING_SECTION_CLS} gap-3", aria_label: "Electrical wiring",
+            div { class: "flex flex-col gap-2",
+                div { class: "od-section-title",
+                    span { "Placement & wiring" }
+                    span { class: "od-badge", "{mode::mode_text(mode)}" }
+                }
+                SelectField::<ElectricalMode> {
+                    label: "Wiring mode", value: mode, disabled: matching_plan.is_none(),
+                    on_commit: {
+                        let commit = commit.clone();
+                        let board_id = board_id.clone();
+                        move |mode| commit("pcb-wiring-mode", mode::mode_resolver(board_id.clone(), mode))
+                    },
+                    options: vec![(ElectricalMode::Matrix, "Matrix".into()), (ElectricalMode::Direct, "Direct GPIO".into())],
+                }
+                div { class: "flex flex-col",
+                    div { class: "od-kv",
+                        span { "Controller" }
+                        span { title: "{controller_name}", "{controller_name}" }
+                    }
+                    if plan.is_some() && chosen_controller_id.is_some() {
+                        div { class: "od-kv",
+                            span { "Pin usage" }
+                            span { "{used_pins.len()} used · {free_pins.len()} free" }
+                        }
+                    }
+                    div { class: "od-kv",
+                        span { "Nets" }
+                        span { "{total_nets} on board" }
                     }
                 }
-            } }
-            SelectField::<ElectricalMode> {
-                label: "Wiring mode", value: mode, disabled: matching_plan.is_none(),
-                on_commit: {
-                    let commit = commit.clone();
-                    let board_id = board_id.clone();
-                    move |mode| commit("pcb-wiring-mode", mode::mode_resolver(board_id.clone(), mode))
-                },
-                options: vec![(ElectricalMode::Matrix, "Matrix".into()), (ElectricalMode::Direct, "Direct GPIO".into())],
-            }
-            if controller_choices.is_empty() {
-                p { "Place a controller from Parts to assign this board’s wiring." }
-                Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: move |_| on_choose_controller.call(()), "Add controller" }
+                if controller_choices.is_empty() {
+                    p { class: "!my-0", "Place a controller from Parts to assign this board’s wiring." }
+                    Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: move |_| on_choose_controller.call(()), "Add controller" }
+                }
+                div { class: "flex flex-wrap gap-1.5 pt-0.5",
+                    Button { variant: ButtonVariant::Secondary, class: "flex-1 {TOUCH_CLS}", disabled: pending || controller_choices.is_empty(),
+                        onclick: move |_| on_resolve.call(()),
+                        if pending { "Resolving…" } else { "Resolve automatically" }
+                    }
+                    Button { class: "flex-1 {TOUCH_CLS}", disabled: !apply_enabled,
+                        onclick: {
+                            let commit = commit.clone();
+                            let board_id = board_id.clone();
+                            let plan = matching_plan.clone();
+                            move |_| if let Some(plan) = &plan {
+                                commit("pcb-wiring-apply", mode::apply_resolver(board_id.clone(), (**plan).clone(), None));
+                            }
+                        }, "Apply wiring" }
+                }
             }
             if let Some(message) = &board_failure_message {
                 Alert { variant: AlertVariant::Destructive, "{message}" }
             }
             if handoff.is_some() || remap.is_some() {
-                section { class: "grid gap-1.5 my-2.5 p-2.5 border border-border rounded [&>strong]:text-xs [&>strong]:text-muted-foreground [&_p]:!m-0", aria_label: "Protected handoff",
+                section { class: "grid gap-1.5 p-2.5 border border-border rounded-lg [&>strong]:text-xs [&>strong]:text-muted-foreground [&_p]:!m-0", aria_label: "Protected handoff",
                     strong { "Protected handoff" }
                     if let Some(handoff) = &handoff {
                         p { "Pins protected by PCB handoff at revision {handoff.revision}" }
@@ -438,37 +493,38 @@ fn BoardWiring(
                 WiringResolutionNotice::Waiting if plan.is_none() => rsx! { p { role: "status", "Waiting for a current wiring plan." } },
                 WiringResolutionNotice::Waiting => rsx! {},
             }
-            if plan.is_some() && chosen_controller_id.is_some() {
-                div { class: "grid gap-2 p-3 border border-border rounded-lg bg-secondary [&>div]:grid [&>div]:gap-[3px] [&>div]:min-w-0 [&_strong]:text-xs [&_strong]:text-muted-foreground [&_span]:text-[11px] [&_span]:font-mono [&_span]:text-muted-foreground [&_span]:[overflow-wrap:anywhere]",
-                    div { strong { "Used pins" } span { if used_pins.is_empty() { "None assigned" } else { "{used_pins.join(\" · \")}" } } }
-                    div { strong { "Free pins" } span { if free_pins.is_empty() { "None available" } else { "{free_pins.join(\" · \")}" } } }
-                }
-            }
-            div { class: "flex flex-wrap gap-2",
-                Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, disabled: pending || controller_choices.is_empty(),
-                    onclick: move |_| on_resolve.call(()),
-                    if pending { "Resolving…" } else { "Resolve automatically" }
-                }
-                Button { class: TOUCH_CLS, disabled: !apply_enabled,
-                    onclick: {
-                        let commit = commit.clone();
-                        let board_id = board_id.clone();
-                        let plan = matching_plan.clone();
-                        move |_| if let Some(plan) = &plan {
-                            commit("pcb-wiring-apply", mode::apply_resolver(board_id.clone(), (**plan).clone(), None));
-                        }
-                    }, "Apply wiring" }
-            }
             if let Some(plan) = plan.filter(|plan| !plan.diagnostics.is_empty()) {
-                Alert { variant: AlertVariant::Destructive, class: "[&_p]:!m-0 [&_p]:!text-xs",
-                    strong { "Review before handoff" }
+                div { class: "flex flex-col gap-1.5 border-t border-border pt-3",
+                    div { class: "od-section-title",
+                        span { "Review before handoff" }
+                        span { class: "od-badge is-warn", "{plan.diagnostics.len()}" }
+                    }
                     for (index, diagnostic) in plan.diagnostics.iter().enumerate() {
-                        p { key: "{index}", "{diagnostic.severity}: {diagnostic.message}" }
+                        div {
+                            key: "{index}",
+                            class: if diagnostic.severity == "error" { "od-finding-row is-error" } else { "od-finding-row" },
+                            svg {
+                                view_box: "0 0 24 24",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "1.7",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                "aria-hidden": "true",
+                                path { d: "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" }
+                                path { d: "M12 9v4" }
+                                path { d: "M12 17h.01" }
+                            }
+                            div { class: "min-w-0",
+                                strong { "{diagnostic.severity}" }
+                                p { "{diagnostic.message}" }
+                            }
+                        }
                     }
                 }
             }
             if let Some(review) = &existing_connections {
-                div { class: "grid gap-1.5 my-2.5 p-2.5 border border-border rounded [&>strong]:text-xs [&>strong]:text-muted-foreground [&_p]:!m-0",
+                div { class: "grid gap-1.5 p-2.5 border border-border rounded-lg [&>strong]:text-xs [&>strong]:text-muted-foreground [&_p]:!m-0",
                     strong { "Review existing connections" }
                     p { "{review.pin_count} pin connections already belong to {existing_names}. Switching them to automatic wiring removes these assignments so the board plan can replace them. Other connections stay in place. You can undo this change." }
                     Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, disabled: matching_plan.is_none(),
@@ -485,23 +541,59 @@ fn BoardWiring(
                     }
                 }
             }
-            {firmware_controls}
             if let Some(plan) = plan {
-                div { class: "m-0 p-0 border-t-0", InspectorSection { default_open: true, title: format!("Assignments ({})", pin_rows.len()),
-                    if plan.mode == ElectricalMode::Matrix {
-                        {pins::assignment_group("Row pins", &assignment_groups.rows, plan, on_pin)}
-                        {pins::assignment_group("Column pins", &assignment_groups.columns, plan, on_pin)}
-                        {pins::assignment_group("Peripheral pins", &assignment_groups.other, plan, on_pin)}
-                    } else {
-                        for row in assignment_groups.other.iter() {
-                            {pins::assignment_row(row, plan, on_pin)}
+                div { class: "border-t border-border pt-2",
+                    InspectorSection { default_open: true, title: format!("Pin locks & assignments ({})", pin_rows.len()),
+                        if chosen_controller_id.is_some() {
+                            div { class: "grid gap-1.5 rounded-lg border border-border bg-muted/60 p-2.5 text-[11px] [&>div]:grid [&>div]:gap-0.5 [&_strong]:text-[10px] [&_strong]:font-semibold [&_strong]:uppercase [&_strong]:tracking-[0.06em] [&_strong]:text-muted-foreground [&_span]:text-foreground [&_span]:[overflow-wrap:anywhere]",
+                                div { strong { "Used pins" } span { if used_pins.is_empty() { "None assigned" } else { "{used_pins.join(\" · \")}" } } }
+                                div { strong { "Free pins" } span { if free_pins.is_empty() { "None available" } else { "{free_pins.join(\" · \")}" } } }
+                            }
+                        }
+                        if plan.mode == ElectricalMode::Matrix {
+                            {pins::assignment_group("Row pins", &assignment_groups.rows, plan, on_pin)}
+                            {pins::assignment_group("Column pins", &assignment_groups.columns, plan, on_pin)}
+                            {pins::assignment_group("Peripheral pins", &assignment_groups.other, plan, on_pin)}
+                        } else {
+                            for row in assignment_groups.other.iter() {
+                                {pins::assignment_row(row, plan, on_pin)}
+                            }
+                        }
+                        if pin_rows.is_empty() {
+                            p { class: "text-muted-foreground", "Resolve the board to see controller, matrix, and peripheral assignments." }
                         }
                     }
-                    if pin_rows.is_empty() {
-                        p { class: "text-muted-foreground", "Resolve the board to see controller, matrix, and peripheral assignments." }
-                    }
-                } }
+                }
             }
+            div { class: "border-t border-border pt-2",
+                InspectorSection { default_open: false, title: format!("Nets ({total_nets})"),
+                    div { class: "od-choice-row", role: "group", aria_label: "Filter nets",
+                        for (id, label) in [
+                            ("all", format!("All {total_nets}")),
+                            ("row", "Rows".to_owned()),
+                            ("col", "Cols".to_owned()),
+                            ("other", "Other".to_owned()),
+                        ] {
+                            button {
+                                key: "{id}",
+                                r#type: "button",
+                                aria_pressed: active_net_filter == id,
+                                onclick: move |_| net_filter.set(id),
+                                "{label}"
+                            }
+                        }
+                    }
+                    ul { class: "m-0 grid list-none gap-0.5 p-0",
+                        for net in filtered_nets {
+                            li { key: "{net.id}", class: "od-net-row",
+                                strong { title: "{net.name}", "{net.name}" }
+                                span { "{net.pins.len()} pins" }
+                            }
+                        }
+                    }
+                }
+            }
+            {firmware_controls}
         }
     }
 }

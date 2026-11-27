@@ -125,7 +125,7 @@ pub fn FirmwareKeymapPanel(props: FirmwareKeymapPanelProps) -> Element {
 
     rsx! {
         Collapsible { class: "firmware-keymap-panel", open: open(), on_open_change: move |next| open.set(next),
-            CollapsibleTrigger { aria_label: "Firmware keymap {assigned}/{keys.len()} assigned", class: "w-full p-3 bg-muted text-foreground {TOUCH_CLS}",
+            CollapsibleTrigger { aria_label: "Firmware keymap {assigned}/{keys.len()} assigned", class: "flex w-full items-center justify-between gap-2 bg-transparent py-1.5 text-left {TOUCH_CLS}",
                 span { "Firmware keymap" }
                 span { class: "firmware-keymap-summary", "{assigned}/{keys.len()} assigned" }
             }

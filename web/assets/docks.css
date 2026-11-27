@@ -912,6 +912,251 @@
   font-weight: 500;
 }
 
+/* OpenDesign inspector primitives (choice-row, kv summary, badges, finding cards, pin/net rows) */
+.od-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted-foreground);
+}
+
+.dock-inspector [data-slot="collapsible-trigger"] {
+  min-height: 30px;
+  padding: 4px 0;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted-foreground);
+}
+
+.dock-inspector [data-slot="collapsible-trigger"]:hover {
+  color: var(--foreground);
+}
+
+.od-choice-row {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  padding: 3px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.od-choice-row :is(button, [data-slot="toggle-group-item"]) {
+  flex: 1 1 0;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: none;
+}
+
+.od-choice-row :is(button, [data-slot="toggle-group-item"]):hover:not(:disabled) {
+  color: var(--foreground);
+}
+
+.od-choice-row :is(button[aria-pressed="true"], [data-slot="toggle-group-item"][data-state="on"], [data-slot="toggle-group-item"][aria-pressed="true"]) {
+  background: var(--card);
+  color: var(--selected-foreground);
+  box-shadow: var(--theme-shadow-sm);
+}
+
+.od-kv {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--border);
+  font-size: 12px;
+}
+
+.od-kv:last-child {
+  border-bottom: 0;
+}
+
+.od-kv > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+
+.od-kv > :last-child {
+  flex: none;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.od-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.od-badge.is-ready {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 38%, var(--border));
+  background: color-mix(in srgb, var(--success) 8%, var(--card));
+}
+
+.od-badge.is-warn {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 38%, var(--border));
+  background: color-mix(in srgb, var(--warning) 8%, var(--card));
+}
+
+.od-badge.is-blocked {
+  color: var(--destructive);
+  border-color: color-mix(in srgb, var(--destructive) 36%, var(--border));
+  background: color-mix(in srgb, var(--destructive) 8%, var(--card));
+}
+
+.od-finding-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
+  font-size: 12px;
+}
+
+.od-finding-row svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin-top: 1px;
+  color: var(--warning);
+}
+
+.od-finding-row.is-error svg {
+  color: var(--destructive);
+}
+
+.od-finding-row strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.od-finding-row p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+
+.od-pin-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(88px, auto) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--border);
+  font-size: 12px;
+}
+
+.od-pin-row:last-child {
+  border-bottom: 0;
+}
+
+.od-pin-row [data-slot="field-label"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.od-pin-row [data-slot="select-trigger"] {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+
+.od-pin-row [data-slot="toggle-group-item"] {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.od-pin-row [data-slot="toggle-group-item"][data-state="on"] {
+  border-color: var(--primary);
+  background: var(--selected);
+  color: var(--selected-foreground);
+}
+
+.od-net-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+.od-net-row:hover {
+  background: var(--muted);
+}
+
+.od-net-row strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.od-net-row span {
+  flex: none;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+
 .workspace-save-trigger[data-slot] {
   gap: 6px;
   height: auto;
@@ -965,6 +1210,9 @@
   .objects-group-select,
   .objects-tree-disclosure,
   .objects-tree-item,
+  .od-choice-row :is(button, [data-slot="toggle-group-item"]),
+  .od-pin-row [data-slot="select-trigger"],
+  .od-pin-row [data-slot="toggle-group-item"],
   .workspace-save-trigger[data-slot],
   .dock-inspector :is([data-slot="input-group"], [data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="tabs-trigger"], [data-slot="button"]:not(.rounded-full)) {
     min-height: var(--control-touch);

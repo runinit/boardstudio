@@ -786,11 +786,10 @@ fn ReactiveSvgViewport(
     on_extra_pointer_down: Option<EventHandler<PointerEvent>>,
     children: Element,
 ) -> Element {
-    let view_box = boardstudio_web_ui_model::try_use_app_store()
+    let (vx, vy, vw, vh) = boardstudio_web_ui_model::try_use_app_store()
         .map(|store| {
             let camera = store.camera.read();
-            let (vx, vy, vw, vh) = camera_view_rect(world_bounds, &camera);
-            format!("{vx} {vy} {vw} {vh}")
+            camera_view_rect(world_bounds, &camera)
         })
         .unwrap_or_else(|| {
             let (min_x, max_x, min_y, max_y) = world_bounds;
@@ -798,8 +797,14 @@ fn ReactiveSvgViewport(
             let height = (max_y - min_y).max(50.0);
             let vx = (min_x + max_x - width) * 0.5;
             let vy = -(min_y + max_y + height) * 0.5;
-            format!("{vx} {vy} {width} {height}")
+            (vx, vy, width, height)
         });
+    let view_box = format!("{vx} {vy} {vw} {vh}");
+    let scope_id = dioxus::core::current_scope_id().0;
+    let small_id = format!("m1-canvas-grid-small-{scope_id}");
+    let large_id = format!("m1-canvas-grid-large-{scope_id}");
+    let small_step = 9.525_f64;
+    let large_step = small_step * 5.0;
     let h = handlers.0;
     rsx! {
         svg {
@@ -823,6 +828,36 @@ fn ReactiveSvgViewport(
             onkeydown: h.keyboard,
             onkeyup: h.key_up,
             onwheel: h.wheel,
+            defs {
+                pattern {
+                    id: "{small_id}",
+                    width: "{small_step}",
+                    height: "{small_step}",
+                    pattern_units: "userSpaceOnUse",
+                    path {
+                        d: "M {small_step} 0 H 0 V {small_step}",
+                        fill: "none",
+                        stroke: "var(--grid-small)",
+                        stroke_width: "1",
+                        vector_effect: "non-scaling-stroke",
+                    }
+                }
+                pattern {
+                    id: "{large_id}",
+                    width: "{large_step}",
+                    height: "{large_step}",
+                    pattern_units: "userSpaceOnUse",
+                    rect { width: "{large_step}", height: "{large_step}", fill: "url(#{small_id})" }
+                    path {
+                        d: "M {large_step} 0 H 0 V {large_step}",
+                        fill: "none",
+                        stroke: "var(--grid-large)",
+                        stroke_width: "1.2",
+                        vector_effect: "non-scaling-stroke",
+                    }
+                }
+            }
+            rect { x: "{vx}", y: "{vy}", width: "{vw}", height: "{vh}", fill: "url(#{large_id})", opacity: "0.55" }
             g { transform: "scale(1,-1)", {children} }
         }
     }

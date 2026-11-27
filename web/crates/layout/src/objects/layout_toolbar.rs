@@ -223,7 +223,7 @@ pub fn LayoutCommandPill(
     in_flow_toolbar(triggers, shelf, shelf_open)
 }
 
-fn scope_choices(
+pub(crate) fn scope_choices(
     selected: LayoutSelectionKind,
     on_selection_kind: EventHandler<LayoutSelectionKind>,
 ) -> Element {

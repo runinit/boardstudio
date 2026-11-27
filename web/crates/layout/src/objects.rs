@@ -48,6 +48,7 @@ pub use layout_rail::{
     activate_transform_tool,
 };
 pub use layout_rail_menu::{LayoutTransformActions, LayoutTransformToolbar};
+pub(crate) use layout_toolbar::scope_choices as layout_scope_choices;
 pub use layout_toolbar::{
     GestureSnapInputs, LayoutCanvasGridStyle, LayoutCommandMenu, LayoutCommandPill,
     LayoutSnapIntent, LayoutSnapSettings, LayoutToolbarConfig, LayoutToolbarParts, TreeCellAnchor,

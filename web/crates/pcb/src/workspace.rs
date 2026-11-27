@@ -317,14 +317,14 @@ fn pcb_stage(
 fn PcbInspector(selected: bool, children: Element) -> Element {
     let mut wiring = use_signal(|| true);
     rsx! {
-        section { class: "px-3 py-2", aria_label: "PCB inspector",
-            ToggleGroup { class: "mb-3 flex w-full gap-1 border-b border-border pb-2", aria_label: "PCB inspector mode", horizontal: true,
+        section { class: "flex flex-col gap-3 px-3.5 py-2.5", aria_label: "PCB inspector",
+            ToggleGroup { class: "od-choice-row w-full", aria_label: "PCB inspector mode", horizontal: true,
                 pressed: Some([if wiring() { 1usize } else { 0usize }].into_iter().collect()),
                 on_pressed_change: move |p: HashSet<usize>| {
                     if p.contains(&1) { wiring.set(true); } else if p.contains(&0) && selected { wiring.set(false); }
                 },
-                ToggleItem { index: 0usize, class: "flex-1 px-2 text-xs whitespace-nowrap", disabled: !selected, "Selection" }
-                ToggleItem { index: 1usize, class: "flex-1 px-2 text-xs whitespace-nowrap", "Routing & nets" }
+                ToggleItem { index: 0usize, disabled: !selected, "Selection" }
+                ToggleItem { index: 1usize, "Routing & nets" }
             }
             div { hidden: wiring(), inert: wiring().then_some(""),
                 InspectorSection { title: "Position", default_open: true, PositionInspector {} }

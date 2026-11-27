@@ -12,8 +12,7 @@ use crate::ui::{
 };
 use boardstudio_application::{ReadModel, Scope, SelectionMode, SessionEpoch};
 use boardstudio_web_ui_model::{
-    Workspace, selection,
-    state::WorkspaceState,
+    selection,
     tree::{
         self, AcceptedSource, OutlineVersionActivation, ScopedTreeContext, TreeContext, TreeItem,
         TreeKind, TreeNudgeRequest, TreeSelectRequest, grouped_part_tree,
@@ -162,8 +161,6 @@ pub fn SharedObjectsTree(
     #[props(default)] on_row_selected: Option<EventHandler<(Scope, TreeContext)>>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let workspace = use_context::<WorkspaceState>().0;
-    let pcb_workspace = workspace() == Workspace::Pcb;
     let store = boardstudio_web_ui_model::try_use_app_store();
     if let Some(store) = store {
         let _ = store.scope.read();
@@ -268,16 +265,6 @@ pub fn SharedObjectsTree(
         active_scope.as_ref() == Some(&selected.scope)
             && selection::context_is_current(&model, &selected.scope, &selected.context)
     });
-    let board_name = document
-        .boards
-        .iter()
-        .find(|board| board.id == board_id)
-        .map_or("Board", |board| board.name.as_str());
-    let pcb_title = current_context
-        .as_ref()
-        .and_then(|selected| tree::context_label(&model, &selected.context))
-        .unwrap_or_else(|| board_name.to_owned());
-    let selection_count = model.selected_part_ids.len();
     let handlers = RowHandlers {
         on_select,
         on_navigate,
@@ -415,7 +402,7 @@ pub fn SharedObjectsTree(
                                                 }
                                             },
                                             span { class: "objects-tree-glyph", {tree_glyph(item.kind)} }
-                                            span { class: if pcb_workspace { "objects-tree-label font-semibold" } else { "objects-tree-label" },
+                                            span { class: "objects-tree-label",
                                                 "{item.label}"
                                             }
                                             if let Some(detail) = item.detail {
@@ -425,15 +412,6 @@ pub fn SharedObjectsTree(
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-                if pcb_workspace {
-                    footer { class: "flex shrink-0 flex-col gap-[5px] border-t border-border px-4 py-3 text-xs [&_span]:text-muted-foreground",
-                        strong { "{pcb_title}" }
-                        span { "{board_name} / PCB" }
-                        span {
-                            if selection_count > 0 { "{selection_count} selected" } else { "Select an object to edit" }
                         }
                     }
                 }

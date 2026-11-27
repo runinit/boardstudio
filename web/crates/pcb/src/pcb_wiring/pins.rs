@@ -282,11 +282,11 @@ pub(super) fn assignment_row(
     let choices = pin_choices(row, plan);
     let lock_label = if row.locked { "Unlock" } else { "Lock" };
     rsx! {
-        div { class: "grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2.5 gap-y-[3px] py-2 border-b border-border text-xs [&_strong]:[overflow-wrap:anywhere] [&_small]:col-span-full [&_small]:text-muted-foreground !grid-cols-[minmax(0,1fr)_minmax(84px,auto)_auto] !items-center !gap-x-2 [&>div]:min-w-0 [&>div_small]:block", key: "{row.id}",
-            div {
-                strong { "{row.label}" }
+        div { class: "od-pin-row", key: "{row.id}",
+            div { class: "min-w-0",
+                strong { class: "block truncate font-medium text-foreground", "{row.label}" }
                 if let Some(detail) = row.detail.as_deref() {
-                    small { "{detail}" }
+                    small { class: "block truncate text-[10px] text-muted-foreground", "{detail}" }
                 }
             }
             SelectField::<String> {
