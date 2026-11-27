@@ -4,7 +4,6 @@ use boardstudio_model::model::Contour;
 use boardstudio_web_ui_shared::layout_camera::key_and_contour_bounds;
 
 use crate::{
-    design_toolbar::design_toolbar,
     keycaps_workspace::use_clearance_assessment,
     keymap::{
         BindingEditor, BindingProjectionSources, BindingTarget, EncoderEditor, KeymapCanvas,
@@ -27,8 +26,14 @@ use boardstudio_web_ui_shared::{
     },
     panels::WorkspacePanelSettings,
     pcb_wiring::SharedPcbWiring,
+    stage_toolbar::{
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, toggle_stage_group,
+    },
     viewport_3d::assembly_viewer::AssemblyViewer3d,
-    workbench_actions::{InspectorActions, design_key_select_handler},
+    workbench_actions::{
+        design_consumer_view_mode_handler, design_key_select_handler, jump_to_inspector_selector,
+        toggle_footprints,
+    },
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
@@ -199,26 +204,142 @@ fn KeymapWorkspaceBody(
             .as_deref()
             .and_then(|view| crate::keymap::selected_bounds(view, &selected_ids)),
     });
-    let (toolbar, on_view_mode) = design_toolbar(
-        store,
+    let on_view_mode = design_consumer_view_mode_handler(
+        store.runtime(),
+        store.workspace,
         layout_owner,
         assembly_3d,
-        "Layers & key behaviors",
-        rsx! {
-            InspectorActions {
-                label: "Keymap tools",
-                workspace,
-                inspect_open: store.panels.inspector_open,
-                inspector_settings: panel_settings.inspector,
-                actions: vec![
-                    ("Assign", "[aria-label='Keymap editors'] [aria-label='Keys']", true),
-                    ("Macros", "[aria-label='Keymap editors'] [aria-label='Macros']", true),
-                    ("Encoders", "[aria-label='Keymap editors'] [aria-label='Encoders']", true),
-                ],
-                disabled: false,
+    );
+    let on_toggle_footprints = toggle_footprints(store.layers);
+    let footprints_visible =
+        (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
+    let mut open_toolbar_group = use_signal(|| None::<&'static str>);
+    let active_group = if guide.active {
+        None
+    } else {
+        open_toolbar_group()
+    };
+    let active_layer_id = layer_id();
+    let inspect_open = store.panels.inspector_open;
+    let inspector_settings = panel_settings.inspector;
+    let toolbar_shelf_content = match active_group {
+        Some("layer") => {
+            if let Some(view) = view.as_ref() {
+                rsx! {
+                    div { class: "layout-toolbar-controls", role: "group", aria_label: "Keymap layers",
+                        for (index, layer) in view.layers.iter().enumerate() {
+                            {
+                                let id = layer.id.to_string();
+                                let label = format!("{index}: {}", layer.name);
+                                let pressed = id == active_layer_id;
+                                rsx! {
+                                    button {
+                                        key: "{id}",
+                                        r#type: "button",
+                                        class: "layout-toolbar-control",
+                                        aria_pressed: pressed,
+                                        onclick: move |_| on_layer.call(id.clone()),
+                                        "{label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                rsx! { span { class: "layout-toolbar-note", "No layers available" } }
+            }
+        }
+        Some("tools") => rsx! {
+            div { class: "layout-toolbar-controls", role: "group", aria_label: "Keymap tools",
+                for (name, selector) in [
+                    ("Assign", "[aria-label='Keymap editors'] [aria-label='Keys']"),
+                    ("Macros", "[aria-label='Keymap editors'] [aria-label='Macros']"),
+                    ("Encoders", "[aria-label='Keymap editors'] [aria-label='Encoders']"),
+                ] {
+                    button {
+                        key: "{name}",
+                        r#type: "button",
+                        class: "layout-toolbar-control",
+                        aria_label: name,
+                        onclick: move |_| {
+                            jump_to_inspector_selector(store, workspace, inspect_open, inspector_settings, selector, true);
+                        },
+                        "{name}"
+                    }
+                }
             }
         },
-    );
+        Some("view") => {
+            let is_3d = assembly_3d();
+            rsx! {
+                div { class: "layout-toolbar-controls", role: "group", aria_label: "Keymap view",
+                    button {
+                        r#type: "button",
+                        class: "layout-toolbar-control",
+                        aria_pressed: !is_3d,
+                        onclick: move |_| on_view_mode.call(false),
+                        "2D"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "layout-toolbar-control",
+                        aria_pressed: is_3d,
+                        onclick: move |_| on_view_mode.call(true),
+                        "3D"
+                    }
+                    if !is_3d {
+                        span { class: "layout-toolbar-sep", "aria-hidden": "true" }
+                        button {
+                            r#type: "button",
+                            class: "layout-toolbar-control",
+                            aria_pressed: footprints_visible,
+                            onclick: move |_| on_toggle_footprints.call(()),
+                            "Footprints"
+                        }
+                    }
+                }
+            }
+        }
+        _ => rsx! {},
+    };
+    let on_toolbar_toggle = use_callback(move |group: &'static str| {
+        let next = toggle_stage_group(*open_toolbar_group.peek(), group);
+        open_toolbar_group.set(next);
+    });
+    let on_toolbar_close = use_callback(move |()| open_toolbar_group.set(None));
+    let (toolbar, toolbar_shelf, toolbar_shelf_open) = render_stage_toolbar(StageToolbarConfig {
+        group_id: None,
+        shelf_id: "m1-keymap-toolbar-shelf",
+        aria_label: "Keymap commands".to_owned(),
+        groups: vec![
+            StageToolbarGroup {
+                id: "layer",
+                trigger_id: "m1-keymap-layer-trigger",
+                label: "Layer",
+                description: None,
+            },
+            StageToolbarGroup {
+                id: "tools",
+                trigger_id: "m1-keymap-tools-trigger",
+                label: "Tools",
+                description: None,
+            },
+            StageToolbarGroup {
+                id: "view",
+                trigger_id: "m1-keymap-view-trigger",
+                label: "View",
+                description: None,
+            },
+        ],
+        active_group,
+        on_toggle: on_toolbar_toggle,
+        on_close: on_toolbar_close,
+        leading: None,
+        trailing: None,
+        shelf_content: toolbar_shelf_content,
+        visible: !guide.active,
+    });
     let firmware_export_enabled = view.as_ref().is_some_and(|view| !view.keys.is_empty())
         || binding_actions
             .encoder_projection
@@ -313,6 +434,8 @@ fn KeymapWorkspaceBody(
             objects: Some(objects_view),
             inspector: Some(inspector_view),
             toolbar: Some(toolbar),
+            toolbar_shelf,
+            toolbar_shelf_open,
             canvas: canvas_view,
             status: Some(canvas_setup.dock_state.render(None, Some(assembly_3d()), Some(on_view_mode))),
             guide,

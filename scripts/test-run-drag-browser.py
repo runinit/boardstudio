@@ -28,7 +28,7 @@ class DragBrowserTests(unittest.TestCase):
             3: configured, 4: rigid,
         }[revision])
         smoke.prepare_collision()
-        self.assertEqual(events, ["Open Case workspace", '[aria-label="Live preview"]', "Configure mechanical stack",
+        self.assertEqual(events, ["Open Case workspace", "Build", '[aria-label="Live preview"]', "Configure mechanical stack",
                                   ("Mount style", "Rigid mount"), "Update preview"])
         self.assertEqual(smoke.persisted_after.call_args_list, [call(3), call(4)])
         self.assertEqual(drag.mechanical_mounts({"hardware": {"instances": [

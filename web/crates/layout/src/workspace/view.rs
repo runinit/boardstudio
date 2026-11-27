@@ -392,7 +392,6 @@ fn LayoutWorkspaceBody(
             has_selection_context,
             show_relationships: true,
             on_show_relationships: ctx.on_open_inspector,
-            inline: false,
             visible: !guide.active,
         });
     rsx! {

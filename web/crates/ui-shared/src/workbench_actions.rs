@@ -2,7 +2,6 @@
 //! inspector quick-jump toolbar, and DOM focus helpers.
 use crate::panels::{PanelSettings, pin_inspector_on_desktop};
 use crate::runtime::Runtime;
-use crate::ui::toolbar::{Toolbar, ToolbarButton};
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_web_ui_model::{
     AppStore, Workspace, finding_navigation,
@@ -165,52 +164,55 @@ pub fn focus_layout_finding_return_destination() -> bool {
     false
 }
 
-/// Shared toolbar jump buttons for Keymap and Keycaps inspector sections.
-#[component]
-pub fn InspectorActions(
-    label: String,
+/// Reveal the Inspector pane and focus (or click) a target section control.
+pub fn jump_to_inspector_selector(
+    store: AppStore,
     workspace: Signal<Workspace>,
     mut inspect_open: Signal<bool>,
     inspector_settings: Signal<PanelSettings>,
-    actions: Vec<(&'static str, &'static str, bool)>,
-    disabled: bool,
-) -> Element {
-    let store = boardstudio_web_ui_model::use_app_store();
-    rsx! {
-        Toolbar { aria_label: label, class: "max-w-full flex-wrap justify-center",
-            for (index, (name, selector, activate)) in actions.into_iter().enumerate() {
-                ToolbarButton { index, disabled, aria_label: name, on_click: move |_| {
-                    let (ws, sc) = (workspace(), store.scope.peek().clone());
-                    pin_inspector_on_desktop(inspector_settings);
-                    inspect_open.set(true);
-                    spawn(async move {
-                        boardstudio_web_runtime::platform::sleep(0).await;
-                        if workspace() != ws || *store.scope.peek() != sc { return; }
-                        let Some(el) = dom::query(selector) else { return; };
-                        let mut anc = dom::parent_element(&el);
-                        let mut triggers: Vec<dom::Element> = Vec::new();
-                        while let Some(p) = anc {
-                            if dom::tag_name(&p).eq_ignore_ascii_case("details") { dom::set_attribute(&p, "open", ""); }
-                            if dom::get_attribute(&p, "data-slot").as_deref() == Some("collapsible-content")
-                                && let Some(o) = dom::parent_element(&p)
-                                && let Some(t) = dom::query_in(&o, ":scope > [data-slot='collapsible-trigger'][aria-expanded='false']")
-                            {
-                                triggers.push(t);
-                            }
-                            anc = dom::parent_element(&p);
-                        }
-                        for t in triggers.into_iter().rev() {
-                            if workspace() != ws || *store.scope.peek() != sc || !dom::is_connected(&el) { return; }
-                            dom::click(&t);
-                            boardstudio_web_runtime::platform::sleep(0).await;
-                        }
-                        if workspace() == ws && *store.scope.peek() == sc && dom::is_connected(&el) {
-                            if activate { dom::click(&el); }
-                            dom::focus(&el);
-                        }
-                    });
-                }, "{name}" }
-            }
+    selector: &'static str,
+    activate: bool,
+) {
+    let (ws, sc) = (workspace(), store.scope.peek().clone());
+    pin_inspector_on_desktop(inspector_settings);
+    inspect_open.set(true);
+    spawn(async move {
+        boardstudio_web_runtime::platform::sleep(0).await;
+        if workspace() != ws || *store.scope.peek() != sc {
+            return;
         }
-    }
+        let Some(el) = dom::query(selector) else {
+            return;
+        };
+        let mut anc = dom::parent_element(&el);
+        let mut triggers: Vec<dom::Element> = Vec::new();
+        while let Some(p) = anc {
+            if dom::tag_name(&p).eq_ignore_ascii_case("details") {
+                dom::set_attribute(&p, "open", "");
+            }
+            if dom::get_attribute(&p, "data-slot").as_deref() == Some("collapsible-content")
+                && let Some(o) = dom::parent_element(&p)
+                && let Some(t) = dom::query_in(
+                    &o,
+                    ":scope > [data-slot='collapsible-trigger'][aria-expanded='false']",
+                )
+            {
+                triggers.push(t);
+            }
+            anc = dom::parent_element(&p);
+        }
+        for t in triggers.into_iter().rev() {
+            if workspace() != ws || *store.scope.peek() != sc || !dom::is_connected(&el) {
+                return;
+            }
+            dom::click(&t);
+            boardstudio_web_runtime::platform::sleep(0).await;
+        }
+        if workspace() == ws && *store.scope.peek() == sc && dom::is_connected(&el) {
+            if activate {
+                dom::click(&el);
+            }
+            dom::focus(&el);
+        }
+    });
 }

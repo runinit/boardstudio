@@ -50,7 +50,7 @@ pub use layout_rail::{
 pub use layout_rail_menu::{LayoutTransformActions, LayoutTransformToolbar};
 pub use layout_toolbar::{
     GestureSnapInputs, LayoutCanvasGridStyle, LayoutCommandMenu, LayoutCommandPill,
-    LayoutSnapIntent, LayoutSnapSettings, LayoutToolbarConfig, TreeCellAnchor,
+    LayoutSnapIntent, LayoutSnapSettings, LayoutToolbarConfig, LayoutToolbarParts, TreeCellAnchor,
     context_for_selection_kind, gesture_snap_inputs, layout_canvas_grid_style,
     snap_label as layout_snap_label, use_layout_toolbar_parts,
 };

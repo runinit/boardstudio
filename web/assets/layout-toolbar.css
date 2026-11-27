@@ -33,18 +33,12 @@
   display: none;
 }
 
-.pcb-toolbar-lane,
 .layout-toolbar-controls,
 .lane-custom {
   display: flex;
   align-items: center;
   flex: none;
   gap: 4px;
-}
-
-.pcb-toolbar-lane {
-  padding-inline: 4px;
-  border-inline: 1px solid var(--toolbar-border);
 }
 
 .layout-toolbar-controls[data-slot='toggle-group'] {

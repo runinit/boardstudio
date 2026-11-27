@@ -4,7 +4,6 @@ use boardstudio_model::model::Contour;
 use boardstudio_web_ui_shared::layout_camera::key_and_contour_bounds;
 
 use crate::{
-    design_toolbar::design_toolbar,
     keycaps_fit::{self, KeycapsFitInspector},
     keycaps_navigation::{
         AcceptedNavigationSource, NavigationAdmission, RouteAction, admit_accepted_request,
@@ -39,8 +38,14 @@ use boardstudio_web_ui_shared::{
     inspector_fields::InspectorSection,
     objects_tree::SharedObjectsTree,
     panels::{WorkspacePanelSettings, pin_inspector_on_desktop},
+    stage_toolbar::{
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, toggle_stage_group,
+    },
     viewport_3d::assembly_viewer::AssemblyViewer3d,
-    workbench_actions::{InspectorActions, WorkbenchActions, design_key_select_handler},
+    workbench_actions::{
+        WorkbenchActions, design_consumer_view_mode_handler, design_key_select_handler,
+        jump_to_inspector_selector, toggle_footprints,
+    },
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
@@ -208,26 +213,110 @@ fn KeycapsWorkspaceBody(
         selection_bounds: None,
     });
     let selected_part_ids = store.selection.read().part_ids.clone();
-    let (toolbar, on_view_mode) = design_toolbar(
-        store,
+    let on_view_mode = design_consumer_view_mode_handler(
+        store.runtime(),
+        store.workspace,
         layout_owner,
         assembly_3d,
-        "Profiles, legends & fit",
-        rsx! {
-            InspectorActions {
-                label: "Keycaps tools",
-                workspace,
-                inspect_open: store.panels.inspector_open,
-                inspector_settings: panel_settings.inspector,
-                actions: vec![
-                    ("Profile", "[aria-label^='Keycap overrides for '] [data-slot='select-trigger'][aria-label^='Profile override for ']", false),
-                    ("Legend", "[aria-label^='Keycap overrides for '] [aria-label^='Legend for ']", false),
-                    ("Color", "[aria-label^='Keycap overrides for '] [aria-label^='Keycap color for ']", false),
-                ],
-                disabled: selected_part_ids.is_empty(),
+    );
+    let on_toggle_footprints = toggle_footprints(store.layers);
+    let footprints_visible =
+        (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
+    let mut open_toolbar_group = use_signal(|| None::<&'static str>);
+    let active_group = if guide.active {
+        None
+    } else {
+        open_toolbar_group()
+    };
+    let inspect_open = store.panels.inspector_open;
+    let inspector_settings = panel_settings.inspector;
+    let selection_empty = selected_part_ids.is_empty();
+    let toolbar_shelf_content = match active_group {
+        Some("keycap") => rsx! {
+            div { class: "layout-toolbar-controls", role: "group", aria_label: "Keycaps tools",
+                for (name, selector) in [
+                    ("Profile", "[aria-label^='Keycap overrides for '] [data-slot='select-trigger'][aria-label^='Profile override for ']"),
+                    ("Legend", "[aria-label^='Keycap overrides for '] [aria-label^='Legend for ']"),
+                    ("Color", "[aria-label^='Keycap overrides for '] [aria-label^='Keycap color for ']"),
+                ] {
+                    button {
+                        key: "{name}",
+                        r#type: "button",
+                        class: "layout-toolbar-control",
+                        aria_label: name,
+                        disabled: selection_empty,
+                        onclick: move |_| {
+                            jump_to_inspector_selector(store, workspace, inspect_open, inspector_settings, selector, false);
+                        },
+                        "{name}"
+                    }
+                }
             }
         },
-    );
+        Some("view") => {
+            let is_3d = assembly_3d();
+            rsx! {
+                div { class: "layout-toolbar-controls", role: "group", aria_label: "Keycaps view",
+                    button {
+                        r#type: "button",
+                        class: "layout-toolbar-control",
+                        aria_pressed: !is_3d,
+                        onclick: move |_| on_view_mode.call(false),
+                        "2D"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "layout-toolbar-control",
+                        aria_pressed: is_3d,
+                        onclick: move |_| on_view_mode.call(true),
+                        "3D"
+                    }
+                    if !is_3d {
+                        span { class: "layout-toolbar-sep", "aria-hidden": "true" }
+                        button {
+                            r#type: "button",
+                            class: "layout-toolbar-control",
+                            aria_pressed: footprints_visible,
+                            onclick: move |_| on_toggle_footprints.call(()),
+                            "Footprints"
+                        }
+                    }
+                }
+            }
+        }
+        _ => rsx! {},
+    };
+    let on_toolbar_toggle = use_callback(move |group: &'static str| {
+        let next = toggle_stage_group(*open_toolbar_group.peek(), group);
+        open_toolbar_group.set(next);
+    });
+    let on_toolbar_close = use_callback(move |()| open_toolbar_group.set(None));
+    let (toolbar, toolbar_shelf, toolbar_shelf_open) = render_stage_toolbar(StageToolbarConfig {
+        group_id: None,
+        shelf_id: "m1-keycaps-toolbar-shelf",
+        aria_label: "Keycaps commands".to_owned(),
+        groups: vec![
+            StageToolbarGroup {
+                id: "keycap",
+                trigger_id: "m1-keycaps-edit-trigger",
+                label: "Keycap",
+                description: None,
+            },
+            StageToolbarGroup {
+                id: "view",
+                trigger_id: "m1-keycaps-view-trigger",
+                label: "View",
+                description: None,
+            },
+        ],
+        active_group,
+        on_toggle: on_toolbar_toggle,
+        on_close: on_toolbar_close,
+        leading: None,
+        trailing: None,
+        shelf_content: toolbar_shelf_content,
+        visible: !guide.active,
+    });
     let selected_key_id = selected_part_ids.first().cloned();
     let mechanical_layer_ids =
         current_case_layer_ids(&runtime, &render_scope, &snapshot).unwrap_or_else(|| Rc::from([]));
@@ -345,6 +434,8 @@ fn KeycapsWorkspaceBody(
             objects: Some(objects_view),
             inspector: Some(inspector_view),
             toolbar: Some(toolbar),
+            toolbar_shelf,
+            toolbar_shelf_open,
             canvas: canvas_view,
             status: Some(canvas_setup.dock_state.render(None, Some(assembly_3d()), Some(on_view_mode))),
             guide,

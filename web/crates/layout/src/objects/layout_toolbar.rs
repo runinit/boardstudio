@@ -8,7 +8,7 @@ pub use boardstudio_web_layout_core::layout_toolbar_logic::{
 pub use boardstudio_web_ui_model::state::{LayoutSnapSettings, TreeCellAnchor};
 use boardstudio_web_ui_shared::{
     dom,
-    keyboard::stop_space_pan,
+    stage_toolbar::{StageToolbarConfig, StageToolbarGroup, render_stage_toolbar},
     ui::toggle_group::{ToggleGroup, ToggleItem},
 };
 use dioxus::prelude::*;
@@ -22,35 +22,35 @@ pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 const SHELF_ID: &str = "m1-layout-toolbar-shelf";
 
 impl LayoutCommandMenu {
-    const fn trigger_meta(self) -> (&'static str, &'static str) {
+    const fn trigger_meta(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Select => ("Select", "m1-layout-select-trigger"),
-            Self::Align => ("Align", "m1-layout-align-trigger"),
-            Self::Transform => ("Transform", "m1-layout-transform-trigger"),
-            Self::Snap => ("Snap", "m1-layout-snap-trigger"),
-            Self::View => ("View", "m1-layout-view-trigger"),
+            Self::Select => ("select", "Select", "m1-layout-select-trigger"),
+            Self::Align => ("align", "Align", "m1-layout-align-trigger"),
+            Self::Transform => ("transform", "Transform", "m1-layout-transform-trigger"),
+            Self::Snap => ("snap", "Snap", "m1-layout-snap-trigger"),
+            Self::View => ("view", "View", "m1-layout-view-trigger"),
+        }
+    }
+
+    fn from_group_id(id: &str) -> Option<Self> {
+        match id {
+            "select" => Some(Self::Select),
+            "align" => Some(Self::Align),
+            "transform" => Some(Self::Transform),
+            "snap" => Some(Self::Snap),
+            "view" => Some(Self::View),
+            _ => None,
         }
     }
 }
 
 pub(super) fn close_layout_command_menu(mut open_menu: Signal<Option<LayoutCommandMenu>>) {
     if let Some(menu) = *open_menu.peek()
-        && let Some(trigger) = dom::get_element_by_id(menu.trigger_meta().1)
+        && let Some(trigger) = dom::get_element_by_id(menu.trigger_meta().2)
     {
         dom::focus(&trigger);
     }
     open_menu.set(None);
-}
-
-fn toolbar_keydown(open_menu: Signal<Option<LayoutCommandMenu>>, event: KeyboardEvent) {
-    if event.key() == Key::Escape && open_menu.peek().is_some() {
-        event.prevent_default();
-        event.stop_propagation();
-        dom::raw_stop_propagation(&event);
-        close_layout_command_menu(open_menu);
-    } else {
-        stop_space_pan(event);
-    }
 }
 
 fn in_flow_toolbar(triggers: Element, shelf: Option<Element>, shelf_open: bool) -> Element {
@@ -88,7 +88,6 @@ pub struct LayoutToolbarConfig {
     pub has_selection_context: bool,
     pub on_show_relationships: EventHandler<()>,
     pub view_controls: Option<Element>,
-    pub inline: bool,
     pub visible: bool,
 }
 
@@ -109,7 +108,6 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
         has_selection_context,
         on_show_relationships,
         view_controls,
-        inline,
         visible,
     } = cfg;
     use_effect(use_reactive((&menu_owner_key, &visible), move |_| {
@@ -120,7 +118,6 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
 
     use LayoutCommandMenu as Menu;
     let active = if visible { open_menu() } else { None };
-    let shelf_open = LayoutCommandMenu::shelf_open(active);
     let settings = snap_settings();
     let include_view = view_controls.is_some();
     let contents = match active {
@@ -148,80 +145,48 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
     } else {
         &[Menu::Select, Menu::Align, Menu::Transform, Menu::Snap]
     };
-    let triggers = if visible {
-        rsx! {
-            div {
-                // The workbench's outside-pointer handler uses this id.
-                id: "m1-layout-command-pill", class: "layout-toolbar-triggers",
-                role: "group", aria_label: command_label,
-                onkeydown: move |event| toolbar_keydown(open_menu, event),
-                for (index, &group) in groups.iter().enumerate() {
-                    {
-                        let (label, id) = group.trigger_meta();
-                        let expanded = active == Some(group);
-                        let summary = match group {
-                            Menu::Select => Some(selection_kind.label()),
-                            Menu::Snap => Some(snap_label(settings.snap_fraction)),
-                            _ => None,
-                        };
-                        rsx! {
-                            Fragment { key: "{id}",
-                                if index > 0 {
-                                    span { class: "layout-toolbar-sep", "aria-hidden": "true" }
-                                }
-                                button {
-                                    id, r#type: "button", class: "layout-toolbar-trigger layout-toolbar-control",
-                                    aria_label: label,
-                                    "aria-description": summary,
-                                    aria_expanded: expanded,
-                                    aria_controls: (!inline || expanded).then_some(SHELF_ID),
-                                    onclick: move |_| {
-                                        let next = Menu::toggle(*open_menu.peek(), group);
-                                        open_menu.set(next);
-                                    },
-                                    span { "{label}" }
-                                    svg {
-                                        class: "layout-toolbar-chevron",
-                                        "aria-hidden": "true",
-                                        view_box: "0 0 24 24",
-                                        fill: "none",
-                                        stroke: "currentColor",
-                                        stroke_width: "1.7",
-                                        stroke_linecap: "round",
-                                        stroke_linejoin: "round",
-                                        path { d: "m9 18 6-6-6-6" }
-                                    }
-                                }
-                                if inline && expanded {
-                                    div { id: SHELF_ID, class: "pcb-toolbar-lane", role: "group", aria_labelledby: id, {contents.clone()} }
-                                }
-                            }
-                        }
-                    }
-                }
+    let toolbar_groups = groups
+        .iter()
+        .map(|&group| {
+            let (id, label, trigger_id) = group.trigger_meta();
+            let description = match group {
+                Menu::Select => Some(selection_kind.label().to_owned()),
+                Menu::Snap => Some(snap_label(settings.snap_fraction).to_owned()),
+                _ => None,
+            };
+            StageToolbarGroup {
+                id,
+                trigger_id,
+                label,
+                description,
             }
-        }
-    } else {
-        rsx! {}
-    };
-    let shelf = (visible && !inline).then(|| {
-        rsx! {
-            div {
-                id: SHELF_ID,
-                class: "toolbar-shelf-scroll",
-                role: "group",
-                aria_labelledby: active.map(|group| group.trigger_meta().1),
-                onkeydown: move |event| toolbar_keydown(open_menu, event),
-                // The shelf is a sibling of the trigger row in WorkspaceChrome.
-                onpointerdown: move |event: PointerEvent| event.stop_propagation(),
-                div { class: "toolbar-shelf-items", {contents} }
-            }
+        })
+        .collect();
+    let on_toggle = use_callback(move |group_id: &'static str| {
+        if let Some(group) = Menu::from_group_id(group_id) {
+            let next = Menu::toggle(*open_menu.peek(), group);
+            open_menu.set(next);
         }
     });
-    (triggers, shelf, shelf_open)
+    let on_close = use_callback(move |()| {
+        open_menu.set(None);
+    });
+    render_stage_toolbar(StageToolbarConfig {
+        group_id: Some("m1-layout-command-pill"),
+        shelf_id: SHELF_ID,
+        aria_label: command_label,
+        groups: toolbar_groups,
+        active_group: active.map(|group| group.trigger_meta().0),
+        on_toggle,
+        on_close,
+        leading: None,
+        trailing: None,
+        shelf_content: contents,
+        visible,
+    })
 }
 
-/// Component wrapper for PCB's inline toolbar and standalone toolbar examples.
+/// Component wrapper for standalone toolbar examples.
 #[component]
 pub fn LayoutCommandPill(
     command_label: String,
@@ -237,7 +202,6 @@ pub fn LayoutCommandPill(
     has_selection_context: bool,
     on_show_relationships: EventHandler<()>,
     #[props(default)] view_controls: Option<Element>,
-    #[props(default)] inline: bool,
     #[props(default = true)] visible: bool,
 ) -> Element {
     let (triggers, shelf, shelf_open) = use_layout_toolbar_parts(LayoutToolbarConfig {
@@ -254,14 +218,9 @@ pub fn LayoutCommandPill(
         has_selection_context,
         on_show_relationships,
         view_controls,
-        inline,
         visible,
     });
-    if inline {
-        triggers
-    } else {
-        in_flow_toolbar(triggers, shelf, shelf_open)
-    }
+    in_flow_toolbar(triggers, shelf, shelf_open)
 }
 
 fn scope_choices(

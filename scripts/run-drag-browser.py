@@ -318,6 +318,7 @@ class Smoke:
 
     def prepare_collision(self):
         self.button("Open Case workspace")
+        self.button("Build")
         selector = '[aria-label="Live preview"]'
         checked = wait_for(lambda: self.evaluate(
             "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')"),

@@ -156,6 +156,8 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         case_transient.set(boardstudio_web_ui_shared::viewport_3d::TransientView::default());
     }
     use_context_provider(|| crate::cad_presentation::CaseTransientView(case_transient));
+    let viewport_bridge = boardstudio_web_ui_shared::viewport_3d::use_viewport_3d_bridge();
+    use_context_provider(|| viewport_bridge);
     let instance_scope_pending = !store.instance_selection.is_current(&model);
 
     let on_show_mechanical_finding =
@@ -353,11 +355,11 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     };
     // Generation/export controls share `CasePanel`'s action state (no duplicate
     // generation effects) and stay hidden while the assembly is still resolving.
-    let toolbar_view = if instance_scope_pending {
-        rsx! {}
-    } else {
-        rsx! { crate::cad_presentation::CaseToolbar {} }
-    };
+    let (toolbar_view, toolbar_shelf, toolbar_shelf_open) =
+        crate::cad_presentation::use_case_toolbar_parts(
+            !instance_scope_pending && !guide.active,
+            mechanical_settings.generation_ready,
+        );
     let has_generated_bodies = scene
         .as_ref()
         .is_some_and(|s| s.result.bodies.iter().any(|body| body.id != "pcb"));
@@ -381,7 +383,9 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             workspace: Workspace::Case,
             objects: objects_view,
             inspector: inspector_view,
-            toolbar: toolbar_view,
+            toolbar: Some(toolbar_view),
+            toolbar_shelf,
+            toolbar_shelf_open,
             canvas: canvas_view,
             status,
             guide,

@@ -40,6 +40,8 @@ use std::{collections::HashSet, rc::Rc};
 #[component]
 pub fn PcbWorkspace(
     #[props(default)] toolbar: Option<Element>,
+    #[props(default)] toolbar_shelf: Option<Element>,
+    #[props(default)] toolbar_shelf_open: bool,
     #[props(default)] objects: Option<Element>,
     #[props(default)] guide: ChromeGuideSlots,
 ) -> Element {
@@ -48,7 +50,15 @@ pub fn PcbWorkspace(
     let snapshot = store.accepted_snapshot();
     match (render_scope, snapshot) {
         (Some(render_scope), Some(snapshot)) => rsx! {
-            PcbWorkspaceBody { render_scope, snapshot, toolbar, objects, guide }
+            PcbWorkspaceBody {
+                render_scope,
+                snapshot,
+                toolbar,
+                toolbar_shelf,
+                toolbar_shelf_open,
+                objects,
+                guide,
+            }
         },
         _ => rsx! {},
     }
@@ -59,6 +69,8 @@ fn PcbWorkspaceBody(
     render_scope: Scope,
     snapshot: AcceptedSnapshot,
     toolbar: Option<Element>,
+    toolbar_shelf: Option<Element>,
+    toolbar_shelf_open: bool,
     objects: Option<Element>,
     guide: ChromeGuideSlots,
 ) -> Element {
@@ -252,16 +264,6 @@ fn PcbWorkspaceBody(
         },
     );
 
-    let toolbar = toolbar.map(|content| {
-        rsx! {
-            div {
-                class: "flex min-w-0 items-center gap-2",
-                "data-workspace-toolbar": "pcb",
-                {content}
-            }
-        }
-    });
-
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Pcb,
@@ -269,6 +271,8 @@ fn PcbWorkspaceBody(
             layers,
             inspector: Some(inspector),
             toolbar,
+            toolbar_shelf,
+            toolbar_shelf_open,
             canvas,
             status: Some(canvas_out.dock_state.render(None, Some(assembly_3d()), Some(on_view_mode))),
             guide,

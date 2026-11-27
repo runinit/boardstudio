@@ -1,8 +1,8 @@
 //! Cross-workspace components exported by Layout for PCB, Export, and Setup Guide.
 
 use crate::objects::{
-    self, LayoutCommandPill, LayoutTransformActions, LayoutTransformTool, LayoutWorkspaceState,
-    Objects, TreeContext, TreeSelectRequest,
+    self, LayoutToolbarConfig, LayoutToolbarParts, LayoutTransformActions, LayoutTransformTool,
+    LayoutWorkspaceState, Objects, TreeContext, TreeSelectRequest, use_layout_toolbar_parts,
 };
 use crate::workspace::canvas::SceneSource;
 use crate::workspace::runtime_providers::LayoutRuntimeHandle;
@@ -87,19 +87,18 @@ pub fn ExportObjects(
     }
 }
 
-/// Single-row command groups mounted inside the PCB workspace toolbar slot.
-#[component]
-pub fn PcbCommandToolbar() -> Element {
+/// Unified trigger-row + second-row shelf toolbar for the PCB workspace.
+pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
     let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
     let panels = use_context::<WorkspacePanelSettings>();
     let bundle = use_context::<LayoutRuntimeHandle>().current();
     let layout_state = bundle.layout_state;
     let Some(snapshot) = store.accepted_snapshot() else {
-        return rsx! {};
+        return (rsx! {}, None, false);
     };
     let Some(scope) = store.scope.read().clone() else {
-        return rsx! {};
+        return (rsx! {}, None, false);
     };
     let model = store.runtime().model();
     let layout_owner = LayoutOwnerIdentity {
@@ -156,23 +155,22 @@ pub fn PcbCommandToolbar() -> Element {
         on_show_properties: toolbar.on_show_properties,
         on_transform_tool: use_callback(|_: LayoutTransformTool| {}),
     };
-    rsx! {
-        LayoutCommandPill {
-            command_label: "PCB commands".to_owned(),
-            menu_owner_key: format!("{layout_owner:?}"),
-            open_menu: layout_state.command_menu(),
-            transform,
-            align: toolbar.align,
-            selection_kind: layout_state.selection_kind()(),
-            snap_settings: layout_state.snap_settings(),
-            inline: true,
-            on_selection_kind: toolbar.on_selection_kind,
-            on_snap_intent: toolbar.on_snap_intent,
-            has_selection_context: false,
-            show_relationships: false,
-            on_show_relationships: use_callback(|()| {}),
-        }
-    }
+    use_layout_toolbar_parts(LayoutToolbarConfig {
+        command_label: "PCB commands".to_owned(),
+        menu_owner_key: format!("{layout_owner:?}"),
+        open_menu: layout_state.command_menu(),
+        transform,
+        align: toolbar.align,
+        selection_kind: layout_state.selection_kind()(),
+        snap_settings: layout_state.snap_settings().into(),
+        on_selection_kind: toolbar.on_selection_kind,
+        on_snap_intent: toolbar.on_snap_intent,
+        has_selection_context: false,
+        show_relationships: false,
+        on_show_relationships: use_callback(|()| {}),
+        view_controls: None,
+        visible,
+    })
 }
 
 /// Add-object & matrix-entry strip mounted in the PCB Objects dock.

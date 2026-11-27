@@ -7,7 +7,7 @@ use boardstudio_web_case::workspace::{
 };
 use boardstudio_web_layout::workspace::{
     EmptyBoardCanvas, GuideControllerPickerPanel, GuideMatrixSetupPanel, LayoutWorkspace,
-    PcbAddObjectControl, PcbCommandToolbar, use_layout_runtime_providers,
+    PcbAddObjectControl, use_layout_runtime_providers, use_pcb_toolbar_parts,
 };
 use boardstudio_web_parts::workspace::{PartsWorkspace, use_parts_workspace_state};
 use boardstudio_web_pcb::{
@@ -32,6 +32,7 @@ use boardstudio_web_ui_shared::{
     findings_inspector::use_finding_navigator,
     panels::{RequestedWorkspacePanel, use_workspace_panel_settings},
     pcb_wiring::use_pcb_wiring_shared,
+    workspace_chrome::ChromeGuideSlots,
 };
 use boardstudio_web_workspaces::{
     ExportWorkspace, KeycapsWorkspace, KeymapWorkspace,
@@ -200,17 +201,25 @@ fn WorkspaceRouter() -> Element {
 
     match active_workspace {
         Workspace::Layout => rsx! { LayoutWorkspace { guide } },
-        Workspace::Pcb => rsx! {
-            PcbWorkspace {
-                toolbar: Some(rsx! { PcbCommandToolbar {} }),
-                objects: Some(rsx! { PcbAddObjectControl {} }),
-                guide,
-            }
-        },
+        Workspace::Pcb => rsx! { PcbRoute { guide } },
         Workspace::Parts => rsx! { PartsWorkspace { guide } },
         Workspace::Case => rsx! { CaseWorkspace { guide } },
         Workspace::Keymap => rsx! { KeymapWorkspace { guide } },
         Workspace::Keycaps => rsx! { KeycapsWorkspace { guide } },
         Workspace::Export => rsx! { ExportWorkspace {} },
+    }
+}
+
+#[component]
+fn PcbRoute(guide: ChromeGuideSlots) -> Element {
+    let (toolbar, toolbar_shelf, toolbar_shelf_open) = use_pcb_toolbar_parts(!guide.active);
+    rsx! {
+        PcbWorkspace {
+            toolbar: Some(toolbar),
+            toolbar_shelf,
+            toolbar_shelf_open,
+            objects: Some(rsx! { PcbAddObjectControl {} }),
+            guide,
+        }
     }
 }

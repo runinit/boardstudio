@@ -273,16 +273,6 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             })
         });
     let controller_back = (bridge.controller_back)();
-    let toolbar = rsx! {
-        div { class: "flex min-w-0 flex-1 flex-nowrap items-center gap-2", "data-workspace-toolbar": "parts",
-            if let Some(on_back) = controller_back {
-                Button { variant: ButtonVariant::Secondary, class: "flex-none whitespace-nowrap", onclick: move |_| on_back.call(()), "Back to PCB" }
-            }
-            if let Some(summary) = parts_summary {
-                span { class: "truncate text-xs whitespace-nowrap text-muted-foreground", "{summary}" }
-            }
-        }
-    };
     // The dock owns the 2D | 3D switch for footprint/assembly previews; a
     // selected module source preview has no 2D/3D toggle. Reset to 2D whenever
     // the selected item or assembly preset changes (including across module
@@ -301,6 +291,89 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let offers_view_switch = parts_stage_offers_view_switch(selected(), &scope);
     let view_mode = offers_view_switch.then_some(preview_3d());
     let on_view_mode = offers_view_switch.then_some(view_mode_handler);
+    let mut open_toolbar_group = use_signal(|| None::<&'static str>);
+    let active_group = if guide.active || !offers_view_switch {
+        None
+    } else {
+        open_toolbar_group()
+    };
+    let leading = controller_back.map(|on_back| {
+        rsx! {
+            button {
+                r#type: "button",
+                class: "layout-toolbar-control",
+                onclick: move |_| on_back.call(()),
+                "Back to PCB"
+            }
+        }
+    });
+    let trailing = parts_summary.map(|summary| {
+        rsx! {
+            if offers_view_switch || controller_back.is_some() {
+                span { class: "layout-toolbar-sep", "aria-hidden": "true" }
+            }
+            span { class: "layout-toolbar-note px-1.5", "{summary}" }
+        }
+    });
+    let shelf_content = if active_group == Some("view") && offers_view_switch {
+        let is_3d = preview_3d();
+        rsx! {
+            div { class: "layout-toolbar-controls", role: "group", aria_label: "Part preview mode",
+                button {
+                    r#type: "button",
+                    class: "layout-toolbar-control",
+                    aria_pressed: !is_3d,
+                    onclick: move |_| view_mode_handler.call(false),
+                    "2D"
+                }
+                button {
+                    r#type: "button",
+                    class: "layout-toolbar-control",
+                    aria_pressed: is_3d,
+                    onclick: move |_| view_mode_handler.call(true),
+                    "3D"
+                }
+            }
+        }
+    } else {
+        rsx! {}
+    };
+    let groups = if offers_view_switch {
+        vec![
+            boardstudio_web_ui_shared::stage_toolbar::StageToolbarGroup {
+                id: "view",
+                trigger_id: "m1-parts-view-trigger",
+                label: "View",
+                description: None,
+            },
+        ]
+    } else {
+        Vec::new()
+    };
+    let on_toolbar_toggle = use_callback(move |group: &'static str| {
+        let next = boardstudio_web_ui_shared::stage_toolbar::toggle_stage_group(
+            *open_toolbar_group.peek(),
+            group,
+        );
+        open_toolbar_group.set(next);
+    });
+    let on_toolbar_close = use_callback(move |()| open_toolbar_group.set(None));
+    let (toolbar, toolbar_shelf, toolbar_shelf_open) =
+        boardstudio_web_ui_shared::stage_toolbar::render_stage_toolbar(
+            boardstudio_web_ui_shared::stage_toolbar::StageToolbarConfig {
+                group_id: None,
+                shelf_id: "m1-parts-toolbar-shelf",
+                aria_label: "Parts commands".to_owned(),
+                groups,
+                active_group,
+                on_toggle: on_toolbar_toggle,
+                on_close: on_toolbar_close,
+                leading,
+                trailing,
+                shelf_content,
+                visible: !guide.active,
+            },
+        );
     let presented = presented_findings(&snapshot.scene.findings, &snapshot.document);
     let status = StatusFooter::from_findings(&presented).summary(100.0, view_mode, on_view_mode);
     let canvas = rsx! {
@@ -324,7 +397,9 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             workspace: Workspace::Parts,
             objects,
             inspector,
-            toolbar,
+            toolbar: Some(toolbar),
+            toolbar_shelf,
+            toolbar_shelf_open,
             canvas,
             status,
             guide,

@@ -10,7 +10,6 @@ pub(crate) mod demo_projects;
 pub mod library;
 pub(crate) mod project_name;
 
-pub mod design_toolbar;
 pub mod export_workspace;
 pub mod keycaps_workspace;
 pub mod keymap_workspace;
