@@ -27,14 +27,18 @@ pub struct ChromeGuideSlots {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ToolbarShelfAttrs {
     class: &'static str,
-    hidden: bool,
     inert: Option<&'static str>,
+    aria_hidden: Option<&'static str>,
 }
 
 fn stage_toolbar_visible(workspace: Workspace, guide_active: bool) -> bool {
     workspace != Workspace::Export && !guide_active
 }
 
+/// Closed shelves stay mounted (never `hidden`) so the `150ms` ease-in
+/// `grid-template-rows: 1fr -> 0fr` collapse in `docks.css` can animate;
+/// `inert` + `aria-hidden` keep the collapsed content strictly out of the
+/// keyboard path and the assistive tree while it is closed.
 fn toolbar_shelf_attrs(open: bool) -> ToolbarShelfAttrs {
     ToolbarShelfAttrs {
         class: if open {
@@ -42,8 +46,27 @@ fn toolbar_shelf_attrs(open: bool) -> ToolbarShelfAttrs {
         } else {
             "toolbar-shelf"
         },
-        hidden: !open,
         inert: (!open).then_some(""),
+        aria_hidden: (!open).then_some("true"),
+    }
+}
+
+/// Where the Layout findings review renders. `DockLayout` hides the
+/// objects/inspector columns behind `guide.panel` while the Setup Guide owns
+/// the panel, so findings opened from `Review` must move into the guide slot
+/// to stay visible instead of rendering into the hidden inspector column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FindingsPlacement {
+    InspectorDefault,
+    InspectorFindings,
+    GuideSlotFindings,
+}
+
+fn findings_placement(findings_open: bool, guide_showing: bool) -> FindingsPlacement {
+    match (findings_open, guide_showing) {
+        (true, true) => FindingsPlacement::GuideSlotFindings,
+        (true, false) => FindingsPlacement::InspectorFindings,
+        (false, _) => FindingsPlacement::InspectorDefault,
     }
 }
 
@@ -91,8 +114,10 @@ pub fn WorkspaceChrome(
         None
     };
 
-    let inspector_panel = if !is_export {
-        let findings_override = navigator.as_ref().and_then(|nav| {
+    let findings_view: Option<Element> = if is_export {
+        None
+    } else {
+        navigator.as_ref().and_then(|nav| {
             if !(nav.findings_open)() {
                 return None;
             }
@@ -122,20 +147,40 @@ pub fn WorkspaceChrome(
                     on_navigate: move |request| navigate_nav.request_layout_finding(request),
                 }
             })
-        });
+        })
+    };
+    let placement = findings_placement(
+        findings_view.is_some(),
+        guide.active && guide.panel.is_some(),
+    );
+    let (inspector_content, guide_findings) = match placement {
+        FindingsPlacement::InspectorFindings => (findings_view.or(inspector), None),
+        FindingsPlacement::GuideSlotFindings => (inspector, findings_view),
+        FindingsPlacement::InspectorDefault => (inspector, None),
+    };
+
+    let inspector_panel = if !is_export {
         Some(rsx! {
             InspectorPanel {
                 compact_open: store.panels.inspector_open,
                 settings: panel_settings.inspector,
-                if let Some(findings_view) = findings_override {
-                    {findings_view}
-                } else {
-                    {inspector}
-                }
+                {inspector_content}
             }
         })
     } else {
         None
+    };
+    // While the guide owns the panel, findings review renders above the guide
+    // (which stays mounted hidden + inert so its state survives review).
+    let guide_slot = match (guide.panel, guide_findings) {
+        (Some(panel), Some(findings)) => Some(rsx! {
+            div { class: "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto",
+                div { hidden: true, inert: Some(""), "aria-hidden": "true", {panel} }
+                {findings}
+            }
+        }),
+        (None, Some(findings)) => Some(findings),
+        (panel, None) => panel,
     };
 
     let stage_class = if is_export {
@@ -199,8 +244,8 @@ pub fn WorkspaceChrome(
                     if let Some(shelf) = toolbar_shelf {
                         div {
                             class: shelf_attrs.class,
-                            hidden: shelf_attrs.hidden,
                             inert: shelf_attrs.inert,
+                            "aria-hidden": shelf_attrs.aria_hidden,
                             {shelf}
                         }
                     }
@@ -229,7 +274,7 @@ pub fn WorkspaceChrome(
             if is_export {
                 {stage}
             } else {
-                DockLayout { objects: objects_panel, inspector: inspector_panel, guide: guide.panel, {stage} }
+                DockLayout { objects: objects_panel, inspector: inspector_panel, guide: guide_slot, {stage} }
             }
         }
     }
@@ -237,7 +282,9 @@ pub fn WorkspaceChrome(
 
 #[cfg(test)]
 mod tests {
-    use super::{stage_toolbar_visible, toolbar_shelf_attrs};
+    use super::{
+        FindingsPlacement, findings_placement, stage_toolbar_visible, toolbar_shelf_attrs,
+    };
     use boardstudio_web_ui_model::Workspace;
 
     #[test]
@@ -260,15 +307,35 @@ mod tests {
     }
 
     #[test]
-    fn closed_toolbar_shelf_is_hidden_and_inert() {
+    fn closed_toolbar_shelf_stays_mounted_but_inert_and_hidden_from_at() {
         let closed = toolbar_shelf_attrs(false);
         assert_eq!(closed.class, "toolbar-shelf");
-        assert!(closed.hidden);
         assert_eq!(closed.inert, Some(""));
+        assert_eq!(closed.aria_hidden, Some("true"));
 
         let open = toolbar_shelf_attrs(true);
         assert_eq!(open.class, "toolbar-shelf is-open");
-        assert!(!open.hidden);
         assert_eq!(open.inert, None);
+        assert_eq!(open.aria_hidden, None);
+    }
+
+    #[test]
+    fn findings_review_surfaces_in_guide_slot_while_guide_owns_panel() {
+        assert_eq!(
+            findings_placement(false, false),
+            FindingsPlacement::InspectorDefault
+        );
+        assert_eq!(
+            findings_placement(false, true),
+            FindingsPlacement::InspectorDefault
+        );
+        assert_eq!(
+            findings_placement(true, false),
+            FindingsPlacement::InspectorFindings
+        );
+        assert_eq!(
+            findings_placement(true, true),
+            FindingsPlacement::GuideSlotFindings
+        );
     }
 }

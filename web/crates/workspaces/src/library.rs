@@ -238,7 +238,7 @@ fn KeyboardCard(
                     button_type: "button", aria_label: "{action_name}", aria_current: current.then_some("true".to_owned()), aria_pressed: Some(selected),
                     onclick: move |_| on_select.call(sel_doc.clone()),
                     LibraryPreview { preview: p, fallback: "Preview unavailable".to_owned() }
-                    span { class: "max-w-full px-1.5 text-foreground text-[13px] font-semibold [overflow-wrap:anywhere] [#m1-library-landing-content_&]:text-lg", "{name}" }
+                    span { class: "display-font max-w-full px-1.5 text-foreground text-[15px] font-normal [overflow-wrap:anywhere]", "{name}" }
                     span { class: "flex flex-wrap items-center gap-x-2 gap-y-1 px-1.5 text-muted-foreground text-[14px]",
                         span { "{detail}" }
                         if current { span { class: "inline-flex items-center gap-0.5 text-primary", "Current" } }
@@ -478,7 +478,7 @@ pub fn Library(
         section { id: "m1-library-landing-content", class: "grid grid-cols-[minmax(0,2.7fr)_minmax(280px,1fr)] gap-0 w-full h-full min-h-0 bg-card max-[1100px]:grid-cols-[minmax(0,1.8fr)_minmax(260px,1fr)] max-[760px]:flex max-[760px]:h-auto max-[760px]:min-h-full max-[760px]:flex-col", "aria-label": "Your keyboards",
             if let Err(err) = &storage_readiness { p { role: "alert", class: "text-sm text-destructive", "{err}" } }
             div { class: "col-start-1 min-w-0 min-h-0 overflow-auto pt-14 px-[clamp(24px,3vw,48px)] pb-8 bg-canvas max-[760px]:overflow-visible max-[760px]:px-4 max-[760px]:py-6",
-                header { class: "mb-3", h1 { class: "text-3xl tracking-tight", "Your keyboards" } p { class: "mt-1 text-muted-foreground text-sm", "Create, customize and manage your keyboard projects." } }
+                header { class: "mb-3", h1 { class: "display-font text-[28px] font-normal leading-tight tracking-tight max-[520px]:text-[23px]", "Your keyboards" } p { class: "mt-1 text-muted-foreground text-sm", "Create, customize and manage your keyboard projects." } }
                 div { class: "mb-4 text-muted-foreground text-sm", "{saved_count} saved keyboards" }
                 div { class: "grid grid-cols-3 items-stretch gap-3 mb-[34px] max-[760px]:grid-cols-1", aria_label: "Start a keyboard project",
                     DemoActionCard { open: demo_open }

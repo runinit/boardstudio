@@ -90,9 +90,10 @@ pub fn ProjectSetupGuide(
                 guide_root.set(dom::mounted_element(&event.data()));
             },
             onkeydown: stop_space_pan,
-            header { class: "flex items-start justify-between gap-2 [&_h2]:text-[18px]! [&_p]:mt-1 [&_p]:text-muted-foreground",
+            header { class: "flex items-start justify-between gap-2 [&_h2]:text-[14px]! [&_p]:mt-1 [&_p]:text-muted-foreground",
                 div {
                     h2 {
+                        class: "display-font font-normal",
                         id: "m1-setup-guide-heading",
                         tabindex: "-1",
                         onmounted: move |event| async move {
