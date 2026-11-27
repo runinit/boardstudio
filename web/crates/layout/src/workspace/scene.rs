@@ -1018,6 +1018,8 @@ fn LayoutSvgViewport(
     } else {
         fallback_grid
     };
+    let small_step = canvas_grid.spacing_mm;
+    let large_step = small_step * 5.0;
     let h = handlers.0;
     rsx! {
         svg {
@@ -1037,13 +1039,33 @@ fn LayoutSvgViewport(
             defs {
                 pattern {
                     id: "m1-layout-grid-small",
-                    width: "{canvas_grid.spacing_mm}",
-                    height: "{canvas_grid.spacing_mm}",
+                    width: "{small_step}",
+                    height: "{small_step}",
                     pattern_units: "userSpaceOnUse",
-                    circle { cx: "0", cy: "0", r: "{canvas_grid.radius_mm}", fill: "var(--grid-large)", stroke: "none" }
+                    path {
+                        d: "M {small_step} 0 H 0 V {small_step}",
+                        fill: "none",
+                        stroke: "var(--grid-small)",
+                        stroke_width: "1",
+                        vector_effect: "non-scaling-stroke",
+                    }
+                }
+                pattern {
+                    id: "m1-layout-grid-large",
+                    width: "{large_step}",
+                    height: "{large_step}",
+                    pattern_units: "userSpaceOnUse",
+                    rect { width: "{large_step}", height: "{large_step}", fill: "url(#m1-layout-grid-small)" }
+                    path {
+                        d: "M {large_step} 0 H 0 V {large_step}",
+                        fill: "none",
+                        stroke: "var(--grid-large)",
+                        stroke_width: "1.2",
+                        vector_effect: "non-scaling-stroke",
+                    }
                 }
             }
-            rect { x: "{view_x}", y: "{view_y}", width: "{width}", height: "{height}", fill: "url(#m1-layout-grid-small)" }
+            rect { x: "{view_x}", y: "{view_y}", width: "{width}", height: "{height}", fill: "url(#m1-layout-grid-large)", opacity: "0.55" }
             {children}
         }
     }

@@ -5,8 +5,8 @@
 
 /* Unified bottom canvas dock: single flex row pinned inside the stage bottom.
  * The wrapper ignores pointer events while both groups accept them, so status
- * and viewport controls never overlap or fight each other. */
-.canvas-bottom-dock { position: absolute; left: 14px; right: 14px; bottom: 14px; z-index: 20; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 12px; pointer-events: none; }
+ * and viewport controls never overlap or wrap into stacked rows. */
+.canvas-bottom-dock { position: absolute; left: 14px; right: 14px; bottom: 14px; z-index: 20; display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 10px; pointer-events: none; }
 .workspace-stage[data-workspace='case'] .canvas-bottom-dock { position: static; flex: none; padding: 6px 12px 8px; }
 .canvas-bottom-dock[hidden] { display: none; }
 .status-accordion, .canvas-dock-pill { pointer-events: auto; }
@@ -35,7 +35,10 @@
 .canvas-dock-snap { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; color: var(--muted-foreground); font-size: 11.5px; }
 
 /* Right group: single coordinated 2D|3D + Zoom + Fit pill. */
-.canvas-dock-pill { display: inline-flex; align-items: center; gap: 2px; height: 34px; min-height: 34px; max-width: 100%; padding: 3px 5px; background: var(--card); background: color-mix(in srgb, var(--card) 94%, transparent); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--theme-shadow-sm); }
+.canvas-dock-pill { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 2px; height: 34px; min-height: 34px; max-width: 100%; padding: 3px 5px; background: var(--card); background: color-mix(in srgb, var(--card) 94%, transparent); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--theme-shadow-sm); transition: opacity 180ms cubic-bezier(.22,1,.36,1), max-width 220ms cubic-bezier(.22,1,.36,1), padding 220ms cubic-bezier(.22,1,.36,1); }
+.dock-zoom-lane { flex: 0 0 auto; display: grid; grid-template-columns: 1fr; opacity: 1; overflow: hidden; transition: grid-template-columns 220ms cubic-bezier(.22,1,.36,1), opacity 160ms cubic-bezier(.22,1,.36,1); }
+.dock-zoom-lane.is-collapsed { grid-template-columns: 0fr; opacity: 0; pointer-events: none; }
+.dock-zoom-lane-inner { min-width: 0; display: inline-flex; align-items: center; gap: 2px; overflow: hidden; white-space: nowrap; }
 .canvas-dock-pill .view-seg { display: inline-flex; flex-direction: row; align-items: center; gap: 2px; background: var(--muted); padding: 2px; border: 0; border-radius: 7px; }
 .canvas-dock-pill .view-seg [data-slot='toggle-group-item'] { height: 24px; min-height: 24px; min-width: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-foreground); font-size: 11.5px; font-weight: 600; line-height: 1; box-shadow: none; }
 .canvas-dock-pill .view-seg [data-slot='toggle-group-item']:hover { background: var(--selected); color: var(--selected-foreground); }
@@ -49,9 +52,11 @@
 .canvas-bottom-dock .ctrl-sep { width: 1px; height: 16px; flex: none; margin: 0 2px; background: var(--border); }
 .canvas-bottom-dock .ctrl-sep[hidden] { display: none; }
 
-/* Narrow stages: secondary Fit text labels collapse, icons + aria-labels stay. */
+/* Narrow stages: secondary Fit text labels collapse, and when a left status
+ * lane expands on a tight stage the right pill slides shut cleanly. */
 @container layout-canvas (max-width: 560px) {
   .canvas-bottom-dock .ctrl-label { display: none; }
+  .canvas-bottom-dock[data-status-expanded='true'] .canvas-dock-pill { max-width: 0; padding: 0; border-width: 0; opacity: 0; overflow: hidden; pointer-events: none; }
 }
 @media (max-width: 760px) {
   .canvas-bottom-dock { left: 10px; right: 10px; bottom: 10px; }
@@ -65,5 +70,5 @@
   .canvas-dock-pill .view-seg [data-slot='toggle-group-item'] { min-height: var(--control-touch); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .status-lane, .status-trigger .chevron { transition: none; }
+  .status-lane, .status-trigger .chevron, .dock-zoom-lane, .canvas-dock-pill { transition: none; }
 }

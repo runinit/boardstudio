@@ -375,6 +375,5 @@ pub fn LayoutSnapControls(
                 oninput: move |event: FormEvent| on_snap_intent.call(LayoutSnapIntent::GapOverride(event.value())),
             }
         }
-        span { class: "layout-toolbar-note", "Hold Alt to bypass snapping." }
     }
 }

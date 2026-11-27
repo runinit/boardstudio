@@ -54,8 +54,8 @@
   --radius: 10px; --icon-stroke: 1.5;
   --theme-font-sans: 'Google Sans Flex', system-ui, sans-serif; --theme-font-display: 'Cal Sans', 'Google Sans Flex', sans-serif; --theme-font-mono: var(--theme-font-sans);
   --theme-shadow-xs: 0 1px 2px 0 rgb(24 35 49 / 6%);
-  --theme-shadow-sm: 0 1px 3px 0 rgb(24 35 49 / 8%), 0 1px 2px -1px rgb(24 35 49 / 8%);
-  --theme-shadow-md: 0 8px 22px rgb(0 0 0 / 20%);
+  --theme-shadow-sm: 0 2px 8px rgb(24 35 49 / 8%);
+  --theme-shadow-md: 0 8px 28px rgb(24 35 49 / 10%);
   --theme-shadow-lg: 0 12px 40px rgb(0 0 0 / 30%);
 }
 :root[data-appearance=dark] {
@@ -78,6 +78,8 @@
   --geometry-outline: #8995A5; --geometry-fill: #18352d; --geometry-fill-muted: #223041; --geometry-key: #9AADFF;
   --geometry-part: #B98CD1; --geometry-label: #EDF1F7; --geometry-body: #252A32; --geometry-board: #6AB99D;
   --grid-small: #252A32; --grid-large: #3A424E;
+  --theme-shadow-sm: 0 2px 8px rgb(0 0 0 / 28%);
+  --theme-shadow-md: 0 8px 28px rgb(0 0 0 / 38%);
 }
 
 /* shadcn: rust-ui's neutral palette, verbatim, except `background` (the desk, darker than `card` in light) and the authored gaps. */

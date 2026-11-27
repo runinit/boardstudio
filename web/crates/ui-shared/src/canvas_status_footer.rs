@@ -254,6 +254,13 @@ pub const fn dock_zoom_control(using_3d_bridge: bool) -> DockZoomControl {
     }
 }
 
+/// Collapse the dock's inline zoom lane while a left status lane is expanded so
+/// both bottom pills stay on a single clean row without wrapping or colliding.
+#[must_use]
+pub const fn dock_zoom_collapsed(open: Option<StatusLane>) -> bool {
+    open.is_some()
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct CanvasBottomDockProps {
     /// Error/warning counts driving the severity dot + summary.
@@ -373,11 +380,12 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
         || on_zoom_in.is_some()
         || on_fit_board.is_some()
         || props.on_fit_selection.is_some();
+    let status_expanded = dock_zoom_collapsed(open);
     let view_3d = props.view_mode == Some(true);
     let on_view_mode = props.on_view_mode;
 
     rsx! {
-        div { class: "canvas-bottom-dock",
+        div { class: "canvas-bottom-dock", "data-status-expanded": status_expanded,
             div { class: "status-accordion", role: "region", aria_label: "Canvas status",
                 button {
                     id: "m1-layout-findings-trigger",
@@ -470,46 +478,53 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                         }
                     }
                     if on_zoom_out.is_some() || on_zoom_in.is_some() {
-                        if show_switch {
-                            span { class: "ctrl-sep", aria_hidden: "true" }
-                        }
-                        if let Some(zoom_out) = on_zoom_out {
-                            button {
-                                class: "dock-ctrl",
-                                r#type: "button",
-                                aria_label: "Zoom out",
-                                title: "Zoom out",
-                                disabled: zoom_disabled,
-                                onkeydown: crate::keyboard::stop_space_pan,
-                                onclick: move |_| zoom_out.call(()),
-                                "−"
-                            }
-                        }
-                        if zoom_control == DockZoomControl::Readout2D {
-                            if let Some(zoom_reset) = props.on_zoom_reset {
-                                button {
-                                    class: "dock-ctrl dock-zoom-reset",
-                                    r#type: "button",
-                                    aria_label: "Reset zoom",
-                                    title: "Reset zoom",
-                                    onkeydown: crate::keyboard::stop_space_pan,
-                                    onclick: move |_| zoom_reset.call(()),
-                                    ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
+                        div {
+                            class: if status_expanded { "dock-zoom-lane is-collapsed" } else { "dock-zoom-lane" },
+                            "aria-hidden": status_expanded.then_some("true"),
+                            inert: status_expanded.then_some(""),
+                            div { class: "dock-zoom-lane-inner",
+                                if show_switch {
+                                    span { class: "ctrl-sep", aria_hidden: "true" }
                                 }
-                            } else {
-                                ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
-                            }
-                        }
-                        if let Some(zoom_in) = on_zoom_in {
-                            button {
-                                class: "dock-ctrl",
-                                r#type: "button",
-                                aria_label: "Zoom in",
-                                title: "Zoom in",
-                                disabled: zoom_disabled,
-                                onkeydown: crate::keyboard::stop_space_pan,
-                                onclick: move |_| zoom_in.call(()),
-                                "+"
+                                if let Some(zoom_out) = on_zoom_out {
+                                    button {
+                                        class: "dock-ctrl",
+                                        r#type: "button",
+                                        aria_label: "Zoom out",
+                                        title: "Zoom out",
+                                        disabled: zoom_disabled,
+                                        onkeydown: crate::keyboard::stop_space_pan,
+                                        onclick: move |_| zoom_out.call(()),
+                                        "−"
+                                    }
+                                }
+                                if zoom_control == DockZoomControl::Readout2D {
+                                    if let Some(zoom_reset) = props.on_zoom_reset {
+                                        button {
+                                            class: "dock-ctrl dock-zoom-reset",
+                                            r#type: "button",
+                                            aria_label: "Reset zoom",
+                                            title: "Reset zoom",
+                                            onkeydown: crate::keyboard::stop_space_pan,
+                                            onclick: move |_| zoom_reset.call(()),
+                                            ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
+                                        }
+                                    } else {
+                                        ZoomReadout { scale_ratio: props.zoom_scale_ratio, fallback_percent: props.zoom_percent }
+                                    }
+                                }
+                                if let Some(zoom_in) = on_zoom_in {
+                                    button {
+                                        class: "dock-ctrl",
+                                        r#type: "button",
+                                        aria_label: "Zoom in",
+                                        title: "Zoom in",
+                                        disabled: zoom_disabled,
+                                        onkeydown: crate::keyboard::stop_space_pan,
+                                        onclick: move |_| zoom_in.call(()),
+                                        "+"
+                                    }
+                                }
                             }
                         }
                     }
@@ -692,5 +707,12 @@ mod dock_tests {
                 DockZoomControl::None
             );
         }
+    }
+
+    #[test]
+    fn zoom_lane_collapses_while_status_lane_is_expanded() {
+        assert!(!dock_zoom_collapsed(None));
+        assert!(dock_zoom_collapsed(Some(StatusLane::Findings)));
+        assert!(dock_zoom_collapsed(Some(StatusLane::Anchor)));
     }
 }

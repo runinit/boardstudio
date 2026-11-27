@@ -483,11 +483,11 @@
 }
 
 .workspace-panel-tabs [data-slot="button"] {
-  flex: 0 0 auto;
+  flex: 1 0 auto;
   height: 100%;
   min-height: 0;
   min-width: max-content;
-  padding: 0 8px;
+  padding: 0 6px;
   border: 0;
   border-radius: 0;
   font-size: 12px;
