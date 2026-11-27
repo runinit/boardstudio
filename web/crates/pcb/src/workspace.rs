@@ -264,7 +264,7 @@ fn PcbWorkspaceBody(
         }
     };
     let canvas = render_morphed_stage(
-        morph.nodes,
+        morph.view(),
         || render_pcb_2d(canvas_out.handlers, Some(on_empty_hit)),
         || render_pcb_2d(Some(morph.inert_handlers), None),
         || {

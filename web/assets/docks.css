@@ -305,7 +305,7 @@
   border: 0;
 }
 
-/* Layout 2D <-> 3D morph: until the first morph frame only the canvas is hidden,
+/* Stage 2D <-> 3D morph: until the first morph frame only the canvas is hidden,
  * so `#stage-3d` status and error chrome stay visible; exiting fades the whole
  * stage out over the inert `#stage-2d-morph` backdrop. */
 #stage-3d[data-morph-canvas='hidden'] canvas {

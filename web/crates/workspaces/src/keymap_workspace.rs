@@ -391,7 +391,7 @@ fn KeymapWorkspaceBody(
         }
     };
     let canvas_view = render_morphed_stage(
-        morph.nodes,
+        morph.view(),
         || render_keymap_2d(canvas_setup.handlers),
         || render_keymap_2d(Some(morph.inert_handlers)),
         || {

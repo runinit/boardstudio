@@ -58,6 +58,19 @@ impl StageMorphPhase {
         }
     }
 
+    /// Active `Entering3D` morph ID while still awaiting its first rendered frame.
+    #[must_use]
+    pub const fn entering_id(self) -> Option<u64> {
+        match self {
+            Self::Entering3D {
+                id,
+                first_frame_ready: false,
+                ..
+            } => Some(id),
+            _ => None,
+        }
+    }
+
     /// The phase after morph `settled_id` finishes, or `None` when that morph is
     /// no longer the active one (a newer toggle superseded it).
     #[must_use]
@@ -164,6 +177,16 @@ fn stage_3d_css_size() -> Option<(f64, f64)> {
         .then_some((width, height))
 }
 
+/// Copyable stage presentation handle passed to [`render_morphed_stage`], keeping
+/// `revealed_morph_id` isolated to the leaf `#stage-3d` wrapper so `on_first_frame`
+/// never re-renders the workspace body.
+#[derive(Clone, Copy)]
+pub struct StageMorphView {
+    pub nodes: StageNodes,
+    entering_id: Option<u64>,
+    revealed_morph_id: Signal<Option<u64>>,
+}
+
 #[derive(Clone)]
 pub struct StageMorphHandle {
     pub phase: StageMorphPhase,
@@ -172,6 +195,18 @@ pub struct StageMorphHandle {
     pub on_settled: EventHandler<u64>,
     pub on_first_frame: EventHandler<u64>,
     pub inert_handlers: CanvasEventHandlers,
+    revealed_morph_id: Signal<Option<u64>>,
+}
+
+impl StageMorphHandle {
+    #[must_use]
+    pub const fn view(&self) -> StageMorphView {
+        StageMorphView {
+            nodes: self.nodes,
+            entering_id: self.phase.entering_id(),
+            revealed_morph_id: self.revealed_morph_id,
+        }
+    }
 }
 
 /// Drive smooth in-place 2D <-> 3D camera morph transitions with a cancellable
@@ -185,114 +220,127 @@ pub fn use_stage_morph(
     target_z: f32,
 ) -> StageMorphHandle {
     use_hook(prewarm_renderer_module);
-    let mut morph_phase = use_signal(|| StageMorphPhase::from_assembly_3d(assembly_3d));
+    let phase_cell =
+        use_hook(|| Rc::new(Cell::new(StageMorphPhase::from_assembly_3d(assembly_3d))));
+    let mut phase_version = use_signal(|| 0_u64);
+    let mut revealed_morph_id = use_signal(|| None::<u64>);
     let next_morph_id = use_hook(|| Rc::new(Cell::new(0_u64)));
     let prev_assembly_3d = use_hook(|| Rc::new(Cell::new(assembly_3d)));
-    let live_bounds = use_hook(|| Rc::new(Cell::new(bounds)));
-    live_bounds.set(bounds);
-    let live_target_z = use_hook(|| Rc::new(Cell::new(target_z)));
-    live_target_z.set(target_z);
-    let live_enabled = use_hook(|| Rc::new(Cell::new(enabled)));
-    live_enabled.set(enabled);
     let inert_handlers = use_hook(inert_canvas_handlers);
 
-    use_effect(use_reactive((&assembly_3d,), move |(assembly_3d,)| {
-        if prev_assembly_3d.get() == assembly_3d {
-            return;
-        }
+    // Transition synchronously on the toggle render (without writing a signal) so
+    // clicking 2D/3D enters `Entering3D`/`Exiting3D` in one render instead of two.
+    if prev_assembly_3d.get() != assembly_3d {
         prev_assembly_3d.set(assembly_3d);
-        if !live_enabled.get() || crate::dom::prefers_reduced_motion() {
-            morph_phase.set(StageMorphPhase::from_assembly_3d(assembly_3d));
-            return;
-        }
-        let view_rect = camera_view_rect(live_bounds.get(), &store_camera.peek());
-        let viewport_css = if assembly_3d {
-            *surface_size.peek()
+        if !enabled || crate::dom::prefers_reduced_motion() {
+            phase_cell.set(StageMorphPhase::from_assembly_3d(assembly_3d));
         } else {
-            // The 2D surface size goes stale while 3D is shown (entered directly in
-            // `Settled3D`, or resized in 3D); the exit pose frames the live 3D stage.
-            stage_3d_css_size().unwrap_or(*surface_size.peek())
-        };
-        let top_down = top_down_pose_from_view_rect(
-            view_rect,
-            viewport_css,
-            live_target_z.get(),
-            MORPH_FOV_START_DEGREES,
-        );
-        let iso = iso_morph_target_from_top_down(top_down, MORPH_FOV_END_DEGREES);
-        let id = next_morph_id.get().wrapping_add(1).max(1);
-        next_morph_id.set(id);
-        if assembly_3d {
-            // Re-entering mid-exit: `#stage-3d` is still mounted and visible, so
-            // turn back from the renderer's live pose instead of snapping to 2D.
-            let reentry = matches!(*morph_phase.peek(), StageMorphPhase::Exiting3D { .. });
-            morph_phase.set(StageMorphPhase::Entering3D {
-                id,
-                tween: CameraMorphTween {
+            let view_rect = camera_view_rect(bounds, &store_camera.peek());
+            let viewport_css = if assembly_3d {
+                *surface_size.peek()
+            } else {
+                // The 2D surface size goes stale while 3D is shown (entered directly in
+                // `Settled3D`, or resized in 3D); the exit pose frames the live 3D stage.
+                stage_3d_css_size().unwrap_or(*surface_size.peek())
+            };
+            let top_down = top_down_pose_from_view_rect(
+                view_rect,
+                viewport_css,
+                target_z,
+                MORPH_FOV_START_DEGREES,
+            );
+            let iso = iso_morph_target_from_top_down(top_down, MORPH_FOV_END_DEGREES);
+            let id = next_morph_id.get().wrapping_add(1).max(1);
+            next_morph_id.set(id);
+            if assembly_3d {
+                // Re-entering mid-exit: `#stage-3d` is still mounted and visible, so
+                // turn back from the renderer's live pose instead of snapping to 2D.
+                let reentry = matches!(phase_cell.get(), StageMorphPhase::Exiting3D { .. });
+                phase_cell.set(StageMorphPhase::Entering3D {
                     id,
-                    from: (!reentry).then_some(top_down),
-                    to: iso,
-                    duration_ms: ENTRY_MORPH_DURATION_MS,
-                },
-                first_frame_ready: reentry,
-            });
-        } else {
-            morph_phase.set(StageMorphPhase::Exiting3D {
-                id,
-                tween: CameraMorphTween {
+                    tween: CameraMorphTween {
+                        id,
+                        from: (!reentry).then_some(top_down),
+                        to: iso,
+                        duration_ms: ENTRY_MORPH_DURATION_MS,
+                    },
+                    first_frame_ready: reentry,
+                });
+            } else {
+                phase_cell.set(StageMorphPhase::Exiting3D {
                     id,
-                    from: None,
-                    to: top_down,
-                    duration_ms: EXIT_MORPH_DURATION_MS,
-                },
-            });
+                    tween: CameraMorphTween {
+                        id,
+                        from: None,
+                        to: top_down,
+                        duration_ms: EXIT_MORPH_DURATION_MS,
+                    },
+                });
+            }
         }
-    }));
+    }
 
-    let on_first_frame = use_callback(move |frame_id: u64| {
-        let current = *morph_phase.peek();
-        if let StageMorphPhase::Entering3D {
-            id,
-            tween,
-            first_frame_ready: false,
-        } = current
-            && id == frame_id
-        {
-            morph_phase.set(StageMorphPhase::Entering3D {
+    let on_first_frame = {
+        let phase_cell = phase_cell.clone();
+        use_callback(move |frame_id: u64| {
+            if let StageMorphPhase::Entering3D {
                 id,
                 tween,
-                first_frame_ready: true,
-            });
-        }
-    });
-    let on_settled = use_callback(move |settled_id: u64| {
-        let current = *morph_phase.peek();
-        if let Some(next) = current.settled(settled_id) {
-            morph_phase.set(next);
-        }
-    });
+                first_frame_ready: false,
+            } = phase_cell.get()
+                && id == frame_id
+            {
+                // Update `phase_cell` without bumping `phase_version`: only the
+                // leaf `Stage3dLayer` subscribes to `revealed_morph_id`, avoiding
+                // a full workspace re-render just to reveal the canvas.
+                phase_cell.set(StageMorphPhase::Entering3D {
+                    id,
+                    tween,
+                    first_frame_ready: true,
+                });
+                revealed_morph_id.set(Some(id));
+            }
+        })
+    };
+    let on_settled = {
+        let phase_cell = phase_cell.clone();
+        use_callback(move |settled_id: u64| {
+            if let Some(next) = phase_cell.get().settled(settled_id) {
+                phase_cell.set(next);
+                let next_version = phase_version.peek().wrapping_add(1);
+                phase_version.set(next_version);
+            }
+        })
+    };
 
-    let phase = morph_phase();
+    let _ = phase_version();
+    let phase = phase_cell.get();
     let tween = phase.active_tween();
     // Watchdog: a canvas that never reports (mount failure, lost context,
     // unmounted mid-morph) must not park the stage in `Entering3D`/`Exiting3D`.
     // Re-armed per morph; a newer phase cancels it, and unmount drops the task.
     let watchdog = use_hook(|| Rc::new(RefCell::new(None::<dioxus::core::Task>)));
-    use_effect(use_reactive((&tween,), move |(tween,)| {
-        if let Some(task) = watchdog.borrow_mut().take() {
-            task.cancel();
-        }
-        let Some(tween) = tween else {
-            return;
-        };
-        let delay_ms = (tween.duration_ms.max(0.0) + MORPH_WATCHDOG_SLACK_MS) as u32;
-        *watchdog.borrow_mut() = Some(spawn(async move {
-            boardstudio_web_runtime::platform::sleep(delay_ms).await;
-            let current = *morph_phase.peek();
-            if let Some(next) = current.settled(tween.id) {
-                morph_phase.set(next);
+    use_effect(use_reactive((&tween,), {
+        let phase_cell = phase_cell.clone();
+        move |(tween,)| {
+            if let Some(task) = watchdog.borrow_mut().take() {
+                task.cancel();
             }
-        }));
+            let Some(tween) = tween else {
+                return;
+            };
+            let delay_ms = (tween.duration_ms.max(0.0) + MORPH_WATCHDOG_SLACK_MS) as u32;
+            let phase_cell = phase_cell.clone();
+            *watchdog.borrow_mut() = Some(spawn(async move {
+                boardstudio_web_runtime::platform::sleep(delay_ms).await;
+                if let Some(next) = phase_cell.get().settled(tween.id) {
+                    phase_cell.set(next);
+                    let _ = phase_version
+                        .try_write()
+                        .map(|mut version| *version = version.wrapping_add(1));
+                }
+            }));
+        }
     }));
 
     StageMorphHandle {
@@ -302,6 +350,39 @@ pub fn use_stage_morph(
         on_settled,
         on_first_frame,
         inert_handlers,
+        revealed_morph_id,
+    }
+}
+
+/// Leaf `#stage-3d` wrapper: subscribes to `revealed_morph_id` in isolation so
+/// unhiding the canvas on the first morph frame never re-renders the workspace.
+#[component]
+fn Stage3dLayer(
+    presentation: Stage3dPresentation,
+    entering_id: Option<u64>,
+    revealed_morph_id: Signal<Option<u64>>,
+    children: Element,
+) -> Element {
+    let revealed = entering_id.is_some() && revealed_morph_id() == entering_id;
+    let canvas_hidden = presentation.canvas_hidden && !revealed;
+    let inert = presentation.inert && (!presentation.canvas_hidden || !revealed);
+    rsx! {
+        div {
+            id: "stage-3d",
+            class: "stage-layer stage-layer-3d",
+            "data-stage-mode": "3d",
+            "data-morph-canvas": canvas_hidden.then_some("hidden"),
+            "data-morph-exit": presentation.exiting.then_some("true"),
+            // Hidden or leaving: no focus, keyboard camera control or AT output.
+            "inert": inert.then_some("true"),
+            "aria-hidden": inert.then_some("true"),
+            style: if inert {
+                "position:relative;z-index:1;pointer-events:none"
+            } else {
+                "position:relative;z-index:1"
+            },
+            {children}
+        }
     }
 }
 
@@ -309,11 +390,12 @@ pub fn use_stage_morph(
 /// keeps `#stage-3d` (and its WebGL2 host) mounted on the same VNode slot
 /// across `Entering3D -> Settled3D -> Exiting3D` without teardown/recreation.
 pub fn render_morphed_stage(
-    nodes: StageNodes,
+    view: StageMorphView,
     render_2d_settled: impl FnOnce() -> Element,
     render_2d_backdrop: impl FnOnce() -> Element,
     render_3d: impl FnOnce() -> Element,
 ) -> Element {
+    let nodes = view.nodes;
     rsx! {
         div { class: "relative flex min-h-0 min-w-0 flex-1 flex-col",
             if nodes.settled_2d {
@@ -335,20 +417,10 @@ pub fn render_morphed_stage(
                 }
             }
             if let Some(presentation) = nodes.stage_3d {
-                div {
-                    id: "stage-3d",
-                    class: "stage-layer stage-layer-3d",
-                    "data-stage-mode": "3d",
-                    "data-morph-canvas": presentation.canvas_hidden.then_some("hidden"),
-                    "data-morph-exit": presentation.exiting.then_some("true"),
-                    // Hidden or leaving: no focus, keyboard camera control or AT output.
-                    "inert": presentation.inert.then_some("true"),
-                    "aria-hidden": presentation.inert.then_some("true"),
-                    style: if presentation.inert {
-                        "position:relative;z-index:1;pointer-events:none"
-                    } else {
-                        "position:relative;z-index:1"
-                    },
+                Stage3dLayer {
+                    presentation,
+                    entering_id: view.entering_id,
+                    revealed_morph_id: view.revealed_morph_id,
                     {render_3d()}
                 }
             }

@@ -531,6 +531,7 @@ impl Renderer {
         self.state = DisplayState::default();
         self.focused_ids.clear();
         self.handles.clear();
+        self.fov_y_degrees = FOV_Y_DEGREES;
         self.camera_placed = false;
         self.apply_state();
     }

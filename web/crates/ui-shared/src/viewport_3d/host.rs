@@ -301,7 +301,13 @@ pub fn Viewport3D(
             .map(|rows| {
                 rows.delivered
                     .iter()
-                    .map(|model| (model.id.clone(), Rc::as_ptr(&model.mesh) as usize))
+                    .map(|model| {
+                        (
+                            model.id.clone(),
+                            Rc::as_ptr(&model.mesh) as usize,
+                            model.matrix,
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default(),

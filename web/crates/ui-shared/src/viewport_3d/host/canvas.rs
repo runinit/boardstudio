@@ -3,7 +3,9 @@ use super::interaction::{
     PointerOwner, ViewportInteraction, cancel_handle_capture, cancel_superseded_pointer,
 };
 use super::*;
-use boardstudio_web_host::renderer_host::{CanvasAttributes, RendererStatus, renderer_module};
+use boardstudio_web_host::renderer_host::{
+    CanvasAttributes, RendererModule, RendererStatus, cached_renderer_module, renderer_module,
+};
 
 #[derive(Props, Clone, PartialEq)]
 pub(super) struct ViewportCanvas {
@@ -320,7 +322,14 @@ fn use_renderer_mount(
     let runtime = use_context::<Rc<Runtime>>();
     let mut status = interaction.status;
     let on_signal = interaction.on_signal;
-    let latest = || (projection.clone(), interaction.source.clone(), morph);
+    let latest = || {
+        (
+            projection.clone(),
+            interaction.source.clone(),
+            canvas_context,
+            morph,
+        )
+    };
     let live = use_hook(|| Rc::new(RefCell::new(latest())));
     *live.borrow_mut() = latest();
 
@@ -346,12 +355,11 @@ fn use_renderer_mount(
         let live = live.clone();
         let submitted = submitted.clone();
         let runtime = runtime.clone();
-        spawn(async move {
-            let loaded = renderer_module().await;
+        let finish_mount = move |loaded: Result<RendererModule, String>| {
             if !interaction.owner.active.get() {
                 return;
             }
-            let (projection, _, (tween, _)) = live.borrow().clone();
+            let (projection, _, live_context, (tween, _)) = live.borrow().clone();
             if runtime.scope().as_ref() != Some(&projection.identity.scope) {
                 return;
             }
@@ -369,7 +377,7 @@ fn use_renderer_mount(
                     let Some(owner) = owner.upgrade().filter(|owner| owner.active.get()) else {
                         return;
                     };
-                    let (projection, source, (tween, morph)) = live.borrow().clone();
+                    let (projection, source, _, (tween, morph)) = live.borrow().clone();
                     match event {
                         RendererStatus::ContextRestored => {
                             mounted.set(true);
@@ -427,7 +435,7 @@ fn use_renderer_mount(
                 RendererPageHost::acquire_pooled_with_meshes(
                     &module,
                     element,
-                    canvas_attributes(canvas_context),
+                    canvas_attributes(live_context),
                     projection.payload.input.clone(),
                     Some(&projection.payload.meshes),
                     identity.renderer_sequence,
@@ -447,7 +455,7 @@ fn use_renderer_mount(
                     }
                 }
                 Err(error) => {
-                    let (_, _, (tween, morph)) = live.borrow().clone();
+                    let (_, _, _, (tween, morph)) = live.borrow().clone();
                     if let Some(tween) = tween {
                         morph.release(tween.id);
                     }
@@ -460,7 +468,14 @@ fn use_renderer_mount(
                     );
                 }
             }
-        });
+        };
+        if let Some(module) = cached_renderer_module() {
+            finish_mount(Ok(module));
+        } else {
+            spawn(async move {
+                finish_mount(renderer_module().await);
+            });
+        }
     }
 }
 

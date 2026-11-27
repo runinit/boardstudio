@@ -7,6 +7,11 @@ use super::{CanvasAttributes, ProjectedPoint, SceneMeshBuffers, Status};
 /// Inert renderer module handle; [`renderer_module`] always fails natively.
 pub struct RendererModule;
 
+/// No renderer module without a browser; always `None`.
+pub fn cached_renderer_module() -> Option<RendererModule> {
+    None
+}
+
 /// No renderer module without a browser; always `Err`.
 pub async fn renderer_module() -> Result<RendererModule, String> {
     Err("3D renderer is unavailable in this build".into())

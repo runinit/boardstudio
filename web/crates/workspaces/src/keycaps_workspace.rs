@@ -467,7 +467,7 @@ fn KeycapsWorkspaceBody(
         }
     };
     let canvas_view = render_morphed_stage(
-        morph.nodes,
+        morph.view(),
         || render_keycaps_2d(canvas_setup.handlers),
         || render_keycaps_2d(Some(morph.inert_handlers)),
         || {

@@ -45,6 +45,7 @@ use std::{cell::RefCell, rc::Rc};
 #[component]
 pub(crate) fn Editor() -> Element {
     let store = use_app_store();
+    boardstudio_web_ui_shared::viewport_3d::sources::use_warm_3d_scope_lifetime(store.scope);
     let has_document =
         use_memo(move || store.scope.read().is_some() && store.snapshot_meta.read().is_some());
     if !has_document() {
@@ -168,15 +169,15 @@ fn WorkspaceRouter() -> Element {
         })
     };
     if !guide.active
+        && layout_bundle.matrix_count == 0
+        && layout_bundle.matrix_setup.projection.is_none()
+        && !hide_for_layout_overlay
+        && !hide_for_controller_picker
         && matches!(
             active_workspace,
             Workspace::Layout | Workspace::Pcb | Workspace::Keymap | Workspace::Keycaps
         )
         && !(assembly_3d.0)()
-        && layout_bundle.matrix_count == 0
-        && layout_bundle.matrix_setup.projection.is_none()
-        && !hide_for_layout_overlay
-        && !hide_for_controller_picker
         && let Some(snap) = store.accepted_snapshot()
     {
         let doc = store.resolved_document_or(&snap);

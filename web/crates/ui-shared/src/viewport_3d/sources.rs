@@ -93,9 +93,32 @@ thread_local! {
 }
 
 /// Drop the warm 3D projection payload and the parked WebGL2 renderer.
-fn release_warm_3d() {
+pub fn release_warm_3d() {
     crate::viewport_3d::clear_warm_projection_cache();
     boardstudio_web_host::renderer_host::clear_warm_pool();
+}
+
+/// Own warm 3D pool and projection cache release at the app-shell scope boundary
+/// so switching boards/projects or closing a project from any workspace (including
+/// Case and Parts) never leaves multi-MB meshes or a parked WebGL2 context behind.
+pub fn use_warm_3d_scope_lifetime(scope: Signal<Option<boardstudio_application::Scope>>) {
+    let previous = use_hook(|| Rc::new(RefCell::new(scope.peek().clone())));
+    use_effect(move || {
+        let current = scope.read().clone();
+        if *previous.borrow() != current {
+            *previous.borrow_mut() = current.clone();
+            release_warm_3d();
+            if current.is_none() {
+                // Child `MountedCanvas::use_drop` may park during this same unmount;
+                // flush once more on the next frame if no project reopened.
+                boardstudio_web_host::dom::request_frame(move || {
+                    if scope.try_peek().ok().is_none_or(|s| s.is_none()) {
+                        release_warm_3d();
+                    }
+                });
+            }
+        }
+    });
 }
 
 /// Called by every workspace root that shows the canonical Layout preview in 3D

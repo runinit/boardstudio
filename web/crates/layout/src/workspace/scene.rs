@@ -777,7 +777,10 @@ pub(crate) fn render_layout_canvas(
 
     let keep_3d = assembly_3d || morph.phase.keeps_3d_mounted();
     let bridge = stage_3d.filter(|_| keep_3d);
-    let stage = use_projected_rail(&input, stage_3d.filter(|_| assembly_3d));
+    let stage = use_projected_rail(
+        &input,
+        stage_3d.filter(|_| assembly_3d && morph.tween.is_none()),
+    );
     let rails = use_layout_rails(&input, stage);
     let assembly = use_layout_assembly(
         &input,
@@ -793,7 +796,7 @@ pub(crate) fn render_layout_canvas(
     );
 
     render_morphed_stage(
-        morph.nodes,
+        morph.view(),
         || {
             rsx! {
                 {render_layout_svg(&input, focused_keycaps_finding.clone(), rails.clone(), input.handlers)}

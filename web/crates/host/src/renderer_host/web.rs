@@ -941,6 +941,7 @@ fn stamp_scene(input: &JsValue, sequence: u64) -> Result<Object, JsValue> {
 
 thread_local! {
     static RENDERER_MODULE: RefCell<Option<Promise>> = const { RefCell::new(None) };
+    static RENDERER_MODULE_READY: RefCell<Option<JsValue>> = const { RefCell::new(None) };
 }
 
 /// Loaded renderer module namespace. Viewport code holds it opaquely;
@@ -960,13 +961,25 @@ impl RendererModule {
     }
 }
 
+/// Synchronously return the prewarmed renderer module when it has already loaded,
+/// avoiding a JS Promise microtask + Dioxus `spawn` round-trip on warm 3D mounts.
+pub fn cached_renderer_module() -> Option<RendererModule> {
+    RENDERER_MODULE_READY.with(|slot| slot.borrow().clone().map(RendererModule))
+}
+
 pub async fn renderer_module() -> Result<RendererModule, String> {
+    if let Some(module) = cached_renderer_module() {
+        return Ok(module);
+    }
     renderer_module_js().await.map(RendererModule)
 }
 
 /// Raw module namespace for `JsValue`-native consumers (model decoding);
 /// viewport code uses the opaque [`RendererModule`] instead.
 pub async fn renderer_module_js() -> Result<JsValue, String> {
+    if let Some(ready) = RENDERER_MODULE_READY.with(|slot| slot.borrow().clone()) {
+        return Ok(ready);
+    }
     let promise = RENDERER_MODULE.with(|slot| {
         let mut slot = slot.borrow_mut();
         if let Some(promise) = slot.as_ref() {
@@ -985,16 +998,23 @@ pub async fn renderer_module_js() -> Result<JsValue, String> {
         Ok::<_, String>(promise)
     })?;
     let result = JsFuture::from(promise.clone()).await.map_err(js_error);
-    if result.is_err() {
-        RENDERER_MODULE.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            if slot
-                .as_ref()
-                .is_some_and(|cached| Object::is(cached.as_ref(), promise.as_ref()))
-            {
-                slot.take();
-            }
-        });
+    match &result {
+        Ok(module) => {
+            RENDERER_MODULE_READY.with(|slot| {
+                *slot.borrow_mut() = Some(module.clone());
+            });
+        }
+        Err(_) => {
+            RENDERER_MODULE.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot
+                    .as_ref()
+                    .is_some_and(|cached| Object::is(cached.as_ref(), promise.as_ref()))
+                {
+                    slot.take();
+                }
+            });
+        }
     }
     result
 }
