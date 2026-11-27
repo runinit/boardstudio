@@ -109,19 +109,32 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         1.0
     };
     // KS-33 feet define the mounting plane; hotswap mounts opposite the footprint.
-    let mut courtyard = [-7.0, -7.0, 7.0, 7.0];
+    let mut courtyard = [-7.0_f64, -7.0, 7.0, 7.0];
     if hotswap {
-        let ow = if reversible {
-            p.number("outer_pad_width_front")
-                .max(p.number("outer_pad_width_back"))
-        } else if side == "F" {
+        let ow = if side == "F" {
             p.number("outer_pad_width_front")
         } else {
             p.number("outer_pad_width_back")
         };
-        // The pad center also shifts outward when the width exceeds 2.6 mm.
-        let hx = (8.05 + ow / 2.0 + 0.25 + ((ow - 2.6) / 2.0).max(0.0)).max(7.80);
-        courtyard = [-hx, -7.0, hx, 8.175];
+        // Outer pad center shifts outward from ±8.05 when width differs from 2.6 mm,
+        // placing its outer edge at 6.75 + ow; inner pad reaches ±7.55 (+0.25 = ±7.80).
+        let hx = (6.75 + ow + 0.25).max(7.0);
+        if side == "F" {
+            courtyard[0] = -7.80;
+            courtyard[2] = hx;
+        } else {
+            courtyard[0] = -hx;
+            courtyard[2] = 7.80;
+        }
+        courtyard[3] = 8.175;
+    }
+    if p.flag("solder") {
+        // Solder pad (2.1 mm at y = ±5.75) reaches ±6.80 mm (+0.25 mm = ±7.05 mm).
+        if solder_y_sign < 0.0 {
+            courtyard[1] = courtyard[1].min(-7.05);
+        } else {
+            courtyard[3] = courtyard[3].max(7.05);
+        }
     }
 
     let (model_cx, model_z, back) = (60.0, 3.25, side == "B");

@@ -64,12 +64,13 @@ fn body(p: &RenderContext<'_>) -> Result<Vec<Expr>> {
             ],
         ),
     ];
+    let courtyard_r = size.max(p.number("hole_drill")) / 2.0 + 0.25;
     for face in ["F.CrtYd", "B.CrtYd"] {
         items.push(form(
             "fp_circle",
             [
                 nums("center", &[0.0, 0.0]),
-                nums("end", &[size / 2.0 + 0.25, 0.0]),
+                nums("end", &[courtyard_r, 0.0]),
                 form("layer", [string(face)]),
                 form(
                     "stroke",

@@ -137,19 +137,25 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         3.4
     };
     let swapped = hotswap && p.flag("solder");
-    let mut courtyard = [-7.0, -7.0, 7.0, 7.0];
+    let mut courtyard = [-7.0_f64, -7.0, 7.0, 7.0];
     if hotswap {
-        let ow = if reversible {
-            p.number("outer_pad_width_front")
-                .max(p.number("outer_pad_width_back"))
-        } else if side == "F" {
-            p.number("outer_pad_width_front")
+        // Outer pad center shifts outward from ±8.275 when width differs from 2.6 mm,
+        // placing its outer edge at 6.975 + ow.
+        if reversible || side == "F" {
+            courtyard[0] = -(6.975 + p.number("outer_pad_width_front") + 0.25).max(7.0);
+        }
+        if reversible || side == "B" {
+            courtyard[2] = (6.975 + p.number("outer_pad_width_back") + 0.25).max(7.0);
+        }
+        courtyard[1] = courtyard[1].min(-8.45);
+    }
+    if p.flag("solder") {
+        // Solder pad "2" (2.032 mm circle at y = ±5.9) reaches ±6.916 mm (+0.25 mm = ±7.166 mm).
+        if swapped {
+            courtyard[3] = courtyard[3].max(7.166);
         } else {
-            p.number("outer_pad_width_back")
-        };
-        // The pad center also shifts outward when the width exceeds 2.6 mm.
-        let hx = 8.275 + ow / 2.0 + 0.25 + ((ow - 2.6) / 2.0).max(0.0);
-        courtyard = [-hx, -8.45, hx, 7.0];
+            courtyard[1] = courtyard[1].min(-7.166);
+        }
     }
 
     let model_rot = if side == "B" {
