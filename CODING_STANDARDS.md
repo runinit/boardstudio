@@ -92,6 +92,21 @@ file holds the judgement calls that no check can make.
   3D canvas `ResizeObserver` backing-buffer and camera viewport updates—never add a second wrapper
   `ResizeObserver` in UI crates that calls `fit()` and discards user orbit. Every new shared helper,
   prop, or CSS class must have a live production caller in the same change.
+- **Compose shared UI chrome and inspector primitives—never hand-roll per-workspace shells.**
+  Extract repeated toolbar, canvas, or inspector patterns into `web/crates/ui-shared` before
+  rolling UI changes across workspaces. Every editing workspace stage toolbar must compose
+  `ui_shared::stage_toolbar` (`render_stage_toolbar`, `use_stage_toolbar_state`,
+  `stage_view_shelf`, `stage_choice_shelf`); 2D canvases share `ReactiveSvgViewport`'s drafting
+  grid; and workspace inspectors compose typed `ui_shared::inspector_primitives` (`SectionHeading`,
+  `StatusBadge`, `KeyValueRow`, `ChoiceRow`, `FindingCard`, `CompactListRow`) alongside
+  `inspector_fields` instead of duplicating raw HTML/CSS class markup.
+- **Never read a `ReactiveSlot` in its owning component, and keep Dioxus hooks unconditional.**
+  `use_reactive_slot` bumps a version signal in `use_effect`, so reading `slot.current()` inside
+  the component that provides it (directly or through a helper hook) creates an infinite
+  re-render loop that freezes the browser main thread. Pass the owner's local value directly
+  instead, provide shared context bridges (`Viewport3dControlBridge`) above any hook that reads
+  them, and call all Dioxus hooks (`use_signal`, `use_callback`, `use_context`) before early
+  `Option` returns.
 
 ## Cargo & build performance
 
