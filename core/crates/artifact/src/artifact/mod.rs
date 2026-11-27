@@ -251,15 +251,12 @@ fn compile_job(job: &FootprintCompileJob) -> Result<CompiledFootprint, ArtifactE
             .as_ref()
             .and_then(|source| source.courtyard.as_ref())
             == Some(&crate::model::EnvelopeOrigin::Authored)
+            && job.definition.courtyard.len() >= 3
         {
             compiled.geometry.courtyard = job.definition.courtyard.clone();
-            compiled.diagnostics.retain(|diagnostic| {
-                !matches!(
-                    diagnostic.message.as_str(),
-                    footprint_geometry::COURTYARD_FALLBACK_BOUNDS
-                        | footprint_geometry::MISSING_COURTYARD_AND_BOUNDS
-                )
-            });
+            compiled
+                .diagnostics
+                .retain(|diagnostic| !footprint_geometry::is_courtyard_fallback_diagnostic(diagnostic));
         }
         return Ok(compiled);
     }

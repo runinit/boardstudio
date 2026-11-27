@@ -17,6 +17,14 @@ pub const MISSING_COURTYARD_AND_BOUNDS: &str =
 pub const COURTYARD_FALLBACK_BOUNDS: &str =
     "No closed courtyard was found; preview uses conservative physical bounds";
 
+pub fn is_courtyard_fallback_diagnostic(diagnostic: &ArtifactDiagnostic) -> bool {
+    diagnostic.kind == ArtifactDiagnosticKind::Approximation
+        && matches!(
+            diagnostic.message.as_str(),
+            COURTYARD_FALLBACK_BOUNDS | MISSING_COURTYARD_AND_BOUNDS
+        )
+}
+
 pub struct SourceGeometryProjection {
     pub pads: Vec<Pad>,
     pub courtyard: Vec<Vec2>,

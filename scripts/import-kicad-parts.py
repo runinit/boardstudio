@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 
 import artifact_driver
 from catalogue_json import dumps
@@ -41,6 +43,13 @@ def reviewed_courtyard(entry: dict) -> list[dict]:
             for value in point.values()
         ):
             raise ValueError(f"Invalid courtyard for {entry['id']}: point {index + 1} must have finite numeric x and y")
+    twice_area = sum(
+        courtyard[i]["x"] * courtyard[(i + 1) % len(courtyard)]["y"]
+        - courtyard[(i + 1) % len(courtyard)]["x"] * courtyard[i]["y"]
+        for i in range(len(courtyard))
+    )
+    if abs(twice_area) <= 1e-9:
+        raise ValueError(f"Invalid courtyard for {entry['id']}: polygon must have non-zero area")
     return courtyard
 
 
@@ -128,7 +137,16 @@ def main(argv: list[str]) -> int:
             print(f"Verified {len(parts)} imported parts")
         else:
             # All sources and conversions must succeed before publishing a catalogue.
-            output_path.write_bytes(output.encode("utf-8"))
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=output_path.parent, delete=False) as tmp:
+                    tmp_path = Path(tmp.name)
+                    tmp.write(output.encode("utf-8"))
+                os.replace(tmp_path, output_path)
+            except BaseException:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
             print(f"Imported {len(parts)} parts into {output_path}")
     except (ValueError, RuntimeError, OSError) as error:
         print(error, file=sys.stderr)
