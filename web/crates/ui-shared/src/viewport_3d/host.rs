@@ -177,6 +177,8 @@ struct ProjectionCache {
 }
 
 struct ProjectedScenePayload {
+    /// Renderer-side identity of this exact payload (`warm:<generation>`), so a
+    /// warm pooled renderer that already uploaded it can skip `setScene`.
     warm_scene_key: Option<String>,
     input: serde_json::Value,
     meshes: boardstudio_web_host::renderer_host::SceneMeshBuffers,
@@ -192,8 +194,9 @@ thread_local! {
     /// Single-slot warm scene payload cache paired with the warm WebGL2 host pool.
     /// Avoids re-serializing `board_packet` JSON and re-building mesh vectors on
     /// repeat 2D <-> 3D mounts of the same unchanged board scene.
-    static WARM_PROJECTION_CACHE: RefCell<Option<(String, Rc<ProjectedScenePayload>)>> =
+    static WARM_PROJECTION_CACHE: RefCell<Option<(WarmSceneKey, Rc<ProjectedScenePayload>)>> =
         const { RefCell::new(None) };
+    static WARM_PROJECTION_GENERATION: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Release any cached warm 3D scene projection payload.
@@ -201,6 +204,33 @@ pub fn clear_warm_projection_cache() {
     WARM_PROJECTION_CACHE.with(|slot| {
         slot.borrow_mut().take();
     });
+}
+
+/// The cached payload for `key`, or a fresh `project` result (cached under a
+/// new renderer scene key when `key` is cacheable).
+fn warm_projection(
+    key: Option<WarmSceneKey>,
+    project: impl FnOnce(Option<String>) -> Result<ProjectedScenePayload, String>,
+) -> Result<Rc<ProjectedScenePayload>, String> {
+    let Some(key) = key else {
+        return project(None).map(Rc::new);
+    };
+    let hit = WARM_PROJECTION_CACHE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(cached, _)| *cached == key)
+            .map(|(_, payload)| payload.clone())
+    });
+    if let Some(payload) = hit {
+        return Ok(payload);
+    }
+    let generation = WARM_PROJECTION_GENERATION.with(|next| {
+        next.set(next.get().wrapping_add(1));
+        next.get()
+    });
+    let payload = Rc::new(project(Some(format!("warm:{generation}")))?);
+    WARM_PROJECTION_CACHE.with(|slot| *slot.borrow_mut() = Some((key, payload.clone())));
+    Ok(payload)
 }
 
 #[derive(Clone)]
@@ -306,40 +336,26 @@ pub fn Viewport3D(
     let projection = if let Some(cached) = cached {
         cached
     } else {
-        let candidate_key = warm_scene_key(
+        let key = warm_scene_key(
             &source,
-            view.identity.2,
+            view.identity,
             &theme,
             matching_model_rows,
             keycaps_preview.as_ref(),
         );
-        let warm_payload = candidate_key.as_deref().and_then(|key| {
-            WARM_PROJECTION_CACHE.with(|slot| {
-                slot.borrow()
-                    .as_ref()
-                    .filter(|(cached_key, _)| cached_key == key)
-                    .map(|(_, payload)| payload.clone())
-            })
-        });
         let projected = owner.next(view.identity).and_then(|identity| {
-            if let Some(payload) = warm_payload {
-                Ok(RendererSceneProjection { identity, payload })
-            } else {
-                let projection = project_source(
+            let payload = warm_projection(key, |warm_scene_key| {
+                project_source(
                     &source,
-                    identity,
+                    &identity,
                     &theme,
                     matching_preview.map(Rc::as_ref),
                     matching_model_rows,
                     keycaps_preview.as_ref(),
-                )?;
-                if let Some(key) = projection.payload.warm_scene_key.clone() {
-                    WARM_PROJECTION_CACHE.with(|slot| {
-                        *slot.borrow_mut() = Some((key, projection.payload.clone()));
-                    });
-                }
-                Ok(projection)
-            }
+                    warm_scene_key,
+                )
+            })?;
+            Ok(RendererSceneProjection { identity, payload })
         });
         let projection = match projected {
             Ok(projection) => Rc::new(projection),
@@ -1300,8 +1316,27 @@ mod host_tests {
         assert_eq!(bridge.pick_at_client(150.0, 150.0), None);
     }
 
+    fn procedural(
+        scope: &Scope,
+        document: std::sync::Arc<boardstudio_model::model::ProjectDoc>,
+        scene: std::sync::Arc<boardstudio_model::model::SceneDelta>,
+    ) -> ViewportSource {
+        ViewportSource::ProceduralLayout(Rc::new(ProceduralLayoutSnapshot {
+            scope: scope.clone(),
+            snapshot_token: SnapshotToken(5),
+            revision: 3,
+            document,
+            scene,
+            contours: Vec::new(),
+            thickness: 1.6,
+        }))
+    }
+
     #[test]
-    fn warm_scene_key_and_projection_cache_hit_and_clear() {
+    fn warm_projection_reuses_payloads_only_for_identical_scene_inputs() {
+        use boardstudio_model::model::{ProjectDoc, Readiness, SceneDelta};
+        use std::sync::Arc;
+
         let scope = Scope {
             session_epoch: boardstudio_application::SessionEpoch(1),
             scope_epoch: 2,
@@ -1309,44 +1344,93 @@ mod host_tests {
             board_id: "board-a".to_owned(),
             instance_id: None,
         };
-        let procedural = ViewportSource::ProceduralLayout(Rc::new(ProceduralLayoutSnapshot {
-            scope: scope.clone(),
-            snapshot_token: SnapshotToken(5),
+        let identity = (&scope, SnapshotToken(5), 3);
+        let document = Arc::new(ProjectDoc::empty("doc-1", "Test"));
+        let scene = Arc::new(SceneDelta {
+            module_scenes: Vec::new(),
             revision: 3,
-            document: std::sync::Arc::new(boardstudio_model::model::ProjectDoc::empty(
-                "doc-1", "Test",
-            )),
-            scene: std::sync::Arc::new(boardstudio_model::model::SceneDelta {
-                module_scenes: Vec::new(),
-                revision: 3,
-                transaction_id: String::new(),
-                changed_ids: Vec::new(),
-                transforms: Vec::new(),
-                matrix_scenes: Vec::new(),
-                contours: Vec::new(),
-                board_contours: Vec::new(),
-                board_readiness: Vec::new(),
-                board_outline_scenes: Vec::new(),
-                finding_markers: Vec::new(),
-                findings: Vec::new(),
-                readiness: boardstudio_model::model::Readiness {
-                    layout: true,
-                    outline: true,
-                    pcb: true,
-                    case_ready: false,
-                },
-            }),
+            transaction_id: String::new(),
+            changed_ids: Vec::new(),
+            transforms: Vec::new(),
+            matrix_scenes: Vec::new(),
             contours: Vec::new(),
-            thickness: 1.6,
-        }));
-        let key_dark = warm_scene_key(&procedural, 3, "dark", None, None);
-        let key_dark_repeat = warm_scene_key(&procedural, 3, "dark", None, None);
-        let key_light = warm_scene_key(&procedural, 3, "light", None, None);
-        let key_rev4 = warm_scene_key(&procedural, 4, "dark", None, None);
-        assert_eq!(key_dark, key_dark_repeat);
-        assert!(key_dark.is_some());
-        assert_ne!(key_dark, key_light);
-        assert_ne!(key_dark, key_rev4);
+            board_contours: Vec::new(),
+            board_readiness: Vec::new(),
+            board_outline_scenes: Vec::new(),
+            finding_markers: Vec::new(),
+            findings: Vec::new(),
+            readiness: Readiness {
+                layout: true,
+                outline: true,
+                pcb: true,
+                case_ready: false,
+            },
+        });
+        let keycaps = |generation, revision| KeycapsCadPreview {
+            generation,
+            scope: scope.clone(),
+            token: SnapshotToken(5),
+            revision,
+            specs: Vec::new(),
+            bodies: Vec::new(),
+        };
+        let base = procedural(&scope, document.clone(), scene.clone());
+        let key = |source: &ViewportSource, theme, keycaps: Option<&KeycapsCadPreview>| {
+            warm_scene_key(source, identity, theme, None, keycaps)
+        };
+        let projected = std::cell::Cell::new(0);
+        let fetch = |key| {
+            warm_projection(key, |warm_scene_key| {
+                projected.set(projected.get() + 1);
+                Ok(ProjectedScenePayload {
+                    warm_scene_key,
+                    input: serde_json::json!({}),
+                    meshes: Default::default(),
+                    layers: Vec::new(),
+                })
+            })
+            .expect("payload")
+        };
+
+        clear_warm_projection_cache();
+        let first = fetch(key(&base, "dark", None));
+        assert!(first.warm_scene_key.is_some());
+        // A rebuilt snapshot over the same accepted document and scene still hits.
+        let same = procedural(&scope, document.clone(), scene.clone());
+        assert!(Rc::ptr_eq(&first, &fetch(key(&same, "dark", None))));
+        assert_eq!(projected.get(), 1);
+
+        let edited_document = Arc::new(ProjectDoc::empty("doc-1", "Test"));
+        let edited_scene = Arc::new((*scene).clone());
+        let current_keycaps = keycaps(9, 3);
+        for (label, changed) in [
+            ("theme", key(&base, "light", None)),
+            (
+                "document",
+                key(
+                    &procedural(&scope, edited_document.clone(), scene.clone()),
+                    "dark",
+                    None,
+                ),
+            ),
+            (
+                "scene",
+                key(
+                    &procedural(&scope, document.clone(), edited_scene.clone()),
+                    "dark",
+                    None,
+                ),
+            ),
+            ("keycaps", key(&base, "dark", Some(&current_keycaps))),
+        ] {
+            assert!(changed.is_some(), "{label}");
+            assert!(changed != key(&base, "dark", None), "{label}");
+        }
+        assert!(
+            key(&base, "dark", Some(&current_keycaps)) != key(&base, "dark", Some(&keycaps(10, 3)))
+        );
+        // Mismatched keycaps bypass the cache so `project_source` reports them.
+        assert!(key(&base, "dark", Some(&keycaps(9, 4))).is_none());
 
         let case_source = ViewportSource::Case(CaseViewerSource {
             scene: None,
@@ -1360,31 +1444,46 @@ mod host_tests {
             gesture_message: None,
             selected_reference: None,
         });
-        assert_eq!(warm_scene_key(&case_source, 3, "dark", None, None), None);
+        assert!(key(&case_source, "dark", None).is_none());
 
-        let key = key_dark.expect("procedural key");
-        let payload = Rc::new(ProjectedScenePayload {
-            warm_scene_key: Some(key.clone()),
-            input: serde_json::json!({ "kind": "assembly" }),
-            meshes: boardstudio_web_host::renderer_host::SceneMeshBuffers {
-                bodies: Vec::new(),
-                models: Vec::new(),
-            },
-            layers: vec![("pcb".to_owned(), "PCB".to_owned())],
-        });
-        WARM_PROJECTION_CACHE.with(|slot| {
-            *slot.borrow_mut() = Some((key.clone(), payload.clone()));
-        });
-        let cached = WARM_PROJECTION_CACHE.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .filter(|(cached_key, _)| cached_key == &key)
-                .map(|(_, value)| value.clone())
-        });
-        assert!(cached.is_some_and(|hit| Rc::ptr_eq(&hit, &payload)));
-
+        // A changed input replaces the single slot under a new renderer scene key.
+        let light = fetch(key(&base, "light", None));
+        assert_ne!(light.warm_scene_key, first.warm_scene_key);
+        assert!(!Rc::ptr_eq(&first, &fetch(key(&base, "dark", None))));
+        let projections = projected.get();
         clear_warm_projection_cache();
-        let after_clear = WARM_PROJECTION_CACHE.with(|slot| slot.borrow().is_some());
-        assert!(!after_clear);
+        fetch(key(&base, "dark", None));
+        assert_eq!(projected.get(), projections + 1);
+        clear_warm_projection_cache();
+    }
+
+    #[test]
+    fn warm_model_identity_tracks_redelivered_meshes_and_placement() {
+        use boardstudio_web_runtime::model_delivery::{DeliveredModel, ValidatedMesh};
+
+        let mesh = || {
+            Rc::new(ValidatedMesh {
+                positions: Rc::from([0.0_f32; 9].as_slice()),
+                normals: Rc::from([0.0_f32; 9].as_slice()),
+                colors: None,
+                step_bounds: None,
+                vendor_step: None,
+            })
+        };
+        let rows = |mesh: &Rc<ValidatedMesh>, matrix| ModelDeliveryRows {
+            delivered: vec![DeliveredModel {
+                id: "U1".to_owned(),
+                mesh: mesh.clone(),
+                matrix,
+            }],
+            ..ModelDeliveryRows::default()
+        };
+        let (first, redelivered) = (mesh(), mesh());
+        let identity = warm_models(Some(&rows(&first, None)));
+        assert!(identity == warm_models(Some(&rows(&first, None))));
+        // Same vertex count, new delivery.
+        assert!(identity != warm_models(Some(&rows(&redelivered, None))));
+        assert!(identity != warm_models(Some(&rows(&first, Some([1.0; 16])))));
+        assert!(identity != warm_models(None));
     }
 }

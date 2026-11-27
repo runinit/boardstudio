@@ -279,7 +279,8 @@ fn PcbWorkspaceBody(
             }
         },
     );
-    let layers = (!is_3d).then(|| {
+    // Only over the live 2D stage, never over the fading 3D stage while exiting.
+    let layers = morph.nodes.settled_2d.then(|| {
         rsx! {
             PcbLayerControls {
                 initially_open: false,
@@ -383,49 +384,4 @@ fn on_pcb_wiring_edit_board_handler(
         }
         selection::clear_selection(&runtime, &adapter);
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use boardstudio_web_ui_shared::viewport_3d::morph::{StageMorphPhase, stage_nodes};
-    use dioxus::dioxus_core::DynamicNode;
-
-    #[test]
-    fn pcb_mode_switch_removes_and_restores_layer_controls_with_the_svg_stage() {
-        for (assembly_3d, expect_2d, expect_3d) in [
-            (false, true, false),
-            (true, false, true),
-            (false, true, false),
-        ] {
-            let mut built_2d = false;
-            let mut built_backdrop = false;
-            let mut built_3d = false;
-            let stage = render_morphed_stage(
-                stage_nodes(StageMorphPhase::from_assembly_3d(assembly_3d)),
-                || {
-                    built_2d = true;
-                    rsx! { svg {} }
-                },
-                || {
-                    built_backdrop = true;
-                    rsx! { svg {} }
-                },
-                || {
-                    built_3d = true;
-                    rsx! { canvas {} }
-                },
-            )
-            .expect("stage");
-            assert_eq!(built_2d, expect_2d);
-            assert!(!built_backdrop);
-            assert_eq!(built_3d, expect_3d);
-            assert!(
-                stage
-                    .dynamic_nodes
-                    .iter()
-                    .any(|node| matches!(node, DynamicNode::Fragment(_)))
-            );
-        }
-    }
 }

@@ -5,7 +5,10 @@
 use boardstudio_web_runtime::layout_viewer_source::LayoutPreviewSnapshot;
 use boardstudio_web_runtime::runtime::{KeycapsCadPreview, KeycapsPreviewInput, Runtime};
 use dioxus::prelude::*;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 pub struct KeycapsCadPreviewState {
     pub preview: Option<KeycapsCadPreview>,
@@ -89,6 +92,12 @@ thread_local! {
     static LAYOUT_PREVIEW_RETAINERS: Cell<usize> = const { Cell::new(0) };
 }
 
+/// Drop the warm 3D projection payload and the parked WebGL2 renderer.
+fn release_warm_3d() {
+    crate::viewport_3d::clear_warm_projection_cache();
+    boardstudio_web_host::renderer_host::clear_warm_pool();
+}
+
 /// Called by every workspace root that shows the canonical Layout preview in 3D
 /// (Layout, PCB, Keymap, Keycaps). While one is mounted, a same-board preview stays
 /// warm across its 2D <-> 3D toggles; a board/project switch retires it at once, and
@@ -115,12 +124,22 @@ pub fn use_layout_preview_retention(runtime: Rc<Runtime>) {
             boardstudio_web_host::dom::request_frame(move || {
                 if LAYOUT_PREVIEW_RETAINERS.with(Cell::get) == 0 {
                     runtime.reconcile_layout_source_request(None);
-                    crate::viewport_3d::clear_warm_projection_cache();
+                    release_warm_3d();
                 }
             });
         }
     });
+    let retained_scope = use_hook(|| Rc::new(RefCell::new(runtime.scope())));
     use_effect(use_reactive((&key,), move |(key,)| {
+        // A board/project switch or close retires the cached payload and the parked
+        // renderer still holding the old board's meshes. Same-scope edits only
+        // replace the single cache slot (and the parked renderer's next `setScene`
+        // replaces its meshes); clearing on them would also evict the entry a
+        // mounted 3D view just projected, so its next 2D <-> 3D toggle re-projects.
+        let scope = key.as_ref().map(|(scope, _)| scope.clone());
+        if retained_scope.replace(scope.clone()) != scope {
+            release_warm_3d();
+        }
         runtime.reconcile_layout_source_request(key.as_ref().map(|(scope, token)| (scope, *token)));
     }));
 }

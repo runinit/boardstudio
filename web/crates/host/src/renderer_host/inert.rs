@@ -28,17 +28,6 @@ impl RendererPageHost {
         Err("3D renderer is unavailable in this build".into())
     }
 
-    pub fn mount_with_meshes(
-        _module: &RendererModule,
-        _element: crate::dom::Element,
-        _input: serde_json::Value,
-        _meshes: Option<&SceneMeshBuffers>,
-        _sequence: u64,
-        _status: Status,
-    ) -> Result<Self, String> {
-        Err("3D renderer is unavailable in this build".into())
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn acquire_pooled_with_meshes(
         _module: &RendererModule,
@@ -58,13 +47,12 @@ impl RendererPageHost {
         Err("3D renderer is unavailable in this build".into())
     }
 
-    pub fn submit_scene_with_meshes(
-        &self,
-        _input: serde_json::Value,
-        _meshes: Option<&SceneMeshBuffers>,
-        _sequence: u64,
-    ) -> Result<bool, String> {
-        Err("3D renderer is unavailable in this build".into())
+    pub fn set_canvas_attributes(&self, _attrs: CanvasAttributes<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn scene_key(&self) -> Option<String> {
+        None
     }
 
     pub fn submit_scene_with_meshes_keyed(

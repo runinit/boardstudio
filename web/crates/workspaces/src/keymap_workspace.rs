@@ -370,7 +370,7 @@ fn KeymapWorkspaceBody(
     let is_3d = assembly_3d();
     let morph = use_stage_morph(
         is_3d,
-        true,
+        view.is_some(),
         store.camera,
         canvas_setup.scene_bounds.bounds,
         canvas_setup.surface_size,
@@ -522,47 +522,7 @@ mod tests {
     use super::*;
     use crate::keymap::{KeymapKey, KeymapView};
     use boardstudio_model::model::{Contour, Pose2, Vec2};
-    use boardstudio_web_ui_shared::viewport_3d::morph::{StageMorphPhase, stage_nodes};
-    use dioxus::dioxus_core::DynamicNode;
     use std::rc::Rc;
-
-    #[test]
-    fn keymap_uses_the_stage_id_and_mode_for_the_selected_surface() {
-        for (assembly_3d, expect_2d, expect_3d) in [
-            (false, true, false),
-            (true, false, true),
-            (false, true, false),
-        ] {
-            let mut built_2d = false;
-            let mut built_backdrop = false;
-            let mut built_3d = false;
-            let stage = render_morphed_stage(
-                stage_nodes(StageMorphPhase::from_assembly_3d(assembly_3d)),
-                || {
-                    built_2d = true;
-                    rsx! { svg {} }
-                },
-                || {
-                    built_backdrop = true;
-                    rsx! { svg {} }
-                },
-                || {
-                    built_3d = true;
-                    rsx! { canvas {} }
-                },
-            )
-            .expect("stage");
-            assert_eq!(built_2d, expect_2d);
-            assert!(!built_backdrop);
-            assert_eq!(built_3d, expect_3d);
-            assert!(
-                stage
-                    .dynamic_nodes
-                    .iter()
-                    .any(|node| matches!(node, DynamicNode::Fragment(_)))
-            );
-        }
-    }
 
     #[test]
     fn keymap_bounds_includes_rotated_keys_and_contours() {

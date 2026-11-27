@@ -521,6 +521,20 @@ impl Renderer {
         Ok(())
     }
 
+    /// Forget the previous mount's transient view (display state, focus, handles,
+    /// and camera placement) so a warm pooled renderer reattached to a new view
+    /// measures and frames its scene as a freshly constructed one would. Uploaded
+    /// scene objects and their bounds are kept for warm reuse; `fit` re-measures
+    /// them and the next accepted scene replaces them.
+    #[wasm_bindgen(js_name = resetView)]
+    pub fn reset_view(&mut self) {
+        self.state = DisplayState::default();
+        self.focused_ids.clear();
+        self.handles.clear();
+        self.camera_placed = false;
+        self.apply_state();
+    }
+
     fn projected_bounds(&self, predicate: impl Fn(&RenderObject) -> bool) -> (Vec3, Vec3) {
         bounds_of(
             self.objects

@@ -182,6 +182,19 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         (props.morph_tween, morph),
     );
     use_renderer_updates(&props, transient(), mounted(), &interaction, submitted);
+    use_effect(use_reactive((&props.canvas_context, &mounted()), {
+        let interaction = interaction.clone();
+        move |(context, mounted)| {
+            if !mounted {
+                return;
+            }
+            if let Some(host) = interaction.host.borrow().as_ref()
+                && let Err(error) = host.set_canvas_attributes(canvas_attributes(context))
+            {
+                interaction.fail(error);
+            }
+        }
+    }));
     use_morph_controller(
         props.morph_tween,
         mounted(),
@@ -255,6 +268,13 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
                     onwheel: interaction.bind_wheel(ViewportInteraction::wheel),
                 }
         }
+    }
+}
+
+fn canvas_attributes(context: ViewerCanvasContext) -> CanvasAttributes<'static> {
+    CanvasAttributes {
+        accessible_name: context.accessible_name(),
+        case_viewer: context == ViewerCanvasContext::Case,
     }
 }
 
@@ -407,10 +427,7 @@ fn use_renderer_mount(
                 RendererPageHost::acquire_pooled_with_meshes(
                     &module,
                     element,
-                    CanvasAttributes {
-                        accessible_name: canvas_context.accessible_name(),
-                        case_viewer: canvas_context == ViewerCanvasContext::Case,
-                    },
+                    canvas_attributes(canvas_context),
                     projection.payload.input.clone(),
                     Some(&projection.payload.meshes),
                     identity.renderer_sequence,
@@ -500,7 +517,11 @@ fn use_renderer_updates(
                 let result = (|| {
                     if submitted.get() < identity.renderer_sequence {
                         submitted.set(identity.renderer_sequence);
-                        if host.submit_scene_with_meshes_keyed(
+                        let key = &projection.payload.warm_scene_key;
+                        if key.is_some() && host.scene_key() == *key {
+                            // The renderer already holds this exact warm payload.
+                            *interaction.applied.borrow_mut() = Some(identity.clone());
+                        } else if host.submit_scene_with_meshes_keyed(
                             projection.payload.input.clone(),
                             Some(&projection.payload.meshes),
                             identity.renderer_sequence,
@@ -614,7 +635,6 @@ fn use_morph_controller(
             }
             schedule_morph_step(
                 interaction.clone(),
-                host,
                 tween,
                 (from, crate::dom::now_ms()),
                 token,
@@ -626,7 +646,6 @@ fn use_morph_controller(
 
 fn schedule_morph_step(
     interaction: Rc<ViewportInteraction>,
-    host: Rc<RendererPageHost>,
     tween: crate::viewport_3d::camera::CameraMorphTween,
     (from, start_ms): (crate::viewport_3d::camera::MorphCameraPose, f64),
     token: u64,
@@ -651,6 +670,11 @@ fn schedule_morph_step(
         let elapsed = (crate::dom::now_ms() - start_ms).max(0.0);
         let t = (elapsed / tween.duration_ms).clamp(0.0, 1.0) as f32;
         let pose = interpolate_camera_pose(from, tween.to, t);
+        // Read the live host slot each frame: the view may have parked its host
+        // (and another view re-acquired the pooled canvas) since the last frame.
+        let Some(host) = interaction.host.borrow().clone() else {
+            return release();
+        };
         if host.view(&encode_renderer_pose_command(pose)).is_err() {
             return release();
         }
@@ -658,14 +682,7 @@ fn schedule_morph_step(
             morph.first_frame(tween.id);
         }
         if t < 1.0 {
-            schedule_morph_step(
-                interaction,
-                host,
-                tween,
-                (from, start_ms),
-                token,
-                (morph, false),
-            );
+            schedule_morph_step(interaction, tween, (from, start_ms), token, (morph, false));
         } else {
             if let Some(bridge) = &interaction.bridge {
                 bridge.bump_camera_revision();

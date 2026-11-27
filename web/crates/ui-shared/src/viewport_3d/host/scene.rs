@@ -6,14 +6,18 @@ use crate::viewport_3d::geometry::{
 use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
 use serde_json::{Value, json};
 
+/// Project `source` into a renderer payload. The payload is independent of the
+/// renderer sequence (`stamp_scene` stamps `revision` and `board.revision` at
+/// submit time), so a warm cached payload can be resubmitted under any identity.
 pub(super) fn project_source(
     source: &ViewportSource,
-    identity: ViewerIdentity,
+    identity: &ViewerIdentity,
     theme: &str,
     preview: Option<&NativePreviewSnapshot>,
     model_rows: Option<&ModelDeliveryRows>,
     keycaps_preview: Option<&KeycapsCadPreview>,
-) -> Result<RendererSceneProjection, String> {
+    warm_scene_key: Option<String>,
+) -> Result<ProjectedScenePayload, String> {
     let mut bodies: Vec<SceneMeshEntry> = Vec::new();
     let mut layers = vec![("pcb".to_owned(), "PCB".to_owned())];
     let mut stack = &[][..];
@@ -126,85 +130,146 @@ pub(super) fn project_source(
     };
     let models = model_entries(&mut bodies, &mut layers, model_rows, layout_document);
     if !matches!(source, ViewportSource::Parts(..)) {
-        append_keycap_bodies(&mut bodies, &mut layers, keycaps_preview, &identity)?;
+        append_keycap_bodies(&mut bodies, &mut layers, keycaps_preview, identity)?;
     }
     let input = json!({
-        "revision": identity.renderer_sequence,
+        "revision": 0,
         "kind": "assembly",
         "theme": theme,
         "view": "assembled",
         "keepCamera": true,
         "selectedLayer": selected_layer,
         "hidden": [],
-        "board": board_packet(identity.renderer_sequence, thickness, contours, pcb),
+        "board": board_packet(0, thickness, contours, pcb),
         "reference": reference.map(reference_packet),
         "mechanicalStack": stack,
         "moduleBodies": module_bodies
     });
-    let warm_scene_key = warm_scene_key(
-        source,
-        identity.revision,
-        theme,
-        model_rows,
-        keycaps_preview,
-    );
-    Ok(RendererSceneProjection {
-        identity,
-        payload: Rc::new(ProjectedScenePayload {
-            warm_scene_key,
-            input,
-            meshes: SceneMeshBuffers { bodies, models },
-            layers,
-        }),
+    Ok(ProjectedScenePayload {
+        warm_scene_key,
+        input,
+        meshes: SceneMeshBuffers { bodies, models },
+        layers,
     })
 }
 
-/// Deterministic value-based cache key identifying the exact uploaded 3D scene
-/// for warm WebGL2 host reuse across 2D <-> 3D toggles. Returns `None` for
-/// interactive Case/Parts sources so they always submit fresh scenes.
+/// Pointer identity of a shared allocation. Holding the `Weak` keeps the
+/// allocation's address reserved, so a later allocation can never reuse it (no
+/// ABA) while the scene contents it identifies stay owned by the runtime.
+#[derive(Clone)]
+pub(super) struct SameRc<T>(Weak<T>);
+
+impl<T> PartialEq for SameRc<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SameArc<T>(std::sync::Weak<T>);
+
+impl<T> PartialEq for SameArc<T> {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Every input `project_source` reads for a warm-cacheable source. Two equal
+/// keys project identical payloads, so a cached payload can stand in for a
+/// fresh projection.
+#[derive(Clone, PartialEq)]
+pub(super) struct WarmSceneKey {
+    source: WarmSource,
+    theme: String,
+    /// `(generation, scope, token, revision)` of the keycap bodies appended.
+    keycaps: Option<(u64, Scope, SnapshotToken, u64)>,
+}
+
+/// A delivered model's id, mesh identity (a re-delivered STEP/normals/colors
+/// mesh is a new allocation even at the same vertex count) and placement.
+pub(super) type WarmModel = (
+    String,
+    SameRc<boardstudio_web_runtime::model_delivery::ValidatedMesh>,
+    Option<[f64; 16]>,
+);
+
+pub(super) fn warm_models(model_rows: Option<&ModelDeliveryRows>) -> Vec<WarmModel> {
+    model_rows
+        .into_iter()
+        .flat_map(|rows| &rows.delivered)
+        .map(|model| {
+            (
+                model.id.clone(),
+                SameRc(Rc::downgrade(&model.mesh)),
+                model.matrix,
+            )
+        })
+        .collect()
+}
+
+#[derive(Clone, PartialEq)]
+enum WarmSource {
+    Layout {
+        preview: SameRc<LayoutPreviewSnapshot>,
+        models: Vec<WarmModel>,
+    },
+    Procedural {
+        scope: Scope,
+        token: SnapshotToken,
+        revision: u64,
+        // Matches `ProceduralLayoutSnapshot::PartialEq`; its contours and
+        // thickness derive from this document and scene.
+        document: SameArc<boardstudio_model::model::ProjectDoc>,
+        scene: SameArc<boardstudio_model::model::SceneDelta>,
+    },
+}
+
+/// The warm cache key for `source`, or `None` when the projection must not be
+/// cached: interactive Case/Parts sources, and keycap bodies that do not match
+/// `identity` (so `project_source` still reports that mismatch).
 pub(super) fn warm_scene_key(
     source: &ViewportSource,
-    revision: u64,
+    identity: (&Scope, SnapshotToken, u64),
     theme: &str,
     model_rows: Option<&ModelDeliveryRows>,
     keycaps_preview: Option<&KeycapsCadPreview>,
-) -> Option<String> {
-    use std::fmt::Write as _;
-
-    match source {
-        ViewportSource::Layout(preview) => {
-            let mut key = format!(
-                "layout:{}:{}:{}:{}:{}:{}:{}:{}:{}:{theme}",
-                preview.owner.scope.session_epoch.0,
-                preview.owner.scope.document_id,
-                preview.owner.scope.scope_epoch,
-                preview.owner.scope.board_id,
-                preview.owner.scope.instance_id.as_deref().unwrap_or(""),
-                preview.owner.snapshot_token.0,
-                preview.owner.source_generation,
-                preview.document.revision,
-                keycaps_preview.map_or(0, |k| k.generation),
-            );
-            if let Some(rows) = model_rows {
-                let _ = write!(&mut key, ":m{}", rows.delivered.len());
-                for model in &rows.delivered {
-                    let _ = write!(&mut key, ",{}={}", model.id, model.mesh.positions.len());
-                }
-            }
-            Some(key)
+) -> Option<WarmSceneKey> {
+    let (scope, token, revision) = identity;
+    let source = match source {
+        ViewportSource::Layout(preview) => WarmSource::Layout {
+            preview: SameRc(Rc::downgrade(preview)),
+            models: warm_models(model_rows),
+        },
+        ViewportSource::ProceduralLayout(procedural) => WarmSource::Procedural {
+            scope: procedural.scope.clone(),
+            token: procedural.snapshot_token,
+            revision: procedural.revision,
+            document: SameArc(std::sync::Arc::downgrade(&procedural.document)),
+            scene: SameArc(std::sync::Arc::downgrade(&procedural.scene)),
+        },
+        ViewportSource::Case(_) | ViewportSource::Parts(_, _) => return None,
+    };
+    let keycaps = match keycaps_preview {
+        Some(keycaps)
+            if keycaps.scope != *scope
+                || keycaps.token != token
+                || keycaps.revision != revision =>
+        {
+            return None;
         }
-        ViewportSource::ProceduralLayout(procedural) => Some(format!(
-            "procedural:{}:{}:{}:{}:{}:{}:{}:{theme}",
-            procedural.scope.session_epoch.0,
-            procedural.scope.document_id,
-            procedural.scope.scope_epoch,
-            procedural.scope.board_id,
-            procedural.scope.instance_id.as_deref().unwrap_or(""),
-            procedural.snapshot_token.0,
-            revision,
+        Some(keycaps) => Some((
+            keycaps.generation,
+            keycaps.scope.clone(),
+            keycaps.token,
+            keycaps.revision,
         )),
-        ViewportSource::Case(_) | ViewportSource::Parts(_, _) => None,
-    }
+        None => None,
+    };
+    Some(WarmSceneKey {
+        source,
+        theme: theme.to_owned(),
+        keycaps,
+    })
 }
 
 pub(super) fn js_obj(

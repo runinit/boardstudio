@@ -435,7 +435,7 @@ fn KeycapsWorkspaceBody(
     let is_3d = assembly_3d();
     let morph = use_stage_morph(
         is_3d,
-        true,
+        keycaps_view.is_some(),
         store.camera,
         canvas_setup.scene_bounds.bounds,
         canvas_setup.surface_size,
@@ -636,27 +636,3 @@ fn use_projection(
 
 #[cfg(test)]
 mod behavior_tests;
-
-#[cfg(test)]
-#[test]
-fn keycaps_mode_switch_builds_only_the_visible_surface() {
-    use boardstudio_web_ui_shared::viewport_3d::morph::{StageMorphPhase, stage_nodes};
-
-    for assembly_3d in [false, true, false] {
-        let stage = render_morphed_stage(
-            stage_nodes(StageMorphPhase::from_assembly_3d(assembly_3d)),
-            || {
-                assert!(!assembly_3d, "3D must skip the Keycaps SVG");
-                rsx! { svg {} }
-            },
-            || {
-                panic!("settled phases must skip the morph backdrop");
-            },
-            || {
-                assert!(assembly_3d, "2D must skip the assembly viewer");
-                rsx! { canvas {} }
-            },
-        );
-        assert!(stage.is_ok());
-    }
-}

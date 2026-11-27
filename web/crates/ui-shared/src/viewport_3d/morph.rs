@@ -157,6 +157,13 @@ pub fn board_midplane_z(document: &ProjectDoc, board_id: &str) -> f32 {
         * 0.5
 }
 
+fn stage_3d_css_size() -> Option<(f64, f64)> {
+    let stage = crate::dom::get_element_by_id("stage-3d")?;
+    let (_, _, width, height) = crate::dom::client_rect(&stage)?;
+    (width.is_finite() && height.is_finite() && width > 1.0 && height > 1.0)
+        .then_some((width, height))
+}
+
 #[derive(Clone)]
 pub struct StageMorphHandle {
     pub phase: StageMorphPhase,
@@ -199,7 +206,13 @@ pub fn use_stage_morph(
             return;
         }
         let view_rect = camera_view_rect(live_bounds.get(), &store_camera.peek());
-        let viewport_css = *surface_size.peek();
+        let viewport_css = if assembly_3d {
+            *surface_size.peek()
+        } else {
+            // The 2D surface size goes stale while 3D is shown (entered directly in
+            // `Settled3D`, or resized in 3D); the exit pose frames the live 3D stage.
+            stage_3d_css_size().unwrap_or(*surface_size.peek())
+        };
         let top_down = top_down_pose_from_view_rect(
             view_rect,
             viewport_css,
@@ -328,6 +341,9 @@ pub fn render_morphed_stage(
                     "data-stage-mode": "3d",
                     "data-morph-canvas": presentation.canvas_hidden.then_some("hidden"),
                     "data-morph-exit": presentation.exiting.then_some("true"),
+                    // Hidden or leaving: no focus, keyboard camera control or AT output.
+                    "inert": presentation.inert.then_some("true"),
+                    "aria-hidden": presentation.inert.then_some("true"),
                     style: if presentation.inert {
                         "position:relative;z-index:1;pointer-events:none"
                     } else {
