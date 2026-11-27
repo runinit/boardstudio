@@ -331,21 +331,24 @@ fn layout_part_for_pick(
     reference: &str,
 ) -> Option<String> {
     let accepted = model.accepted.as_ref()?;
+    let resolved = || boardstudio_application::resolved_document(&accepted.document);
     let Some(preview) = runtime.layout_preview() else {
-        return procedural_part_for_pick(&accepted.document, &model.active_board_id, reference);
+        return procedural_part_for_pick(&resolved(), &model.active_board_id, reference);
     };
     if model.active_board_id != preview.owner.scope.board_id
         || model.active_instance_id != preview.owner.scope.instance_id
     {
         return None;
     }
-    preview.part_for_current_pick(
-        accepted,
-        &preview.owner.scope,
-        preview.owner.source_generation,
-        reference,
-        None,
-    )
+    preview
+        .part_for_current_pick(
+            accepted,
+            &preview.owner.scope,
+            preview.owner.source_generation,
+            reference,
+            None,
+        )
+        .or_else(|| procedural_part_for_pick(&resolved(), &model.active_board_id, reference))
 }
 
 #[derive(Clone, Copy)]

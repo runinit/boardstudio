@@ -392,7 +392,7 @@ pub(crate) fn authored_board_preview_request(
     PrepareExportRequest {
         snapshot_token: request_token,
         expected_revision: document.revision,
-        document: document.clone(),
+        document: boardstudio_application::resolved_document(document).into_owned(),
         target: ExportTarget::Board {
             board_id: board_id.to_owned(),
         },

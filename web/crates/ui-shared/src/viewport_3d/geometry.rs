@@ -1,9 +1,14 @@
+#[cfg(test)]
+use boardstudio_model::model::SceneDelta;
 use boardstudio_model::model::{
-    BoardReference, Contour, KeycapSpec, PartKind, PcbPreview, ProjectDoc, SceneDelta, Side, Vec2,
+    BoardReference, Contour, KeycapSpec, PartKind, PcbPreview, ProjectDoc, Side, Transform, Vec2,
 };
 use boardstudio_web_host::renderer_host::SceneMeshEntry;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 pub(super) fn board_packet(
     revision: u64,
@@ -290,14 +295,34 @@ fn push_tapered_prism(
 /// procedural prisms to vendor models does not flash a different palette.
 const CANONICAL_MODEL_COLOR: &str = "#b3bac4";
 
-/// Build fast synchronous procedural 3D meshes (switches, keycaps, and parts)
-/// directly from `ProjectDoc` + `SceneDelta` so frame 0 renders immediately
-/// without waiting on `preview_pcb` or vendor `.wrl`/`.step` decoding.
-pub(super) fn procedural_layout_bodies(
+#[cfg(test)]
+fn procedural_layout_bodies(
     document: &ProjectDoc,
     scene: &SceneDelta,
     board_id: &str,
     thickness: f64,
+) -> Vec<SceneMeshEntry> {
+    let empty = BTreeSet::new();
+    procedural_layout_bodies_filtered(
+        document,
+        Some(&scene.transforms),
+        board_id,
+        thickness,
+        &empty,
+        &empty,
+    )
+}
+
+/// Build procedural 3D bodies/keycaps for visible parts on `board_id`, skipping
+/// component housings whose `part.reference` already has a delivered 3D model
+/// and switch keycaps whose `part.id` already has a generated CAD keycap.
+pub(super) fn procedural_layout_bodies_filtered(
+    document: &ProjectDoc,
+    scene_transforms: Option<&[Transform]>,
+    board_id: &str,
+    thickness: f64,
+    skip_component_refs: &BTreeSet<&str>,
+    skip_keycap_part_ids: &BTreeSet<&str>,
 ) -> Vec<SceneMeshEntry> {
     let visible = boardstudio_web_ui_model::tree::board_visible_parts(document, board_id);
     let definitions: BTreeMap<_, _> = document
@@ -305,9 +330,9 @@ pub(super) fn procedural_layout_bodies(
         .iter()
         .map(|def| (def.id.as_str(), def))
         .collect();
-    let transforms: BTreeMap<_, _> = scene
-        .transforms
-        .iter()
+    let transforms: BTreeMap<_, _> = scene_transforms
+        .into_iter()
+        .flatten()
         .map(|t| (t.id.as_str(), t.pose))
         .collect();
     let reference = enabled_board_reference(document, board_id).map(|reference| {
@@ -357,31 +382,35 @@ pub(super) fn procedural_layout_bodies(
         };
         if definition.kind == PartKind::Switch {
             // Housing and keycap share the part id: picking either selects the switch part.
-            let cap = part
-                .keycap
-                .or(definition.keycap)
-                .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
-            entries.push(entry(
-                part,
-                prism(
-                    placement,
-                    (14.0, 14.0),
-                    (13.2, 13.2),
-                    (z_base, z_base + dir * 3.2),
-                ),
-            ));
-            let bw = (cap.x as f32 - 0.9).max(6.0);
-            let bd = (cap.y as f32 - 0.9).max(6.0);
-            entries.push(entry(
-                part,
-                prism(
-                    placement,
-                    (bw, bd),
-                    ((bw - 3.6).max(4.0), (bd - 3.6).max(4.0)),
-                    (z_base + dir * 3.2, z_base + dir * 9.0),
-                ),
-            ));
-        } else {
+            if !skip_component_refs.contains(part.reference.as_str()) {
+                entries.push(entry(
+                    part,
+                    prism(
+                        placement,
+                        (14.0, 14.0),
+                        (13.2, 13.2),
+                        (z_base, z_base + dir * 3.2),
+                    ),
+                ));
+            }
+            if !skip_keycap_part_ids.contains(part.id.as_str()) {
+                let cap = part
+                    .keycap
+                    .or(definition.keycap)
+                    .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
+                let bw = (cap.x as f32 - 0.9).max(6.0);
+                let bd = (cap.y as f32 - 0.9).max(6.0);
+                entries.push(entry(
+                    part,
+                    prism(
+                        placement,
+                        (bw, bd),
+                        ((bw - 3.6).max(4.0), (bd - 3.6).max(4.0)),
+                        (z_base + dir * 3.2, z_base + dir * 9.0),
+                    ),
+                ));
+            }
+        } else if !skip_component_refs.contains(part.reference.as_str()) {
             let (min_x, max_x, min_y, max_y) = definition.courtyard.iter().fold(
                 (
                     f64::INFINITY,
@@ -795,5 +824,44 @@ mod tests {
             ..reference
         });
         assert_eq!(enabled_board_reference(&duplicate, "board-1"), None);
+    }
+
+    #[test]
+    fn filtered_procedural_bodies_skip_delivered_models_and_cad_keycaps() {
+        use boardstudio_web_runtime::test_support::TestDoc;
+
+        let doc = TestDoc::new("proc")
+            .board("board-1", &["sw1"])
+            .part("sw1", 0.0, 0.0)
+            .build();
+        let ref_name = doc.parts[0].reference.as_str();
+        let empty = BTreeSet::new();
+        let model_delivered = BTreeSet::from([ref_name]);
+        let keycap_ready = BTreeSet::from(["sw1"]);
+
+        assert_eq!(
+            procedural_layout_bodies_filtered(&doc, None, "board-1", 1.6, &empty, &empty).len(),
+            2,
+            "missing model + missing CAD keycap -> housing and keycap"
+        );
+        assert_eq!(
+            procedural_layout_bodies_filtered(&doc, None, "board-1", 1.6, &model_delivered, &empty)
+                .len(),
+            1,
+            "delivered switch model keeps procedural keycap until CAD keycap arrives"
+        );
+        assert_eq!(
+            procedural_layout_bodies_filtered(
+                &doc,
+                None,
+                "board-1",
+                1.6,
+                &model_delivered,
+                &keycap_ready,
+            )
+            .len(),
+            0,
+            "delivered switch model + CAD keycap emits zero fallback prisms"
+        );
     }
 }

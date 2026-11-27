@@ -1,10 +1,12 @@
 use super::*;
 use crate::viewport_3d::geometry::{
     board_packet, enabled_board_reference, keycap_style, layout_module_bodies,
-    procedural_layout_bodies, reference_packet, transformed_module_mesh, transformed_module_points,
+    procedural_layout_bodies_filtered, reference_packet, transformed_module_mesh,
+    transformed_module_points,
 };
 use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// Project `source` into a renderer payload. The payload is independent of the
 /// renderer sequence (`stamp_scene` stamps `revision` and `board.revision` at
@@ -75,6 +77,33 @@ pub(super) fn project_source(
                 .as_ref()
                 .filter(|reference| reference.enabled);
             selected_layer = "pcb";
+            let resolved = boardstudio_application::resolved_document(&preview.document);
+            let delivered_ids: BTreeSet<&str> = model_rows
+                .into_iter()
+                .flat_map(|rows| rows.delivered.iter())
+                .filter(|model| model.matrix.is_none())
+                .map(|model| model.id.as_str())
+                .collect();
+            let delivered_refs: BTreeSet<&str> = preview
+                .preview
+                .models
+                .iter()
+                .filter(|model| delivered_ids.contains(model.id.as_str()))
+                .map(|model| model.reference.as_str())
+                .collect();
+            let cad_keycap_parts: BTreeSet<&str> = keycaps_preview
+                .into_iter()
+                .flat_map(|keycaps| keycaps.bodies.iter())
+                .filter_map(|body| body.id.strip_prefix("keycap:"))
+                .collect();
+            bodies.extend(procedural_layout_bodies_filtered(
+                &resolved,
+                None,
+                &identity.scope.board_id,
+                preview.preview.thickness,
+                &delivered_refs,
+                &cad_keycap_parts,
+            ));
             module_bodies = layout_module_bodies(
                 &preview.module_scenes,
                 &preview.document,
@@ -98,11 +127,19 @@ pub(super) fn project_source(
             selected_layer = "pcb";
             // Same board-local -> world placement the canonical preview captures.
             reference = enabled_board_reference(&procedural.document, &identity.scope.board_id);
-            bodies.extend(procedural_layout_bodies(
+            let empty_refs = BTreeSet::new();
+            let cad_keycap_parts: BTreeSet<&str> = keycaps_preview
+                .into_iter()
+                .flat_map(|keycaps| keycaps.bodies.iter())
+                .filter_map(|body| body.id.strip_prefix("keycap:"))
+                .collect();
+            bodies.extend(procedural_layout_bodies_filtered(
                 &procedural.document,
-                &procedural.scene,
+                Some(&procedural.scene.transforms),
                 &identity.scope.board_id,
                 procedural.thickness,
+                &empty_refs,
+                &cad_keycap_parts,
             ));
             module_bodies = layout_module_bodies(
                 &procedural.scene.module_scenes,

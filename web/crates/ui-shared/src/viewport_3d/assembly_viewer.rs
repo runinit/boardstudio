@@ -110,18 +110,18 @@ fn cached_procedural_snapshot(
     cache: &RefCell<Option<Rc<ProceduralLayoutSnapshot>>>,
     scope: Scope,
     accepted: &AcceptedSnapshot,
+    resolved_document: &std::sync::Arc<boardstudio_model::model::ProjectDoc>,
 ) -> Option<Rc<ProceduralLayoutSnapshot>> {
     if let Some(cached) = cache.borrow().as_ref().filter(|cached| {
         cached.scope == scope
             && cached.snapshot_token == accepted.token
             && cached.revision == accepted.document.revision
-            && std::sync::Arc::ptr_eq(&cached.document, &accepted.document)
+            && std::sync::Arc::ptr_eq(&cached.document, resolved_document)
             && std::sync::Arc::ptr_eq(&cached.scene, &accepted.scene)
     }) {
         return Some(cached.clone());
     }
-    let board = accepted
-        .document
+    let board = resolved_document
         .boards
         .iter()
         .find(|board| board.id == scope.board_id)?;
@@ -137,7 +137,7 @@ fn cached_procedural_snapshot(
         scope,
         snapshot_token: accepted.token,
         revision: accepted.document.revision,
-        document: accepted.document.clone(),
+        document: resolved_document.clone(),
         scene: accepted.scene.clone(),
         contours,
     });
@@ -164,6 +164,7 @@ pub fn AssemblyViewer3d(
     #[props(default)] on_first_frame: Option<EventHandler<u64>>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
+    let store = boardstudio_web_ui_model::try_use_app_store();
     let selection = use_context::<SelectionAdapter>();
     let theme = use_context::<ResolvedAppearance>().0;
 
@@ -189,7 +190,15 @@ pub fn AssemblyViewer3d(
             .scope()
             .zip(model.accepted.as_ref())
             .and_then(|(scope, accepted)| {
-                cached_procedural_snapshot(&procedural_cache, scope, accepted)
+                let resolved = store
+                    .map(|store| store.resolved_document_or(accepted))
+                    .unwrap_or_else(|| {
+                        std::sync::Arc::new(
+                            boardstudio_application::resolved_document(&accepted.document)
+                                .into_owned(),
+                        )
+                    });
+                cached_procedural_snapshot(&procedural_cache, scope, accepted, &resolved)
             })
     } else {
         procedural_cache.borrow_mut().take();
@@ -237,11 +246,8 @@ pub fn AssemblyViewer3d(
                                    reference: &str|
              -> Option<String> {
                 let Some(preview) = preview.as_ref() else {
-                    return procedural_part_for_pick(
-                        &accepted.document,
-                        &event_scope.board_id,
-                        reference,
-                    );
+                    let resolved = boardstudio_application::resolved_document(&accepted.document);
+                    return procedural_part_for_pick(&resolved, &event_scope.board_id, reference);
                 };
                 let body_ids = keycaps_preview
                     .as_ref()
@@ -265,13 +271,19 @@ pub fn AssemblyViewer3d(
                         specs: &keycaps.specs,
                         body_ids: &body_ids,
                     });
-                preview.part_for_current_pick(
-                    accepted,
-                    &preview.owner.scope,
-                    preview.owner.source_generation,
-                    reference,
-                    pick_source.as_ref(),
-                )
+                preview
+                    .part_for_current_pick(
+                        accepted,
+                        &preview.owner.scope,
+                        preview.owner.source_generation,
+                        reference,
+                        pick_source.as_ref(),
+                    )
+                    .or_else(|| {
+                        let resolved =
+                            boardstudio_application::resolved_document(&accepted.document);
+                        procedural_part_for_pick(&resolved, &event_scope.board_id, reference)
+                    })
             };
             match event.kind {
                 ViewerSignalKind::StageClicked {
@@ -522,8 +534,12 @@ mod tests {
             scene: empty_scene(1),
         };
         let cache = RefCell::new(None);
-        let first = cached_procedural_snapshot(&cache, scope.clone(), &accepted).unwrap();
-        let again = cached_procedural_snapshot(&cache, scope.clone(), &accepted).unwrap();
+        let first =
+            cached_procedural_snapshot(&cache, scope.clone(), &accepted, &accepted.document)
+                .unwrap();
+        let again =
+            cached_procedural_snapshot(&cache, scope.clone(), &accepted, &accepted.document)
+                .unwrap();
         assert!(
             Rc::ptr_eq(&first, &again),
             "re-renders reuse one projection source"
@@ -534,7 +550,8 @@ mod tests {
             scene: empty_scene(2),
             ..accepted.clone()
         };
-        let next = cached_procedural_snapshot(&cache, scope.clone(), &edited).unwrap();
+        let next =
+            cached_procedural_snapshot(&cache, scope.clone(), &edited, &edited.document).unwrap();
         assert!(!Rc::ptr_eq(&first, &next));
         assert_eq!(next.snapshot_token, SnapshotToken(5));
 
@@ -542,6 +559,8 @@ mod tests {
             board_id: "missing".into(),
             ..scope
         };
-        assert!(cached_procedural_snapshot(&cache, other_board, &edited).is_none());
+        assert!(
+            cached_procedural_snapshot(&cache, other_board, &edited, &edited.document).is_none()
+        );
     }
 }
