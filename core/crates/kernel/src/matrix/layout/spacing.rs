@@ -438,7 +438,8 @@ pub(super) fn envelope_deficit(
 }
 
 /// Board-space x extents of one independent part at its evaluated pose: its
-/// courtyard, or its keycap size, or its bare pose when neither is available.
+/// effective courtyard (authored polygon, or inferred body/pad bounds), or its
+/// bare pose when neither is available.
 pub fn part_extents_at(
     pose: &Pose2,
     side: Side,

@@ -1,6 +1,6 @@
 use crate::model::{
     ArtifactDiagnostic, ArtifactDiagnosticKind, CompiledFootprint, CourtyardSource,
-    FootprintGeometry, PadShape, PartDefinition, PartKind, Side, Vec2,
+    FootprintGeometry, PadShape, PartDefinition, Side, Vec2,
 };
 use std::collections::BTreeSet;
 
@@ -42,20 +42,7 @@ pub(super) fn courtyard_warning(
     definition: &PartDefinition,
     source: CourtyardSource,
 ) -> Option<String> {
-    if source == CourtyardSource::Authored || definition.kind == PartKind::Utility {
-        return None;
-    }
-    Some(if source == CourtyardSource::Inferred {
-        format!(
-            "Footprint {} has no authored courtyard; an approximate rectangle was inferred",
-            definition.id
-        )
-    } else {
-        format!(
-            "Footprint {} has no courtyard; exports omit its courtyard keep-out",
-            definition.id
-        )
-    })
+    boardstudio_model::courtyard::courtyard_warning(definition, source)
 }
 
 pub(super) fn authored_geometry(
@@ -88,7 +75,10 @@ pub(super) fn authored_geometry(
     // Authored definitions without a closed courtyard polygon use the shared
     // inferred rectangle so 3D previews, Parts samples, and KiCad exports
     // never hard-fail on bare footprints.
-    geometry.courtyard = definition.effective_courtyard(None).points.into_owned();
+    let effective = definition.effective_courtyard(None);
+    if effective.source != CourtyardSource::Authored {
+        geometry.courtyard = effective.points.into_owned();
+    }
     Ok(geometry)
 }
 
@@ -382,7 +372,7 @@ mod tests {
     #[test]
     fn switch_without_courtyard_never_shrinks_to_its_pads() {
         let mut switch = definition();
-        switch.kind = PartKind::Switch;
+        switch.kind = boardstudio_model::model::PartKind::Switch;
         switch.courtyard.clear();
         let courtyard = compile_authored(&switch, Side::Front)
             .unwrap()

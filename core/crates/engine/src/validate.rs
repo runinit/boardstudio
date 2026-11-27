@@ -1,6 +1,6 @@
 use crate::model::{
-    CaseBody, CaseKind, CourtyardSource, Finding, FindingMarker, HardwareOutput, MatrixScene,
-    MountKind, PartKind, ProjectDoc, ResolvedModule, Scope, Severity,
+    CaseBody, CaseKind, Finding, FindingMarker, HardwareOutput, MatrixScene, MountKind, ProjectDoc,
+    ResolvedModule, Scope, Severity,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -227,21 +227,10 @@ impl<'a> Validator<'a> {
                 .collect();
             if def.generator.is_none()
                 && def.kicad_source.is_none()
-                && def.kind != PartKind::Utility
                 && def.courtyard.len() < 3
                 && !fabricated.is_empty()
+                && let Some(message) = def.effective_courtyard(None).warning(def)
             {
-                let message = if def.effective_courtyard(None).source == CourtyardSource::Missing {
-                    format!(
-                        "Footprint {} has no courtyard; exports omit its courtyard keep-out",
-                        def.id
-                    )
-                } else {
-                    format!(
-                        "Footprint {} has no authored courtyard; an approximate rectangle was inferred",
-                        def.id
-                    )
-                };
                 findings.push(Finding {
                     id: format!("definition:{}:courtyard-inferred", def.id),
                     severity: Severity::Warning,

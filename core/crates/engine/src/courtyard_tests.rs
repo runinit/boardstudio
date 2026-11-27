@@ -120,3 +120,48 @@ fn visual_only_parts_do_not_warn_about_courtyards() {
             .any(|finding| finding.id.ends_with("courtyard-inferred"))
     );
 }
+
+#[test]
+fn inferred_switch_courtyard_does_not_raise_blocking_body_overhang_error() {
+    let mut doc = ProjectDoc::empty("tight-switch", "Tight Switch");
+    doc.boards.push(
+        from_value(json!({
+            "id": "pcb", "name": "PCB", "outlineIds": ["edge"], "partIds": ["k1"],
+            "netIds": [], "thickness": 1.6
+        }))
+        .unwrap(),
+    );
+    // 14 x 14 mm outline around a switch with an 18 x 18 mm keycap and no authored courtyard.
+    doc.outline.push(
+        from_value(json!({
+            "kind": "rect", "id": "edge", "center": {"x": 50, "y": 50},
+            "size": {"x": 14, "y": 14}, "radius": 0, "operation": "add"
+        }))
+        .unwrap(),
+    );
+    doc.definitions.push(
+        from_value(json!({
+            "id": "bare-switch", "name": "Bare Switch", "kind": "switch", "courtyard": [],
+            "keycap": {"x": 18, "y": 18},
+            "pads": [{"id": "1", "number": "1", "shape": "rect",
+                "at": {"x": 0, "y": 0}, "size": {"x": 2, "y": 2}}]
+        }))
+        .unwrap(),
+    );
+    doc.parts.push(
+        from_value(json!({
+            "id": "k1", "definitionId": "bare-switch", "reference": "K1",
+            "pose": {"at": {"x": 50, "y": 50}, "rotation": 0}, "side": "front"
+        }))
+        .unwrap(),
+    );
+    let scene = CoreEngine::new().open(doc).unwrap().scene;
+    assert!(
+        !scene
+            .findings
+            .iter()
+            .any(|finding| finding.severity == Severity::Error),
+        "inferred courtyard should not trigger blocking body-overhang errors: {:?}",
+        scene.findings
+    );
+}

@@ -27,6 +27,31 @@ impl ResolvedCourtyard<'_> {
         source: CourtyardSource::Missing,
         points: Cow::Borrowed(&[]),
     };
+
+    /// Non-blocking warning for an authored footprint whose courtyard is not
+    /// authored; utilities never carry a keep-out.
+    pub fn warning(&self, definition: &PartDefinition) -> Option<String> {
+        courtyard_warning(definition, self.source)
+    }
+}
+
+/// Non-blocking warning for an authored footprint whose courtyard is not
+/// authored; utilities never carry a keep-out.
+pub fn courtyard_warning(definition: &PartDefinition, source: CourtyardSource) -> Option<String> {
+    if source == CourtyardSource::Authored || definition.kind == PartKind::Utility {
+        return None;
+    }
+    Some(if source == CourtyardSource::Inferred {
+        format!(
+            "Footprint {} has no authored courtyard; an approximate rectangle was inferred",
+            definition.id
+        )
+    } else {
+        format!(
+            "Footprint {} has no courtyard; exports omit its courtyard keep-out",
+            definition.id
+        )
+    })
 }
 
 /// Axis-aligned `(min_x, min_y, max_x, max_y)`.
@@ -93,7 +118,14 @@ impl PartDefinition {
             })
             .fold(None, |acc, rect| union(acc, Some(rect)));
         match union(body, pads) {
-            Some((min_x, min_y, max_x, max_y)) if max_x > min_x && max_y > min_y => {
+            Some((min_x, min_y, max_x, max_y))
+                if min_x.is_finite()
+                    && min_y.is_finite()
+                    && max_x.is_finite()
+                    && max_y.is_finite()
+                    && max_x > min_x
+                    && max_y > min_y =>
+            {
                 ResolvedCourtyard {
                     source: CourtyardSource::Inferred,
                     points: Cow::Owned(vec![
@@ -110,8 +142,8 @@ impl PartDefinition {
 }
 
 impl Part {
-    /// Model-only assembly members carry `visualOnly: true` and never reach
-    /// fabrication, so courtyard warnings skip them.
+    /// Model-only assembly members carry `visualOnly: true` and are not
+    /// fabricated components, so courtyard warnings skip them.
     pub fn is_visual_only(&self) -> bool {
         self.properties
             .as_ref()

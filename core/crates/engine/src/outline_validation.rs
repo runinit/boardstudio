@@ -436,7 +436,9 @@ pub(crate) fn validate(
                     Severity::Error,
                 );
             }
-            if missing(&body, &material, 0.0, &mut clipper) {
+            if effective.source == CourtyardSource::Authored
+                && missing(&body, &material, 0.0, &mut clipper)
+            {
                 let permitted = part
                     .outline
                     .as_ref()

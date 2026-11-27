@@ -168,3 +168,44 @@ fn visual_only_reads_the_part_property() {
     assert!(!part(serde_json::json!({"visualOnly": "true"})).is_visual_only());
     assert!(!part(serde_json::json!({})).is_visual_only());
 }
+
+#[test]
+fn effective_courtyard_handles_degenerate_and_non_finite_inputs() {
+    let one_pad = serde_json::json!([pad((0.0, 0.0), (2.0, 2.0), None)]);
+    // 1–2 point authored courtyard falls back to inferred.
+    let two_pts = definition("passive", &[(0.0, 0.0), (1.0, 0.0)], one_pad);
+    let resolved = two_pts.effective_courtyard(None);
+    assert_eq!(resolved.source, CourtyardSource::Inferred);
+    assert_rect(&resolved, &rect(-1.25, -1.25, 1.25, 1.25), "2-pt fallback");
+
+    // Negative / non-finite pad sizes and non-finite rotation are skipped.
+    let mut bad_pads = definition(
+        "passive",
+        &[],
+        serde_json::json!([pad((0.0, 0.0), (-2.0, 2.0), None)]),
+    );
+    bad_pads.pads[0].rotation = Some(f64::NAN);
+    assert_eq!(
+        bad_pads.effective_courtyard(None).source,
+        CourtyardSource::Missing
+    );
+
+    // Overflowing pad coordinates do not produce infinite corners.
+    let overflow = definition(
+        "passive",
+        &[],
+        serde_json::json!([pad((1.5e308, 0.0), (1e308, 2.0), None)]),
+    );
+    assert_eq!(
+        overflow.effective_courtyard(None).source,
+        CourtyardSource::Missing
+    );
+
+    // Negative switch keycap falls back to 14 mm housing.
+    let sw = definition("switch", &[], serde_json::json!([]));
+    assert_rect(
+        &sw.effective_courtyard(Some(Vec2 { x: -18.0, y: 18.0 })),
+        &rect(-7.0, -7.0, 7.0, 7.0),
+        "negative switch keycap falls back to 14 mm housing",
+    );
+}
