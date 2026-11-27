@@ -278,9 +278,7 @@ fn safe_model_path(path: &str) -> bool {
 
 fn courtyard_forms(points: &[Vec2], scope: &str, back: bool) -> Result<Vec<String>, ArtifactError> {
     if points.len() < 3 {
-        return Err(validation(format!(
-            "Footprint {scope} needs a courtyard polygon"
-        )));
+        return Ok(Vec::new());
     }
     let layer = if back { "B.CrtYd" } else { "F.CrtYd" };
     (0..points.len()).map(|index| {

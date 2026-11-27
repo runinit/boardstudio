@@ -651,7 +651,7 @@ fn use_morph_controller(
             schedule_morph_step(
                 interaction.clone(),
                 tween,
-                (from, crate::dom::now_ms()),
+                (from, None),
                 token,
                 (morph, true),
             );
@@ -662,7 +662,7 @@ fn use_morph_controller(
 fn schedule_morph_step(
     interaction: Rc<ViewportInteraction>,
     tween: crate::viewport_3d::camera::CameraMorphTween,
-    (from, start_ms): (crate::viewport_3d::camera::MorphCameraPose, f64),
+    (from, start_ms): (crate::viewport_3d::camera::MorphCameraPose, Option<f64>),
     token: u64,
     (morph, first_frame_pending): (MorphCallbacks, bool),
 ) {
@@ -682,7 +682,16 @@ fn schedule_morph_step(
         if interaction.morph_token.get() != token {
             return release();
         }
-        let elapsed = (crate::dom::now_ms() - start_ms).max(0.0);
+        // Anchor the tween clock on the first rendered rAF (`t = 0.0`) so entry
+        // crossfades while 2D and 3D are pixel-aligned top-down instead of jumping
+        // partway down the curve after mount/paint latency.
+        let now = crate::dom::now_ms();
+        let origin_ms = start_ms.unwrap_or(now);
+        let elapsed = if first_frame_pending {
+            0.0
+        } else {
+            (now - origin_ms).max(0.0)
+        };
         let t = (elapsed / tween.duration_ms).clamp(0.0, 1.0) as f32;
         let pose = interpolate_camera_pose(from, tween.to, t);
         // Read the live host slot each frame: the view may have parked its host
@@ -697,7 +706,13 @@ fn schedule_morph_step(
             morph.first_frame(tween.id);
         }
         if t < 1.0 {
-            schedule_morph_step(interaction, tween, (from, start_ms), token, (morph, false));
+            schedule_morph_step(
+                interaction,
+                tween,
+                (from, Some(origin_ms)),
+                token,
+                (morph, false),
+            );
         } else {
             if let Some(bridge) = &interaction.bridge {
                 bridge.bump_camera_revision();

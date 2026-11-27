@@ -43,19 +43,109 @@ pub(super) fn authored_geometry(
         pad.net_id = None;
     }
     validate_geometry(definition, &geometry)?;
+    // Infer a fallback courtyard when an authored definition has no closed
+    // courtyard polygon (from pads -> keycap -> traces/vias) so 3D previews,
+    // Parts samples, and KiCad exports never hard-fail on bare footprints.
+    if geometry.courtyard.len() < 3 {
+        geometry.courtyard = infer_courtyard(definition, &geometry);
+    }
     Ok(geometry)
+}
+
+const INFERRED_COURTYARD_MARGIN: f64 = 0.25;
+
+fn infer_courtyard(definition: &PartDefinition, geometry: &FootprintGeometry) -> Vec<Vec2> {
+    if let Some(rect) = bounds_rect(pad_corners(&geometry.pads), INFERRED_COURTYARD_MARGIN) {
+        return rect;
+    }
+    if let Some(keycap) = definition.keycap
+        && keycap.x.is_finite()
+        && keycap.y.is_finite()
+        && keycap.x > 0.0
+        && keycap.y > 0.0
+    {
+        let hx = keycap.x * 0.5;
+        let hy = keycap.y * 0.5;
+        return vec![
+            Vec2 { x: -hx, y: -hy },
+            Vec2 { x: hx, y: -hy },
+            Vec2 { x: hx, y: hy },
+            Vec2 { x: -hx, y: hy },
+        ];
+    }
+    let mut copper = Vec::new();
+    for trace in &geometry.traces {
+        let half = trace.width * 0.5;
+        for pt in [trace.start, trace.end] {
+            copper.push(Vec2 {
+                x: pt.x - half,
+                y: pt.y - half,
+            });
+            copper.push(Vec2 {
+                x: pt.x + half,
+                y: pt.y + half,
+            });
+        }
+    }
+    for via in &geometry.vias {
+        let half = via.size * 0.5;
+        copper.push(Vec2 {
+            x: via.at.x - half,
+            y: via.at.y - half,
+        });
+        copper.push(Vec2 {
+            x: via.at.x + half,
+            y: via.at.y + half,
+        });
+    }
+    bounds_rect(copper, INFERRED_COURTYARD_MARGIN).unwrap_or_default()
+}
+
+fn pad_corners(pads: &[crate::model::Pad]) -> Vec<Vec2> {
+    let mut corners = Vec::with_capacity(pads.len() * 4);
+    for pad in pads {
+        let hx = pad.size.x * 0.5;
+        let hy = pad.size.y * 0.5;
+        let angle = pad.rotation.unwrap_or(0.0).to_radians();
+        let (sin, cos) = angle.sin_cos();
+        for (dx, dy) in [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)] {
+            corners.push(Vec2 {
+                x: pad.at.x + dx * cos - dy * sin,
+                y: pad.at.y + dx * sin + dy * cos,
+            });
+        }
+    }
+    corners
+}
+
+fn bounds_rect(points: Vec<Vec2>, margin: f64) -> Option<Vec<Vec2>> {
+    let mut iter = points.into_iter().filter(|point| finite_point(*point));
+    let first = iter.next()?;
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.x, first.x, first.y, first.y);
+    for point in iter {
+        min_x = min_x.min(point.x);
+        max_x = max_x.max(point.x);
+        min_y = min_y.min(point.y);
+        max_y = max_y.max(point.y);
+    }
+    min_x -= margin;
+    max_x += margin;
+    min_y -= margin;
+    max_y += margin;
+    ((max_x - min_x) > 0.0 && (max_y - min_y) > 0.0).then(|| {
+        vec![
+            Vec2 { x: min_x, y: min_y },
+            Vec2 { x: max_x, y: min_y },
+            Vec2 { x: max_x, y: max_y },
+            Vec2 { x: min_x, y: max_y },
+        ]
+    })
 }
 
 pub fn validate_geometry(
     definition: &PartDefinition,
     geometry: &FootprintGeometry,
 ) -> Result<(), String> {
-    if geometry.courtyard.len() < 3 {
-        return Err(format!(
-            "Footprint {} needs a courtyard polygon",
-            definition.id
-        ));
-    }
     if geometry.courtyard.iter().any(|point| !finite_point(*point)) {
         return Err(format!("Invalid courtyard coordinate: {}", definition.id));
     }
@@ -139,16 +229,29 @@ pub fn preview_svg(geometry: &FootprintGeometry) -> Result<String, String> {
         });
     }
 
-    let min_x = points.iter().map(|point| point.x).fold(0.0_f64, f64::min) - 1.0;
-    let max_x = points.iter().map(|point| point.x).fold(0.0_f64, f64::max) + 1.0;
-    let min_y = points.iter().map(|point| point.y).fold(0.0_f64, f64::min) - 1.0;
-    let max_y = points.iter().map(|point| point.y).fold(0.0_f64, f64::max) + 1.0;
-    let courtyard = geometry
-        .courtyard
-        .iter()
-        .map(|point| format!("{},{}", number(point.x), number(-point.y)))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let (min_x, max_x, min_y, max_y) = if points.is_empty() {
+        (-5.0, 5.0, -5.0, 5.0)
+    } else {
+        (
+            points.iter().map(|point| point.x).fold(0.0_f64, f64::min) - 1.0,
+            points.iter().map(|point| point.x).fold(0.0_f64, f64::max) + 1.0,
+            points.iter().map(|point| point.y).fold(0.0_f64, f64::min) - 1.0,
+            points.iter().map(|point| point.y).fold(0.0_f64, f64::max) + 1.0,
+        )
+    };
+    let courtyard = if geometry.courtyard.len() >= 3 {
+        let poly = geometry
+            .courtyard
+            .iter()
+            .map(|point| format!("{},{}", number(point.x), number(-point.y)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "<polygon points=\"{poly}\" fill=\"none\" stroke=\"#527d76\" stroke-width=\"0.2\"/>"
+        )
+    } else {
+        String::new()
+    };
     let pads = geometry.pads.iter().map(|pad| {
         let x = pad.at.x - pad.size.x / 2.0;
         let y = -pad.at.y - pad.size.y / 2.0;
@@ -172,19 +275,17 @@ pub fn preview_svg(geometry: &FootprintGeometry) -> Result<String, String> {
         number(via.at.x), number(-via.at.y), number(via.size / 2.0)
     )).collect::<String>();
     Ok(format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\" role=\"img\" aria-label=\"Footprint preview\"><polygon points=\"{}\" fill=\"none\" stroke=\"#527d76\" stroke-width=\"0.2\"/>{traces}{vias}{pads}</svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\" role=\"img\" aria-label=\"Footprint preview\">{courtyard}{traces}{vias}{pads}</svg>",
         number(min_x),
         number(-max_y),
         number(max_x - min_x),
         number(max_y - min_y),
-        courtyard
     ))
 }
 
 fn validate_geometry_for_preview(geometry: &FootprintGeometry) -> Result<(), String> {
-    if geometry.courtyard.len() < 3 || geometry.courtyard.iter().any(|point| !finite_point(*point))
-    {
-        return Err("Footprint preview needs a finite courtyard polygon".into());
+    if geometry.courtyard.iter().any(|point| !finite_point(*point)) {
+        return Err("Footprint preview contains non-finite courtyard coordinates".into());
     }
     if geometry.pads.iter().any(|pad| {
         !finite_point(pad.at) || !finite_point(pad.size) || pad.size.x <= 0.0 || pad.size.y <= 0.0
@@ -275,5 +376,37 @@ mod tests {
         definition.pads[0].net_id = Some("row".into());
         let with_net = compile_authored(&definition, Side::Front).unwrap().geometry;
         assert_eq!(without_net, with_net);
+    }
+
+    #[test]
+    fn missing_courtyard_infers_from_pads_then_keycap_and_allows_bare_parts() {
+        let mut from_pads = definition();
+        from_pads.courtyard.clear();
+        let compiled_pads = compile_authored(&from_pads, Side::Front).unwrap();
+        assert_eq!(compiled_pads.geometry.courtyard.len(), 4);
+        assert!(compiled_pads.preview_svg.is_some());
+
+        let mut from_keycap = definition();
+        from_keycap.courtyard.clear();
+        from_keycap.pads.clear();
+        from_keycap.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+        let compiled_keycap = compile_authored(&from_keycap, Side::Front).unwrap();
+        assert_eq!(
+            compiled_keycap.geometry.courtyard,
+            vec![
+                Vec2 { x: -9.0, y: -9.0 },
+                Vec2 { x: 9.0, y: -9.0 },
+                Vec2 { x: 9.0, y: 9.0 },
+                Vec2 { x: -9.0, y: 9.0 },
+            ]
+        );
+
+        let mut bare = definition();
+        bare.courtyard.clear();
+        bare.pads.clear();
+        bare.keycap = None;
+        let compiled_bare = compile_authored(&bare, Side::Front).unwrap();
+        assert!(compiled_bare.geometry.courtyard.is_empty());
+        assert!(compiled_bare.preview_svg.is_some());
     }
 }

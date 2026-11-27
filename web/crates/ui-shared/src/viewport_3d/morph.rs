@@ -354,6 +354,38 @@ pub fn use_stage_morph(
     }
 }
 
+/// Leaf `#stage-2d-morph` backdrop wrapper: subscribes to `revealed_morph_id` in
+/// isolation so the 2D SVG fades out the instant `#stage-3d` paints its aligned
+/// top-down frame (preventing the 2D SVG from ghosting through the transparent
+/// WebGL2 canvas during the front-tilt morph).
+#[component]
+fn Stage2dBackdropLayer(
+    presentation: Stage3dPresentation,
+    entering_id: Option<u64>,
+    revealed_morph_id: Signal<Option<u64>>,
+    children: Element,
+) -> Element {
+    let revealed = entering_id.is_some() && revealed_morph_id() == entering_id;
+    let backdrop_state = if presentation.exiting {
+        "exit-reveal"
+    } else if !presentation.canvas_hidden || revealed {
+        "hidden"
+    } else {
+        "visible"
+    };
+    rsx! {
+        div {
+            id: "stage-2d-morph",
+            class: "stage-layer stage-layer-2d pointer-events-none",
+            style: "position:absolute;inset:0;z-index:0",
+            "data-morph-backdrop": backdrop_state,
+            "aria-hidden": "true",
+            "inert": "true",
+            {children}
+        }
+    }
+}
+
 /// Leaf `#stage-3d` wrapper: subscribes to `revealed_morph_id` in isolation so
 /// unhiding the canvas on the first morph frame never re-renders the workspace.
 #[component]
@@ -406,13 +438,13 @@ pub fn render_morphed_stage(
                     {render_2d_settled()}
                 }
             }
-            if nodes.morph_backdrop {
-                div {
-                    id: "stage-2d-morph",
-                    class: "stage-layer stage-layer-2d pointer-events-none",
-                    style: "position:absolute;inset:0;z-index:0",
-                    "aria-hidden": "true",
-                    "inert": "true",
+            if nodes.morph_backdrop
+                && let Some(presentation) = nodes.stage_3d
+            {
+                Stage2dBackdropLayer {
+                    presentation,
+                    entering_id: view.entering_id,
+                    revealed_morph_id: view.revealed_morph_id,
                     {render_2d_backdrop()}
                 }
             }

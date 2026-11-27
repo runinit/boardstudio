@@ -88,7 +88,12 @@ fn demo_shell(name: &str) -> ProjectDoc {
         terminals: Default::default(),
         matrix_terminals: None,
         envelope_notice: None,
-        courtyard: vec![],
+        courtyard: vec![
+            Vec2 { x: -7.0, y: -7.0 },
+            Vec2 { x: 7.0, y: -7.0 },
+            Vec2 { x: 7.0, y: 7.0 },
+            Vec2 { x: -7.0, y: 7.0 },
+        ],
         pads: vec![],
         models: None,
         generator: None,

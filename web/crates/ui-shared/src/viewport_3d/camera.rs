@@ -154,12 +154,14 @@ fn only_a_provisional_geometry_change_can_carry_a_drag() {
     }));
 }
 
-pub const MORPH_FOV_START_DEGREES: f32 = 8.0;
-pub const MORPH_FOV_END_DEGREES: f32 = 34.0;
-pub const MORPH_ISO_YAW_RAD: f32 = -1.18;
-pub const MORPH_ISO_PITCH_RAD: f32 = 0.68;
-pub const ENTRY_MORPH_DURATION_MS: f64 = 360.0;
-pub const EXIT_MORPH_DURATION_MS: f64 = 320.0;
+pub const MORPH_FOV_START_DEGREES: f32 = 10.0;
+pub const MORPH_FOV_END_DEGREES: f32 = 30.0;
+/// Front-only tilt target: matches 2D top-down yaw (`-PI/2`) so the board
+/// pitches down toward the viewer from the front without sideways yaw spin.
+pub const MORPH_ISO_YAW_RAD: f32 = -std::f32::consts::FRAC_PI_2;
+pub const MORPH_ISO_PITCH_RAD: f32 = 0.80;
+pub const ENTRY_MORPH_DURATION_MS: f64 = 340.0;
+pub const EXIT_MORPH_DURATION_MS: f64 = 300.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MorphCameraPose {
@@ -235,7 +237,8 @@ pub fn top_down_pose_from_view_rect(
     }
 }
 
-/// Compute the gentle in-place isometric 3D target pose corresponding to a top-down 2D pose.
+/// Compute the front-angled 3D target pose corresponding to a top-down 2D pose
+/// (pure front pitch tilt, preserving straight-on yaw and board framing).
 #[must_use]
 pub fn iso_morph_target_from_top_down(
     top_down: MorphCameraPose,
@@ -243,7 +246,7 @@ pub fn iso_morph_target_from_top_down(
 ) -> MorphCameraPose {
     let fov = target_fov_y_degrees.clamp(1.0, 120.0);
     let half_fov = (fov * 0.5).to_radians();
-    let visible_height = top_down.apparent_height_mm() * 1.06;
+    let visible_height = top_down.apparent_height_mm() * 1.04;
     let distance = (visible_height / (2.0 * half_fov.tan())).max(1.0);
     MorphCameraPose {
         target: top_down.target,

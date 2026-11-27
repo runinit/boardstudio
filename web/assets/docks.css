@@ -305,10 +305,16 @@
   border: 0;
 }
 
-/* Stage 2D <-> 3D morph: until the first morph frame only the canvas is hidden,
- * so `#stage-3d` status and error chrome stay visible; exiting fades the whole
- * stage out over the inert `#stage-2d-morph` backdrop. */
+/* Stage 2D <-> 3D morph: WebGL2 clears transparent (`alpha = 0`), so the inert
+ * `#stage-2d-morph` SVG fades out the instant `#stage-3d` paints its aligned
+ * top-down frame (zero 2D ghosting during the front-tilt). On exit, the 2D
+ * backdrop stays hidden while 3D tilts back to flat top-down, then crossfades
+ * in over the final 70ms as `#stage-3d` fades out. */
 #stage-3d[data-morph-canvas='hidden'] canvas {
+  opacity: 0;
+}
+
+#stage-2d-morph[data-morph-backdrop='hidden'] {
   opacity: 0;
 }
 
@@ -316,13 +322,26 @@
   opacity: 0;
 }
 
+@keyframes morph-backdrop-exit-reveal {
+  0%, 75% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   #stage-3d canvas {
-    transition: opacity 100ms ease-out;
+    transition: opacity 70ms ease-out;
+  }
+
+  #stage-2d-morph {
+    transition: opacity 70ms ease-out;
+  }
+
+  #stage-2d-morph[data-morph-backdrop='exit-reveal'] {
+    animation: morph-backdrop-exit-reveal 300ms ease-out forwards;
   }
 
   #stage-3d[data-morph-exit='true'] {
-    transition: opacity 90ms ease-in 230ms;
+    transition: opacity 75ms ease-in 225ms;
   }
 }
 

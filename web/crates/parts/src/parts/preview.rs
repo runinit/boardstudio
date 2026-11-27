@@ -496,6 +496,7 @@ fn PartsSampleViewer(
                 resolved_theme: theme().to_owned(),
                 on_signal,
                 on_display_change,
+                hide_inline_toolbar: dock_driven,
                 connect_stage_bridge: dock_driven,
             }
         }

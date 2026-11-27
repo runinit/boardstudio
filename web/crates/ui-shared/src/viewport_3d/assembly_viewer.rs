@@ -81,14 +81,14 @@ fn keycap_status(
 ) -> Element {
     rsx! {
         if let Some(blocker) = blocker {
-            div { role: "status", class: "m-0 px-3 py-2 first:pt-28", Callout { variant: CalloutVariant::Warning, "{blocker}" } }
+            div { role: "status", class: "m-0 px-3 py-2", Callout { variant: CalloutVariant::Warning, "{blocker}" } }
         } else if pending {
-            div { role: "status", class: "m-0 px-3 py-2 first:pt-28",
+            div { role: "status", class: "m-0 px-3 py-2",
                 Callout { variant: CalloutVariant::Info, Spinner {} "Generating keycap CAD…" }
             }
         }
         if let Some(error) = error {
-            Alert { class: "m-0 px-3 py-2 first:pt-28", variant: AlertVariant::Destructive,
+            Alert { class: "m-0 px-3 py-2", variant: AlertVariant::Destructive,
                 AlertDescription { "Keycap preview failed: {error}" }
             }
             Button {
@@ -157,7 +157,7 @@ pub fn AssemblyViewer3d(
     #[props(default)] on_pick_at_client: Option<EventHandler<AssemblyClientPick>>,
     #[props(default)] on_empty_click: Option<EventHandler<()>>,
     #[props(default)] overlay: Option<Element>,
-    #[props(default)] hide_inline_toolbar: bool,
+    #[props(default = true)] hide_inline_toolbar: bool,
     #[props(default)] bridge: Option<Viewport3dControlBridge>,
     #[props(default)] morph_tween: Option<CameraMorphTween>,
     #[props(default)] on_morph_settled: Option<EventHandler<u64>>,
@@ -395,7 +395,7 @@ pub fn AssemblyViewer3d(
     let preview_error = runtime.layout_preview_error();
     let error_banner = preview_error.as_ref().map(|error| {
         rsx! {
-            Alert { class: "m-0 px-3 py-2 first:pt-28", variant: AlertVariant::Destructive,
+            Alert { class: "m-0 px-3 py-2", variant: AlertVariant::Destructive,
                 AlertDescription { "3D preview unavailable: {error}" }
             }
         }
@@ -409,7 +409,7 @@ pub fn AssemblyViewer3d(
                     if let Some(banner) = error_banner {
                         {banner}
                     } else {
-                        div { role: "status", class: "m-0 px-3 py-2 first:pt-28",
+                        div { role: "status", class: "m-0 px-3 py-2",
                             Callout { variant: CalloutVariant::Info,
                                 if runtime.layout_preview_pending() || has_request { Spinner {} }
                                 if has_request {
