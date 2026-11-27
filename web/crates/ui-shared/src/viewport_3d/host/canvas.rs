@@ -1,4 +1,4 @@
-use super::controls::{CameraAction, ViewerChrome, viewport_command_action};
+use super::controls::{ViewerChrome, viewport_command_action};
 use super::interaction::{
     PointerOwner, ViewportInteraction, cancel_handle_capture, cancel_superseded_pointer,
 };
@@ -223,12 +223,13 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         let bridge = bridge.clone();
         let morph_token = morph_token.clone();
         let live_pose = live_pose.clone();
-        move |action: CameraAction| {
+        move |command: Viewport3dCommand| {
+            let action = viewport_command_action(command);
             if let Some(host) = host.borrow().as_ref() {
                 match action(host) {
                     Ok(()) => {
                         morph_token.set(morph_token.get().wrapping_add(1));
-                        live_pose.set(None);
+                        update_pose_for_command(command, &live_pose);
                         if let Some(bridge) = &bridge {
                             bridge.bump_camera_revision();
                         }
@@ -616,12 +617,12 @@ fn use_morph_controller(
                 .unwrap_or_else(|| iso_morph_target_from_top_down(tween.to, MORPH_FOV_END_DEGREES));
             let _ = host.view(&encode_renderer_pose_command(from));
             interaction.live_pose.set(Some(from));
-            if let Some(on_first) = on_first_frame {
-                on_first.call(tween.id);
-            }
             if tween.duration_ms <= 0.0 || crate::dom::prefers_reduced_motion() {
                 let _ = host.view(&encode_renderer_pose_command(tween.to));
                 interaction.live_pose.set(Some(tween.to));
+                if let Some(on_first) = on_first_frame {
+                    on_first.call(tween.id);
+                }
                 if let Some(bridge) = &interaction.bridge {
                     bridge.bump_camera_revision();
                 }
@@ -639,11 +640,13 @@ fn use_morph_controller(
                 start_ms,
                 token,
                 on_morph_settled,
+                on_first_frame,
             );
         },
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn schedule_morph_step(
     interaction: Rc<ViewportInteraction>,
     host: Rc<RendererPageHost>,
@@ -652,6 +655,7 @@ fn schedule_morph_step(
     start_ms: f64,
     token: u64,
     on_morph_settled: Option<EventHandler<u64>>,
+    mut on_first_frame: Option<EventHandler<u64>>,
 ) {
     use crate::viewport_3d::camera::{encode_renderer_pose_command, interpolate_camera_pose};
 
@@ -666,6 +670,9 @@ fn schedule_morph_step(
             return;
         }
         interaction.live_pose.set(Some(pose));
+        if let Some(on_first) = on_first_frame.take() {
+            on_first.call(tween.id);
+        }
         if t < 1.0 {
             schedule_morph_step(
                 interaction,
@@ -675,6 +682,7 @@ fn schedule_morph_step(
                 start_ms,
                 token,
                 on_morph_settled,
+                None,
             );
         } else {
             if let Some(bridge) = &interaction.bridge {

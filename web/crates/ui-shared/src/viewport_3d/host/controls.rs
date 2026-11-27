@@ -43,7 +43,7 @@ pub(crate) fn ViewerChrome(
     mut transient: Signal<TransientView>,
     mut edit_mode: Signal<Option<usize>>,
     status: Signal<String>,
-    camera: EventHandler<CameraAction>,
+    camera: EventHandler<Viewport3dCommand>,
     select_layer: EventHandler<String>,
     change_display: EventHandler<CaseDisplay>,
     #[props(default)] hide_inline_toolbar: bool,
@@ -174,9 +174,9 @@ pub(crate) fn ViewerChrome(
                     {overlay.toolbar_leading}
                     if !hide_inline_toolbar && inline {
                         div { class: "static flex flex-wrap items-center gap-0.5 border-0 bg-transparent p-0", role: "group", "aria-label": "Assembly camera",
-                            {camera_button("Fit", "Fit", "Fit model", camera, RendererPageHost::fit)}
-                            for (name, label, action) in CAMERA_VIEWS {
-                                {camera_button(name, name, label, camera, action)}
+                            {camera_button("Fit", "Fit", "Fit model", camera, Viewport3dCommand::Fit)}
+                            for (name, label, command) in CAMERA_VIEWS {
+                                {camera_button(name, name, label, camera, command)}
                             }
                         }
                         {display_mode.clone()}
@@ -334,14 +334,14 @@ fn layer_controls(
 
 fn compact_view_controls(
     context: ViewerCanvasContext,
-    camera: EventHandler<CameraAction>,
+    camera: EventHandler<Viewport3dCommand>,
     show_hidden: Element,
     display_mode: Element,
     assembly_view: Element,
     adjustments: Element,
 ) -> Element {
     rsx! {
-        {camera_button(context.fit_label(), "Fit", context.fit_label(), camera, RendererPageHost::fit)}
+        {camera_button(context.fit_label(), "Fit", context.fit_label(), camera, Viewport3dCommand::Fit)}
         Collapsible { keep_mounted: true,
             Tooltip {
                 TooltipTrigger { as: move |attributes| rsx! {
@@ -351,11 +351,11 @@ fn compact_view_controls(
             }
             CollapsibleContent { class: "absolute left-0 top-full z-50 mt-2 max-h-[min(60vh,max(0px,calc(100cqh-5rem)))] w-[min(320px,calc(100vw-32px))] overflow-auto rounded-md bg-card p-3 shadow-md data-[open=false]:hidden max-[960px]:[&_[data-slot=button]]:min-h-11 max-[960px]:[&_[data-slot=toggle-group-item]]:min-h-11 max-[960px]:[&_[data-slot=select-trigger]]:min-h-11",
                 div { role: "group", "aria-label": format!("{} camera", context.name()),
-                    for (_, label, action) in CAMERA_VIEWS {
-                        UiButton { variant: UiButtonVariant::Ghost, onclick: move |_| camera.call(action), "{label}" }
+                    for (_, label, command) in CAMERA_VIEWS {
+                        UiButton { variant: UiButtonVariant::Ghost, onclick: move |_| camera.call(command), "{label}" }
                     }
-                    for (label, action) in CAMERA_NAVIGATION {
-                        UiButton { variant: UiButtonVariant::Ghost, onclick: move |_| camera.call(action), "{label}" }
+                    for (label, command) in CAMERA_NAVIGATION {
+                        UiButton { variant: UiButtonVariant::Ghost, onclick: move |_| camera.call(command), "{label}" }
                     }
                 }
                 {display_mode}
@@ -382,41 +382,29 @@ pub(crate) const fn viewport_command_action(command: Viewport3dCommand) -> Camer
     }
 }
 
-pub(crate) const CAMERA_VIEWS: [(&str, &str, CameraAction); 3] = [
+pub(crate) const CAMERA_VIEWS: [(&str, &str, Viewport3dCommand); 3] = [
     (
         "Top",
         "Top view",
-        viewport_command_action(Viewport3dCommand::View(CameraViewPreset::Top)),
+        Viewport3dCommand::View(CameraViewPreset::Top),
     ),
     (
         "Bottom",
         "Bottom view",
-        viewport_command_action(Viewport3dCommand::View(CameraViewPreset::Bottom)),
+        Viewport3dCommand::View(CameraViewPreset::Bottom),
     ),
     (
         "Isometric",
         "Isometric view",
-        viewport_command_action(Viewport3dCommand::View(CameraViewPreset::Isometric)),
+        Viewport3dCommand::View(CameraViewPreset::Isometric),
     ),
 ];
 
-const CAMERA_NAVIGATION: [(&str, CameraAction); 4] = [
-    (
-        "Rotate left",
-        viewport_command_action(Viewport3dCommand::OrbitLeft),
-    ),
-    (
-        "Rotate right",
-        viewport_command_action(Viewport3dCommand::OrbitRight),
-    ),
-    (
-        "Zoom in",
-        viewport_command_action(Viewport3dCommand::ZoomIn),
-    ),
-    (
-        "Zoom out",
-        viewport_command_action(Viewport3dCommand::ZoomOut),
-    ),
+const CAMERA_NAVIGATION: [(&str, Viewport3dCommand); 4] = [
+    ("Rotate left", Viewport3dCommand::OrbitLeft),
+    ("Rotate right", Viewport3dCommand::OrbitRight),
+    ("Zoom in", Viewport3dCommand::ZoomIn),
+    ("Zoom out", Viewport3dCommand::ZoomOut),
 ];
 
 const ICON_CONTROL: &str = "max-[960px]:min-h-11 max-[960px]:min-w-11 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5]";
@@ -425,14 +413,14 @@ pub(crate) fn camera_button(
     name: &'static str,
     icon: &'static str,
     tooltip: &'static str,
-    camera: EventHandler<CameraAction>,
-    action: CameraAction,
+    camera: EventHandler<Viewport3dCommand>,
+    command: Viewport3dCommand,
 ) -> Element {
     rsx! {
         Tooltip {
             TooltipTrigger { as: move |attributes| rsx! {
                 UiButton { attributes, variant: UiButtonVariant::Secondary, size: UiButtonSize::IconSm,
-                    class: ICON_CONTROL, aria_label: name, onclick: move |_| camera.call(action),
+                    class: ICON_CONTROL, aria_label: name, onclick: move |_| camera.call(command),
                     {viewer_control_icon(icon)}
                 }
             } }

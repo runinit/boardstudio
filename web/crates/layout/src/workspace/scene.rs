@@ -937,71 +937,74 @@ pub(crate) fn render_layout_canvas(
             on_first_frame: Some(on_first_frame),
         },
     );
-    match phase {
-        LayoutMorphPhase::Settled2D => layout_stage(
-            false,
-            || render_layout_svg(&input, focused_keycaps_finding, rails.clone()),
-            status_pills,
-            || assembly,
-        ),
-        LayoutMorphPhase::Settled3D => layout_stage(
-            true,
-            || render_layout_svg(&input, focused_keycaps_finding, rails.clone()),
-            status_pills,
-            || assembly,
-        ),
+    // Keep same-board layout previews warm across 2D <-> 3D toggles, while
+    // immediately retiring stale previews if the user switches boards/projects in 2D.
+    let reconcile_key = (input.scope.clone(), input.snapshot.token);
+    use_effect(use_reactive((&reconcile_key,), {
+        let runtime = input.store.runtime();
+        move |(key,)| {
+            runtime.reconcile_layout_source_request(Some((&key.0, key.1)));
+        }
+    }));
+
+    // Render a single unified RSX structure across all morph phases so Dioxus
+    // keeps `#stage-3d` (and its WebGL2 host) mounted on the same VNode slot
+    // across `Entering3D -> Settled3D -> Exiting3D` without teardown/recreation.
+    let show_2d_settled = matches!(phase, LayoutMorphPhase::Settled2D);
+    let show_2d_morph = matches!(
+        phase,
+        LayoutMorphPhase::Entering3D { .. } | LayoutMorphPhase::Exiting3D { .. }
+    );
+    let show_3d = !show_2d_settled;
+    let stage_3d_style = match phase {
+        LayoutMorphPhase::Settled3D => "position:relative;z-index:1;opacity:1",
         LayoutMorphPhase::Entering3D {
-            first_frame_ready, ..
-        } => {
-            let stage_style = if first_frame_ready {
-                "position:relative;z-index:1;opacity:1;transition:opacity 100ms ease-out"
-            } else {
-                "position:relative;z-index:1;opacity:0"
-            };
-            let svg = render_layout_svg(&input, focused_keycaps_finding, rsx! {});
-            rsx! {
-                div { class: "relative flex min-h-0 min-w-0 flex-1 flex-col",
-                    div {
-                        id: "stage-2d-morph",
-                        class: "stage-layer stage-layer-2d pointer-events-none",
-                        style: "position:absolute;inset:0;z-index:0",
-                        "aria-hidden": "true",
-                        {svg}
-                    }
-                    div {
-                        id: "stage-3d",
-                        class: "stage-layer stage-layer-3d",
-                        "data-stage-mode": "3d",
-                        style: "{stage_style}",
-                        {assembly}
-                    }
+            first_frame_ready: true,
+            ..
+        } => "position:relative;z-index:1;opacity:1;transition:opacity 100ms ease-out",
+        LayoutMorphPhase::Entering3D {
+            first_frame_ready: false,
+            ..
+        } => "position:relative;z-index:1;opacity:0",
+        LayoutMorphPhase::Exiting3D { .. } => {
+            "position:relative;z-index:1;opacity:0;transition:opacity 90ms ease-in 230ms;pointer-events:none"
+        }
+        LayoutMorphPhase::Settled2D => "",
+    };
+    rsx! {
+        div { class: "relative flex min-h-0 min-w-0 flex-1 flex-col",
+            if show_2d_settled {
+                div {
+                    id: "stage-2d",
+                    class: "stage-layer stage-layer-2d",
+                    "data-stage-mode": "2d",
+                    {render_layout_svg(&input, focused_keycaps_finding.clone(), rails.clone())}
+                    {status_pills()}
                 }
             }
-        }
-        LayoutMorphPhase::Exiting3D { .. } => {
-            let svg = render_layout_svg(&input, focused_keycaps_finding, rsx! {});
-            rsx! {
-                div { class: "relative flex min-h-0 min-w-0 flex-1 flex-col",
-                    div {
-                        id: "stage-2d-morph",
-                        class: "stage-layer stage-layer-2d pointer-events-none",
-                        style: "position:absolute;inset:0;z-index:0",
-                        "aria-hidden": "true",
-                        {svg}
-                    }
-                    div {
-                        id: "stage-3d",
-                        class: "stage-layer stage-layer-3d",
-                        "data-stage-mode": "3d",
-                        style: "position:relative;z-index:1;opacity:0;transition:opacity 90ms ease-in 230ms;pointer-events:none",
-                        {assembly}
-                    }
+            if show_2d_morph {
+                div {
+                    id: "stage-2d-morph",
+                    class: "stage-layer stage-layer-2d pointer-events-none",
+                    style: "position:absolute;inset:0;z-index:0",
+                    "aria-hidden": "true",
+                    {render_layout_svg(&input, focused_keycaps_finding, rsx! {})}
+                }
+            }
+            if show_3d {
+                div {
+                    id: "stage-3d",
+                    class: "stage-layer stage-layer-3d",
+                    "data-stage-mode": "3d",
+                    style: "{stage_3d_style}",
+                    {assembly}
                 }
             }
         }
     }
 }
 
+#[cfg(test)]
 fn layout_stage(
     assembly_3d: bool,
     render_svg: impl FnOnce() -> Element,
