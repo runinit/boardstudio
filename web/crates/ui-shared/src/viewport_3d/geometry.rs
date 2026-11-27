@@ -170,26 +170,83 @@ pub(super) fn layout_module_bodies(
         .collect()
 }
 
+/// The single enabled imported-board source for `board_id`, as the canonical
+/// preview captures it. The renderer places the PCB, its models and module bodies
+/// through this reference (`renderer::math::physical_pcb_transform`), so procedural
+/// bodies and Layout 3D picks/projections must use the same board-local -> world map.
+#[must_use]
+pub fn enabled_board_reference<'a>(
+    document: &'a ProjectDoc,
+    board_id: &str,
+) -> Option<&'a BoardReference> {
+    let mut enabled = document
+        .board_references
+        .iter()
+        .filter(|reference| reference.board_id == board_id && reference.enabled);
+    let reference = enabled.next()?;
+    enabled.next().is_none().then_some(reference)
+}
+
+/// A procedural mesh resolves picks to its Layout part directly: every body is
+/// keyed by part id, so a switch and its keycap prism select the same part.
+#[must_use]
+pub fn procedural_part_for_pick(
+    document: &ProjectDoc,
+    board_id: &str,
+    reference: &str,
+) -> Option<String> {
+    let board = document.boards.iter().find(|board| board.id == board_id)?;
+    document
+        .parts
+        .iter()
+        .find(|part| part.id == reference && board.part_ids.contains(&part.id))
+        .map(|part| part.id.clone())
+}
+
+/// Board-local part placement, then the board reference (rotation about Z,
+/// translation and elevation) exactly as `physical_pcb_transform` applies it.
+#[derive(Clone, Copy)]
+struct PrismPlacement {
+    center: Vec2,
+    rotation_deg: f64,
+    reference: Option<(Vec2, f64, f32)>,
+}
+
+impl PrismPlacement {
+    fn apply(self, lx: f32, ly: f32, z: f32) -> [f32; 3] {
+        let (sin, cos) = (self.rotation_deg as f32).to_radians().sin_cos();
+        let x = self.center.x as f32 + lx * cos - ly * sin;
+        let y = self.center.y as f32 + lx * sin + ly * cos;
+        let Some((at, rotation, elevation)) = self.reference else {
+            return [x, y, z];
+        };
+        let (sin, cos) = (rotation as f32).to_radians().sin_cos();
+        [
+            at.x as f32 + x * cos - y * sin,
+            at.y as f32 + x * sin + y * cos,
+            z + elevation,
+        ]
+    }
+}
+
 fn push_tapered_prism(
     positions: &mut Vec<f32>,
     normals: &mut Vec<f32>,
-    center: Vec2,
-    rotation_deg: f64,
-    bottom: (f32, f32),
-    top: (f32, f32),
+    placement: PrismPlacement,
+    near: (f32, f32),
+    far: (f32, f32),
     z_range: (f32, f32),
 ) {
+    // `near` sits at `z_range.0` (the board face). Back-side parts grow toward -Z,
+    // so order the faces by Z to keep the quad winding outward under `Cull::Back`.
+    let (bottom, top, (z0, z1)) = if z_range.0 <= z_range.1 {
+        (near, far, z_range)
+    } else {
+        (far, near, (z_range.1, z_range.0))
+    };
     let (bw, bd) = (bottom.0 * 0.5, bottom.1 * 0.5);
     let (tw, td) = (top.0 * 0.5, top.1 * 0.5);
-    let (z0, z1) = z_range;
-    let (sin, cos) = (rotation_deg as f32).to_radians().sin_cos();
-    let xform = |lx: f32, ly: f32, z: f32| -> [f32; 3] {
-        [
-            center.x as f32 + lx * cos - ly * sin,
-            center.y as f32 + lx * sin + ly * cos,
-            z,
-        ]
-    };
+    let xform = |lx: f32, ly: f32, z: f32| placement.apply(lx, ly, z);
     let c = [
         xform(-bw, -bd, z0),
         xform(bw, -bd, z0),
@@ -228,6 +285,11 @@ fn push_tapered_prism(
     }
 }
 
+/// Canonical PCB-preview model albedo (`renderer` loaded-model colour
+/// `[0.70, 0.73, 0.77]`, theme-independent), so the in-place upgrade from
+/// procedural prisms to vendor models does not flash a different palette.
+const CANONICAL_MODEL_COLOR: &str = "#b3bac4";
+
 /// Build fast synchronous procedural 3D meshes (switches, keycaps, and parts)
 /// directly from `ProjectDoc` + `SceneDelta` so frame 0 renders immediately
 /// without waiting on `preview_pcb` or vendor `.wrl`/`.step` decoding.
@@ -236,7 +298,6 @@ pub(super) fn procedural_layout_bodies(
     scene: &SceneDelta,
     board_id: &str,
     thickness: f64,
-    theme: &str,
 ) -> Vec<SceneMeshEntry> {
     let visible = boardstudio_web_ui_model::tree::board_visible_parts(document, board_id);
     let definitions: BTreeMap<_, _> = document
@@ -249,22 +310,31 @@ pub(super) fn procedural_layout_bodies(
         .iter()
         .map(|t| (t.id.as_str(), t.pose))
         .collect();
-    let keycap_color = if theme == "dark" {
-        "#323846"
-    } else {
-        "#f1f4f8"
-    };
-    let switch_color = if theme == "dark" {
-        "#505a6b"
-    } else {
-        "#7d8a99"
-    };
-    let part_color = if theme == "dark" {
-        "#7c899b"
-    } else {
-        "#596c86"
-    };
+    let reference = enabled_board_reference(document, board_id).map(|reference| {
+        (
+            reference.pose.at,
+            reference.pose.rotation,
+            reference.elevation as f32,
+        )
+    });
     let board_top = thickness as f32;
+    let entry = |part: &boardstudio_model::model::Part,
+                 (positions, normals): (Vec<f32>, Vec<f32>)| {
+        SceneMeshEntry {
+            id: part.id.clone(),
+            name: Some(part.reference.clone()),
+            color: Some(CANONICAL_MODEL_COLOR.to_owned()),
+            positions: Rc::from(positions),
+            normals: Rc::from(normals),
+            colors: None,
+            lines: None,
+        }
+    };
+    let prism = |placement, near, far, z_range| {
+        let mut mesh = (Vec::with_capacity(108), Vec::with_capacity(108));
+        push_tapered_prism(&mut mesh.0, &mut mesh.1, placement, near, far, z_range);
+        mesh
+    };
     let mut entries = Vec::with_capacity(visible.len() * 2);
     for part in visible {
         let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
@@ -274,6 +344,11 @@ pub(super) fn procedural_layout_bodies(
             .get(part.id.as_str())
             .copied()
             .unwrap_or(part.pose);
+        let placement = PrismPlacement {
+            center: pose.at,
+            rotation_deg: pose.rotation,
+            reference,
+        };
         let dir = if part.side == Side::Back { -1.0 } else { 1.0 };
         let z_base = if part.side == Side::Back {
             0.0
@@ -281,50 +356,31 @@ pub(super) fn procedural_layout_bodies(
             board_top
         };
         if definition.kind == PartKind::Switch {
+            // Housing and keycap share the part id: picking either selects the switch part.
             let cap = part
                 .keycap
                 .or(definition.keycap)
                 .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
-            let (mut sw_pos, mut sw_norm) = (Vec::with_capacity(108), Vec::with_capacity(108));
-            push_tapered_prism(
-                &mut sw_pos,
-                &mut sw_norm,
-                pose.at,
-                pose.rotation,
-                (14.0, 14.0),
-                (13.2, 13.2),
-                (z_base, z_base + dir * 3.2),
-            );
-            entries.push(SceneMeshEntry {
-                id: part.id.clone(),
-                name: Some(part.reference.clone()),
-                color: Some(switch_color.to_owned()),
-                positions: Rc::from(sw_pos),
-                normals: Rc::from(sw_norm),
-                colors: None,
-                lines: None,
-            });
-            let (mut cap_pos, mut cap_norm) = (Vec::with_capacity(108), Vec::with_capacity(108));
+            entries.push(entry(
+                part,
+                prism(
+                    placement,
+                    (14.0, 14.0),
+                    (13.2, 13.2),
+                    (z_base, z_base + dir * 3.2),
+                ),
+            ));
             let bw = (cap.x as f32 - 0.9).max(6.0);
             let bd = (cap.y as f32 - 0.9).max(6.0);
-            push_tapered_prism(
-                &mut cap_pos,
-                &mut cap_norm,
-                pose.at,
-                pose.rotation,
-                (bw, bd),
-                ((bw - 3.6).max(4.0), (bd - 3.6).max(4.0)),
-                (z_base + dir * 3.2, z_base + dir * 9.0),
-            );
-            entries.push(SceneMeshEntry {
-                id: part.id.clone(),
-                name: Some(part.reference.clone()),
-                color: Some(keycap_color.to_owned()),
-                positions: Rc::from(cap_pos),
-                normals: Rc::from(cap_norm),
-                colors: None,
-                lines: None,
-            });
+            entries.push(entry(
+                part,
+                prism(
+                    placement,
+                    (bw, bd),
+                    ((bw - 3.6).max(4.0), (bd - 3.6).max(4.0)),
+                    (z_base + dir * 3.2, z_base + dir * 9.0),
+                ),
+            ));
         } else {
             let (min_x, max_x, min_y, max_y) = definition.courtyard.iter().fold(
                 (
@@ -350,25 +406,15 @@ pub(super) fn procedural_layout_bodies(
                 PartKind::Controller => 3.6,
                 _ => 2.4,
             };
-            let (mut pos, mut norm) = (Vec::with_capacity(108), Vec::with_capacity(108));
-            push_tapered_prism(
-                &mut pos,
-                &mut norm,
-                pose.at,
-                pose.rotation,
-                (w, d),
-                (w * 0.96, d * 0.96),
-                (z_base, z_base + dir * h),
-            );
-            entries.push(SceneMeshEntry {
-                id: part.id.clone(),
-                name: Some(part.reference.clone()),
-                color: Some(part_color.to_owned()),
-                positions: Rc::from(pos),
-                normals: Rc::from(norm),
-                colors: None,
-                lines: None,
-            });
+            entries.push(entry(
+                part,
+                prism(
+                    placement,
+                    (w, d),
+                    (w * 0.96, d * 0.96),
+                    (z_base, z_base + dir * h),
+                ),
+            ));
         }
     }
     entries
@@ -636,7 +682,7 @@ mod tests {
                 rotation: 15.0,
             },
         }];
-        let bodies = procedural_layout_bodies(&doc, &scene, "board-1", 1.6, "dark");
+        let bodies = procedural_layout_bodies(&doc, &scene, "board-1", 1.6);
         assert_eq!(bodies.len(), 3);
         assert_eq!(bodies[0].id, "sw1");
         assert_eq!(bodies[1].id, "sw1");
@@ -646,5 +692,108 @@ mod tests {
             assert_eq!(entry.normals.len(), 108);
             assert!(entry.positions.iter().all(|v| v.is_finite()));
         }
+    }
+
+    /// Every triangle's stored normal and winding point away from its prism centre,
+    /// so back-face culling keeps front and back parts solid.
+    #[test]
+    fn procedural_prisms_face_outward_on_both_board_sides() {
+        use boardstudio_web_runtime::test_support::{TestDoc, empty_scene};
+
+        for side in [Side::Front, Side::Back] {
+            let doc = TestDoc::new("proc")
+                .board("board-1", &["sw1"])
+                .part("sw1", 4.0, -3.0)
+                .with(|doc| doc.parts[0].side = side.clone())
+                .build();
+            let bodies = procedural_layout_bodies(&doc, &empty_scene(1), "board-1", 1.6);
+            assert_eq!(bodies.len(), 2);
+            for body in &bodies {
+                let points = body.positions.as_chunks::<3>().0;
+                let centre = points.iter().fold([0.0_f32; 3], |acc, p| {
+                    [acc[0] + p[0], acc[1] + p[1], acc[2] + p[2]]
+                });
+                let centre = centre.map(|v| v / points.len() as f32);
+                if side == Side::Back {
+                    assert!(
+                        points.iter().all(|p| p[2] <= 0.0),
+                        "back parts hang below the board"
+                    );
+                }
+                for (triangle, normal) in points
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(body.normals.as_chunks::<3>().0.iter().step_by(3))
+                {
+                    let [a, b, c] = triangle;
+                    let (u, v) = (
+                        [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+                        [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+                    );
+                    let winding = [
+                        u[1] * v[2] - u[2] * v[1],
+                        u[2] * v[0] - u[0] * v[2],
+                        u[0] * v[1] - u[1] * v[0],
+                    ];
+                    let outward = [a[0] - centre[0], a[1] - centre[1], a[2] - centre[2]];
+                    let dot =
+                        |n: &[f32; 3]| n[0] * outward[0] + n[1] * outward[1] + n[2] * outward[2];
+                    assert!(dot(&winding) > 0.0, "{side:?} winding faces inward");
+                    assert!(dot(normal) > 0.0, "{side:?} normal faces inward");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn procedural_bodies_and_picks_follow_the_enabled_board_reference() {
+        use boardstudio_model::model::{Pose2, Vec2};
+        use boardstudio_web_runtime::test_support::{TestDoc, empty_scene};
+
+        let reference = BoardReference {
+            id: "ref".into(),
+            board_id: "board-1".into(),
+            asset_id: "asset".into(),
+            enabled: true,
+            pose: Pose2 {
+                at: Vec2 { x: 100.0, y: 50.0 },
+                rotation: 90.0,
+            },
+            elevation: 2.0,
+            model_assets: Default::default(),
+        };
+        let doc = TestDoc::new("proc")
+            .board("board-1", &["sw1"])
+            .part("sw1", 10.0, 0.0)
+            .with(|doc| doc.board_references.push(reference.clone()))
+            .build();
+        assert_eq!(enabled_board_reference(&doc, "board-1"), Some(&reference));
+        let bodies = procedural_layout_bodies(&doc, &empty_scene(1), "board-1", 1.6);
+        let points = bodies[0].positions.as_chunks::<3>().0;
+        let centre = points.iter().fold([0.0_f32; 3], |acc, p| {
+            [acc[0] + p[0], acc[1] + p[1], acc[2] + p[2]]
+        });
+        let [x, y, z] = centre.map(|v| v / points.len() as f32);
+        // Board-local (10, 0) rotated 90 degrees then offset by (100, 50); lifted by elevation.
+        assert!(
+            (x - 100.0).abs() < 1e-3 && (y - 60.0).abs() < 1e-3,
+            "({x}, {y})"
+        );
+        assert!(z > 1.6 + 2.0);
+
+        assert_eq!(
+            procedural_part_for_pick(&doc, "board-1", "sw1").as_deref(),
+            Some("sw1")
+        );
+        assert_eq!(procedural_part_for_pick(&doc, "board-2", "sw1"), None);
+        assert_eq!(procedural_part_for_pick(&doc, "board-1", "pcb"), None);
+
+        let mut duplicate = doc.clone();
+        duplicate.board_references.push(BoardReference {
+            id: "ref-2".into(),
+            ..reference
+        });
+        assert_eq!(enabled_board_reference(&duplicate, "board-1"), None);
     }
 }

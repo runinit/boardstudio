@@ -84,7 +84,7 @@ For any eased progress $e(t) = 1 - (1 - t)^3$ over $t \in [0, 1]$:
 
 Default 2D → 3D target pose preserves `target = (c_x, c_y, z_board)` in place, tilts $\theta: \pi/2 - 0.0005 \to 0.68\text{ rad}$ ($\approx 39^\circ$) and $\psi: -\pi/2 \to -1.18\text{ rad}$ ($\approx 22^\circ$ gentle isometric azimuth so Left remains on the left and Right remains on the right), with a slight 6% framing margin ($H_{\text{vis},1} = 1.06 \cdot H_{\text{vis},0}$).
 
-Returning **3D → 2D** reads/tracks the live camera pose `(target, yaw, pitch, distance, fov)` (even after arbitrary user orbit, zoom, or presets) and tweens back along shortest $\Delta\psi$ to the exact current 2D `top_down_pose_from_view_rect(...)`, cross-fading back to crisp 2D SVG once aligned.
+Returning **3D → 2D** reads the renderer's live camera pose `(target, yaw, pitch, distance, fov)` through `Renderer::cameraPose()` → `RendererPageHost::camera_pose()` (so arbitrary user orbit, clamped zoom, Fit, presets and remounts never drift) and tweens back along shortest $\Delta\psi$ to the exact current 2D `top_down_pose_from_view_rect(...)`, cross-fading back to crisp 2D SVG once aligned.
 
 ---
 
@@ -93,28 +93,34 @@ Returning **3D → 2D** reads/tracks the live camera pose `(target, yaw, pitch, 
 ### Phase 1: Fast-First Procedural 3D & Renderer CPU Optimizations (Implemented in Prototype)
 1. **Immediate Procedural Layout Scene (`ViewportSource::ProceduralLayout`)**:
    - Constructed synchronously in `< 1 ms` from `ProjectDoc` + `SceneDelta` (`board_contours`, `parts`, `definitions`, `transforms`), rendering extruded PCB contour, switch housings, beveled keycaps, and component blocks immediately on frame 0 with zero `preview_pcb` wait.
+   - Bodies use the canonical model albedo (theme-independent) and the same enabled `board_reference` placement the canonical preview captures (`enabled_board_reference`), so the upgrade does not flash colours or shift geometry. Back-side prisms keep outward winding under `Cull::Back`.
+   - Every procedural body is keyed by part id, so Layout 3D picks resolve to parts on the active board (`procedural_part_for_pick`) before the canonical preview exists.
 2. **Renderer CPU Hot-Path Speedups (`renderer/src/`)**:
    - Replace `BTreeMap` in `feature_edges` (`geometry.rs`) with a contiguous sorted `Vec` (zero per-edge heap allocations).
-   - Skip redundant `edge_mesh` generation in `Renderer::upload` (`wasm/render.rs`) when `item.lines` already provides CAD edges or triangle count exceeds high-poly threshold (`> 2500` triangles), and cache per-object AABBs for fast bounds/ray rejection.
-   - Support dynamic `fov_y_degrees`, singularity-free `cam_up`, and `view("pose:...")` camera pose updates in `Renderer`.
+   - Feature-edge rule in `Renderer::upload` (`wasm/render.rs`): skip `edge_mesh` only where no display mode can show it — objects that carry CAD `lines` (drawn in every mode) and `Copper`/`Mask`/`Silkscreen` print layers (never part of the wireframe/hybrid edge pass). Every other mesh, however dense, keeps its outline in wireframe and hybrid.
+   - Support dynamic `fov_y_degrees`, singularity-free `cam_up`, `view("pose:...")` camera pose updates and a `cameraPose()` getter in `Renderer`. A `keepCamera` scene replacing an empty one re-fits only while no explicit pose/preset/orbit/zoom has placed the camera.
 
 ### Phase 2: Warm WASM Module & Non-Retiring Layout Preview Cache (Implemented in Prototype)
 1. **Background Renderer Module Prewarm**:
    - Call `prewarm_renderer_module()` from Layout 2D mount so `boardstudio_renderer_wasm.js` + `.wasm` are fetched and compiled before the user clicks `3D`.
 2. **Keep Valid `LayoutPreviewSnapshot` Across `2D ↔ 3D` Toggles (`sources.rs`)**:
-   - Only retire `layout_preview` when `reconcile_layout_source_request` detects a changed `(scope, snapshot_token)` or invalid snapshot—never wipe a still-current preview on `AssemblyViewer3d` unmount.
+   - Layout, PCB, Keymap and Keycaps workspace roots call `use_layout_preview_retention`: while one is mounted, a same-board preview stays warm across its toggles; a `(scope, snapshot_token)` change retires it at once, and leaving for a workspace without retention retires it on the next frame.
+   - While a morph tween is active, `use_layout_preview_source` defers `prepare_layout_preview` so the procedural scene animates unblocked; the request starts as soon as the stage settles.
 3. **Full Persistent Offscreen WebGL2 Host (Recommended Follow-Up in `host/` + `workspaces/`)**:
    - Lift `RendererPageHost` lifecycle above individual `#stage-3d` mounts (moving the `<canvas>` into a detached/hidden warm container in `2D` instead of calling `WEBGL_lose_context.loseContext()`), eliminating shader recompilation on repeat toggles while keeping `#stage-3d` absent from the DOM in settled `2D`.
 
 ### Phase 3: Smooth In-Place 2D ↔ 3D Morph (Implemented in Layout Prototype)
-1. **Morph State Machine (`MorphPhase`: `Settled2D | Entering3D | Settled3D | Exiting3D`)**:
-   - **2D → 3D**: Keep the 2D SVG backdrop visible underneath (without `#stage-2d` id once entering 3D) while `#stage-3d` mounts at `top_down_pose_from_view_rect(...)`, fades in cleanly on first rendered frame, and animates camera pose via `dom::request_frame` over `360 ms` cubic ease-out (`0 ms` when `prefers_reduced_motion()` is true), bumping `Viewport3dControlBridge::camera_revision` upon settle so projected `#handleRail` snaps cleanly without per-frame Dioxus VDOM churn.
-   - **3D → 2D**: Keep `#stage-3d` mounted during `320 ms` `Exiting3D` tween from live camera pose back to `top_down_pose_from_view_rect(...)`, cross-fading to the aligned 2D SVG backdrop and transitioning to `Settled2D` (unmounting `#stage-3d`).
+1. **Morph State Machine (`LayoutMorphPhase`: `Settled2D | Entering3D | Settled3D | Exiting3D`)**:
+   - One RSX tree for every phase; `stage_nodes(phase)` is the pure phase → DOM mapping (unit-tested): `#stage-2d` exists only in `Settled2D`, `#stage-2d-morph` (an inert, `aria-hidden` SVG backdrop with no `onmounted`/pointer/wheel handlers) only while morphing, and `#stage-3d` from `Entering3D` through `Exiting3D`.
+   - **2D → 3D**: `#stage-3d` mounts at `top_down_pose_from_view_rect(...)` with only its `<canvas>` hidden (status/error chrome stays visible) and pointer input disabled until the first morph frame, then animates via `dom::request_frame` over `360 ms` cubic ease-out (`0 ms` under `prefers_reduced_motion()`). `camera_revision` is bumped when the morph settles, and otherwise only when the scene, display state or camera actually changes, so the projected `#handleRail` never feeds a re-render loop.
+   - **3D → 2D**: `#stage-3d` stays mounted for the `320 ms` `Exiting3D` tween from the live renderer pose back to `top_down_pose_from_view_rect(...)`, fading out over the backdrop, then `Settled2D` unmounts it. Toggling back to 3D mid-exit re-enters from the live pose with the canvas already visible.
+   - **Never stuck**: a superseded morph (user orbit/zoom, newer toggle), a failed pose write, a mount failure or a lost WebGL context reports the morph settled, and a per-morph watchdog (`duration + 250 ms`, cancelled on phase change or unmount) forces `Entering3D → Settled3D` / `Exiting3D → Settled2D` if the canvas never reports.
 2. **Rollout to PCB, Keymap, and Keycaps (Follow-Up)**:
-   - Generalize the same `StageMorphController` + `ViewportSource::ProceduralLayout` pattern from `layout/src/workspace/scene.rs` into `ui-shared::canvas_surface` so `pcb`, `keymap_workspace`, and `keycaps_workspace` share one morph shell.
+   - Generalize the same morph controller + `ViewportSource::ProceduralLayout` pattern from `layout/src/workspace/scene.rs` into `ui-shared::canvas_surface` so `pcb`, `keymap_workspace`, and `keycaps_workspace` share one morph shell.
 
 ### Phase 4: Progressive Asset & Keycap CAD Upgrade (Implemented / Preserved)
-- `prepare_layout_preview`, `deliver_layout_models` (`.wrl`/`.stl`/`.step`), and `use_keycaps_cad_preview` continue to stream in asynchronously and upgrade `ViewportSource::ProceduralLayout` → `ViewportSource::Layout(preview)` in place with `keepCamera: true`, never blocking frame 0 or resetting an active morph/orbit.
+- `AssemblyViewer3d` renders a single `<Viewport3D />` template for both sources, so `ViewportSource::ProceduralLayout` → `ViewportSource::Layout(preview)` only changes props on the same `MountedCanvas`: the WebGL2 context survives and the new scene is submitted with `keepCamera: true`, preserving an active morph or orbit. The procedural `Rc` is cached on `(scope, token, revision)` plus the accepted document/scene, so re-renders reuse one projection.
+- `prepare_layout_preview`, `deliver_layout_models` (`.wrl`/`.stl`/`.step`), and `use_keycaps_cad_preview` stream in afterwards. A `layout_preview_error()` always shows as a destructive banner, including over the procedural fallback.
 
 ---
 
@@ -122,7 +128,7 @@ Returning **3D → 2D** reads/tracks the live camera pose `(target, yaw, pitch, 
 
 - **`scripts/run-drag-browser.py` selector contract**:
   - `drag()` polls `document.querySelector('#stage-2d')` (must be `null` in settled 3D) and `Boolean(document.querySelector('#stage-2d') && !document.querySelector('#stage-3d'))` (must be `true` in settled 2D).
-  - By giving the temporary morph backdrop `id="stage-2d-morph"` during `Entering3D`/`Exiting3D`, and unmounting `#stage-3d` upon entering `Settled2D`, both settled states preserve the exact DOM contract required by `run-drag-browser.py` and existing unit tests (`layout_stage_switch_hides_and_restores_2d_status_pills`).
+  - By giving the temporary morph backdrop `id="stage-2d-morph"` during `Entering3D`/`Exiting3D`, and unmounting `#stage-3d` upon entering `Settled2D`, both settled states preserve the exact DOM contract required by `run-drag-browser.py` and the `stage_nodes` unit test (`stage_nodes_mount_live_2d_only_when_settled_and_never_hide_3d_chrome`).
 - **`prefers-reduced-motion: reduce`**:
   - Checked via `crate::dom::prefers_reduced_motion()` before starting any morph; when reduced motion is preferred, transitions jump immediately to `Settled3D` / `Settled2D` with zero timer delay.
 - **Native vs WASM build parity**:

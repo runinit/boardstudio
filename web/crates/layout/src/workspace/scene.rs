@@ -39,12 +39,13 @@ use boardstudio_web_ui_model::{
     tree::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner, update_tree_cell_anchor},
 };
 use boardstudio_web_ui_shared::viewport_3d::{
-    assembly_viewer::{AssemblyViewer3d, FocusedFindingMarker},
+    assembly_viewer::{AssemblyClientPick, AssemblyViewer3d, FocusedFindingMarker},
     camera::{
         CameraMorphTween, ENTRY_MORPH_DURATION_MS, EXIT_MORPH_DURATION_MS, MORPH_FOV_END_DEGREES,
         MORPH_FOV_START_DEGREES, iso_morph_target_from_top_down, top_down_pose_from_view_rect,
     },
-    sources::prewarm_renderer_module,
+    geometry::{enabled_board_reference, procedural_part_for_pick},
+    sources::{prewarm_renderer_module, use_layout_preview_retention},
 };
 use boardstudio_web_ui_shared::workbench_actions::WorkbenchActions;
 use boardstudio_web_ui_shared::{
@@ -52,7 +53,7 @@ use boardstudio_web_ui_shared::{
     findings_inspector::FindingNavigator,
     footprint_graphics::FootprintGraphics,
 };
-use dioxus::{html::Modifiers, prelude::*};
+use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 pub(crate) fn polygon_points(points: &[Vec2]) -> String {
@@ -132,7 +133,6 @@ pub(crate) struct Stage3dBridge {
     pub board_plane_z: f32,
     pub point_on_plane_at_client: PointOnPlane,
     pub pick_at_client: PickStagePart,
-    pub on_part_hover: EventHandler<Option<String>>,
     pub render_viewer: Callback<Layout3dViewerInput, Element>,
 }
 
@@ -140,9 +140,7 @@ pub(crate) struct Stage3dBridge {
 /// hover handlers. Route Layout picks here instead of the viewer's default
 /// key selection, and keep the viewer's mounted-module routing when idle.
 pub(crate) struct Layout3dViewerInput {
-    pub on_part_pick: EventHandler<String>,
-    pub on_part_hover: EventHandler<Option<String>>,
-    pub on_pick_at_client: EventHandler<(Option<String>, f64, f64, Modifiers)>,
+    pub on_pick_at_client: EventHandler<AssemblyClientPick>,
     pub focused_finding: Option<FocusedFinding>,
     pub on_mounted_module_pick: Option<EventHandler<String>>,
     pub overlay: Option<Element>,
@@ -237,18 +235,13 @@ pub(crate) fn use_live_stage_3d_bridge(
         .iter()
         .find(|board| board.id == board_id)
         .map_or(1.6_f32, |board| board.thickness as f32);
-    let board_transform = runtime
-        .layout_preview()
-        .and_then(|preview| {
-            preview
-                .board_reference
-                .as_ref()
-                .filter(|reference| reference.enabled)
-                .map(|reference| BoardWorldTransform {
-                    origin: reference.pose.at,
-                    rotation_deg: reference.pose.rotation,
-                    elevation: reference.elevation as f32,
-                })
+    // The accepted document's enabled reference is what both the canonical
+    // preview captures and the procedural first frame applies.
+    let board_transform = enabled_board_reference(&document, board_id)
+        .map(|reference| BoardWorldTransform {
+            origin: reference.pose.at,
+            rotation_deg: reference.pose.rotation,
+            elevation: reference.elevation as f32,
         })
         .unwrap_or_default();
     let project_points: ProjectStagePoints = {
@@ -299,28 +292,12 @@ pub(crate) fn use_live_stage_3d_bridge(
         let runtime = runtime.clone();
         Rc::new(move |x, y| {
             let reference = bridge.pick_at_client(x, y)?;
-            let preview = runtime.layout_preview()?;
-            let model = runtime.model();
-            let accepted = model.accepted.as_ref()?;
-            if model.active_board_id != preview.owner.scope.board_id
-                || model.active_instance_id != preview.owner.scope.instance_id
-            {
-                return None;
-            }
-            preview.part_for_current_pick(
-                accepted,
-                &preview.owner.scope,
-                preview.owner.source_generation,
-                &reference,
-                None,
-            )
+            layout_part_for_pick(&runtime, &runtime.model(), &reference)
         })
     };
-    let on_part_hover = use_callback(|_: Option<String>| {});
     let render_viewer = {
         let bridge = viewport_bridge.clone();
         use_callback(move |viewer: Layout3dViewerInput| {
-            let _ = (viewer.on_part_pick, viewer.on_part_hover);
             rsx! {
                 AssemblyViewer3d {
                     focused_finding: viewer.focused_finding,
@@ -343,14 +320,34 @@ pub(crate) fn use_live_stage_3d_bridge(
         board_plane_z,
         point_on_plane_at_client,
         pick_at_client,
-        on_part_hover,
         render_viewer,
     }
 }
 
-enum Layout3dPick {
-    Part(String),
-    Client(Option<String>, f64, f64, Modifiers),
+/// Resolve a renderer pick reference to a part on the active Layout board. The
+/// canonical preview owns pick identity once ready; before that the procedural
+/// first frame keys every mesh by part id.
+fn layout_part_for_pick(
+    runtime: &crate::runtime::Runtime,
+    model: &ReadModel,
+    reference: &str,
+) -> Option<String> {
+    let accepted = model.accepted.as_ref()?;
+    let Some(preview) = runtime.layout_preview() else {
+        return procedural_part_for_pick(&accepted.document, &model.active_board_id, reference);
+    };
+    if model.active_board_id != preview.owner.scope.board_id
+        || model.active_instance_id != preview.owner.scope.instance_id
+    {
+        return None;
+    }
+    preview.part_for_current_pick(
+        accepted,
+        &preview.owner.scope,
+        preview.owner.source_generation,
+        reference,
+        None,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -476,10 +473,12 @@ fn use_stage_dock_clearance(attached: bool) -> Signal<f64> {
     use boardstudio_web_ui_shared::dom;
 
     const MIN_CLEARANCE: f64 = 64.0;
-    let mut clearance = use_signal(|| MIN_CLEARANCE);
-    let observer = use_hook(|| Rc::new(RefCell::new(None::<dom::ResizeObserver>)));
+    let clearance = use_signal(|| MIN_CLEARANCE);
+    // Observe both the 3D stage and the dock: either resizing (viewport, panels,
+    // dock lanes) moves the dock's top edge relative to the stage bottom.
+    let observer = use_hook(|| Rc::new(RefCell::new(Vec::<dom::ResizeObserver>::new())));
     use_effect(use_reactive((&attached,), move |(attached,)| {
-        observer.borrow_mut().take();
+        observer.borrow_mut().clear();
         if !attached {
             return;
         }
@@ -493,9 +492,11 @@ fn use_stage_dock_clearance(attached: bool) -> Signal<f64> {
         else {
             return;
         };
-        let mut measure = {
+        let measure = Rc::new({
+            let stage = stage.clone();
             let dock = dock.clone();
             move || {
+                let mut clearance = clearance;
                 let clearance_px = dom::client_rect(&stage)
                     .zip(dom::client_rect(&dock))
                     .map_or(
@@ -508,9 +509,15 @@ fn use_stage_dock_clearance(attached: bool) -> Signal<f64> {
                     clearance.set(clearance_px);
                 }
             }
-        };
+        });
         measure();
-        *observer.borrow_mut() = dom::observe_size(&dock, move |_, _| measure());
+        *observer.borrow_mut() = [stage, dock]
+            .iter()
+            .filter_map(|element| {
+                let measure = measure.clone();
+                dom::observe_size(element, move |_, _| measure())
+            })
+            .collect();
     }));
     clearance
 }
@@ -561,6 +568,94 @@ impl LayoutMorphPhase {
             Self::Settled2D | Self::Settled3D => None,
         }
     }
+
+    /// The phase after morph `settled_id` finishes, or `None` when that morph is
+    /// no longer the active one (a newer toggle superseded it).
+    const fn settled(self, settled_id: u64) -> Option<Self> {
+        match self {
+            Self::Entering3D { id, .. } if id == settled_id => Some(Self::Settled3D),
+            Self::Exiting3D { id, .. } if id == settled_id => Some(Self::Settled2D),
+            _ => None,
+        }
+    }
+}
+
+/// Grace period past a morph's duration before the stage stops waiting for the
+/// canvas to report it settled (renderer failure, lost context, unmount).
+const MORPH_WATCHDOG_SLACK_MS: f64 = 250.0;
+
+/// Which stage nodes a morph phase mounts. `#stage-2d` (live SVG and status pills)
+/// exists only in `Settled2D` — the `run-drag-browser.py` contract — while morphs
+/// keep an inert `#stage-2d-morph` backdrop under the `#stage-3d` WebGL host, which
+/// stays mounted from `Entering3D` through `Exiting3D`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StageNodes {
+    settled_2d: bool,
+    morph_backdrop: bool,
+    stage_3d: Option<Stage3dPresentation>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stage3dPresentation {
+    /// Hide only the `<canvas>` until its first morph frame; status and error
+    /// chrome inside `#stage-3d` stay visible.
+    canvas_hidden: bool,
+    /// Fade the whole 3D stage out over the 2D backdrop.
+    exiting: bool,
+    /// Ignore pointer/wheel input while the canvas is invisible or leaving.
+    inert: bool,
+}
+
+const fn stage_nodes(phase: LayoutMorphPhase) -> StageNodes {
+    let stage_3d = match phase {
+        LayoutMorphPhase::Settled2D => None,
+        LayoutMorphPhase::Settled3D
+        | LayoutMorphPhase::Entering3D {
+            first_frame_ready: true,
+            ..
+        } => Some(Stage3dPresentation {
+            canvas_hidden: false,
+            exiting: false,
+            inert: false,
+        }),
+        LayoutMorphPhase::Entering3D {
+            first_frame_ready: false,
+            ..
+        } => Some(Stage3dPresentation {
+            canvas_hidden: true,
+            exiting: false,
+            inert: true,
+        }),
+        LayoutMorphPhase::Exiting3D { .. } => Some(Stage3dPresentation {
+            canvas_hidden: false,
+            exiting: true,
+            inert: true,
+        }),
+    };
+    StageNodes {
+        settled_2d: matches!(phase, LayoutMorphPhase::Settled2D),
+        morph_backdrop: matches!(
+            phase,
+            LayoutMorphPhase::Entering3D { .. } | LayoutMorphPhase::Exiting3D { .. }
+        ),
+        stage_3d,
+    }
+}
+
+/// Handlers for the `#stage-2d-morph` backdrop: it must never take the live SVG
+/// ref (`onmounted`) or pointer/wheel input from the real 2D stage.
+fn inert_canvas_handlers() -> CanvasEventHandlers {
+    CanvasEventHandlers {
+        mount: EventHandler::new(|_| {}),
+        start_pan: EventHandler::new(|_| {}),
+        move_pointer: EventHandler::new(|_| {}),
+        end_pointer: EventHandler::new(|_| {}),
+        cancel_pointer: EventHandler::new(|_| {}),
+        lost_capture: EventHandler::new(|_| {}),
+        keyboard: EventHandler::new(|_| {}),
+        key_up: EventHandler::new(|_| {}),
+        wheel: EventHandler::new(|_| {}),
+    }
 }
 
 struct LayoutMorphProps {
@@ -607,19 +702,12 @@ fn use_layout_assembly(
         scope,
         on_mounted_module_pick,
     );
-    let live_hover = use_hook(|| Rc::new(RefCell::new(None::<EventHandler<Option<String>>>)));
-    *live_hover.borrow_mut() = bridge.map(|bridge| bridge.on_part_hover);
-    let on_pick = use_callback(move |event: Layout3dPick| {
+    let on_pick_at_client = use_callback(move |(raw_ref, x, y, modifiers): AssemblyClientPick| {
         let (pick, plane, owner, scope, on_mounted_module_pick) = live_pick.borrow().clone();
         if pick.is_none() || !layout_owner_is_current(&runtime, workspace, &owner) {
             return;
         }
-        let (clicked, raw_ref, part, modifiers) = match event {
-            Layout3dPick::Part(id) => (None, None, Some(id), Modifiers::empty()),
-            Layout3dPick::Client(reference, x, y, modifiers) => {
-                (Some((x, y)), reference, None, modifiers)
-            }
-        };
+        let clicked = Some((x, y));
         let pick_owner = (&*runtime, workspace, &adapter, &owner);
         let mode = interaction.current();
         if mode == Some(CanvasMode::PickingSplayOrigin) {
@@ -678,18 +766,10 @@ fn use_layout_assembly(
             }
             return;
         }
-        let resolved_from_ref = raw_ref.as_deref().and_then(|reference| {
-            let preview = runtime.layout_preview()?;
-            let accepted = model.accepted.as_ref()?;
-            preview.part_for_current_pick(
-                accepted,
-                &preview.owner.scope,
-                preview.owner.source_generation,
-                reference,
-                None,
-            )
-        });
-        let Some(part_id) = part.or(resolved_from_ref).or_else(|| {
+        let resolved_from_ref = raw_ref
+            .as_deref()
+            .and_then(|reference| layout_part_for_pick(&runtime, &model, reference));
+        let Some(part_id) = resolved_from_ref.or_else(|| {
             let (x, y) = clicked?;
             pick.as_ref()?(x, y)
         }) else {
@@ -774,15 +854,6 @@ fn use_layout_assembly(
             },
         );
     });
-    let on_part_pick = use_callback(move |id| on_pick.call(Layout3dPick::Part(id)));
-    let on_pick_at_client = use_callback(move |(reference, x, y, modifiers)| {
-        on_pick.call(Layout3dPick::Client(reference, x, y, modifiers));
-    });
-    let on_part_hover = use_callback(move |id: Option<String>| {
-        if let Some(publish) = *live_hover.borrow() {
-            publish.call(id.filter(|_| interaction.current().is_none()));
-        }
-    });
     let Some(bridge) = bridge else {
         return rsx! {
             AssemblyViewer3d {
@@ -796,8 +867,6 @@ fn use_layout_assembly(
         };
     };
     bridge.render_viewer.call(Layout3dViewerInput {
-        on_part_pick,
-        on_part_hover,
         on_pick_at_client,
         focused_finding,
         on_mounted_module_pick,
@@ -814,6 +883,9 @@ pub(crate) fn render_layout_canvas(
     stage_3d: Option<&Stage3dBridge>,
 ) -> Element {
     use_hook(prewarm_renderer_module);
+    // Same-board previews stay warm across 2D <-> 3D toggles; board/project
+    // switches and leaving Layout retire them.
+    use_layout_preview_retention(input.store.runtime());
     let layout_assembly_3d = input.layout_state.assembly_3d();
     let focused_keycaps_finding: Option<FocusedFinding> =
         try_use_context::<FindingNavigator>().and_then(|nav| nav.current_focused_finding());
@@ -825,23 +897,11 @@ pub(crate) fn render_layout_canvas(
     let prev_assembly_3d = use_hook(|| Rc::new(std::cell::Cell::new(assembly_3d)));
     let live_bounds = use_hook(|| Rc::new(std::cell::Cell::new(input.camera.bounds)));
     live_bounds.set(input.camera.bounds);
-    let live_fallback_rect = use_hook(|| {
-        Rc::new(std::cell::Cell::new((
-            input.camera.view_x,
-            input.camera.view_y,
-            input.camera.width,
-            input.camera.height,
-        )))
-    });
-    live_fallback_rect.set((
-        input.camera.view_x,
-        input.camera.view_y,
-        input.camera.width,
-        input.camera.height,
-    ));
+    let inert_handlers = use_hook(inert_canvas_handlers);
     let has_stage_3d = stage_3d.is_some();
     let target_z = stage_3d.map_or(1.6_f32, |b| b.board_plane_z) * 0.5;
     let zoom_surface_size = input.zoom_surface_size;
+    let store_camera = input.store.camera;
     use_effect(use_reactive((&assembly_3d,), move |(assembly_3d,)| {
         if prev_assembly_3d.get() == assembly_3d {
             return;
@@ -851,12 +911,7 @@ pub(crate) fn render_layout_canvas(
             morph_phase.set(LayoutMorphPhase::from_assembly_3d(assembly_3d));
             return;
         }
-        let view_rect = boardstudio_web_ui_model::try_use_app_store()
-            .map(|store| {
-                let cam = store.camera.peek();
-                camera_view_rect(live_bounds.get(), &cam)
-            })
-            .unwrap_or_else(|| live_fallback_rect.get());
+        let view_rect = camera_view_rect(live_bounds.get(), &store_camera.peek());
         let viewport_css = *zoom_surface_size.peek();
         let top_down = top_down_pose_from_view_rect(
             view_rect,
@@ -868,15 +923,18 @@ pub(crate) fn render_layout_canvas(
         let id = next_morph_id.get().wrapping_add(1).max(1);
         next_morph_id.set(id);
         if assembly_3d {
+            // Re-entering mid-exit: `#stage-3d` is still mounted and visible, so
+            // turn back from the renderer's live pose instead of snapping to 2D.
+            let reentry = matches!(*morph_phase.peek(), LayoutMorphPhase::Exiting3D { .. });
             morph_phase.set(LayoutMorphPhase::Entering3D {
                 id,
                 tween: CameraMorphTween {
                     id,
-                    from: Some(top_down),
+                    from: (!reentry).then_some(top_down),
                     to: iso,
                     duration_ms: ENTRY_MORPH_DURATION_MS,
                 },
-                first_frame_ready: false,
+                first_frame_ready: reentry,
             });
         } else {
             morph_phase.set(LayoutMorphPhase::Exiting3D {
@@ -908,19 +966,33 @@ pub(crate) fn render_layout_canvas(
         }
     });
     let on_morph_settled = use_callback(move |settled_id: u64| {
-        let current = *morph_phase.peek();
-        match current {
-            LayoutMorphPhase::Entering3D { id, .. } if id == settled_id => {
-                morph_phase.set(LayoutMorphPhase::Settled3D);
-            }
-            LayoutMorphPhase::Exiting3D { id, .. } if id == settled_id => {
-                morph_phase.set(LayoutMorphPhase::Settled2D);
-            }
-            _ => {}
+        let next = morph_phase.peek().settled(settled_id);
+        if let Some(next) = next {
+            morph_phase.set(next);
         }
     });
-
     let phase = morph_phase();
+    // Watchdog: a canvas that never reports (mount failure, lost context,
+    // unmounted mid-morph) must not park the stage in `Entering3D`/`Exiting3D`.
+    // Re-armed per morph; a newer phase cancels it, and unmount drops the task.
+    let watchdog = use_hook(|| Rc::new(RefCell::new(None::<dioxus::core::Task>)));
+    use_effect(use_reactive((&phase.active_tween(),), move |(tween,)| {
+        if let Some(task) = watchdog.borrow_mut().take() {
+            task.cancel();
+        }
+        let Some(tween) = tween else {
+            return;
+        };
+        let delay_ms = (tween.duration_ms.max(0.0) + MORPH_WATCHDOG_SLACK_MS) as u32;
+        *watchdog.borrow_mut() = Some(spawn(async move {
+            boardstudio_web_runtime::platform::sleep(delay_ms).await;
+            let next = morph_phase.peek().settled(tween.id);
+            if let Some(next) = next {
+                morph_phase.set(next);
+            }
+        }));
+    }));
+
     let keep_3d = assembly_3d || phase.keeps_3d_mounted();
     let bridge = stage_3d.filter(|_| keep_3d);
     let stage = use_projected_rail(&input, stage_3d.filter(|_| assembly_3d));
@@ -937,97 +1009,46 @@ pub(crate) fn render_layout_canvas(
             on_first_frame: Some(on_first_frame),
         },
     );
-    // Keep same-board layout previews warm across 2D <-> 3D toggles, while
-    // immediately retiring stale previews if the user switches boards/projects in 2D.
-    let reconcile_key = (input.scope.clone(), input.snapshot.token);
-    use_effect(use_reactive((&reconcile_key,), {
-        let runtime = input.store.runtime();
-        move |(key,)| {
-            runtime.reconcile_layout_source_request(Some((&key.0, key.1)));
-        }
-    }));
 
     // Render a single unified RSX structure across all morph phases so Dioxus
     // keeps `#stage-3d` (and its WebGL2 host) mounted on the same VNode slot
     // across `Entering3D -> Settled3D -> Exiting3D` without teardown/recreation.
-    let show_2d_settled = matches!(phase, LayoutMorphPhase::Settled2D);
-    let show_2d_morph = matches!(
-        phase,
-        LayoutMorphPhase::Entering3D { .. } | LayoutMorphPhase::Exiting3D { .. }
-    );
-    let show_3d = !show_2d_settled;
-    let stage_3d_style = match phase {
-        LayoutMorphPhase::Settled3D => "position:relative;z-index:1;opacity:1",
-        LayoutMorphPhase::Entering3D {
-            first_frame_ready: true,
-            ..
-        } => "position:relative;z-index:1;opacity:1;transition:opacity 100ms ease-out",
-        LayoutMorphPhase::Entering3D {
-            first_frame_ready: false,
-            ..
-        } => "position:relative;z-index:1;opacity:0",
-        LayoutMorphPhase::Exiting3D { .. } => {
-            "position:relative;z-index:1;opacity:0;transition:opacity 90ms ease-in 230ms;pointer-events:none"
-        }
-        LayoutMorphPhase::Settled2D => "",
-    };
+    let nodes = stage_nodes(phase);
     rsx! {
         div { class: "relative flex min-h-0 min-w-0 flex-1 flex-col",
-            if show_2d_settled {
+            if nodes.settled_2d {
                 div {
                     id: "stage-2d",
                     class: "stage-layer stage-layer-2d",
                     "data-stage-mode": "2d",
-                    {render_layout_svg(&input, focused_keycaps_finding.clone(), rails.clone())}
+                    {render_layout_svg(&input, focused_keycaps_finding.clone(), rails.clone(), input.handlers)}
                     {status_pills()}
                 }
             }
-            if show_2d_morph {
+            if nodes.morph_backdrop {
                 div {
                     id: "stage-2d-morph",
                     class: "stage-layer stage-layer-2d pointer-events-none",
                     style: "position:absolute;inset:0;z-index:0",
                     "aria-hidden": "true",
-                    {render_layout_svg(&input, focused_keycaps_finding, rsx! {})}
+                    "inert": "true",
+                    {render_layout_svg(&input, focused_keycaps_finding, rsx! {}, &inert_handlers)}
                 }
             }
-            if show_3d {
+            if let Some(presentation) = nodes.stage_3d {
                 div {
                     id: "stage-3d",
                     class: "stage-layer stage-layer-3d",
                     "data-stage-mode": "3d",
-                    style: "{stage_3d_style}",
+                    "data-morph-canvas": presentation.canvas_hidden.then_some("hidden"),
+                    "data-morph-exit": presentation.exiting.then_some("true"),
+                    style: if presentation.inert {
+                        "position:relative;z-index:1;pointer-events:none"
+                    } else {
+                        "position:relative;z-index:1"
+                    },
                     {assembly}
                 }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-fn layout_stage(
-    assembly_3d: bool,
-    render_svg: impl FnOnce() -> Element,
-    status_pills: impl FnOnce() -> Element,
-    render_assembly: impl FnOnce() -> Element,
-) -> Element {
-    if assembly_3d {
-        rsx! {
-            div {
-                id: "stage-3d",
-                class: "stage-layer stage-layer-3d",
-                "data-stage-mode": "3d",
-                {render_assembly()}
-            }
-        }
-    } else {
-        rsx! {
-            div {
-                id: "stage-2d",
-                class: "stage-layer stage-layer-2d",
-                "data-stage-mode": "2d",
-                {render_svg()}
-                {status_pills()}
             }
         }
     }
@@ -1037,6 +1058,7 @@ fn render_layout_svg(
     input: &LayoutCanvasInputs<'_>,
     focused_keycaps_finding: Option<FocusedFinding>,
     transform_ovs: Element,
+    handlers: &CanvasEventHandlers,
 ) -> Element {
     let bundle = input.bundle;
     let camera = input.camera;
@@ -1077,8 +1099,9 @@ fn render_layout_svg(
         cancel_pointer,
         lost_capture,
         wheel,
-        ..
-    } = *input.handlers;
+        keyboard,
+        key_up,
+    } = *handlers;
     let width = camera.width;
     let layer_visibility = &input.store.layers;
     let runtime = input.store.runtime();
@@ -1165,8 +1188,8 @@ fn render_layout_svg(
                 end_pointer,
                 cancel_pointer,
                 lost_capture,
-                keyboard: input.handlers.keyboard,
-                key_up: input.handlers.key_up,
+                keyboard,
+                key_up,
                 wheel,
             }),
             g { transform: "scale(1,-1)",
@@ -2017,8 +2040,6 @@ fn selection_geometry_anchor(
 #[cfg(test)]
 mod stage_tests {
     use super::*;
-    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
-    use std::cell::Cell;
 
     #[test]
     fn projected_part_hits_keep_layout_selection_kind_and_board_scope() {
@@ -2143,36 +2164,93 @@ mod stage_tests {
     }
 
     #[test]
-    fn layout_stage_switch_hides_and_restores_2d_status_pills() {
-        let pill_renders = Cell::new(0);
-        for (assembly_3d, mode, expected_pill_renders) in
-            [(false, "2d", 1), (true, "3d", 1), (false, "2d", 2)]
-        {
-            let stage = layout_stage(
-                assembly_3d,
-                || {
-                    assert!(!assembly_3d);
-                    rsx! { svg {} }
+    fn stage_nodes_mount_live_2d_only_when_settled_and_never_hide_3d_chrome() {
+        let top =
+            top_down_pose_from_view_rect((-50.0, -50.0, 100.0, 100.0), (800.0, 600.0), 0.8, 8.0);
+        let tween = CameraMorphTween {
+            id: 3,
+            from: Some(top),
+            to: iso_morph_target_from_top_down(top, 34.0),
+            duration_ms: 360.0,
+        };
+        let shown = Stage3dPresentation {
+            canvas_hidden: false,
+            exiting: false,
+            inert: false,
+        };
+        for (phase, settled_2d, morph_backdrop, stage_3d) in [
+            (LayoutMorphPhase::Settled2D, true, false, None),
+            (
+                LayoutMorphPhase::Entering3D {
+                    id: 3,
+                    tween,
+                    first_frame_ready: false,
                 },
-                || {
-                    pill_renders.set(pill_renders.get() + 1);
-                    rsx! { div { role: "status" } }
+                false,
+                true,
+                Some(Stage3dPresentation {
+                    canvas_hidden: true,
+                    inert: true,
+                    ..shown
+                }),
+            ),
+            (
+                LayoutMorphPhase::Entering3D {
+                    id: 3,
+                    tween,
+                    first_frame_ready: true,
                 },
-                || {
-                    assert!(assembly_3d);
-                    rsx! { canvas {} }
+                false,
+                true,
+                Some(shown),
+            ),
+            (LayoutMorphPhase::Settled3D, false, false, Some(shown)),
+            (
+                LayoutMorphPhase::Exiting3D { id: 3, tween },
+                false,
+                true,
+                Some(Stage3dPresentation {
+                    exiting: true,
+                    inert: true,
+                    ..shown
+                }),
+            ),
+        ] {
+            assert_eq!(
+                stage_nodes(phase),
+                StageNodes {
+                    settled_2d,
+                    morph_backdrop,
+                    stage_3d,
                 },
-            )
-            .expect("stage");
-            assert_eq!(pill_renders.get(), expected_pill_renders);
-            let [TemplateNode::Element { attrs, .. }] = stage.template.roots else {
-                panic!("expected one stage container");
-            };
-            assert!(attrs.iter().any(|attr| matches!(
-                attr,
-                TemplateAttribute::Static { name: "data-stage-mode", value, .. } if *value == mode
-            )));
+                "{phase:?}"
+            );
         }
+    }
+
+    #[test]
+    fn only_the_active_morph_settles_the_stage() {
+        let top =
+            top_down_pose_from_view_rect((-50.0, -50.0, 100.0, 100.0), (800.0, 600.0), 0.8, 8.0);
+        let tween = CameraMorphTween {
+            id: 7,
+            from: None,
+            to: top,
+            duration_ms: 320.0,
+        };
+        let entering = LayoutMorphPhase::Entering3D {
+            id: 7,
+            tween,
+            first_frame_ready: false,
+        };
+        let exiting = LayoutMorphPhase::Exiting3D { id: 7, tween };
+        assert_eq!(entering.settled(7), Some(LayoutMorphPhase::Settled3D));
+        assert_eq!(exiting.settled(7), Some(LayoutMorphPhase::Settled2D));
+        // A superseded morph (or the watchdog firing after a newer toggle) is ignored.
+        assert_eq!(entering.settled(6), None);
+        assert_eq!(exiting.settled(8), None);
+        assert_eq!(LayoutMorphPhase::Settled3D.settled(7), None);
+        assert_eq!(LayoutMorphPhase::Settled2D.settled(7), None);
     }
 
     #[test]

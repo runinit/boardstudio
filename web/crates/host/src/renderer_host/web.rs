@@ -165,6 +165,19 @@ impl RendererPageHost {
         self.update("fit", &[]).map(|_| ())
     }
 
+    /// The renderer's live camera as `[tx, ty, tz, yaw, pitch, distance, fov_y_degrees]`,
+    /// or `None` when the renderer is inactive or reports a malformed pose.
+    pub fn camera_pose(&self) -> Option<[f32; 7]> {
+        let pose = self
+            .call("cameraPose", &[])
+            .ok()?
+            .dyn_into::<Float32Array>()
+            .ok()?
+            .to_vec();
+        let pose: [f32; 7] = pose.try_into().ok()?;
+        pose.iter().all(|value| value.is_finite()).then_some(pose)
+    }
+
     pub fn focus_objects(&self, ids: &[String]) -> Result<bool, String> {
         let ids: Array = ids.iter().map(|id| JsValue::from_str(id)).collect();
         self.update("focusObjects", &[ids.into()])?

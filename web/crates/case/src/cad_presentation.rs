@@ -235,7 +235,7 @@ pub fn use_case_toolbar_parts(
     let actions = use_case_actions(Some(generation_ready));
     let bridge = try_use_context::<Viewport3dControlBridge>();
     let case_transient = try_use_context::<CaseTransientView>().map(|slot| slot.0);
-    let toolbar_state = use_stage_toolbar_state();
+    let toolbar_state = use_stage_toolbar_state(visible);
     let on_assembly = use_callback(move |assembly: AssemblyView| {
         if let Some(mut transient) = case_transient {
             transient.with_mut(|state| state.assembly = assembly);
@@ -266,7 +266,7 @@ pub fn use_case_toolbar_parts(
     let camera_active = bridge
         .as_ref()
         .is_some_and(Viewport3dControlBridge::is_active);
-    let active_group = toolbar_state.active(visible);
+    let active_group = toolbar_state.active();
     let shelf_content = match active_group {
         Some("display") => {
             if let Some(mut transient) = case_transient {

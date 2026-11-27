@@ -59,11 +59,6 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let last_hovered = use_hook(|| Rc::new(RefCell::new(None::<String>)));
     let submitted = use_hook(|| Rc::new(Cell::new(0)));
     let morph_token = use_hook(|| Rc::new(Cell::new(0_u64)));
-    let live_pose = use_hook(|| {
-        Rc::new(Cell::new(
-            None::<crate::viewport_3d::camera::MorphCameraPose>,
-        ))
-    });
     let last_morph_id = use_hook(|| Rc::new(Cell::new(None::<u64>)));
 
     let bridge_token = use_hook(|| {
@@ -72,7 +67,6 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
                 let host = host.clone();
                 let bridge = bridge.clone();
                 let morph_token = morph_token.clone();
-                let live_pose = live_pose.clone();
                 Rc::new(move |command: Viewport3dCommand| {
                     let mut status = status;
                     let action = viewport_command_action(command);
@@ -80,7 +74,6 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
                         match action(host) {
                             Ok(()) => {
                                 morph_token.set(morph_token.get().wrapping_add(1));
-                                update_pose_for_command(command, &live_pose);
                                 bridge.bump_camera_revision();
                             }
                             Err(error) => {
@@ -175,17 +168,17 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         enable_hover: props.enable_hover,
         last_hovered,
         morph_token: morph_token.clone(),
-        live_pose: live_pose.clone(),
     });
-    let initial_pose = props
-        .morph_tween
-        .and_then(|tween| tween.from.or(Some(tween.to)));
+    let morph = MorphCallbacks {
+        on_settled: props.on_morph_settled,
+        on_first_frame: props.on_first_frame,
+    };
     let mount_host = use_renderer_mount(
         &interaction,
         &props.projection,
         mounted,
         submitted.clone(),
-        initial_pose,
+        (props.morph_tween, morph),
     );
     use_renderer_updates(&props, transient(), mounted(), &interaction, submitted);
     use_morph_controller(
@@ -193,8 +186,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         mounted(),
         &interaction,
         &last_morph_id,
-        props.on_morph_settled,
-        props.on_first_frame,
+        morph,
     );
 
     let on_pointer_cancel = EventHandler::new(
@@ -222,14 +214,12 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let camera = EventHandler::new({
         let bridge = bridge.clone();
         let morph_token = morph_token.clone();
-        let live_pose = live_pose.clone();
         move |command: Viewport3dCommand| {
             let action = viewport_command_action(command);
             if let Some(host) = host.borrow().as_ref() {
                 match action(host) {
                     Ok(()) => {
                         morph_token.set(morph_token.get().wrapping_add(1));
-                        update_pose_for_command(command, &live_pose);
                         if let Some(bridge) = &bridge {
                             bridge.bump_camera_revision();
                         }
@@ -270,17 +260,48 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     }
 }
 
+/// Layout morph phase callbacks. A morph the canvas cannot finish (superseded,
+/// renderer failure, lost context) still reports settled so the stage never
+/// stays parked in `Entering3D`/`Exiting3D`.
+#[derive(Clone, Copy)]
+struct MorphCallbacks {
+    on_settled: Option<EventHandler<u64>>,
+    on_first_frame: Option<EventHandler<u64>>,
+}
+
+impl MorphCallbacks {
+    fn first_frame(self, id: u64) {
+        if let Some(on_first) = self.on_first_frame {
+            on_first.call(id);
+        }
+    }
+
+    fn settled(self, id: u64) {
+        if let Some(on_settled) = self.on_settled {
+            on_settled.call(id);
+        }
+    }
+
+    fn release(self, id: u64) {
+        self.first_frame(id);
+        self.settled(id);
+    }
+}
+
 fn use_renderer_mount(
     interaction: &Rc<ViewportInteraction>,
     projection: &Rc<RendererSceneProjection>,
     mut mounted: Signal<bool>,
     submitted: Rc<Cell<u64>>,
-    initial_pose: Option<crate::viewport_3d::camera::MorphCameraPose>,
+    morph: (
+        Option<crate::viewport_3d::camera::CameraMorphTween>,
+        MorphCallbacks,
+    ),
 ) -> impl Fn(MountedEvent) + 'static {
     let runtime = use_context::<Rc<Runtime>>();
     let mut status = interaction.status;
     let on_signal = interaction.on_signal;
-    let latest = || (projection.clone(), interaction.source.clone(), initial_pose);
+    let latest = || (projection.clone(), interaction.source.clone(), morph);
     let live = use_hook(|| Rc::new(RefCell::new(latest())));
     *live.borrow_mut() = latest();
 
@@ -311,7 +332,7 @@ fn use_renderer_mount(
             if !interaction.owner.active.get() {
                 return;
             }
-            let (projection, _, initial_pose) = live.borrow().clone();
+            let (projection, _, (tween, _)) = live.borrow().clone();
             if runtime.scope().as_ref() != Some(&projection.identity.scope) {
                 return;
             }
@@ -321,6 +342,7 @@ fn use_renderer_mount(
                 let pointer = interaction.pointer.clone();
                 let canvas = interaction.canvas.clone();
                 let bridge = interaction.bridge.clone();
+                let morph_token = interaction.morph_token.clone();
                 let live = live.clone();
                 Rc::new(move |event| {
                     let mut mounted = mounted;
@@ -328,7 +350,7 @@ fn use_renderer_mount(
                     let Some(owner) = owner.upgrade().filter(|owner| owner.active.get()) else {
                         return;
                     };
-                    let (projection, source, _) = live.borrow().clone();
+                    let (projection, source, (tween, morph)) = live.borrow().clone();
                     match event {
                         RendererStatus::ContextRestored => {
                             mounted.set(true);
@@ -340,6 +362,10 @@ fn use_renderer_mount(
                         RendererStatus::ContextLost => {
                             mounted.set(false);
                             status.set("WebGL context lost. Waiting for 3D recovery…".into());
+                            if let Some(tween) = tween {
+                                morph_token.set(morph_token.get().wrapping_add(1));
+                                morph.release(tween.id);
+                            }
                             if let Some((identity, id)) = cancel_handle_capture(&pointer, &canvas) {
                                 owner.emit(
                                     on_signal,
@@ -384,11 +410,10 @@ fn use_renderer_mount(
                 )
             }) {
                 Ok(host) => {
-                    if let Some(pose) = initial_pose {
+                    if let Some(pose) = tween.map(|tween| tween.from.unwrap_or(tween.to)) {
                         let _ = host.view(
                             &crate::viewport_3d::camera::encode_renderer_pose_command(pose),
                         );
-                        interaction.live_pose.set(Some(pose));
                     }
                     *interaction.host.borrow_mut() = Some(Rc::new(host));
                     submitted.set(identity.renderer_sequence);
@@ -400,6 +425,10 @@ fn use_renderer_mount(
                     }
                 }
                 Err(error) => {
+                    let (_, _, (tween, morph)) = live.borrow().clone();
+                    if let Some(tween) = tween {
+                        morph.release(tween.id);
+                    }
                     status.set(format!("3D preview unavailable: {error}"));
                     interaction.owner.emit(
                         on_signal,
@@ -421,6 +450,10 @@ fn use_renderer_updates(
     submitted: Rc<Cell<u64>>,
 ) {
     let mut status = interaction.status;
+    // Re-sending an identical display state must not bump `camera_revision`:
+    // Layout's projected rail subscribes to it, so an unconditional bump re-renders
+    // the stage and re-runs this effect in a loop while a selection is active.
+    let applied_display = use_hook(|| Rc::new(RefCell::new(None::<serde_json::Value>)));
     use_effect(use_reactive(
         (
             &props.projection,
@@ -473,9 +506,13 @@ fn use_renderer_updates(
                             }
                         }
                     }
-                    host.set_display_state(display_state(&display, &layer, &theme, transient)?)?;
-                    if let Some(bridge) = &interaction.bridge {
-                        bridge.bump_camera_revision();
+                    let state = display_state(&display, &layer, &theme, transient)?;
+                    if applied_display.borrow().as_ref() != Some(&state) {
+                        host.set_display_state(state.clone())?;
+                        *applied_display.borrow_mut() = Some(state);
+                        if let Some(bridge) = &interaction.bridge {
+                            bridge.bump_camera_revision();
+                        }
                     }
                     host.set_handles(handles_value(&handles)?)
                 })();
@@ -524,73 +561,16 @@ fn use_renderer_updates(
     ));
 }
 
-fn update_pose_for_command(
-    command: Viewport3dCommand,
-    live_pose: &Cell<Option<crate::viewport_3d::camera::MorphCameraPose>>,
-) {
-    match command {
-        Viewport3dCommand::Fit => live_pose.set(None),
-        Viewport3dCommand::ZoomIn => {
-            if let Some(mut pose) = live_pose.get() {
-                pose.distance = (pose.distance * 0.85).max(0.1);
-                live_pose.set(Some(pose));
-            }
-        }
-        Viewport3dCommand::ZoomOut => {
-            if let Some(mut pose) = live_pose.get() {
-                pose.distance = (pose.distance * 1.15).max(0.1);
-                live_pose.set(Some(pose));
-            }
-        }
-        Viewport3dCommand::OrbitLeft => {
-            if let Some(mut pose) = live_pose.get() {
-                pose.yaw += 0.3;
-                live_pose.set(Some(pose));
-            }
-        }
-        Viewport3dCommand::OrbitRight => {
-            if let Some(mut pose) = live_pose.get() {
-                pose.yaw -= 0.3;
-                live_pose.set(Some(pose));
-            }
-        }
-        Viewport3dCommand::View(CameraViewPreset::Top) => {
-            if let Some(mut pose) = live_pose.get() {
-                pose.yaw = -std::f32::consts::FRAC_PI_2;
-                pose.pitch = 1.56;
-                pose.fov_y_degrees = crate::viewport_3d::camera::MORPH_FOV_END_DEGREES;
-                live_pose.set(Some(pose));
-            }
-        }
-        Viewport3dCommand::View(CameraViewPreset::Bottom) => {
-            if let Some(mut pose) = live_pose.get() {
-                pose.yaw = std::f32::consts::FRAC_PI_2;
-                pose.pitch = -1.56;
-                pose.fov_y_degrees = crate::viewport_3d::camera::MORPH_FOV_END_DEGREES;
-                live_pose.set(Some(pose));
-            }
-        }
-        Viewport3dCommand::View(CameraViewPreset::Isometric) => {
-            if let Some(mut pose) = live_pose.get() {
-                pose.yaw = 0.78;
-                pose.pitch = 0.55;
-                pose.fov_y_degrees = crate::viewport_3d::camera::MORPH_FOV_END_DEGREES;
-                live_pose.set(Some(pose));
-            }
-        }
-    }
-}
-
 fn use_morph_controller(
     morph_tween: Option<crate::viewport_3d::camera::CameraMorphTween>,
     mounted: bool,
     interaction: &Rc<ViewportInteraction>,
     last_morph_id: &Rc<Cell<Option<u64>>>,
-    on_morph_settled: Option<EventHandler<u64>>,
-    on_first_frame: Option<EventHandler<u64>>,
+    morph: MorphCallbacks,
 ) {
     use crate::viewport_3d::camera::{
-        MORPH_FOV_END_DEGREES, encode_renderer_pose_command, iso_morph_target_from_top_down,
+        MORPH_FOV_END_DEGREES, MorphCameraPose, encode_renderer_pose_command,
+        iso_morph_target_from_top_down,
     };
 
     let interaction = interaction.clone();
@@ -611,86 +591,80 @@ fn use_morph_controller(
             let token = interaction.morph_token.get().wrapping_add(1);
             interaction.morph_token.set(token);
 
+            // Without an explicit start pose (exit, or re-entry mid-exit), start from
+            // the renderer's real camera so orbit/zoom/Fit/presets never drift.
             let from = tween
                 .from
-                .or_else(|| interaction.live_pose.get())
+                .or_else(|| host.camera_pose().map(MorphCameraPose::from_renderer_pose))
                 .unwrap_or_else(|| iso_morph_target_from_top_down(tween.to, MORPH_FOV_END_DEGREES));
             let _ = host.view(&encode_renderer_pose_command(from));
-            interaction.live_pose.set(Some(from));
             if tween.duration_ms <= 0.0 || crate::dom::prefers_reduced_motion() {
                 let _ = host.view(&encode_renderer_pose_command(tween.to));
-                interaction.live_pose.set(Some(tween.to));
-                if let Some(on_first) = on_first_frame {
-                    on_first.call(tween.id);
-                }
                 if let Some(bridge) = &interaction.bridge {
                     bridge.bump_camera_revision();
                 }
-                if let Some(on_settled) = on_morph_settled {
-                    on_settled.call(tween.id);
-                }
+                morph.release(tween.id);
                 return;
             }
-            let start_ms = crate::dom::now_ms();
             schedule_morph_step(
                 interaction.clone(),
                 host,
                 tween,
-                from,
-                start_ms,
+                (from, crate::dom::now_ms()),
                 token,
-                on_morph_settled,
-                on_first_frame,
+                (morph, true),
             );
         },
     ));
 }
 
-#[allow(clippy::too_many_arguments)]
 fn schedule_morph_step(
     interaction: Rc<ViewportInteraction>,
     host: Rc<RendererPageHost>,
     tween: crate::viewport_3d::camera::CameraMorphTween,
-    from: crate::viewport_3d::camera::MorphCameraPose,
-    start_ms: f64,
+    (from, start_ms): (crate::viewport_3d::camera::MorphCameraPose, f64),
     token: u64,
-    on_morph_settled: Option<EventHandler<u64>>,
-    mut on_first_frame: Option<EventHandler<u64>>,
+    (morph, first_frame_pending): (MorphCallbacks, bool),
 ) {
     use crate::viewport_3d::camera::{encode_renderer_pose_command, interpolate_camera_pose};
 
     crate::dom::request_frame(move || {
-        if !interaction.owner.active.get() || interaction.morph_token.get() != token {
+        if !interaction.owner.active.get() {
             return;
+        }
+        let release = || {
+            if first_frame_pending {
+                morph.first_frame(tween.id);
+            }
+            morph.settled(tween.id);
+        };
+        // A user camera command or a newer morph superseded this one.
+        if interaction.morph_token.get() != token {
+            return release();
         }
         let elapsed = (crate::dom::now_ms() - start_ms).max(0.0);
         let t = (elapsed / tween.duration_ms).clamp(0.0, 1.0) as f32;
         let pose = interpolate_camera_pose(from, tween.to, t);
         if host.view(&encode_renderer_pose_command(pose)).is_err() {
-            return;
+            return release();
         }
-        interaction.live_pose.set(Some(pose));
-        if let Some(on_first) = on_first_frame.take() {
-            on_first.call(tween.id);
+        if first_frame_pending {
+            morph.first_frame(tween.id);
         }
         if t < 1.0 {
             schedule_morph_step(
                 interaction,
                 host,
                 tween,
-                from,
-                start_ms,
+                (from, start_ms),
                 token,
-                on_morph_settled,
-                None,
+                (morph, false),
             );
         } else {
             if let Some(bridge) = &interaction.bridge {
                 bridge.bump_camera_revision();
             }
-            if let Some(on_settled) = on_morph_settled {
-                on_settled.call(tween.id);
-            }
+            morph.settled(tween.id);
         }
     });
 }

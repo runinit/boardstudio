@@ -105,7 +105,7 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
     let assembly_3d = use_context::<Assembly3dMode>().0;
     let bundle = use_context::<LayoutRuntimeHandle>().current();
     let layout_state = bundle.layout_state;
-    let toolbar_state = use_stage_toolbar_state();
+    let toolbar_state = use_stage_toolbar_state(visible);
 
     let snapshot = store.accepted_snapshot();
     let scope = store.scope.read().clone();
@@ -218,7 +218,7 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
     let selection_kind = selection_kind_signal();
     let is_3d = assembly_3d();
     let hidden_layers = (store.layers.hidden)();
-    let active_group = toolbar_state.active(visible);
+    let active_group = toolbar_state.active();
     let shelf_content = match active_group {
         Some("select") => layout_scope_choices(selection_kind, on_selection_kind),
         Some("wiring") => rsx! {

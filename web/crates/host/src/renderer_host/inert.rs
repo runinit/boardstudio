@@ -76,6 +76,10 @@ impl RendererPageHost {
         Err("3D renderer is unavailable in this build".into())
     }
 
+    pub fn camera_pose(&self) -> Option<[f32; 7]> {
+        None
+    }
+
     pub fn focus_objects(&self, _ids: &[String]) -> Result<bool, String> {
         Ok(false)
     }

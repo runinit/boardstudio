@@ -84,11 +84,53 @@ pub fn prewarm_renderer_module() {
     });
 }
 
+thread_local! {
+    /// Mounted workspaces that keep the canonical Layout preview warm.
+    static LAYOUT_PREVIEW_RETAINERS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Called by every workspace root that shows the canonical Layout preview in 3D
+/// (Layout, PCB, Keymap, Keycaps). While one is mounted, a same-board preview stays
+/// warm across its 2D <-> 3D toggles; a board/project switch retires it at once, and
+/// leaving for a workspace that holds no retention (Case, Parts, …) retires it on
+/// the next frame so multi-MB meshes are not held indefinitely.
+pub fn use_layout_preview_retention(runtime: Rc<Runtime>) {
+    if let Some(store) = boardstudio_web_ui_model::try_use_app_store() {
+        let _ = store.scope.read();
+        let _ = store.snapshot_meta.read();
+    }
+    let key = runtime.scope().zip(
+        runtime
+            .model()
+            .accepted
+            .as_ref()
+            .map(|accepted| accepted.token),
+    );
+    use_hook(|| LAYOUT_PREVIEW_RETAINERS.with(|count| count.set(count.get() + 1)));
+    use_drop({
+        let runtime = runtime.clone();
+        move || {
+            LAYOUT_PREVIEW_RETAINERS.with(|count| count.set(count.get().saturating_sub(1)));
+            // The next workspace root mounts in the same diff; check once it has.
+            boardstudio_web_host::dom::request_frame(move || {
+                if LAYOUT_PREVIEW_RETAINERS.with(Cell::get) == 0 {
+                    runtime.reconcile_layout_source_request(None);
+                }
+            });
+        }
+    });
+    use_effect(use_reactive((&key,), move |(key,)| {
+        runtime.reconcile_layout_source_request(key.as_ref().map(|(scope, token)| (scope, *token)));
+    }));
+}
+
 /// Reconcile the runtime's canonical layout preview with the accepted
-/// snapshot. Valid previews stay warm across 2D ↔ 3D toggles until the
-/// accepted scope or snapshot token changes.
+/// snapshot and request it when missing. `defer_prepare` holds the request back
+/// (e.g. while a 2D <-> 3D morph animates over the procedural scene) and sends it
+/// as soon as it clears.
 pub fn use_layout_preview_source(
     runtime: Rc<Runtime>,
+    defer_prepare: bool,
 ) -> (Option<Rc<LayoutPreviewSnapshot>>, bool) {
     // Targeted store subscriptions (downward ui-shared -> ui-model only). When
     // mounted without an `AppStore` (standalone examples), skip them and rely
@@ -113,17 +155,20 @@ pub fn use_layout_preview_source(
             .as_ref()
             .map(|accepted| (scope, accepted.token, accepted.document.revision))
     });
-    use_effect(use_reactive((&request,), {
+    use_effect(use_reactive((&request, &defer_prepare), {
         let runtime = runtime.clone();
         let alive = alive.clone();
-        move |(request,)| {
+        move |(request, defer_prepare)| {
             runtime.reconcile_layout_source_request(
                 request.as_ref().map(|(scope, token, _)| (scope, *token)),
             );
             let Some((scope, token, revision)) = request else {
                 return;
             };
-            if runtime.layout_preview().is_some() || runtime.layout_preview_pending() {
+            if defer_prepare
+                || runtime.layout_preview().is_some()
+                || runtime.layout_preview_pending()
+            {
                 return;
             }
             let runtime = runtime.clone();

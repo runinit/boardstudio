@@ -343,36 +343,24 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
     let using_3d_bridge = matches!(camera_source, DockCameraSource::Bridge3D { .. });
     let bridge_active = matches!(camera_source, DockCameraSource::Bridge3D { active: true });
     let zoom_control = dock_zoom_control(using_3d_bridge);
-    let on_zoom_out = props.on_zoom_out.or_else(|| {
-        using_3d_bridge.then(|| {
-            let bridge = bridge_3d.clone();
-            EventHandler::new(move |_| {
-                if let Some(bridge) = &bridge {
-                    bridge.zoom_out();
-                }
-            })
-        })
-    });
-    let on_zoom_in = props.on_zoom_in.or_else(|| {
-        using_3d_bridge.then(|| {
-            let bridge = bridge_3d.clone();
-            EventHandler::new(move |_| {
-                if let Some(bridge) = &bridge {
-                    bridge.zoom_in();
-                }
-            })
-        })
-    });
-    let on_fit_board = props.on_fit_board.or_else(|| {
-        using_3d_bridge.then(|| {
-            let bridge = bridge_3d.clone();
-            EventHandler::new(move |_| {
-                if let Some(bridge) = &bridge {
-                    bridge.fit();
-                }
-            })
-        })
-    });
+    let bridge_command = |command: fn(&Viewport3dControlBridge) -> bool| {
+        let bridge = bridge_3d.clone();
+        move |()| {
+            if let Some(bridge) = &bridge {
+                let _ = command(bridge);
+            }
+        }
+    };
+    let bridge_zoom_out = use_callback(bridge_command(Viewport3dControlBridge::zoom_out));
+    let bridge_zoom_in = use_callback(bridge_command(Viewport3dControlBridge::zoom_in));
+    let bridge_fit = use_callback(bridge_command(Viewport3dControlBridge::fit));
+    let on_zoom_out = props
+        .on_zoom_out
+        .or(using_3d_bridge.then_some(bridge_zoom_out));
+    let on_zoom_in = props
+        .on_zoom_in
+        .or(using_3d_bridge.then_some(bridge_zoom_in));
+    let on_fit_board = props.on_fit_board.or(using_3d_bridge.then_some(bridge_fit));
     let zoom_disabled = using_3d_bridge && !bridge_active;
     let fit_board_disabled = !props.board_available || zoom_disabled;
     let has_right_controls = show_switch

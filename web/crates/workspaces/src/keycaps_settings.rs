@@ -72,35 +72,15 @@ impl KeycapsSettingsActions {
     }
 
     pub fn set_board_colorway(&self, board_id: String, color: String, legend_color: String) {
-        let scope = self.owner.scope.clone();
-        let resolver = EditResolver::new("keycaps", move |accepted: &AcceptedSnapshot| {
-            if accepted.session_epoch != scope.session_epoch
-                || accepted.document.id != scope.document_id
-            {
-                return Resolution::Retire("This keycap settings target no longer exists.".into());
-            }
-            let mut document = (*accepted.document).clone();
-            let entry = document
-                .keycaps
-                .get_or_insert_with(Default::default)
-                .boards
-                .entry(board_id.clone())
-                .or_default();
-            entry.color = color.clone();
-            entry.legend_color = legend_color.clone();
-            Resolution::submit(
-                vec![board_id.clone()],
-                EditOperation::ReplaceDocument {
-                    document: Box::new(document),
+        self.commit(
+            board_id.clone(),
+            EditOperation::SetKeycapBoard {
+                board_id,
+                change: KeycapBoardChange::Colorway {
+                    color,
+                    legend_color,
                 },
-            )
-        });
-        self.commit.commit_for(
-            &self.owner,
-            LiveOwner::document(self.runtime.scope().as_ref()).with_workspace((self.workspace)()),
-            "keycaps",
-            None,
-            || resolver,
+            },
         );
     }
 

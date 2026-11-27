@@ -225,7 +225,12 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let last_selection_key = use_hook(|| std::cell::RefCell::new(selection_key.clone()));
     let mut preview_3d_for_handler = preview_3d;
     let view_mode_handler = use_callback(move |show_3d: bool| preview_3d_for_handler.set(show_3d));
-    let toolbar_state = boardstudio_web_ui_shared::stage_toolbar::use_stage_toolbar_state();
+    let toolbar_visible = !guide.active
+        && current_scope
+            .as_ref()
+            .is_some_and(|scope| parts_stage_offers_view_switch(selected(), scope));
+    let toolbar_state =
+        boardstudio_web_ui_shared::stage_toolbar::use_stage_toolbar_state(toolbar_visible);
 
     let (Some(scope), Some(snapshot)) = (current_scope, snapshot) else {
         return rsx! {};
@@ -292,7 +297,7 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let offers_view_switch = parts_stage_offers_view_switch(selected(), &scope);
     let view_mode = offers_view_switch.then_some(preview_3d());
     let on_view_mode = offers_view_switch.then_some(view_mode_handler);
-    let active_group = toolbar_state.active(!guide.active && offers_view_switch);
+    let active_group = toolbar_state.active();
     let leading = controller_back.map(|on_back| {
         rsx! {
             button {

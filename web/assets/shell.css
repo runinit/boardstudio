@@ -63,8 +63,8 @@
   .canvas-bottom-dock .ctrl-label { display: none; }
 }
 
-/* Touch + reduced motion. */
-@media (pointer: coarse) {
+/* Touch (and narrow stages, as in the shell) + reduced motion. */
+@media (max-width: 960px), (pointer: coarse) {
   .status-accordion, .canvas-dock-pill { min-height: var(--control-touch); }
   .status-trigger, .canvas-dock-pill .dock-ctrl { min-height: var(--control-touch); min-width: var(--control-touch); }
   .canvas-dock-pill .view-seg [data-slot='toggle-group-item'] { min-height: var(--control-touch); }

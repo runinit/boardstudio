@@ -27,7 +27,9 @@ impl Renderer {
             self.bounds_radius = radius.max(0.1);
         }
         self.apply_state();
-        if !items.keep_camera || (was_empty && !self.objects.is_empty()) {
+        // A `keepCamera` scene re-fits only when it replaces an empty scene and no
+        // explicit pose/orbit/zoom has placed the camera yet.
+        if !items.keep_camera || (was_empty && !self.objects.is_empty() && !self.camera_placed) {
             self.fit();
         } else {
             self.update_camera();
@@ -221,12 +223,15 @@ impl Renderer {
                 ]
             })
             .collect();
+        // Feature edges are skipped only where no display mode can show them:
+        // CAD `lines` already outline the object in every mode, and the
+        // Copper/Mask/Silkscreen print layers never join the wireframe/hybrid edge
+        // pass. Every other mesh, however dense, keeps outlines in wireframe/hybrid.
         let skip_feature_edges = !item.lines.is_empty()
             || item
                 .groups
                 .iter()
-                .any(|g| matches!(g.as_str(), "Copper" | "Mask" | "Silkscreen"))
-            || item.indices.len() / 3 > 2500;
+                .any(|g| matches!(g.as_str(), "Copper" | "Mask" | "Silkscreen"));
         let edge_data = item.edges.unwrap_or_else(|| {
             if skip_feature_edges {
                 MeshData::default()

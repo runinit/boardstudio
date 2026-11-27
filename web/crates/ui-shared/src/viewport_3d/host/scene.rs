@@ -1,7 +1,7 @@
 use super::*;
 use crate::viewport_3d::geometry::{
-    board_packet, keycap_style, layout_module_bodies, procedural_layout_bodies, reference_packet,
-    transformed_module_mesh, transformed_module_points,
+    board_packet, enabled_board_reference, keycap_style, layout_module_bodies,
+    procedural_layout_bodies, reference_packet, transformed_module_mesh, transformed_module_points,
 };
 use boardstudio_web_host::renderer_host::{SceneMeshBuffers, SceneMeshEntry};
 use serde_json::{Value, json};
@@ -92,12 +92,13 @@ pub(super) fn project_source(
         }
         ViewportSource::ProceduralLayout(procedural) => {
             selected_layer = "pcb";
+            // Same board-local -> world placement the canonical preview captures.
+            reference = enabled_board_reference(&procedural.document, &identity.scope.board_id);
             bodies.extend(procedural_layout_bodies(
                 &procedural.document,
                 &procedural.scene,
                 &identity.scope.board_id,
                 procedural.thickness,
-                theme,
             ));
             module_bodies = layout_module_bodies(
                 &procedural.scene.module_scenes,

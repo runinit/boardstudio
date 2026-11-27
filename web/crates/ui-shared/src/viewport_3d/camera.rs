@@ -179,6 +179,19 @@ pub struct CameraMorphTween {
 }
 
 impl MorphCameraPose {
+    /// Decode the renderer's live `cameraPose()` values, ordered like
+    /// [`encode_renderer_pose_command`]: `[tx, ty, tz, yaw, pitch, distance, fov]`.
+    #[must_use]
+    pub fn from_renderer_pose([tx, ty, tz, yaw, pitch, distance, fov_y_degrees]: [f32; 7]) -> Self {
+        Self {
+            target: [tx, ty, tz],
+            yaw,
+            pitch,
+            distance,
+            fov_y_degrees,
+        }
+    }
+
     /// Apparent vertical world span (in mm) at the camera target plane.
     #[must_use]
     pub fn apparent_height_mm(self) -> f32 {
@@ -332,6 +345,15 @@ mod morph_camera_tests {
         let h_mid = mid.apparent_height_mm();
         assert!(h_mid >= h_from.min(h_to) && h_mid <= h_from.max(h_to));
         assert!(encode_renderer_pose_command(mid).starts_with("pose:"));
+    }
+
+    #[test]
+    fn live_renderer_pose_decodes_in_pose_command_order() {
+        let pose = MorphCameraPose::from_renderer_pose([1.5, -2.0, 0.8, -1.25, 0.5, 240.0, 34.0]);
+        assert_eq!(
+            encode_renderer_pose_command(pose),
+            "pose:1.5000,-2.0000,0.8000,-1.250000,0.500000,240.0000,34.000"
+        );
     }
 }
 

@@ -46,6 +46,8 @@ pub fn PcbWorkspace(
     #[props(default)] guide: ChromeGuideSlots,
 ) -> Element {
     let store = use_app_store();
+    // Keep the canonical Layout preview warm across this workspace's 2D <-> 3D toggles.
+    boardstudio_web_ui_shared::viewport_3d::sources::use_layout_preview_retention(store.runtime());
     let render_scope = store.scope.read().clone();
     let snapshot = store.accepted_snapshot();
     match (render_scope, snapshot) {

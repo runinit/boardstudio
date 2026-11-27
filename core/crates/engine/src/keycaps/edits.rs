@@ -61,6 +61,12 @@ pub(crate) fn apply_edit(doc: &mut ProjectDoc, op: &EditOperation) -> Result<Vec
                 {
                     return Err("Keycap colours require #RRGGBB".into());
                 }
+                KeycapBoardChange::Colorway {
+                    color,
+                    legend_color,
+                } if !color_valid(color) || !color_valid(legend_color) => {
+                    return Err("Keycap colours require #RRGGBB".into());
+                }
                 KeycapBoardChange::Clearance { value }
                     if !value.is_finite() || !(0.0..=5.0).contains(value) =>
                 {
@@ -77,6 +83,13 @@ pub(crate) fn apply_edit(doc: &mut ProjectDoc, op: &EditOperation) -> Result<Vec
             match change {
                 KeycapBoardChange::Color { value } => settings.color = value.clone(),
                 KeycapBoardChange::LegendColor { value } => settings.legend_color = value.clone(),
+                KeycapBoardChange::Colorway {
+                    color,
+                    legend_color,
+                } => {
+                    settings.color = color.clone();
+                    settings.legend_color = legend_color.clone();
+                }
                 KeycapBoardChange::Clearance { value } => settings.clearance = *value,
             }
             Ok(vec![board_id.clone()])

@@ -163,7 +163,8 @@
   outline-offset: -2px;
 }
 
-@media (pointer: coarse) {
+/* Narrow stages get the same 44px targets as coarse pointers (shell convention). */
+@media (max-width: 960px), (pointer: coarse) {
   .layout-toolbar-triggers {
     min-height: var(--control-touch);
   }

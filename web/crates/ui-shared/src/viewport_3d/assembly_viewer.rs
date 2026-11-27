@@ -13,9 +13,10 @@ use crate::viewport_3d::{
     ProceduralLayoutSnapshot, ScopedDisplayChange, ScopedViewerSignal, ViewerFocusRequest,
     ViewerSignalKind, Viewport3D, Viewport3dControlBridge, ViewportSource,
     camera::CameraMorphTween,
+    geometry::procedural_part_for_pick,
     sources::{use_keycaps_cad_preview, use_layout_preview_source},
 };
-use boardstudio_application::{Scope, SelectionMode, SnapshotToken};
+use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode, SnapshotToken};
 use boardstudio_model::model::FindingMarker;
 use boardstudio_web_runtime::layout_viewer_source::LayoutKeycapPickSource;
 use boardstudio_web_runtime::runtime::Runtime;
@@ -31,7 +32,7 @@ use boardstudio_web_ui_model::{
     tree::{TreeContext, context_for_part},
 };
 use dioxus::prelude::*;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 #[component]
 pub fn FocusedFindingMarker(
@@ -101,6 +102,49 @@ fn keycap_status(
     }
 }
 
+/// The procedural first-frame source for the accepted snapshot, reused while
+/// `(scope, token, revision)` and the accepted document/scene are unchanged.
+/// `Viewport3D` keys its projection cache on the source's address, so a fresh
+/// `Rc` per render would re-project, resubmit and bump `camera_revision` forever.
+fn cached_procedural_snapshot(
+    cache: &RefCell<Option<Rc<ProceduralLayoutSnapshot>>>,
+    scope: Scope,
+    accepted: &AcceptedSnapshot,
+) -> Option<Rc<ProceduralLayoutSnapshot>> {
+    if let Some(cached) = cache.borrow().as_ref().filter(|cached| {
+        cached.scope == scope
+            && cached.snapshot_token == accepted.token
+            && cached.revision == accepted.document.revision
+            && std::sync::Arc::ptr_eq(&cached.document, &accepted.document)
+            && std::sync::Arc::ptr_eq(&cached.scene, &accepted.scene)
+    }) {
+        return Some(cached.clone());
+    }
+    let board = accepted
+        .document
+        .boards
+        .iter()
+        .find(|board| board.id == scope.board_id)?;
+    let contours = accepted
+        .scene
+        .board_contours
+        .iter()
+        .find(|entry| entry.board_id == scope.board_id)
+        .map(|entry| entry.contours.clone())
+        .unwrap_or_default();
+    let snapshot = Rc::new(ProceduralLayoutSnapshot {
+        thickness: board.thickness,
+        scope,
+        snapshot_token: accepted.token,
+        revision: accepted.document.revision,
+        document: accepted.document.clone(),
+        scene: accepted.scene.clone(),
+        contours,
+    });
+    *cache.borrow_mut() = Some(snapshot.clone());
+    Some(snapshot)
+}
+
 /// Payload for a 3D assembly stage click forwarded before default selection:
 /// `(picked_reference, client_x, client_y, modifiers)`.
 pub type AssemblyClientPick = (Option<String>, f64, f64, Modifiers);
@@ -110,8 +154,6 @@ pub fn AssemblyViewer3d(
     #[props(default)] keycaps_fit: Option<KeycapsFitState>,
     #[props(default)] focused_finding: Option<FocusedFinding>,
     #[props(default)] on_mounted_module_pick: Option<EventHandler<String>>,
-    #[props(default)] on_part_pick: Option<EventHandler<String>>,
-    #[props(default)] on_part_hover: Option<EventHandler<Option<String>>>,
     #[props(default)] on_pick_at_client: Option<EventHandler<AssemblyClientPick>>,
     #[props(default)] on_empty_click: Option<EventHandler<()>>,
     #[props(default)] overlay: Option<Element>,
@@ -125,7 +167,10 @@ pub fn AssemblyViewer3d(
     let selection = use_context::<SelectionAdapter>();
     let theme = use_context::<ResolvedAppearance>().0;
 
-    let (preview, has_request) = use_layout_preview_source(runtime.clone());
+    // Hold the canonical request until the 2D <-> 3D morph settles so the
+    // procedural scene animates unblocked; it upgrades in place afterwards.
+    let (preview, has_request) = use_layout_preview_source(runtime.clone(), morph_tween.is_some());
+    let procedural_cache = use_hook(|| Rc::new(RefCell::new(None::<Rc<ProceduralLayoutSnapshot>>)));
     let keycaps = use_keycaps_cad_preview(
         runtime.clone(),
         keycaps_fit
@@ -144,29 +189,10 @@ pub fn AssemblyViewer3d(
             .scope()
             .zip(model.accepted.as_ref())
             .and_then(|(scope, accepted)| {
-                let board = accepted
-                    .document
-                    .boards
-                    .iter()
-                    .find(|board| board.id == scope.board_id)?;
-                let contours = accepted
-                    .scene
-                    .board_contours
-                    .iter()
-                    .find(|entry| entry.board_id == scope.board_id)
-                    .map(|entry| entry.contours.clone())
-                    .unwrap_or_default();
-                Some(Rc::new(ProceduralLayoutSnapshot {
-                    scope,
-                    snapshot_token: accepted.token,
-                    revision: accepted.document.revision,
-                    document: accepted.document.clone(),
-                    scene: accepted.scene.clone(),
-                    contours,
-                    thickness: board.thickness,
-                }))
+                cached_procedural_snapshot(&procedural_cache, scope, accepted)
             })
     } else {
+        procedural_cache.borrow_mut().take();
         None
     };
     let mut display = use_signal(CaseDisplay::default);
@@ -211,17 +237,11 @@ pub fn AssemblyViewer3d(
                                    reference: &str|
              -> Option<String> {
                 let Some(preview) = preview.as_ref() else {
-                    let board = accepted
-                        .document
-                        .boards
-                        .iter()
-                        .find(|board| board.id == event_scope.board_id)?;
-                    return accepted
-                        .document
-                        .parts
-                        .iter()
-                        .find(|part| part.id == reference && board.part_ids.contains(&part.id))
-                        .map(|part| part.id.clone());
+                    return procedural_part_for_pick(
+                        &accepted.document,
+                        &event_scope.board_id,
+                        reference,
+                    );
                 };
                 let body_ids = keycaps_preview
                     .as_ref()
@@ -319,31 +339,10 @@ pub fn AssemblyViewer3d(
                         }
                         return;
                     };
-                    if let Some(on_pick) = on_part_pick {
-                        on_pick.call(part_id);
-                        return;
-                    }
                     let Some(context) = context_for_part(&model, &part_id) else {
                         return;
                     };
                     submit(context);
-                }
-                ViewerSignalKind::Hovered(reference) => {
-                    let Some(on_hover) = on_part_hover else {
-                        return;
-                    };
-                    let model = runtime.model();
-                    if model.active_board_id != event_scope.board_id
-                        || model.active_instance_id != event_scope.instance_id
-                    {
-                        on_hover.call(None);
-                        return;
-                    }
-                    let part_id = reference.as_deref().and_then(|reference| {
-                        let accepted = model.accepted.as_ref()?;
-                        resolve_part_id(accepted, reference)
-                    });
-                    on_hover.call(part_id);
                 }
                 ViewerSignalKind::EmptyClicked => {
                     if on_pick_at_client.is_some() {
@@ -360,17 +359,25 @@ pub fn AssemblyViewer3d(
     };
     let on_display_change = {
         let preview = preview.clone();
+        let procedural_fallback = procedural_fallback.clone();
         move |event: ScopedDisplayChange| {
-            if event.is_current()
-                && preview.as_ref().is_some_and(|preview| {
-                    owner_is_current(
-                        &preview.owner.scope,
-                        preview.owner.snapshot_token,
-                        &event.identity.scope,
-                        event.identity.snapshot_token,
-                    ) && preview.lease.matches(&preview.owner)
-                })
-            {
+            let current = |scope: &Scope, token: SnapshotToken| {
+                owner_is_current(
+                    scope,
+                    token,
+                    &event.identity.scope,
+                    event.identity.snapshot_token,
+                )
+            };
+            let matches_source = match (preview.as_ref(), procedural_fallback.as_ref()) {
+                (Some(preview), _) => {
+                    current(&preview.owner.scope, preview.owner.snapshot_token)
+                        && preview.lease.matches(&preview.owner)
+                }
+                (None, Some(procedural)) => current(&procedural.scope, procedural.snapshot_token),
+                (None, None) => false,
+            };
+            if event.is_current() && matches_source {
                 display.set(event.display);
             }
         }
@@ -384,59 +391,43 @@ pub fn AssemblyViewer3d(
         keycaps.error.clone(),
         keycaps.retry,
     );
-    let Some(preview) = preview else {
-        if let Some(procedural) = procedural_fallback {
+    // Never mask a canonical preview failure behind the procedural placeholder.
+    let preview_error = runtime.layout_preview_error();
+    let error_banner = preview_error.as_ref().map(|error| {
+        rsx! {
+            Alert { class: "m-0 px-3 py-2 first:pt-28", variant: AlertVariant::Destructive,
+                AlertDescription { "3D preview unavailable: {error}" }
+            }
+        }
+    });
+    let source = match (preview.as_ref(), procedural_fallback) {
+        (Some(preview), _) => ViewportSource::Layout(preview.clone()),
+        (None, Some(procedural)) => ViewportSource::ProceduralLayout(procedural),
+        (None, None) => {
             return rsx! {
-                div { class: "viewport-3d-host",
-                    {keycap_status}
-                    Viewport3D {
-                        source: ViewportSource::ProceduralLayout(procedural),
-                        keycaps_preview: None,
-                        model_rows: None,
-                        display: display(),
-                        resolved_theme: theme,
-                        on_signal,
-                        on_display_change,
-                        focus_request: None,
-                        hide_inline_toolbar,
-                        enable_hover: on_part_hover.is_some(),
-                        bridge,
-                        overlay,
-                        morph_tween,
-                        on_morph_settled,
-                        on_first_frame,
+                div {
+                    if let Some(banner) = error_banner {
+                        {banner}
+                    } else {
+                        div { role: "status", class: "m-0 px-3 py-2 first:pt-28",
+                            Callout { variant: CalloutVariant::Info,
+                                if runtime.layout_preview_pending() || has_request { Spinner {} }
+                                if has_request {
+                                    "Preparing canonical board preview…"
+                                } else {
+                                    "Open a project and select a board to view its assembly."
+                                }
+                            }
+                        }
                     }
+                    {keycap_status}
                 }
             };
         }
-        let preview_error = runtime.layout_preview_error();
-        let message = if let Some(error) = preview_error.as_ref() {
-            format!("3D preview unavailable: {error}")
-        } else if !has_request {
-            "Open a project and select a board to view its assembly.".to_owned()
-        } else {
-            "Preparing canonical board preview…".to_owned()
-        };
-        return rsx! {
-            div {
-                if preview_error.is_some() {
-                    Alert { class: "m-0 px-3 py-2 first:pt-28", variant: AlertVariant::Destructive,
-                        AlertDescription { "{message}" }
-                    }
-                } else {
-                    div { role: "status", class: "m-0 px-3 py-2 first:pt-28",
-                        Callout { variant: CalloutVariant::Info,
-                            if runtime.layout_preview_pending() || has_request { Spinner {} }
-                            "{message}"
-                        }
-                    }
-                }
-                {keycap_status}
-            }
-        };
     };
 
     let focus_request = focused_finding.as_ref().and_then(|focused| {
+        let preview = preview.as_ref()?;
         let accepted = runtime.model().accepted?;
         let current_preview = runtime.layout_preview()?;
         if focused.scope != preview.owner.scope
@@ -475,12 +466,17 @@ pub fn AssemblyViewer3d(
         })
     });
 
+    // One template for the procedural and canonical sources: the upgrade only
+    // changes props, so the same `MountedCanvas` (and WebGL2 context) keeps its
+    // camera via `keepCamera` instead of remounting and snapping to `fit()`.
+    let keycaps_preview = keycaps.preview.filter(|_| preview.is_some());
     rsx! {
         div { class: "viewport-3d-host",
+            {error_banner}
             {keycap_status}
             Viewport3D {
-                source: ViewportSource::Layout(preview),
-                keycaps_preview: keycaps.preview,
+                source,
+                keycaps_preview,
                 model_rows,
                 display: display(),
                 resolved_theme: theme,
@@ -488,7 +484,6 @@ pub fn AssemblyViewer3d(
                 on_display_change,
                 focus_request,
                 hide_inline_toolbar,
-                enable_hover: on_part_hover.is_some(),
                 bridge,
                 overlay,
                 morph_tween,
@@ -496,5 +491,57 @@ pub fn AssemblyViewer3d(
                 on_first_frame,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_application::{SessionEpoch, SnapshotToken};
+    use boardstudio_web_runtime::test_support::{TestDoc, empty_scene};
+    use std::sync::Arc;
+
+    #[test]
+    fn procedural_source_keeps_its_address_until_the_accepted_snapshot_changes() {
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: "proc".into(),
+            board_id: "board-1".into(),
+            instance_id: None,
+        };
+        let accepted = AcceptedSnapshot {
+            token: SnapshotToken(4),
+            session_epoch: SessionEpoch(1),
+            document: Arc::new(
+                TestDoc::new("proc")
+                    .board("board-1", &["sw1"])
+                    .part("sw1", 0.0, 0.0)
+                    .build(),
+            ),
+            scene: empty_scene(1),
+        };
+        let cache = RefCell::new(None);
+        let first = cached_procedural_snapshot(&cache, scope.clone(), &accepted).unwrap();
+        let again = cached_procedural_snapshot(&cache, scope.clone(), &accepted).unwrap();
+        assert!(
+            Rc::ptr_eq(&first, &again),
+            "re-renders reuse one projection source"
+        );
+
+        let edited = AcceptedSnapshot {
+            token: SnapshotToken(5),
+            scene: empty_scene(2),
+            ..accepted.clone()
+        };
+        let next = cached_procedural_snapshot(&cache, scope.clone(), &edited).unwrap();
+        assert!(!Rc::ptr_eq(&first, &next));
+        assert_eq!(next.snapshot_token, SnapshotToken(5));
+
+        let other_board = Scope {
+            board_id: "missing".into(),
+            ..scope
+        };
+        assert!(cached_procedural_snapshot(&cache, other_board, &edited).is_none());
     }
 }

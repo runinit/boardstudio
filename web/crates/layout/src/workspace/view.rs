@@ -1279,7 +1279,6 @@ mod stage_chrome_tests {
         use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
         let camera_revision = use_signal(|| 0_u64);
         let canvas_css_size = use_callback(|()| Some((500.0, 300.0)));
-        let on_part_hover = use_callback(|_: Option<String>| {});
         let render_viewer = use_callback(|viewer: Layout3dViewerInput| {
             rsx! {
                 div { class: "viewport-3d-canvas-wrap",
@@ -1307,7 +1306,6 @@ mod stage_chrome_tests {
                     board_plane_z: 0.0,
                     point_on_plane_at_client: Rc::new(|x, y, z| Some([x as f32, y as f32, z])),
                     pick_at_client: Rc::new(|_, _| Some("part".into())),
-                    on_part_hover,
                     render_viewer,
                 }));
             }

@@ -37,33 +37,41 @@ pub type StageToolbarParts = (Element, Option<Element>, bool);
 #[derive(Clone, Copy)]
 pub struct StageToolbarState {
     open_group: Signal<Option<&'static str>>,
+    visible: bool,
     pub on_toggle: Callback<&'static str>,
     pub on_close: Callback<()>,
 }
 
 impl StageToolbarState {
+    /// The open shelf group, or `None` while the toolbar is hidden.
     #[must_use]
-    pub fn active(mut self, visible: bool) -> Option<&'static str> {
-        if !visible {
-            if self.open_group.peek().is_some() {
-                self.open_group.set(None);
-            }
-            return None;
+    pub fn active(self) -> Option<&'static str> {
+        if self.visible {
+            (self.open_group)()
+        } else {
+            None
         }
-        (self.open_group)()
     }
 }
 
-/// Allocate open-group state and toggle/close callbacks for a workspace's stage toolbar.
-pub fn use_stage_toolbar_state() -> StageToolbarState {
+/// Allocate open-group state and toggle/close callbacks for a workspace's stage
+/// toolbar. Hiding the toolbar closes its open group (in an effect, never during
+/// render), so it reopens with its shelf collapsed.
+pub fn use_stage_toolbar_state(visible: bool) -> StageToolbarState {
     let mut open_group = use_signal(|| None::<&'static str>);
     let on_toggle = use_callback(move |group: &'static str| {
         let next = toggle_stage_group(*open_group.peek(), group);
         open_group.set(next);
     });
     let on_close = use_callback(move |()| open_group.set(None));
+    use_effect(use_reactive((&visible,), move |(visible,)| {
+        if !visible && open_group.peek().is_some() {
+            open_group.set(None);
+        }
+    }));
     StageToolbarState {
         open_group,
+        visible,
         on_toggle,
         on_close,
     }

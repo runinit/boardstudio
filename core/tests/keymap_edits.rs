@@ -124,6 +124,44 @@ fn matrix_and_key_edits_merge_fields_and_distinguish_blank_from_inherited() {
 }
 
 #[test]
+fn board_colorway_sets_cap_and_legend_colours_in_one_undoable_revision() {
+    let mut engine = open(fixture());
+    let doc = document(edit(
+        &mut engine,
+        0,
+        json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"colorway","color":"#112233","legendColor":"#ddeeff"}}),
+    ));
+    assert_eq!(doc.revision, 1);
+    let board = &doc.keycaps.as_ref().unwrap().boards["board"];
+    assert_eq!(
+        (board.color.as_str(), board.legend_color.as_str()),
+        ("#112233", "#ddeeff")
+    );
+    let undone = document(
+        serde_json::from_str(&engine.request(&json!({"kind":"undo","id":"undo"}).to_string()))
+            .unwrap(),
+    );
+    assert!(undone.keycaps.is_none(), "one undo restores both colours");
+
+    for operation in [
+        json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"colorway","color":"#112233","legendColor":"white"}}),
+        json!({"kind":"set-keycap-board","boardId":"missing","change":{"kind":"colorway","color":"#112233","legendColor":"#ddeeff"}}),
+    ] {
+        assert!(matches!(
+            edit(&mut engine, undone.revision, operation),
+            CoreReply::Error { .. }
+        ));
+        assert!(fixture::document(engine.snapshot()).keycaps.is_none());
+    }
+    // The rejections above were validation failures, not a stale base revision.
+    document(edit(
+        &mut engine,
+        undone.revision,
+        json!({"kind":"set-keycap-board","boardId":"board","change":{"kind":"colorway","color":"#445566","legendColor":"#ffffff"}}),
+    ));
+}
+
+#[test]
 fn invalid_targets_values_and_stale_revisions_are_atomic() {
     let mut engine = open(fixture());
     for operation in [

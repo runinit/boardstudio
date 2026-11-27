@@ -92,6 +92,8 @@ pub(crate) fn use_clearance_assessment(
 #[component]
 pub fn KeycapsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let store = use_app_store();
+    // Keep the canonical Layout preview warm across this workspace's 2D <-> 3D toggles.
+    boardstudio_web_ui_shared::viewport_3d::sources::use_layout_preview_retention(store.runtime());
     let render_scope = store.scope.read().clone();
     let snapshot = store.accepted_snapshot();
     match (render_scope, snapshot) {
@@ -224,8 +226,8 @@ fn KeycapsWorkspaceBody(
     let on_toggle_footprints = toggle_footprints(store.layers);
     let footprints_visible =
         (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
-    let toolbar_state = use_stage_toolbar_state();
-    let active_group = toolbar_state.active(!guide.active);
+    let toolbar_state = use_stage_toolbar_state(!guide.active);
+    let active_group = toolbar_state.active();
     let inspect_open = store.panels.inspector_open;
     let inspector_settings = panel_settings.inspector;
     let selection_empty = selected_part_ids.is_empty();

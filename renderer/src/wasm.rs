@@ -402,6 +402,10 @@ pub struct Renderer {
     bounds_radius: f32,
     focused_ids: Vec<String>,
     revision: u64,
+    /// Set once an explicit pose, preset, orbit or zoom places the camera, so a
+    /// `keepCamera` scene that replaces an empty one keeps that pose instead of
+    /// re-fitting (the 2D<->3D morph places its pose before the first scene lands).
+    camera_placed: bool,
 }
 
 #[wasm_bindgen]
@@ -485,6 +489,7 @@ impl Renderer {
             bounds_radius: 1.0,
             focused_ids: Vec::new(),
             revision: 0,
+            camera_placed: false,
         };
         renderer.update_camera();
         Ok(renderer)
@@ -666,11 +671,28 @@ impl Renderer {
         self.update_camera();
     }
 
+    /// Live camera pose as `[tx, ty, tz, yaw, pitch, distance, fov_y_degrees]`, the
+    /// same order `view("pose:...")` accepts, so hosts can start a morph from the
+    /// renderer's real camera instead of shadow-tracking orbit/zoom/fit/presets.
+    #[wasm_bindgen(js_name = cameraPose)]
+    pub fn camera_pose(&self) -> Vec<f32> {
+        vec![
+            self.target.x,
+            self.target.y,
+            self.target.z,
+            self.yaw,
+            self.pitch,
+            self.distance,
+            self.fov_y_degrees,
+        ]
+    }
+
     #[wasm_bindgen(js_name = view)]
     pub fn view(&mut self, preset: &str) {
         if let Some((target, yaw, pitch, distance, fov)) =
             crate::math::parse_camera_pose_command(preset)
         {
+            self.camera_placed = true;
             self.target = Vec3::new(target[0], target[1], target[2]);
             self.yaw = yaw;
             self.pitch = pitch;
@@ -698,13 +720,15 @@ impl Renderer {
                 self.target = self.bounds_center;
                 self.fov_y_degrees = FOV_Y_DEGREES;
             }
-            _ => self.fit(),
+            _ => return self.fit(),
         }
+        self.camera_placed = true;
         self.update_camera();
     }
 
     #[wasm_bindgen(js_name = orbit)]
     pub fn orbit(&mut self, delta_x: f32, delta_y: f32) {
+        self.camera_placed = true;
         self.yaw -= delta_x * 0.006;
         self.pitch = (self.pitch + delta_y * 0.006).clamp(-1.55, 1.55);
         self.update_camera();
@@ -713,6 +737,7 @@ impl Renderer {
     #[wasm_bindgen(js_name = zoom)]
     pub fn zoom(&mut self, factor: f32) {
         if factor.is_finite() && factor > 0.0 {
+            self.camera_placed = true;
             self.distance = (self.distance * factor)
                 .clamp(self.bounds_radius * 0.08, self.bounds_radius * 100.0);
             self.update_camera();

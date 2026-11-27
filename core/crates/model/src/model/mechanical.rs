@@ -1426,9 +1426,21 @@ pub struct KeycapResolution {
 #[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "wire-json", serde(tag = "kind", rename_all = "kebab-case"))]
 pub enum KeycapBoardChange {
-    Color { value: String },
-    LegendColor { value: String },
-    Clearance { value: f64 },
+    Color {
+        value: String,
+    },
+    LegendColor {
+        value: String,
+    },
+    /// Cap and legend colours together, so a colorway swatch is one atomic undo step.
+    #[cfg_attr(feature = "wire-json", serde(rename_all = "camelCase"))]
+    Colorway {
+        color: String,
+        legend_color: String,
+    },
+    Clearance {
+        value: f64,
+    },
 }
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]

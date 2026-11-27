@@ -413,6 +413,10 @@ fn AddObjectEntry(
     let mut layouts_open = use_signal(|| true);
     let mut matrix_actions_open = use_signal(|| true);
     let mut geometry_open = use_signal(|| true);
+    let on_place = use_callback(move |action| {
+        set_menu_open.call(false);
+        on_place_component.call(action);
+    });
     let snapshot = snapshot.0;
     let matrix_open = matrix_setup
         .as_ref()
@@ -544,10 +548,7 @@ fn AddObjectEntry(
                                 layout_target,
                                 query: parts_query,
                                 on_browse: on_browse_parts,
-                                on_place: EventHandler::new(move |action| {
-                                    set_menu_open.call(false);
-                                    on_place_component.call(action);
-                                }),
+                                on_place,
                             }
                         }
                         if let Some(scope) = scope.as_ref() {

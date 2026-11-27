@@ -303,6 +303,27 @@
   border: 0;
 }
 
+/* Layout 2D <-> 3D morph: until the first morph frame only the canvas is hidden,
+ * so `#stage-3d` status and error chrome stay visible; exiting fades the whole
+ * stage out over the inert `#stage-2d-morph` backdrop. */
+#stage-3d[data-morph-canvas='hidden'] canvas {
+  opacity: 0;
+}
+
+#stage-3d[data-morph-exit='true'] {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #stage-3d canvas {
+    transition: opacity 100ms ease-out;
+  }
+
+  #stage-3d[data-morph-exit='true'] {
+    transition: opacity 90ms ease-in 230ms;
+  }
+}
+
 .panel-resize-handle {
   position: absolute;
   z-index: 12;
