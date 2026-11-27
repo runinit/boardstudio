@@ -33,7 +33,7 @@ use crate::workspace::runtime_providers::{
     LayoutRuntimeBundle, LayoutRuntimeHandle, board_visible_parts,
 };
 use crate::workspace::scene::{
-    render_layout_canvas, use_canvas_selection_state, use_outline_overlay,
+    Stage3dBridge, render_layout_canvas, use_canvas_selection_state, use_outline_overlay,
 };
 use crate::workspace::selection_handlers::{
     layout_owner_is_current, tree_select_to_ui, use_command_toolbar_setup,
@@ -43,7 +43,9 @@ use boardstudio_model::model::{ProjectDoc, Vec2};
 use boardstudio_web_parts::parts::PartsQuery;
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
-    finding_navigation::layout_finding_return_is_current,
+    finding_navigation::{
+        layout_finding_return_is_current, layout_findings_for_display, presented_findings,
+    },
     selection::{self, SelectionAdapter},
     state::{FieldPreview, LayoutOwnerIdentity},
     use_app_store,
@@ -51,6 +53,7 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     canvas_layers::{CanvasLayers, layout_groups},
     canvas_navigation::CanvasNavigationState,
+    canvas_status_footer::{AnchorStatus, CanvasBottomDock, StatusFooter},
     canvas_surface::{SceneBounds, WorkspaceCanvasInput, use_workspace_canvas},
     findings_inspector::FindingNavigator,
     keyboard::stop_space_pan,
@@ -272,6 +275,7 @@ fn LayoutWorkspaceBody(
         bundle.outline_inspector.as_ref(),
     );
     let field_preview = use_context::<FieldPreview>();
+    let stage_3d = try_use_context::<Rc<Stage3dBridge>>();
     let canvas = render_layout_canvas(
         crate::workspace::scene::LayoutCanvasInputs {
             store,
@@ -280,6 +284,7 @@ fn LayoutWorkspaceBody(
             snapshot: &snapshot,
             model: &model,
             owner: &owner,
+            adapter: &adapter,
             camera: &canvas_out.scene_bounds,
             svg: &canvas_out.svg,
             zoom_surface_size: canvas_out.surface_size,
@@ -300,28 +305,48 @@ fn LayoutWorkspaceBody(
                 field_preview,
             )
         },
+        stage_3d.as_deref(),
     );
     let assembly_3d = layout_state.assembly_3d()();
-    let anchor_status = (!assembly_3d)
-        .then(|| {
-            ctx.selection.canvas_anchor_badge.as_ref().map(|badge| {
-                let short = badge
-                    .label
-                    .split(" · ")
-                    .next()
-                    .unwrap_or(&badge.label)
-                    .to_owned();
-                boardstudio_web_ui_shared::canvas_status_footer::AnchorStatus {
-                    label: short,
-                    detail: anchor_readout_text(&badge.label),
-                }
-            })
-        })
-        .flatten();
-    let dock =
+    let anchor_status = ctx.selection.canvas_anchor_badge.as_ref().map(|badge| {
+        let short = badge
+            .label
+            .split(" · ")
+            .next()
+            .unwrap_or(&badge.label)
+            .to_owned();
+        AnchorStatus {
+            label: short,
+            detail: anchor_readout_text(&badge.label),
+        }
+    });
+    let dock = if assembly_3d {
+        // CanvasDockState's 3D summary has no Anchor input. Render the shared dock
+        // directly with Layout's Anchor status and its context-provided 3D controls.
+        let findings = layout_findings_for_display(
+            &snapshot.scene.findings,
+            model
+                .display_preview
+                .as_ref()
+                .map(|preview| preview.findings.as_slice()),
+        );
+        let footer = StatusFooter::from_findings(&presented_findings(&findings, &document));
+        rsx! {
+            CanvasBottomDock {
+                findings_errors: footer.errors,
+                findings_warnings: footer.warnings,
+                findings_detail: footer.detail,
+                anchor: anchor_status,
+                view_mode: Some(assembly_3d),
+                on_view_mode: Some(ctx.on_view_mode),
+                zoom_percent: model.camera.zoom * 100.0,
+            }
+        }
+    } else {
         canvas_out
             .dock_state
-            .render(anchor_status, Some(assembly_3d), Some(ctx.on_view_mode));
+            .render(anchor_status, Some(assembly_3d), Some(ctx.on_view_mode))
+    };
     let ctx = Rc::new(ctx);
     let inspector_data = LayoutInspectorData(ctx.clone());
     let selection_summary = ctx.context_summary.as_ref().map(|summary| {
@@ -341,7 +366,7 @@ fn LayoutWorkspaceBody(
     };
     let inspector = rsx! { LayoutInspector { data: inspector_data } };
     let objects_header_action = add_object_header_action(layout_state.add_object_menu_open());
-    let layers = (!assembly_3d).then(canvas_layers);
+    let layers = Some(canvas_layers());
     let canvas_overlay = rsx! {
         objects::AddMatrixSurface {
             matrix_setup: bundle.matrix_setup.clone(),
@@ -370,7 +395,7 @@ fn LayoutWorkspaceBody(
             on_show_relationships: ctx.on_open_inspector,
             on_open_inspector: Some(ctx.on_open_inspector),
             inline: false,
-            visible: !assembly_3d && !guide.active,
+            visible: !guide.active,
         });
     rsx! {
         WorkspaceChrome {
@@ -960,7 +985,7 @@ fn use_layout_view(
             if !layout_owner_is_current(&runtime, workspace, &owner) {
                 return;
             }
-            if assembly_3d && !layout_assembly_3d() {
+            if assembly_3d != layout_assembly_3d() {
                 input.dispatch(CanvasEvent::ScopeChanged);
                 if let Some(projection) = matrix_setup.projection.as_ref() {
                     matrix_setup.on_cancel.call(projection.owner.clone());
@@ -1263,6 +1288,118 @@ fn canvas_status_pills(
                 "data-field-preview-hint": "",
                 "{state.hint}"
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod stage_chrome_tests {
+    use super::*;
+    use crate::ported_suite::open_runtime;
+    use crate::workspace::input::use_layout_input;
+    use crate::workspace::runtime_providers::use_layout_runtime_providers;
+    use crate::workspace::scene::{Layout3dViewerInput, ProjectedStagePoint};
+    use crate::workspace::test_support::switch_document;
+    use boardstudio_web_ui_model::state::{Assembly3dMode, ResolvedAppearance};
+    use boardstudio_web_ui_model::store::use_app_store_test_provider;
+    use boardstudio_web_ui_shared::panels::use_workspace_panel_settings;
+
+    fn layout_host() -> Element {
+        use boardstudio_web_ui_shared::ui::toast::ToastProvider;
+        rsx! { ToastProvider { ChromeFixture {} } }
+    }
+
+    #[component]
+    fn ChromeFixture() -> Element {
+        let (in_3d, projector_attached) = use_context::<(bool, bool)>();
+        let mode = use_signal(|| in_3d);
+        use_context_provider(|| Assembly3dMode(mode));
+        let runtime = use_context::<Rc<crate::runtime::Runtime>>();
+        let store = use_app_store_test_provider(runtime.clone());
+        use_context_provider(|| store.panels);
+        use_context_provider(|| store.layers);
+        use_context_provider(|| boardstudio_web_ui_model::state::WorkspaceState(store.workspace));
+        let camera_revision = use_signal(|| 0_u64);
+        let canvas_css_size = use_callback(|()| Some((500.0, 300.0)));
+        let on_part_hover = use_callback(|_: Option<String>| {});
+        let render_viewer = use_callback(|_: Layout3dViewerInput| rsx! { canvas {} });
+        use_hook(|| {
+            if projector_attached {
+                provide_context(Rc::new(Stage3dBridge {
+                    project_points: Rc::new(|points| {
+                        vec![
+                            ProjectedStagePoint {
+                                x: 120.0,
+                                y: 160.0,
+                                visible: true
+                            };
+                            points.len()
+                        ]
+                    }),
+                    canvas_css_size,
+                    camera_revision: Rc::new(move || camera_revision()),
+                    part_top_z: Rc::new(|_| Some(2.0)),
+                    board_plane_z: 0.0,
+                    point_on_plane_at_client: Rc::new(|x, y, z| Some([x as f32, y as f32, z])),
+                    pick_at_client: Rc::new(|_, _| Some("part".into())),
+                    on_part_hover,
+                    render_viewer,
+                }));
+            }
+        });
+        let appearance = use_memo(|| "light");
+        use_context_provider(|| ResolvedAppearance(appearance));
+        let panels = use_workspace_panel_settings(store.panels);
+        use_context_provider(|| panels);
+        boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
+        boardstudio_web_parts::parts::use_assembly_action_provider();
+        use_layout_input();
+        let context = use_signal(|| {
+            runtime.scope().map(|scope| objects::ScopedTreeContext {
+                scope,
+                context: TreeContext::Component {
+                    part_id: Some("part".into()),
+                    matrix_id: None,
+                    row: None,
+                    column: None,
+                    assembly_id: None,
+                },
+            })
+        });
+        let anchor = use_signal(|| None::<Scope>);
+        use_context_provider(|| SelectionAdapter::new(context, anchor));
+        use_layout_runtime_providers();
+        rsx! { LayoutWorkspace {} }
+    }
+
+    #[test]
+    fn layout_toolbar_layers_and_anchor_dock_render_in_both_stage_modes() {
+        for (in_3d, projector_attached) in [(false, false), (true, false), (true, true)] {
+            let runtime = open_runtime(switch_document("stage-chrome", "Stage chrome", &["part"]));
+            let _ =
+                runtime.select_parts(vec!["part".to_owned()], Vec::new(), SelectionMode::Replace);
+            let mut dom = VirtualDom::new(layout_host);
+            dom.provide_root_context(runtime);
+            dom.provide_root_context((in_3d, projector_attached));
+            let rendered = format!("{:?}", dom.rebuild_to_vec());
+            for id in [
+                "m1-layout-select-trigger",
+                "m1-layout-align-trigger",
+                "m1-layout-transform-trigger",
+                "m1-layout-snap-trigger",
+                "m1-layout-view-trigger",
+                "m1-layers-trigger",
+                "Anchor: SW1 origin",
+            ] {
+                assert!(
+                    rendered.contains(id),
+                    "missing {id} with assembly_3d={in_3d}"
+                );
+            }
+            assert_eq!(
+                rendered.contains("left:112px;top:128px"),
+                projector_attached
+            );
         }
     }
 }

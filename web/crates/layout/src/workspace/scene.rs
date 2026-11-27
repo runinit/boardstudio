@@ -1,6 +1,6 @@
 //! Layout 2D SVG scene composition, rails, outline overlays, spacing ghost, and 3D toggle.
 
-use crate::canvas_interaction::{LayoutInteraction, PointerSample};
+use crate::canvas_interaction::{CanvasMode, LayoutInteraction, PointerSample};
 use crate::mirrored_pair_geometry;
 use crate::objects::{
     self, LayoutSnapSettings, LayoutTransformActions, LayoutWorkspaceState, MatrixPlacementSession,
@@ -19,20 +19,24 @@ use crate::workspace::canvas::{
 use crate::workspace::canvas_adapter::{
     LayoutPointer, capture_selected_part_drag, matrix_snap_parameters,
 };
+use crate::workspace::pending_picks::{apply_pending_anchor_pick, apply_pending_splay_origin_pick};
 use crate::workspace::selection_handlers::layout_owner_is_current;
 use crate::{anchor_badge, part_rail};
-use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::{
     Matrix, MatrixScene, OutlineBridge, Part, ProjectDoc, SceneDelta, Vec2,
 };
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     finding_navigation::FocusedFinding,
-    selection::{SelectionAdapter, current_tree_context},
+    selection::{
+        ContextRequest, MatrixCellSelection, SelectionAdapter, current_tree_context,
+        submit_context, submit_matrix_cell_selection,
+    },
     spacing_ghost, split_focus,
     state::{LayerVisibility, LayoutOwnerIdentity},
     svg_coordinates::coordinates,
-    tree::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner},
+    tree::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner, update_tree_cell_anchor},
 };
 use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::{
     AssemblyViewer3d, FocusedFindingMarker,
@@ -43,7 +47,7 @@ use boardstudio_web_ui_shared::{
     findings_inspector::FindingNavigator,
     footprint_graphics::FootprintGraphics,
 };
-use dioxus::prelude::*;
+use dioxus::{html::Modifiers, prelude::*};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 pub(crate) fn polygon_points(points: &[Vec2]) -> String {
@@ -76,6 +80,7 @@ pub(crate) struct LayoutCanvasInputs<'a> {
     pub snapshot: &'a AcceptedSnapshot,
     pub model: &'a ReadModel,
     pub owner: &'a LayoutOwnerIdentity,
+    pub adapter: &'a SelectionAdapter,
     pub camera: &'a SceneBounds,
     pub svg: &'a SvgRef,
     pub zoom_surface_size: Signal<(f64, f64)>,
@@ -89,25 +94,412 @@ pub(crate) struct LayoutCanvasInputs<'a> {
     pub visible: &'a [&'a Part],
 }
 
+/// CSS pixels relative to the stage; the viewer also reports frustum visibility.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ProjectedStagePoint {
+    pub x: f64,
+    pub y: f64,
+    pub visible: bool,
+}
+
+impl ProjectedStagePoint {
+    fn within(self, (width, height): (f64, f64)) -> Option<(f64, f64)> {
+        (self.visible && (0.0..=width).contains(&self.x) && (0.0..=height).contains(&self.y))
+            .then_some((self.x, self.y))
+    }
+}
+
+type PointOnPlane = Rc<dyn Fn(f64, f64, f32) -> Option<[f32; 3]>>;
+type ProjectStagePoints = Rc<dyn Fn(&[[f32; 3]]) -> Vec<ProjectedStagePoint>>;
+type PickStagePart = Rc<dyn Fn(f64, f64) -> Option<String>>;
+type PartTop = Rc<dyn Fn(&str) -> Option<f32>>;
+type ProjectLayoutParts = Callback<Vec<(String, Vec2)>, Vec<Option<(f64, f64)>>>;
+type LayoutStagePlane = Callback<(f64, f64), Option<(Vec2, f64)>>;
+
+/// Pass 4D supplies the live viewer hooks for the active Layout board. Picks are resolved
+/// part IDs; both the ray-plane and projection functions use the Layout world XY axes.
+pub(crate) struct Stage3dBridge {
+    pub project_points: ProjectStagePoints,
+    pub canvas_css_size: Callback<(), Option<(f64, f64)>>,
+    pub camera_revision: Rc<dyn Fn() -> u64>,
+    /// Top of visible part geometry in renderer units, or None when hidden or unavailable.
+    pub part_top_z: PartTop,
+    pub board_plane_z: f32,
+    pub point_on_plane_at_client: PointOnPlane,
+    pub pick_at_client: PickStagePart,
+    pub on_part_hover: EventHandler<Option<String>>,
+    pub render_viewer: Callback<Layout3dViewerInput, Element>,
+}
+
+/// Wire these into the viewport's existing click (after orbit arbitration) and
+/// hover handlers. Route Layout picks here instead of the viewer's default
+/// key selection, and keep the viewer's mounted-module routing.
+#[allow(dead_code)] // Consumed by the connected assembly viewer in Pass 4D.
+pub(crate) struct Layout3dViewerInput {
+    pub on_part_pick: EventHandler<String>,
+    pub on_part_hover: EventHandler<Option<String>>,
+    pub on_pick_at_client: EventHandler<(f64, f64, Modifiers)>,
+    pub focused_finding: Option<FocusedFinding>,
+    pub on_mounted_module_pick: Option<EventHandler<String>>,
+    pub layers: SceneLayers,
+}
+
+enum Layout3dPick {
+    Part(String),
+    Client(f64, f64, Modifiers),
+}
+
+#[derive(Clone, Copy)]
+struct ProjectedRail {
+    size: (f64, f64),
+    anchor: Option<(f64, f64)>,
+    dock_clearance: f64,
+    project: ProjectLayoutParts,
+    plane: LayoutStagePlane,
+}
+
+fn use_projected_rail(
+    input: &LayoutCanvasInputs<'_>,
+    bridge: Option<&Stage3dBridge>,
+) -> Option<ProjectedRail> {
+    // Watch live camera changes only while a projected selection can appear.
+    let size = bridge.and_then(|bridge| {
+        if input.selection.layout_transform_target.is_none()
+            && input.selection.part_rail_selection.is_none()
+        {
+            return None;
+        }
+        let _ = (bridge.camera_revision)();
+        bridge.canvas_css_size.call(()).filter(|&(width, height)| {
+            width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0
+        })
+    });
+    let projection =
+        bridge.map(|bridge| (bridge.project_points.clone(), bridge.part_top_z.clone()));
+    let project = use_callback(move |parts: Vec<(String, Vec2)>| {
+        if let (Some((project, height)), Some(size)) = (&projection, size) {
+            project_layout_parts(parts, height.as_ref(), project.as_ref(), size)
+        } else {
+            vec![None; parts.len()]
+        }
+    });
+    let intersection = bridge.map(|bridge| {
+        (
+            bridge.point_on_plane_at_client.clone(),
+            bridge.board_plane_z,
+        )
+    });
+    let plane = use_callback(move |(x, y): (f64, f64)| {
+        let (intersect, z) = intersection.as_ref()?;
+        let [wx, wy, _] = intersect(x, y, *z)?;
+        let [dx, dy, _] = intersect(x + 1.0, y, *z)?;
+        let scale = 1.0 / f64::from((dx - wx).hypot(dy - wy));
+        (scale.is_finite() && scale > 0.0).then_some((
+            Vec2 {
+                x: f64::from(wx),
+                y: f64::from(wy),
+            },
+            scale,
+        ))
+    });
+    let dock_clearance = use_stage_dock_clearance(bridge.is_some());
+    let size = size?;
+    let selected = input
+        .visible
+        .iter()
+        .filter(|part| input.model.selected_part_ids.contains(&part.id))
+        .map(|part| {
+            let at = input
+                .camera
+                .canvas_source
+                .scene
+                .transforms
+                .iter()
+                .find(|transform| transform.id == part.id)
+                .map_or(part.pose.at, |transform| transform.pose.at);
+            (part.id.clone(), at)
+        })
+        .collect::<Vec<_>>();
+    let mut points = project.call(selected).into_iter().flatten();
+    let anchor = points.next().map(|(x, y)| {
+        let (left, right, top) = points.fold((x, x, y), |(left, right, top), (x, y)| {
+            (left.min(x), right.max(x), top.min(y))
+        });
+        ((left + right) / 2.0, top)
+    });
+    Some(ProjectedRail {
+        size,
+        anchor,
+        dock_clearance: dock_clearance(),
+        project,
+        plane,
+    })
+}
+
+fn project_layout_parts(
+    parts: Vec<(String, Vec2)>,
+    height: &dyn Fn(&str) -> Option<f32>,
+    project: &dyn Fn(&[[f32; 3]]) -> Vec<ProjectedStagePoint>,
+    size: (f64, f64),
+) -> Vec<Option<(f64, f64)>> {
+    let world: Vec<_> = parts
+        .into_iter()
+        .map(|(id, at)| Some([at.x as f32, at.y as f32, height(&id)?]))
+        .collect();
+    let positions: Vec<_> = world.iter().flatten().copied().collect();
+    let mut pixels = project(&positions).into_iter();
+    world
+        .into_iter()
+        .map(|point| {
+            point?;
+            pixels.next()?.within(size)
+        })
+        .collect()
+}
+
+fn use_stage_dock_clearance(attached: bool) -> Signal<f64> {
+    use boardstudio_web_ui_shared::dom;
+
+    const MIN_CLEARANCE: f64 = 64.0;
+    let mut clearance = use_signal(|| MIN_CLEARANCE);
+    let observer = use_hook(|| Rc::new(RefCell::new(None::<dom::ResizeObserver>)));
+    use_effect(use_reactive((&attached,), move |(attached,)| {
+        observer.borrow_mut().take();
+        if !attached {
+            return;
+        }
+        let Some(stage) = dom::query("#stage-3d") else {
+            return;
+        };
+        let Some(dock) =
+            dom::query(".workspace-stage[data-workspace='layout'] .canvas-bottom-dock")
+        else {
+            return;
+        };
+        let mut measure = {
+            let dock = dock.clone();
+            move || {
+                let clearance_px = dom::client_rect(&stage)
+                    .zip(dom::client_rect(&dock))
+                    .map_or(
+                        MIN_CLEARANCE,
+                        |((_, top, _, height), (_, dock_top, _, _))| {
+                            (top + height - dock_top + 8.0).max(MIN_CLEARANCE)
+                        },
+                    );
+                if *clearance.peek() != clearance_px {
+                    clearance.set(clearance_px);
+                }
+            }
+        };
+        measure();
+        *observer.borrow_mut() = dom::observe_size(&dock, move |_, _| measure());
+    }));
+    clearance
+}
+
+fn resolve_3d_part_selection_context(
+    model: &ReadModel,
+    part_id: &str,
+    kind: objects::LayoutSelectionKind,
+) -> Option<(TreeContext, TreeContext)> {
+    let hit = objects::context_for_part(model, part_id)?;
+    let context = objects::context_for_selection_kind(model, &hit, kind, None)
+        .map_or_else(|| hit.clone(), |projection| projection.context);
+    Some((hit, context))
+}
+
+fn use_layout_assembly(
+    input: &LayoutCanvasInputs<'_>,
+    bridge: Option<&Stage3dBridge>,
+    focused_finding: Option<FocusedFinding>,
+    on_mounted_module_pick: Option<EventHandler<String>>,
+) -> Element {
+    let runtime = input.store.runtime();
+    let adapter = input.adapter.clone();
+    let state = input.layout_state;
+    let interaction = input.bundle.input.interaction();
+    let scope = input.scope.clone();
+    let owner = input.owner.clone();
+    let retained = input.bundle.tree_cell_anchor.clone();
+    let inspector = input.bundle.matrix_transform_inspector.clone();
+    let workspace = input.store.workspace;
+    let pick = bridge.map(|bridge| bridge.pick_at_client.clone());
+    let publish_hover = bridge.map(|bridge| bridge.on_part_hover);
+    let plane = bridge.map(|bridge| {
+        (
+            bridge.point_on_plane_at_client.clone(),
+            bridge.board_plane_z,
+        )
+    });
+    let on_pick = use_callback(move |event: Layout3dPick| {
+        if pick.is_none() || !layout_owner_is_current(&runtime, workspace, &owner) {
+            return;
+        }
+        let (clicked, part, modifiers) = match event {
+            Layout3dPick::Part(id) => (None, Some(id), Modifiers::empty()),
+            Layout3dPick::Client(x, y, modifiers) => (Some((x, y)), None, modifiers),
+        };
+        let pick_owner = (&*runtime, workspace, &adapter, &owner);
+        let mode = interaction.current();
+        if mode == Some(CanvasMode::PickingSplayOrigin) {
+            if let Some((x, y)) = clicked
+                && let Some((plane, z)) = &plane
+                && let Some([x, y, _]) = plane(x, y, *z)
+            {
+                interaction.end(CanvasMode::PickingSplayOrigin);
+                apply_pending_splay_origin_pick(
+                    pick_owner,
+                    &mut state.pending_splay_origin_pick(),
+                    &inspector,
+                    (
+                        Vec2 {
+                            x: f64::from(x),
+                            y: f64::from(y),
+                        },
+                        modifiers.ctrl(),
+                    ),
+                );
+            }
+            return;
+        }
+        if !matches!(mode, None | Some(CanvasMode::PickingMatrixAnchor)) {
+            return;
+        }
+        let model = runtime.model();
+        let Some(part_id) = part.or_else(|| {
+            let (x, y) = clicked?;
+            pick.as_ref()?(x, y)
+        }) else {
+            return;
+        };
+        let Some((hit, context)) =
+            resolve_3d_part_selection_context(&model, &part_id, (state.selection_kind())())
+        else {
+            return;
+        };
+        if mode == Some(CanvasMode::PickingMatrixAnchor) {
+            if let TreeContext::Key {
+                matrix_id,
+                row,
+                column,
+            } = hit
+            {
+                if inspector.projection().is_some_and(|projection| matches!(
+                    &projection.fields,
+                    crate::matrix_transform_operation::MatrixTransformFields::Matrix { anchor: Some(anchor), .. }
+                        if anchor.aggregate.is_some()
+                )) {
+                    if !inspector.pick_aggregate_part(matrix_id, row, column) {
+                        runtime.report("Matrix selection changed. Pick the anchor parts again.");
+                    }
+                    return;
+                }
+                interaction.end(CanvasMode::PickingMatrixAnchor);
+                apply_pending_anchor_pick(
+                    pick_owner,
+                    &mut state.pending_anchor_pick(),
+                    &inspector,
+                    (matrix_id, row, column),
+                );
+            }
+            return;
+        }
+        update_tree_cell_anchor(&retained, &owner, &model, Some(&hit));
+        if let Some(accepted) = model.accepted.as_ref()
+            && let Some(half) = split_focus::context_half(
+                &boardstudio_application::resolved_document(&accepted.document),
+                &hit,
+            )
+            && half != state.split_focus()()
+        {
+            state.split_focus().set(half);
+        }
+        let mode = match (modifiers.shift(), modifiers.ctrl() || modifiers.meta()) {
+            (true, _) => SelectionMode::Range,
+            (false, true) => SelectionMode::Toggle,
+            (false, false) => SelectionMode::Replace,
+        };
+        if let TreeContext::Key { matrix_id, .. } = &hit
+            && submit_matrix_cell_selection(
+                &runtime,
+                &adapter,
+                &scope,
+                MatrixCellSelection {
+                    matrix_id: matrix_id.clone(),
+                    target_part_id: part_id,
+                    hit_context: &hit,
+                    context: context.clone(),
+                    mode,
+                },
+            )
+            .is_some()
+        {
+            return;
+        }
+        submit_context(
+            &runtime,
+            &adapter,
+            ContextRequest {
+                scope: scope.clone(),
+                context,
+                mode,
+            },
+        );
+    });
+    let on_part_pick = use_callback(move |id| on_pick.call(Layout3dPick::Part(id)));
+    let on_pick_at_client = use_callback(move |(x, y, modifiers)| {
+        on_pick.call(Layout3dPick::Client(x, y, modifiers));
+    });
+    let on_part_hover = use_callback(move |id: Option<String>| {
+        if let Some(publish) = publish_hover {
+            publish.call(id.filter(|_| interaction.current().is_none()));
+        }
+    });
+    let Some(bridge) = bridge else {
+        return rsx! { AssemblyViewer3d { focused_finding, on_mounted_module_pick } };
+    };
+    bridge.render_viewer.call(Layout3dViewerInput {
+        on_part_pick,
+        on_part_hover,
+        on_pick_at_client,
+        focused_finding,
+        on_mounted_module_pick,
+        layers: scene_layers(
+            &input.store.layers.hidden.read(),
+            (input.store.layers.footprints)(),
+        ),
+    })
+}
+
 pub(crate) fn render_layout_canvas(
     input: LayoutCanvasInputs<'_>,
     status_pills: impl FnOnce() -> Element,
+    stage_3d: Option<&Stage3dBridge>,
 ) -> Element {
     let layout_assembly_3d = input.layout_state.assembly_3d();
     let focused_keycaps_finding: Option<FocusedFinding> =
         try_use_context::<FindingNavigator>().and_then(|nav| nav.current_focused_finding());
     let on_mounted_module_pick =
         try_use_context::<WorkbenchActions>().map(|actions| actions.select_module);
+    let assembly_3d = layout_assembly_3d();
+    let bridge = stage_3d.filter(|_| assembly_3d);
+    let stage = use_projected_rail(&input, bridge);
+    let rails = use_layout_rails(&input, stage);
+    let assembly = use_layout_assembly(
+        &input,
+        bridge,
+        focused_keycaps_finding.clone(),
+        on_mounted_module_pick,
+    );
     layout_stage(
-        layout_assembly_3d(),
-        || render_layout_svg(input, focused_keycaps_finding.clone()),
+        assembly_3d,
+        || render_layout_svg(&input, focused_keycaps_finding, rails.clone()),
         status_pills,
         || {
             rsx! {
-                AssemblyViewer3d {
-                    focused_finding: focused_keycaps_finding.clone(),
-                    on_mounted_module_pick,
-                }
+                {assembly}
+                if stage.is_some() { {rails.clone()} }
             }
         },
     )
@@ -142,8 +534,9 @@ fn layout_stage(
 }
 
 fn render_layout_svg(
-    input: LayoutCanvasInputs<'_>,
+    input: &LayoutCanvasInputs<'_>,
     focused_keycaps_finding: Option<FocusedFinding>,
+    transform_ovs: Element,
 ) -> Element {
     let bundle = input.bundle;
     let camera = input.camera;
@@ -218,24 +611,6 @@ fn render_layout_svg(
         input.selection,
         anchor,
         input.transform_actions,
-    );
-    let transform_ovs = transform_overlays(
-        &runtime,
-        input.layout_state,
-        input.svg,
-        input.zoom_surface_size,
-        camera,
-        input.selection,
-        input.overlay,
-    );
-    let p_rail = part_rail_overlay(
-        &runtime,
-        input.layout_state,
-        &input.snapshot.document,
-        input.svg,
-        input.zoom_surface_size,
-        camera,
-        input.selection,
     );
     let place_preview = placement_preview(
         &bundle.part_placement,
@@ -325,7 +700,6 @@ fn render_layout_svg(
                 }
                 {sel_anchor}
                 {transform_ovs}
-                {p_rail}
                 {place_preview}
                 {markers_draft}
             }
@@ -596,155 +970,126 @@ fn selection_anchor(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_rail_with_anchor_pick(
-    runtime: &Rc<crate::runtime::Runtime>,
-    layout_state: LayoutWorkspaceState,
-    svg: &SvgRef,
-    zoom_surface_size: Signal<(f64, f64)>,
-    camera: &SceneBounds,
-    target: objects::RailTarget,
-    pick_owner: objects::AnchorPickOwner,
-    tools: Vec<objects::LayoutTransformTool>,
-    snap_settings: LayoutSnapSettings,
-    snap_origins: Rc<Vec<outline_snapping::Origin>>,
-) -> Element {
-    let splay_affect = layout_state.splay_affect();
-    let anchored = tools.contains(&objects::LayoutTransformTool::Anchor);
-    let slots = tools.len();
-    rsx! {
-        objects::LayoutRailOverlay {
-            runtime: objects::LayoutTransformRuntime(runtime.clone()),
-            surface: svg.clone(),
-            target,
-            tools,
-            snap_settings,
-            snap_origins: snap_origins.clone(),
-            splay_affect,
-            surface_size: Some(zoom_surface_size),
-            view_x: camera.view_x,
-            view_y: camera.view_y,
-            width: camera.width,
-            height: camera.height,
+/// The same tool inventory and target drive both the SVG and projected rails.
+fn use_layout_rails(input: &LayoutCanvasInputs<'_>, stage: Option<ProjectedRail>) -> Element {
+    let state = input.layout_state;
+    let selection = input.selection;
+    let active_tool = (state.transform_tool())();
+    let handles = (state.transform_handles())();
+    let on_focus_half = {
+        let document = input.snapshot.document.clone();
+        let context = selection
+            .selected_tree_context
+            .as_ref()
+            .map(|selected| selected.context.clone());
+        let mut split_focus = state.split_focus();
+        use_callback(move |()| {
+            if let Some(context) = &context
+                && let Some(half) = split_focus::context_half(&document, context)
+                && half != split_focus()
+            {
+                split_focus.set(half);
+            }
+        })
+    };
+    let (target, pick_owner, tools, snap_settings, snap_origins) =
+        if let Some((matrix, projection, context)) = &selection.layout_transform_target {
+            let tools = objects::transform_tools(context, active_tool, handles, None)
+                .into_iter()
+                .filter(|tool| {
+                    *tool != objects::LayoutTransformTool::Anchor || matrix.anchor.is_some()
+                })
+                .collect();
+            (
+                objects::RailTarget::Matrix {
+                    matrix: matrix.clone(),
+                    projection: projection.clone(),
+                    context: context.clone(),
+                },
+                objects::AnchorPickOwner::Matrix {
+                    matrix: matrix.clone(),
+                    projection: projection.clone(),
+                    context: context.clone(),
+                },
+                tools,
+                (state.snap_settings())(),
+                input.overlay.outline_snap_origins.clone(),
+            )
+        } else if let (Some((part_id, facts)), Some(selected), Some(snap)) = (
+            &selection.part_rail_selection,
+            &selection.selected_tree_context,
+            selection.part_rail_snap,
+        ) {
+            (
+                objects::RailTarget::Part {
+                    part_id: part_id.clone(),
+                    snap,
+                    on_focus_half,
+                },
+                objects::AnchorPickOwner::Part {
+                    part_id: part_id.clone(),
+                },
+                objects::transform_tools(&selected.context, active_tool, handles, Some(*facts)),
+                LayoutSnapSettings::default(),
+                Rc::new(Vec::new()),
+            )
+        } else {
+            return rsx! {};
+        };
+    if tools.is_empty() {
+        return rsx! {};
+    }
+    let pick = tools
+        .contains(&objects::LayoutTransformTool::Anchor)
+        .then_some((pick_owner, tools.len()));
+    let runtime = objects::LayoutTransformRuntime(input.store.runtime());
+    let surface = input.svg.clone();
+    let (view_x, view_y, width, height) = (
+        input.camera.view_x,
+        input.camera.view_y,
+        input.camera.width,
+        input.camera.height,
+    );
+    let surface_size = Some(input.zoom_surface_size);
+    let splay_affect = state.splay_affect();
+    let rail = {
+        let (runtime, surface) = (runtime.clone(), surface.clone());
+        move |anchor_button: Option<Element>| {
+            rsx! {
+                objects::LayoutRailOverlay {
+                    runtime: runtime.clone(),
+                    surface: surface.clone(),
+                    target: target.clone(),
+                    tools: tools.clone(),
+                    snap_settings: snap_settings.clone(),
+                    snap_origins: snap_origins.clone(),
+                    splay_affect, surface_size, view_x, view_y, width, height,
+                    stage_size: stage.map(|stage| stage.size),
+                    stage_anchor: stage.and_then(|stage| stage.anchor),
+                    dock_clearance: stage.map_or(0.0, |stage| stage.dock_clearance),
+                    stage_plane: stage.map(|stage| stage.plane),
+                    anchor_button,
+                }
+            }
         }
-        if anchored {
+    };
+    if let Some((pick_owner, slots)) = pick {
+        let svg_rail = stage.is_none().then(|| rail(None));
+        let projected_rail = stage.map(|_| rail.into());
+        rsx! {
+            {svg_rail}
             objects::LayoutAnchorPickOverlay {
-                runtime: objects::LayoutTransformRuntime(runtime.clone()),
-                surface: svg.clone(),
+                runtime,
+                surface,
                 pick_owner,
                 rail_slots: slots,
-                surface_size: Some(zoom_surface_size),
-                view_x: camera.view_x,
-                view_y: camera.view_y,
-                width: camera.width,
-                height: camera.height,
+                surface_size, view_x, view_y, width, height,
+                project: stage.map(|stage| stage.project),
+                projected_rail,
             }
         }
-    }
-}
-
-fn transform_overlays(
-    runtime: &Rc<crate::runtime::Runtime>,
-    layout_state: LayoutWorkspaceState,
-    svg: &SvgRef,
-    zoom_surface_size: Signal<(f64, f64)>,
-    camera: &SceneBounds,
-    selection: &CanvasSelectionState,
-    overlay: &OutlineOverlay,
-) -> Element {
-    let layout_assembly_3d = layout_state.assembly_3d();
-    let layout_transform_target = selection.layout_transform_target.clone();
-    let layout_transform_tool = layout_state.transform_tool();
-    let layout_snap_settings = layout_state.snap_settings();
-    let outline_snap_origins = &overlay.outline_snap_origins;
-    rsx! {
-        if !layout_assembly_3d()
-            && let Some((matrix, projection, context)) = layout_transform_target.clone()
-        {
-            {
-                let tools: Vec<_> = objects::transform_tools(&context, layout_transform_tool(), layout_state.transform_handles()(), None)
-                    .into_iter()
-                    .filter(|tool| *tool != objects::LayoutTransformTool::Anchor || matrix.anchor.is_some())
-                    .collect();
-                render_rail_with_anchor_pick(
-                    runtime,
-                    layout_state,
-                    svg,
-                    zoom_surface_size,
-                    camera,
-                    objects::RailTarget::Matrix {
-                        matrix: matrix.clone(),
-                        projection: projection.clone(),
-                        context: context.clone(),
-                    },
-                    objects::AnchorPickOwner::Matrix {
-                        matrix,
-                        projection,
-                        context,
-                    },
-                    tools,
-                    layout_snap_settings.read().clone(),
-                    outline_snap_origins.clone(),
-                )
-            }
-        }
-    }
-}
-
-fn part_rail_overlay(
-    runtime: &Rc<crate::runtime::Runtime>,
-    layout_state: LayoutWorkspaceState,
-    document: &Arc<ProjectDoc>,
-    svg: &SvgRef,
-    zoom_surface_size: Signal<(f64, f64)>,
-    camera: &SceneBounds,
-    selection: &CanvasSelectionState,
-) -> Element {
-    let layout_assembly_3d = layout_state.assembly_3d();
-    let part_rail_selection = selection.part_rail_selection.clone();
-    let selected_tree_context = &selection.selected_tree_context;
-    let part_rail_snap = selection.part_rail_snap;
-    let layout_transform_tool = layout_state.transform_tool();
-    let split_focus = layout_state.split_focus();
-    rsx! {
-        if !layout_assembly_3d()
-            && let Some((part_id, facts)) = part_rail_selection.clone()
-            && let Some(selected) = selected_tree_context.clone()
-            && let Some(part_snap) = part_rail_snap
-        {
-            {
-                let part_context = selected.context.clone();
-                let tools = objects::transform_tools(&part_context, layout_transform_tool(), layout_state.transform_handles()(), Some(facts));
-                let on_focus_half = {
-                    let document = document.clone();
-                    let mut split_focus = split_focus;
-                    let part_context = part_context.clone();
-                    EventHandler::new(move |_| {
-                        if let Some(half) = split_focus::context_half(&document, &part_context)
-                            && half != split_focus()
-                        {
-                            split_focus.set(half);
-                        }
-                    })
-                };
-                render_rail_with_anchor_pick(
-                    runtime,
-                    layout_state,
-                    svg,
-                    zoom_surface_size,
-                    camera,
-                    objects::RailTarget::Part {
-                        part_id: part_id.clone(),
-                        snap: part_snap,
-                        on_focus_half,
-                    },
-                    objects::AnchorPickOwner::Part { part_id },
-                    tools,
-                    Default::default(),
-                    Rc::new(Vec::new()),
-                )
-            }
-        }
+    } else {
+        rail(None)
     }
 }
 
@@ -925,7 +1270,6 @@ pub(crate) fn use_canvas_selection_state(
 
     let layer_visibility = store.layers;
     let layout_snap_settings = layout_state.snap_settings();
-    let layout_assembly_3d = layout_state.assembly_3d();
     let selected_tree_context = current_tree_context(&adapter, model, scope);
     let canvas_anchor_badge = (!(layer_visibility.hidden)().contains("Keys"))
         .then(|| {
@@ -1037,7 +1381,7 @@ pub(crate) fn use_canvas_selection_state(
             .as_ref()
             .map(|(matrix, _, _)| matrix.id.clone()),
         Workspace::Layout,
-        layout_assembly_3d(),
+        false, // Both stage modes share the same transform-tool owner.
     );
     use_effect(use_reactive((&transform_tool_owner,), move |(owner,)| {
         layout_state.observe_transform_tool_owner(owner);
@@ -1153,6 +1497,105 @@ mod stage_tests {
     use super::*;
     use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
     use std::cell::Cell;
+
+    #[test]
+    fn projected_part_hits_keep_layout_selection_kind_and_board_scope() {
+        use crate::objects::LayoutSelectionKind as Kind;
+        use crate::workspace::test_support::{one_key_matrix, switch_document};
+
+        let id = "matrix/grid/r0c0";
+        let mut document = switch_document(
+            "projected-pick",
+            "Projected pick",
+            &[id, "part", "elsewhere"],
+        );
+        let mut other = document.boards[0].clone();
+        other.id = "other".into();
+        other.part_ids = vec!["elsewhere".into()];
+        document.boards[0].part_ids.retain(|id| id != "elsewhere");
+        document.boards.push(other);
+        document.matrices.push(one_key_matrix("grid", id, 0.0));
+        let runtime = crate::ported_suite::open_runtime(document);
+        let model = runtime.model();
+        let grid = "grid".to_owned();
+        let part = |id: &str| TreeContext::Component {
+            part_id: Some(id.to_owned()),
+            matrix_id: None,
+            row: None,
+            column: None,
+            assembly_id: None,
+        };
+        let key = TreeContext::Key {
+            matrix_id: grid.clone(),
+            row: 0,
+            column: 0,
+        };
+        for (kind, expected) in [
+            (
+                Kind::Matrix,
+                TreeContext::Matrix {
+                    matrix_id: grid.clone(),
+                },
+            ),
+            (
+                Kind::Row,
+                TreeContext::Row {
+                    matrix_id: grid.clone(),
+                    row: 0,
+                },
+            ),
+            (
+                Kind::Column,
+                TreeContext::Column {
+                    matrix_id: grid.clone(),
+                    column: 0,
+                },
+            ),
+            (Kind::Key, key.clone()),
+            (Kind::Part, part(id)),
+        ] {
+            assert_eq!(
+                resolve_3d_part_selection_context(&model, id, kind),
+                Some((key.clone(), expected)),
+            );
+            assert_eq!(
+                resolve_3d_part_selection_context(&model, "part", kind),
+                Some((part("part"), part("part"))),
+            );
+        }
+        assert!(resolve_3d_part_selection_context(&model, "elsewhere", Kind::Matrix).is_none());
+    }
+
+    #[test]
+    fn projection_preserves_alignment_when_height_or_visibility_is_missing() {
+        let parts = ["offstage", "unknown", "behind", "visible"]
+            .map(|id| (id.to_owned(), Vec2 { x: 2.0, y: 4.0 }));
+        let height = |id: &str| (id != "unknown").then_some(3.0);
+        let project = |points: &[[f32; 3]]| {
+            assert_eq!(points, &[[2.0, 4.0, 3.0]; 3]);
+            vec![
+                ProjectedStagePoint {
+                    x: 120.0,
+                    y: 50.0,
+                    visible: true,
+                },
+                ProjectedStagePoint {
+                    x: 20.0,
+                    y: 50.0,
+                    visible: false,
+                },
+                ProjectedStagePoint {
+                    x: 30.0,
+                    y: 50.0,
+                    visible: true,
+                },
+            ]
+        };
+        assert_eq!(
+            project_layout_parts(parts.into(), &height, &project, (100.0, 80.0)),
+            vec![None, None, None, Some((30.0, 50.0))],
+        );
+    }
 
     #[test]
     fn layout_stage_switch_hides_and_restores_2d_status_pills() {
