@@ -76,9 +76,17 @@ pub fn use_keycaps_cad_preview(
     }
 }
 
+/// Prewarm the packaged renderer JS/WASM module in the background while in 2D
+/// so entering 3D avoids cold module fetch/compilation latency.
+pub fn prewarm_renderer_module() {
+    spawn(async {
+        let _ = boardstudio_web_host::renderer_host::renderer_module().await;
+    });
+}
+
 /// Reconcile the runtime's canonical layout preview with the accepted
-/// snapshot and retire the source on unmount. Returns the current preview
-/// and whether an accepted board is selected at all.
+/// snapshot. Valid previews stay warm across 2D ↔ 3D toggles until the
+/// accepted scope or snapshot token changes.
 pub fn use_layout_preview_source(
     runtime: Rc<Runtime>,
 ) -> (Option<Rc<LayoutPreviewSnapshot>>, bool) {
@@ -94,12 +102,8 @@ pub fn use_layout_preview_source(
     let alive = use_hook(|| Rc::new(Cell::new(true)));
     use_drop({
         let alive = alive.clone();
-        let runtime = runtime.clone();
         move || {
             alive.set(false);
-            if let Some(generation) = runtime.layout_source_generation() {
-                runtime.retire_layout_source(generation);
-            }
         }
     });
     let model = runtime.model();

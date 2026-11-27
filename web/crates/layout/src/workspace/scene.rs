@@ -38,8 +38,13 @@ use boardstudio_web_ui_model::{
     svg_coordinates::coordinates,
     tree::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner, update_tree_cell_anchor},
 };
-use boardstudio_web_ui_shared::viewport_3d::assembly_viewer::{
-    AssemblyViewer3d, FocusedFindingMarker,
+use boardstudio_web_ui_shared::viewport_3d::{
+    assembly_viewer::{AssemblyViewer3d, FocusedFindingMarker},
+    camera::{
+        CameraMorphTween, ENTRY_MORPH_DURATION_MS, EXIT_MORPH_DURATION_MS, MORPH_FOV_END_DEGREES,
+        MORPH_FOV_START_DEGREES, iso_morph_target_from_top_down, top_down_pose_from_view_rect,
+    },
+    sources::prewarm_renderer_module,
 };
 use boardstudio_web_ui_shared::workbench_actions::WorkbenchActions;
 use boardstudio_web_ui_shared::{
@@ -141,6 +146,9 @@ pub(crate) struct Layout3dViewerInput {
     pub focused_finding: Option<FocusedFinding>,
     pub on_mounted_module_pick: Option<EventHandler<String>>,
     pub overlay: Option<Element>,
+    pub morph_tween: Option<CameraMorphTween>,
+    pub on_morph_settled: Option<EventHandler<u64>>,
+    pub on_first_frame: Option<EventHandler<u64>>,
 }
 
 /// Rigid 2D+elevation transform matching `renderer::math::physical_pcb_transform`
@@ -320,6 +328,9 @@ pub(crate) fn use_live_stage_3d_bridge(
                     on_pick_at_client: Some(viewer.on_pick_at_client),
                     overlay: viewer.overlay,
                     bridge: Some(bridge.clone()),
+                    morph_tween: viewer.morph_tween,
+                    on_morph_settled: viewer.on_morph_settled,
+                    on_first_frame: viewer.on_first_frame,
                 }
             }
         })
@@ -516,12 +527,55 @@ fn resolve_3d_part_selection_context(
     Some((hit, context))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LayoutMorphPhase {
+    Settled2D,
+    Entering3D {
+        id: u64,
+        tween: CameraMorphTween,
+        first_frame_ready: bool,
+    },
+    Settled3D,
+    Exiting3D {
+        id: u64,
+        tween: CameraMorphTween,
+    },
+}
+
+impl LayoutMorphPhase {
+    const fn from_assembly_3d(assembly_3d: bool) -> Self {
+        if assembly_3d {
+            Self::Settled3D
+        } else {
+            Self::Settled2D
+        }
+    }
+
+    const fn keeps_3d_mounted(self) -> bool {
+        !matches!(self, Self::Settled2D)
+    }
+
+    const fn active_tween(self) -> Option<CameraMorphTween> {
+        match self {
+            Self::Entering3D { tween, .. } | Self::Exiting3D { tween, .. } => Some(tween),
+            Self::Settled2D | Self::Settled3D => None,
+        }
+    }
+}
+
+struct LayoutMorphProps {
+    tween: Option<CameraMorphTween>,
+    on_settled: Option<EventHandler<u64>>,
+    on_first_frame: Option<EventHandler<u64>>,
+}
+
 fn use_layout_assembly(
     input: &LayoutCanvasInputs<'_>,
     bridge: Option<&Stage3dBridge>,
     focused_finding: Option<FocusedFinding>,
     on_mounted_module_pick: Option<EventHandler<String>>,
     overlay: Option<Element>,
+    morph: LayoutMorphProps,
 ) -> Element {
     let runtime = input.store.runtime();
     let adapter = input.adapter.clone();
@@ -730,7 +784,16 @@ fn use_layout_assembly(
         }
     });
     let Some(bridge) = bridge else {
-        return rsx! { AssemblyViewer3d { focused_finding, on_mounted_module_pick, overlay } };
+        return rsx! {
+            AssemblyViewer3d {
+                focused_finding,
+                on_mounted_module_pick,
+                overlay,
+                morph_tween: morph.tween,
+                on_morph_settled: morph.on_settled,
+                on_first_frame: morph.on_first_frame,
+            }
+        };
     };
     bridge.render_viewer.call(Layout3dViewerInput {
         on_part_pick,
@@ -739,6 +802,9 @@ fn use_layout_assembly(
         focused_finding,
         on_mounted_module_pick,
         overlay,
+        morph_tween: morph.tween,
+        on_morph_settled: morph.on_settled,
+        on_first_frame: morph.on_first_frame,
     })
 }
 
@@ -747,14 +813,117 @@ pub(crate) fn render_layout_canvas(
     status_pills: impl FnOnce() -> Element,
     stage_3d: Option<&Stage3dBridge>,
 ) -> Element {
+    use_hook(prewarm_renderer_module);
     let layout_assembly_3d = input.layout_state.assembly_3d();
     let focused_keycaps_finding: Option<FocusedFinding> =
         try_use_context::<FindingNavigator>().and_then(|nav| nav.current_focused_finding());
     let on_mounted_module_pick =
         try_use_context::<WorkbenchActions>().map(|actions| actions.select_module);
     let assembly_3d = layout_assembly_3d();
-    let bridge = stage_3d.filter(|_| assembly_3d);
-    let stage = use_projected_rail(&input, bridge);
+    let mut morph_phase = use_signal(|| LayoutMorphPhase::from_assembly_3d(assembly_3d));
+    let next_morph_id = use_hook(|| Rc::new(std::cell::Cell::new(0_u64)));
+    let prev_assembly_3d = use_hook(|| Rc::new(std::cell::Cell::new(assembly_3d)));
+    let live_bounds = use_hook(|| Rc::new(std::cell::Cell::new(input.camera.bounds)));
+    live_bounds.set(input.camera.bounds);
+    let live_fallback_rect = use_hook(|| {
+        Rc::new(std::cell::Cell::new((
+            input.camera.view_x,
+            input.camera.view_y,
+            input.camera.width,
+            input.camera.height,
+        )))
+    });
+    live_fallback_rect.set((
+        input.camera.view_x,
+        input.camera.view_y,
+        input.camera.width,
+        input.camera.height,
+    ));
+    let has_stage_3d = stage_3d.is_some();
+    let target_z = stage_3d.map_or(1.6_f32, |b| b.board_plane_z) * 0.5;
+    let zoom_surface_size = input.zoom_surface_size;
+    use_effect(use_reactive((&assembly_3d,), move |(assembly_3d,)| {
+        if prev_assembly_3d.get() == assembly_3d {
+            return;
+        }
+        prev_assembly_3d.set(assembly_3d);
+        if !has_stage_3d || boardstudio_web_ui_shared::dom::prefers_reduced_motion() {
+            morph_phase.set(LayoutMorphPhase::from_assembly_3d(assembly_3d));
+            return;
+        }
+        let view_rect = boardstudio_web_ui_model::try_use_app_store()
+            .map(|store| {
+                let cam = store.camera.peek();
+                camera_view_rect(live_bounds.get(), &cam)
+            })
+            .unwrap_or_else(|| live_fallback_rect.get());
+        let viewport_css = *zoom_surface_size.peek();
+        let top_down = top_down_pose_from_view_rect(
+            view_rect,
+            viewport_css,
+            target_z,
+            MORPH_FOV_START_DEGREES,
+        );
+        let iso = iso_morph_target_from_top_down(top_down, MORPH_FOV_END_DEGREES);
+        let id = next_morph_id.get().wrapping_add(1).max(1);
+        next_morph_id.set(id);
+        if assembly_3d {
+            morph_phase.set(LayoutMorphPhase::Entering3D {
+                id,
+                tween: CameraMorphTween {
+                    id,
+                    from: Some(top_down),
+                    to: iso,
+                    duration_ms: ENTRY_MORPH_DURATION_MS,
+                },
+                first_frame_ready: false,
+            });
+        } else {
+            morph_phase.set(LayoutMorphPhase::Exiting3D {
+                id,
+                tween: CameraMorphTween {
+                    id,
+                    from: None,
+                    to: top_down,
+                    duration_ms: EXIT_MORPH_DURATION_MS,
+                },
+            });
+        }
+    }));
+
+    let on_first_frame = use_callback(move |frame_id: u64| {
+        let current = *morph_phase.peek();
+        if let LayoutMorphPhase::Entering3D {
+            id,
+            tween,
+            first_frame_ready: false,
+        } = current
+            && id == frame_id
+        {
+            morph_phase.set(LayoutMorphPhase::Entering3D {
+                id,
+                tween,
+                first_frame_ready: true,
+            });
+        }
+    });
+    let on_morph_settled = use_callback(move |settled_id: u64| {
+        let current = *morph_phase.peek();
+        match current {
+            LayoutMorphPhase::Entering3D { id, .. } if id == settled_id => {
+                morph_phase.set(LayoutMorphPhase::Settled3D);
+            }
+            LayoutMorphPhase::Exiting3D { id, .. } if id == settled_id => {
+                morph_phase.set(LayoutMorphPhase::Settled2D);
+            }
+            _ => {}
+        }
+    });
+
+    let phase = morph_phase();
+    let keep_3d = assembly_3d || phase.keeps_3d_mounted();
+    let bridge = stage_3d.filter(|_| keep_3d);
+    let stage = use_projected_rail(&input, stage_3d.filter(|_| assembly_3d));
     let rails = use_layout_rails(&input, stage);
     let assembly = use_layout_assembly(
         &input,
@@ -762,13 +931,75 @@ pub(crate) fn render_layout_canvas(
         focused_keycaps_finding.clone(),
         on_mounted_module_pick,
         stage.is_some().then_some(rails.clone()),
+        LayoutMorphProps {
+            tween: phase.active_tween(),
+            on_settled: Some(on_morph_settled),
+            on_first_frame: Some(on_first_frame),
+        },
     );
-    layout_stage(
-        assembly_3d,
-        || render_layout_svg(&input, focused_keycaps_finding, rails.clone()),
-        status_pills,
-        || assembly,
-    )
+    match phase {
+        LayoutMorphPhase::Settled2D => layout_stage(
+            false,
+            || render_layout_svg(&input, focused_keycaps_finding, rails.clone()),
+            status_pills,
+            || assembly,
+        ),
+        LayoutMorphPhase::Settled3D => layout_stage(
+            true,
+            || render_layout_svg(&input, focused_keycaps_finding, rails.clone()),
+            status_pills,
+            || assembly,
+        ),
+        LayoutMorphPhase::Entering3D {
+            first_frame_ready, ..
+        } => {
+            let stage_style = if first_frame_ready {
+                "position:relative;z-index:1;opacity:1;transition:opacity 100ms ease-out"
+            } else {
+                "position:relative;z-index:1;opacity:0"
+            };
+            let svg = render_layout_svg(&input, focused_keycaps_finding, rsx! {});
+            rsx! {
+                div { class: "relative flex min-h-0 min-w-0 flex-1 flex-col",
+                    div {
+                        id: "stage-2d-morph",
+                        class: "stage-layer stage-layer-2d pointer-events-none",
+                        style: "position:absolute;inset:0;z-index:0",
+                        "aria-hidden": "true",
+                        {svg}
+                    }
+                    div {
+                        id: "stage-3d",
+                        class: "stage-layer stage-layer-3d",
+                        "data-stage-mode": "3d",
+                        style: "{stage_style}",
+                        {assembly}
+                    }
+                }
+            }
+        }
+        LayoutMorphPhase::Exiting3D { .. } => {
+            let svg = render_layout_svg(&input, focused_keycaps_finding, rsx! {});
+            rsx! {
+                div { class: "relative flex min-h-0 min-w-0 flex-1 flex-col",
+                    div {
+                        id: "stage-2d-morph",
+                        class: "stage-layer stage-layer-2d pointer-events-none",
+                        style: "position:absolute;inset:0;z-index:0",
+                        "aria-hidden": "true",
+                        {svg}
+                    }
+                    div {
+                        id: "stage-3d",
+                        class: "stage-layer stage-layer-3d",
+                        "data-stage-mode": "3d",
+                        style: "position:relative;z-index:1;opacity:0;transition:opacity 90ms ease-in 230ms;pointer-events:none",
+                        {assembly}
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn layout_stage(
@@ -1939,5 +2170,44 @@ mod stage_tests {
                 TemplateAttribute::Static { name: "data-stage-mode", value, .. } if *value == mode
             )));
         }
+    }
+
+    #[test]
+    fn morph_phase_keeps_3d_mounted_during_entry_and_exit_only() {
+        let top =
+            top_down_pose_from_view_rect((-50.0, -50.0, 100.0, 100.0), (800.0, 600.0), 0.8, 8.0);
+        let iso = iso_morph_target_from_top_down(top, 34.0);
+        let enter_tween = CameraMorphTween {
+            id: 1,
+            from: Some(top),
+            to: iso,
+            duration_ms: 360.0,
+        };
+        let exit_tween = CameraMorphTween {
+            id: 2,
+            from: None,
+            to: top,
+            duration_ms: 320.0,
+        };
+
+        assert!(!LayoutMorphPhase::Settled2D.keeps_3d_mounted());
+        assert!(LayoutMorphPhase::Settled2D.active_tween().is_none());
+        assert!(LayoutMorphPhase::Settled3D.keeps_3d_mounted());
+        assert!(LayoutMorphPhase::Settled3D.active_tween().is_none());
+
+        let entering = LayoutMorphPhase::Entering3D {
+            id: 1,
+            tween: enter_tween,
+            first_frame_ready: false,
+        };
+        assert!(entering.keeps_3d_mounted());
+        assert_eq!(entering.active_tween(), Some(enter_tween));
+
+        let exiting = LayoutMorphPhase::Exiting3D {
+            id: 2,
+            tween: exit_tween,
+        };
+        assert!(exiting.keeps_3d_mounted());
+        assert_eq!(exiting.active_tween(), Some(exit_tween));
     }
 }

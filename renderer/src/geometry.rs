@@ -426,11 +426,9 @@ fn winding(points: &[[f32; 2]]) -> f32 {
 
 /// Unique boundary and crease edges, independent of flat tessellation diagonals.
 pub(crate) fn feature_edges(mesh: &MeshData) -> Vec<[[f32; 3]; 2]> {
-    use std::collections::BTreeMap;
-    type Key = [i64; 3];
     let key = |p: [f32; 3]| p.map(|v| (v as f64 * 10000.0).round() as i64);
-    type EdgeValue = ([f32; 3], [f32; 3], [f32; 3], bool, usize);
-    let mut edges: BTreeMap<(Key, Key), EdgeValue> = BTreeMap::new();
+    let tri_count = mesh.indices.len() / 3;
+    let mut half_edges = Vec::with_capacity(tri_count * 3);
     for triangle in mesh.indices.as_chunks::<3>().0.iter() {
         let p = [
             mesh.positions[triangle[0] as usize],
@@ -440,27 +438,41 @@ pub(crate) fn feature_edges(mesh: &MeshData) -> Vec<[[f32; 3]; 2]> {
         let a = three_d::Vec3::from(p[1]) - three_d::Vec3::from(p[0]);
         let b = three_d::Vec3::from(p[2]) - three_d::Vec3::from(p[0]);
         use three_d::InnerSpace;
-        if a.cross(b).magnitude2() < 1e-12 {
+        let cross = a.cross(b);
+        if cross.magnitude2() < 1e-12 {
             continue;
         }
-        let normal: [f32; 3] = a.cross(b).normalize().into();
+        let normal: [f32; 3] = cross.normalize().into();
         for i in 0..3 {
-            let (mut a, mut b) = (p[i], p[(i + 1) % 3]);
-            if key(a) > key(b) {
-                std::mem::swap(&mut a, &mut b);
+            let (mut ea, mut eb) = (p[i], p[(i + 1) % 3]);
+            let mut ka = key(ea);
+            let mut kb = key(eb);
+            if ka > kb {
+                std::mem::swap(&mut ea, &mut eb);
+                std::mem::swap(&mut ka, &mut kb);
             }
-            let entry = edges
-                .entry((key(a), key(b)))
-                .or_insert((a, b, normal, false, 0));
-            entry.3 |= normal.iter().zip(entry.2).map(|(a, b)| a * b).sum::<f32>() < 0.866;
-            entry.4 += 1;
+            half_edges.push(((ka, kb), ea, eb, normal));
         }
     }
-    edges
-        .into_values()
-        .filter(|(_, _, _, crease, count)| *crease || *count == 1)
-        .map(|(a, b, _, _, _)| [a, b])
-        .collect()
+    half_edges.sort_unstable_by_key(|entry| entry.0);
+    let mut result = Vec::new();
+    let mut index = 0;
+    while index < half_edges.len() {
+        let (edge_key, ea, eb, first_normal) = half_edges[index];
+        let mut count = 1usize;
+        let mut crease = false;
+        while index + count < half_edges.len() && half_edges[index + count].0 == edge_key {
+            let n = half_edges[index + count].3;
+            let dot = first_normal[0] * n[0] + first_normal[1] * n[1] + first_normal[2] * n[2];
+            crease |= dot < 0.866;
+            count += 1;
+        }
+        if crease || count == 1 {
+            result.push([ea, eb]);
+        }
+        index += count;
+    }
+    result
 }
 
 #[cfg(test)]

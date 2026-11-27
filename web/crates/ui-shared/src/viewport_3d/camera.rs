@@ -154,5 +154,186 @@ fn only_a_provisional_geometry_change_can_carry_a_drag() {
     }));
 }
 
+pub const MORPH_FOV_START_DEGREES: f32 = 8.0;
+pub const MORPH_FOV_END_DEGREES: f32 = 34.0;
+pub const MORPH_ISO_YAW_RAD: f32 = -1.18;
+pub const MORPH_ISO_PITCH_RAD: f32 = 0.68;
+pub const ENTRY_MORPH_DURATION_MS: f64 = 360.0;
+pub const EXIT_MORPH_DURATION_MS: f64 = 320.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MorphCameraPose {
+    pub target: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    pub fov_y_degrees: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraMorphTween {
+    pub id: u64,
+    pub from: Option<MorphCameraPose>,
+    pub to: MorphCameraPose,
+    pub duration_ms: f64,
+}
+
+impl MorphCameraPose {
+    /// Apparent vertical world span (in mm) at the camera target plane.
+    #[must_use]
+    pub fn apparent_height_mm(self) -> f32 {
+        let half_fov = (self.fov_y_degrees.clamp(1.0, 120.0) * 0.5).to_radians();
+        2.0 * self.distance.max(0.1) * half_fov.tan()
+    }
+}
+
+/// Map a 2D SVG `viewBox` `(vx, vy, vw, vh)` and viewport CSS size `(w_px, h_px)`
+/// to an aligned top-down 3D camera pose matching `preserveAspectRatio="xMidYMid meet"`
+/// and `<g transform="scale(1,-1)">`.
+#[must_use]
+pub fn top_down_pose_from_view_rect(
+    view_rect: (f64, f64, f64, f64),
+    viewport_css: (f64, f64),
+    target_z: f32,
+    fov_y_degrees: f32,
+) -> MorphCameraPose {
+    let (vx, vy, vw, vh) = view_rect;
+    let vw = vw.max(1.0);
+    let vh = vh.max(1.0);
+    let aspect = if viewport_css.0.is_finite()
+        && viewport_css.1.is_finite()
+        && viewport_css.0 > 1.0
+        && viewport_css.1 > 1.0
+    {
+        viewport_css.0 / viewport_css.1
+    } else {
+        vw / vh
+    };
+    let visible_height = vh.max(vw / aspect.max(0.01));
+    let fov = fov_y_degrees.clamp(1.0, 120.0);
+    let half_fov = f64::from(fov).to_radians() * 0.5;
+    let distance = (visible_height / (2.0 * half_fov.tan())).max(1.0) as f32;
+    MorphCameraPose {
+        target: [(vx + vw * 0.5) as f32, -(vy + vh * 0.5) as f32, target_z],
+        yaw: -std::f32::consts::FRAC_PI_2,
+        pitch: std::f32::consts::FRAC_PI_2 - 0.0005,
+        distance,
+        fov_y_degrees: fov,
+    }
+}
+
+/// Compute the gentle in-place isometric 3D target pose corresponding to a top-down 2D pose.
+#[must_use]
+pub fn iso_morph_target_from_top_down(
+    top_down: MorphCameraPose,
+    target_fov_y_degrees: f32,
+) -> MorphCameraPose {
+    let fov = target_fov_y_degrees.clamp(1.0, 120.0);
+    let half_fov = (fov * 0.5).to_radians();
+    let visible_height = top_down.apparent_height_mm() * 1.06;
+    let distance = (visible_height / (2.0 * half_fov.tan())).max(1.0);
+    MorphCameraPose {
+        target: top_down.target,
+        yaw: MORPH_ISO_YAW_RAD,
+        pitch: MORPH_ISO_PITCH_RAD,
+        distance,
+        fov_y_degrees: fov,
+    }
+}
+
+/// Shortest signed angular delta in `[-PI, PI]`.
+#[must_use]
+pub fn shortest_angle_delta(from: f32, to: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let pi = std::f32::consts::PI;
+    (to - from + pi).rem_euclid(tau) - pi
+}
+
+/// Cubic ease-out dolly-zoom pose interpolation keeping apparent board scale linear.
+#[must_use]
+pub fn interpolate_camera_pose(
+    from: MorphCameraPose,
+    to: MorphCameraPose,
+    t: f32,
+) -> MorphCameraPose {
+    let t = t.clamp(0.0, 1.0);
+    let e = 1.0 - (1.0 - t).powi(3);
+    let lerp = |a: f32, b: f32| a + (b - a) * e;
+    let fov_y_degrees = lerp(from.fov_y_degrees, to.fov_y_degrees).clamp(1.0, 120.0);
+    let apparent_height = lerp(from.apparent_height_mm(), to.apparent_height_mm());
+    let distance = (apparent_height / (2.0 * (fov_y_degrees * 0.5).to_radians().tan())).max(0.1);
+    MorphCameraPose {
+        target: [
+            lerp(from.target[0], to.target[0]),
+            lerp(from.target[1], to.target[1]),
+            lerp(from.target[2], to.target[2]),
+        ],
+        yaw: from.yaw + shortest_angle_delta(from.yaw, to.yaw) * e,
+        pitch: lerp(from.pitch, to.pitch),
+        distance,
+        fov_y_degrees,
+    }
+}
+
+#[must_use]
+pub fn encode_renderer_pose_command(pose: MorphCameraPose) -> String {
+    format!(
+        "pose:{:.4},{:.4},{:.4},{:.6},{:.6},{:.4},{:.3}",
+        pose.target[0],
+        pose.target[1],
+        pose.target[2],
+        pose.yaw,
+        pose.pitch,
+        pose.distance,
+        pose.fov_y_degrees,
+    )
+}
+
+#[cfg(test)]
+mod morph_camera_tests {
+    use super::*;
+
+    #[test]
+    fn top_down_pose_maps_svg_viewbox_center_and_meet_aspect() {
+        let wide =
+            top_down_pose_from_view_rect((-100.0, -50.0, 200.0, 100.0), (1200.0, 400.0), 1.6, 8.0);
+        // SVG center (0, 0) maps to world (0, 0) via scale(1,-1).
+        assert_eq!(wide.target, [0.0, 0.0, 1.6]);
+        assert!((wide.yaw + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert!((wide.apparent_height_mm() - 100.0).abs() < 1e-2);
+
+        // Tall viewport fits width, so visible height scales up by vw / aspect.
+        let tall =
+            top_down_pose_from_view_rect((-100.0, -50.0, 200.0, 100.0), (400.0, 400.0), 1.6, 8.0);
+        assert!((tall.apparent_height_mm() - 200.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn dolly_zoom_interpolation_keeps_apparent_scale_monotonic_and_wraps_yaw_shortest_arc() {
+        let from = MorphCameraPose {
+            target: [10.0, -20.0, 1.6],
+            yaw: 3.0,
+            pitch: 0.55,
+            distance: 200.0,
+            fov_y_degrees: 34.0,
+        };
+        let to = MorphCameraPose {
+            target: [10.0, -20.0, 1.6],
+            yaw: -3.0,
+            pitch: 1.57,
+            distance: 850.0,
+            fov_y_degrees: 8.0,
+        };
+        let mid = interpolate_camera_pose(from, to, 0.5);
+        // Shortest path from +3.0 to -3.0 crosses +-PI (~+3.14 -> -3.0), delta ~ +0.283.
+        assert!(mid.yaw > 3.0 && mid.yaw < 3.3);
+        let h_from = from.apparent_height_mm();
+        let h_to = to.apparent_height_mm();
+        let h_mid = mid.apparent_height_mm();
+        assert!(h_mid >= h_from.min(h_to) && h_mid <= h_from.max(h_to));
+        assert!(encode_renderer_pose_command(mid).starts_with("pose:"));
+    }
+}
+
 #[cfg(test)]
 mod behavior_tests;

@@ -397,6 +397,7 @@ pub struct Renderer {
     yaw: f32,
     pitch: f32,
     distance: f32,
+    fov_y_degrees: f32,
     bounds_center: Vec3,
     bounds_radius: f32,
     focused_ids: Vec<String>,
@@ -479,6 +480,7 @@ impl Renderer {
             yaw: 0.78,
             pitch: 0.55,
             distance: 100.0,
+            fov_y_degrees: FOV_Y_DEGREES,
             bounds_center: Vec3::new(0.0, 0.0, 0.0),
             bounds_radius: 1.0,
             focused_ids: Vec::new(),
@@ -575,6 +577,7 @@ impl Renderer {
         let focus_radius = ((high - low).magnitude() / 2.).max(0.1);
         self.target = focus_center;
         self.distance = frame_distance(self.width, self.height, focus_radius, 1.3);
+        self.fov_y_degrees = FOV_Y_DEGREES;
         self.update_camera();
         Ok(true)
     }
@@ -659,26 +662,41 @@ impl Renderer {
         self.distance = frame_distance(self.width, self.height, self.bounds_radius, 1.16);
         self.yaw = 0.78;
         self.pitch = 0.55;
+        self.fov_y_degrees = FOV_Y_DEGREES;
         self.update_camera();
     }
 
     #[wasm_bindgen(js_name = view)]
     pub fn view(&mut self, preset: &str) {
+        if let Some((target, yaw, pitch, distance, fov)) =
+            crate::math::parse_camera_pose_command(preset)
+        {
+            self.target = Vec3::new(target[0], target[1], target[2]);
+            self.yaw = yaw;
+            self.pitch = pitch;
+            self.distance = distance;
+            self.fov_y_degrees = fov;
+            self.update_camera();
+            return;
+        }
         match preset {
             "top" => {
-                self.yaw = 0.0;
+                self.yaw = -std::f32::consts::FRAC_PI_2;
                 self.pitch = 1.56;
                 self.target = self.bounds_center;
+                self.fov_y_degrees = FOV_Y_DEGREES;
             }
             "bottom" => {
-                self.yaw = 0.0;
+                self.yaw = std::f32::consts::FRAC_PI_2;
                 self.pitch = -1.56;
                 self.target = self.bounds_center;
+                self.fov_y_degrees = FOV_Y_DEGREES;
             }
             "isometric" => {
                 self.yaw = 0.78;
                 self.pitch = 0.55;
                 self.target = self.bounds_center;
+                self.fov_y_degrees = FOV_Y_DEGREES;
             }
             _ => self.fit(),
         }

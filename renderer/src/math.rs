@@ -194,6 +194,39 @@ pub(crate) fn project_points_with_matrix(
     out
 }
 
+/// Parse a camera pose command `"pose:tx,ty,tz,yaw,pitch,distance,fov_y_degrees"`.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn parse_camera_pose_command(preset: &str) -> Option<([f32; 3], f32, f32, f32, f32)> {
+    let payload = preset.strip_prefix("pose:")?;
+    let mut parts = payload.split(',');
+    let mut next = || {
+        parts
+            .next()?
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+    };
+    let max_pitch = std::f32::consts::FRAC_PI_2 - 1e-4;
+    let pose = (
+        [next()?, next()?, next()?],
+        next()?,
+        next()?.clamp(-max_pitch, max_pitch),
+        next()?.max(0.1),
+        next()?.clamp(1.0, 120.0),
+    );
+    parts.next().is_none().then_some(pose)
+}
+
+/// Smooth Z-up camera up vector derived from `(yaw, pitch)`, matching `look_at(_, _, +Z)`
+/// away from the poles and staying continuous at `pitch = ±PI/2`.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn camera_up_for_angles(yaw: f32, pitch: f32) -> [f32; 3] {
+    let (sin_y, cos_y) = yaw.sin_cos();
+    let (sin_p, cos_p) = pitch.sin_cos();
+    [-cos_y * sin_p, -sin_y * sin_p, cos_p]
+}
+
 #[cfg(test)]
 mod handle_tests {
     use super::*;
@@ -335,5 +368,25 @@ mod projection_tests {
             intersect_horizontal_plane([0.0, 0.0, 50.0], [1.0, 0.0, 0.0], 1.6),
             None
         );
+    }
+
+    #[test]
+    fn parses_camera_pose_command_and_computes_continuous_up_vector() {
+        let parsed = parse_camera_pose_command("pose:12.5,-8.0,1.6,-1.570796,1.570296,350.0,8.0")
+            .expect("valid pose");
+        assert_eq!(parsed.0, [12.5, -8.0, 1.6]);
+        assert!((parsed.1 + std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        assert!((parsed.2 - 1.570296).abs() < 1e-4);
+        assert_eq!(parsed.3, 350.0);
+        assert_eq!(parsed.4, 8.0);
+        assert!(parse_camera_pose_command("isometric").is_none());
+        assert!(parse_camera_pose_command("pose:1,2,3,4,5,6").is_none());
+        assert!(parse_camera_pose_command("pose:1,2,3,4,5,NaN,34").is_none());
+
+        let top_up =
+            camera_up_for_angles(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+        assert!(top_up[0].abs() < 1e-5);
+        assert!((top_up[1] - 1.0).abs() < 1e-5);
+        assert!(top_up[2].abs() < 1e-5);
     }
 }

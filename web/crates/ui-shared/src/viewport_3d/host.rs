@@ -215,6 +215,9 @@ pub fn Viewport3D(
     #[props(default)] enable_hover: bool,
     #[props(default)] bridge: Option<Viewport3dControlBridge>,
     #[props(default)] overlay: Option<Element>,
+    #[props(default)] morph_tween: Option<super::camera::CameraMorphTween>,
+    #[props(default)] on_morph_settled: Option<EventHandler<u64>>,
+    #[props(default)] on_first_frame: Option<EventHandler<u64>>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     // Targeted store subscriptions (downward ui-shared -> ui-model only). When
@@ -412,7 +415,33 @@ pub fn Viewport3D(
             enable_hover,
             bridge,
             stage_overlay,
+            morph_tween,
+            on_morph_settled,
+            on_first_frame,
     } }
+}
+
+/// Immediate synchronous Layout snapshot built directly from `ProjectDoc` + `SceneDelta`
+/// so the first 3D frame renders before `preview_pcb` or vendor models finish loading.
+#[derive(Clone)]
+pub struct ProceduralLayoutSnapshot {
+    pub scope: Scope,
+    pub snapshot_token: SnapshotToken,
+    pub revision: u64,
+    pub document: std::sync::Arc<boardstudio_model::model::ProjectDoc>,
+    pub scene: std::sync::Arc<boardstudio_model::model::SceneDelta>,
+    pub contours: Vec<boardstudio_model::model::Contour>,
+    pub thickness: f64,
+}
+
+impl PartialEq for ProceduralLayoutSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.scope == other.scope
+            && self.snapshot_token == other.snapshot_token
+            && self.revision == other.revision
+            && std::sync::Arc::ptr_eq(&self.document, &other.document)
+            && std::sync::Arc::ptr_eq(&self.scene, &other.scene)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -438,6 +467,7 @@ pub struct CaseViewerSource {
 pub enum ViewportSource {
     Case(CaseViewerSource),
     Layout(Rc<LayoutPreviewSnapshot>),
+    ProceduralLayout(Rc<ProceduralLayoutSnapshot>),
     Parts(Rc<PartsPreviewSnapshot>, Option<Element>),
 }
 
@@ -573,6 +603,19 @@ impl ViewportSource {
                     models: &preview.preview.models,
                 })
             }
+            Self::ProceduralLayout(procedural) => Some(SourceView {
+                identity: (
+                    &procedural.scope,
+                    procedural.snapshot_token,
+                    procedural.revision,
+                ),
+                pointer: Rc::as_ptr(procedural) as usize,
+                context: layout_viewer_context(workspace()),
+                cad: None,
+                preview: None,
+                model_rows: None,
+                models: &[],
+            }),
             Self::Parts(preview, _) => {
                 if !preview.lease.matches(&preview.owner) {
                     return None;
@@ -625,6 +668,13 @@ impl ViewportSource {
                     && Rc::ptr_eq(&current.lease, &preview.lease)
                     && preview.lease.matches(&preview.owner)
             }),
+            Self::ProceduralLayout(procedural) => {
+                runtime.scope().as_ref() == Some(&procedural.scope)
+                    && runtime.model().accepted.as_ref().is_some_and(|accepted| {
+                        accepted.token == procedural.snapshot_token
+                            && accepted.document.revision == procedural.revision
+                    })
+            }
             Self::Parts(preview, _) => {
                 preview.lease.matches(&preview.owner)
                     && runtime.parts_preview_snapshot_is_current(preview)

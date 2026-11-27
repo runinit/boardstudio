@@ -10,8 +10,9 @@ use crate::ui::{
     spinner::Spinner,
 };
 use crate::viewport_3d::{
-    ScopedDisplayChange, ScopedViewerSignal, ViewerFocusRequest, ViewerSignalKind, Viewport3D,
-    Viewport3dControlBridge, ViewportSource,
+    ProceduralLayoutSnapshot, ScopedDisplayChange, ScopedViewerSignal, ViewerFocusRequest,
+    ViewerSignalKind, Viewport3D, Viewport3dControlBridge, ViewportSource,
+    camera::CameraMorphTween,
     sources::{use_keycaps_cad_preview, use_layout_preview_source},
 };
 use boardstudio_application::{Scope, SelectionMode, SnapshotToken};
@@ -116,6 +117,9 @@ pub fn AssemblyViewer3d(
     #[props(default)] overlay: Option<Element>,
     #[props(default)] hide_inline_toolbar: bool,
     #[props(default)] bridge: Option<Viewport3dControlBridge>,
+    #[props(default)] morph_tween: Option<CameraMorphTween>,
+    #[props(default)] on_morph_settled: Option<EventHandler<u64>>,
+    #[props(default)] on_first_frame: Option<EventHandler<u64>>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let selection = use_context::<SelectionAdapter>();
@@ -134,35 +138,91 @@ pub fn AssemblyViewer3d(
     let model_rows = preview
         .as_ref()
         .and_then(|preview| runtime.layout_model_delivery(preview));
+    let procedural_fallback = if preview.is_none() {
+        let model = runtime.model();
+        runtime
+            .scope()
+            .zip(model.accepted.as_ref())
+            .and_then(|(scope, accepted)| {
+                let board = accepted
+                    .document
+                    .boards
+                    .iter()
+                    .find(|board| board.id == scope.board_id)?;
+                let contours = accepted
+                    .scene
+                    .board_contours
+                    .iter()
+                    .find(|entry| entry.board_id == scope.board_id)
+                    .map(|entry| entry.contours.clone())
+                    .unwrap_or_default();
+                Some(Rc::new(ProceduralLayoutSnapshot {
+                    scope,
+                    snapshot_token: accepted.token,
+                    revision: accepted.document.revision,
+                    document: accepted.document.clone(),
+                    scene: accepted.scene.clone(),
+                    contours,
+                    thickness: board.thickness,
+                }))
+            })
+    } else {
+        None
+    };
     let mut display = use_signal(CaseDisplay::default);
     let on_signal = {
         let runtime = runtime.clone();
         let selection = selection.clone();
         let preview = preview.clone();
+        let procedural_fallback = procedural_fallback.clone();
         move |event: ScopedViewerSignal| {
             if !event.is_current() {
                 return;
             }
-            let Some(preview) = preview.as_ref() else {
-                return;
-            };
-            let Some(current) = runtime.layout_preview() else {
-                return;
-            };
-            if current.owner != preview.owner
-                || !Rc::ptr_eq(&current.lease, &preview.lease)
-                || !owner_is_current(
-                    &preview.owner.scope,
-                    preview.owner.snapshot_token,
+            if let Some(preview) = preview.as_ref() {
+                let Some(current) = runtime.layout_preview() else {
+                    return;
+                };
+                if current.owner != preview.owner
+                    || !Rc::ptr_eq(&current.lease, &preview.lease)
+                    || !owner_is_current(
+                        &preview.owner.scope,
+                        preview.owner.snapshot_token,
+                        &event.identity.scope,
+                        event.identity.snapshot_token,
+                    )
+                {
+                    return;
+                }
+            } else if let Some(procedural) = procedural_fallback.as_ref() {
+                if !owner_is_current(
+                    &procedural.scope,
+                    procedural.snapshot_token,
                     &event.identity.scope,
                     event.identity.snapshot_token,
-                )
-            {
+                ) {
+                    return;
+                }
+            } else {
                 return;
             }
+            let event_scope = event.identity.scope.clone();
             let resolve_part_id = |accepted: &boardstudio_application::AcceptedSnapshot,
                                    reference: &str|
              -> Option<String> {
+                let Some(preview) = preview.as_ref() else {
+                    let board = accepted
+                        .document
+                        .boards
+                        .iter()
+                        .find(|board| board.id == event_scope.board_id)?;
+                    return accepted
+                        .document
+                        .parts
+                        .iter()
+                        .find(|part| part.id == reference && board.part_ids.contains(&part.id))
+                        .map(|part| part.id.clone());
+                };
                 let body_ids = keycaps_preview
                     .as_ref()
                     .map(|keycaps| {
@@ -204,8 +264,8 @@ pub fn AssemblyViewer3d(
                         return;
                     };
                     let model = runtime.model();
-                    if model.active_board_id != preview.owner.scope.board_id
-                        || model.active_instance_id != preview.owner.scope.instance_id
+                    if model.active_board_id != event_scope.board_id
+                        || model.active_instance_id != event_scope.instance_id
                     {
                         return;
                     }
@@ -216,8 +276,8 @@ pub fn AssemblyViewer3d(
                         return;
                     }
                     let model = runtime.model();
-                    if model.active_board_id != preview.owner.scope.board_id
-                        || model.active_instance_id != preview.owner.scope.instance_id
+                    if model.active_board_id != event_scope.board_id
+                        || model.active_instance_id != event_scope.instance_id
                     {
                         return;
                     }
@@ -229,18 +289,20 @@ pub fn AssemblyViewer3d(
                             &runtime,
                             &selection,
                             ContextRequest {
-                                scope: preview.owner.scope.clone(),
+                                scope: event_scope.clone(),
                                 context,
                                 mode: SelectionMode::Replace,
                             },
                         );
                     };
-                    if let Some(module_id) = preview.module_for_current_pick(
-                        accepted,
-                        &preview.owner.scope,
-                        preview.owner.source_generation,
-                        &reference,
-                    ) {
+                    if let Some(preview) = preview.as_ref()
+                        && let Some(module_id) = preview.module_for_current_pick(
+                            accepted,
+                            &preview.owner.scope,
+                            preview.owner.source_generation,
+                            &reference,
+                        )
+                    {
                         if let Some(on_pick) = on_mounted_module_pick {
                             on_pick.call(module_id);
                         } else {
@@ -271,8 +333,8 @@ pub fn AssemblyViewer3d(
                         return;
                     };
                     let model = runtime.model();
-                    if model.active_board_id != preview.owner.scope.board_id
-                        || model.active_instance_id != preview.owner.scope.instance_id
+                    if model.active_board_id != event_scope.board_id
+                        || model.active_instance_id != event_scope.instance_id
                     {
                         on_hover.call(None);
                         return;
@@ -323,6 +385,30 @@ pub fn AssemblyViewer3d(
         keycaps.retry,
     );
     let Some(preview) = preview else {
+        if let Some(procedural) = procedural_fallback {
+            return rsx! {
+                div { class: "viewport-3d-host",
+                    {keycap_status}
+                    Viewport3D {
+                        source: ViewportSource::ProceduralLayout(procedural),
+                        keycaps_preview: None,
+                        model_rows: None,
+                        display: display(),
+                        resolved_theme: theme,
+                        on_signal,
+                        on_display_change,
+                        focus_request: None,
+                        hide_inline_toolbar,
+                        enable_hover: on_part_hover.is_some(),
+                        bridge,
+                        overlay,
+                        morph_tween,
+                        on_morph_settled,
+                        on_first_frame,
+                    }
+                }
+            };
+        }
         let preview_error = runtime.layout_preview_error();
         let message = if let Some(error) = preview_error.as_ref() {
             format!("3D preview unavailable: {error}")
@@ -405,6 +491,9 @@ pub fn AssemblyViewer3d(
                 enable_hover: on_part_hover.is_some(),
                 bridge,
                 overlay,
+                morph_tween,
+                on_morph_settled,
+                on_first_frame,
             }
         }
     }
