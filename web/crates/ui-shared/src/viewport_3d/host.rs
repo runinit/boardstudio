@@ -7,6 +7,7 @@ mod scene;
 
 use canvas::*;
 use controls::ViewerOverlayConfig;
+pub(super) use scene::layout_delivered_parts;
 use scene::*;
 
 use super::assembly_projection::{assembly_layers_with_stack, physical_component_layers};
@@ -14,7 +15,7 @@ use super::camera::ProjectionInputs;
 use crate::case_display::CaseDisplay;
 use boardstudio_application::{Scope, SnapshotToken};
 pub use boardstudio_web_host::renderer_host::ProjectedPoint;
-use boardstudio_web_host::renderer_host::RendererPageHost;
+use boardstudio_web_host::renderer_host::{LivePreviewBuffers, RendererPageHost};
 use boardstudio_web_runtime::case_preview::NativePreviewSnapshot;
 use boardstudio_web_runtime::layout_viewer_source::LayoutPreviewSnapshot;
 use boardstudio_web_runtime::model_delivery::ModelDeliveryRows;
@@ -176,6 +177,18 @@ struct ProjectionCache {
     projection: Rc<RendererSceneProjection>,
 }
 
+impl ProjectionCache {
+    fn current_projection(
+        &self,
+        inputs: &ProjectionInputs,
+        owner: &ViewerOwner,
+    ) -> Option<Rc<RendererSceneProjection>> {
+        (self.inputs == *inputs
+            && owner.identity.borrow().as_ref() == Some(&self.projection.identity))
+        .then(|| self.projection.clone())
+    }
+}
+
 struct ProjectedScenePayload {
     /// Renderer-side identity of this exact payload (`warm:<generation>`), so a
     /// warm pooled renderer that already uploaded it can skip `setScene`.
@@ -274,6 +287,9 @@ pub fn Viewport3D(
     #[props(default)] morph_tween: Option<super::camera::CameraMorphTween>,
     #[props(default)] on_morph_settled: Option<EventHandler<u64>>,
     #[props(default)] on_first_frame: Option<EventHandler<u64>>,
+    /// Rigid live-drag poses over the accepted scene (Layout sources only).
+    #[props(default)]
+    live_preview: Option<Rc<LivePreviewBuffers>>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     // Targeted store subscriptions (downward ui-shared -> ui-model only). When
@@ -285,7 +301,7 @@ pub fn Viewport3D(
         let _ = store.previews.layout_preview.read();
         let _ = store.previews.model_delivery_tick.read();
     }
-    let workspace = use_context::<WorkspaceState>().0;
+    let workspace = use_context::<WorkspaceState>().0();
     let theme = resolved_theme;
     let owner = use_hook(|| Rc::new(ViewerOwner::default()));
     let projection_cache = use_hook(|| Rc::new(RefCell::new(None::<ProjectionCache>)));
@@ -299,26 +315,7 @@ pub fn Viewport3D(
     };
     let matching_preview = view.preview;
     let matching_model_rows = view.model_rows;
-    let inputs = ProjectionInputs {
-        source: view.pointer,
-        preview: matching_preview.map_or(0, |preview| Rc::as_ptr(preview) as usize),
-        keycaps: keycaps_preview.as_ref().map(|preview| preview.generation),
-        models: matching_model_rows
-            .map(|rows| {
-                rows.delivered
-                    .iter()
-                    .map(|model| {
-                        (
-                            model.id.clone(),
-                            Rc::as_ptr(&model.mesh) as usize,
-                            model.matrix,
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        theme: theme.clone(),
-    };
+    let inputs = view.projection_inputs(keycaps_preview.as_ref(), &theme);
     let handle_projection = case
         .and_then(|case| case.handle_source.clone())
         .filter(|accepted| {
@@ -340,11 +337,7 @@ pub fn Viewport3D(
     let cached = projection_cache
         .borrow()
         .as_ref()
-        .filter(|cache| {
-            cache.inputs == inputs
-                && owner.identity.borrow().as_ref() == Some(&cache.projection.identity)
-        })
-        .map(|cache| cache.projection.clone());
+        .and_then(|cache| cache.current_projection(&inputs, &owner));
     let projection = if let Some(cached) = cached {
         cached
     } else {
@@ -389,15 +382,23 @@ pub fn Viewport3D(
         let runtime = runtime.clone();
         let source = source.clone();
         let scope = view.identity.0.clone();
+        // A retained canonical scene keeps the keycaps it was projected with, so
+        // they must match the scene's own identity rather than the newer accepted one.
+        let retained_keycaps = source
+            .is_retained()
+            .then_some((view.identity.1, view.identity.2));
         Rc::new(move || {
             runtime.scope().as_ref() == Some(&scope)
                 && source.is_current(&runtime)
                 && keycaps_preview.as_ref().is_none_or(|preview| {
                     runtime.scope().as_ref() == Some(&preview.scope)
-                        && runtime.model().accepted.as_ref().is_some_and(|accepted| {
-                            accepted.token == preview.token
-                                && accepted.document.revision == preview.revision
-                        })
+                        && match retained_keycaps {
+                            Some(identity) => identity == (preview.token, preview.revision),
+                            None => runtime.model().accepted.as_ref().is_some_and(|accepted| {
+                                accepted.token == preview.token
+                                    && accepted.document.revision == preview.revision
+                            }),
+                        }
                 })
         })
     });
@@ -493,6 +494,7 @@ pub fn Viewport3D(
             morph_tween,
             on_morph_settled,
             on_first_frame,
+            live_preview: live_preview.filter(|_| matches!(source, ViewportSource::Layout(..))),
     } }
 }
 
@@ -542,10 +544,19 @@ pub struct CaseViewerSource {
     pub selected_reference: Option<String>,
 }
 
+/// The accepted `(scope, token, revision)` a retained canonical Layout scene
+/// stands in for after its own snapshot was superseded by a pose-only commit.
+pub type RetainedFor = (Scope, SnapshotToken, u64);
+
 #[derive(Clone, PartialEq)]
 pub enum ViewportSource {
     Case(CaseViewerSource),
-    Layout(Rc<LayoutPreviewSnapshot>),
+    /// A canonical Layout scene. With `Some(retained_for)` it is retained past its
+    /// lease: it still projects under its own identity (so the renderer keeps the
+    /// uploaded scene and nothing is resubmitted) while live overrides pose it to
+    /// the accepted snapshot `retained_for`, until that snapshot's canonical scene
+    /// is ready.
+    Layout(Rc<LayoutPreviewSnapshot>, Option<RetainedFor>),
     ProceduralLayout(Rc<ProceduralLayoutSnapshot>),
     Parts(Rc<PartsPreviewSnapshot>, Option<Element>),
 }
@@ -626,11 +637,49 @@ struct SourceView<'a> {
     models: &'a [boardstudio_model::model::PcbModel],
 }
 
+impl SourceView<'_> {
+    /// Every input whose change re-projects the scene. Equal inputs reuse the
+    /// cached projection (no new renderer sequence, no `setScene`).
+    fn projection_inputs(
+        &self,
+        keycaps_preview: Option<&KeycapsCadPreview>,
+        theme: &str,
+    ) -> ProjectionInputs {
+        ProjectionInputs {
+            source: self.pointer,
+            preview: self
+                .preview
+                .map_or(0, |preview| Rc::as_ptr(preview) as usize),
+            keycaps: keycaps_preview.map(|preview| preview.generation),
+            models: self
+                .model_rows
+                .map(|rows| {
+                    rows.delivered
+                        .iter()
+                        .map(|model| {
+                            (
+                                model.id.clone(),
+                                Rc::as_ptr(&model.mesh) as usize,
+                                model.matrix,
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            theme: theme.to_owned(),
+        }
+    }
+}
+
 impl ViewportSource {
+    fn is_retained(&self) -> bool {
+        matches!(self, Self::Layout(_, Some(_)))
+    }
+
     fn view<'a>(
         &'a self,
         model_rows: Option<&'a ModelDeliveryRows>,
-        workspace: Signal<Workspace>,
+        workspace: Workspace,
     ) -> Option<SourceView<'a>> {
         match self {
             Self::Case(case) => {
@@ -664,8 +713,8 @@ impl ViewportSource {
                     models: preview.map_or(&[], |preview| preview.preview.models.as_slice()),
                 })
             }
-            Self::Layout(preview) => {
-                if !preview.lease.matches(&preview.owner) {
+            Self::Layout(preview, retained_for) => {
+                if retained_for.is_none() && !preview.lease.matches(&preview.owner) {
                     return None;
                 }
                 Some(SourceView {
@@ -675,7 +724,7 @@ impl ViewportSource {
                         preview.document.revision,
                     ),
                     pointer: Rc::as_ptr(preview) as usize,
-                    context: layout_viewer_context(workspace()),
+                    context: layout_viewer_context(workspace),
                     cad: None,
                     preview: None,
                     model_rows,
@@ -689,7 +738,7 @@ impl ViewportSource {
                     procedural.revision,
                 ),
                 pointer: Rc::as_ptr(procedural) as usize,
-                context: layout_viewer_context(workspace()),
+                context: layout_viewer_context(workspace),
                 cad: None,
                 preview: None,
                 model_rows: None,
@@ -716,7 +765,7 @@ impl ViewportSource {
         }
     }
 
-    fn is_current(&self, runtime: &Runtime) -> bool {
+    pub(super) fn is_current(&self, runtime: &Runtime) -> bool {
         match self {
             Self::Case(case) => {
                 if let Some(scene) = &case.scene {
@@ -742,7 +791,13 @@ impl ViewportSource {
                     false
                 }
             }
-            Self::Layout(preview) => runtime.layout_preview().is_some_and(|current| {
+            Self::Layout(_, Some((scope, token, revision))) => {
+                runtime.scope().as_ref() == Some(scope)
+                    && runtime.model().accepted.as_ref().is_some_and(|accepted| {
+                        accepted.token == *token && accepted.document.revision == *revision
+                    })
+            }
+            Self::Layout(preview, None) => runtime.layout_preview().is_some_and(|current| {
                 current.owner == preview.owner
                     && Rc::ptr_eq(&current.lease, &preview.lease)
                     && preview.lease.matches(&preview.owner)
@@ -1363,6 +1418,123 @@ mod host_tests {
             thickness: 1.6,
             transient_preview: false,
         }))
+    }
+
+    #[test]
+    fn retained_layout_keeps_the_projection_and_warm_key_after_lease_retirement() {
+        use boardstudio_application::{AcceptedSnapshot, SessionEpoch};
+        use boardstudio_model::model::{BoardContours, Contour, PcbPreview, Vec2};
+        use boardstudio_web_runtime::{
+            layout_viewer_source::LayoutSourceCapture,
+            test_support::{TestDoc, empty_scene},
+        };
+        use std::sync::Arc;
+
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: "doc".into(),
+            board_id: "board".into(),
+            instance_id: None,
+        };
+        let document = Arc::new(TestDoc::new("doc").board("board", &[]).build());
+        let revision = document.revision;
+        let mut scene = empty_scene(revision);
+        Arc::make_mut(&mut scene)
+            .board_contours
+            .push(BoardContours {
+                board_id: "board".into(),
+                contours: vec![Contour {
+                    points: vec![
+                        Vec2 { x: 0., y: 0. },
+                        Vec2 { x: 20., y: 0. },
+                        Vec2 { x: 0., y: 10. },
+                    ],
+                    hole: false,
+                }],
+            });
+        let accepted = AcceptedSnapshot {
+            token: SnapshotToken(4),
+            session_epoch: scope.session_epoch,
+            document,
+            scene,
+        };
+        let capture = LayoutSourceCapture::capture(
+            &accepted,
+            &scope,
+            1,
+            "accepted".into(),
+            Default::default(),
+        )
+        .unwrap();
+        let preview = Rc::new(
+            capture
+                .accept_preview(PcbPreview {
+                    revision,
+                    thickness: 1.6,
+                    contours: capture.contours.clone(),
+                    surfaces: vec![],
+                    holes: vec![],
+                    models: vec![],
+                    diagnostics: vec![],
+                })
+                .unwrap(),
+        );
+        let rows = ModelDeliveryRows::default();
+        let keycaps = KeycapsCadPreview {
+            generation: 2,
+            scope: scope.clone(),
+            token: accepted.token,
+            revision,
+            specs: vec![],
+            bodies: vec![],
+        };
+        let source = ViewportSource::Layout(preview.clone(), None);
+        let view = source.view(Some(&rows), Workspace::Layout).unwrap();
+        let owner = ViewerOwner::default();
+        let identity = owner.next(view.identity).unwrap();
+        let warm_key = warm_scene_key(&source, view.identity, "light", Some(&rows), Some(&keycaps));
+        assert!(warm_key.is_some());
+        let payload = warm_projection(warm_key.clone(), |key| {
+            project_source(
+                &source,
+                &identity,
+                "light",
+                None,
+                Some(&rows),
+                Some(&keycaps),
+                key,
+            )
+        })
+        .unwrap();
+        let projection = Rc::new(RendererSceneProjection { identity, payload });
+        let cache = ProjectionCache {
+            _source: source.clone(),
+            _preview: None,
+            _models: Some(rows.clone()),
+            inputs: view.projection_inputs(Some(&keycaps), "light"),
+            projection: projection.clone(),
+        };
+
+        preview.lease.invalidate();
+        assert!(source.view(Some(&rows), Workspace::Layout).is_none());
+        let retained =
+            ViewportSource::Layout(preview, Some((scope, SnapshotToken(5), revision + 1)));
+        let view = retained.view(Some(&rows), Workspace::Layout).unwrap();
+        let inputs = view.projection_inputs(Some(&keycaps), "light");
+        let cached = cache.current_projection(&inputs, &owner).unwrap();
+        assert!(Rc::ptr_eq(&cached, &projection));
+        assert!(
+            warm_scene_key(
+                &retained,
+                view.identity,
+                "light",
+                Some(&rows),
+                Some(&keycaps)
+            ) == warm_key
+        );
+        assert_eq!(owner.sequence.get(), 1);
+        assert_eq!(cached.identity.snapshot_token, accepted.token);
     }
 
     #[test]

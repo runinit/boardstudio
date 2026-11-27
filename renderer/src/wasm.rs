@@ -2,7 +2,13 @@ mod render;
 mod scene;
 mod text;
 
-use scene::{BuiltScene, build_scene, push_data};
+#[cfg(test)]
+mod live_preview_tests;
+
+use scene::{
+    BOARD_BODY_COLOR, BOARD_SELECTION_COLOR, BoardBaseContext, BuiltScene, board_body_mesh,
+    board_selection_meshes, build_scene, push_data,
+};
 
 use crate::{
     ModelMesh, decode_stl, decode_wrl,
@@ -11,7 +17,10 @@ use crate::{
         polygon_area, stroke_mesh, surface_mesh,
     },
     is_stale_scene_revision,
-    math::{component_model_transform, pcb_model_transform, physical_pcb_transform},
+    math::{
+        component_model_transform, is_board_body, is_print_layer, live_pose_matrices,
+        pcb_model_transform, physical_pcb_transform,
+    },
 };
 // Keep stack helpers private while exercising the same source in native tests.
 include!("mechanical.rs");
@@ -135,6 +144,28 @@ struct ComponentInput {
 struct ContourInput {
     points: Vec<Vec2Input>,
     hole: bool,
+}
+
+/// One live drag frame: a rigid pose per moved render-object id (sixteen
+/// column-major floats each, as a `Float32Array`) and, when the board outline
+/// itself changed, its new contours.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LivePreviewInput {
+    ids: Vec<String>,
+    #[serde(deserialize_with = "float_buffer")]
+    matrices: Vec<f32>,
+    board_outline: Option<TransientBoardOutlineInput>,
+}
+
+/// Contours for a transient board body. Thickness, placement and drills come
+/// from the accepted scene (`BoardBaseContext`); `keep_holes` keeps its drills,
+/// which only stay valid while no part moved.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct TransientBoardOutlineInput {
+    contours: Vec<ContourInput>,
+    keep_holes: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -402,6 +433,15 @@ pub struct Renderer {
     bounds_radius: f32,
     focused_ids: Vec<String>,
     revision: u64,
+    /// Accepted board context a live outline drag re-tessellates against.
+    board_base: Option<BoardBaseContext>,
+    /// Live outline-drag board body and selection stroke. While present they
+    /// replace the accepted board body and its print layers (`scene_objects`).
+    transient_board: Option<Vec<RenderObject>>,
+    transient_board_fingerprint: Option<u64>,
+    /// Section clip last applied by `apply_state`, reused for transient objects
+    /// so a drag frame never rescans every triangle for the section plane.
+    section_clip: Option<Vec4>,
     /// Set once an explicit pose, preset, orbit or zoom places the camera, so a
     /// `keepCamera` scene that replaces an empty one keeps that pose instead of
     /// re-fitting (the 2D<->3D morph places its pose before the first scene lands).
@@ -489,6 +529,10 @@ impl Renderer {
             bounds_radius: 1.0,
             focused_ids: Vec::new(),
             revision: 0,
+            board_base: None,
+            transient_board: None,
+            transient_board_fingerprint: None,
+            section_clip: None,
             camera_placed: false,
         };
         renderer.update_camera();
@@ -521,6 +565,37 @@ impl Renderer {
         Ok(())
     }
 
+    /// Apply one live drag frame without rebuilding meshes: every scene object
+    /// named in `ids` takes its rigid pose, every other object returns to its
+    /// accepted placement, and `boardOutline` (if any) swaps in a transient
+    /// board body. `null` clears the live preview entirely.
+    ///
+    /// This deliberately skips `apply_state` (and its whole-scene section scan):
+    /// the section plane stays anchored where the accepted scene put it and
+    /// moves on the next `setState`/`setScene`.
+    #[wasm_bindgen(js_name = setLivePreview)]
+    pub fn set_live_preview(&mut self, value: JsValue) -> Result<(), JsValue> {
+        if value.is_null() || value.is_undefined() {
+            self.clear_live_preview();
+            return Ok(());
+        }
+        let input: LivePreviewInput = serde_wasm_bindgen::from_value(value)
+            .map_err(|error| JsValue::from_str(&format!("Invalid live preview: {error}")))?;
+        let poses = live_pose_matrices(input.ids.len(), &input.matrices)
+            .map_err(|error| JsValue::from_str(&error))?;
+        let poses: std::collections::HashMap<&str, Mat4> =
+            input.ids.iter().map(String::as_str).zip(poses).collect();
+        match input.board_outline {
+            Some(outline) => self.set_transient_board(outline)?,
+            None => {
+                self.transient_board = None;
+                self.transient_board_fingerprint = None;
+            }
+        }
+        self.set_object_poses(|id| poses.get(id).copied());
+        Ok(())
+    }
+
     /// Forget the previous mount's transient view (display state, focus, handles,
     /// and camera placement) so a warm pooled renderer reattached to a new view
     /// measures and frames its scene as a freshly constructed one would. Uploaded
@@ -531,6 +606,7 @@ impl Renderer {
         self.state = DisplayState::default();
         self.focused_ids.clear();
         self.handles.clear();
+        self.clear_live_preview();
         self.fov_y_degrees = FOV_Y_DEGREES;
         self.camera_placed = false;
         self.apply_state();
@@ -538,8 +614,7 @@ impl Renderer {
 
     fn projected_bounds(&self, predicate: impl Fn(&RenderObject) -> bool) -> (Vec3, Vec3) {
         bounds_of(
-            self.objects
-                .iter()
+            self.visible_objects()
                 .filter(|object| predicate(object))
                 .flat_map(|object| {
                     let offset = exploded_view_offset(
@@ -579,20 +654,21 @@ impl Renderer {
                 .any(|id| object.id == *id || object.groups.iter().any(|group| group == id))
         };
         let focused_ids = self
-            .objects
-            .iter()
+            .scene_objects()
             .filter(matches)
             .map(|object| object.id.clone())
             .collect::<Vec<_>>();
         if focused_ids.is_empty() {
             return Ok(false);
         }
-        let (low, high) = self.projected_bounds(|object| focused_ids.contains(&object.id));
+        let previous_focus = std::mem::replace(&mut self.focused_ids, focused_ids);
+        self.apply_state();
+        let (low, high) = self.projected_bounds(|object| self.focused_ids.contains(&object.id));
         if !low.x.is_finite() {
+            self.focused_ids = previous_focus;
+            self.apply_state();
             return Ok(false);
         }
-        self.focused_ids = focused_ids;
-        self.apply_state();
         let focus_center = (low + high) / 2.;
         let focus_radius = ((high - low).magnitude() / 2.).max(0.1);
         self.target = focus_center;
@@ -609,40 +685,29 @@ impl Renderer {
         let lights: [&dyn three_d::Light; 4] = [&self.light, &self.fill, &self.rim, &self.ambient];
         target.render(
             &self.camera,
-            self.objects.iter().filter(|o| o.visible).map(|o| &o.object),
+            self.visible_objects().map(|o| &o.object),
             &lights,
         );
         if self.state.mode != "shaded" || self.state.show_hidden {
             target.render(
                 &self.camera,
-                self.objects
-                    .iter()
-                    .filter(|o| {
-                        o.visible
-                            && !o
-                                .groups
-                                .iter()
-                                .any(|g| matches!(g.as_str(), "Copper" | "Mask" | "Silkscreen"))
-                    })
+                self.visible_objects()
+                    .filter(|o| !is_print_layer(&o.groups))
                     .map(|o| &o.edges),
                 &lights,
             );
         } else {
             target.render(
                 &self.camera,
-                self.objects
-                    .iter()
-                    .filter(|o| o.visible && o.id == self.state.selected_layer)
+                self.visible_objects()
+                    .filter(|o| o.id == self.state.selected_layer)
                     .map(|o| &o.edges),
                 &lights,
             );
         }
         target.render(
             &self.camera,
-            self.objects
-                .iter()
-                .filter(|o| o.visible)
-                .filter_map(|o| o.lines.as_ref()),
+            self.visible_objects().filter_map(|o| o.lines.as_ref()),
             &lights,
         );
         if self.state.view == "section" && self.state.show_section_plane {
@@ -673,7 +738,7 @@ impl Renderer {
         self.apply_state();
         // Hidden case bodies must not keep a small imported PCB off-centre.
         // Derive fit bounds on demand without rebuilding any geometry.
-        let (low, high) = self.projected_bounds(|item| item.visible && item.id != "pcb-selection");
+        let (low, high) = self.projected_bounds(|item| item.id != "pcb-selection");
         if low.x.is_finite() {
             self.bounds_center = (low + high) / 2.;
             self.bounds_radius = ((high - low).magnitude() / 2.).max(0.1);
@@ -798,6 +863,7 @@ impl Renderer {
                     bounds: None,
                     revision: 0,
                     keep_camera: true,
+                    board_base: None,
                 };
                 push_data(&mut built, &handle.id, data, [1., 0.65, 0.15, 1.], 0.6, 0.0);
                 let mut object = built.objects.remove(0);
@@ -853,7 +919,7 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = pick)]
     pub fn pick(&self, x: f32, y: f32) -> Option<String> {
-        let section = (self.state.view == "section").then(|| self.section_equation().0);
+        let section = self.section_clip;
         let (origin, direction) = self.ray(x, y);
         let mut nearest = f32::INFINITY;
         let mut picked = None;
@@ -861,8 +927,9 @@ impl Renderer {
         for object in self
             .handles
             .iter()
-            .chain(&self.objects)
-            .filter(|o| o.visible && o.id != "pcb-selection")
+            .filter(|o| o.visible)
+            .chain(self.visible_objects())
+            .filter(|o| o.id != "pcb-selection")
         {
             if picked_handle && object.handle_length.is_none() {
                 break;
@@ -915,9 +982,12 @@ impl Renderer {
     pub fn dispose(&mut self) {
         self.objects.clear();
         self.handles.clear();
+        self.transient_board = None;
         // Cached Programs hold cloned Contexts. Empty the cache to break that
         // ownership cycle before the renderer's final Context is dropped.
-        self.context.programs.write().unwrap().clear();
+        if let Ok(mut programs) = self.context.programs.write() {
+            programs.clear();
+        }
     }
 }
 
@@ -1004,10 +1074,7 @@ fn mesh_fingerprint(object: &SceneObject) -> u64 {
 fn batch_surfaces(objects: &mut Vec<SceneObject>) {
     let mut result: Vec<SceneObject> = Vec::new();
     for item in objects.drain(..) {
-        if item
-            .groups
-            .iter()
-            .any(|g| matches!(g.as_str(), "Copper" | "Mask" | "Silkscreen"))
+        if is_print_layer(&item.groups)
             && let Some(target) = result.iter_mut().find(|o| {
                 o.groups == item.groups
                     && o.color == item.color

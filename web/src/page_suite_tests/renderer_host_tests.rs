@@ -6,10 +6,10 @@ fn call(receiver: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue, JsV
 
 use boardstudio_web_host::dom::Element;
 use boardstudio_web_host::renderer_host::{
-    CanvasAttributes, RendererModule, RendererPageHost, clear_warm_pool,
+    CanvasAttributes, LivePreviewBuffers, RendererModule, RendererPageHost, clear_warm_pool,
 };
 use gloo_timers::future::TimeoutFuture;
-use js_sys::{Array, Function, Object, Reflect};
+use js_sys::{Array, Float32Array, Function, Object, Reflect};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::*;
@@ -37,7 +37,7 @@ impl Fixture {
             "
             const methods = ['setScene', 'setState', 'setHandles', 'resize', 'fit',
                 'render', 'dispose', 'free', 'orbit', 'zoom', 'view', 'pick',
-                'pointOnPlane', 'focusObjects', 'resetView'];
+                'pointOnPlane', 'focusObjects', 'resetView', 'setLivePreview'];
             const control = { result: true, next: 0, fail: '' };
             return {
                 control,
@@ -183,6 +183,99 @@ fn mounted(fail: &str) -> (Fixture, RendererPageHost) {
     let fixture = Fixture::new(fail);
     let host = fixture.mount().unwrap();
     (fixture, host)
+}
+
+fn live_frame() -> LivePreviewBuffers {
+    LivePreviewBuffers {
+        ids: vec!["left/sw".into()],
+        matrices: vec![
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 5., -3., 0., 1.,
+        ],
+        board_outline: None,
+    }
+}
+
+#[wasm_bindgen_test]
+fn live_preview_packets_replay_after_scene_and_clear_on_cancel_or_acceptance() {
+    let (f, host) = mounted("");
+    host.set_display_state(serde_json::json!({})).unwrap();
+    host.set_handles(serde_json::json!([])).unwrap();
+    let mut frame = live_frame();
+    let expected = frame.matrices.clone();
+    host.set_live_preview(Some(&frame)).unwrap();
+    frame.matrices[12] = 20.;
+    let restore = || {
+        f.event("webglcontextlost");
+        f.event("webglcontextrestored");
+    };
+    assert_eq!(
+        f.canvas.get_attribute("data-scene-submissions").as_deref(),
+        Some("1")
+    );
+
+    // Rejected submissions preserve the current drag and do not count as uploads.
+    let control = Reflect::get(&f.module, &"control".into()).unwrap();
+    Reflect::set(&control, &"result".into(), &false.into()).unwrap();
+    assert_eq!(host.submit_scene(serde_json::json!({}), 2), Ok(false));
+    assert_eq!(
+        f.canvas.get_attribute("data-scene-submissions").as_deref(),
+        Some("1")
+    );
+    Reflect::set(&control, &"result".into(), &true.into()).unwrap();
+    restore();
+    let order: Vec<_> = f
+        .log
+        .iter()
+        .map(|entry| entry.unchecked_into::<Array>())
+        .filter(|entry| entry.get(0).as_f64() == Some(2.))
+        .filter_map(|entry| entry.get(1).as_string())
+        .filter(|method| {
+            [
+                "setScene",
+                "setState",
+                "setHandles",
+                "setLivePreview",
+                "fit",
+            ]
+            .contains(&method.as_str())
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "setScene",
+            "setState",
+            "setHandles",
+            "setLivePreview",
+            "fit"
+        ]
+    );
+    let packet = f.calls(2, "setLivePreview")[0].get(2);
+    let ids: Array = Reflect::get(&packet, &"ids".into())
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    assert_eq!(ids.get(0).as_string().as_deref(), Some("left/sw"));
+    let matrices: Float32Array = Reflect::get(&packet, &"matrices".into())
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    assert_eq!(matrices.to_vec(), expected);
+
+    host.set_live_preview(None).unwrap();
+    assert!(f.calls(2, "setLivePreview")[1].get(2).is_null());
+    restore();
+    assert!(f.calls(3, "setLivePreview").is_empty());
+
+    host.set_live_preview(Some(&frame)).unwrap();
+    assert_eq!(host.submit_scene(serde_json::json!({}), 3), Ok(true));
+    assert_eq!(
+        f.canvas.get_attribute("data-scene-submissions").as_deref(),
+        Some("2")
+    );
+    restore();
+    assert!(f.calls(4, "setLivePreview").is_empty());
+    assert_eq!(f.calls(4, "setScene").len(), 1);
 }
 
 #[wasm_bindgen_test]
@@ -376,6 +469,12 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
     assert_eq!(fixture.calls(1, "view").len(), 1);
     assert!(canvas_a.get_attribute("data-render-submissions").is_some());
 
+    // The live packet belongs to this lease, even when the next lease reuses the scene.
+    host_a.set_live_preview(Some(&live_frame())).unwrap();
+    assert_eq!(
+        canvas_a.get_attribute("data-scene-submissions").as_deref(),
+        Some("1")
+    );
     // Park detaches the canvas from the DOM without disposing or freeing the renderer.
     host_a.park().unwrap();
     drop(host_a);
@@ -394,8 +493,15 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
     assert_eq!(fixture.calls(1, "setScene").len(), 1);
     assert_eq!(fixture.calls(1, "resetView").len(), 1);
     assert_eq!(host_b.scene_key().as_deref(), Some("layout:board-1"));
+    assert!(canvas_b.get_attribute("data-scene-submissions").is_none());
+    for name in ["webglcontextlost", "webglcontextrestored"] {
+        canvas_b.dispatch_event(&Event::new(name).unwrap()).unwrap();
+    }
+    assert_eq!(fixture.calls(2, "setScene").len(), 1);
+    assert!(fixture.calls(2, "setLivePreview").is_empty());
+    assert!(canvas_b.get_attribute("data-scene-submissions").is_none());
 
-    // Third acquire with a DIFFERENT scene_key still reuses Renderer #1 and stamps
+    // Third acquire with a DIFFERENT scene_key reuses the restored renderer and stamps
     // a strictly monotonic internal revision (> 1) even though caller sequence resets to 1.
     host_b.park().unwrap();
     drop(host_b);
@@ -427,18 +533,18 @@ async fn pooled_host_reuses_renderer_and_skips_redundant_scene_upload() {
         canvas_c.get_attribute("aria-label").as_deref(),
         Some("Layout test")
     );
-    let scenes = fixture.calls(1, "setScene");
+    let scenes = fixture.calls(2, "setScene");
     assert_eq!(scenes.len(), 2);
     let rev2 = Reflect::get(&scenes[1].get(2), &"revision".into())
         .unwrap()
         .as_f64();
     assert_eq!(rev2, Some(2.0));
-    assert_eq!(fixture.calls(1, "fit").len(), 1);
+    assert_eq!(fixture.calls(2, "fit").len(), 2);
 
     host_c.park().unwrap();
     drop(host_c);
     clear_warm_pool();
-    assert_eq!(fixture.calls(1, "free").len(), 1);
+    assert_eq!(fixture.calls(2, "free").len(), 1);
 }
 
 #[wasm_bindgen_test]

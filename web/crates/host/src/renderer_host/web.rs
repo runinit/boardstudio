@@ -1,6 +1,7 @@
 //! Packaged renderer initialization and lifetime of a canvas attachment.
 use super::{
-    CanvasAttributes, ProjectedPoint, RendererStatus, SceneMeshBuffers, SceneMeshEntry, Status,
+    CanvasAttributes, LivePreviewBuffers, ProjectedPoint, RendererStatus, SceneMeshBuffers,
+    SceneMeshEntry, Status,
 };
 use crate::dom::js_error;
 use js_sys::{Array, Float32Array, Function, Object, Promise, Reflect};
@@ -31,8 +32,9 @@ struct Canvas {
     constructor: Function,
     renderer: RefCell<JsValue>,
     status: RefCell<Status>,
-    // The first entry is the last accepted scene. Keep the packets for context restoration.
-    packets: RefCell<[Option<JsValue>; 3]>,
+    // The first entry is the last accepted scene. Keep the packets for context
+    // restoration, replayed in `PACKETS` order so a live preview lands on its scene.
+    packets: RefCell<[Option<JsValue>; 4]>,
     // Bumped on every (re-)acquire; only the `RendererPageHost` holding the
     // current lease may drive, park or dispose this canvas.
     lease: Cell<u64>,
@@ -46,6 +48,8 @@ struct Canvas {
     parked: Cell<bool>,
     lost: Cell<bool>,
     submissions: Cell<u32>,
+    // Accepted `setScene` uploads under the current lease (`data-scene-submissions`).
+    scene_submissions: Cell<u32>,
     frame: Cell<Option<i32>>,
     frame_callback: RefCell<Option<Frame>>,
     observer: RefCell<Option<Observer>>,
@@ -107,7 +111,7 @@ fn attach_canvas_to_container(
     Ok(())
 }
 
-const PACKETS: [&str; 3] = ["setScene", "setState", "setHandles"];
+const PACKETS: [&str; 4] = ["setScene", "setState", "setHandles", "setLivePreview"];
 
 struct Listener(EventTarget, &'static str, Callback);
 
@@ -199,7 +203,7 @@ impl RendererPageHost {
                 constructor,
                 renderer: RefCell::new(renderer),
                 status: RefCell::new(status),
-                packets: RefCell::new([None, None, None]),
+                packets: RefCell::new([None, None, None, None]),
                 lease: Cell::new(1),
                 sequence: Cell::new(0),
                 renderer_sequence: Cell::new(0),
@@ -208,6 +212,7 @@ impl RendererPageHost {
                 parked: Cell::new(false),
                 lost: Cell::new(false),
                 submissions: Cell::new(0),
+                scene_submissions: Cell::new(0),
                 frame: Cell::new(None),
                 frame_callback: RefCell::new(None),
                 observer: RefCell::new(None),
@@ -231,6 +236,7 @@ impl RendererPageHost {
         canvas.sequence.set(0);
         canvas.last_css_size.set((0.0, 0.0));
         canvas.submissions.set(0);
+        canvas.scene_submissions.set(0);
         *canvas.status.borrow_mut() = status;
         let host = Self { canvas, lease };
         let c = &host.canvas;
@@ -238,8 +244,14 @@ impl RendererPageHost {
             let mut packets = c.packets.borrow_mut();
             packets[1] = None;
             packets[2] = None;
+            packets[3] = None;
         }
-        for name in ["data-render-submissions", "data-resize-count", "data-dpr"] {
+        for name in [
+            "data-render-submissions",
+            "data-scene-submissions",
+            "data-resize-count",
+            "data-dpr",
+        ] {
             c.element.remove_attribute(name).map_err(js_error)?;
         }
         c.call("resetView", &[]).map_err(js_error)?;
@@ -322,6 +334,14 @@ impl RendererPageHost {
             .ok_or("Renderer setScene returned no scene acceptance result")?;
         if accepted {
             *self.canvas.scene_key.borrow_mut() = scene_key;
+            // `accept_scene` returned every object to its accepted placement.
+            self.canvas.packets.borrow_mut()[3] = None;
+            let count = self.canvas.scene_submissions.get().saturating_add(1);
+            self.canvas.scene_submissions.set(count);
+            self.canvas
+                .element
+                .set_attribute("data-scene-submissions", &count.to_string())
+                .map_err(js_error)?;
             self.canvas.save(0, packet.into())?;
         }
         Ok(accepted)
@@ -337,6 +357,54 @@ impl RendererPageHost {
         let handles = json_to_js(&handles)?;
         self.call("setHandles", std::slice::from_ref(&handles))?;
         self.canvas.save(2, handles)
+    }
+
+    /// Pose the accepted scene for one live drag frame, or (`None`) return it to
+    /// its accepted placement. The matrices cross as a copied `Float32Array`, never
+    /// a view into WASM memory, so the replay packet survives memory growth.
+    pub fn set_live_preview(&self, preview: Option<&LivePreviewBuffers>) -> Result<(), String> {
+        let Some(preview) = preview else {
+            self.call("setLivePreview", &[JsValue::NULL])?;
+            self.canvas.packets.borrow_mut()[3] = None;
+            return self.canvas.schedule().map_err(js_error);
+        };
+        let packet = Object::new();
+        let ids = preview
+            .ids
+            .iter()
+            .map(|id| JsValue::from_str(id))
+            .collect::<Array>();
+        Reflect::set(&packet, &"ids".into(), &ids).map_err(js_error)?;
+        Reflect::set(
+            &packet,
+            &"matrices".into(),
+            &Float32Array::from(preview.matrices.as_slice()),
+        )
+        .map_err(js_error)?;
+        if let Some(outline) = &preview.board_outline {
+            let contours = outline
+                .contours
+                .iter()
+                .map(|contour| {
+                    serde_json::json!({
+                        "points": contour
+                            .points
+                            .iter()
+                            .map(|[x, y]| serde_json::json!({ "x": x, "y": y }))
+                            .collect::<Vec<_>>(),
+                        "hole": contour.hole,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let outline = json_to_js(&serde_json::json!({
+                "contours": contours,
+                "keepHoles": outline.keep_holes,
+            }))?;
+            Reflect::set(&packet, &"boardOutline".into(), &outline).map_err(js_error)?;
+        }
+        let packet: JsValue = packet.into();
+        self.call("setLivePreview", std::slice::from_ref(&packet))?;
+        self.canvas.save(3, packet)
     }
 
     pub fn orbit(&self, x: f64, y: f64) -> Result<(), String> {

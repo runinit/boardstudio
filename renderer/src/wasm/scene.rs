@@ -6,7 +6,66 @@ pub(super) struct BuiltScene {
     pub(super) bounds: Option<(Vec3, f32)>,
     pub(super) revision: u64,
     pub(super) keep_camera: bool,
+    pub(super) board_base: Option<BoardBaseContext>,
 }
+
+/// What a transient live board outline needs from the accepted board scene, so
+/// `setLivePreview` carries only contours: the board-local -> world transform,
+/// thickness, drill holes and the board body's explode offset.
+pub(super) struct BoardBaseContext {
+    pub(super) pcb_transform: Mat4,
+    pub(super) thickness: f32,
+    pub(super) holes: Vec<Vec<[f32; 2]>>,
+    pub(super) explode: f32,
+}
+
+/// The board body tessellated from `contours`, coloured green top / tan edge,
+/// in world space.
+pub(super) fn board_body_mesh(
+    contours: &[BoardContour<'_>],
+    thickness: f32,
+    pcb_transform: Mat4,
+) -> Result<MeshData, JsValue> {
+    let mut mesh = board_mesh(contours, thickness).map_err(|error| JsValue::from_str(&error))?;
+    mesh.colors = Some(
+        mesh.normals
+            .iter()
+            .map(|normal| {
+                if normal[2].abs() > 0.5 {
+                    [0.12, 0.36, 0.22]
+                } else {
+                    [0.49, 0.39, 0.24]
+                }
+            })
+            .collect(),
+    );
+    translate_mesh(&mut mesh, pcb_transform);
+    Ok(mesh)
+}
+
+/// The amber selection stroke around each outer board contour, in world space.
+pub(super) fn board_selection_meshes(
+    contours: &[(Vec<[f32; 2]>, bool)],
+    thickness: f32,
+    pcb_transform: Mat4,
+) -> Result<Vec<MeshData>, JsValue> {
+    let mut meshes = Vec::new();
+    for (points, _) in contours.iter().filter(|(_, hole)| !hole) {
+        if points.len() < 3 {
+            continue;
+        }
+        let mut boundary = points.clone();
+        boundary.push(points[0]);
+        let mut outline = stroke_mesh(&boundary, 0.3, thickness + 0.1, [0.0, 0.0, 1.0])
+            .map_err(|error| JsValue::from_str(&error))?;
+        translate_mesh(&mut outline, pcb_transform);
+        meshes.push(outline);
+    }
+    Ok(meshes)
+}
+
+pub(super) const BOARD_BODY_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+pub(super) const BOARD_SELECTION_COLOR: [f32; 4] = [0.97, 0.69, 0.20, 1.0];
 
 pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
     let mut output = BuiltScene {
@@ -14,6 +73,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
         bounds: None,
         revision: input.revision,
         keep_camera: input.keep_camera,
+        board_base: None,
     };
     if input.kind == "case" {
         if let Some(mesh) = input.case_mesh {
@@ -87,7 +147,10 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 0.03,
             )?;
             if let Some(lines) = body.lines {
-                let object = output.objects.last_mut().unwrap();
+                let object = output
+                    .objects
+                    .last_mut()
+                    .ok_or("Scene mesh was not built")?;
                 push_transformed_lines(&mut object.lines, lines, Mat4::identity())?;
             }
         }
@@ -152,30 +215,14 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 !input.mechanical_stack.is_empty(),
             );
         if !hidden("PCB") {
-            let mut board_mesh = board_mesh(&contour_refs, board.thickness)
-                .map_err(|error| JsValue::from_str(&error))?;
-            board_mesh.colors = Some(
-                board_mesh
-                    .normals
-                    .iter()
-                    .map(|normal| {
-                        if normal[2].abs() > 0.5 {
-                            [0.12, 0.36, 0.22]
-                        } else {
-                            [0.49, 0.39, 0.24]
-                        }
-                    })
-                    .collect(),
-            );
-            translate_mesh(&mut board_mesh, pcb_transform);
-            push_data(
-                &mut output,
-                "pcb",
-                board_mesh,
-                [1.0, 1.0, 1.0, 1.0],
-                0.82,
-                0.0,
-            );
+            let board_mesh = board_body_mesh(&contour_refs, board.thickness, pcb_transform)?;
+            push_data(&mut output, "pcb", board_mesh, BOARD_BODY_COLOR, 0.82, 0.0);
+            output.board_base = Some(BoardBaseContext {
+                pcb_transform,
+                thickness: board.thickness,
+                holes: holes.clone(),
+                explode: explode_offset(stack_index(&input.mechanical_stack, "pcb")),
+            });
         }
         let clipper = SurfaceClipper::new(&contour_refs, &holes);
         for surface in &board.surfaces {
@@ -266,25 +313,19 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                     0.0
                 },
             );
-            output.objects.last_mut().unwrap().groups =
-                vec!["PCB".into(), kind.into(), surface.layer.clone()];
+            output
+                .objects
+                .last_mut()
+                .ok_or("Scene mesh was not built")?
+                .groups = vec!["PCB".into(), kind.into(), surface.layer.clone()];
         }
         if !hidden("PCB") {
-            for (points, _) in contours.iter().filter(|(_, hole)| !hole) {
-                if points.len() < 3 {
-                    continue;
-                }
-                let mut boundary = points.clone();
-                boundary.push(points[0]);
-                let mut outline =
-                    stroke_mesh(&boundary, 0.3, board.thickness + 0.1, [0.0, 0.0, 1.0])
-                        .map_err(|error| JsValue::from_str(&error))?;
-                translate_mesh(&mut outline, pcb_transform);
+            for outline in board_selection_meshes(&contours, board.thickness, pcb_transform)? {
                 push_data(
                     &mut output,
                     "pcb-selection",
                     outline,
-                    [0.97, 0.69, 0.20, 1.0],
+                    BOARD_SELECTION_COLOR,
                     0.45,
                     0.15,
                 );
@@ -326,7 +367,10 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                     0.55,
                     0.12,
                 )?;
-                let object = output.objects.last_mut().unwrap();
+                let object = output
+                    .objects
+                    .last_mut()
+                    .ok_or("Scene mesh was not built")?;
                 if let Some(lines) = loaded.lines {
                     push_transformed_lines(&mut object.lines, lines, row_transform)?;
                 }
@@ -384,7 +428,10 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 0.03,
             )?;
             if let Some(lines) = body.lines {
-                let object = output.objects.last_mut().unwrap();
+                let object = output
+                    .objects
+                    .last_mut()
+                    .ok_or("Scene mesh was not built")?;
                 push_transformed_lines(&mut object.lines, lines, body_transform)?;
             }
         }
