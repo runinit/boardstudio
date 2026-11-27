@@ -240,7 +240,7 @@ pub fn WorkspaceChrome(
                             r#type: "button",
                             class: "toolbar-history-btn",
                             aria_label: "Undo",
-                            title: "Undo (Ctrl+Z)",
+                            title: "Undo (Ctrl/Cmd+Z)",
                             onkeydown: crate::keyboard::stop_space_pan,
                             onclick: move |_| { let _ = undo_rt.undo(); },
                             svg {
@@ -258,7 +258,7 @@ pub fn WorkspaceChrome(
                             r#type: "button",
                             class: "toolbar-history-btn",
                             aria_label: "Redo",
-                            title: "Redo (Ctrl+Shift+Z)",
+                            title: "Redo (Ctrl/Cmd+Shift+Z)",
                             onkeydown: crate::keyboard::stop_space_pan,
                             onclick: move |_| { let _ = redo_rt.redo(); },
                             svg {

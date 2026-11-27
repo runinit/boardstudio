@@ -1168,7 +1168,13 @@ fn projected_handle_rail(
         + usize::from(tokens.len() > 1)
         + usize::from(anchor_button.is_some());
     let base_width = 8.0 + (target_px + 3.0) * base_count as f64 - 3.0;
-    let shelf_width = (target_px + 3.0) * tokens.len().saturating_sub(1) as f64;
+    let extra_count = tokens.len().saturating_sub(1);
+    let shelf_width = if extra_count > 0 {
+        // Reserve 7px for the `.rail-options::before` vertical divider + inline gap.
+        7.0 + (target_px + 3.0) * extra_count as f64
+    } else {
+        0.0
+    };
     let placement = super::layout_rail_chrome::compute_handle_rail_placement(
         anchor,
         stage_size,
