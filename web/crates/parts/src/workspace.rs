@@ -5,11 +5,13 @@ use crate::parts::{
     PartsPreviewActivation, PartsPreviewWorkspace, PartsQuery, PartsSelection,
     PartsSelectionGeneration, SwitchOrientation,
 };
+use crate::preview_logic::{PartsDockViewMode, parts_stage_offers_view_switch};
 pub use crate::workspace_logic::can_admit_mounted_module_to_pcb;
 use crate::workspace_logic::open_pcb_inspector;
 use boardstudio_application::{Scope, SelectionMode};
 use boardstudio_web_ui_model::{
     Workspace,
+    finding_navigation::presented_findings,
     handoffs::LayoutPlacementBridge,
     selection::{SelectionAdapter, context_is_current},
     state::ActiveSelectionKind,
@@ -17,6 +19,7 @@ use boardstudio_web_ui_model::{
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
+    canvas_status_footer::StatusFooter,
     ui::button::{Button, ButtonVariant},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
@@ -31,6 +34,7 @@ pub struct PartsWorkspaceState {
     selection_generation: Signal<u64>,
     preview_activation: Signal<u64>,
     generator_draft: Signal<Option<GeneratorPreviewDraft>>,
+    preview_3d: Signal<bool>,
 }
 
 pub fn use_parts_workspace_state() -> PartsWorkspaceState {
@@ -42,6 +46,7 @@ pub fn use_parts_workspace_state() -> PartsWorkspaceState {
         selection_generation: use_signal(|| 0),
         preview_activation: use_signal(|| 0),
         generator_draft: use_signal(|| None),
+        preview_3d: use_signal(|| false),
     };
     use_context_provider(|| PartsAssemblySelection(state.assembly_selection));
     use_context_provider(|| PartsAssemblyOrientation(state.assembly_orientation));
@@ -73,6 +78,10 @@ impl PartsWorkspaceState {
         self.selection_generation
     }
 
+    pub fn preview_3d(self) -> Signal<bool> {
+        self.preview_3d
+    }
+
     pub fn select_mounted_module(mut self, scope: Scope, definition_id: &str) {
         self.selected
             .set(Some((Some(scope), format!("module:{definition_id}"))));
@@ -80,6 +89,16 @@ impl PartsWorkspaceState {
             .with_mut(|g| *g = g.wrapping_add(1));
         self.preview_activation.with_mut(|a| *a = a.wrapping_add(1));
     }
+}
+
+/// Stage-scoped dock view-mode ownership: provides [`PartsDockViewMode`] ONLY
+/// around the main-stage preview so `PartsPreviewPanel` knows the dock owns
+/// the `2D | 3D` switch. Never wraps `PartsInspectorPanel`, whose embedded
+/// inline preview keeps its own local toggle.
+#[component]
+fn PartsDockViewScope(preview_3d: Signal<bool>, children: Element) -> Element {
+    use_context_provider(|| PartsDockViewMode(preview_3d));
+    children
 }
 
 #[component]
@@ -264,17 +283,29 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             }
         }
     };
+    // The dock owns the 2D | 3D switch for footprint/assembly previews; a
+    // selected module source preview has no 2D/3D toggle.
+    let preview_3d = state.preview_3d();
+    let mut preview_3d_for_handler = preview_3d;
+    let view_mode_handler = use_callback(move |show_3d: bool| preview_3d_for_handler.set(show_3d));
+    let offers_view_switch = parts_stage_offers_view_switch(selected(), &scope);
+    let view_mode = offers_view_switch.then_some(preview_3d());
+    let on_view_mode = offers_view_switch.then_some(view_mode_handler);
+    let presented = presented_findings(&snapshot.scene.findings, &snapshot.document);
+    let status = StatusFooter::from_findings(&presented).summary(100.0, view_mode, on_view_mode);
     let canvas = rsx! {
         if guide.active && let Some(on_back) = controller_back {
             div { class: "flex flex-none items-center border-b border-border bg-card px-3 py-1.5",
                 Button { variant: ButtonVariant::Secondary, class: "flex-none whitespace-nowrap", onclick: move |_| on_back.call(()), "Back to PCB" }
             }
         }
-        PartsPreviewWorkspace {
-            snapshot,
-            scope: Some(scope),
-            query: state.query(),
-            selected: state.selected(),
+        PartsDockViewScope { preview_3d,
+            PartsPreviewWorkspace {
+                snapshot,
+                scope: Some(scope),
+                query: state.query(),
+                selected: state.selected(),
+            }
         }
     };
 
@@ -285,6 +316,7 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             inspector,
             toolbar,
             canvas,
+            status,
             guide,
         }
     }

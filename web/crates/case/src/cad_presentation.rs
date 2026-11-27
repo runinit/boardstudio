@@ -408,3 +408,26 @@ fn exact_scene(owner: &CaseGenerationOwner, scene: &CadScene) -> bool {
         scene.exact,
     )
 }
+
+/// Case is strictly 3D-only: the dock never offers a `2D | 3D` switch, so the
+/// view mode passed to the status summary is always `None` (with no handler).
+pub(crate) fn case_dock_view_mode() -> Option<bool> {
+    None
+}
+
+/// Case's stage layer identity, as `(id, data-stage-mode)`: always the 3D
+/// layer. Case never renders a `#stage-2d` branch.
+pub(crate) fn case_stage_layer_attrs() -> (&'static str, &'static str) {
+    ("stage-3d", "3d")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn case_is_strictly_3d_only() {
+        assert_eq!(case_dock_view_mode(), None);
+        assert_eq!(case_stage_layer_attrs(), ("stage-3d", "3d"));
+    }
+}

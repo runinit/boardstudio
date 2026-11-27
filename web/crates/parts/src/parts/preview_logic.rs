@@ -1,11 +1,59 @@
 use crate::footprint_graphics::Graphic;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{EnvelopeOrigin, Pad, PartDefinition, Side, Vec2};
+use dioxus::prelude::Signal;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
     rc::Rc,
 };
+
+/// Stage-scoped 2D/3D mode ownership for the Parts main-stage preview.
+///
+/// Provided ONLY around the main-stage `PartsPreviewWorkspace` inside
+/// `PartsWorkspace` — never around `PartsInspectorPanel`. `PartsPreviewPanel`
+/// reads it via `try_use_context`: `Some` means the workspace's
+/// `CanvasBottomDock` owns the `2D | 3D` switch, `None` means an embedded
+/// inline preview (e.g. in `PartsInspectorPanel`) keeps its own local toggle.
+#[derive(Clone, Copy)]
+pub(crate) struct PartsDockViewMode(pub Signal<bool>);
+
+/// Effective 3D visibility: the dock-owned mode wins when provided, otherwise
+/// the embedded inline preview keeps its own local toggle state.
+pub(crate) fn effective_show_3d(dock_mode: Option<bool>, local_show_3d: bool) -> bool {
+    dock_mode.unwrap_or(local_show_3d)
+}
+
+/// Reset the preview to 2D when the selected definition or its preview
+/// activation changes, so switching parts never leaks a stale 3D lease.
+pub(crate) fn should_reset_preview_mode(
+    previous: Option<(&str, u64)>,
+    current: (&str, u64),
+) -> bool {
+    previous.is_some_and(|(id, activation)| id != current.0 || activation != current.1)
+}
+
+/// Stage-layer identity for the mutually-exclusive 2D/3D branches, as
+/// `(id, data-stage-mode)`. The two branches never share an id.
+pub(crate) fn stage_layer_attrs(show_3d: bool) -> (&'static str, &'static str) {
+    if show_3d {
+        ("stage-3d", "3d")
+    } else {
+        ("stage-2d", "2d")
+    }
+}
+
+/// The dock offers the `2D | 3D` switch for footprint/assembly previews. A
+/// selected module source preview has no 2D/3D toggle, so the dock omits both
+/// the view mode and its handler there.
+pub(crate) fn parts_stage_offers_view_switch(
+    selected: Option<(Option<Scope>, String)>,
+    scope: &Scope,
+) -> bool {
+    !selected.is_some_and(|(selected_scope, id)| {
+        selected_scope.as_ref() == Some(scope) && id.starts_with("module:")
+    })
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PreviewLayer {
@@ -481,6 +529,62 @@ mod tests {
         );
         assert!(max_x >= 8.0, "graphics extents fit");
         assert!(max_y - min_y >= 7.0, "graphics span fits");
+    }
+
+    #[test]
+    fn dock_driven_preview_uses_dock_mode_and_embedded_keeps_local_toggle() {
+        assert!(effective_show_3d(Some(true), false));
+        assert!(!effective_show_3d(Some(false), true));
+        assert!(effective_show_3d(None, true));
+        assert!(!effective_show_3d(None, false));
+    }
+
+    #[test]
+    fn preview_mode_resets_only_when_selection_or_activation_changes() {
+        assert!(!should_reset_preview_mode(None, ("a", 1)));
+        assert!(!should_reset_preview_mode(Some(("a", 1)), ("a", 1)));
+        assert!(should_reset_preview_mode(Some(("a", 1)), ("b", 1)));
+        assert!(should_reset_preview_mode(Some(("a", 1)), ("a", 2)));
+        assert!(should_reset_preview_mode(Some(("a", 1)), ("b", 2)));
+    }
+
+    #[test]
+    fn stage_layers_carry_distinct_mutually_exclusive_modes() {
+        assert_eq!(stage_layer_attrs(false), ("stage-2d", "2d"));
+        assert_eq!(stage_layer_attrs(true), ("stage-3d", "3d"));
+        assert_ne!(stage_layer_attrs(false).0, stage_layer_attrs(true).0);
+    }
+
+    #[test]
+    fn dock_omits_view_switch_only_for_the_scoped_module_source() {
+        let scope = Scope {
+            session_epoch: SessionEpoch(4),
+            scope_epoch: 0,
+            document_id: "doc-a".into(),
+            board_id: "board-a".into(),
+            instance_id: None,
+        };
+        let other_scope = Scope {
+            board_id: "board-b".into(),
+            ..scope.clone()
+        };
+        assert!(parts_stage_offers_view_switch(None, &scope));
+        assert!(parts_stage_offers_view_switch(
+            Some((Some(scope.clone()), "generator:ceoloide/switch_mx".into())),
+            &scope,
+        ));
+        assert!(!parts_stage_offers_view_switch(
+            Some((Some(scope.clone()), "module:controller".into())),
+            &scope,
+        ));
+        assert!(parts_stage_offers_view_switch(
+            Some((Some(other_scope), "module:controller".into())),
+            &scope,
+        ));
+        assert!(parts_stage_offers_view_switch(
+            Some((None, "module:controller".into())),
+            &scope,
+        ));
     }
 }
 
