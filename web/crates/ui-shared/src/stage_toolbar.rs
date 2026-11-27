@@ -43,8 +43,14 @@ pub struct StageToolbarState {
 
 impl StageToolbarState {
     #[must_use]
-    pub fn active(self, visible: bool) -> Option<&'static str> {
-        if visible { (self.open_group)() } else { None }
+    pub fn active(mut self, visible: bool) -> Option<&'static str> {
+        if !visible {
+            if self.open_group.peek().is_some() {
+                self.open_group.set(None);
+            }
+            return None;
+        }
+        (self.open_group)()
     }
 }
 
@@ -71,7 +77,7 @@ pub fn stage_separator() -> Element {
 /// Exclusive option group rendered inside a stage toolbar's second-row shelf.
 pub fn stage_choice_shelf<T: Copy + PartialEq + 'static>(
     aria_label: &'static str,
-    current: T,
+    current: Option<T>,
     options: &[(&'static str, T)],
     on_select: EventHandler<T>,
 ) -> Element {
@@ -83,7 +89,7 @@ pub fn stage_choice_shelf<T: Copy + PartialEq + 'static>(
                     r#type: "button",
                     class: "layout-toolbar-control",
                     aria_label: label,
-                    aria_pressed: current == value,
+                    aria_pressed: current == Some(value),
                     onclick: move |_| on_select.call(value),
                     "{label}"
                 }

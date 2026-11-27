@@ -218,6 +218,14 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         active_selection_kind.0.set(LayoutSelectionKind::Part);
         bridge.on_board_placed.call(());
     });
+    let mut preview_3d = state.preview_3d();
+    let assembly_selection = state.assembly_selection();
+    let selected = state.selected();
+    let selection_key = (current_scope.clone(), selected(), assembly_selection());
+    let last_selection_key = use_hook(|| std::cell::RefCell::new(selection_key.clone()));
+    let mut preview_3d_for_handler = preview_3d;
+    let view_mode_handler = use_callback(move |show_3d: bool| preview_3d_for_handler.set(show_3d));
+    let toolbar_state = boardstudio_web_ui_shared::stage_toolbar::use_stage_toolbar_state();
 
     let (Some(scope), Some(snapshot)) = (current_scope, snapshot) else {
         return rsx! {};
@@ -256,8 +264,6 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             on_module_attached,
         }
     };
-    let assembly_selection = state.assembly_selection();
-    let selected = state.selected();
     let parts_summary = assembly_selection()
         .map(assembly_preset_label)
         .map(str::to_owned)
@@ -277,21 +283,15 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     // selected module source preview has no 2D/3D toggle. Reset to 2D whenever
     // the selected item or assembly preset changes (including across module
     // previews that unmount `PartsPreviewPanel`).
-    let mut preview_3d = state.preview_3d();
-    let selection_key = (scope.clone(), selected(), assembly_selection());
-    let last_selection_key = use_hook(|| std::cell::RefCell::new(selection_key.clone()));
     if *last_selection_key.borrow() != selection_key {
         *last_selection_key.borrow_mut() = selection_key;
         if *preview_3d.peek() {
             preview_3d.set(false);
         }
     }
-    let mut preview_3d_for_handler = preview_3d;
-    let view_mode_handler = use_callback(move |show_3d: bool| preview_3d_for_handler.set(show_3d));
     let offers_view_switch = parts_stage_offers_view_switch(selected(), &scope);
     let view_mode = offers_view_switch.then_some(preview_3d());
     let on_view_mode = offers_view_switch.then_some(view_mode_handler);
-    let toolbar_state = boardstudio_web_ui_shared::stage_toolbar::use_stage_toolbar_state();
     let active_group = toolbar_state.active(!guide.active && offers_view_switch);
     let leading = controller_back.map(|on_back| {
         rsx! {

@@ -36,7 +36,6 @@ pub mod slider;
 pub mod tabs;
 pub mod toast;
 pub mod toggle_group;
-pub mod toolbar;
 pub mod tooltip;
 
 #[cfg(test)]

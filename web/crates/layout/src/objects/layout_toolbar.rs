@@ -71,7 +71,7 @@ fn in_flow_toolbar(triggers: Element, shelf: Option<Element>, shelf_open: bool) 
 }
 
 /// The stage's trigger row, optional shelf content, and open state, in that order.
-pub type LayoutToolbarParts = (Element, Option<Element>, bool);
+pub use boardstudio_web_ui_shared::stage_toolbar::StageToolbarParts as LayoutToolbarParts;
 
 /// Inputs for building Layout's 42px trigger row and scrollable second shelf.
 pub struct LayoutToolbarConfig {

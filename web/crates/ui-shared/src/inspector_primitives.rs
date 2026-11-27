@@ -34,7 +34,7 @@ pub fn StatusBadge(label: String, #[props(default)] tone: StatusBadgeTone) -> El
     }
 }
 
-/// Uppercase 11px inspector section heading with optional right-aligned [`StatusBadge`].
+/// Uppercase 11px inspector section heading (`<h2>`) with optional right-aligned [`StatusBadge`].
 #[component]
 pub fn SectionHeading(
     title: String,
@@ -43,7 +43,7 @@ pub fn SectionHeading(
 ) -> Element {
     rsx! {
         div { class: "od-section-title",
-            span { "{title}" }
+            h2 { class: "m-0 text-[inherit] font-[inherit] tracking-[inherit] leading-[inherit]", "{title}" }
             if let Some(badge) = badge {
                 StatusBadge { label: badge, tone: badge_tone }
             }
@@ -51,16 +51,17 @@ pub fn SectionHeading(
     }
 }
 
-/// Dashed-bottom key/value summary row with tabular numerals.
+/// Dashed-bottom key/value summary row with tabular numerals (`wrap: true` allows long values to wrap cleanly).
 #[component]
 pub fn KeyValueRow(
     label: String,
     value: String,
     #[props(into, optional)] title: Option<String>,
+    #[props(default)] wrap: bool,
 ) -> Element {
     let tooltip = title.unwrap_or_else(|| value.clone());
     rsx! {
-        div { class: "od-kv",
+        div { class: if wrap { "od-kv is-wrap" } else { "od-kv" },
             span { "{label}" }
             span { title: "{tooltip}", "{value}" }
         }

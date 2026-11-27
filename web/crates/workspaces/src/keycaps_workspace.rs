@@ -229,32 +229,55 @@ fn KeycapsWorkspaceBody(
     let inspect_open = store.panels.inspector_open;
     let inspector_settings = panel_settings.inspector;
     let selection_empty = selected_part_ids.is_empty();
-    let first_matrix = keycaps_view
-        .as_deref()
-        .and_then(|view| view.matrices.first())
-        .map(|m| (m.id.to_string(), m.settings.profile));
+    let selected_key_id = selected_part_ids.first().cloned();
+    let matrix_count = keycaps_view.as_deref().map_or(0, |v| v.matrices.len());
+    let target_matrix = keycaps_view.as_deref().and_then(|view| {
+        let by_selected_key = selected_key_id.as_deref().and_then(|key_id| {
+            document
+                .matrices
+                .iter()
+                .find(|m| m.part_ids.iter().any(|id| id == key_id))
+                .and_then(|m| view.matrices.iter().find(|vm| vm.id.as_ref() == m.id))
+        });
+        let matrix = by_selected_key.or_else(|| {
+            (view.matrices.len() == 1)
+                .then(|| view.matrices.first())
+                .flatten()
+        })?;
+        Some((matrix.id.to_string(), matrix.settings.profile))
+    });
+    let on_matrix_profile = {
+        let target_matrix_id = target_matrix.as_ref().map(|(id, _)| id.clone());
+        let actions = keycaps_settings_actions.clone();
+        use_callback(move |profile: boardstudio_model::model::KeycapProfile| {
+            if let (Some(matrix_id), Some(actions)) = (target_matrix_id.clone(), actions.clone()) {
+                actions.set_matrix_profile(matrix_id, Some(profile));
+            }
+        })
+    };
     let toolbar_shelf_content = match active_group {
         Some("profile") => {
-            if let (Some((matrix_id, current_profile)), Some(actions)) =
-                (first_matrix.clone(), keycaps_settings_actions.clone())
+            if let (Some((_, current_profile)), Some(_)) =
+                (target_matrix.as_ref(), keycaps_settings_actions.as_ref())
             {
                 use boardstudio_model::model::KeycapProfile;
-                let on_profile = EventHandler::new(move |profile: KeycapProfile| {
-                    actions.set_matrix_profile(matrix_id.clone(), Some(profile));
-                });
                 stage_choice_shelf(
                     "Matrix keycap profile",
-                    current_profile.unwrap_or(KeycapProfile::Cherry),
+                    *current_profile,
                     &[
                         ("Cherry", KeycapProfile::Cherry),
-                        ("DSA", KeycapProfile::Dsa),
-                        ("Choc", KeycapProfile::Choc),
-                        ("SA", KeycapProfile::Sa),
                         ("OEM", KeycapProfile::Oem),
                         ("DCS", KeycapProfile::Dcs),
+                        ("DSA", KeycapProfile::Dsa),
+                        ("SA", KeycapProfile::Sa),
+                        ("Hi-Pro", KeycapProfile::HiPro),
+                        ("G20", KeycapProfile::G20),
+                        ("Choc", KeycapProfile::Choc),
                     ],
-                    on_profile,
+                    on_matrix_profile,
                 )
+            } else if matrix_count > 1 {
+                rsx! { span { class: "layout-toolbar-note", "Select a key to choose which matrix profile to edit." } }
             } else {
                 rsx! { span { class: "layout-toolbar-note", "Add a matrix in Layout to set a profile." } }
             }
@@ -262,7 +285,7 @@ fn KeycapsWorkspaceBody(
         Some("keycap") => rsx! {
             div { class: "layout-toolbar-controls", role: "group", aria_label: "Keycaps tools",
                 for (name, selector) in [
-                    ("Profile", "[aria-label^='Keycap overrides for '] [data-slot='select-trigger'][aria-label^='Profile override for ']"),
+                    ("Profile override", "[aria-label^='Keycap overrides for '] [data-slot='select-trigger'][aria-label^='Profile override for ']"),
                     ("Legend", "[aria-label^='Keycap overrides for '] [aria-label^='Legend for ']"),
                     ("Color", "[aria-label^='Keycap overrides for '] [aria-label^='Keycap color for ']"),
                 ] {
@@ -305,7 +328,6 @@ fn KeycapsWorkspaceBody(
         shelf_content: toolbar_shelf_content,
         visible: !guide.active,
     });
-    let selected_key_id = selected_part_ids.first().cloned();
     let mechanical_layer_ids =
         current_case_layer_ids(&runtime, &render_scope, &snapshot).unwrap_or_else(|| Rc::from([]));
     let settings_editor = keycaps_view.as_deref().and_then(|view| {

@@ -1,7 +1,6 @@
 //! Case Objects tree, visibility/color actions, and tree admission helpers.
 use super::CaseWorkspaceState;
 use crate::case_display::{is_visible, preference_ids};
-use crate::case_selection::selected_part_summary;
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{BodySelection, CaseDisplay, CaseSelection};
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
@@ -102,12 +101,6 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
     let Some(board) = doc.boards.iter().find(|b| b.id == scope.board_id) else {
         return rsx! { p { role: "alert", "The selected Case board is unavailable." } };
     };
-    let sel_summary = input
-        .selected_context
-        .read()
-        .as_ref()
-        .filter(|s| s.scope == scope)
-        .and_then(|s| selected_part_summary(input.model, Some(s)));
     let active_root_id = scope
         .instance_id
         .clone()
@@ -335,7 +328,6 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
         input.on_action,
         input.on_display,
     );
-    let _ = (sel_summary, board);
     rsx! {
         aside { class: "objects-tree-pane", "aria-label": "Objects",
             div { class: "objects-tree-header",

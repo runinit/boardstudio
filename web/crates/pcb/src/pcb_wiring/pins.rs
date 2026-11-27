@@ -291,7 +291,7 @@ pub(super) fn assignment_row(
             }
             SelectField::<String> {
                 label: format!("Pin for {}", row.label), aria_label: format!("Pin for {}", row.label),
-                value: row.value.clone().unwrap_or_default(), disabled: row.locked,
+                value: row.value.clone().unwrap_or_default(), disabled: row.locked, hide_label: true,
                 options: std::iter::once((String::new(), "Unresolved".into())).chain(choices.into_iter().map(|pin| (pin.clone(), pin))).collect(),
                 on_commit: {
                     let assignment_id = assignment_id.clone();

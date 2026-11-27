@@ -918,12 +918,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   margin: 0 0 8px;
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--muted-foreground);
+}
+
+.od-section-title > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .dock-inspector [data-slot="collapsible-trigger"] {
@@ -970,6 +976,11 @@
   color: var(--foreground);
 }
 
+.od-choice-row :is(button, [data-slot="toggle-group-item"]):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
 .od-choice-row :is(button[aria-pressed="true"], [data-slot="toggle-group-item"][data-state="on"], [data-slot="toggle-group-item"][aria-pressed="true"]) {
   background: var(--card);
   color: var(--selected-foreground);
@@ -1007,6 +1018,19 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   color: var(--foreground);
+}
+
+.od-kv.is-wrap {
+  align-items: flex-start;
+}
+
+.od-kv.is-wrap > :last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 70%;
+  text-align: right;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .od-badge {
@@ -1080,6 +1104,7 @@
 }
 
 .od-pin-row {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(88px, auto) auto;
   align-items: center;
@@ -1093,16 +1118,7 @@
   border-bottom: 0;
 }
 
-.od-pin-row [data-slot="field-label"] {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.od-pin-row [data-slot="select-trigger"] {
+.od-pin-row :is([data-slot="select-trigger"], [data-slot="combobox-input"]) {
   height: 26px;
   min-height: 26px;
   padding: 0 7px;
@@ -1124,6 +1140,14 @@
   border-color: var(--primary);
   background: var(--selected);
   color: var(--selected-foreground);
+}
+
+@media (max-width: 960px) {
+  .dock-inspector [data-slot="collapsible-trigger"],
+  .od-choice-row :is(button, [data-slot="toggle-group-item"]),
+  .od-pin-row :is([data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="toggle-group-item"]) {
+    min-height: var(--control-touch);
+  }
 }
 
 .od-net-row {
@@ -1210,9 +1234,9 @@
   .objects-group-select,
   .objects-tree-disclosure,
   .objects-tree-item,
+  .dock-inspector [data-slot="collapsible-trigger"],
   .od-choice-row :is(button, [data-slot="toggle-group-item"]),
-  .od-pin-row [data-slot="select-trigger"],
-  .od-pin-row [data-slot="toggle-group-item"],
+  .od-pin-row :is([data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="toggle-group-item"]),
   .workspace-save-trigger[data-slot],
   .dock-inspector :is([data-slot="input-group"], [data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="tabs-trigger"], [data-slot="button"]:not(.rounded-full)) {
     min-height: var(--control-touch);

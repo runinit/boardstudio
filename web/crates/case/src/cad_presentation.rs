@@ -236,6 +236,16 @@ pub fn use_case_toolbar_parts(
     let bridge = try_use_context::<Viewport3dControlBridge>();
     let case_transient = try_use_context::<CaseTransientView>().map(|slot| slot.0);
     let toolbar_state = use_stage_toolbar_state();
+    let on_assembly = use_callback(move |assembly: AssemblyView| {
+        if let Some(mut transient) = case_transient {
+            transient.with_mut(|state| state.assembly = assembly);
+        }
+    });
+    let on_mode = use_callback(move |mode: RenderMode| {
+        if let Some(mut transient) = case_transient {
+            transient.with_mut(|state| state.mode = mode);
+        }
+    });
     let Some(actions) = actions else {
         return (rsx! {}, None, false);
     };
@@ -261,17 +271,11 @@ pub fn use_case_toolbar_parts(
         Some("display") => {
             if let Some(mut transient) = case_transient {
                 let view = transient();
-                let on_assembly = EventHandler::new(move |assembly| {
-                    transient.with_mut(|state| state.assembly = assembly);
-                });
-                let on_mode = EventHandler::new(move |mode| {
-                    transient.with_mut(|state| state.mode = mode);
-                });
                 rsx! {
                     if has_generated_bodies {
                         {stage_choice_shelf(
                             "Mechanical assembly view",
-                            view.assembly,
+                            Some(view.assembly),
                             &[
                                 ("Assembled", AssemblyView::Assembled),
                                 ("Exploded", AssemblyView::Exploded),
@@ -283,7 +287,7 @@ pub fn use_case_toolbar_parts(
                     }
                     {stage_choice_shelf(
                         "Display mode",
-                        view.mode,
+                        Some(view.mode),
                         &[
                             ("Shaded", RenderMode::Shaded),
                             ("Wireframe", RenderMode::Wireframe),
@@ -403,6 +407,7 @@ pub fn CaseToolbar() -> Element {
     let on_toggle = actions.on_toggle_live_preview;
     let on_generate = actions.on_generate;
     let on_cancel = actions.on_cancel;
+    let on_export = actions.on_export;
     let checked = if actions.generation_enabled {
         CheckboxState::Checked
     } else {
@@ -432,6 +437,15 @@ pub fn CaseToolbar() -> Element {
                 disabled: !actions.generation_busy,
                 onclick: move |_| on_cancel.call(()),
                 "Cancel"
+            }
+            if actions.mechanical_export_configured {
+                button {
+                    r#type: "button",
+                    class: "layout-toolbar-control",
+                    disabled: !actions.mechanical_export_ready,
+                    onclick: move |_| on_export.call(()),
+                    "Export geometry"
+                }
             }
         }
     }

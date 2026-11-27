@@ -71,6 +71,39 @@ impl KeycapsSettingsActions {
         );
     }
 
+    pub fn set_board_colorway(&self, board_id: String, color: String, legend_color: String) {
+        let scope = self.owner.scope.clone();
+        let resolver = EditResolver::new("keycaps", move |accepted: &AcceptedSnapshot| {
+            if accepted.session_epoch != scope.session_epoch
+                || accepted.document.id != scope.document_id
+            {
+                return Resolution::Retire("This keycap settings target no longer exists.".into());
+            }
+            let mut document = (*accepted.document).clone();
+            let entry = document
+                .keycaps
+                .get_or_insert_with(Default::default)
+                .boards
+                .entry(board_id.clone())
+                .or_default();
+            entry.color = color.clone();
+            entry.legend_color = legend_color.clone();
+            Resolution::submit(
+                vec![board_id.clone()],
+                EditOperation::ReplaceDocument {
+                    document: Box::new(document),
+                },
+            )
+        });
+        self.commit.commit_for(
+            &self.owner,
+            LiveOwner::document(self.runtime.scope().as_ref()).with_workspace((self.workspace)()),
+            "keycaps",
+            None,
+            || resolver,
+        );
+    }
+
     fn commit(&self, target_id: String, op: EditOperation) {
         let scope = self.owner.scope.clone();
         let resolver = EditResolver::new("keycaps", move |accepted: &AcceptedSnapshot| {
@@ -229,20 +262,17 @@ pub fn KeycapsBoardSettingsEditor(props: KeycapsBoardSettingsEditorProps) -> Ele
                     ] {
                         {
                             let a_col = actions.clone();
-                            let a_leg = actions.clone();
                             let b_col = b1.clone();
-                            let b_leg = b1.clone();
                             rsx! {
                                 button {
                                     key: "{name}",
                                     r#type: "button",
-                                    class: "h-6 w-6 rounded-md border border-border-strong p-0 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11",
+                                    class: "h-6 w-6 min-h-6 min-w-6 rounded-md border border-border-strong p-0 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11",
                                     style: "background: {bg}",
                                     title: "Apply {name} colorway",
                                     aria_label: "Apply {name} colorway",
                                     onclick: move |_| {
-                                        a_col.commit(b_col.clone(), EditOperation::SetKeycapBoard { board_id: b_col.clone(), change: KeycapBoardChange::Color { value: bg.to_owned() } });
-                                        a_leg.commit(b_leg.clone(), EditOperation::SetKeycapBoard { board_id: b_leg.clone(), change: KeycapBoardChange::LegendColor { value: fg.to_owned() } });
+                                        a_col.set_board_colorway(b_col.clone(), bg.to_owned(), fg.to_owned());
                                     },
                                 }
                             }

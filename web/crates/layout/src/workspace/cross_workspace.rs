@@ -5,23 +5,25 @@ use crate::objects::{
     layout_scope_choices,
 };
 use crate::workspace::runtime_providers::LayoutRuntimeHandle;
-use crate::workspace::selection_handlers::tree_select_to_ui;
+use crate::workspace::selection_handlers::{tree_select_to_ui, use_selection_kind_handler};
 use boardstudio_application::{Durability, EditResolver, Lifecycle, Resolution};
 use boardstudio_core_mechanical::electrical::ElectricalMode;
-use boardstudio_model::model::EditOperation;
+use boardstudio_model::model::{EditOperation, PartKind};
 use boardstudio_web_parts::parts::{ControllerSetupPicker, PartsQuery};
 use boardstudio_web_parts::workspace::PartsWorkspaceState;
 use boardstudio_web_ui_model::{
     Workspace,
-    selection::{SelectionAdapter, submit_context},
+    selection::{SelectionAdapter, workspace_owner_is_current},
     state::{Assembly3dMode, LayoutOwnerIdentity},
     use_app_store,
+    wiring::PcbWiringResolution,
 };
 use boardstudio_web_ui_shared::{
+    panels::WorkspacePanelSettings,
     pcb_wiring::SharedPcbWiring,
     stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
-        stage_separator, stage_view_shelf, use_stage_toolbar_state,
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_separator,
+        stage_view_shelf, use_stage_toolbar_state,
     },
     workbench_actions::{WorkbenchActions, design_consumer_view_mode_handler},
 };
@@ -93,10 +95,12 @@ pub fn ExportObjects(
 }
 
 /// Unified trigger-row + second-row shelf toolbar for the PCB workspace
-/// (`Select > | Wiring > | Layers > | View >`).
+/// (`Select > | Wiring > | Layers > | View >`). Align/Transform/Snap remain
+/// intentionally owned by the Layout workspace per the OpenDesign PCB toolbar.
 pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
     let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
+    let panels = use_context::<WorkspacePanelSettings>();
     let wiring = try_use_context::<SharedPcbWiring>();
     let assembly_3d = use_context::<Assembly3dMode>().0;
     let bundle = use_context::<LayoutRuntimeHandle>().current();
@@ -118,82 +122,31 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
         layout_owner.clone(),
         assembly_3d,
     );
-    let mut selection_kind_signal = layout_state.selection_kind();
-    let on_selection_kind = use_callback({
-        let runtime = store.runtime();
-        let adapter = adapter.clone();
-        let tree_cell_anchor = bundle.tree_cell_anchor.clone();
-        let owner = layout_owner.clone();
-        move |kind: crate::objects::LayoutSelectionKind| {
-            selection_kind_signal.set(kind);
-            let Some(scope) = owner.scope.as_ref() else {
-                tree_cell_anchor.borrow_mut().take();
-                return;
-            };
-            let model = runtime.model();
-            let Some(selected) = adapter
-                .selected_context
-                .read()
-                .clone()
-                .filter(|selected| selected.scope == *scope)
-            else {
-                tree_cell_anchor.borrow_mut().take();
-                return;
-            };
-            if !boardstudio_web_ui_model::selection::context_is_current(
-                &model,
-                scope,
-                &selected.context,
-            ) {
-                tree_cell_anchor.borrow_mut().take();
-                return;
-            }
-            let retained = boardstudio_web_ui_model::tree::tree_cell_anchor_for_owner(
-                &tree_cell_anchor,
-                &owner,
-            );
-            let Some(projection) = crate::objects::context_for_selection_kind(
-                &model,
-                &selected.context,
-                kind,
-                retained.as_ref(),
-            ) else {
-                return;
-            };
-            if !boardstudio_web_ui_model::selection::context_is_current(
-                &model,
-                scope,
-                &projection.context,
-            ) {
-                return;
-            }
-            boardstudio_web_ui_model::tree::update_tree_cell_anchor(
-                &tree_cell_anchor,
-                &owner,
-                &model,
-                Some(&projection.context),
-            );
-            submit_context(
-                &runtime,
-                &adapter,
-                objects::TreeSelectRequest {
-                    scope: scope.clone(),
-                    context: projection.context,
-                    mode: boardstudio_application::SelectionMode::Replace,
-                    outline_action: None,
-                }
-                .into(),
-            );
-        }
-    });
+    let selection_kind_signal = layout_state.selection_kind();
+    let on_selection_kind = use_selection_kind_handler(
+        store,
+        &adapter,
+        &panels,
+        layout_state,
+        bundle.tree_cell_anchor.clone(),
+        &layout_owner,
+        Workspace::Pcb,
+    );
     let on_set_wiring_mode = use_callback({
         let runtime = store.runtime();
-        let board_id = scope.as_ref().map(|s| s.board_id.clone());
+        let workspace = store.workspace;
+        let instance_selection = store.instance_selection;
+        let owner = layout_owner.clone();
         move |mode: ElectricalMode| {
-            let Some(board_id) = board_id.clone() else {
+            if !workspace_owner_is_current(&runtime, workspace, &owner, Workspace::Pcb)
+                || !instance_selection.is_current(&runtime.model())
+            {
+                return;
+            }
+            let Some(board_id) = owner.scope.as_ref().map(|s| s.board_id.clone()) else {
                 return;
             };
-            let _ = runtime.commit(
+            if let Err(message) = runtime.commit(
                 "pcb-wiring-mode",
                 EditResolver::new("pcb-wiring-mode", move |accepted| {
                     if !accepted.document.boards.iter().any(|b| b.id == board_id) {
@@ -216,7 +169,9 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
                         },
                     )
                 }),
-            );
+            ) {
+                runtime.report(message);
+            }
         }
     });
 
@@ -229,6 +184,37 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
         .as_ref()
         .and_then(|hw| hw.boards.iter().find(|b| b.board_id == scope.board_id))
         .map_or(ElectricalMode::Matrix, |b| b.mode);
+    let has_controller = document
+        .boards
+        .iter()
+        .find(|b| b.id == scope.board_id)
+        .is_some_and(|board| {
+            board.part_ids.iter().any(|part_id| {
+                document
+                    .parts
+                    .iter()
+                    .find(|part| part.id == *part_id)
+                    .and_then(|part| {
+                        document
+                            .definitions
+                            .iter()
+                            .find(|d| d.id == part.definition_id)
+                    })
+                    .is_some_and(|def| {
+                        matches!(&def.kind, PartKind::Controller)
+                            || def
+                                .generator
+                                .as_ref()
+                                .is_some_and(|g| g.source.contains("/mcu_"))
+                    })
+            })
+        });
+    let wiring_resolution = wiring
+        .as_ref()
+        .map(|w| w.current_resolution(&store.runtime(), true))
+        .unwrap_or(PcbWiringResolution::Idle);
+    let wiring_pending = matches!(wiring_resolution, PcbWiringResolution::Pending { .. });
+    let wiring_plan_ready = matches!(wiring_resolution, PcbWiringResolution::Current { .. });
     let selection_kind = selection_kind_signal();
     let is_3d = assembly_3d();
     let hidden_layers = (store.layers.hidden)();
@@ -241,6 +227,7 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
                     r#type: "button",
                     class: "layout-toolbar-control",
                     aria_label: "Auto-resolve wiring",
+                    disabled: wiring_pending || !has_controller,
                     onclick: move |_| wiring.on_resolve.call(()),
                     svg {
                         class: "size-3.5 shrink-0 fill-none stroke-current stroke-[1.6] [stroke-linecap:round] [stroke-linejoin:round]",
@@ -251,50 +238,62 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
                         path { d: "M21 12a9 9 0 0 1-15 6.7L3 16" }
                         path { d: "M3 21v-5h5" }
                     }
-                    span { "Auto-resolve" }
+                    span { if wiring_pending { "Resolving…" } else { "Auto-resolve" } }
                 }
                 {stage_separator()}
             }
-            {stage_choice_shelf(
-                "Wiring mode",
-                current_mode,
-                &[
+            div { class: "layout-toolbar-controls", role: "group", aria_label: "Wiring mode",
+                for (label, mode) in [
                     ("Matrix", ElectricalMode::Matrix),
                     ("Direct", ElectricalMode::Direct),
-                ],
-                on_set_wiring_mode,
-            )}
+                ] {
+                    button {
+                        key: "{label}",
+                        r#type: "button",
+                        class: "layout-toolbar-control",
+                        aria_label: label,
+                        aria_pressed: current_mode == mode,
+                        disabled: !wiring_plan_ready,
+                        onclick: move |_| on_set_wiring_mode.call(mode),
+                        "{label}"
+                    }
+                }
+            }
         },
         Some("layers") => {
-            let mut hidden_signal = store.layers.hidden;
-            rsx! {
-                div { class: "layout-toolbar-controls", role: "group", aria_label: "PCB layer visibility",
-                    for (id, label) in [
-                        ("F.Cu", "F.Cu"),
-                        ("B.Cu", "B.Cu"),
-                        ("Edge.Cuts", "Edge.Cuts"),
-                        ("Pads", "Pads"),
-                        ("Holes", "Drills"),
-                        ("Courtyards", "Courtyard"),
-                        ("References", "SilkS"),
-                    ] {
-                        {
-                            let shown = !hidden_layers.contains(id);
-                            rsx! {
-                                button {
-                                    key: "{id}",
-                                    r#type: "button",
-                                    class: "layout-toolbar-control",
-                                    aria_label: "Toggle {label} layer",
-                                    aria_pressed: shown,
-                                    onclick: move |_| {
-                                        let mut next = hidden_signal.peek().clone();
-                                        if !next.insert(id.to_owned()) {
-                                            next.remove(id);
-                                        }
-                                        hidden_signal.set(next);
-                                    },
-                                    "{label}"
+            if is_3d {
+                rsx! { span { class: "layout-toolbar-note", "Switch to 2D to toggle PCB layers." } }
+            } else {
+                let mut hidden_signal = store.layers.hidden;
+                rsx! {
+                    div { class: "layout-toolbar-controls", role: "group", aria_label: "PCB layer visibility",
+                        for (id, label) in [
+                            ("F.Cu", "F.Cu"),
+                            ("B.Cu", "B.Cu"),
+                            ("Edge.Cuts", "Edge.Cuts"),
+                            ("Pads", "Pads"),
+                            ("Holes", "Holes"),
+                            ("Courtyards", "Courtyards"),
+                            ("References", "References"),
+                        ] {
+                            {
+                                let shown = !hidden_layers.contains(id);
+                                rsx! {
+                                    button {
+                                        key: "{id}",
+                                        r#type: "button",
+                                        class: "layout-toolbar-control",
+                                        aria_label: "Toggle {label} layer",
+                                        aria_pressed: shown,
+                                        onclick: move |_| {
+                                            let mut next = hidden_signal.peek().clone();
+                                            if !next.insert(id.to_owned()) {
+                                                next.remove(id);
+                                            }
+                                            hidden_signal.set(next);
+                                        },
+                                        "{label}"
+                                    }
                                 }
                             }
                         }

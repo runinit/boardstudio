@@ -35,7 +35,6 @@ const COPIES: &[(&str, &str)] = &[
     ("tabs", include_str!("tabs.rs")),
     ("toast", include_str!("toast.rs")),
     ("toggle_group", include_str!("toggle_group.rs")),
-    ("toolbar", include_str!("toolbar.rs")),
     ("tooltip", include_str!("tooltip.rs")),
 ];
 

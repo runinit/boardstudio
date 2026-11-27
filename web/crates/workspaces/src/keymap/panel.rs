@@ -65,7 +65,7 @@ pub fn KeymapNavigation(
                         span { "Add layer" }
                     }
                 }
-                div { class: "grid gap-0.5", role: "list", aria_label: "Layer list",
+                div { class: "grid gap-0.5", role: "group", aria_label: "Layer list",
                     for (index, layer) in view.layers.iter().enumerate() {
                         {
                             let id = layer.id.to_string();

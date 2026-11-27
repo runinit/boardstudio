@@ -26,10 +26,10 @@ pub fn SelectedDefinition(entry: Option<CatalogEntry>) -> Element {
                 badge: category,
             }
             div { class: "flex flex-col",
-                KeyValueRow { label: "Definition ID".to_owned(), value: definition.id.clone() }
+                KeyValueRow { label: "Definition ID".to_owned(), value: definition.id.clone(), wrap: true }
                 KeyValueRow { label: "Catalogue source".to_owned(), value: source_name.to_owned() }
                 if let Some(source_detail) = source_detail {
-                    KeyValueRow { label: "Source detail".to_owned(), value: source_detail }
+                    KeyValueRow { label: "Source detail".to_owned(), value: source_detail, wrap: true }
                 }
                 KeyValueRow { label: "Pads".to_owned(), value: definition.pads.len().to_string() }
                 if let Some((width, height)) = envelope {

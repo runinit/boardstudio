@@ -411,6 +411,7 @@ pub fn SelectFieldView(
     #[props(into, optional)] id: Option<String>,
     #[props(into, optional)] aria_label: Option<String>,
     #[props(default)] disabled: bool,
+    #[props(default)] hide_label: bool,
     on_select_index: EventHandler<usize>,
 ) -> Element {
     let id =
@@ -434,7 +435,8 @@ pub fn SelectFieldView(
     rsx! {
         Field { class: "gap-1.5 min-w-0", disabled,
             if long {
-                Label { class: "flex-col items-stretch gap-2 w-full", "{label}"
+                Label { class: "flex-col items-stretch gap-2 w-full",
+                    if hide_label { span { class: "sr-only", "{label}" } } else { "{label}" }
                     Combobox {
                         id, class: COMBO_CLS, aria_label: name.clone(), list_aria_label: name,
                         placeholder: placeholder.unwrap_or_default(), value: Some(current.into()), disabled,
@@ -445,7 +447,7 @@ pub fn SelectFieldView(
                     }
                 }
             } else {
-                FieldLabel { html_for: id.clone(), "{label}" }
+                FieldLabel { html_for: id.clone(), class: if hide_label { "sr-only" } else { "" }, "{label}" }
                 Select {
                     id, class: SELECT_CLS, aria_label: name, value: Some(current.into()), disabled,
                     on_value_change: decode,
@@ -476,6 +478,7 @@ pub fn SelectField<T: Clone + PartialEq + 'static>(
     #[props(into, optional)] id: Option<String>,
     #[props(into, optional)] aria_label: Option<String>,
     #[props(default)] disabled: bool,
+    #[props(default)] hide_label: bool,
     on_commit: EventHandler<T>,
 ) -> Element {
     let selected_index = options
@@ -491,6 +494,7 @@ pub fn SelectField<T: Clone + PartialEq + 'static>(
         id,
         aria_label,
         disabled,
+        hide_label,
         on_select_index: EventHandler::new(move |index: usize| {
             if let Some(next) = values.get(index).cloned() {
                 on_commit.call(next);
