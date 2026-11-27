@@ -47,6 +47,7 @@ pub(crate) fn ViewerChrome(
     select_layer: EventHandler<String>,
     change_display: EventHandler<CaseDisplay>,
     #[props(default)] hide_inline_toolbar: bool,
+    #[props(default)] stage_overlay: Option<Element>,
     children: Element,
 ) -> Element {
     let edit_groups = overlay
@@ -197,6 +198,7 @@ pub(crate) fn ViewerChrome(
                     div { class: "pointer-events-none absolute bottom-14 left-3 z-[2] max-w-[min(70%,320px)] overflow-hidden truncate rounded-sm border border-border bg-card px-[9px] py-[7px] font-mono text-sm leading-[1.45] text-foreground", "aria-hidden": "true", "{reference}" }
                 }
                 {children}
+                {stage_overlay}
                 if let Some(message) = overlay.gesture_message.as_deref() {
                     p { class: "pointer-events-none absolute top-14 left-3 z-[3] m-0 max-w-[calc(100%-24px)] rounded-sm border border-border bg-card px-2 py-1.5 text-foreground", role: "status", "aria-label": "Case edit guidance", "{message}" }
                 }

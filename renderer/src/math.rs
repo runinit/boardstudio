@@ -99,6 +99,74 @@ pub(crate) fn handle_pose(at: [f32; 3], tangent: [f32; 2], normal: [f32; 2]) -> 
     )
 }
 
+/// Project one world-space 3D point into top-left origin viewport pixels `[x, y, visible]`.
+///
+/// `visible` is `1.0` when the point lies in front of the camera (`w > 1e-6` and NDC `z`
+/// within the `[-1.0, 1.0]` clip range) and all coordinates are finite; otherwise `[0.0, 0.0, 0.0]`.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn project_point(
+    view_projection: Mat4,
+    viewport_width: f32,
+    viewport_height: f32,
+    point: [f32; 3],
+) -> [f32; 3] {
+    if !viewport_width.is_finite()
+        || !viewport_height.is_finite()
+        || viewport_width <= 0.0
+        || viewport_height <= 0.0
+        || !point.iter().all(|v| v.is_finite())
+    {
+        return [0.0, 0.0, 0.0];
+    }
+    let clip = view_projection * Vec4::new(point[0], point[1], point[2], 1.0);
+    if !clip.x.is_finite()
+        || !clip.y.is_finite()
+        || !clip.z.is_finite()
+        || !clip.w.is_finite()
+        || clip.w <= 1e-6
+    {
+        return [0.0, 0.0, 0.0];
+    }
+    let inv_w = 1.0 / clip.w;
+    let ndc_x = clip.x * inv_w;
+    let ndc_y = clip.y * inv_w;
+    let ndc_z = clip.z * inv_w;
+    if !ndc_x.is_finite()
+        || !ndc_y.is_finite()
+        || !ndc_z.is_finite()
+        || !(-1.0 - 1e-5..=1.0 + 1e-5).contains(&ndc_z)
+    {
+        return [0.0, 0.0, 0.0];
+    }
+    let x = (ndc_x * 0.5 + 0.5) * viewport_width;
+    let y = (0.5 - ndc_y * 0.5) * viewport_height;
+    if !x.is_finite() || !y.is_finite() {
+        return [0.0, 0.0, 0.0];
+    }
+    [x, y, 1.0]
+}
+
+/// Project packed `[x0, y0, z0, ...]` world points into packed `[x0_px, y0_px, vis0, ...]`.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn project_points_with_matrix(
+    view_projection: Mat4,
+    viewport_width: f32,
+    viewport_height: f32,
+    coords: &[f32],
+) -> Vec<f32> {
+    let mut out = Vec::with_capacity((coords.len() / 3) * 3);
+    for chunk in coords.chunks_exact(3) {
+        let projected = project_point(
+            view_projection,
+            viewport_width,
+            viewport_height,
+            [chunk[0], chunk[1], chunk[2]],
+        );
+        out.extend_from_slice(&projected);
+    }
+    out
+}
+
 #[cfg(test)]
 mod handle_tests {
     use super::*;
@@ -119,5 +187,101 @@ mod handle_tests {
         let singular = Mat4::from_nonuniform_scale(0.0, 1.0, 1.0);
         assert!(singular.invert().is_none());
         assert_eq!(transform_point(singular, [2.0, 3.0, 4.0]), [0.0, 3.0, 4.0]);
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    use three_d::{Camera, Viewport, Zero};
+
+    fn test_camera() -> Camera {
+        Camera::new_perspective(
+            Viewport::new_at_origo(800, 600),
+            Vec3::new(0.0, 0.0, 100.0),
+            Vec3::zero(),
+            Vec3::new(0.0, 1.0, 0.0),
+            three_d::degrees(34.0),
+            1.0,
+            500.0,
+        )
+    }
+
+    #[test]
+    fn projects_centered_and_offcenter_points_with_top_left_y_inversion() {
+        let camera = test_camera();
+        let vp = camera.projection() * camera.view();
+
+        let center = project_point(vp, 800.0, 600.0, [0.0, 0.0, 0.0]);
+        assert_eq!(center[2], 1.0);
+        assert!((center[0] - 400.0).abs() < 1e-3);
+        assert!((center[1] - 300.0).abs() < 1e-3);
+
+        // Positive world Y is up in camera space, so top-left CSS Y must be smaller (< 300).
+        // Positive world X is right, so CSS X must be larger (> 400).
+        let upper_right = project_point(vp, 800.0, 600.0, [10.0, 10.0, 0.0]);
+        assert_eq!(upper_right[2], 1.0);
+        assert!(upper_right[0] > 400.0);
+        assert!(upper_right[1] < 300.0);
+
+        let lower_left = project_point(vp, 800.0, 600.0, [-10.0, -10.0, 0.0]);
+        assert_eq!(lower_left[2], 1.0);
+        assert!(lower_left[0] < 400.0);
+        assert!(lower_left[1] > 300.0);
+    }
+
+    #[test]
+    fn hides_behind_camera_near_clipped_degenerate_and_non_finite_points() {
+        let camera = test_camera();
+        let vp = camera.projection() * camera.view();
+
+        // Behind the camera (eye at z=100 looking toward z=0).
+        let behind = project_point(vp, 800.0, 600.0, [0.0, 0.0, 150.0]);
+        assert_eq!(behind, [0.0, 0.0, 0.0]);
+
+        // At the camera eye plane (w == 0).
+        let at_eye = project_point(vp, 800.0, 600.0, [0.0, 0.0, 100.0]);
+        assert_eq!(at_eye, [0.0, 0.0, 0.0]);
+
+        // Between eye and near plane (near = 1.0 -> z_world = 99.5 is in front of near).
+        let in_front_of_near = project_point(vp, 800.0, 600.0, [0.0, 0.0, 99.5]);
+        assert_eq!(in_front_of_near, [0.0, 0.0, 0.0]);
+
+        // Exactly on the near plane (z_world = 99.0).
+        let on_near = project_point(vp, 800.0, 600.0, [0.0, 0.0, 99.0]);
+        assert_eq!(on_near[2], 1.0);
+        assert!((on_near[0] - 400.0).abs() < 1e-2);
+        assert!((on_near[1] - 300.0).abs() < 1e-2);
+
+        // Non-finite inputs and degenerate viewport.
+        assert_eq!(
+            project_point(vp, 800.0, 600.0, [f32::NAN, 0.0, 0.0]),
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            project_point(vp, 800.0, 600.0, [f32::INFINITY, 0.0, 0.0]),
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            project_point(vp, 0.0, 600.0, [0.0, 0.0, 0.0]),
+            [0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            project_point(Mat4::zero(), 800.0, 600.0, [0.0, 0.0, 0.0]),
+            [0.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn projects_packed_coordinate_triplets() {
+        let camera = test_camera();
+        let vp = camera.projection() * camera.view();
+        let packed =
+            project_points_with_matrix(vp, 400.0, 300.0, &[0.0, 0.0, 0.0, 0.0, 0.0, 200.0, 1.0]);
+        assert_eq!(packed.len(), 6);
+        assert!((packed[0] - 200.0).abs() < 1e-3);
+        assert!((packed[1] - 150.0).abs() < 1e-3);
+        assert_eq!(packed[2], 1.0);
+        assert_eq!(&packed[3..6], &[0.0, 0.0, 0.0]);
     }
 }

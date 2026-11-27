@@ -11,7 +11,7 @@ use crate::ui::{
 };
 use crate::viewport_3d::{
     ScopedDisplayChange, ScopedViewerSignal, ViewerFocusRequest, ViewerSignalKind, Viewport3D,
-    ViewportSource,
+    Viewport3dControlBridge, ViewportSource,
     sources::{use_keycaps_cad_preview, use_layout_preview_source},
 };
 use boardstudio_application::{Scope, SelectionMode, SnapshotToken};
@@ -105,6 +105,12 @@ pub fn AssemblyViewer3d(
     #[props(default)] keycaps_fit: Option<KeycapsFitState>,
     #[props(default)] focused_finding: Option<FocusedFinding>,
     #[props(default)] on_mounted_module_pick: Option<EventHandler<String>>,
+    #[props(default)] on_part_pick: Option<EventHandler<String>>,
+    #[props(default)] on_part_hover: Option<EventHandler<Option<String>>>,
+    #[props(default)] on_empty_click: Option<EventHandler<()>>,
+    #[props(default)] overlay: Option<Element>,
+    #[props(default)] hide_inline_toolbar: bool,
+    #[props(default)] bridge: Option<Viewport3dControlBridge>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let selection = use_context::<SelectionAdapter>();
@@ -149,6 +155,39 @@ pub fn AssemblyViewer3d(
             {
                 return;
             }
+            let resolve_part_id = |accepted: &boardstudio_application::AcceptedSnapshot,
+                                   reference: &str|
+             -> Option<String> {
+                let body_ids = keycaps_preview
+                    .as_ref()
+                    .map(|keycaps| {
+                        keycaps
+                            .bodies
+                            .iter()
+                            .map(|body| body.id.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let pick_source = keycaps_preview
+                    .as_ref()
+                    .zip(rendered_keycaps_generation)
+                    .map(|(keycaps, rendered_generation)| LayoutKeycapPickSource {
+                        scope: &keycaps.scope,
+                        snapshot_token: keycaps.token,
+                        revision: keycaps.revision,
+                        generation: keycaps.generation,
+                        rendered_generation,
+                        specs: &keycaps.specs,
+                        body_ids: &body_ids,
+                    });
+                preview.part_for_current_pick(
+                    accepted,
+                    &preview.owner.scope,
+                    preview.owner.source_generation,
+                    reference,
+                    pick_source.as_ref(),
+                )
+            };
             match event.kind {
                 ViewerSignalKind::Picked(reference) => {
                     let model = runtime.model();
@@ -187,44 +226,42 @@ pub fn AssemblyViewer3d(
                         }
                         return;
                     }
-                    let part_id = {
-                        let body_ids = keycaps_preview
-                            .as_ref()
-                            .map(|keycaps| {
-                                keycaps
-                                    .bodies
-                                    .iter()
-                                    .map(|body| body.id.clone())
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default();
-                        let pick_source = keycaps_preview
-                            .as_ref()
-                            .zip(rendered_keycaps_generation)
-                            .map(|(keycaps, rendered_generation)| LayoutKeycapPickSource {
-                                scope: &keycaps.scope,
-                                snapshot_token: keycaps.token,
-                                revision: keycaps.revision,
-                                generation: keycaps.generation,
-                                rendered_generation,
-                                specs: &keycaps.specs,
-                                body_ids: &body_ids,
-                            });
-                        preview.part_for_current_pick(
-                            accepted,
-                            &preview.owner.scope,
-                            preview.owner.source_generation,
-                            &reference,
-                            pick_source.as_ref(),
-                        )
-                    };
-                    let Some(part_id) = part_id else {
+                    let Some(part_id) = resolve_part_id(accepted, &reference) else {
+                        if let Some(on_empty) = on_empty_click {
+                            on_empty.call(());
+                        }
                         return;
                     };
+                    if let Some(on_pick) = on_part_pick {
+                        on_pick.call(part_id);
+                        return;
+                    }
                     let Some(context) = context_for_part(&model, &part_id) else {
                         return;
                     };
                     submit(context);
+                }
+                ViewerSignalKind::Hovered(reference) => {
+                    let Some(on_hover) = on_part_hover else {
+                        return;
+                    };
+                    let model = runtime.model();
+                    if model.active_board_id != preview.owner.scope.board_id
+                        || model.active_instance_id != preview.owner.scope.instance_id
+                    {
+                        on_hover.call(None);
+                        return;
+                    }
+                    let part_id = reference.as_deref().and_then(|reference| {
+                        let accepted = model.accepted.as_ref()?;
+                        resolve_part_id(accepted, reference)
+                    });
+                    on_hover.call(part_id);
+                }
+                ViewerSignalKind::EmptyClicked => {
+                    if let Some(on_empty) = on_empty_click {
+                        on_empty.call(());
+                    }
                 }
                 ViewerSignalKind::Failed(message) => runtime.report(message),
                 _ => {}
@@ -336,6 +373,10 @@ pub fn AssemblyViewer3d(
                 on_signal,
                 on_display_change,
                 focus_request,
+                hide_inline_toolbar,
+                enable_hover: on_part_hover.is_some(),
+                bridge,
+                overlay,
             }
         }
     }

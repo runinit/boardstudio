@@ -2,7 +2,7 @@
 //!
 //! Mounting always fails (there is no WebGL without a browser); the query
 //! methods return inert defaults so natively compiled viewport code links.
-use super::{SceneMeshBuffers, Status};
+use super::{ProjectedPoint, SceneMeshBuffers, Status};
 
 /// Inert renderer module handle; [`renderer_module`] always fails natively.
 pub struct RendererModule;
@@ -91,6 +91,21 @@ impl RendererPageHost {
         _z: f32,
     ) -> Result<Option<[f32; 3]>, String> {
         Ok(None)
+    }
+
+    pub fn project_points(&self, points: &[[f32; 3]]) -> Result<Vec<ProjectedPoint>, String> {
+        Ok(vec![
+            ProjectedPoint {
+                x: 0.0,
+                y: 0.0,
+                visible: false,
+            };
+            points.len()
+        ])
+    }
+
+    pub fn canvas_css_size(&self) -> (f64, f64) {
+        (0.0, 0.0)
     }
 
     pub fn dispose(&self) -> Result<(), String> {

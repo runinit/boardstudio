@@ -14,6 +14,9 @@ pub(super) struct ViewportInteraction {
     pub handle_projection: Option<CaseHandleProjection>,
     pub on_signal: EventHandler<ScopedViewerSignal>,
     pub status: Signal<String>,
+    pub bridge: Option<Viewport3dControlBridge>,
+    pub enable_hover: bool,
+    pub last_hovered: Rc<RefCell<Option<String>>>,
 }
 
 impl ViewportInteraction {
@@ -77,6 +80,48 @@ impl ViewportInteraction {
 
     pub(super) fn cancel_capture(&self) {
         release_capture(&self.pointer, &self.canvas);
+    }
+
+    fn bump_camera_revision(&self) {
+        if let Some(bridge) = &self.bridge {
+            bridge.bump_camera_revision();
+        }
+    }
+
+    fn update_hover(&self, next: Option<String>) {
+        let mut hovered = self.last_hovered.borrow_mut();
+        if *hovered != next {
+            *hovered = next.clone();
+            drop(hovered);
+            self.emit(ViewerSignalKind::Hovered(next));
+        }
+    }
+
+    pub fn pointer_leave(&self, _event: &PointerEvent) {
+        if self.enable_hover && self.current() {
+            self.update_hover(None);
+        }
+    }
+
+    pub fn pointer_move(&self, event: &PointerEvent) {
+        if !self.current() {
+            return;
+        }
+        if self.pointer.borrow().is_some() {
+            self.drag(event);
+            return;
+        }
+        if !self.enable_hover || !self.can_select() {
+            return;
+        }
+        let Some(host) = self.host.borrow().as_ref().cloned() else {
+            return;
+        };
+        let (x, y) = pointer_point(event);
+        match host.pick_at_client(x, y) {
+            Ok(id) => self.update_hover(id.filter(|id| !id.is_empty())),
+            Err(_) => self.update_hover(None),
+        }
     }
 
     pub fn down(&self, event: &PointerEvent) {
@@ -156,6 +201,8 @@ impl ViewportInteraction {
                 *moved |= crossed_drag_threshold(*start, point);
                 if let Err(error) = host.orbit(point.0 - last.0, point.1 - last.1) {
                     self.fail(error);
+                } else {
+                    self.bump_camera_revision();
                 }
                 *last = point;
             }
@@ -197,6 +244,13 @@ impl ViewportInteraction {
                     let _ = host.focus_objects(&[]);
                 }
                 self.emit(ViewerSignalKind::Picked(id));
+            }
+            PointerGesture::Orbit {
+                moved: false,
+                picked: None,
+                ..
+            } if phase == HandleGesturePhase::End => {
+                self.emit(ViewerSignalKind::EmptyClicked);
             }
             PointerGesture::Handle { id, z, .. } => {
                 let (x, y) = pointer_point(event);
@@ -242,10 +296,11 @@ impl ViewportInteraction {
             dioxus::html::geometry::WheelDelta::Lines(delta) => delta.y,
             dioxus::html::geometry::WheelDelta::Pages(delta) => delta.y,
         };
-        if let Some(host) = self.host.borrow().as_ref().cloned()
-            && let Err(error) = host.zoom(wheel_zoom(delta_y))
-        {
-            self.fail(error);
+        if let Some(host) = self.host.borrow().as_ref().cloned() {
+            match host.zoom(wheel_zoom(delta_y)) {
+                Ok(()) => self.bump_camera_revision(),
+                Err(error) => self.fail(error),
+            }
         }
     }
 }

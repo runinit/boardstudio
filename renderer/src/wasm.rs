@@ -776,6 +776,20 @@ impl Renderer {
         Float32Array::from([p.x, p.y, p.z].as_slice())
     }
 
+    /// Project flat `[x0, y0, z0, ...]` world-mm points into canvas-local device pixels
+    /// `[x0_px, y0_px, vis0, ...]`.
+    #[wasm_bindgen(js_name = projectPoints)]
+    pub fn project_points(&self, coords: &[f32]) -> Float32Array {
+        let view_projection = self.camera.projection() * self.camera.view();
+        let projected = crate::math::project_points_with_matrix(
+            view_projection,
+            self.width as f32,
+            self.height as f32,
+            coords,
+        );
+        Float32Array::from(projected.as_slice())
+    }
+
     #[wasm_bindgen(js_name = pick)]
     pub fn pick(&self, x: f32, y: f32) -> Option<String> {
         let section = (self.state.view == "section").then(|| self.section_equation().0);
