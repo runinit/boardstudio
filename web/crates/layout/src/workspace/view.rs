@@ -349,7 +349,6 @@ fn LayoutWorkspaceBody(
                 anchor: anchor_status,
                 view_mode: Some(assembly_3d),
                 on_view_mode: Some(ctx.on_view_mode),
-                zoom_percent: model.camera.zoom * 100.0,
             }
         }
     } else {

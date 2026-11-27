@@ -235,6 +235,25 @@ pub const fn resolve_dock_camera_source(
     }
 }
 
+/// Center control between Zoom out/in: the live 2D percentage readout, or a
+/// compact reset-view button in 3D mode where no 2D camera percentage exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockZoomControl {
+    Readout2D,
+    Reset3D,
+}
+
+/// Select the zoom-center control: the 3D bridge replaces the frozen 2D
+/// percentage with a reset-view button.
+#[must_use]
+pub const fn dock_zoom_control(using_3d_bridge: bool) -> DockZoomControl {
+    if using_3d_bridge {
+        DockZoomControl::Reset3D
+    } else {
+        DockZoomControl::Readout2D
+    }
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct CanvasBottomDockProps {
     /// Error/warning counts driving the severity dot + summary.
@@ -316,6 +335,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
     );
     let using_3d_bridge = matches!(camera_source, DockCameraSource::Bridge3D { .. });
     let bridge_active = matches!(camera_source, DockCameraSource::Bridge3D { active: true });
+    let zoom_control = dock_zoom_control(using_3d_bridge);
     let on_zoom_out = props.on_zoom_out.or_else(|| {
         using_3d_bridge.then(|| {
             let bridge = bridge_3d.clone();
@@ -433,6 +453,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                     if show_switch {
                         ToggleGroup {
                             aria_label: "View mode",
+                            class: "view-seg",
                             pressed: Some(if view_3d { [1].into_iter().collect() } else { [0].into_iter().collect() }),
                             on_pressed_change: move |next: HashSet<usize>| {
                                 if let Some(handler) = &on_view_mode {
@@ -462,7 +483,20 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                                 "−"
                             }
                         }
-                        if !using_3d_bridge {
+                        if zoom_control == DockZoomControl::Reset3D {
+                            if let Some(fit_board) = on_fit_board {
+                                button {
+                                    class: "dock-ctrl dock-zoom-reset",
+                                    r#type: "button",
+                                    aria_label: "Reset 3D view",
+                                    title: "Reset 3D view",
+                                    disabled: zoom_disabled,
+                                    onkeydown: crate::keyboard::stop_space_pan,
+                                    onclick: move |_| fit_board.call(()),
+                                    "Reset"
+                                }
+                            }
+                        } else {
                             if let Some(zoom_reset) = props.on_zoom_reset {
                                 button {
                                     class: "dock-ctrl dock-zoom-reset",
@@ -648,5 +682,23 @@ mod dock_tests {
             resolve_dock_camera_source(Some(true), false, None),
             DockCameraSource::None
         );
+    }
+
+    #[test]
+    fn zoom_center_control_selects_readout_2d_or_reset_3d() {
+        assert_eq!(dock_zoom_control(false), DockZoomControl::Readout2D);
+        assert_eq!(dock_zoom_control(true), DockZoomControl::Reset3D);
+        let source_2d = resolve_dock_camera_source(Some(false), true, Some(true));
+        assert_eq!(
+            dock_zoom_control(matches!(source_2d, DockCameraSource::Bridge3D { .. })),
+            DockZoomControl::Readout2D
+        );
+        for active in [false, true] {
+            let source_3d = resolve_dock_camera_source(Some(true), false, Some(active));
+            assert_eq!(
+                dock_zoom_control(matches!(source_3d, DockCameraSource::Bridge3D { .. })),
+                DockZoomControl::Reset3D
+            );
+        }
     }
 }

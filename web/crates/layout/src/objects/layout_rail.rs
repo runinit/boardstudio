@@ -1143,6 +1143,13 @@ pub fn LayoutRailOverlay(
     }
 }
 
+/// Flip the live drag value readout below the rail when the clamped rail top
+/// sits near the stage top edge so it never clips.
+#[must_use]
+pub(super) const fn rail_value_below(rail_top: f64) -> bool {
+    rail_top < 36.0
+}
+
 fn projected_handle_rail(
     view: &RailView,
     tokens: Vec<Token>,
@@ -1171,6 +1178,7 @@ fn projected_handle_rail(
     );
     let offscreen = placement.is_none();
     let (x, y, opens_left, room) = placement.unwrap_or_default();
+    let value_below = rail_value_below(y);
     let class = if opens_left {
         "handle-rail opens-left"
     } else {
@@ -1189,6 +1197,7 @@ fn projected_handle_rail(
             id: "handleRail",
             class,
             "data-offscreen": offscreen.then_some("true"),
+            "data-value-below": value_below.then_some("true"),
             hidden: offscreen,
             inert: (offscreen).then_some(""),
             style: "left:{x}px;top:{y}px;--rail-room:{room}px",
@@ -1395,5 +1404,18 @@ fn origin_handle(rail_view: &RailView, origin: Vec2, px: f64) -> Element {
             path { d: "M-6 0h12M0 -6v12", style: "{stroke}" }
             title { "Move splay origin" }
         }
+    }
+}
+
+#[cfg(test)]
+mod rail_value_tests {
+    use super::rail_value_below;
+
+    #[test]
+    fn value_readout_flips_below_near_top_edge() {
+        assert!(rail_value_below(8.0));
+        assert!(rail_value_below(35.9));
+        assert!(!rail_value_below(36.0));
+        assert!(!rail_value_below(120.0));
     }
 }
