@@ -220,6 +220,7 @@ pub fn clear_warm_projection_cache() {
     WARM_PROJECTION_CACHE.with(|slot| {
         slot.borrow_mut().take();
     });
+    super::assembly_viewer::warm_canonical().borrow_mut().take();
 }
 
 /// The cached payload for `key`, or a fresh `project` result (cached under a
@@ -267,7 +268,7 @@ impl PartialEq for RendererSceneProjection {
 #[component]
 pub fn Viewport3D(
     source: ViewportSource,
-    keycaps_preview: Option<KeycapsCadPreview>,
+    keycaps_preview: Option<Rc<KeycapsCadPreview>>,
     model_rows: Option<ModelDeliveryRows>,
     #[props(default = "pcb".to_owned())] selected_layer: String,
     display: CaseDisplay,
@@ -315,7 +316,7 @@ pub fn Viewport3D(
     };
     let matching_preview = view.preview;
     let matching_model_rows = view.model_rows;
-    let inputs = view.projection_inputs(keycaps_preview.as_ref(), &theme);
+    let inputs = view.projection_inputs(keycaps_preview.as_deref(), &theme);
     let handle_projection = case
         .and_then(|case| case.handle_source.clone())
         .filter(|accepted| {
@@ -346,7 +347,7 @@ pub fn Viewport3D(
             view.identity,
             &theme,
             matching_model_rows,
-            keycaps_preview.as_ref(),
+            keycaps_preview.as_deref(),
         );
         let projected = owner.next(view.identity).and_then(|identity| {
             let payload = warm_projection(key, |warm_scene_key| {
@@ -356,7 +357,7 @@ pub fn Viewport3D(
                     &theme,
                     matching_preview.map(Rc::as_ref),
                     matching_model_rows,
-                    keycaps_preview.as_ref(),
+                    keycaps_preview.as_deref(),
                     warm_scene_key,
                 )
             })?;
@@ -1489,7 +1490,21 @@ mod host_tests {
             specs: vec![],
             bodies: vec![],
         };
-        let source = ViewportSource::Layout(preview.clone(), None);
+        use crate::viewport_3d::assembly_viewer::{RetainedCanonicalScene, warm_canonical};
+        {
+            let first_mount = warm_canonical();
+            *first_mount.borrow_mut() = Some(RetainedCanonicalScene {
+                preview: preview.clone(),
+                model_rows: Some(rows.clone()),
+                keycaps: Some(Rc::new(keycaps.clone())),
+            });
+        }
+        let remounted = warm_canonical()
+            .borrow()
+            .clone()
+            .expect("remount kept the canonical scene");
+        assert!(Rc::ptr_eq(&remounted.preview, &preview));
+        let source = ViewportSource::Layout(remounted.preview.clone(), None);
         let view = source.view(Some(&rows), Workspace::Layout).unwrap();
         let owner = ViewerOwner::default();
         let identity = owner.next(view.identity).unwrap();

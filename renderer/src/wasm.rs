@@ -585,6 +585,17 @@ impl Renderer {
             .map_err(|error| JsValue::from_str(&error))?;
         let poses: std::collections::HashMap<&str, Mat4> =
             input.ids.iter().map(String::as_str).zip(poses).collect();
+        if input.board_outline.as_ref().is_some_and(|outline| {
+            outline
+                .contours
+                .iter()
+                .flat_map(|contour| &contour.points)
+                .any(|point| !point.x.is_finite() || !point.y.is_finite())
+        }) {
+            return Err(JsValue::from_str(
+                "Live preview outline coordinates must be finite",
+            ));
+        }
         match input.board_outline {
             Some(outline) => self.set_transient_board(outline)?,
             None => {

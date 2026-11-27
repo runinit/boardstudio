@@ -11,7 +11,7 @@ use std::{
 };
 
 pub struct KeycapsCadPreviewState {
-    pub preview: Option<KeycapsCadPreview>,
+    pub preview: Option<Rc<KeycapsCadPreview>>,
     pub pending: bool,
     pub error: Option<String>,
     pub retry: EventHandler<()>,
@@ -32,7 +32,7 @@ pub fn use_keycaps_cad_preview(
             runtime.cancel_keycaps_cad_preview();
         }
     });
-    let mut preview = use_signal(|| None::<KeycapsCadPreview>);
+    let mut preview = use_signal(|| None::<Rc<KeycapsCadPreview>>);
     let mut pending = use_signal(|| false);
     let mut error = use_signal(|| None::<(KeycapsPreviewInput, String)>);
     let mut sequence = use_signal(|| 0_u64);
@@ -63,7 +63,7 @@ pub fn use_keycaps_cad_preview(
                 pending.set(false);
                 match result {
                     Ok(ready) => {
-                        preview.set(Some(ready));
+                        preview.set(Some(Rc::new(ready)));
                         error.set(None);
                     }
                     Err(message) => error.set(Some((input, message))),

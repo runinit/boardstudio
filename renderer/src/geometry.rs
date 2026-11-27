@@ -254,6 +254,52 @@ fn segments_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
     ab_c * ab_d < 0.0 && cd_a * cd_b < 0.0
 }
 
+/// Keep only retained drills wholly inside the board material. Appending an
+/// exterior or overlapping hole to an even-odd path would add solid material.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn append_retained_drills<'a>(
+    contours: &mut Vec<BoardContour<'a>>,
+    drills: &'a [Vec<[f32; 2]>],
+) {
+    fn edges(ring: &[[f32; 2]]) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
+        ring.iter()
+            .copied()
+            .zip(ring.iter().copied().cycle().skip(1))
+    }
+    fn boundaries_meet(a: &[[f32; 2]], b: &[[f32; 2]]) -> bool {
+        const EDGE_TOLERANCE: f32 = 0.00001;
+        a.iter()
+            .any(|&point| polygon_near_edge(point, b, EDGE_TOLERANCE))
+            || b.iter()
+                .any(|&point| polygon_near_edge(point, a, EDGE_TOLERANCE))
+            || edges(a).any(|(p, q)| edges(b).any(|(r, s)| segments_cross(p, q, r, s)))
+    }
+    for drill in drills.iter().filter(|drill| drill.len() >= 3) {
+        let inside = contours.iter().any(|contour| {
+            !contour.hole
+                && drill
+                    .iter()
+                    .all(|&point| polygon_contains(point, contour.points))
+        });
+        if inside
+            && !contours.iter().any(|contour| {
+                boundaries_meet(drill, contour.points)
+                    || (contour.hole
+                        && (polygon_contains(drill[0], contour.points)
+                            || contour
+                                .points
+                                .first()
+                                .is_some_and(|&point| polygon_contains(point, drill))))
+            })
+        {
+            contours.push(BoardContour {
+                points: drill,
+                hole: true,
+            });
+        }
+    }
+}
+
 /// The eight corners of an axis-aligned box centered on the origin.
 pub(crate) fn box_corners(size: [f32; 3]) -> [[f32; 3]; 8] {
     let half = size.map(|value| value / 2.0);
@@ -478,6 +524,38 @@ pub(crate) fn feature_edges(mesh: &MeshData) -> Vec<[[f32; 3]; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrinking_outline_keeps_internal_drills_without_adding_solid_islands() {
+        let outer = [[0., 0.], [4., 0.], [4., 4.], [0., 4.]];
+        let drills = [
+            vec![[1., 1.], [2., 1.], [2., 2.], [1., 2.]],
+            vec![[6., 1.], [7., 1.], [7., 2.], [6., 2.]],
+            vec![[3.5, 1.], [4.5, 1.], [4.5, 2.], [3.5, 2.]],
+        ];
+        let mut contours = vec![BoardContour {
+            points: &outer,
+            hole: false,
+        }];
+        append_retained_drills(&mut contours, &drills);
+        let mesh = board_mesh(&contours, 1.6).unwrap();
+        assert!(mesh.positions.iter().all(|p| (0. ..=4.).contains(&p[0])));
+        let top_area: f32 = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|triangle| {
+                let [a, b, c] = triangle.map(|i| i as usize);
+                if [a, b, c].iter().all(|&i| mesh.normals[i][2] == 1.) {
+                    polygon_area(&[a, b, c].map(|i| [mesh.positions[i][0], mesh.positions[i][1]]))
+                } else {
+                    0.
+                }
+            })
+            .sum();
+        assert_eq!(top_area, 15.);
+    }
 
     fn triangle_dot_normal(mesh: &MeshData, t: [usize; 3]) -> f32 {
         let (a, b, c) = (

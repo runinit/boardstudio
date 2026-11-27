@@ -194,14 +194,18 @@ pub fn enabled_board_reference<'a>(
     enabled.next().is_none().then_some(reference)
 }
 
-/// A procedural mesh resolves picks to its Layout part directly: every body is
-/// keyed by part id, so a switch and its keycap prism select the same part.
+pub(super) const PROCEDURAL_KEYCAP_PREFIX: &str = "keycap-prism:";
+
+/// A procedural or retained mesh resolves picks to its exact Layout part.
 #[must_use]
 pub fn procedural_part_for_pick(
     document: &ProjectDoc,
     board_id: &str,
     reference: &str,
 ) -> Option<String> {
+    let reference = reference
+        .strip_prefix(PROCEDURAL_KEYCAP_PREFIX)
+        .unwrap_or(reference);
     let board = document.boards.iter().find(|board| board.id == board_id)?;
     document
         .parts
@@ -299,7 +303,7 @@ fn board_contours<'a>(scene: &'a SceneDelta, board_id: &str) -> Option<&'a [Cont
 
 /// Per-object rigid overrides that move the accepted canonical scene to
 /// `target_scene` (over `target_document`, resolved):
-/// - placeholders and procedural keycap prisms (`part.id`) move about their
+/// - placeholders (`part.id`) and procedural keycap prisms (`keycap-prism:<part.id>`) move about their
 ///   evaluated seat, through the board reference like their geometry;
 /// - delivered models on authored boards (`part.id`) move about their canonical
 ///   `PcbModel` seat; on imported boards the asset's models stay put (they never
@@ -345,6 +349,12 @@ pub(super) fn build_live_preview_buffers(
             }
         }
     }
+    let switch_definitions: BTreeSet<_> = target_document
+        .definitions
+        .iter()
+        .filter(|definition| definition.kind == PartKind::Switch)
+        .map(|definition| definition.id.as_str())
+        .collect();
     let mut moved = false;
     let mut ids = Vec::new();
     let mut matrices = Vec::new();
@@ -376,6 +386,16 @@ pub(super) fn build_live_preview_buffers(
             if baseline.keycap_body_ids.contains(id.as_str()) {
                 push(id, rigid_2d_delta_matrix(from, to, None));
             }
+        }
+        if switch_definitions.contains(part.definition_id.as_str())
+            && !baseline
+                .keycap_body_ids
+                .contains(format!("keycap:{}", part.id).as_str())
+        {
+            push(
+                format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id),
+                rigid_2d_delta_matrix(from, to, baseline.board_reference),
+            );
         }
         if !baseline.delivered_parts.contains(part.id.as_str()) {
             push(
@@ -598,6 +618,7 @@ const CANONICAL_MODEL_COLOR: &str = "#b3bac4";
 pub(super) fn procedural_layout_bodies_filtered(
     document: &ProjectDoc,
     scene_transforms: Option<&[Transform]>,
+    transient: bool,
     board_id: &str,
     thickness: f64,
     skip_component_part_ids: &BTreeSet<&str>,
@@ -641,6 +662,9 @@ pub(super) fn procedural_layout_bodies_filtered(
     };
     let mut entries = Vec::with_capacity(visible.len() * 2);
     for part in visible {
+        if transient && !transforms.contains_key(part.id.as_str()) {
+            continue;
+        }
         let Some(definition) = definitions.get(part.definition_id.as_str()).copied() else {
             continue;
         };
@@ -660,7 +684,6 @@ pub(super) fn procedural_layout_bodies_filtered(
             board_top
         };
         if definition.kind == PartKind::Switch {
-            // Housing and keycap share the part id: picking either selects the switch part.
             if !skip_component_part_ids.contains(part.id.as_str()) {
                 entries.push(entry(
                     part,
@@ -679,7 +702,7 @@ pub(super) fn procedural_layout_bodies_filtered(
                     .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
                 let bw = (cap.x as f32 - 0.9).max(6.0);
                 let bd = (cap.y as f32 - 0.9).max(6.0);
-                entries.push(entry(
+                let mut cap = entry(
                     part,
                     prism(
                         placement,
@@ -687,7 +710,9 @@ pub(super) fn procedural_layout_bodies_filtered(
                         ((bw - 3.6).max(4.0), (bd - 3.6).max(4.0)),
                         (z_base + dir * 3.2, z_base + dir * 9.0),
                     ),
-                ));
+                );
+                cap.id = format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id);
+                entries.push(cap);
             }
         } else if !skip_component_part_ids.contains(part.id.as_str()) {
             let (min_x, max_x, min_y, max_y) = definition.courtyard.iter().fold(
@@ -809,6 +834,7 @@ mod tests {
             .part("left/sw", 2., 5.)
             .part("right/sw", 14., 5.)
             .with(|doc| {
+                doc.definitions[0].kind = PartKind::Switch;
                 for part in &mut doc.parts {
                     part.reference = "SW1".into();
                 }
@@ -886,16 +912,66 @@ mod tests {
             keycap_body_ids: BTreeSet::new(),
             ..baseline
         };
-        assert_eq!(
-            build_live_preview_buffers(&imported, &document, &target, "board"),
-            LivePreviewResolution::NoChange
-        );
+        for board_reference in [None, Some(&reference)] {
+            let procedural_caps = LiveBaseline {
+                board_reference,
+                delivered_parts: imported.delivered_parts.clone(),
+                keycap_body_ids: BTreeSet::new(),
+                ..imported
+            };
+            let LivePreviewResolution::Overrides(buffers) =
+                build_live_preview_buffers(&procedural_caps, &document, &target, "board")
+            else {
+                panic!("expected the procedural cap to follow the switch");
+            };
+            let cap_id = "keycap-prism:left/sw";
+            assert_eq!(buffers.ids[0], cap_id);
+            assert_eq!(
+                buffers.ids.len(),
+                if board_reference.is_some() { 1 } else { 2 }
+            );
+            let placement = |pose: Pose2| PrismPlacement {
+                center: pose.at,
+                rotation_deg: pose.rotation,
+                reference: board_reference
+                    .map(|r| (r.pose.at, r.pose.rotation, r.elevation as f32)),
+            };
+            let before = placement(transforms[0].pose).apply(2., -1., 8.);
+            let after = placement(target.transforms[0].pose).apply(2., -1., 8.);
+            let cap_matrix = buffers.matrices.as_chunks::<16>().0[0].map(f64::from);
+            for (actual, expected) in transformed_module_points(&before, &cap_matrix)
+                .iter()
+                .zip(after)
+            {
+                assert!((actual - expected).abs() < 1e-5);
+            }
+            assert_eq!(
+                procedural_part_for_pick(&document, "board", cap_id).as_deref(),
+                Some("left/sw")
+            );
+        }
 
         let mut changed = target.clone();
         changed.transforms.pop();
         assert_eq!(
             build_live_preview_buffers(&imported, &document, &changed, "board"),
             LivePreviewResolution::FallbackToProcedural
+        );
+        let fallback = procedural_layout_bodies_filtered(
+            &document,
+            Some(&changed.transforms),
+            true,
+            "board",
+            1.6,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        assert_eq!(
+            fallback
+                .iter()
+                .map(|body| body.id.as_str())
+                .collect::<Vec<_>>(),
+            ["left/sw", "keycap-prism:left/sw"]
         );
         let mut missing_part = document.clone();
         missing_part.boards[0].part_ids.pop();
@@ -1299,6 +1375,7 @@ mod tests {
         let bodies = procedural_layout_bodies_filtered(
             &doc,
             Some(&scene.transforms),
+            false,
             "board-1",
             1.6,
             &none,
@@ -1306,7 +1383,7 @@ mod tests {
         );
         assert_eq!(bodies.len(), 3);
         assert_eq!(bodies[0].id, "sw1");
-        assert_eq!(bodies[1].id, "sw1");
+        assert_eq!(bodies[1].id, "keycap-prism:sw1");
         assert_eq!(bodies[2].id, "u1");
         for entry in &bodies {
             assert_eq!(entry.positions.len(), 108);
@@ -1332,6 +1409,7 @@ mod tests {
         let bodies = procedural_layout_bodies_filtered(
             &doc,
             None,
+            false,
             "board-1",
             1.6,
             &BTreeSet::from(["u1"]),
@@ -1355,7 +1433,7 @@ mod tests {
                 .with(|doc| doc.parts[0].side = side.clone())
                 .build();
             let bodies =
-                procedural_layout_bodies_filtered(&doc, None, "board-1", 1.6, &none, &none);
+                procedural_layout_bodies_filtered(&doc, None, false, "board-1", 1.6, &none, &none);
             assert_eq!(bodies.len(), 2);
             for body in &bodies {
                 let points = body.positions.as_chunks::<3>().0;
@@ -1419,7 +1497,8 @@ mod tests {
             .with(|doc| doc.board_references.push(reference.clone()))
             .build();
         assert_eq!(enabled_board_reference(&doc, "board-1"), Some(&reference));
-        let bodies = procedural_layout_bodies_filtered(&doc, None, "board-1", 1.6, &none, &none);
+        let bodies =
+            procedural_layout_bodies_filtered(&doc, None, false, "board-1", 1.6, &none, &none);
         let points = bodies[0].positions.as_chunks::<3>().0;
         let centre = points.iter().fold([0.0_f32; 3], |acc, p| {
             [acc[0] + p[0], acc[1] + p[1], acc[2] + p[2]]
@@ -1460,13 +1539,22 @@ mod tests {
         let keycap_ready = BTreeSet::from(["sw1"]);
 
         assert_eq!(
-            procedural_layout_bodies_filtered(&doc, None, "board-1", 1.6, &empty, &empty).len(),
+            procedural_layout_bodies_filtered(&doc, None, false, "board-1", 1.6, &empty, &empty)
+                .len(),
             2,
             "missing model + missing CAD keycap -> housing and keycap"
         );
         assert_eq!(
-            procedural_layout_bodies_filtered(&doc, None, "board-1", 1.6, &model_delivered, &empty)
-                .len(),
+            procedural_layout_bodies_filtered(
+                &doc,
+                None,
+                false,
+                "board-1",
+                1.6,
+                &model_delivered,
+                &empty
+            )
+            .len(),
             1,
             "delivered switch model keeps procedural keycap until CAD keycap arrives"
         );
@@ -1474,6 +1562,7 @@ mod tests {
             procedural_layout_bodies_filtered(
                 &doc,
                 None,
+                false,
                 "board-1",
                 1.6,
                 &model_delivered,

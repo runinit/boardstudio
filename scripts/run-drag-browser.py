@@ -281,6 +281,112 @@ class Smoke:
         wait_for(lambda: self.evaluate(SCENE) == scene, f"{name} Undo restoring the scene")
         print(f"PASS {name} undo", flush=True)
 
+    def observe_3d_drag(self):
+        result = self.browser.execute_async("""
+            const done = arguments[0];
+            import(new URL('assets/renderer/boardstudio_renderer_wasm.js', document.baseURI))
+                .then(({Renderer}) => {
+                    const probe = window.layoutDrag3d = {count: 0, frames: [], released: false};
+                    const submissions = () => Number(document.querySelector('#stage-3d canvas')
+                        ?.dataset.sceneSubmissions || 0);
+                    const center = body => {
+                        const p = body.mesh.positions;
+                        const min = [Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+                        for (let i = 0; i < p.length; i += 3) {
+                            for (let axis = 0; axis < 2; axis++) {
+                                min[axis] = Math.min(min[axis], p[i+axis]);
+                                max[axis] = Math.max(max[axis], p[i+axis]);
+                            }
+                            max[2] = Math.max(max[2], p[i+2]);
+                        }
+                        return [(min[0]+max[0])/2, (min[1]+max[1])/2, max[2]];
+                    };
+                    const pick = (renderer, point) => {
+                        const [x, y, visible] = renderer.projectPoints(new Float32Array(point));
+                        const id = visible ? renderer.pick(x, y) : null;
+                        return id?.replace(/^keycap-prism:/, '') ?? null;
+                    };
+                    document.addEventListener('pointerup', event => {
+                        if (probe.armed && event.isTrusted) probe.released = true;
+                    }, true);
+                    const setScene = Renderer.prototype.setScene;
+                    Renderer.prototype.setScene = function(packet) {
+                        // Sample the old GPU scene at the last possible moment before
+                        // canonical upload, even if delivery settles within one frame.
+                        const next = Boolean(packet.board?.surfaces?.length);
+                        const moved = probe.moved;
+                        if (probe.armed && !probe.handoff) {
+                            probe.hold = {count: submissions(), released: probe.released,
+                                pick: moved ? pick(this, moved.point) : null};
+                        }
+                        const accepted = setScene.call(this, packet);
+                        if (accepted) {
+                            probe.packet = packet;
+                            probe.canonical = next;
+                            if (probe.armed && !probe.handoff)
+                                probe.handoff = {canonical: next, id: moved?.id ?? null,
+                                    pick: moved ? pick(this, moved.point) : null};
+                        }
+                        return accepted;
+                    };
+                    const setLivePreview = Renderer.prototype.setLivePreview;
+                    Renderer.prototype.setLivePreview = function(packet) {
+                        const result = setLivePreview.call(this, packet);
+                        if (!probe.armed || !packet) return result;
+                        for (const [i, id] of packet.ids.entries()) {
+                            if (!id.startsWith('keycap-prism:')) continue;
+                            const body = probe.packet.bodies.find(body => body.id === id);
+                            if (!body) continue;
+                            const [x, y, z] = center(body);
+                            const m = packet.matrices.subarray(16*i, 16*i+16);
+                            const point = [0, 1, 2].map(j => m[j]*x + m[4+j]*y + m[8+j]*z + m[12+j]);
+                            if (Math.hypot(point[0]-x, point[1]-y) < 0.1) continue;
+                            const part = id.replace(/^keycap-prism:/, '');
+                            probe.moved = {id: part, point};
+                            probe.frames.push({count: submissions(), pick: pick(this, point), id: part});
+                            break;
+                        }
+                        return result;
+                    };
+                    done(null);
+                }).catch(error => done(String(error)));
+        """)
+        require(result is None, f"Installing packaged renderer probe failed: {result}")
+
+    def drag_canonical_3d(self, before):
+        count = wait_for(lambda: self.evaluate(
+            "window.layoutDrag3d.canonical && Number(document.querySelector('#stage-3d canvas')"
+            "?.dataset.sceneSubmissions)"), "initial canonical 3D upload")
+        x, y = self.point('[aria-label="Drag to stagger"]')
+        self.evaluate("window.layoutDrag3d.armed = true")
+        input_actions(self.browser, "pointer", move(x, y), DOWN, move(x + 26, y + 22, 80),
+                      move(x + 46, y + 40, 80))
+        frames = wait_for(lambda: self.evaluate(
+            "window.layoutDrag3d.frames.length ? window.layoutDrag3d.frames : null"),
+            "live 3D pose updates")
+        require(all(frame["count"] == count for frame in frames)
+                and any(frame["pick"] == frame["id"] for frame in frames),
+                f"Live 3D drag changed the scene submission count or missed the moved cap: {frames}")
+        input_actions(self.browser, "pointer", UP)
+        after = wait_for(lambda: self.persisted_after(before["revision"]), "3D drag durable revision")
+        result = wait_for(lambda: self.evaluate("""(() => {
+            const {hold, handoff} = window.layoutDrag3d;
+            const count = Number(document.querySelector('#stage-3d canvas')?.dataset.sceneSubmissions);
+            return handoff && {hold, handoff, count};
+        })()"""), "canonical handoff after 3D drag")
+        self.evaluate("window.layoutDrag3d.armed = false")
+        hold, handoff = result["hold"], result["handoff"]
+        require(hold["released"] and hold["count"] == count and hold["pick"] == handoff["id"]
+                and handoff["id"] is not None,
+                f"Post-commit hold lost the retained scene or cap pick: {result}")
+        require(handoff["canonical"] and handoff["pick"] == handoff["id"]
+                and result["count"] == count + 1,
+                f"Expected one canonical handoff to the moved, pickable cap: {result}")
+        print("PASS 3D live drag, retained pick and canonical handoff", flush=True)
+        self.button("Undo")
+        undone = wait_for(lambda: self.persisted_after(after["revision"]), "3D drag durable Undo")
+        require(without_revision(undone) == without_revision(before), "3D drag Undo changed saved content")
+
     def drag(self):
         self.button("Fit board")
         self.scope("Part")
@@ -298,6 +404,7 @@ class Smoke:
         self.commit_and_undo("Ctrl Offset handle", '[aria-label="Drag to offset column"]',
                              matrix_id, "columnLayout", ctrl=True)
         before_3d = self.project()
+        self.observe_3d_drag()
         self.button("3D")
         wait_for(lambda: self.evaluate("""(() => {
             if (document.querySelector('#stage-2d')) return false;
@@ -309,6 +416,8 @@ class Smoke:
             return rb.width > 0 && rb.height > 0 && rb.top >= wb.top && rb.bottom <= wb.bottom;
         })()"""), "Layout 3D projected handle rail inside canvas wrap", 30)
         require(self.project() == before_3d, "Switching Layout to 3D wrote an IndexedDB revision")
+        self.drag_canonical_3d(before_3d)
+        before_3d = self.project()
         self.button("2D")
         wait_for(lambda: self.evaluate(
             "Boolean(document.querySelector('#stage-2d') && !document.querySelector('#stage-3d'))"),

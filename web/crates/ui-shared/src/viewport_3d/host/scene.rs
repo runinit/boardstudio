@@ -85,6 +85,7 @@ pub(super) fn project_source(
             bodies.extend(procedural_layout_bodies_filtered(
                 &preview.resolved_document,
                 Some(&preview.transforms),
+                false,
                 &identity.scope.board_id,
                 preview.preview.thickness,
                 &delivered_parts,
@@ -130,6 +131,7 @@ pub(super) fn project_source(
             bodies.extend(procedural_layout_bodies_filtered(
                 &procedural.document,
                 Some(&procedural.scene.transforms),
+                procedural.transient_preview,
                 &identity.scope.board_id,
                 procedural.thickness,
                 &BTreeSet::new(),

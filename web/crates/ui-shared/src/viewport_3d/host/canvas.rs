@@ -494,6 +494,8 @@ fn use_renderer_updates(
     // Layout's projected rail subscribes to it, so an unconditional bump re-renders
     // the stage and re-runs this effect in a loop while a selection is active.
     let applied_display = use_hook(|| Rc::new(RefCell::new(None::<serde_json::Value>)));
+    // A parked canvas starts its new lease with resetView. The mounted effect
+    // replays the active pose even when the warm payload skipped setScene.
     let applied_live_preview = use_hook(|| Rc::new(RefCell::new(None::<Rc<LivePreviewBuffers>>)));
     let applied_handles = use_hook(|| Rc::new(RefCell::new(None::<serde_json::Value>)));
     // Keep paired inputs together within the eight-dependency `use_reactive` limit.

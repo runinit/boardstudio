@@ -22,7 +22,9 @@ use crate::viewport_3d::{
 use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode, SnapshotToken};
 use boardstudio_model::model::{FindingMarker, ProjectDoc, SceneDelta};
 use boardstudio_web_runtime::{
-    layout_viewer_source::{LayoutKeycapPickSource, LayoutPreviewSnapshot},
+    layout_viewer_source::{
+        LayoutKeycapPickSource, LayoutPreviewSnapshot, mounted_module_for_pick,
+    },
     model_delivery::ModelDeliveryRows,
     runtime::{KeycapsCadPreview, Runtime},
 };
@@ -170,10 +172,19 @@ fn resolved_document_for(
 }
 
 #[derive(Clone)]
-struct RetainedCanonicalScene {
-    preview: Rc<LayoutPreviewSnapshot>,
-    model_rows: Option<ModelDeliveryRows>,
-    keycaps: Option<KeycapsCadPreview>,
+pub(super) struct RetainedCanonicalScene {
+    pub(super) preview: Rc<LayoutPreviewSnapshot>,
+    pub(super) model_rows: Option<ModelDeliveryRows>,
+    pub(super) keycaps: Option<Rc<KeycapsCadPreview>>,
+}
+
+thread_local! {
+    // The warm projection cache clears this slot with the parked canvas at scope changes.
+    static WARM_CANONICAL: Rc<RefCell<Option<RetainedCanonicalScene>>> = Rc::default();
+}
+
+pub(super) fn warm_canonical() -> Rc<RefCell<Option<RetainedCanonicalScene>>> {
+    WARM_CANONICAL.with(Clone::clone)
 }
 
 impl RetainedCanonicalScene {
@@ -224,6 +235,7 @@ fn selection_highlight_ids(part_ids: &[String]) -> Vec<String> {
                 id.clone(),
                 format!("keycap:{id}"),
                 format!("keycap-legend:{id}"),
+                format!("{}{id}", super::geometry::PROCEDURAL_KEYCAP_PREFIX),
             ]
         })
         .collect()
@@ -262,7 +274,7 @@ pub fn AssemblyViewer3d(
         morph_tween.is_some() || live_display_preview.is_some(),
     );
     let procedural_cache = use_hook(|| Rc::new(RefCell::new(None::<Rc<ProceduralLayoutSnapshot>>)));
-    let retained_canonical = use_hook(|| Rc::new(RefCell::new(None::<RetainedCanonicalScene>)));
+    let retained_canonical = use_hook(warm_canonical);
     let live_cache = use_hook(|| Rc::new(RefCell::new(None::<LivePreviewCache>)));
     let current = runtime.scope().zip(model.accepted.as_ref());
     let keycaps_input = keycaps_fit
@@ -326,7 +338,7 @@ pub fn AssemblyViewer3d(
                         || fit.source.revision != accepted.document.revision
                 });
             let canonical_ready = preview_error.is_none()
-                && (preview.preview.models.is_empty() || model_rows.is_some())
+                && model_rows.is_some()
                 && ((keycaps_input.is_none() && !awaiting_fit)
                     || keycaps_preview.is_some()
                     || keycaps.error.is_some());
@@ -566,12 +578,21 @@ pub fn AssemblyViewer3d(
                         );
                     };
                     if let Some(preview) = preview.as_ref()
-                        && let Some(module_id) = preview.module_for_current_pick(
-                            accepted,
-                            &preview.owner.scope,
-                            preview.owner.source_generation,
-                            &reference,
-                        )
+                        && let Some(module_id) = if retained {
+                            mounted_module_for_pick(
+                                &resolved_document_for(store, accepted),
+                                &preview.module_scenes,
+                                &event_scope.board_id,
+                                &reference,
+                            )
+                        } else {
+                            preview.module_for_current_pick(
+                                accepted,
+                                &preview.owner.scope,
+                                preview.owner.source_generation,
+                                &reference,
+                            )
+                        }
                     {
                         if let Some(on_pick) = on_mounted_module_pick {
                             on_pick.call(module_id);

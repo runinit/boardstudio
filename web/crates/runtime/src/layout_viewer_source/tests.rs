@@ -146,3 +146,47 @@ fn authored_capture_uses_canonical_document_and_board_contours_independent_of_in
         }
     );
 }
+
+#[test]
+fn retained_module_bodies_and_models_resolve_against_current_membership() {
+    let (snapshot, scope) = accepted(false);
+    let mut document = (*snapshot.document).clone();
+    document.modules.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "daughter/1", "definitionId": "daughter", "hostBoardId": "left",
+            "hostFace": "front", "facingFace": "front", "at": {"x": 0, "y": 0},
+            "rotation": 0, "gap": 0, "attachment": "board"
+        }))
+        .unwrap(),
+    );
+    let resolved: ResolvedModule = serde_json::from_value(serde_json::json!({
+        "id": "daughter/1", "definitionId": "daughter", "at": {"x": 0, "y": 0},
+        "rotation": 0, "midplaneZ": 1, "flipped": false,
+        "board": [], "volumes": [], "openings": [], "mounts": [], "gates": [],
+        "models": [{
+            "assetId": "step", "offset": {"x": 0, "y": 0, "z": 0},
+            "rotation": {"x": 0, "y": 0, "z": 0}, "scale": {"x": 1, "y": 1, "z": 1}
+        }]
+    }))
+    .unwrap();
+    let retained = [resolved];
+    for id in ["module:daughter/1:pcb:0", "module-model/daughter/1/0"] {
+        assert_eq!(
+            mounted_module_for_pick(&document, &retained, &scope.board_id, id).as_deref(),
+            Some("daughter/1")
+        );
+        assert_eq!(
+            mounted_module_for_pick(&document, &retained, "right", id),
+            None
+        );
+    }
+    assert_eq!(
+        mounted_module_for_pick(&document, &retained, "left", "module-model/daughter/1/1"),
+        None
+    );
+    document.modules.clear();
+    assert_eq!(
+        mounted_module_for_pick(&document, &retained, "left", "module:daughter/1:pcb:0"),
+        None
+    );
+}

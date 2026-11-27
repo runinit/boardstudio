@@ -128,11 +128,7 @@ impl Renderer {
             })
             .collect::<Vec<_>>();
         if outline.keep_holes {
-            contour_refs.extend(
-                base.holes
-                    .iter()
-                    .map(|points| BoardContour { points, hole: true }),
-            );
+            crate::geometry::append_retained_drills(&mut contour_refs, &base.holes);
         }
         let mut built = BuiltScene {
             objects: vec![],

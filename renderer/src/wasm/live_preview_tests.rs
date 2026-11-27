@@ -80,6 +80,20 @@ fn live_preview_updates_uploaded_meshes_and_resets_missing_and_reused_objects() 
     assert_eq!(pick(&renderer, -5., 4.), "left/sw");
     assert_eq!(pick(&renderer, -5., 0.), "pcb");
 
+    let invalid_outline = Function::new_with_args(
+        "packet,x,y",
+        "packet.boardOutline = { contours: [{points: [{x,y}, {x:1,y:0}, {x:0,y:1}]}], keepHoles: true };
+         return packet;",
+    );
+    for (x, y) in [(f64::NAN, 0.), (0., f64::INFINITY)] {
+        let invalid = invalid_outline
+            .call3(&JsValue::NULL, &frame(&[]), &x.into(), &y.into())
+            .unwrap();
+        assert!(renderer.set_live_preview(invalid).is_err());
+        assert_pose(&renderer, "left/sw", 4.);
+        assert_eq!(pick(&renderer, -5., 4.), "left/sw");
+    }
+
     renderer.set_live_preview(frame(&["right/sw"])).unwrap();
     assert_pose(&renderer, "left/sw", 0.);
     assert_pose(&renderer, "right/sw", 4.);

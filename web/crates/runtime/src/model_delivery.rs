@@ -4,7 +4,6 @@
 //! renderer scene submission are supplied by the page owners. In particular,
 //! model-batch liveness is independent of the renderer's scene sequence.
 
-use crate::layout_viewer_source::LayoutPreviewSnapshot;
 use boardstudio_application::SnapshotToken;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core_kernel::hash::sha256_hex;
@@ -721,26 +720,6 @@ impl ModelDeliveryRows {
         self.delivered.extend(other.delivered);
         self.pending.extend(other.pending);
         self.failures.extend(other.failures);
-    }
-}
-
-/// Settle a Layout model-delivery result only against the exact preview that
-/// started it. `current` is supplied by Runtime after the delivery future ends;
-/// it must return only a preview whose complete source owner is current.
-pub async fn settle_layout_model_delivery<F, C, R>(
-    expected: Rc<LayoutPreviewSnapshot>,
-    delivery: F,
-    current: C,
-    report: R,
-) where
-    F: Future<Output = Result<(), String>>,
-    C: Fn() -> Option<Rc<LayoutPreviewSnapshot>>,
-    R: FnOnce(String),
-{
-    if let Err(error) = delivery.await
-        && current().is_some_and(|preview| preview.same_live_source(&expected))
-    {
-        report(error);
     }
 }
 
