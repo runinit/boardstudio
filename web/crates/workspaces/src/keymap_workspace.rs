@@ -288,20 +288,24 @@ fn KeymapWorkspaceBody(
             }
         }
     };
-    let canvas_view = if assembly_3d() {
-        rsx! { AssemblyViewer3d { keycaps_fit: fit.state } }
-    } else if let Some(view) = view {
-        svg_canvas_viewport(
-            "block w-full h-full min-h-[250px] bg-canvas touch-none max-[760px]:h-[54svh] max-[760px]:min-h-[270px]",
-            "Keymap layout; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
-            canvas_setup.scene_bounds.bounds,
-            canvas_setup.handlers,
-            None,
-            rsx! { KeymapCanvas { view, contours, selected_ids, on_select_key } },
-        )
-    } else {
-        rsx! { p { class: "my-2 text-base text-muted-foreground", role: "status", "Keymap is unavailable for the current board." } }
-    };
+    let canvas_view = design_stage(
+        assembly_3d(),
+        || {
+            if let Some(view) = view {
+                svg_canvas_viewport(
+                    "block h-full min-h-[250px] min-w-0 w-full flex-1 touch-none bg-canvas max-[760px]:min-h-0",
+                    "Keymap layout; select a key with click, Enter, or Space, hold Space and drag to pan, or use the mouse wheel to zoom",
+                    canvas_setup.scene_bounds.bounds,
+                    canvas_setup.handlers,
+                    None,
+                    rsx! { KeymapCanvas { view, contours, selected_ids, on_select_key } },
+                )
+            } else {
+                rsx! { p { class: "my-2 text-base text-muted-foreground", role: "status", "Keymap is unavailable for the current board." } }
+            }
+        },
+        || rsx! { AssemblyViewer3d { keycaps_fit: fit.state } },
+    );
 
     rsx! {
         WorkspaceChrome {
@@ -312,6 +316,32 @@ fn KeymapWorkspaceBody(
             canvas: canvas_view,
             status: Some(canvas_setup.dock_state.render(None, Some(assembly_3d()), Some(on_view_mode))),
             guide,
+        }
+    }
+}
+
+pub(crate) fn design_stage(
+    assembly_3d: bool,
+    render_2d: impl FnOnce() -> Element,
+    render_3d: impl FnOnce() -> Element,
+) -> Element {
+    if assembly_3d {
+        rsx! {
+            div {
+                id: "stage-3d",
+                class: "stage-layer stage-layer-3d flex min-h-0 min-w-0 flex-1 flex-col",
+                "data-stage-mode": "3d",
+                {render_3d()}
+            }
+        }
+    } else {
+        rsx! {
+            div {
+                id: "stage-2d",
+                class: "stage-layer stage-layer-2d flex min-h-0 min-w-0 flex-1 flex-col",
+                "data-stage-mode": "2d",
+                {render_2d()}
+            }
         }
     }
 }
@@ -414,10 +444,32 @@ fn use_keymap_export_handler(
 
 #[cfg(test)]
 mod tests {
-    use super::keymap_bounds;
+    use super::*;
     use crate::keymap::{KeymapKey, KeymapView};
     use boardstudio_model::model::{Contour, Pose2, Vec2};
+    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
     use std::rc::Rc;
+
+    #[test]
+    fn keymap_uses_the_stage_id_and_mode_for_the_selected_surface() {
+        for (assembly_3d, id, mode) in [
+            (false, "stage-2d", "2d"),
+            (true, "stage-3d", "3d"),
+            (false, "stage-2d", "2d"),
+        ] {
+            let stage = design_stage(assembly_3d, || rsx! { svg {} }, || rsx! { canvas {} })
+                .expect("stage");
+            let [TemplateNode::Element { attrs, .. }] = stage.template.roots else {
+                panic!("expected one stage container");
+            };
+            for (name, value) in [("id", id), ("data-stage-mode", mode)] {
+                assert!(attrs.iter().any(|attr| matches!(
+                    attr,
+                    TemplateAttribute::Static { name: n, value: v, .. } if *n == name && *v == value
+                )));
+            }
+        }
+    }
 
     #[test]
     fn keymap_bounds_includes_rotated_keys_and_contours() {

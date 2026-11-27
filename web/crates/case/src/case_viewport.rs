@@ -486,29 +486,35 @@ pub(crate) fn CaseViewport(
             ),
         }
     });
+    // Case is 3D-only: the viewport always fills the 3D stage layer while
+    // keycap feedback and collision findings stay non-overlapping siblings
+    // below it inside `section[aria-label="Case assembly"]`.
+    let (stage_id, stage_mode) = crate::cad_presentation::case_stage_layer_attrs();
     rsx! {
-        Viewport3D {
-            source: ViewportSource::Case(CaseViewerSource {
-                scene: displayed_scene,
-                preview: preview.clone(),
-                toolbar_extra,
-                edit_labels: vec!["Edit gaskets", "Edit mounts"],
-                edit_mode: Some(edit_mode),
-                handle_source: scene.clone(),
-                handles: handles.iter().map(crate::case_handles::viewport_handle).collect(),
-                handle_preview: handle_preview()
-                    .map(|preview| preview.iter().map(crate::case_handles::viewport_handle).collect()),
-                gesture_message,
-                selected_reference,
-            }),
-            keycaps_preview,
-            model_rows: model_rows.clone(),
-            selected_layer,
-            display,
-            resolved_theme: theme,
-            on_signal,
-            on_display_change,
-            focus_request,
+        div { id: "{stage_id}", class: "stage-layer stage-layer-3d flex min-h-0 min-w-0 flex-1 flex-col", "data-stage-mode": "{stage_mode}",
+            Viewport3D {
+                source: ViewportSource::Case(CaseViewerSource {
+                    scene: displayed_scene,
+                    preview: preview.clone(),
+                    toolbar_extra,
+                    edit_labels: vec!["Edit gaskets", "Edit mounts"],
+                    edit_mode: Some(edit_mode),
+                    handle_source: scene.clone(),
+                    handles: handles.iter().map(crate::case_handles::viewport_handle).collect(),
+                    handle_preview: handle_preview()
+                        .map(|preview| preview.iter().map(crate::case_handles::viewport_handle).collect()),
+                    gesture_message,
+                    selected_reference,
+                }),
+                keycaps_preview,
+                model_rows: model_rows.clone(),
+                selected_layer,
+                display,
+                resolved_theme: theme,
+                on_signal,
+                on_display_change,
+                focus_request,
+            }
         }
         {keycaps_feedback}
         if let Some(scene) = scene {

@@ -354,7 +354,12 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         .as_ref()
         .map(|snap| presented_findings(&snap.scene.findings, &snap.document))
         .unwrap_or_default();
-    let status = StatusFooter::from_findings(&presented).summary(100.0, None, None);
+    // Case is strictly 3D-only: the dock never renders a 2D | 3D switch.
+    let status = StatusFooter::from_findings(&presented).summary(
+        100.0,
+        crate::cad_presentation::case_dock_view_mode(),
+        None,
+    );
 
     rsx! {
         WorkspaceChrome {

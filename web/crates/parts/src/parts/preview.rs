@@ -99,7 +99,20 @@ pub fn PartsPreviewPanel(
         let lease_slot = lease_slot.clone();
         move || lease_slot.invalidate()
     });
-    let mut show_3d = use_signal(|| start_in_3d);
+    // Dock-driven stage previews share the workspace dock's 2D/3D mode while
+    // embedded inline previews keep their own local toggle.
+    let dock_view_mode = try_use_context::<PartsDockViewMode>();
+    let dock_driven = dock_view_mode.is_some();
+    let mut local_show_3d = use_signal(|| start_in_3d);
+    let show_3d = move || effective_show_3d(dock_view_mode.map(|mode| mode.0()), local_show_3d());
+    let set_show_3d = use_callback(move |value: bool| {
+        if let Some(mode) = dock_view_mode {
+            let mut dock = mode.0;
+            dock.set(value);
+        } else {
+            local_show_3d.set(value);
+        }
+    });
     let previous_activation = use_hook(|| Rc::new(RefCell::new(None::<(String, u64, u64)>)));
     use_effect(use_reactive(
         (&input.definition_id, &preview_activation(), &generation),
@@ -112,10 +125,11 @@ pub fn PartsPreviewPanel(
                 if let Some((previous_definition, previous_activation, previous_generation)) =
                     previous.replace(activation)
                 {
-                    if previous_definition != definition_id
-                        || previous_activation != activation_generation
-                    {
-                        show_3d.set(false);
+                    if should_reset_preview_mode(
+                        Some((previous_definition.as_str(), previous_activation)),
+                        (definition_id.as_str(), activation_generation),
+                    ) {
+                        set_show_3d.call(false);
                     }
                     if previous_generation != generation {
                         lease_slot.invalidate_generation(previous_generation);
@@ -124,6 +138,18 @@ pub fn PartsPreviewPanel(
             }
         },
     ));
+    // Retire the 3D lease whenever the preview leaves 3D, however the switch
+    // was initiated (dock-owned or local toggle). `invalidate` is idempotent.
+    let was_3d = use_hook(|| Rc::new(Cell::new(show_3d())));
+    use_effect(use_reactive(&show_3d(), {
+        let lease_slot = lease_slot.clone();
+        let was_3d = was_3d.clone();
+        move |now_3d| {
+            if was_3d.replace(now_3d) && !now_3d {
+                lease_slot.invalidate();
+            }
+        }
+    }));
     let source = use_resource(use_reactive(
         (
             &definition,
@@ -261,15 +287,20 @@ pub fn PartsPreviewPanel(
         visibility.set(next);
     };
 
-    let view_controls = rsx! {
+    // Dock-driven stage previews omit the redundant internal 2D/3D toggle;
+    // the dock owns the switch.
+    let view_controls = if dock_driven {
+        rsx! {}
+    } else {
+        rsx! {
         ToggleGroup {
             aria_label: "Part preview view", horizontal: true,
             pressed: Some([usize::from(show_3d())].into_iter().collect()),
             on_pressed_change: move |next: std::collections::HashSet<usize>| {
                 if next.contains(&0) {
-                    show_3d.set(false);
+                    set_show_3d.call(false);
                     lease_slot.invalidate();
-                } else if next.contains(&1) { show_3d.set(true); }
+                } else if next.contains(&1) { set_show_3d.call(true); }
             },
             ToggleItem { index: 0usize, aria_label: "2D footprint", class: "max-[960px]:min-h-11 max-[960px]:min-w-11 [@media(pointer:coarse)]:min-h-control-touch [@media(pointer:coarse)]:min-w-control-touch",
                 svg { class: "fill-none stroke-current stroke-[1.5]", view_box: "0 0 20 20", "aria-hidden": "true",
@@ -285,11 +316,105 @@ pub fn PartsPreviewPanel(
                 "3D"
             }
         }
+        }
+    };
+    let sample_failed = matching_sample
+        .as_ref()
+        .is_none_or(|result| result.is_err());
+    let content_3d = rsx! {
+        if recipe_pending {
+            div { role: "status", Spinner {} "Preparing assembly footprint preview…" }
+        } else { match matching_sample {
+            None => rsx! { div { role: "status", Spinner {} "Preparing isolated 3D sample…" } },
+            Some(Err(error)) => rsx! { Alert { variant: AlertVariant::Destructive, "3D Parts preview failed: {error}" } },
+            Some(Ok(preview)) => rsx! { PartsSampleViewer { preview, view_controls: view_controls.clone() } },
+        }}
+    };
+    let content_2d = rsx! {
+        if recipe_pending {
+            div { role: "status", Spinner {} "Preparing assembly footprint preview…" }
+        } else { match matching {
+            None => rsx! {
+                div { role: "status", Spinner {} "Preparing {definition.name} footprint preview…" }
+            },
+            Some(Err(PreviewFailure::Unsupported)) => rsx! {
+                div { role: "status", Callout { "A source-backed Parts preview is not available for this definition yet." } }
+            },
+            Some(Err(PreviewFailure::Failed(error))) => rsx! {
+                Alert { variant: AlertVariant::Destructive, "Footprint preview failed: {error}" }
+            },
+            Some(Ok(content)) => rsx! {
+            if let Some(notice) = definition.envelope_notice.as_deref().filter(|notice| !notice.is_empty()) {
+                div { role: "status", Callout { variant: CalloutVariant::Warning, "{notice}" } }
+            }
+            svg {
+                class: "block w-full h-full min-h-[250px] bg-canvas touch-none max-[760px]:h-[54svh] max-[760px]:min-h-[270px] [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:flex-1 [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:h-[180px]",
+                view_box: "{content.view_box}",
+                preserve_aspect_ratio: "xMidYMid meet",
+                role: "img",
+                "aria-label": "{definition.name} footprint preview",
+                g { transform: "scale(1,-1)",
+                    for (part_index, member) in content.members.iter().enumerate() {
+                        { let part_hidden = hidden.contains(&format!("part:{part_index}"));
+                          let transform = format!("translate({} {}) rotate({})", member.at.x, member.at.y, member.rotation);
+                          rsx! {
+                            g { transform: "{transform}",
+                                if !part_hidden {
+                                    if let Some(outline) = &member.outline
+                                        && !hidden.contains(&format!("outline:{}", outline.label)) {
+                                        if outline.label == "Keycap" {
+                                            if let Some((x, y, width, height)) =
+                                                footprint_graphics::points_rect(&outline.points)
+                                            {
+                                                g { class: "pointer-events-none [&_rect]:fill-geometry-body [&_rect]:[fill-opacity:0.75] [&_rect]:stroke-geometry-outline [&_rect]:stroke-[0.22]", "data-layer": "Keycap",
+                                                    rect { x: "{x}", y: "{y}", width: "{width}", height: "{height}", rx: "0.9" }
+                                                }
+                                            }
+                                        } else {
+                                            polygon { class: "fill-geometry-fill stroke-geometry-board stroke-[0.3]", "data-layer": "{outline.label}", points: polygon_points(&outline.points) }
+                                        }
+                                    }
+                                    for pad in &member.definition.pads {
+                                        { let pad_copper = copper_id(pad, &member.definition, &member.side);
+                                          let pad_visible = !hidden.contains(&pad_copper);
+                                          rsx! {
+                                            if pad_visible {
+                                                { render_pad(
+                                                    pad,
+                                                    pad_copper.trim_start_matches("copper:"),
+                                                    hidden.contains("drills"),
+                                                    hidden.contains("pad-labels"),
+                                                ) }
+                                            }
+                                          }
+                                        }
+                                    }
+                                    for (index, graphic) in member.drawings.iter().enumerate() {
+                                        { let graphic_hidden = hidden.contains(&format!("graphics:{}", graphic.layer));
+                                          rsx! { GraphicElement { key: "{part_index}-{index}", graphic: graphic.clone(), hidden: graphic_hidden } }
+                                        }
+                                    }
+                                }
+                            }
+                          }
+                        }
+                    }
+                }
+            }
+            PartsPreviewLayers { layers: content.layers, hidden, on_toggle: toggle_layer }
+            },
+        }}
+    };
+    let (stage_id, stage_mode) = stage_layer_attrs(show_3d());
+    let stage_class = if show_3d() {
+        "stage-layer stage-layer-3d flex min-h-0 min-w-0 flex-1 flex-col"
+    } else {
+        "stage-layer stage-layer-2d flex min-h-0 min-w-0 flex-1 flex-col"
     };
     rsx! {
         section { class: "relative order-2 flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-xl bg-card shadow-sm [section[aria-roledescription=carousel]_&]:order-none [section[aria-roledescription=carousel]_&]:min-h-[260px] [section[aria-roledescription=carousel]_&]:h-[320px] [section[aria-roledescription=carousel]_&]:p-3 [section[aria-roledescription=carousel]_&]:bg-canvas", "aria-label": "Parts footprint preview",
             h2 { class: "flex-none min-h-[72px] m-0 pt-5 pr-[120px] pb-5 pl-4 text-lg [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:p-0 [section[aria-roledescription=carousel]_&]:text-base", "{preview_title.as_deref().map(str::to_owned).unwrap_or_else(|| super::placement_label(&definition).to_owned())}" }
-            if !show_3d() || recipe_pending || matching_sample.as_ref().is_none_or(|result| result.is_err()) {
+            if !dock_driven && (!show_3d() || recipe_pending || sample_failed) {
                 div { class: "absolute right-3 top-3 z-10 [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:my-2 [section[aria-roledescription=carousel]_&]:self-start", {view_controls.clone()} }
             }
             if let Some(draft) = generator_draft.as_ref() {
@@ -299,88 +424,16 @@ pub fn PartsPreviewPanel(
                     GeneratorPreviewStatus::Failed(error) => rsx! { Alert { variant: AlertVariant::Destructive, "Generator preview failed; showing the accepted footprint: {error}" } },
                 }
             }
-            if show_3d() {
-                if recipe_pending {
-                    div { role: "status", Spinner {} "Preparing assembly footprint preview…" }
-                } else { match matching_sample {
-                    None => rsx! { div { role: "status", Spinner {} "Preparing isolated 3D sample…" } },
-                    Some(Err(error)) => rsx! { Alert { variant: AlertVariant::Destructive, "3D Parts preview failed: {error}" } },
-                    Some(Ok(preview)) => rsx! { PartsSampleViewer { preview, view_controls: view_controls.clone() } },
-                }}
+            if dock_driven {
+                // Mutually-exclusive full-bleed stage layer: exactly one of the
+                // 2D/3D branches renders inside, never both simultaneously.
+                div { id: "{stage_id}", class: "{stage_class}", "data-stage-mode": "{stage_mode}",
+                    if show_3d() { {content_3d.clone()} } else { {content_2d.clone()} }
+                }
+            } else if show_3d() {
+                {content_3d}
             } else {
-                if recipe_pending {
-                    div { role: "status", Spinner {} "Preparing assembly footprint preview…" }
-                } else { match matching {
-                    None => rsx! {
-                        div { role: "status", Spinner {} "Preparing {definition.name} footprint preview…" }
-                    },
-                    Some(Err(PreviewFailure::Unsupported)) => rsx! {
-                        div { role: "status", Callout { "A source-backed Parts preview is not available for this definition yet." } }
-                    },
-                    Some(Err(PreviewFailure::Failed(error))) => rsx! {
-                        Alert { variant: AlertVariant::Destructive, "Footprint preview failed: {error}" }
-                    },
-                    Some(Ok(content)) => rsx! {
-                    if let Some(notice) = definition.envelope_notice.as_deref().filter(|notice| !notice.is_empty()) {
-                        div { role: "status", Callout { variant: CalloutVariant::Warning, "{notice}" } }
-                    }
-                    svg {
-                        class: "block w-full h-full min-h-[250px] bg-canvas touch-none max-[760px]:h-[54svh] max-[760px]:min-h-[270px] [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:flex-1 [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:h-[180px]",
-                        view_box: "{content.view_box}",
-                        preserve_aspect_ratio: "xMidYMid meet",
-                        role: "img",
-                        "aria-label": "{definition.name} footprint preview",
-                        g { transform: "scale(1,-1)",
-                            for (part_index, member) in content.members.iter().enumerate() {
-                                { let part_hidden = hidden.contains(&format!("part:{part_index}"));
-                                  let transform = format!("translate({} {}) rotate({})", member.at.x, member.at.y, member.rotation);
-                                  rsx! {
-                                    g { transform: "{transform}",
-                                        if !part_hidden {
-                                            if let Some(outline) = &member.outline
-                                                && !hidden.contains(&format!("outline:{}", outline.label)) {
-                                                if outline.label == "Keycap" {
-                                                    if let Some((x, y, width, height)) =
-                                                        footprint_graphics::points_rect(&outline.points)
-                                                    {
-                                                        g { class: "pointer-events-none [&_rect]:fill-geometry-body [&_rect]:[fill-opacity:0.75] [&_rect]:stroke-geometry-outline [&_rect]:stroke-[0.22]", "data-layer": "Keycap",
-                                                            rect { x: "{x}", y: "{y}", width: "{width}", height: "{height}", rx: "0.9" }
-                                                        }
-                                                    }
-                                                } else {
-                                                    polygon { class: "fill-geometry-fill stroke-geometry-board stroke-[0.3]", "data-layer": "{outline.label}", points: polygon_points(&outline.points) }
-                                                }
-                                            }
-                                            for pad in &member.definition.pads {
-                                                { let pad_copper = copper_id(pad, &member.definition, &member.side);
-                                                  let pad_visible = !hidden.contains(&pad_copper);
-                                                  rsx! {
-                                                    if pad_visible {
-                                                        { render_pad(
-                                                            pad,
-                                                            pad_copper.trim_start_matches("copper:"),
-                                                            hidden.contains("drills"),
-                                                            hidden.contains("pad-labels"),
-                                                        ) }
-                                                    }
-                                                  }
-                                                }
-                                            }
-                                            for (index, graphic) in member.drawings.iter().enumerate() {
-                                                { let graphic_hidden = hidden.contains(&format!("graphics:{}", graphic.layer));
-                                                  rsx! { GraphicElement { key: "{part_index}-{index}", graphic: graphic.clone(), hidden: graphic_hidden } }
-                                                }
-                                            }
-                                        }
-                                    }
-                                  }
-                                }
-                            }
-                        }
-                    }
-                    PartsPreviewLayers { layers: content.layers, hidden, on_toggle: toggle_layer }
-                    },
-                }}
+                {content_2d}
             }
         }
     }
@@ -427,8 +480,11 @@ fn PartsSampleViewer(
                 display.set(event.display);
             }
         };
+    // Dock-driven stage previews omit the redundant internal toggle: the dock
+    // owns the 2D | 3D switch, so no toolbar leading controls are passed.
+    let dock_driven = try_use_context::<PartsDockViewMode>().is_some();
     rsx! {
-        section { class: "flex flex-1 flex-col min-w-0 min-h-0 [&>p]:my-2 [&>p]:mx-3 [&>div:has(canvas)]:relative [&>div:has(canvas)]:flex-1 [&>div:has(canvas)]:min-h-0 [&>div:has(canvas)]:overflow-hidden [&_div:has(>canvas)]:relative [&_div:has(>canvas)]:flex [&_div:has(>canvas)]:flex-1 [&_div:has(>canvas)]:min-w-0 [&_div:has(>canvas)]:min-h-[160px] [&_canvas]:flex-1 [&_canvas]:w-full [&_canvas]:min-w-0 [&_canvas]:min-h-0 [&_canvas]:h-full", "aria-label": "3D footprint model preview",
+        section { class: "flex min-h-0 min-w-0 flex-1 flex-col", "aria-label": "3D footprint model preview",
             if preview.preview.models.is_empty() {
                 div { role: "status", Callout { "No 3D model is linked to this definition." } }
             }
@@ -438,7 +494,7 @@ fn PartsSampleViewer(
                 }
             }
             boardstudio_web_ui_shared::viewport_3d::Viewport3D {
-                source: ViewportSource::Parts(preview.clone(), Some(view_controls)),
+                source: ViewportSource::Parts(preview.clone(), (!dock_driven).then_some(view_controls)),
                 display: display(),
                 resolved_theme: theme().to_owned(),
                 on_signal,
