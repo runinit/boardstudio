@@ -291,12 +291,8 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let offers_view_switch = parts_stage_offers_view_switch(selected(), &scope);
     let view_mode = offers_view_switch.then_some(preview_3d());
     let on_view_mode = offers_view_switch.then_some(view_mode_handler);
-    let mut open_toolbar_group = use_signal(|| None::<&'static str>);
-    let active_group = if guide.active || !offers_view_switch {
-        None
-    } else {
-        open_toolbar_group()
-    };
+    let toolbar_state = boardstudio_web_ui_shared::stage_toolbar::use_stage_toolbar_state();
+    let active_group = toolbar_state.active(!guide.active && offers_view_switch);
     let leading = controller_back.map(|on_back| {
         rsx! {
             button {
@@ -310,54 +306,32 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let trailing = parts_summary.map(|summary| {
         rsx! {
             if offers_view_switch || controller_back.is_some() {
-                span { class: "layout-toolbar-sep", "aria-hidden": "true" }
+                {boardstudio_web_ui_shared::stage_toolbar::stage_separator()}
             }
             span { class: "layout-toolbar-note px-1.5", "{summary}" }
         }
     });
     let shelf_content = if active_group == Some("view") && offers_view_switch {
-        let is_3d = preview_3d();
-        rsx! {
-            div { class: "layout-toolbar-controls", role: "group", aria_label: "Part preview mode",
-                button {
-                    r#type: "button",
-                    class: "layout-toolbar-control",
-                    aria_pressed: !is_3d,
-                    onclick: move |_| view_mode_handler.call(false),
-                    "2D"
-                }
-                button {
-                    r#type: "button",
-                    class: "layout-toolbar-control",
-                    aria_pressed: is_3d,
-                    onclick: move |_| view_mode_handler.call(true),
-                    "3D"
-                }
-            }
-        }
+        boardstudio_web_ui_shared::stage_toolbar::stage_view_shelf(
+            "Part preview mode",
+            preview_3d(),
+            view_mode_handler,
+            None,
+        )
     } else {
         rsx! {}
     };
     let groups = if offers_view_switch {
         vec![
-            boardstudio_web_ui_shared::stage_toolbar::StageToolbarGroup {
-                id: "view",
-                trigger_id: "m1-parts-view-trigger",
-                label: "View",
-                description: None,
-            },
+            boardstudio_web_ui_shared::stage_toolbar::StageToolbarGroup::new(
+                "view",
+                "m1-parts-view-trigger",
+                "View",
+            ),
         ]
     } else {
         Vec::new()
     };
-    let on_toolbar_toggle = use_callback(move |group: &'static str| {
-        let next = boardstudio_web_ui_shared::stage_toolbar::toggle_stage_group(
-            *open_toolbar_group.peek(),
-            group,
-        );
-        open_toolbar_group.set(next);
-    });
-    let on_toolbar_close = use_callback(move |()| open_toolbar_group.set(None));
     let (toolbar, toolbar_shelf, toolbar_shelf_open) =
         boardstudio_web_ui_shared::stage_toolbar::render_stage_toolbar(
             boardstudio_web_ui_shared::stage_toolbar::StageToolbarConfig {
@@ -366,8 +340,8 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
                 aria_label: "Parts commands".to_owned(),
                 groups,
                 active_group,
-                on_toggle: on_toolbar_toggle,
-                on_close: on_toolbar_close,
+                on_toggle: toolbar_state.on_toggle,
+                on_close: toolbar_state.on_close,
                 leading,
                 trailing,
                 shelf_content,

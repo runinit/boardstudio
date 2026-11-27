@@ -39,7 +39,8 @@ use boardstudio_web_ui_shared::{
     objects_tree::SharedObjectsTree,
     panels::{WorkspacePanelSettings, pin_inspector_on_desktop},
     stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, toggle_stage_group,
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_view_shelf,
+        use_stage_toolbar_state,
     },
     viewport_3d::assembly_viewer::AssemblyViewer3d,
     workbench_actions::{
@@ -222,12 +223,8 @@ fn KeycapsWorkspaceBody(
     let on_toggle_footprints = toggle_footprints(store.layers);
     let footprints_visible =
         (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
-    let mut open_toolbar_group = use_signal(|| None::<&'static str>);
-    let active_group = if guide.active {
-        None
-    } else {
-        open_toolbar_group()
-    };
+    let toolbar_state = use_stage_toolbar_state();
+    let active_group = toolbar_state.active(!guide.active);
     let inspect_open = store.panels.inspector_open;
     let inspector_settings = panel_settings.inspector;
     let selection_empty = selected_part_ids.is_empty();
@@ -253,65 +250,25 @@ fn KeycapsWorkspaceBody(
                 }
             }
         },
-        Some("view") => {
-            let is_3d = assembly_3d();
-            rsx! {
-                div { class: "layout-toolbar-controls", role: "group", aria_label: "Keycaps view",
-                    button {
-                        r#type: "button",
-                        class: "layout-toolbar-control",
-                        aria_pressed: !is_3d,
-                        onclick: move |_| on_view_mode.call(false),
-                        "2D"
-                    }
-                    button {
-                        r#type: "button",
-                        class: "layout-toolbar-control",
-                        aria_pressed: is_3d,
-                        onclick: move |_| on_view_mode.call(true),
-                        "3D"
-                    }
-                    if !is_3d {
-                        span { class: "layout-toolbar-sep", "aria-hidden": "true" }
-                        button {
-                            r#type: "button",
-                            class: "layout-toolbar-control",
-                            aria_pressed: footprints_visible,
-                            onclick: move |_| on_toggle_footprints.call(()),
-                            "Footprints"
-                        }
-                    }
-                }
-            }
-        }
+        Some("view") => stage_view_shelf(
+            "Keycaps view",
+            assembly_3d(),
+            on_view_mode,
+            Some((footprints_visible, on_toggle_footprints)),
+        ),
         _ => rsx! {},
     };
-    let on_toolbar_toggle = use_callback(move |group: &'static str| {
-        let next = toggle_stage_group(*open_toolbar_group.peek(), group);
-        open_toolbar_group.set(next);
-    });
-    let on_toolbar_close = use_callback(move |()| open_toolbar_group.set(None));
     let (toolbar, toolbar_shelf, toolbar_shelf_open) = render_stage_toolbar(StageToolbarConfig {
         group_id: None,
         shelf_id: "m1-keycaps-toolbar-shelf",
         aria_label: "Keycaps commands".to_owned(),
         groups: vec![
-            StageToolbarGroup {
-                id: "keycap",
-                trigger_id: "m1-keycaps-edit-trigger",
-                label: "Keycap",
-                description: None,
-            },
-            StageToolbarGroup {
-                id: "view",
-                trigger_id: "m1-keycaps-view-trigger",
-                label: "View",
-                description: None,
-            },
+            StageToolbarGroup::new("keycap", "m1-keycaps-edit-trigger", "Keycap"),
+            StageToolbarGroup::new("view", "m1-keycaps-view-trigger", "View"),
         ],
         active_group,
-        on_toggle: on_toolbar_toggle,
-        on_close: on_toolbar_close,
+        on_toggle: toolbar_state.on_toggle,
+        on_close: toolbar_state.on_close,
         leading: None,
         trailing: None,
         shelf_content: toolbar_shelf_content,

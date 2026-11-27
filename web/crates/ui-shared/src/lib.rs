@@ -48,6 +48,7 @@ pub mod findings_inspector;
 pub mod footprint_graphics;
 mod generator_preview_defaults;
 pub mod inspector_fields;
+pub mod inspector_primitives;
 pub mod keyboard;
 pub mod layer_dock;
 pub mod layout_camera;

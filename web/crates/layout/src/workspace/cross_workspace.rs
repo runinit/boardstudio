@@ -20,7 +20,8 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     pcb_wiring::SharedPcbWiring,
     stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, toggle_stage_group,
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
+        stage_separator, stage_view_shelf, use_stage_toolbar_state,
     },
     workbench_actions::{WorkbenchActions, design_consumer_view_mode_handler},
 };
@@ -100,12 +101,7 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
     let assembly_3d = use_context::<Assembly3dMode>().0;
     let bundle = use_context::<LayoutRuntimeHandle>().current();
     let layout_state = bundle.layout_state;
-    let mut open_group = use_signal(|| None::<&'static str>);
-    let on_toggle = use_callback(move |group: &'static str| {
-        let next = toggle_stage_group(*open_group.peek(), group);
-        open_group.set(next);
-    });
-    let on_close = use_callback(move |()| open_group.set(None));
+    let toolbar_state = use_stage_toolbar_state();
 
     let snapshot = store.accepted_snapshot();
     let scope = store.scope.read().clone();
@@ -236,7 +232,7 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
     let selection_kind = selection_kind_signal();
     let is_3d = assembly_3d();
     let hidden_layers = (store.layers.hidden)();
-    let active_group = if visible { open_group() } else { None };
+    let active_group = toolbar_state.active(visible);
     let shelf_content = match active_group {
         Some("select") => layout_scope_choices(selection_kind, on_selection_kind),
         Some("wiring") => rsx! {
@@ -257,24 +253,17 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
                     }
                     span { "Auto-resolve" }
                 }
-                span { class: "layout-toolbar-sep", "aria-hidden": "true" }
+                {stage_separator()}
             }
-            div { class: "layout-toolbar-controls", role: "group", aria_label: "Wiring mode",
-                for (mode, label) in [
-                    (ElectricalMode::Matrix, "Matrix"),
-                    (ElectricalMode::Direct, "Direct"),
-                ] {
-                    button {
-                        key: "{label}",
-                        r#type: "button",
-                        class: "layout-toolbar-control",
-                        aria_label: label,
-                        aria_pressed: current_mode == mode,
-                        onclick: move |_| on_set_wiring_mode.call(mode),
-                        "{label}"
-                    }
-                }
-            }
+            {stage_choice_shelf(
+                "Wiring mode",
+                current_mode,
+                &[
+                    ("Matrix", ElectricalMode::Matrix),
+                    ("Direct", ElectricalMode::Direct),
+                ],
+                on_set_wiring_mode,
+            )}
         },
         Some("layers") => {
             let mut hidden_signal = store.layers.hidden;
@@ -313,26 +302,7 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
                 }
             }
         }
-        Some("view") => rsx! {
-            div { class: "layout-toolbar-controls", role: "group", aria_label: "PCB view mode",
-                button {
-                    r#type: "button",
-                    class: "layout-toolbar-control",
-                    aria_label: "2D",
-                    aria_pressed: !is_3d,
-                    onclick: move |_| on_view_mode.call(false),
-                    "2D"
-                }
-                button {
-                    r#type: "button",
-                    class: "layout-toolbar-control",
-                    aria_label: "3D",
-                    aria_pressed: is_3d,
-                    onclick: move |_| on_view_mode.call(true),
-                    "3D"
-                }
-            }
-        },
+        Some("view") => stage_view_shelf("PCB view mode", is_3d, on_view_mode, None),
         _ => rsx! {},
     };
     render_stage_toolbar(StageToolbarConfig {
@@ -340,34 +310,15 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
         shelf_id: "m1-pcb-toolbar-shelf",
         aria_label: "PCB commands".to_owned(),
         groups: vec![
-            StageToolbarGroup {
-                id: "select",
-                trigger_id: "m1-pcb-select-trigger",
-                label: "Select",
-                description: Some(selection_kind.label().to_owned()),
-            },
-            StageToolbarGroup {
-                id: "wiring",
-                trigger_id: "m1-pcb-wiring-trigger",
-                label: "Wiring",
-                description: None,
-            },
-            StageToolbarGroup {
-                id: "layers",
-                trigger_id: "m1-pcb-layers-toolbar-trigger",
-                label: "Layers",
-                description: None,
-            },
-            StageToolbarGroup {
-                id: "view",
-                trigger_id: "m1-pcb-view-trigger",
-                label: "View",
-                description: None,
-            },
+            StageToolbarGroup::new("select", "m1-pcb-select-trigger", "Select")
+                .with_description(selection_kind.label()),
+            StageToolbarGroup::new("wiring", "m1-pcb-wiring-trigger", "Wiring"),
+            StageToolbarGroup::new("layers", "m1-pcb-layers-toolbar-trigger", "Layers"),
+            StageToolbarGroup::new("view", "m1-pcb-view-trigger", "View"),
         ],
         active_group,
-        on_toggle,
-        on_close,
+        on_toggle: toolbar_state.on_toggle,
+        on_close: toolbar_state.on_close,
         leading: None,
         trailing: None,
         shelf_content,

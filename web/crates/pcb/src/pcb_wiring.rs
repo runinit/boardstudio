@@ -13,6 +13,9 @@ pub(crate) const WIRING_CARD_CLS: &str = "mt-2.5 pt-0.5 border-t border-border [
 use boardstudio_model::model::{EditOperation, PartDefinition, PartKind, ProjectDoc};
 use boardstudio_web_ui_model::{AppStore, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{InspectorSection, SelectField, TOUCH_CLS};
+use boardstudio_web_ui_shared::inspector_primitives::{
+    ChoiceRow, CompactListRow, FindingCard, KeyValueRow, SectionHeading, StatusBadgeTone,
+};
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::spinner::Spinner;
@@ -394,9 +397,9 @@ fn BoardWiring(
     rsx! {
         section { class: "{WIRING_SECTION_CLS} gap-3", aria_label: "Electrical wiring",
             div { class: "flex flex-col gap-2",
-                div { class: "od-section-title",
-                    span { "Placement & wiring" }
-                    span { class: "od-badge", "{mode::mode_text(mode)}" }
+                SectionHeading {
+                    title: "Placement & wiring".to_owned(),
+                    badge: mode::mode_text(mode),
                 }
                 SelectField::<ElectricalMode> {
                     label: "Wiring mode", value: mode, disabled: matching_plan.is_none(),
@@ -408,20 +411,14 @@ fn BoardWiring(
                     options: vec![(ElectricalMode::Matrix, "Matrix".into()), (ElectricalMode::Direct, "Direct GPIO".into())],
                 }
                 div { class: "flex flex-col",
-                    div { class: "od-kv",
-                        span { "Controller" }
-                        span { title: "{controller_name}", "{controller_name}" }
-                    }
+                    KeyValueRow { label: "Controller".to_owned(), value: controller_name.to_owned() }
                     if plan.is_some() && chosen_controller_id.is_some() {
-                        div { class: "od-kv",
-                            span { "Pin usage" }
-                            span { "{used_pins.len()} used · {free_pins.len()} free" }
+                        KeyValueRow {
+                            label: "Pin usage".to_owned(),
+                            value: format!("{} used · {} free", used_pins.len(), free_pins.len()),
                         }
                     }
-                    div { class: "od-kv",
-                        span { "Nets" }
-                        span { "{total_nets} on board" }
-                    }
+                    KeyValueRow { label: "Nets".to_owned(), value: format!("{total_nets} on board") }
                 }
                 if controller_choices.is_empty() {
                     p { class: "!my-0", "Place a controller from Parts to assign this board’s wiring." }
@@ -495,30 +492,17 @@ fn BoardWiring(
             }
             if let Some(plan) = plan.filter(|plan| !plan.diagnostics.is_empty()) {
                 div { class: "flex flex-col gap-1.5 border-t border-border pt-3",
-                    div { class: "od-section-title",
-                        span { "Review before handoff" }
-                        span { class: "od-badge is-warn", "{plan.diagnostics.len()}" }
+                    SectionHeading {
+                        title: "Review before handoff".to_owned(),
+                        badge: plan.diagnostics.len().to_string(),
+                        badge_tone: StatusBadgeTone::Warn,
                     }
                     for (index, diagnostic) in plan.diagnostics.iter().enumerate() {
-                        div {
+                        FindingCard {
                             key: "{index}",
-                            class: if diagnostic.severity == "error" { "od-finding-row is-error" } else { "od-finding-row" },
-                            svg {
-                                view_box: "0 0 24 24",
-                                fill: "none",
-                                stroke: "currentColor",
-                                stroke_width: "1.7",
-                                stroke_linecap: "round",
-                                stroke_linejoin: "round",
-                                "aria-hidden": "true",
-                                path { d: "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" }
-                                path { d: "M12 9v4" }
-                                path { d: "M12 17h.01" }
-                            }
-                            div { class: "min-w-0",
-                                strong { "{diagnostic.severity}" }
-                                p { "{diagnostic.message}" }
-                            }
+                            title: diagnostic.severity.clone(),
+                            message: diagnostic.message.clone(),
+                            is_error: diagnostic.severity == "error",
                         }
                     }
                 }
@@ -567,27 +551,23 @@ fn BoardWiring(
             }
             div { class: "border-t border-border pt-2",
                 InspectorSection { default_open: false, title: format!("Nets ({total_nets})"),
-                    div { class: "od-choice-row", role: "group", aria_label: "Filter nets",
-                        for (id, label) in [
+                    ChoiceRow::<&'static str> {
+                        aria_label: "Filter nets".to_owned(),
+                        value: active_net_filter,
+                        options: vec![
                             ("all", format!("All {total_nets}")),
                             ("row", "Rows".to_owned()),
                             ("col", "Cols".to_owned()),
                             ("other", "Other".to_owned()),
-                        ] {
-                            button {
-                                key: "{id}",
-                                r#type: "button",
-                                aria_pressed: active_net_filter == id,
-                                onclick: move |_| net_filter.set(id),
-                                "{label}"
-                            }
-                        }
+                        ],
+                        on_select: move |id| net_filter.set(id),
                     }
                     ul { class: "m-0 grid list-none gap-0.5 p-0",
                         for net in filtered_nets {
-                            li { key: "{net.id}", class: "od-net-row",
-                                strong { title: "{net.name}", "{net.name}" }
-                                span { "{net.pins.len()} pins" }
+                            CompactListRow {
+                                key: "{net.id}",
+                                label: net.name.clone(),
+                                meta: format!("{} pins", net.pins.len()),
                             }
                         }
                     }

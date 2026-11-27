@@ -229,17 +229,13 @@ pub fn use_case_toolbar_parts(
     generation_ready: bool,
 ) -> boardstudio_web_ui_shared::stage_toolbar::StageToolbarParts {
     use boardstudio_web_ui_shared::stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, toggle_stage_group,
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
+        stage_separator, use_stage_toolbar_state,
     };
     let actions = use_case_actions(Some(generation_ready));
     let bridge = try_use_context::<Viewport3dControlBridge>();
     let case_transient = try_use_context::<CaseTransientView>().map(|slot| slot.0);
-    let mut open_group = use_signal(|| None::<&'static str>);
-    let on_toolbar_toggle = use_callback(move |group: &'static str| {
-        let next = toggle_stage_group(*open_group.peek(), group);
-        open_group.set(next);
-    });
-    let on_toolbar_close = use_callback(move |()| open_group.set(None));
+    let toolbar_state = use_stage_toolbar_state();
     let Some(actions) = actions else {
         return (rsx! {}, None, false);
     };
@@ -260,50 +256,42 @@ pub fn use_case_toolbar_parts(
     let camera_active = bridge
         .as_ref()
         .is_some_and(Viewport3dControlBridge::is_active);
-    let active_group = if visible { open_group() } else { None };
+    let active_group = toolbar_state.active(visible);
     let shelf_content = match active_group {
         Some("display") => {
             if let Some(mut transient) = case_transient {
                 let view = transient();
+                let on_assembly = EventHandler::new(move |assembly| {
+                    transient.with_mut(|state| state.assembly = assembly);
+                });
+                let on_mode = EventHandler::new(move |mode| {
+                    transient.with_mut(|state| state.mode = mode);
+                });
                 rsx! {
                     if has_generated_bodies {
-                        div { class: "layout-toolbar-controls", role: "group", aria_label: "Mechanical assembly view",
-                            for (assembly, label) in [
-                                (AssemblyView::Assembled, "Assembled"),
-                                (AssemblyView::Exploded, "Exploded"),
-                                (AssemblyView::Section, "Section"),
-                            ] {
-                                button {
-                                    key: "{label}",
-                                    r#type: "button",
-                                    class: "layout-toolbar-control",
-                                    aria_label: label,
-                                    aria_pressed: view.assembly == assembly,
-                                    onclick: move |_| transient.with_mut(|state| state.assembly = assembly),
-                                    "{label}"
-                                }
-                            }
-                        }
-                        span { class: "layout-toolbar-sep", "aria-hidden": "true" }
+                        {stage_choice_shelf(
+                            "Mechanical assembly view",
+                            view.assembly,
+                            &[
+                                ("Assembled", AssemblyView::Assembled),
+                                ("Exploded", AssemblyView::Exploded),
+                                ("Section", AssemblyView::Section),
+                            ],
+                            on_assembly,
+                        )}
+                        {stage_separator()}
                     }
-                    div { class: "layout-toolbar-controls", role: "group", aria_label: "Display mode",
-                        for (mode, label) in [
-                            (RenderMode::Shaded, "Shaded"),
-                            (RenderMode::Wireframe, "Wireframe"),
-                            (RenderMode::Hybrid, "Hybrid"),
-                        ] {
-                            button {
-                                key: "{label}",
-                                r#type: "button",
-                                class: "layout-toolbar-control",
-                                aria_label: label,
-                                aria_pressed: view.mode == mode,
-                                onclick: move |_| transient.with_mut(|state| state.mode = mode),
-                                "{label}"
-                            }
-                        }
-                    }
-                    span { class: "layout-toolbar-sep", "aria-hidden": "true" }
+                    {stage_choice_shelf(
+                        "Display mode",
+                        view.mode,
+                        &[
+                            ("Shaded", RenderMode::Shaded),
+                            ("Wireframe", RenderMode::Wireframe),
+                            ("Hybrid", RenderMode::Hybrid),
+                        ],
+                        on_mode,
+                    )}
+                    {stage_separator()}
                     button {
                         r#type: "button",
                         class: "layout-toolbar-control",
@@ -391,28 +379,13 @@ pub fn use_case_toolbar_parts(
         shelf_id: "m1-case-toolbar-shelf",
         aria_label: "Case commands".to_owned(),
         groups: vec![
-            StageToolbarGroup {
-                id: "display",
-                trigger_id: "m1-case-display-trigger",
-                label: "Display",
-                description: None,
-            },
-            StageToolbarGroup {
-                id: "build",
-                trigger_id: "m1-case-build-trigger",
-                label: "Build",
-                description: None,
-            },
-            StageToolbarGroup {
-                id: "camera",
-                trigger_id: "m1-case-camera-trigger",
-                label: "Camera",
-                description: None,
-            },
+            StageToolbarGroup::new("display", "m1-case-display-trigger", "Display"),
+            StageToolbarGroup::new("build", "m1-case-build-trigger", "Build"),
+            StageToolbarGroup::new("camera", "m1-case-camera-trigger", "Camera"),
         ],
         active_group,
-        on_toggle: on_toolbar_toggle,
-        on_close: on_toolbar_close,
+        on_toggle: toolbar_state.on_toggle,
+        on_close: toolbar_state.on_close,
         leading: None,
         trailing: None,
         shelf_content,

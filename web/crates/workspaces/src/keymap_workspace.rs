@@ -27,7 +27,8 @@ use boardstudio_web_ui_shared::{
     panels::WorkspacePanelSettings,
     pcb_wiring::SharedPcbWiring,
     stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, toggle_stage_group,
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_view_shelf,
+        use_stage_toolbar_state,
     },
     viewport_3d::assembly_viewer::AssemblyViewer3d,
     workbench_actions::{
@@ -213,12 +214,8 @@ fn KeymapWorkspaceBody(
     let on_toggle_footprints = toggle_footprints(store.layers);
     let footprints_visible =
         (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
-    let mut open_toolbar_group = use_signal(|| None::<&'static str>);
-    let active_group = if guide.active {
-        None
-    } else {
-        open_toolbar_group()
-    };
+    let toolbar_state = use_stage_toolbar_state();
+    let active_group = toolbar_state.active(!guide.active);
     let active_layer_id = layer_id();
     let inspect_open = store.panels.inspector_open;
     let inspector_settings = panel_settings.inspector;
@@ -270,71 +267,26 @@ fn KeymapWorkspaceBody(
                 }
             }
         },
-        Some("view") => {
-            let is_3d = assembly_3d();
-            rsx! {
-                div { class: "layout-toolbar-controls", role: "group", aria_label: "Keymap view",
-                    button {
-                        r#type: "button",
-                        class: "layout-toolbar-control",
-                        aria_pressed: !is_3d,
-                        onclick: move |_| on_view_mode.call(false),
-                        "2D"
-                    }
-                    button {
-                        r#type: "button",
-                        class: "layout-toolbar-control",
-                        aria_pressed: is_3d,
-                        onclick: move |_| on_view_mode.call(true),
-                        "3D"
-                    }
-                    if !is_3d {
-                        span { class: "layout-toolbar-sep", "aria-hidden": "true" }
-                        button {
-                            r#type: "button",
-                            class: "layout-toolbar-control",
-                            aria_pressed: footprints_visible,
-                            onclick: move |_| on_toggle_footprints.call(()),
-                            "Footprints"
-                        }
-                    }
-                }
-            }
-        }
+        Some("view") => stage_view_shelf(
+            "Keymap view",
+            assembly_3d(),
+            on_view_mode,
+            Some((footprints_visible, on_toggle_footprints)),
+        ),
         _ => rsx! {},
     };
-    let on_toolbar_toggle = use_callback(move |group: &'static str| {
-        let next = toggle_stage_group(*open_toolbar_group.peek(), group);
-        open_toolbar_group.set(next);
-    });
-    let on_toolbar_close = use_callback(move |()| open_toolbar_group.set(None));
     let (toolbar, toolbar_shelf, toolbar_shelf_open) = render_stage_toolbar(StageToolbarConfig {
         group_id: None,
         shelf_id: "m1-keymap-toolbar-shelf",
         aria_label: "Keymap commands".to_owned(),
         groups: vec![
-            StageToolbarGroup {
-                id: "layer",
-                trigger_id: "m1-keymap-layer-trigger",
-                label: "Layer",
-                description: None,
-            },
-            StageToolbarGroup {
-                id: "tools",
-                trigger_id: "m1-keymap-tools-trigger",
-                label: "Tools",
-                description: None,
-            },
-            StageToolbarGroup {
-                id: "view",
-                trigger_id: "m1-keymap-view-trigger",
-                label: "View",
-                description: None,
-            },
+            StageToolbarGroup::new("layer", "m1-keymap-layer-trigger", "Layer"),
+            StageToolbarGroup::new("tools", "m1-keymap-tools-trigger", "Tools"),
+            StageToolbarGroup::new("view", "m1-keymap-view-trigger", "View"),
         ],
         active_group,
-        on_toggle: on_toolbar_toggle,
-        on_close: on_toolbar_close,
+        on_toggle: toolbar_state.on_toggle,
+        on_close: toolbar_state.on_close,
         leading: None,
         trailing: None,
         shelf_content: toolbar_shelf_content,

@@ -12,8 +12,126 @@ pub struct StageToolbarGroup {
     pub description: Option<String>,
 }
 
+impl StageToolbarGroup {
+    #[must_use]
+    pub const fn new(id: &'static str, trigger_id: &'static str, label: &'static str) -> Self {
+        Self {
+            id,
+            trigger_id,
+            label,
+            description: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+}
+
 /// The stage's trigger row, optional second-row shelf, and shelf open state.
 pub type StageToolbarParts = (Element, Option<Element>, bool);
+
+/// Reusable open-group state + toggle/close callbacks for any workspace stage toolbar.
+#[derive(Clone, Copy)]
+pub struct StageToolbarState {
+    open_group: Signal<Option<&'static str>>,
+    pub on_toggle: Callback<&'static str>,
+    pub on_close: Callback<()>,
+}
+
+impl StageToolbarState {
+    #[must_use]
+    pub fn active(self, visible: bool) -> Option<&'static str> {
+        if visible { (self.open_group)() } else { None }
+    }
+}
+
+/// Allocate open-group state and toggle/close callbacks for a workspace's stage toolbar.
+pub fn use_stage_toolbar_state() -> StageToolbarState {
+    let mut open_group = use_signal(|| None::<&'static str>);
+    let on_toggle = use_callback(move |group: &'static str| {
+        let next = toggle_stage_group(*open_group.peek(), group);
+        open_group.set(next);
+    });
+    let on_close = use_callback(move |()| open_group.set(None));
+    StageToolbarState {
+        open_group,
+        on_toggle,
+        on_close,
+    }
+}
+
+/// Vertical `1px × 18px` separator between shelf groups or triggers.
+pub fn stage_separator() -> Element {
+    rsx! { span { class: "layout-toolbar-sep", "aria-hidden": "true" } }
+}
+
+/// Exclusive option group rendered inside a stage toolbar's second-row shelf.
+pub fn stage_choice_shelf<T: Copy + PartialEq + 'static>(
+    aria_label: &'static str,
+    current: T,
+    options: &[(&'static str, T)],
+    on_select: EventHandler<T>,
+) -> Element {
+    rsx! {
+        div { class: "layout-toolbar-controls", role: "group", aria_label: aria_label,
+            for &(label, value) in options {
+                button {
+                    key: "{label}",
+                    r#type: "button",
+                    class: "layout-toolbar-control",
+                    aria_label: label,
+                    aria_pressed: current == value,
+                    onclick: move |_| on_select.call(value),
+                    "{label}"
+                }
+            }
+        }
+    }
+}
+
+/// Standard `2D | 3D` (+ optional `Footprints` toggle in 2D) shelf shared by
+/// PCB, Keymap, Keycaps, and Parts.
+pub fn stage_view_shelf(
+    aria_label: &'static str,
+    is_3d: bool,
+    on_view_mode: EventHandler<bool>,
+    footprints: Option<(bool, EventHandler<()>)>,
+) -> Element {
+    rsx! {
+        div { class: "layout-toolbar-controls", role: "group", aria_label: aria_label,
+            button {
+                r#type: "button",
+                class: "layout-toolbar-control",
+                aria_label: "2D",
+                aria_pressed: !is_3d,
+                onclick: move |_| on_view_mode.call(false),
+                "2D"
+            }
+            button {
+                r#type: "button",
+                class: "layout-toolbar-control",
+                aria_label: "3D",
+                aria_pressed: is_3d,
+                onclick: move |_| on_view_mode.call(true),
+                "3D"
+            }
+            if !is_3d && let Some((footprints_visible, on_toggle_footprints)) = footprints {
+                {stage_separator()}
+                button {
+                    r#type: "button",
+                    class: "layout-toolbar-control",
+                    aria_label: "Footprints",
+                    aria_pressed: footprints_visible,
+                    onclick: move |_| on_toggle_footprints.call(()),
+                    "Footprints"
+                }
+            }
+        }
+    }
+}
 
 /// Toggle one toolbar group: clicking an open group closes it; clicking another
 /// switches directly to the new group.
