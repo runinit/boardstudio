@@ -83,8 +83,9 @@ const MODEL_POSE_TOLERANCE_MM: f64 = 1e-3;
 
 /// Map each preview model ID to the board Part it renders, against a resolved
 /// `document`. Mirrored halves share `part.reference`, so several candidates are
-/// disambiguated by the model's KiCad placement, which `kicad.rs` writes as
-/// `(x, -y)` of the part's evaluated pose (`transforms`) or its stored pose.
+/// disambiguated by the model's placement: `kicad.rs` writes `(x, -y)` of the
+/// part's evaluated pose (`transforms`) or its stored pose, and the preview
+/// reader negates Y back, so `PcbModel.pose.at` equals that pose in Part space.
 /// Models matching no Part, or more than one, are left unmapped.
 pub fn preview_model_part_ids(
     document: &ProjectDoc,
@@ -114,7 +115,7 @@ pub fn preview_model_part_ids(
     let seated = |part: &Part, at: Vec2| {
         let near = |pose: Vec2| {
             (pose.x - at.x).abs() < MODEL_POSE_TOLERANCE_MM
-                && (-pose.y - at.y).abs() < MODEL_POSE_TOLERANCE_MM
+                && (pose.y - at.y).abs() < MODEL_POSE_TOLERANCE_MM
         };
         near(part.pose.at)
             || evaluated
@@ -432,7 +433,7 @@ mod native_preview_pick_tests {
         }];
         let mut second = preview.models[0].clone();
         second.id = "left-U1:1".into();
-        second.pose.at = Vec2 { x: -42.0, y: -6.0 };
+        second.pose.at = Vec2 { x: -42.0, y: 6.0 };
         preview.models.push(second);
         assert_eq!(
             preview_model_part_ids(&document, &transforms, "left", &preview),
@@ -457,6 +458,85 @@ mod native_preview_pick_tests {
                 .is_none(),
             "a bare shared reference never picks either half"
         );
+    }
+
+    #[test]
+    fn exported_mirrored_halves_off_the_x_axis_map_to_their_own_parts() {
+        use boardstudio_model::model::{
+            Contour, ExportTarget, PartDefinition, PartKind, PartModel, PrepareExportRequest,
+        };
+        let (mut document, _) = source();
+        document.definitions.push(PartDefinition {
+            hardware_profile: None,
+            input_profile: None,
+            mechanical_profile: None,
+            id: "controller".into(),
+            name: "Controller".into(),
+            kind: PartKind::Custom,
+            keycap: None,
+            envelope_source: None,
+            kicad_source: None,
+            terminals: BTreeMap::new(),
+            matrix_terminals: None,
+            envelope_notice: None,
+            courtyard: vec![
+                Vec2 { x: -1.0, y: -1.0 },
+                Vec2 { x: 1.0, y: -1.0 },
+                Vec2 { x: 1.0, y: 1.0 },
+                Vec2 { x: -1.0, y: 1.0 },
+            ],
+            pads: vec![],
+            models: Some(vec![PartModel {
+                asset_id: "mcu".into(),
+                offset: Vec3::default(),
+                rotation: Vec3::default(),
+                scale: Vec3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            }]),
+            generator: None,
+        });
+        document.parts[0].pose.at = Vec2 { x: 10.0, y: 5.0 };
+        let mut mirrored = document.parts[0].clone();
+        mirrored.id = "mirror/left/U1".into();
+        mirrored.pose.at = Vec2 { x: -40.0, y: 7.5 };
+        document.parts.push(mirrored);
+        document.boards[0].part_ids.push("mirror/left/U1".into());
+        let square = |size: f64| Contour {
+            points: vec![
+                Vec2 { x: -size, y: -size },
+                Vec2 { x: size, y: -size },
+                Vec2 { x: size, y: size },
+                Vec2 { x: -size, y: size },
+            ],
+            hole: false,
+        };
+        let preview = boardstudio_core::artifact::preview_pcb(PrepareExportRequest {
+            snapshot_token: "mirrored-export".into(),
+            expected_revision: document.revision,
+            document: document.clone(),
+            target: ExportTarget::Board {
+                board_id: "left".into(),
+            },
+            contours: vec![square(60.0)],
+            model_paths: BTreeMap::from([("mcu".into(), "models/mcu.step".into())]),
+        })
+        .unwrap();
+        assert_eq!(preview.models.len(), 2, "{:?}", preview.models);
+        let mapped = preview_model_part_ids(&document, &[], "left", &preview);
+        let parts: BTreeSet<&str> = mapped.values().map(String::as_str).collect();
+        assert_eq!(mapped.len(), 2, "{mapped:?} for {:?}", preview.models);
+        assert_eq!(parts, BTreeSet::from(["left/U1", "mirror/left/U1"]));
+        for model in &preview.models {
+            let part = document
+                .parts
+                .iter()
+                .find(|part| Some(&part.id) == mapped.get(&model.id))
+                .unwrap();
+            assert!((model.pose.at.y - part.pose.at.y).abs() < MODEL_POSE_TOLERANCE_MM);
+        }
     }
 
     #[test]
