@@ -61,6 +61,16 @@ impl PartialEq for KeycapsSettingsActions {
 }
 
 impl KeycapsSettingsActions {
+    pub fn set_matrix_profile(&self, matrix_id: String, value: Option<KeycapProfile>) {
+        self.commit(
+            matrix_id.clone(),
+            EditOperation::SetMatrixKeycaps {
+                matrix_id,
+                change: KeycapMatrixChange::Profile { value },
+            },
+        );
+    }
+
     fn commit(&self, target_id: String, op: EditOperation) {
         let scope = self.owner.scope.clone();
         let resolver = EditResolver::new("keycaps", move |accepted: &AcceptedSnapshot| {
@@ -208,7 +218,37 @@ pub fn KeycapsBoardSettingsEditor(props: KeycapsBoardSettingsEditorProps) -> Ele
     let (b1, b2, b3) = (board_id.clone(), board_id.clone(), board_id);
     rsx! {
         InspectorSection { title: "Board colors", default_open: true,
-            section { class: "grid min-w-0 gap-2 p-3 text-foreground", aria_label: "Board colors",
+            section { class: "grid min-w-0 gap-2 pt-1 text-foreground", aria_label: "Board colors",
+                div { class: "flex items-center gap-1.5", role: "group", aria_label: "Colorway swatches",
+                    for (name, bg, fg) in [
+                        ("Graphite", "#252a32", "#edf1f7"),
+                        ("Warm paper", "#ece8df", "#182331"),
+                        ("Slate blue", "#3858d6", "#ffffff"),
+                        ("Sage", "#397568", "#ffffff"),
+                        ("Plum", "#8e5aa5", "#ffffff"),
+                    ] {
+                        {
+                            let a_col = actions.clone();
+                            let a_leg = actions.clone();
+                            let b_col = b1.clone();
+                            let b_leg = b1.clone();
+                            rsx! {
+                                button {
+                                    key: "{name}",
+                                    r#type: "button",
+                                    class: "h-6 w-6 rounded-md border border-border-strong p-0 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11",
+                                    style: "background: {bg}",
+                                    title: "Apply {name} colorway",
+                                    aria_label: "Apply {name} colorway",
+                                    onclick: move |_| {
+                                        a_col.commit(b_col.clone(), EditOperation::SetKeycapBoard { board_id: b_col.clone(), change: KeycapBoardChange::Color { value: bg.to_owned() } });
+                                        a_leg.commit(b_leg.clone(), EditOperation::SetKeycapBoard { board_id: b_leg.clone(), change: KeycapBoardChange::LegendColor { value: fg.to_owned() } });
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
                 TextField { id: "keycaps-board-color".to_owned(), label: "Keycap color".to_owned(), aria_label: "Board keycap color", r#type: InputType::Color, value: settings.color,
                     oninput: move |e: FormEvent| a1.commit(b1.clone(), EditOperation::SetKeycapBoard { board_id: b1.clone(), change: KeycapBoardChange::Color { value: e.value() } })
                 }

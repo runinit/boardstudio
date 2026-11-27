@@ -36,11 +36,12 @@ use boardstudio_web_ui_shared::{
     dom,
     findings_inspector::{FindingNavigator, current_case_layer_ids},
     inspector_fields::InspectorSection,
+    inspector_primitives::{KeyValueRow, SectionHeading, StatusBadgeTone},
     objects_tree::SharedObjectsTree,
     panels::{WorkspacePanelSettings, pin_inspector_on_desktop},
     stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_view_shelf,
-        use_stage_toolbar_state,
+        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
+        stage_view_shelf, use_stage_toolbar_state,
     },
     viewport_3d::assembly_viewer::AssemblyViewer3d,
     workbench_actions::{
@@ -228,7 +229,36 @@ fn KeycapsWorkspaceBody(
     let inspect_open = store.panels.inspector_open;
     let inspector_settings = panel_settings.inspector;
     let selection_empty = selected_part_ids.is_empty();
+    let first_matrix = keycaps_view
+        .as_deref()
+        .and_then(|view| view.matrices.first())
+        .map(|m| (m.id.to_string(), m.settings.profile));
     let toolbar_shelf_content = match active_group {
+        Some("profile") => {
+            if let (Some((matrix_id, current_profile)), Some(actions)) =
+                (first_matrix.clone(), keycaps_settings_actions.clone())
+            {
+                use boardstudio_model::model::KeycapProfile;
+                let on_profile = EventHandler::new(move |profile: KeycapProfile| {
+                    actions.set_matrix_profile(matrix_id.clone(), Some(profile));
+                });
+                stage_choice_shelf(
+                    "Matrix keycap profile",
+                    current_profile.unwrap_or(KeycapProfile::Cherry),
+                    &[
+                        ("Cherry", KeycapProfile::Cherry),
+                        ("DSA", KeycapProfile::Dsa),
+                        ("Choc", KeycapProfile::Choc),
+                        ("SA", KeycapProfile::Sa),
+                        ("OEM", KeycapProfile::Oem),
+                        ("DCS", KeycapProfile::Dcs),
+                    ],
+                    on_profile,
+                )
+            } else {
+                rsx! { span { class: "layout-toolbar-note", "Add a matrix in Layout to set a profile." } }
+            }
+        }
         Some("keycap") => rsx! {
             div { class: "layout-toolbar-controls", role: "group", aria_label: "Keycaps tools",
                 for (name, selector) in [
@@ -263,6 +293,7 @@ fn KeycapsWorkspaceBody(
         shelf_id: "m1-keycaps-toolbar-shelf",
         aria_label: "Keycaps commands".to_owned(),
         groups: vec![
+            StageToolbarGroup::new("profile", "m1-keycaps-profile-trigger", "Profile"),
             StageToolbarGroup::new("keycap", "m1-keycaps-edit-trigger", "Keycap"),
             StageToolbarGroup::new("view", "m1-keycaps-view-trigger", "View"),
         ],
@@ -292,7 +323,7 @@ fn KeycapsWorkspaceBody(
             on_nudge: actions.nudge_tree,
         }
         if let (Some(view), Some(actions)) = (keycaps_view.clone(), keycaps_settings_actions.clone()) {
-            div { class: "max-h-[35%] flex-none overflow-auto border-t border-border px-4 py-3 max-[760px]:max-h-none",
+            div { class: "max-h-[40%] flex-none overflow-auto border-t border-border px-3.5 py-2.5 max-[760px]:max-h-none",
                 KeycapsBoardSettingsEditor { settings: view.board_settings.clone(), actions }
             }
         }
@@ -305,48 +336,75 @@ fn KeycapsWorkspaceBody(
                 || "Select a key".to_owned(),
                 |k| format!("{} · key", k.reference),
             );
+        let badge_tone = if !view.keys.is_empty() && view.assigned_count == view.keys.len() {
+            StatusBadgeTone::Ready
+        } else {
+            StatusBadgeTone::Neutral
+        };
         rsx! {
-            section { class: "flex min-w-0 flex-col gap-3 px-6 py-4 text-foreground", role: "region", "aria-label": "Keycaps inspector",
-                header { class: "flex items-baseline justify-between gap-2 pb-3",
-                    h2 { class: "text-2xl! font-semibold!", role: "heading", "Keycaps" }
-                    span { class: "whitespace-nowrap text-sm text-muted-foreground", "{view.assigned_count}/{view.keys.len()} assigned" }
+            section { class: "flex min-w-0 flex-col gap-3 px-3.5 py-2.5 text-foreground", role: "region", "aria-label": "Keycaps inspector",
+                SectionHeading {
+                    title: "Keycap appearance".to_owned(),
+                    badge: format!("{}/{} assigned", view.assigned_count, view.keys.len()),
+                    badge_tone,
                 }
-                if view.keys.is_empty() { p { role: "status", "Add switches in Layout to configure keycaps." } }
+                if view.keys.is_empty() {
+                    p { class: "my-0 text-xs text-muted-foreground", role: "status", "Add switches in Layout to configure keycaps." }
+                } else {
+                    div { class: "flex flex-col",
+                        KeyValueRow { label: "Keys".to_owned(), value: format!("{}", view.keys.len()) }
+                        KeyValueRow { label: "Matrices".to_owned(), value: format!("{}", view.matrices.len()) }
+                        KeyValueRow { label: "Clearance".to_owned(), value: format!("{:.2} mm", view.board_settings.clearance) }
+                    }
+                }
                 if let Some(actions) = keycaps_settings_actions {
-                    InspectorSection { title: "Matrix profiles", default_open: false,
-                        section { class: "grid min-w-0 gap-2 p-3 text-foreground", "aria-label": "Matrix profiles",
-                            for m in view.matrices.iter() {
-                                KeycapsMatrixSettingsEditor {
-                                    key: "{m.id}",
-                                    matrix_id: m.id.to_string(),
-                                    matrix_name: m.name.to_string(),
-                                    settings: m.settings.clone(),
-                                    actions: actions.clone(),
+                    div { class: "border-t border-border pt-2",
+                        InspectorSection { title: "Matrix profiles", default_open: false,
+                            section { class: "grid min-w-0 gap-2 text-foreground", "aria-label": "Matrix profiles",
+                                for m in view.matrices.iter() {
+                                    KeycapsMatrixSettingsEditor {
+                                        key: "{m.id}",
+                                        matrix_id: m.id.to_string(),
+                                        matrix_name: m.name.to_string(),
+                                        settings: m.settings.clone(),
+                                        actions: actions.clone(),
+                                    }
+                                }
+                                if view.matrices.is_empty() {
+                                    p { class: "my-0 text-xs text-muted-foreground", "Standalone switches use their individual profile override." }
                                 }
                             }
-                            if view.matrices.is_empty() { p { "Standalone switches use their individual profile override." } }
                         }
                     }
                 }
-                InspectorSection { title: selected_title, default_open: true,
-                    div { class: "grid min-w-0 gap-3 pb-5",
-                        KeycapsKeyList { view: view.clone(), selected_key_id, on_select_key }
-                        if let Some((selected, actions)) = settings_editor {
-                            KeycapsSettingsEditor { selected, actions }
+                div { class: "border-t border-border pt-2",
+                    InspectorSection { title: selected_title, default_open: true,
+                        div { class: "grid min-w-0 gap-2.5 pb-2",
+                            KeycapsKeyList { view: view.clone(), selected_key_id, on_select_key }
+                            if let Some((selected, actions)) = settings_editor {
+                                KeycapsSettingsEditor { selected, actions }
+                            }
                         }
                     }
                 }
-                KeycapsFitInspector {
-                    document: Rc::new((*document).clone()),
-                    state: fit.state.clone(),
-                    mechanical_layer_ids,
-                    on_retry: fit.on_retry,
-                    on_navigate: on_finding,
+                div { class: "border-t border-border pt-2",
+                    KeycapsFitInspector {
+                        document: Rc::new((*document).clone()),
+                        state: fit.state.clone(),
+                        mechanical_layer_ids,
+                        on_retry: fit.on_retry,
+                        on_navigate: on_finding,
+                    }
                 }
             }
         }
     } else {
-        rsx! { section { class: "grid min-w-0 gap-2 p-3 text-foreground", "aria-label": "Selected keycap", h2 { "Keycaps unavailable" } p { "The current board has no Keycaps projection." } } }
+        rsx! {
+            section { class: "grid min-w-0 gap-2 px-3.5 py-2.5 text-foreground", "aria-label": "Selected keycap",
+                SectionHeading { title: "Keycaps unavailable".to_owned() }
+                p { class: "my-0 text-xs text-muted-foreground", "The current board has no Keycaps projection." }
+            }
+        }
     };
     let canvas_view = design_stage(
         assembly_3d(),

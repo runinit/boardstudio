@@ -9,10 +9,8 @@ use boardstudio_web_ui_model::finding_navigation::{
 use boardstudio_web_ui_shared::inspector_fields::InspectorSection;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
-    badge::{Badge, BadgeVariant},
     button::{Button, ButtonVariant},
     callout::{Callout, CalloutVariant},
-    item::{Item, ItemContent, ItemSize},
     spinner::Spinner,
 };
 use dioxus::prelude::*;
@@ -121,16 +119,17 @@ pub fn KeycapsFitInspector(
                         else { p { class: "text-sm text-success-dark", "No active findings for the conservative full switch-travel envelope check." } }
                     }
                 } else {
-                    div { class: "wb-finding-groups",
+                    div { class: "grid min-w-0 gap-2",
                         for group in groups {
-                            section { "aria-label": "{group.label}", h3 { "{group.label}" }
-                                ul { class: "wb-findings",
+                            section { class: "grid min-w-0 gap-1.5", "aria-label": "{group.label}",
+                                h3 { class: "m-0 text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground", "{group.label}" }
+                                ul { class: "m-0 grid list-none gap-1.5 p-0",
                                     for finding in group.findings {
                                         {
-                                            let (sev, var) = match &finding.severity {
-                                                Severity::Error => ("Error", BadgeVariant::Destructive),
-                                                Severity::Warning => ("Warning", BadgeVariant::Warning),
-                                                Severity::Info => ("Information", BadgeVariant::Info),
+                                            let (sev, is_error) = match &finding.severity {
+                                                Severity::Error => ("Error", true),
+                                                Severity::Warning => ("Warning", false),
+                                                Severity::Info => ("Information", false),
                                             };
                                             let src = accepted.unwrap().source.clone();
                                             let nav = finding_navigation_target_with_layers(&finding, &document, &src.scope.board_id, &mechanical_layer_ids)
@@ -140,13 +139,16 @@ pub fn KeycapsFitInspector(
                                                     FindingNavigationRequest { source: src, finding: finding.clone(), target },
                                                 ));
                                             rsx! {
-                                                li { Item { size: ItemSize::Sm, ItemContent {
-                                                    Badge { variant: var, "{sev}" }
-                                                    p { "{finding.message}" }
+                                                li { class: "grid gap-1.5",
+                                                    boardstudio_web_ui_shared::inspector_primitives::FindingCard {
+                                                        title: sev.to_owned(),
+                                                        message: finding.message.clone(),
+                                                        is_error,
+                                                    }
                                                     if let Some((label, req)) = nav {
                                                         Button { variant: ButtonVariant::Secondary, onclick: move |_| on_navigate.call(req.clone()), "{label}" }
                                                     }
-                                                } } }
+                                                }
                                             }
                                         }
                                     }

@@ -280,13 +280,13 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         .map(|handle| (handle.projection)())
         .unwrap_or_default();
     let inspector_view = rsx! {
-        section { "aria-label": "Case Inspector",
-            if instance_scope_pending { p { role: "status", "Selecting physical assembly…" } }
+        section { class: "flex min-w-0 flex-col gap-3 px-3.5 py-2.5 text-foreground", "aria-label": "Case Inspector",
+            if instance_scope_pending { p { class: "my-0 text-xs text-muted-foreground", role: "status", "Selecting physical assembly…" } }
             if let Some(summary) = selected_part.as_ref() {
-                p { class: "m-0 px-3.5 pt-2.5 text-sm text-muted-foreground", "aria-label": "Current selection", "{summary.breadcrumb}" }
+                p { class: "m-0 text-xs text-muted-foreground", "aria-label": "Current selection", "{summary.breadcrumb}" }
             }
             if !instance_scope_pending {
-                section { class: "grid gap-2 border-b border-border py-2.5", "aria-label": "Physical assembly",
+                section { class: "grid gap-2 border-b border-border pb-2.5", "aria-label": "Physical assembly",
                     if let Some(inst) = physical_proj.case_instance.clone() {
                         InspectorSection { title: "Assembly setup", default_open: false,
                             if physical_proj.topology == HardwareTopology::Split {

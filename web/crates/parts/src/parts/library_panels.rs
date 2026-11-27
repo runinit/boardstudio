@@ -1,6 +1,7 @@
 use super::*;
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{TOUCH_CLS, TextField};
+use boardstudio_web_ui_shared::inspector_primitives::SectionHeading;
 
 /// Place inside the existing Objects panel when Parts is the active workspace.
 #[component]
@@ -54,9 +55,12 @@ pub fn PartsLibraryPanel(
                     generation.with_mut(|value| *value = value.wrapping_add(1));
                 },
             }
-            Collapsible { class: "mt-3 min-h-0 flex-none", default_open: true, keep_mounted: true,
+            Collapsible { class: "mt-2 min-h-0 flex-none", default_open: true, keep_mounted: true,
                 div { class: "flex items-center justify-between gap-2",
-                    CollapsibleTrigger { aria_label: "Key assemblies", class: "flex-1 justify-start py-2 {TOUCH_CLS}", "Key assemblies" small { "{visible_assemblies.len()}" } }
+                    CollapsibleTrigger { aria_label: "Key assemblies", class: "flex flex-1 items-center justify-between gap-2 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground hover:text-foreground {TOUCH_CLS}",
+                        span { "Key assemblies" }
+                        span { class: "objects-tree-meta", "{visible_assemblies.len()}" }
+                    }
                     AssemblyCreateButton {}
                 }
                 CollapsibleContent { class: "data-[open=false]:hidden",
@@ -72,16 +76,17 @@ pub fn PartsLibraryPanel(
                     }
                     small { "Viewed from the keycap side; rotates the switch and attached parts together." }
                 }
-                div { role: "group", "aria-label": "Key assemblies",
-                    ItemGroup {
+                div { role: "group", "aria-label": "Key assemblies", class: "grid gap-0.5 pt-1",
                     for preset in visible_assemblies {
                         { let is_selected = assembly_selection() == Some(preset.id);
                           let preset_id = preset.id;
                           let definition_id = preset.definition_id.to_owned();
                           let scope = scope.clone();
-                          rsx! { Item { size: ItemSize::Xs, class: "p-0",
-                            Button { key: "{preset.name}", variant: ButtonVariant::Ghost,
-                                class: "w-full justify-start whitespace-normal text-left aria-pressed:bg-selected aria-pressed:text-selected-foreground {TOUCH_CLS}",
+                          rsx! {
+                            button {
+                                key: "{preset.name}",
+                                r#type: "button",
+                                class: if is_selected { "objects-tree-item is-selected w-full" } else { "objects-tree-item w-full" },
                                 aria_pressed: is_selected,
                                 onclick: move |_| {
                                     assembly_selection.set(Some(preset_id));
@@ -91,11 +96,11 @@ pub fn PartsLibraryPanel(
                                     preview_activation.with_mut(|value| *value = value.wrapping_add(1));
                                     on_select.call(());
                                 },
-                                "{preset.name}"
+                                span { class: "objects-tree-label", "{preset.name}" }
+                                span { class: "objects-tree-meta", "preset" }
                             }
-                          } }
+                          }
                         }
-                    }
                     }
                 }
                 }
@@ -103,9 +108,12 @@ pub fn PartsLibraryPanel(
             if entries.is_empty() {
                 div { role: "status", Callout { "No component definitions are available." } }
             } else if !groups.is_empty() {
-                Collapsible { class: "mt-3 min-h-0 flex-none", default_open: true, keep_mounted: true,
-                    CollapsibleTrigger { aria_label: "Components", class: "w-full justify-start py-2 {TOUCH_CLS}", "Components" small { "{result_count}" } }
-                    CollapsibleContent { class: "data-[open=false]:hidden", div { role: "group", "aria-label": "Footprint library",
+                Collapsible { class: "mt-2 min-h-0 flex-none", default_open: true, keep_mounted: true,
+                    CollapsibleTrigger { aria_label: "Components", class: "flex w-full items-center justify-between gap-2 py-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground hover:text-foreground {TOUCH_CLS}",
+                        span { "Components" }
+                        span { class: "objects-tree-meta", "{result_count}" }
+                    }
+                    CollapsibleContent { class: "data-[open=false]:hidden", div { role: "group", "aria-label": "Footprint library", class: "grid gap-1",
                         for (group, items) in groups {
                             PartsCatalogueCategory { key: "{group.label}", label: group.label,
                                 reveal: !query().trim().is_empty() || items.iter().any(|entry| selected_id.as_deref() == Some(entry.definition.id.as_str())),
@@ -113,11 +121,12 @@ pub fn PartsLibraryPanel(
                                     { let is_selected = assembly_selection().is_none() && selected_id.as_deref() == Some(entry.definition.id.as_str());
                                       let id = entry.definition.id.clone();
                                       let scope = scope.clone();
+                                      let pad_count = entry.definition.pads.len();
                                       rsx! {
-                                        Item { size: ItemSize::Xs, class: "p-0",
-                                        Button {
-                                            key: "{entry.definition.id}", variant: ButtonVariant::Ghost,
-                                            class: "w-full justify-start whitespace-normal text-left aria-pressed:bg-selected aria-pressed:text-selected-foreground {TOUCH_CLS}",
+                                        button {
+                                            key: "{entry.definition.id}",
+                                            r#type: "button",
+                                            class: if is_selected { "objects-tree-item is-selected w-full" } else { "objects-tree-item w-full" },
                                             aria_pressed: is_selected,
                                             onclick: move |_| {
                                                 assembly_selection.set(None);
@@ -127,8 +136,11 @@ pub fn PartsLibraryPanel(
                                                 preview_activation.with_mut(|value| *value = value.wrapping_add(1));
                                                 on_select.call(());
                                             },
-                                            "{preferred_label(&entry.definition)}"
-                                        } }
+                                            span { class: "objects-tree-label", "{preferred_label(&entry.definition)}" }
+                                            if pad_count > 0 {
+                                                span { class: "objects-tree-meta", "{pad_count} pads" }
+                                            }
+                                        }
                                       }
                                     }
                                 }
@@ -150,14 +162,14 @@ pub fn PartsLibraryPanel(
     };
 
     rsx! {
-        section { class: "flex flex-1 flex-col min-h-0 px-3 py-4 text-foreground [&>h2]:mt-0 [&>h2]:mb-4 [&>h2]:text-xl", "aria-label": "Parts library",
+        section { class: "objects-tree-pane flex flex-1 flex-col gap-2 min-h-0 px-3.5 py-2.5 text-foreground", "aria-label": "Parts library",
             crate::parts_view_generation::PartsViewGenerationOwner {
                 workspace,
                 view_generation,
             }
-            h2 { "Parts library" }
+            SectionHeading { title: "Parts catalog".to_owned() }
             {content}
-            div { class: "grid gap-1 pt-3 mt-3 border-t border-border",
+            div { class: "grid gap-1.5 pt-2.5 mt-2 border-t border-border",
                 crate::presentation::parts_import_footprint::ImportKiCadFootprintAction {
                     scope: scope.clone(),
                     view_generation,

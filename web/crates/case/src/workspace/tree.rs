@@ -12,7 +12,6 @@ use boardstudio_web_ui_model::{
     tree::TreeSelectRequest,
 };
 use boardstudio_web_ui_shared::ui::{
-    button::{Button, ButtonSize, ButtonVariant},
     icons::ChevronDown,
     toggle_group::{ToggleGroup, ToggleItem},
 };
@@ -336,54 +335,67 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
         input.on_action,
         input.on_display,
     );
+    let _ = (sel_summary, board);
     rsx! {
-        aside { class: "flex min-h-0 min-w-0 flex-col border-r border-border bg-card max-[760px]:border-0", "aria-label": "Objects",
-            header { h2 { "Objects" } }
-            div { class: "flex min-h-0 flex-1 flex-col",
-                div { role: "tree", "aria-label": "Case assembly", class: "grid min-h-0 flex-1 content-start gap-0 overflow-auto overscroll-contain px-0 py-1",
-                    for row in rows {
-                        {
-                            let (rk, ra, pr, vis_id, vis, sel) = (row.id.clone(), row.action.clone(), row.part_context.clone(), row.visibility_id.clone(), row.visible, row.selected);
-                            let label_id = format!("m1-object-tree-{rk}");
-                            let vis_scope = ra.as_ref().and_then(|a| match a {
-                                TreeAction::SelectAssembly { scope, board_id, instance_id } => Some(assembly_display_scope(scope, board_id, instance_id.clone())),
-                                _ => None,
-                            }).unwrap_or_else(|| scope.clone());
-                            let (rk_d, ra_d, rk_c, ra_c, pr_c, sc_c) = (rk.clone(), ra.clone(), rk.clone(), ra, pr, scope.clone());
-                            rsx! {
-                                div { key: "{rk}", class: "flex min-h-10 min-w-0 items-center gap-0.5 pr-2", style: "padding-left: {8 + row.level * 14}px",
-                                    role: "treeitem", "aria-labelledby": "{label_id}", "aria-level": "{row.level + 1}", "aria-selected": "{sel}",
-                                    "aria-expanded": if let Some(e) = row.expanded { "{e}" },
-                                    if let Some(exp) = row.expanded {
-                                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::IconSm, id: format!("{label_id}-disclosure"), class: "min-h-11 min-w-11",
-                                            aria_label: format!("{} {}", if exp { "Collapse" } else { "Expand" }, row.label), aria_expanded: exp,
-                                            onclick: move |_| {
-                                                if let Some(a) = inactive_assembly_navigation(&ra_d) { on_action.call(a); }
-                                                else { toggle_tree(toggle_scope, &rk_d); }
-                                            },
-                                            ChevronDown { class: if exp { "size-4" } else { "size-4 -rotate-90" } }
-                                        }
-                                    } else {
-                                        span { class: "grid h-6 w-5 shrink-0", "aria-hidden": "true" }
-                                    }
-                                    Button { variant: ButtonVariant::Secondary, id: "{label_id}", disabled: !row.selectable,
-                                        class: if sel { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-2 rounded-[3px] border-primary bg-selected px-1.5 text-left text-selected-foreground" } else { "flex min-h-8 min-w-0 flex-1 items-center justify-start gap-2 rounded-[3px] border-transparent bg-transparent px-1.5 text-left hover:bg-accent" },
+        aside { class: "objects-tree-pane", "aria-label": "Objects",
+            div { class: "objects-tree-header",
+                span { class: "objects-section-title", "Case assembly" }
+                span { class: "objects-tree-meta", "{rows.len()} items" }
+            }
+            div { role: "tree", "aria-label": "Case assembly", class: "objects-tree-list",
+                for row in rows {
+                    {
+                        let (rk, ra, pr, vis_id, vis, sel) = (row.id.clone(), row.action.clone(), row.part_context.clone(), row.visibility_id.clone(), row.visible, row.selected);
+                        let label_id = format!("m1-object-tree-{rk}");
+                        let vis_scope = ra.as_ref().and_then(|a| match a {
+                            TreeAction::SelectAssembly { scope, board_id, instance_id } => Some(assembly_display_scope(scope, board_id, instance_id.clone())),
+                            _ => None,
+                        }).unwrap_or_else(|| scope.clone());
+                        let (rk_d, ra_d, rk_c, ra_c, pr_c, sc_c) = (rk.clone(), ra.clone(), rk.clone(), ra, pr, scope.clone());
+                        rsx! {
+                            div { key: "{rk}", class: "objects-tree-row", style: "padding-left: {row.level * 14}px",
+                                role: "treeitem", "aria-labelledby": "{label_id}", "aria-level": "{row.level + 1}", "aria-selected": "{sel}",
+                                "aria-expanded": if let Some(e) = row.expanded { "{e}" },
+                                if let Some(exp) = row.expanded {
+                                    button {
+                                        r#type: "button",
+                                        id: format!("{label_id}-disclosure"),
+                                        class: "objects-tree-disclosure",
+                                        aria_label: format!("{} {}", if exp { "Collapse" } else { "Expand" }, row.label),
+                                        aria_expanded: exp,
                                         onclick: move |_| {
-                                            if let Some(a) = ra_c.clone() { on_action.call(a); }
-                                            if let Some(r) = pr_c.clone() { on_action.call(TreeAction::SelectLayer { scope: sc_c.clone(), layer_id: "pcb".into() }); on_select.call(r); }
-                                            if matches!(ra_c.as_ref(), Some(TreeAction::SelectAssembly { .. })) && toggle_scope.read().contains(&rk_c) { toggle_tree(toggle_scope, &rk_c); }
+                                            if let Some(a) = inactive_assembly_navigation(&ra_d) { on_action.call(a); }
+                                            else { toggle_tree(toggle_scope, &rk_d); }
                                         },
-                                        span { class: "min-w-0 truncate text-base text-foreground", "{row.label}" }
-                                        if let Some(d) = row.detail { span { class: "ml-auto truncate text-sm text-muted-foreground", "{d}" } }
+                                        ChevronDown { class: if exp { "size-3" } else { "size-3 -rotate-90" } }
                                     }
-                                    if let Some(id) = vis_id {
-                                        ToggleGroup { aria_label: "{row.label} visibility",
-                                            pressed: Some(if vis { [0].into_iter().collect() } else { Default::default() }),
-                                            on_pressed_change: move |next: std::collections::HashSet<usize>| if next.contains(&0) != vis {
-                                                on_display.call(DisplayRequest { target_scope: vis_scope.clone(), id: id.clone(), action: DisplayAction::ToggleVisibility });
-                                            },
-                                            ToggleItem { index: 0usize, aria_label: if vis { "Hide {row.label}" } else { "Show {row.label}" }, class: "min-h-11 min-w-11",
-                                                svg { view_box: "0 0 24 24", "aria-hidden": "true", path { d: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z" } circle { cx: "12", cy: "12", r: "3" } if !vis { path { d: "m3 3 18 18" } } }
+                                } else {
+                                    span { class: "objects-tree-spacer", "aria-hidden": "true" }
+                                }
+                                button {
+                                    r#type: "button",
+                                    id: "{label_id}",
+                                    disabled: !row.selectable,
+                                    class: if sel { "objects-tree-item is-selected" } else { "objects-tree-item" },
+                                    onclick: move |_| {
+                                        if let Some(a) = ra_c.clone() { on_action.call(a); }
+                                        if let Some(r) = pr_c.clone() { on_action.call(TreeAction::SelectLayer { scope: sc_c.clone(), layer_id: "pcb".into() }); on_select.call(r); }
+                                        if matches!(ra_c.as_ref(), Some(TreeAction::SelectAssembly { .. })) && toggle_scope.read().contains(&rk_c) { toggle_tree(toggle_scope, &rk_c); }
+                                    },
+                                    span { class: "objects-tree-label", "{row.label}" }
+                                    if let Some(d) = row.detail { span { class: "objects-tree-meta", "{d}" } }
+                                }
+                                if let Some(id) = vis_id {
+                                    ToggleGroup { aria_label: "{row.label} visibility",
+                                        pressed: Some(if vis { [0].into_iter().collect() } else { Default::default() }),
+                                        on_pressed_change: move |next: std::collections::HashSet<usize>| if next.contains(&0) != vis {
+                                            on_display.call(DisplayRequest { target_scope: vis_scope.clone(), id: id.clone(), action: DisplayAction::ToggleVisibility });
+                                        },
+                                        ToggleItem { index: 0usize, aria_label: if vis { "Hide {row.label}" } else { "Show {row.label}" }, class: "h-6 w-6 min-h-6 min-w-6 p-0 [@media(pointer:coarse)]:min-h-control-touch [@media(pointer:coarse)]:min-w-control-touch",
+                                            svg { class: "size-3.5 fill-none stroke-current stroke-[1.6] [stroke-linecap:round] [stroke-linejoin:round]", view_box: "0 0 24 24", "aria-hidden": "true",
+                                                path { d: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z" }
+                                                circle { cx: "12", cy: "12", r: "3" }
+                                                if !vis { path { d: "m3 3 18 18" } }
                                             }
                                         }
                                     }
@@ -392,10 +404,6 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
                         }
                     }
                 }
-            }
-            footer { class: "grid gap-1 border-t border-border p-2.5 text-sm", "aria-label": "Current selection",
-                strong { {sel_summary.as_ref().map_or(board.name.as_str(), |s| s.title.as_str())} }
-                span { class: "text-muted-foreground", {sel_summary.as_ref().map_or("Case", |s| s.breadcrumb.as_str())} }
             }
         }
     }

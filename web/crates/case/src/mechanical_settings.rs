@@ -37,10 +37,10 @@ use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, ToggleField,
 };
+use boardstudio_web_ui_shared::inspector_primitives::{FindingCard, SectionHeading};
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
-    badge::{Badge, BadgeVariant},
     button::{Button, ButtonSize, ButtonVariant},
     callout::{Callout, CalloutVariant},
 };
@@ -848,12 +848,17 @@ pub(crate) fn finding_list(
     errors_only: bool,
 ) -> Element {
     rsx! {
-        for finding in findings.iter().filter(|finding| !errors_only || finding.severity == Severity::Error).cloned() {
-            div { key: "{finding.id}", class: "flex items-center gap-2",
-                Badge { variant: if finding.severity == Severity::Error { BadgeVariant::Destructive } else { BadgeVariant::Secondary }, "{finding.severity:?}" }
-                span { class: "flex-1", "{finding.message}" }
-                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Show finding {finding.id}",
-                    onclick: { let id = finding.id.clone(); move |_| on_show.call(id.clone()) }, "Show" }
+        div { class: "grid min-w-0 gap-1.5",
+            for finding in findings.iter().filter(|finding| !errors_only || finding.severity == Severity::Error).cloned() {
+                div { key: "{finding.id}", class: "grid gap-1",
+                    FindingCard {
+                        title: format!("{:?}", finding.severity),
+                        message: finding.message.clone(),
+                        is_error: finding.severity == Severity::Error,
+                    }
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Show finding {finding.id}",
+                        onclick: { let id = finding.id.clone(); move |_| on_show.call(id.clone()) }, "Show" }
+                }
             }
         }
     }
@@ -968,13 +973,13 @@ pub fn MechanicalSettings(
         }
         return rsx! {
             section { class: "grid gap-3", aria_label: "Mechanical stack settings",
-                h2 { "Case construction" }
+                SectionHeading { title: "Case construction".to_owned() }
                 {banner}
                 if let Some(preview) = source.preview {
                     StackupPreview { configuration: preview }
-                    p { class: "text-muted-foreground text-sm", "Suggested stack from this board and its switch profiles. Configure to save these settings." }
+                    p { class: "text-muted-foreground text-xs", "Suggested stack from this board and its switch profiles. Configure to save these settings." }
                 }
-                p { class: "text-muted-foreground text-sm", "Configure a mechanical stack from the current board and represented switch fit profiles." }
+                p { class: "text-muted-foreground text-xs", "Configure a mechanical stack from the current board and represented switch fit profiles." }
                 Button { variant: ButtonVariant::Secondary, disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
             }
         };
@@ -1037,7 +1042,7 @@ pub fn MechanicalSettings(
     let gasket_supports = scene.gasket_supports.clone();
     rsx! {
         section { class: "grid gap-3 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
-            h2 { "Case construction" }
+            SectionHeading { title: "Case construction".to_owned() }
             StackupPreview { configuration: config.clone() }
             {banner}
             if failed_init {

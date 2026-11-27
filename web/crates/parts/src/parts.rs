@@ -518,7 +518,7 @@ pub fn PartsInspectorPanel(
     });
 
     rsx! {
-        section { class: "flex flex-1 flex-col min-w-0 min-h-0 overflow-auto p-4 text-foreground", "aria-label": "Selected component details",
+        section { class: "flex flex-1 flex-col gap-3 min-w-0 min-h-0 overflow-auto px-3.5 py-2.5 text-foreground", "aria-label": "Selected component details",
             assembly_editor::SavedAssembliesEditor {
                 snapshot: snapshot.clone(),
                 scope: scope.clone(),

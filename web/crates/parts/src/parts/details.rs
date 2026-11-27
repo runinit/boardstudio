@@ -1,14 +1,15 @@
 use super::catalogue::{CatalogEntry, preferred_label};
 use super::details_logic::{category_label, envelope_size, source_detail, source_name};
+use boardstudio_web_ui_shared::inspector_primitives::{KeyValueRow, SectionHeading};
 use dioxus::prelude::*;
 
 #[component]
 pub fn SelectedDefinition(entry: Option<CatalogEntry>) -> Element {
     let Some(entry) = entry else {
         return rsx! {
-            section { "aria-label": "Selected component",
-                h2 { class: "m-0 [font-size:18px]", "Select a component" }
-                p { class: "text-muted-foreground [font-size:14px]", "Choose a footprint from the catalogue to inspect its definition." }
+            section { class: "flex flex-col gap-1.5", "aria-label": "Selected component",
+                SectionHeading { title: "Select a component".to_owned() }
+                p { class: "m-0 text-xs text-muted-foreground", "Choose a footprint from the catalogue to inspect its definition." }
             }
         };
     };
@@ -19,23 +20,20 @@ pub fn SelectedDefinition(entry: Option<CatalogEntry>) -> Element {
     let envelope = envelope_size(&definition);
 
     rsx! {
-        section { "aria-label": "Selected component details",
-            h2 { class: "m-0 [font-size:18px]", "{preferred_label(&definition)}" }
-            p { class: "text-muted-foreground [font-size:14px]", "{category} footprint" }
-            dl { class: "grid grid-cols-[minmax(90px,0.8fr)_minmax(0,1.2fr)] gap-x-3 gap-y-2 mx-0 mt-[18px] mb-0 pt-[14px] border-t border-border [font-size:14px] leading-[1.45] [&_dt]:text-muted-foreground [&_dd]:min-w-0 [&_dd]:m-0 [&_dd]:[overflow-wrap:anywhere] [&_dd]:text-foreground [&_code]:font-mono",
-                dt { "Definition ID" }
-                dd { code { "{definition.id}" } }
-                dt { "Catalogue source" }
-                dd { "{source_name}" }
+        section { class: "flex flex-col gap-1.5", "aria-label": "Selected component details",
+            SectionHeading {
+                title: preferred_label(&definition),
+                badge: category,
+            }
+            div { class: "flex flex-col",
+                KeyValueRow { label: "Definition ID".to_owned(), value: definition.id.clone() }
+                KeyValueRow { label: "Catalogue source".to_owned(), value: source_name.to_owned() }
                 if let Some(source_detail) = source_detail {
-                    dt { "Source detail" }
-                    dd { "{source_detail}" }
+                    KeyValueRow { label: "Source detail".to_owned(), value: source_detail }
                 }
-                dt { "Pads" }
-                dd { "{definition.pads.len()}" }
+                KeyValueRow { label: "Pads".to_owned(), value: definition.pads.len().to_string() }
                 if let Some((width, height)) = envelope {
-                    dt { "Courtyard" }
-                    dd { "{width:.1} × {height:.1} mm" }
+                    KeyValueRow { label: "Courtyard".to_owned(), value: format!("{width:.1} × {height:.1} mm") }
                 }
             }
         }
