@@ -12,8 +12,8 @@ Reference visual mockup: OpenDesign `boardstudio-workbench-v2` (HTML/CSS prototy
 | **Wave 0** | Lock down direction, typography, shell v2, and stage 2D/3D spec in `PRODUCT.md` and `DESIGN.md`. | **Done** (`791f8d6f5`) |
 | **Wave 1** | **Shell, Single Resizable Right Panel, Offline Fonts & Unified Bottom Canvas Dock** — vendor `Google Sans Flex` + `Cal Sans` (drop monospace), retire global topbar + Command Palette, collapse dual docks into one resizable right panel (desktop + `<980px` resizable bottom sheet with `>=600px` split), and build the unified bottom canvas dock (accordion Findings/Anchor + `2D\|3D` + Zoom/Fit). | **Done** (`fdc79b7cc` on `plan/toolbar-v2`; full `check.py` + Claude review green) |
 | **Wave 2** | **Stationary 42px Stage Toolbar + Layout Second Shelf** — replace floating/wrapped workspace toolbars with the stationary 42px base row, single-open tool group, fixed right Undo/Redo, Layout's CSS-Grid (`0fr -> 1fr`) horizontally scrollable second shelf, and cleanup of remaining dead `ui::command` registrations. *(Case 3D view/camera presets remain in `ui_shared::viewport_3d` for Wave 3's unified 2D/3D viewport work.)* | **Done** (`plan/toolbar-v2`; full `check.py` + Claude review green) |
-| **Wave 3** | **Universal 2D/3D Switching & Case 3D-Only** — wire mutually-exclusive `#stage-2d` / `#stage-3d` switching across Layout, PCB, Keymap, Keycaps, and Parts via `ui_shared::viewport_3d`; make Case 3D-only (hide `2D\|3D` switch, keep assembly visibility in `Objects`). | **Done** (`plan/toolbar-v2`; full `check.py` + Claude review green) |
-| **Wave 4** | **Layout 3D Editing Parity** — expose `project_points` through the existing `renderer` + `host::renderer_host` boundary and wire pure-Dioxus `#handleRail`, `#anchorPoints`, hover/preview, and 3D drag/transform parity in `web/crates/layout`. | **Next** |
+| **Wave 3** | **Universal 2D/3D Switching & Case 3D-Only** — wire mutually-exclusive `#stage-2d` / `#stage-3d` switching across Layout, PCB, Keymap, Keycaps, and Parts via `ui_shared::viewport_3d`; make Case 3D-only (hide `2D\|3D` switch, keep assembly visibility in `Objects`). | **Done** (`1acc08454` on `plan/toolbar-v2`; full `check.py` + Claude review green) |
+| **Wave 4** | **Layout 3D Editing Parity & Mockup-Parity Polish** — expose `project_points` through the existing `renderer` + `host::renderer_host` boundary, wire pure-Dioxus `#handleRail`, `#anchorPoints`, hover/preview, and 3D drag/transform parity in `web/crates/layout`, and close remaining Waves 1–3 mockup polish nits (Cal Sans display headings, Setup Guide findings review, sheet height persistence, shelf exit smoothness). | **Next (3 parallel lanes + merge pass)** |
 
 ---
 
@@ -285,3 +285,79 @@ All three Wave 3 lanes have **strictly disjoint file ownership** so parallel wor
   3. Update any browser/WASM tests affected by Parts/PCB/Case 2D/3D chrome consolidation.
   4. Run `cargo fmt --all --check`, `python3 scripts/check.py repo tooling`, and full `python3 scripts/check.py` under blocking `~/.cache/tmp/boardstudio-build.lock`.
   5. Run 1 read-only Claude review (`isolation: "shared"`) auditing invariants (mutually-exclusive `#stage-2d` / `#stage-3d`, WebGL resize/aspect on panel resize & collapse, Case 3D-only + export ownership + collision layout, zero UI `wasm-bindgen`/`Closure::wrap`, `hidden` + `inert` draft preservation, zero dead v1 2D/3D toggles), fix any findings, update `docs/plans/workbench-v2/plan.md` to mark Wave 3 Done, and commit.
+
+---
+
+## Wave 4 Subagent Breakdown (3 Disjoint Parallel Lanes + Merge Pass)
+
+All three Wave 4 lanes have **strictly disjoint file ownership** so parallel worktrees merge cleanly. Every Anti-Trap Guardrail above remains non-negotiable: **zero `wasm-bindgen` / `web-sys` / `Closure::wrap` in UI crates** (`project_points` lives strictly inside the existing `renderer/` + `web/crates/host/` boundary, exposing plain Rust `(x_css, y_css, visible)` values through `ui-shared::viewport_3d`), zero `MutationObserver` loops or `:has()` hacks, `hidden` + `inert` on inactive panels/shelves, downward `ui-shared::viewport_3d` dependency direction.
+
+### Lane 4A — 3D World-to-Viewport Projection & Interactive Pick/Plane Hooks (`renderer` + `host` + `ui-shared::viewport_3d`)
+- **Suggested delegate:** `antigravity` / `gemini-4-hydrogen` (`thought_level: "high"`, `isolation: "worktree"`)
+- **Goal:** Expose world-mm-to-CSS-pixel projection (`project_points`) and camera-change / 3D pointer-pick & plane-drag hooks across the existing `renderer` -> `host::renderer_host` -> `ui-shared::viewport_3d` boundary so Layout 3D can position Dioxus overlays (`#handleRail`, `#anchorPoints`) and drive 3D editing with zero `wasm-bindgen` in UI crates.
+- **Exact owned files:**
+  - `renderer/src/math.rs`, `renderer/src/wasm.rs`
+  - `web/crates/host/src/renderer_host/web.rs`, `web/crates/host/src/renderer_host/native.rs` (and `renderer_host.rs` if needed)
+  - `web/crates/ui-shared/src/viewport_3d/host.rs`, `host/interaction.rs`, `host/controls.rs`, `assembly_viewer.rs`
+- **Design & implementation requirements:**
+  - Add pure-Rust, unit-tested world-to-viewport projection math in `renderer/src/math.rs` (using the exact `projection * view` matrix and viewport dimensions of `three_d::Camera`), and export `project_points(&self, coords: &[f32]) -> Float32Array` on `Renderer` in `renderer/src/wasm.rs` returning `[x_css, y_css, visible]` per `[x, y, z]` triplet (handling behind-camera / clipped points cleanly with `visible = 0.0`).
+  - Wrap `project_points(&self, points: &[[f32; 3]]) -> Result<Vec<ProjectedPoint>, String>` on `RendererPageHost` (`host::renderer_host::web` and native stub returning empty/test values).
+  - Surface a reactive camera-revision counter / projection helper and optional 3D pick + hover + Z-plane drag callbacks on `Viewport3D` / `AssemblyViewer3d` so workspace overlays re-project immediately on orbit, zoom, fit, preset change, scene load, and viewport resize (no polling loops, no `MutationObserver`, no `wasm-bindgen` exposed to callers).
+  - Add unit tests in `renderer` and `ui-shared` covering projection math (in-front, behind-camera, offscreen clamping, DPR-to-CSS pixel conversion).
+- **Out of scope:** Do not edit `layout/*`, `workspaces/*`, `parts/*`, `ui-shared/src/panels*`, `ui-shared/src/workspace_chrome.rs`, or `web/assets/*.css`.
+- **Done condition:**
+  - `cargo test -p boardstudio-renderer --lib`, `cargo test -p boardstudio-web-host --lib`, and `cargo test -p boardstudio-web-ui-shared --lib` pass.
+  - `cargo clippy -p boardstudio-renderer -p boardstudio-web-host -p boardstudio-web-ui-shared --lib -- -D warnings` passes.
+
+---
+
+### Lane 4B — Layout 3D Selection, Projected Handle Rail, Anchor Picker & Shared Edit Path (`layout` + `layout-toolbar.css`)
+- **Suggested delegate:** `codex` / `gpt-6.2-sol` (`reasoningEffort: "high"`, `isolation: "worktree"`)
+- **Goal:** Bring full Layout editing parity to `#stage-3d` using the exact same single source of truth (`LayoutInteraction`, `MatrixTransformController`, `pick_resolver`, `Runtime` Undo/Redo, Inspector sync) as 2D, with pure-Dioxus stage-coordinate `#handleRail` and `#anchorPoints` overlays.
+- **Exact owned files:**
+  - `web/crates/layout/src/workspace/scene.rs`
+  - `web/crates/layout/src/workspace/view.rs`
+  - `web/crates/layout/src/objects/layout_rail.rs`
+  - `web/crates/layout/src/objects/layout_rail_chrome.rs`
+  - `web/crates/layout/src/objects/layout_anchor_pick.rs`
+  - `web/crates/layout/src/objects/layout_toolbar.rs`
+  - `web/assets/layout-toolbar.css`
+- **Design & implementation requirements:**
+  - Keep Layout's 42px toolbar triggers + scrollable second shelf (`Select`, `Align`, `Transform`, `Snap`, `View`), `Anchor` bottom-dock lane, and `Layers` active in **both 2D and 3D** (undoing Wave 3's temporary `if !assembly_3d` gating for Layout tools).
+  - Implement stage-coordinate pure-Dioxus `#handleRail` and `#anchorPoints` overlays for Layout 3D:
+    - Positioned from a clean pure-Rust `ProjectedStagePoint { x: f64, y: f64, visible: bool }` interface (Pass 4D wires Lane 4A's live `project_points` into this cleanly).
+    - Compute available left/right stage room so `#handleRail` opens toward available space (`opens-left` when near right edge), hides offscreen points cleanly, never overlaps `.canvas-bottom-dock`, uses `44px` targets under `@media (pointer: coarse)`, and uses `220ms` open / `150ms` ease-in exit (`prefers-reduced-motion` immediate).
+  - Route 3D click selection (honoring active `LayoutSelectionKind`: Matrix / Row / Column / Key / Part), hover preview, rail drag/nudge (on board Z-plane), and anchor pick commit/cancel (`Escape`) through the existing 2D edit resolvers and `Runtime` history so switching `2D <-> 3D` preserves every edit, selection, and Undo/Redo step without duplication.
+  - Add pure Rust unit tests in `layout` covering 3D selection-kind resolution, handle-rail room/flip clamping, and anchor-pick cancellation.
+- **Out of scope:** Do not edit `renderer/*`, `host/*`, `ui-shared/*`, `workspaces/*`, `parts/*`, or `docks.css`/`shell.css`.
+- **Done condition:**
+  - `cargo test -p boardstudio-web-layout --lib` and `cargo test -p boardstudio-web-layout-core --lib` pass.
+  - `cargo clippy -p boardstudio-web-layout -p boardstudio-web-layout-core --lib -- -D warnings` passes.
+
+---
+
+### Lane 4C — Mockup-Parity Polish Nits from Waves 1–3 (`workspaces` + `parts` + `ui-shared` panel/chrome polish)
+- **Suggested delegate:** `muse` / `muse-spark-1.3` (`reasoningEffort: "max"`, `isolation: "worktree"`)
+- **Goal:** Close the remaining visual/UX nits noted across the Wave 1–3 Claude reviews so every screen matches the OpenDesign mockup and `DESIGN.md` end-to-end.
+- **Exact owned files:**
+  - `web/crates/workspaces/src/library/` (apply `.display-font` Cal Sans to Project Library heading `28px`/`23px` and project card titles `15px`)
+  - `web/crates/workspaces/src/export_workspace.rs` (apply `.display-font` Cal Sans to Export heading `30px`/`23px`)
+  - `web/crates/workspaces/src/setup/guide_ui.rs` (apply `.display-font` Cal Sans to Setup Guide title `14px`)
+  - `web/crates/parts/src/workspace.rs`, `web/crates/parts/src/parts/preview.rs` (apply `.display-font` Cal Sans to Parts identity header/card `17px`)
+  - `web/crates/ui-shared/src/workspace_chrome.rs` (ensure clicking `Review` in Findings while `guide.active` does not silently render into a hidden panel — hide/suppress `Review` or surface Findings cleanly; preserve closing shelf content during the 150ms exit while keeping `hidden`/`inert` out of the keyboard path)
+  - `web/crates/ui-shared/src/panels.rs`, `web/crates/ui-shared/src/panels/policy.rs`, `web/crates/ui-shared/src/panels/policy/behavior_tests.rs` (persist narrow bottom-sheet height in browser storage alongside desktop panel width with clamping & unit tests)
+- **Out of scope:** Do not edit `renderer/*`, `host/*`, `ui-shared/src/viewport_3d/*`, `layout/*`, or `web/assets/layout-toolbar.css`.
+- **Done condition:**
+  - `cargo test -p boardstudio-web-workspaces --lib`, `cargo test -p boardstudio-web-parts --lib`, and `cargo test -p boardstudio-web-ui-shared --lib panels` pass.
+  - `cargo clippy -p boardstudio-web-workspaces -p boardstudio-web-parts -p boardstudio-web-ui-shared --lib -- -D warnings` passes.
+
+---
+
+### Pass 4D — Coordinator Merge, Live 3D Projection Wiring, Final Full Gate & Read-Only Review
+- **Owner:** Coordinator (Wave 4 thread) + 1 read-only review delegate (`claudeAgent` / `claude-sonnet-5-5`, `effort: "medium"`, `isolation: "shared"`).
+- **Steps:**
+  1. Merge Lanes `4A`, `4B`, and `4C` cleanly into `plan/toolbar-v2` and immediately `git worktree remove` each merged worktree.
+  2. Connect Lane 4A's live `project_points`, camera-revision tick, `pick_at_client`, and `point_on_plane_at_client` hooks on `AssemblyViewer3d` into Lane 4B's Layout 3D `#handleRail`, `#anchorPoints`, and 3D drag/selection handlers in `web/crates/layout/src/workspace/scene.rs`.
+  3. Update/add browser tests verifying Layout 3D selection, handle rail projection, anchor pick, Undo/Redo parity across `2D <-> 3D`, and Cal Sans display headings.
+  4. Run `cargo fmt --all --check`, `python3 scripts/check.py repo tooling`, and full `python3 scripts/check.py` under blocking `~/.cache/tmp/boardstudio-build.lock`.
+  5. Run 1 read-only Claude review (`isolation: "shared"`) auditing all Workbench v2 invariants end-to-end (zero UI `wasm-bindgen`/`Closure::wrap`, single source of truth across Layout 2D/3D, no camera/projection drift, `hidden` + `inert` draft preservation, offline safety, 4× theme contrast, clean worktree/disk hygiene), resolve any findings, mark **Wave 4 Done** in `docs/plans/workbench-v2/plan.md`, and commit.

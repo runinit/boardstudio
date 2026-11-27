@@ -345,11 +345,11 @@ persistent problems, readiness blockers and field errors remain inline.
 
 ### Workspace navigation and preview switching
 
-Workspace navigation belongs to the header or its compact Workbench menu;
-Objects remains contextual to the current workspace. Export is separate. Parts
-preview and camera controls switch views without taking ownership of document
-edits. Layout's view controls and footer zoom/fit remain anchored to the
-workspace rather than to drawing geometry.
+Workspace navigation belongs to the right panel's workspace tabs;
+Objects remains contextual to the current workspace. Export is separate in the
+sticky panel footer. Parts preview and camera controls switch views without
+taking ownership of document edits. Layout's view controls and bottom-dock
+zoom/fit remain anchored to the workspace rather than to drawing geometry.
 
 Add groups Layouts, contextual matrix actions, Parts, and Board geometry into
 named sections. Components prioritizes power/reset hardware; Controllers, Displays,
@@ -528,11 +528,13 @@ depend on animation.
 
 ### Workbench controls and review
 
-Layout's scope and contextual action strips use Toolbar, Toggle Group and
-Dropdown Menu patterns. Scope selection, Align, Transform and Snap stay with
-the canvas; workspace switching remains in the header. Groups can wrap in
-constrained space, and coarse-pointer rules enlarge the strip controls.
-Domain-specific trees and visibility owners stay with each workspace.
+Layout's scope and contextual action controls use Toolbar and Toggle Group
+patterns inside the stationary 42px stage toolbar and its horizontally
+scrollable second shelf. Scope selection, Align, Transform, Snap, and View stay
+with the canvas; workspace switching lives in the right panel's workspace tabs.
+Coarse-pointer rules enlarge touch targets across the toolbar and selection
+handle rail. Domain-specific trees and visibility owners stay with each
+workspace.
 
 Shared controls live in `web/crates/ui-shared/src/ui/`, with token-based
 styles in `web/tailwind.css`. Use `Button` variants for form and task actions;
@@ -546,9 +548,11 @@ Collapsible sections that own drafts must keep those children mounted while
 closed. Pending actions control whether a confirmation can be dismissed.
 Browser file pickers remain native.
 
-Compact headers retain the project menu and a focusable local-save status.
-The status follows actual storage writes; a failed write must not show as saved.
-Undo, Redo and Export are available in the compact Workbench menu.
+The panel header retains the project selector and Library/Settings/Collapse
+controls, and the sticky panel footer keeps the focusable local-save status
+beside Export. The status follows actual storage writes; a failed write must
+not show as saved. Undo and Redo remain fixed at the right end of the 42px
+stage toolbar.
 
 Findings name their severity and affected target, consolidate matching board and
 outline reports, and offer navigation when the target still exists. Corner-fit
