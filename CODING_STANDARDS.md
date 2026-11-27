@@ -55,8 +55,8 @@ file holds the judgement calls that no check can make.
   drafts. Never call `resolved_document`, `captured_case_*`, or `CoreEngine::resolve_mechanical`
   inside per-part/per-cell loops or uncached across workspace mounts—reuse `store.resolved_document`
   and the `Weak<ProjectDoc>`-verified host caches (`captured_case_inputs_cached`,
-  `resolved_mechanical_cached`), and gate router-level memos/layout bounds (`use_shell_commands`,
-  `use_layout_runtime_providers`) on whether the active workspace actually needs them instead of
+  `resolved_mechanical_cached`), and gate router-level memos/layout bounds
+  (`use_layout_runtime_providers`) on whether the active workspace actually needs them instead of
   keying on every `active_workspace` change.
 - **Pass 3D mesh and line geometry as typed `Float32Array` buffers.** Never serialize mesh
   `positions`, `normals`, `colors`, or `lines` through `serde_json::Value` number arrays; route them
@@ -73,6 +73,25 @@ file holds the judgement calls that no check can make.
   standalone vector icons explicit `fill-none stroke-current` classes, and give non-icon `<svg>`s
   inside `Button` an explicit `size-*` class (e.g., `size-full`) so `Button`'s
   `[&_svg:not([class*='size-'])]:size-4` rule does not shrink them to 16px.
+- **Never allocate `Callback::new` in component render bodies.** Use `use_callback` or return plain
+  struct/RSX parts directly (`use_layout_toolbar_parts`) instead of render-prop `Callback::new`,
+  which leaks a new Dioxus callback handle on every re-render.
+- **Scope shared UI bridges, panel policies, and workspace transient state.** Embedded inline
+  previews (e.g., Parts Inspector 3D) must never register on main-stage control bridges
+  (`Viewport3dControlBridge` requires explicit opt-in and LIFO unmount cleanup). Keep
+  workspace-specific transient view state local to its workspace, and never overload narrow/mobile
+  visibility booleans to drive unified desktop panels without an explicit pure policy helper.
+- **Keep overlay, gesture, and reduced-motion ergonomics safe.** Handle sheet/overlay Escape via
+  bubble-phase `dom::on_escape_key` so nested popovers, comboboxes, and draft inputs consume Escape
+  first; dismiss layout-shifting toolbars/shelves on `pointerup` rather than `pointerdown` so
+  in-progress canvas clicks/drags never shift mid-gesture; attach `stop_space_pan` to interactive
+  stage/toolbar buttons in pan-capable canvases; and scope CSS transitions inside
+  `@media (prefers-reduced-motion: no-preference)` (or match selector specificity in `reduce`) so
+  active modifier classes cannot defeat reduced motion.
+- **Do not duplicate host observers or add speculative helpers.** `host::renderer_host` already owns
+  3D canvas `ResizeObserver` backing-buffer and camera viewport updates—never add a second wrapper
+  `ResizeObserver` in UI crates that calls `fit()` and discards user orbit. Every new shared helper,
+  prop, or CSS class must have a live production caller in the same change.
 
 ## Cargo & build performance
 
