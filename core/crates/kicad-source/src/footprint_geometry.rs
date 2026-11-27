@@ -12,6 +12,11 @@ use crate::model::{
 };
 use kiutils_sexpr::Node;
 
+pub const MISSING_COURTYARD_AND_BOUNDS: &str =
+    "No closed courtyard or reliable physical bounds were found; add an authored layout envelope";
+pub const COURTYARD_FALLBACK_BOUNDS: &str =
+    "No closed courtyard was found; preview uses conservative physical bounds";
+
 pub struct SourceGeometryProjection {
     pub pads: Vec<Pad>,
     pub courtyard: Vec<Vec2>,
@@ -41,9 +46,9 @@ pub fn project_source_geometry(
     };
     if courtyard.is_empty() {
         diagnostics.push(notice(if conservative_bounds.is_empty() {
-            "No closed courtyard or reliable physical bounds were found; add an authored layout envelope"
+            MISSING_COURTYARD_AND_BOUNDS
         } else {
-            "No closed courtyard was found; preview uses conservative physical bounds"
+            COURTYARD_FALLBACK_BOUNDS
         }));
     }
     Ok(SourceGeometryProjection {

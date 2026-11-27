@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reviewed KiCad sources -> reusable Board Studio definitions via the Rust importer.
 
-Build the driver first: cargo build --manifest-path core/Cargo.toml --example artifact_request
+Build the driver first: cargo build --manifest-path Cargo.toml --workspace --locked --example artifact_request
 
 Usage: import-kicad-parts.py [--check] [MANIFEST [OUTPUT]]
 """
@@ -30,6 +30,20 @@ def artifact(payload: dict) -> dict:
     return reply["result"]
 
 
+def reviewed_courtyard(entry: dict) -> list[dict]:
+    courtyard = entry["courtyard"]
+    if not isinstance(courtyard, list) or len(courtyard) < 3:
+        raise ValueError(f"Invalid courtyard for {entry['id']}: expected at least three points")
+    for index, point in enumerate(courtyard):
+        # Match the finite range of the Rust f64 coordinates, including for JSON integers.
+        if not isinstance(point, dict) or point.keys() != {"x", "y"} or not all(
+            type(value) in (int, float) and -sys.float_info.max <= value <= sys.float_info.max
+            for value in point.values()
+        ):
+            raise ValueError(f"Invalid courtyard for {entry['id']}: point {index + 1} must have finite numeric x and y")
+    return courtyard
+
+
 def import_parts(manifest_path: Path) -> list[dict]:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("formatVersion") != 1 or not isinstance(manifest.get("entries"), list):
@@ -44,6 +58,7 @@ def import_parts(manifest_path: Path) -> list[dict]:
         if entry["id"] in ids:
             raise ValueError(f"Duplicate definition ID: {entry['id']}")
         ids.add(entry["id"])
+        courtyard = reviewed_courtyard(entry) if "courtyard" in entry else None
         (base / entry["licenseFile"]).read_bytes()
         raw = (base / entry["file"]).read_bytes()
         if hashlib.sha256(raw).hexdigest() != entry["sha256"]:
@@ -51,6 +66,10 @@ def import_parts(manifest_path: Path) -> list[dict]:
         source = raw.decode("utf-8")
         imported = artifact({"kind": "import-footprint", "definitionId": entry["id"], "source": source})
         definition = {**imported["definition"], "name": entry["name"], "kind": entry["kind"]}
+        if courtyard is not None:
+            definition["courtyard"] = courtyard
+            definition["envelopeSource"] = {**(definition.get("envelopeSource") or {}), "courtyard": "authored"}
+            definition.pop("envelopeNotice", None)
         if entry["kind"] not in KINDS:
             raise ValueError(f"Invalid kind: {entry['kind']}")
         # Roles are explicit review decisions; never guess a circuit from pad numbers.

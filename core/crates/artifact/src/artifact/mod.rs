@@ -253,6 +253,13 @@ fn compile_job(job: &FootprintCompileJob) -> Result<CompiledFootprint, ArtifactE
             == Some(&crate::model::EnvelopeOrigin::Authored)
         {
             compiled.geometry.courtyard = job.definition.courtyard.clone();
+            compiled.diagnostics.retain(|diagnostic| {
+                !matches!(
+                    diagnostic.message.as_str(),
+                    footprint_geometry::COURTYARD_FALLBACK_BOUNDS
+                        | footprint_geometry::MISSING_COURTYARD_AND_BOUNDS
+                )
+            });
         }
         return Ok(compiled);
     }
@@ -273,4 +280,51 @@ pub(super) fn validate_source_version(definition: &PartDefinition) -> Result<(),
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ArtifactDiagnosticKind, EnvelopeOrigin, Side};
+
+    #[test]
+    fn compiling_with_an_authored_courtyard_drops_only_fallback_diagnostics() {
+        for pad in [
+            "",
+            r#"(pad "1" thru_hole oval (at 0 0) (size 2 3) (drill oval 1 2) (layers "*.Cu" "*.Mask"))"#,
+        ] {
+            let source =
+                format!(r#"(footprint "test" (layer "F.Cu") {pad} (model "missing.step"))"#);
+            let imported = import_footprint(&source, "test").unwrap();
+            let mut definition = imported.definition;
+            definition.envelope_source.as_mut().unwrap().courtyard = Some(EnvelopeOrigin::Authored);
+            definition.envelope_notice = None;
+            definition.courtyard = vec![
+                Vec2 { x: -2.0, y: -2.0 },
+                Vec2 { x: 2.0, y: -2.0 },
+                Vec2 { x: 0.0, y: 2.0 },
+            ];
+            let compiled = compile_footprints(&[FootprintCompileJob {
+                id: "test".into(),
+                definition: definition.clone(),
+                side: Side::Front,
+            }])
+            .unwrap();
+
+            assert_eq!(compiled[0].geometry.courtyard, definition.courtyard);
+            let unrelated_diagnostics: Vec<_> = imported
+                .diagnostics
+                .into_iter()
+                .filter(|diagnostic| {
+                    diagnostic.kind == ArtifactDiagnosticKind::UnavailableModel
+                        || diagnostic.target_id.is_some()
+                })
+                .collect();
+            assert_eq!(
+                unrelated_diagnostics.len(),
+                if pad.is_empty() { 1 } else { 2 }
+            );
+            assert_eq!(compiled[0].diagnostics, unrelated_diagnostics);
+        }
+    }
 }
