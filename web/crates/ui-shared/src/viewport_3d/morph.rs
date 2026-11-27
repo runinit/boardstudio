@@ -401,18 +401,18 @@ fn Stage3dLayer(
     rsx! {
         div {
             id: "stage-3d",
-            class: "stage-layer stage-layer-3d",
+            class: if inert {
+                "stage-layer stage-layer-3d pointer-events-none"
+            } else {
+                "stage-layer stage-layer-3d"
+            },
             "data-stage-mode": "3d",
             "data-morph-canvas": canvas_hidden.then_some("hidden"),
             "data-morph-exit": presentation.exiting.then_some("true"),
             // Hidden or leaving: no focus, keyboard camera control or AT output.
             "inert": inert.then_some("true"),
             "aria-hidden": inert.then_some("true"),
-            style: if inert {
-                "position:relative;z-index:1;pointer-events:none"
-            } else {
-                "position:relative;z-index:1"
-            },
+            style: "position:relative;z-index:1",
             {children}
         }
     }

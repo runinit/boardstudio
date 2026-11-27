@@ -789,7 +789,14 @@ impl Canvas {
                 .unwrap_or(0)
                 .saturating_add(1);
             canvas.set_attribute("data-resize-count", &count.to_string())?;
-            self.schedule()?;
+            if self.submissions.get() > 0 {
+                // Resizing a WebGL2 canvas synchronously clears its drawing buffer;
+                // redraw in the same turn so panel/window resizes never flash blank.
+                let _ = self.cancel_frame();
+                self.draw()?;
+            } else {
+                self.schedule()?;
+            }
         }
         if css_changed {
             self.last_css_size.set(css_size);

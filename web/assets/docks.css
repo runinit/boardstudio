@@ -100,11 +100,11 @@
 /* Stationary 42px stage toolbar + optional second shelf */
 .stage-toolbar {
   position: relative;
-  z-index: 5;
+  z-index: 20;
   display: grid;
   flex: 0 0 auto;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: 41px auto;
+  grid-template-rows: 41px;
   align-items: center;
   column-gap: 8px;
   padding-inline: 10px;
@@ -125,6 +125,10 @@
   background: var(--toolbar);
   border-bottom: 1px solid var(--toolbar-border);
   box-shadow: var(--theme-shadow-sm);
+}
+
+.stage-toolbar[data-shelf-open='true']::before {
+  border-radius: 13px 13px 0 0;
 }
 
 .toolbar-lanes {
@@ -189,12 +193,21 @@
   pointer-events: none;
 }
 
+/* Float the collapsible shelf over the top edge of `.stage-body` so opening
+ * toolbar menus never shifts or resizes the 2D/3D canvas underneath. */
 .toolbar-shelf {
-  grid-column: 1 / -1;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 20;
   display: grid;
   grid-template-rows: 0fr;
   min-width: 0;
   overflow: hidden;
+  pointer-events: none;
+  border-radius: 0 0 13px 13px;
+  background: var(--toolbar);
   transition: grid-template-rows 150ms ease-in, display 150ms allow-discrete;
 }
 
@@ -204,6 +217,9 @@
 
 .toolbar-shelf.is-open {
   grid-template-rows: 1fr;
+  pointer-events: auto;
+  border-bottom: 1px solid var(--toolbar-border);
+  box-shadow: var(--theme-shadow-sm);
   transition: grid-template-rows 220ms cubic-bezier(.22, 1, .36, 1), display 220ms allow-discrete;
 }
 

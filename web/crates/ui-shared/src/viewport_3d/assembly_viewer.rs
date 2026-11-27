@@ -165,6 +165,9 @@ pub fn AssemblyViewer3d(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = boardstudio_web_ui_model::try_use_app_store();
+    if let Some(store) = store {
+        let _ = store.selection.read();
+    }
     let selection = use_context::<SelectionAdapter>();
     let theme = use_context::<ResolvedAppearance>().0;
 
@@ -478,6 +481,41 @@ pub fn AssemblyViewer3d(
         })
     });
 
+    // Highlight currently selected parts on the 3D scene via DisplayState colors
+    // without yanking the camera (unlike `focus_objects`) or mutating user colors.
+    const SELECTION_HIGHLIGHT_HEX: &str = "#5c9ce6";
+    let mut effective_display = display();
+    {
+        let model = runtime.model();
+        if !model.selected_part_ids.is_empty()
+            && let Some(accepted) = model.accepted.as_ref()
+        {
+            let resolved = store
+                .map(|store| store.resolved_document_or(accepted))
+                .unwrap_or_else(|| {
+                    std::sync::Arc::new(
+                        boardstudio_application::resolved_document(&accepted.document).into_owned(),
+                    )
+                });
+            for part_id in &model.selected_part_ids {
+                effective_display
+                    .colors
+                    .entry(part_id.clone())
+                    .or_insert_with(|| SELECTION_HIGHLIGHT_HEX.to_owned());
+                effective_display
+                    .colors
+                    .entry(format!("keycap:{part_id}"))
+                    .or_insert_with(|| SELECTION_HIGHLIGHT_HEX.to_owned());
+                if let Some(part) = resolved.parts.iter().find(|part| &part.id == part_id) {
+                    effective_display
+                        .colors
+                        .entry(part.reference.clone())
+                        .or_insert_with(|| SELECTION_HIGHLIGHT_HEX.to_owned());
+                }
+            }
+        }
+    }
+
     // One template for the procedural and canonical sources: the upgrade only
     // changes props, so the same `MountedCanvas` (and WebGL2 context) keeps its
     // camera via `keepCamera` instead of remounting and snapping to `fit()`.
@@ -490,7 +528,7 @@ pub fn AssemblyViewer3d(
                 source,
                 keycaps_preview,
                 model_rows,
-                display: display(),
+                display: effective_display,
                 resolved_theme: theme,
                 on_signal,
                 on_display_change,
