@@ -98,6 +98,9 @@ fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
     }
     Ok(())
 }
+/// A support prism borrowed from the case body: identity, polygon, base elevation, height.
+type SupportOwner<'a> = (&'a str, &'a [Vec2], f64, f64);
+
 /// Builds prepared case geometry without general 3D Booleans.
 pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     check_coordinates(input)?;
@@ -128,53 +131,60 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
             body.id
         ));
     }
+    let region_exteriors: Vec<Vec<[f64; 2]>> = input
+        .regions
+        .iter()
+        .map(|r| r.outer.iter().map(|p| [p.x, p.y]).collect())
+        .collect();
+    let mut support_owners: Vec<Vec<SupportOwner<'_>>> = vec![Vec::new(); input.regions.len()];
     for item in body.features.iter().flatten() {
-        if let CaseFeature::SupportPrism { id, points, .. } = item {
-            let points: Vec<_> = points.iter().map(|p| [p.x, p.y]).collect();
-            if boardstudio_contracts::support_polygon_has_self_intersection(&points) {
+        if let CaseFeature::SupportPrism {
+            id,
+            points,
+            z,
+            height,
+        } = item
+        {
+            let coords: Vec<_> = points.iter().map(|p| [p.x, p.y]).collect();
+            if boardstudio_contracts::support_polygon_has_self_intersection(&coords) {
                 return Err(format!(
                     "Support '{id}' polygon must not self-intersect or self-touch"
                 ));
             }
-            let owners = input
-                .regions
-                .iter()
-                .map(|r| {
-                    let exterior: Vec<_> = r.outer.iter().map(|p| [p.x, p.y]).collect();
-                    boardstudio_contracts::support_polygon_outside_area_below_owner_cutoff(
-                        &points, &exterior,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("Support '{id}': {e}"))?;
-            if owners.iter().filter(|&&owned| owned).count() != 1 {
+            let mut owner = None;
+            for (region_index, exterior) in region_exteriors.iter().enumerate() {
+                if boardstudio_contracts::support_polygon_outside_area_below_owner_cutoff(
+                    &coords, exterior,
+                )
+                .map_err(|e| format!("Support '{id}': {e}"))?
+                {
+                    if owner.is_some() {
+                        return Err(format!(
+                            "Support '{id}' must remain inside exactly one case exterior"
+                        ));
+                    }
+                    owner = Some(region_index);
+                }
+            }
+            let Some(owner) = owner else {
                 return Err(format!(
                     "Support '{id}' must remain inside exactly one case exterior"
                 ));
-            }
+            };
+            support_owners[owner].push((id.as_str(), points.as_slice(), *z, *height));
         }
     }
     let mut model = ExactModel::empty();
     for (region_index, region) in input.regions.iter().enumerate() {
-        let exterior: Vec<_> = region.outer.iter().map(|p| [p.x, p.y]).collect();
+        let exterior = &region_exteriors[region_index];
         let holes: Vec<Vec<_>> = region
             .holes
             .iter()
             .map(|h| h.iter().map(|p| [p.x, p.y]).collect())
             .collect();
-        let (outer, holes) =
-            boardstudio_contracts::normalize_case_profile_region(&exterior, &holes)
-                .map_err(|e| format!("Case profile {e}"))?;
-        let convert = |p: Vec<[f64; 2]>| {
-            p.into_iter()
-                .map(|p| Vec2 { x: p[0], y: p[1] })
-                .collect::<Vec<_>>()
-        };
-        let mut rings = vec![(polygon(&convert(outer))?, true)];
-        for h in holes {
-            rings.push((polygon(&convert(h))?, false));
-        }
-        let initial = from_rings(rings)?;
+        let (outer, holes) = boardstudio_contracts::normalize_case_profile_region(exterior, &holes)
+            .map_err(|e| format!("Case profile {e}"))?;
+        let initial = contours::from_normalized_region(&outer, &holes)?;
         let mut features = Vec::new();
         if body.kind != CaseKind::Plate {
             let cavity_z = if body.kind == CaseKind::Tray {
@@ -265,24 +275,8 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
                 false,
             )?);
         }
-        for item in body.features.iter().flatten() {
-            if let CaseFeature::SupportPrism {
-                id,
-                points,
-                z,
-                height,
-            } = item
-            {
-                let coordinates: Vec<_> = points.iter().map(|p| [p.x, p.y]).collect();
-                if boardstudio_contracts::support_polygon_outside_area_below_owner_cutoff(
-                    &coordinates,
-                    &exterior,
-                )
-                .map_err(|e| format!("Support '{id}': {e}"))?
-                {
-                    features.push(feature(id.clone(), polygon(points)?, *z, *height, true)?);
-                }
-            }
+        for &(id, points, z, height) in &support_owners[region_index] {
+            features.push(feature(id.to_owned(), polygon(points)?, z, height, true)?);
         }
         for item in body.features.iter().flatten() {
             match item {
@@ -353,18 +347,16 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
         let frame = contours::frame(
             initial
                 .iter()
-                .flat_map(|r| std::iter::once(&r.outer).chain(r.holes.iter()))
+                .flat_map(|r| std::iter::once(r.outer()).chain(r.holes().iter()))
                 .chain(features.iter().map(|f| &f.ring)),
         )?;
-        let profile = |band: usize, z: f64, count: usize| -> Result<Profile, String> {
-            let low = heights[band];
-            let high = heights[band + 1];
-            let mut p = if low >= base && high <= base + total {
-                initial.clone()
-            } else {
-                vec![]
-            };
-            for f in &features[..count] {
+        let apply_features = |mut p: Profile,
+                              low: f64,
+                              high: f64,
+                              z: f64,
+                              slice: &[Feature]|
+         -> Result<Profile, String> {
+            for f in slice {
                 if !(low >= f.low && high <= f.high) {
                     continue;
                 }
@@ -383,34 +375,84 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
             }
             Ok(p)
         };
-        let mut bands = Vec::new();
+        let mut bands = Vec::with_capacity(heights.len() - 1);
         let mut before = Vec::new();
         for i in 0..heights.len() - 1 {
             let low = heights[i];
             let high = heights[i + 1];
-            bands.push(topology::Band {
+            let has_initial = low >= base && high <= base + total;
+            let active_cone_before = features[..before_openings]
+                .iter()
+                .any(|f| f.cone.is_some() && low >= f.low && high <= f.high);
+            let lower_before = apply_features(
+                if has_initial { initial.clone() } else { vec![] },
                 low,
                 high,
-                initial: low >= base && high <= base + total,
-                active: features
-                    .iter()
-                    .map(|f| low >= f.low && high <= f.high)
-                    .collect(),
-                lower: profile(i, low, features.len())?,
-                upper: profile(i, high, features.len())?,
-            });
+                low,
+                &features[..before_openings],
+            )?;
+            let upper_before = if active_cone_before {
+                let base_profile = if has_initial { initial.clone() } else { vec![] };
+                apply_features(base_profile, low, high, high, &features[..before_openings])?
+            } else {
+                lower_before.clone()
+            };
             if before_openings != features.len() {
+                let active_cone_after = features[before_openings..]
+                    .iter()
+                    .any(|f| f.cone.is_some() && low >= f.low && high <= f.high);
+                let lower = apply_features(
+                    lower_before.clone(),
+                    low,
+                    high,
+                    low,
+                    &features[before_openings..],
+                )?;
+                let upper = if active_cone_before || active_cone_after {
+                    apply_features(
+                        upper_before.clone(),
+                        low,
+                        high,
+                        high,
+                        &features[before_openings..],
+                    )?
+                } else {
+                    lower.clone()
+                };
+                bands.push(topology::Band {
+                    low,
+                    high,
+                    initial: has_initial,
+                    active: features
+                        .iter()
+                        .map(|f| low >= f.low && high <= f.high)
+                        .collect(),
+                    lower,
+                    upper,
+                });
                 before.push(topology::Band {
                     low,
                     high,
-                    initial: low >= base && high <= base + total,
+                    initial: has_initial,
                     active: features
                         .iter()
                         .enumerate()
                         .map(|(n, f)| n < before_openings && low >= f.low && high <= f.high)
                         .collect(),
-                    lower: profile(i, low, before_openings)?,
-                    upper: profile(i, high, before_openings)?,
+                    lower: lower_before,
+                    upper: upper_before,
+                });
+            } else {
+                bands.push(topology::Band {
+                    low,
+                    high,
+                    initial: has_initial,
+                    active: features
+                        .iter()
+                        .map(|f| low >= f.low && high <= f.high)
+                        .collect(),
+                    lower: lower_before,
+                    upper: upper_before,
                 });
             }
         }

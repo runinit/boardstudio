@@ -18,7 +18,9 @@ mod part_geometry;
 mod stack;
 
 use construction::{ConstructionGeometry, construct_bodies, finalize_assembly};
-use foam::{add_foam_clearance, fallback_foam_geometry, subtract_foam_exclusions};
+use foam::{
+    FoamClearanceCache, add_foam_clearance, fallback_foam_geometry, subtract_foam_exclusions,
+};
 use part_geometry::{BatterySpace, PartGeometry, collect_part_geometry, resolve_battery_space};
 use stack::{
     build_stack, dimensions_are_valid, frame_dimensions_are_valid, resolve_foam_contours,

@@ -93,6 +93,9 @@ pub fn mesh_profile(model: &ExactModel) -> Result<MeshBuffers, String> {
             PROFILE_MESH_TOLERANCE_MM,
             PROFILE_EDGE_ANGULAR_TOLERANCE_RAD,
         )?;
+        let tri_count: usize = meshes.iter().map(|m| m.triangles.len()).sum();
+        result.positions.reserve(tri_count * 9);
+        result.normals.reserve(tri_count * 9);
         for points in meshes
             .iter()
             .flat_map(tessellation::FaceMesh::triangle_points)
@@ -244,6 +247,13 @@ fn emit_analysis(
 }
 
 pub(crate) fn closed_oriented_shell_triangles(triangles: &[[Point3; 3]]) -> bool {
+    closed_oriented_shell_triangle_iter(triangles.iter().copied(), triangles.len())
+}
+
+pub(crate) fn closed_oriented_shell_triangle_iter(
+    triangles: impl Iterator<Item = [Point3; 3]>,
+    triangle_hint: usize,
+) -> bool {
     let point = |p: Point3| {
         if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
             return None;
@@ -251,7 +261,7 @@ pub(crate) fn closed_oriented_shell_triangles(triangles: &[[Point3; 3]]) -> bool
         // Exact coordinate identity, with signed zero canonicalized; never weld a gap.
         Some([p.x, p.y, p.z].map(|v| if v == 0.0 { 0 } else { v.to_bits() }))
     };
-    crate::mesh::closed_oriented_edges(triangles, point)
+    crate::mesh::closed_oriented_edges_iter(triangles, triangle_hint, point)
 }
 
 #[cfg(test)]

@@ -2,7 +2,6 @@
 
 pub(crate) type Point3 = cgmath::Point3<f64>;
 pub(crate) type Vector3 = cgmath::Vector3<f64>;
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct Region {
     pub topology: Topology,
@@ -91,17 +90,19 @@ type Result<T> = std::result::Result<T, String>;
 impl Region {
     pub(super) fn new(topology: Topology, faces: Vec<Face>) -> Result<Self> {
         let mut uses = vec![[None; 2]; topology.edges.len()];
+        let mut vertex_stamp = vec![0usize; topology.vertices.len()];
         for (face_index, face) in faces.iter().enumerate() {
-            let mut vertices = BTreeSet::new();
+            let stamp = face_index + 1;
             for ring in &face.rings {
                 if ring.len() < 2 {
                     return Err("layered face ring has fewer than two edges".into());
                 }
                 for (edge, next) in ring.iter().zip(ring.iter().cycle().skip(1)) {
                     let [start, end] = edge.vertices(&topology);
-                    if end != next.vertices(&topology)[0] || !vertices.insert(start) {
+                    if end != next.vertices(&topology)[0] || vertex_stamp[start] == stamp {
                         return Err("layered face rings are open or touch at a vertex".into());
                     }
+                    vertex_stamp[start] = stamp;
                     let use_slot = uses[edge.index]
                         .iter_mut()
                         .find(|slot| slot.is_none())
@@ -150,19 +151,15 @@ impl Region {
 }
 
 fn check_shell(topology: &Topology, faces: &[Face]) -> Result<()> {
-    let mut links = BTreeMap::<usize, BTreeMap<usize, Vec<usize>>>::new();
+    let mut links: Vec<Vec<(usize, usize)>> = vec![Vec::new(); topology.vertices.len()];
+    let mut top = f64::NEG_INFINITY;
     for ring in faces.iter().flat_map(|face| &face.rings) {
         for (edge, next) in ring.iter().zip(ring.iter().cycle().skip(1)) {
             let vertex = edge.vertices(topology)[1];
-            let link = links.entry(vertex).or_default();
-            link.entry(edge.index).or_default().push(next.index);
-            link.entry(next.index).or_default().push(edge.index);
+            top = top.max(topology.vertices[vertex].z);
+            links[vertex].push((edge.index, next.index));
         }
     }
-    let top = links
-        .keys()
-        .map(|&index| topology.vertices[index].z)
-        .fold(f64::NEG_INFINITY, f64::max);
     if !faces.iter().any(|face| {
         matches!(face.support, Support::Plane { origin, u, v }
             if origin.z == top && u.z == 0. && v.z == 0. && face.forward)
@@ -171,14 +168,36 @@ fn check_shell(topology: &Topology, faces: &[Face]) -> Result<()> {
     }
 
     // Every vertex link must be one connected cycle within this material shell.
-    for mut link in links.into_values() {
-        let mut stack = vec![*link.keys().next().expect("vertex link has an edge")];
+    let mut visited_edges: Vec<usize> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for pairs in links {
+        if pairs.is_empty() {
+            continue;
+        }
+        visited_edges.clear();
+        stack.clear();
+        let start = pairs[0].0;
+        visited_edges.push(start);
+        stack.push(start);
         while let Some(edge) = stack.pop() {
-            if let Some(neighbors) = link.remove(&edge) {
-                stack.extend(neighbors);
+            for &(a, b) in &pairs {
+                let neighbor = if a == edge {
+                    b
+                } else if b == edge {
+                    a
+                } else {
+                    continue;
+                };
+                if !visited_edges.contains(&neighbor) {
+                    visited_edges.push(neighbor);
+                    stack.push(neighbor);
+                }
             }
         }
-        if !link.is_empty() {
+        if pairs
+            .iter()
+            .any(|&(a, b)| !visited_edges.contains(&a) || !visited_edges.contains(&b))
+        {
             return Err("layered exact solid has a non-manifold vertex".into());
         }
     }

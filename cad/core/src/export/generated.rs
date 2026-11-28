@@ -1,78 +1,74 @@
-use super::{List, Ref, Writer, geometry::Real, logical};
+use super::{List, Ref, StepResult, Writer, geometry::Real, logical};
 use crate::layered::brep::{Face, Point3, Support, Topology, Vector3};
 use cgmath::InnerSpace;
-use std::collections::BTreeMap;
 
 impl Writer {
-    pub(super) fn generated_solid(&mut self, topology: &Topology, faces: &[Face]) -> Ref {
-        let mut vertices = BTreeMap::new();
-        let mut supports = BTreeMap::<usize, Vec<Ref>>::new();
+    pub(super) fn generated_solid(
+        &mut self,
+        topology: &Topology,
+        faces: &[Face],
+    ) -> StepResult<Ref> {
+        let mut vertices: Vec<Option<Ref>> = vec![None; topology.vertices.len()];
+        let mut supports: Vec<Vec<Ref>> = vec![Vec::new(); topology.edges.len()];
         let surfaces: Vec<_> = faces
             .iter()
             .map(|face| self.generated_support(face.support))
             .collect();
         for (face, &(surface, _)) in faces.iter().zip(&surfaces) {
             for edge in face.rings.iter().flatten() {
-                supports.entry(edge.index).or_default().push(surface);
+                supports[edge.index].push(surface);
             }
         }
-        let mut edges = BTreeMap::new();
-        for (index, supports) in supports {
+        let mut edges: Vec<Option<Ref>> = vec![None; topology.edges.len()];
+        for (index, edge_supports) in supports.iter().enumerate() {
+            if edge_supports.is_empty() {
+                continue;
+            }
             let edge = topology.edges[index];
-            let ends = edge.vertices.map(|index| {
-                *vertices.entry(index).or_insert_with(|| {
-                    let point = self.point(topology.vertices[index]);
+            let ends = edge.vertices.map(|v_index| {
+                *vertices[v_index].get_or_insert_with(|| {
+                    let point = self.point(topology.vertices[v_index]);
                     self.entity(format_args!("VERTEX_POINT('', {point})"))
                 })
             });
-            let [a, b] = edge.vertices.map(|index| topology.vertices[index]);
+            let [a, b] = edge.vertices.map(|v_index| topology.vertices[v_index]);
             let carrier = if let Some(circle) = edge.circle {
                 self.circle(circle.center, circle.radius, circle.sweep.signum(), a)
             } else {
                 let line = self.line(a, b);
                 self.entity(format_args!(
                     "SURFACE_CURVE('', {line}, {}, .CURVE_3D.)",
-                    List(&supports)
+                    List(edge_supports)
                 ))
             };
             let [a, b] = ends;
-            edges.insert(
-                index,
-                self.entity(format_args!("EDGE_CURVE('', {a}, {b}, {carrier}, .T.)")),
-            );
+            edges[index] =
+                Some(self.entity(format_args!("EDGE_CURVE('', {a}, {b}, {carrier}, .T.)")));
         }
-        let faces = faces
-            .iter()
-            .zip(surfaces)
-            .map(|(face, (surface, same_sense))| {
-                let bounds: Vec<_> = face
-                    .rings
-                    .iter()
-                    .map(|ring| {
-                        let uses: Vec<_> = ring
-                            .iter()
-                            .map(|edge| {
-                                let curve = edges[&edge.index];
-                                let sense = logical(edge.forward);
-                                self.entity(format_args!(
-                                    "ORIENTED_EDGE('', *, *, {curve}, {sense})"
-                                ))
-                            })
-                            .collect();
-                        let wire = self.entity(format_args!("EDGE_LOOP('', {})", List(&uses)));
-                        let sense = logical(face.forward);
-                        self.entity(format_args!("FACE_BOUND('', {wire}, {sense})"))
-                    })
-                    .collect();
-                let sense = logical(face.forward == same_sense);
-                self.entity(format_args!(
-                    "ADVANCED_FACE('', {}, {surface}, {sense})",
-                    List(&bounds)
-                ))
-            })
-            .collect::<Vec<_>>();
-        let shell = self.entity(format_args!("CLOSED_SHELL('', {})", List(&faces)));
-        self.entity(format_args!("MANIFOLD_SOLID_BREP('', {shell})"))
+        let mut written = Vec::with_capacity(faces.len());
+        for (face, (surface, same_sense)) in faces.iter().zip(surfaces) {
+            let mut bounds = Vec::with_capacity(face.rings.len());
+            for ring in &face.rings {
+                let mut uses = Vec::with_capacity(ring.len());
+                for edge in ring {
+                    let curve = edges[edge.index].ok_or("STEP face uses an edge with no curve")?;
+                    let sense = logical(edge.forward);
+                    uses.push(
+                        self.entity(format_args!("ORIENTED_EDGE('', *, *, {curve}, {sense})")),
+                    );
+                }
+                let wire = self.entity(format_args!("EDGE_LOOP('', {})", List(&uses)));
+                let sense = logical(face.forward);
+                bounds.push(self.entity(format_args!("FACE_BOUND('', {wire}, {sense})")));
+            }
+            let sense = logical(face.forward == same_sense);
+            written.push(self.entity(format_args!(
+                "ADVANCED_FACE('', {}, {surface}, {sense})",
+                List(&bounds)
+            )));
+        }
+        let shell = self.entity(format_args!("CLOSED_SHELL('', {})", List(&written)));
+        Ok(self.entity(format_args!("MANIFOLD_SOLID_BREP('', {shell})")))
     }
 
     fn generated_support(&mut self, support: Support) -> (Ref, bool) {

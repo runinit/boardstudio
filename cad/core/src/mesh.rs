@@ -14,13 +14,27 @@ pub(crate) fn closed_oriented_edges<K: Copy + Ord + std::hash::Hash>(
     triangles: &[[Point3; 3]],
     point_key: impl Fn(Point3) -> Option<K>,
 ) -> bool {
-    let mut counts = std::collections::HashMap::new();
+    closed_oriented_edges_iter(triangles.iter().copied(), triangles.len(), point_key)
+}
+
+pub(crate) fn closed_oriented_edges_iter<K: Copy + Ord + std::hash::Hash>(
+    triangles: impl Iterator<Item = [Point3; 3]>,
+    triangle_hint: usize,
+    point_key: impl Fn(Point3) -> Option<K>,
+) -> bool {
+    let mut counts =
+        std::collections::HashMap::with_capacity(triangle_hint.saturating_mul(3) / 2 + 1);
     for triangle in triangles {
-        for i in 0..3 {
-            let (Some(a), Some(b)) = (point_key(triangle[i]), point_key(triangle[(i + 1) % 3]))
-            else {
-                return false;
-            };
+        let Some(k0) = point_key(triangle[0]) else {
+            return false;
+        };
+        let Some(k1) = point_key(triangle[1]) else {
+            return false;
+        };
+        let Some(k2) = point_key(triangle[2]) else {
+            return false;
+        };
+        for (a, b) in [(k0, k1), (k1, k2), (k2, k0)] {
             if a == b {
                 return false;
             }
@@ -50,7 +64,14 @@ pub(crate) fn push_triangle(buffers: &mut MeshBuffers, points: [Point3; 3]) -> R
 
 pub fn triangle_normal(points: [Point3; 3]) -> Result<Vector3, String> {
     let normal = (points[1] - points[0]).cross(points[2] - points[0]);
-    let length = normal.x.hypot(normal.y).hypot(normal.z);
+    let mag2 = normal.x * normal.x + normal.y * normal.y + normal.z * normal.z;
+    // The fast `sqrt` path is exact only for squared lengths safely inside the finite
+    // range; near underflow/overflow fall back to `hypot`, which rescales accurately.
+    let length = if mag2.is_finite() && mag2 > 1e-290 && mag2 < 1e290 {
+        mag2.sqrt()
+    } else {
+        normal.x.hypot(normal.y).hypot(normal.z)
+    };
     if !length.is_finite() || length == 0.0 {
         return Err("CAD kernel produced a degenerate mesh triangle".into());
     }

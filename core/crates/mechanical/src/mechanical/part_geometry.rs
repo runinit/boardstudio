@@ -1,7 +1,7 @@
 //! Per-part footprint geometry and battery space collection.
 
 use super::{
-    MechanicalResolver, add_foam_clearance, builtin_profile, convex_envelope,
+    FoamClearanceCache, MechanicalResolver, add_foam_clearance, builtin_profile, convex_envelope,
     fallback_foam_geometry, inferred_switch_family, inside_outline, is_switch_position, same_ring,
     transform_part_points,
 };
@@ -66,6 +66,7 @@ pub(super) fn collect_part_geometry(
         .collect();
     let mut verified_source_hashes: std::collections::HashMap<&str, bool> =
         std::collections::HashMap::new();
+    let mut expanded_foam_cache = FoamClearanceCache::default();
     for part in document
         .parts
         .iter()
@@ -123,6 +124,7 @@ pub(super) fn collect_part_geometry(
                         &polygon,
                         config.clearance,
                         document.revision,
+                        &mut expanded_foam_cache,
                     ) {
                         Ok(()) => {
                             let message = format!(
@@ -398,6 +400,7 @@ pub(super) fn collect_part_geometry(
                         &volume.points,
                         config.clearance,
                         document.revision,
+                        &mut expanded_foam_cache,
                     )
                 {
                     reporter.report("clearance-volume", Severity::Error, &message);
@@ -411,6 +414,7 @@ pub(super) fn collect_part_geometry(
                         &volume.points,
                         config.clearance,
                         document.revision,
+                        &mut expanded_foam_cache,
                     )
                 {
                     reporter.report("clearance-volume", Severity::Error, &message);
@@ -438,9 +442,14 @@ pub(super) fn collect_part_geometry(
                 } else {
                     &mut plate_foam_clearances
                 };
-                if let Err(message) =
-                    add_foam_clearance(target, part, polygon, config.clearance, document.revision)
-                {
+                if let Err(message) = add_foam_clearance(
+                    target,
+                    part,
+                    polygon,
+                    config.clearance,
+                    document.revision,
+                    &mut expanded_foam_cache,
+                ) {
                     reporter.report("clearance", Severity::Error, &message);
                 }
                 reporter.report(

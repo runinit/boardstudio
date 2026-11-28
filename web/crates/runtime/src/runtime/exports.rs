@@ -343,35 +343,38 @@ impl Runtime {
             .ok_or_else(|| CadJobError::Blocked("Case contours unavailable".into()))?;
         let physical_fingerprint =
             crate::case_generation_lifecycle::physical_case_fingerprint(snapshot, scope);
-        for operation in [CadOperation::Preview, CadOperation::Exact] {
-            let request = prepared_cad_request(
-                format!("{job}-{operation:?}"),
-                job.clone(),
-                &prepared.identity,
-                operation,
-                prepared.prepared.clone(),
-            );
-            let reply = worker
-                .request(request.clone())
-                .await
-                .map_err(|e| CadJobError::Failed(e.to_string()))?;
-            guard()?;
-            let mut result = validate_reply(&request, reply, &prepared.identity)?;
-            // Renderer retention needs meshes only; manufacturing exports have their own worker.
-            result.step = Vec::new();
-            *self.previews.cad_scene.borrow_mut() = Some(Rc::new(CadScene {
-                scope: scope.clone(),
-                token: snapshot.token,
-                snapshot: snapshot.clone(),
-                result,
-                prepared: prepared.prepared.clone(),
-                physical_fingerprint,
-                mechanical: prepared.mechanical_assembly.clone(),
-                exact: operation == CadOperation::Exact,
-                contours: contours.clone(),
-            }));
-            self.notify_dirty(DirtySlices::PREVIEWS);
-        }
+        // Run `CadOperation::Exact` directly: the worker warms each body through
+        // the same per-body WASM cache keys as `Preview`, yielding cooperatively
+        // between bodies so cancellation lands promptly, then validates STEP export
+        // and returns the combined mesh plus per-body meshes in one roundtrip.
+        let operation = CadOperation::Exact;
+        let request = prepared_cad_request(
+            format!("{job}-{operation:?}"),
+            job.clone(),
+            &prepared.identity,
+            operation,
+            prepared.prepared.clone(),
+        );
+        let reply = worker
+            .request(request.clone())
+            .await
+            .map_err(|e| CadJobError::Failed(e.to_string()))?;
+        guard()?;
+        let mut result = validate_reply(&request, reply, &prepared.identity)?;
+        // Renderer retention needs meshes only; manufacturing exports have their own worker.
+        result.step = Vec::new();
+        *self.previews.cad_scene.borrow_mut() = Some(Rc::new(CadScene {
+            scope: scope.clone(),
+            token: snapshot.token,
+            snapshot: snapshot.clone(),
+            result,
+            prepared: prepared.prepared.clone(),
+            physical_fingerprint,
+            mechanical: prepared.mechanical_assembly.clone(),
+            exact: true,
+            contours,
+        }));
+        self.notify_dirty(DirtySlices::PREVIEWS);
         Ok(())
     }
     pub(super) fn require_export_current(

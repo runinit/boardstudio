@@ -157,7 +157,7 @@ pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         }
         let region = &profile[exterior_indices[owner]];
         if !region
-            .holes
+            .holes()
             .iter()
             .any(|hole| hole.iter_vertexes().eq(expected.iter_vertexes()))
         {

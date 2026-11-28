@@ -201,7 +201,35 @@ enum Location {
     Outside,
     Boundary { same_direction: bool },
 }
+fn ring_f64_bounds(ring: &[Pt]) -> Option<[f64; 4]> {
+    if ring.is_empty() {
+        return None;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for pt in ring {
+        let [x, y] = pt.input_xy?;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    Some([min_x, min_y, max_x, max_y])
+}
+fn f64_bounds_strictly_disjoint(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1]
+}
 fn locate(p: &Pt, poly: &[Pt], reference_edge: Option<(&Pt, &Pt)>) -> Location {
+    // Check the query point first: midpoint queries carry no `input_xy`, so they must
+    // not pay for an O(n) bounds scan of `poly` before falling through to exact math.
+    if let Some([px, py]) = p.input_xy
+        && let Some([min_x, min_y, max_x, max_y]) = ring_f64_bounds(poly)
+        && (px < min_x || px > max_x || py < min_y || py > max_y)
+    {
+        return Location::Outside;
+    }
     let mut result = false;
     for i in 0..poly.len() {
         let a = &poly[i];
@@ -214,8 +242,13 @@ fn locate(p: &Pt, poly: &[Pt], reference_edge: Option<(&Pt, &Pt)>) -> Location {
             });
             return Location::Boundary { same_direction };
         }
-        let up = a.y <= p.y && p.y < b.y;
-        let down = b.y <= p.y && p.y < a.y;
+        let (up, down) = if let (Some([_, ay]), Some([_, by]), Some([_, py])) =
+            (a.input_xy, b.input_xy, p.input_xy)
+        {
+            (ay <= py && py < by, by <= py && py < ay)
+        } else {
+            (a.y <= p.y && p.y < b.y, b.y <= p.y && p.y < a.y)
+        };
         if up && orient(a, b, p) > Rat::zero() || down && orient(a, b, p) < Rat::zero() {
             result = !result;
         }
@@ -226,18 +259,25 @@ fn locate(p: &Pt, poly: &[Pt], reference_edge: Option<(&Pt, &Pt)>) -> Location {
         Location::Outside
     }
 }
-fn add_breaks(a: &[Pt], b: &[Pt], ba: &mut [Vec<Rat>], bb: &mut [Vec<Rat>]) -> Result<(), String> {
+fn add_breaks(
+    a: &[Pt],
+    b: &[Pt],
+    ba: &mut [Vec<Rat>],
+    bb: &mut [Vec<Rat>],
+) -> Result<bool, String> {
+    let mut any_hit = false;
     for i in 0..a.len() {
         for j in 0..b.len() {
             for (t, u, _) in
                 segment_hits(&a[i], &a[(i + 1) % a.len()], &b[j], &b[(j + 1) % b.len()])?
             {
+                any_hit = true;
                 ba[i].push(t);
                 bb[j].push(u);
             }
         }
     }
-    Ok(())
+    Ok(any_hit)
 }
 fn integrate(
     poly: &[Pt],
@@ -292,9 +332,23 @@ fn difference_area(subject: &[[f64; 2]], clip: &[[f64; 2]]) -> Result<Rat, Strin
 }
 
 fn difference_area_validated(a: &[Pt], b: &[Pt]) -> Result<Rat, String> {
+    if let (Some(ba_box), Some(bb_box)) = (ring_f64_bounds(a), ring_f64_bounds(b))
+        && f64_bounds_strictly_disjoint(ba_box, bb_box)
+    {
+        return Ok(area2(a) * half());
+    }
     let mut ba = vec![vec![Rat::zero(), Rat::one()]; a.len()];
     let mut bb = vec![vec![Rat::zero(), Rat::one()]; b.len()];
-    add_breaks(a, b, &mut ba, &mut bb)?;
+    if !add_breaks(a, b, &mut ba, &mut bb)? {
+        // Simple rings whose boundaries never touch or cross are either nested or disjoint.
+        if locate(&a[0], b, None) == Location::Inside {
+            return Ok(Rat::zero());
+        }
+        if locate(&b[0], a, None) == Location::Inside {
+            return Ok((area2(a) - area2(b)) * half());
+        }
+        return Ok(area2(a) * half());
+    }
     let a_sum = integrate(a, b, &mut ba, true, true)?;
     let b_sum = integrate(b, a, &mut bb, false, false)?;
     let result = (a_sum.clone() - b_sum.clone()) * half();
@@ -344,16 +398,22 @@ pub(super) fn normalize_case_profile_region(
     holes: &[Vec<[f64; 2]>],
 ) -> Result<super::NormalizedProfileRegion, String> {
     let exterior = validate_poly(exterior).map_err(|error| format!("exterior: {error}"))?;
-    let mut validated_holes: Vec<Vec<Pt>> = Vec::with_capacity(holes.len());
+    let mut validated_holes: Vec<(Vec<Pt>, Option<[f64; 4]>)> = Vec::with_capacity(holes.len());
     for (index, source) in holes.iter().enumerate() {
         let hole = validate_poly(source).map_err(|error| format!("hole {index}: {error}"))?;
+        let hole_bounds = ring_f64_bounds(&hole);
         if rings_intersect(&exterior, &hole)? {
             return Err(format!("hole {index} intersects or touches the exterior"));
         }
         if locate(&hole[0], &exterior, None) != Location::Inside {
             return Err(format!("hole {index} must be strictly inside the exterior"));
         }
-        for previous in &validated_holes {
+        for (previous, prev_bounds) in &validated_holes {
+            if let (Some(pb), Some(hb)) = (*prev_bounds, hole_bounds)
+                && f64_bounds_strictly_disjoint(pb, hb)
+            {
+                continue;
+            }
             if rings_intersect(previous, &hole)? {
                 return Err("case profile holes intersect or touch".into());
             }
@@ -363,13 +423,13 @@ pub(super) fn normalize_case_profile_region(
                 return Err("case profile holes must not be nested".into());
             }
         }
-        validated_holes.push(hole);
+        validated_holes.push((hole, hole_bounds));
     }
 
     let exterior = input_vertices(&exterior)?;
     let holes = validated_holes
         .into_iter()
-        .map(|mut hole| {
+        .map(|(mut hole, _)| {
             hole.reverse();
             input_vertices(&hole)
         })
@@ -463,5 +523,42 @@ mod tests {
                 [angle.cos(), angle.sin()]
             })
             .collect()
+    }
+
+    #[test]
+    fn nested_rings_without_contact_take_the_no_breaks_path_both_directions() {
+        let big = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let small = [[1.0, 1.0], [2.0, 1.0], [2.0, 2.0], [1.0, 2.0]];
+        // Clip strictly inside subject: subject minus clip.
+        assert_eq!(
+            difference_area(&big, &small).unwrap(),
+            Rat::from_integer(15.into())
+        );
+        // Subject strictly inside clip: empty difference.
+        assert_eq!(difference_area(&small, &big).unwrap(), Rat::zero());
+        // No segment contact, so the no-breaks shortcut applies in both directions.
+        for (subject, clip) in [(&big, &small), (&small, &big)] {
+            let a = validate_poly(subject).unwrap();
+            let b = validate_poly(clip).unwrap();
+            let mut ba = vec![vec![Rat::zero(), Rat::one()]; a.len()];
+            let mut bb = vec![vec![Rat::zero(), Rat::one()]; b.len()];
+            assert!(!add_breaks(&a, &b, &mut ba, &mut bb).unwrap());
+        }
+    }
+
+    #[test]
+    fn single_vertex_touch_does_not_take_the_no_breaks_shortcut() {
+        let a = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        let b = [[2.0, 2.0], [4.0, 2.0], [4.0, 4.0], [2.0, 4.0]];
+        let pa = validate_poly(&a).unwrap();
+        let pb = validate_poly(&b).unwrap();
+        let mut ba = vec![vec![Rat::zero(), Rat::one()]; pa.len()];
+        let mut bb = vec![vec![Rat::zero(), Rat::one()]; pb.len()];
+        assert!(add_breaks(&pa, &pb, &mut ba, &mut bb).unwrap());
+        // A point touch removes no area.
+        assert_eq!(
+            difference_area(&a, &b).unwrap(),
+            Rat::from_integer(4.into())
+        );
     }
 }

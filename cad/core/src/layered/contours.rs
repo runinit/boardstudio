@@ -43,6 +43,19 @@ impl Ring {
     }
 }
 const POSITION_EPS: f64 = 1e-10;
+/// AABB separation that proves Cavalier disjointness despite `f64` rounding and the
+/// `POSITION_EPS` vertex budget. Pairs closer than this fall through to exact checks.
+pub(super) const AABB_DISJOINT_EPS: f64 = POSITION_EPS * 100.0;
+fn ring_bounds(r: &Ring) -> Option<[f64; 4]> {
+    let b = r.extents()?;
+    Some([b.min_x, b.min_y, b.max_x, b.max_y])
+}
+fn aabb_disjoint(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[2] + AABB_DISJOINT_EPS < b[0]
+        || b[2] + AABB_DISJOINT_EPS < a[0]
+        || a[3] + AABB_DISJOINT_EPS < b[1]
+        || b[3] + AABB_DISJOINT_EPS < a[1]
+}
 fn same_vertices(a: &Polyline<f64>, b: &Polyline<f64>) -> bool {
     a.is_closed() == b.is_closed()
         && a.vertex_count() == b.vertex_count()
@@ -176,8 +189,23 @@ fn retain_lineage(
 }
 #[derive(Clone)]
 pub(super) struct Region {
-    pub outer: Ring,
-    pub holes: Vec<Ring>,
+    outer: Ring,
+    holes: Vec<Ring>,
+}
+
+impl Region {
+    /// Read-only access keeps the strict-containment and pairwise-disjoint hole invariants intact.
+    pub(super) fn outer(&self) -> &Ring {
+        &self.outer
+    }
+
+    pub(super) fn holes(&self) -> &[Ring] {
+        &self.holes
+    }
+
+    pub(super) fn into_parts(self) -> (Ring, Vec<Ring>) {
+        (self.outer, self.holes)
+    }
 }
 pub(super) type Profile = Vec<Region>;
 pub(super) fn validate(r: &Ring) -> Result<(), String> {
@@ -210,10 +238,15 @@ pub(super) fn validate(r: &Ring) -> Result<(), String> {
     }
     Ok(())
 }
-pub(super) fn polygon(points: &[Vec2]) -> Result<Ring, String> {
+fn line_ring(points: impl IntoIterator<Item = [f64; 2]>) -> Result<Ring, String> {
     let mut r = Ring::new_closed();
-    for p in points {
-        r.add(p.x, p.y, 0.);
+    let mut count = 0;
+    for [x, y] in points {
+        r.add(x, y, 0.);
+        count += 1;
+    }
+    if count < 3 {
+        return Err("invalid or self-touching line/arc contour".into());
     }
     r.sources = r
         .iter_segments()
@@ -221,6 +254,56 @@ pub(super) fn polygon(points: &[Vec2]) -> Result<Ring, String> {
         .collect();
     validate(&r)?;
     Ok(ccw(r))
+}
+
+pub(super) fn polygon(points: &[Vec2]) -> Result<Ring, String> {
+    line_ring(points.iter().map(|p| [p.x, p.y]))
+}
+
+/// Builds a `Profile` from an outer ring and holes already proven simple,
+/// finite, non-overlapping, and strictly contained by `normalize_case_profile_region`.
+pub(super) fn from_normalized_region(
+    outer: &[[f64; 2]],
+    holes: &[Vec<[f64; 2]>],
+) -> Result<Profile, String> {
+    let outer_ring = line_ring(outer.iter().copied())?;
+    let mut hole_rings = Vec::with_capacity(holes.len());
+    for hole in holes {
+        hole_rings.push(line_ring(hole.iter().copied())?);
+    }
+    // Exact rational predicates proved strict containment and disjointness, but Cavalier
+    // evaluates in `f64` with a `POSITION_EPS` vertex budget. Re-prove every pair whose
+    // AABBs are closer than the disjointness epsilon so sub-epsilon near-touching rings
+    // fail closed here instead of slipping into topology/CDT.
+    let outer_box = ring_bounds(&outer_ring).ok_or("normalized case outer has no bounds")?;
+    let hole_boxes: Vec<[f64; 4]> = hole_rings
+        .iter()
+        .map(ring_bounds)
+        .collect::<Option<_>>()
+        .ok_or("normalized case hole has no bounds")?;
+    for (hole, hole_box) in hole_rings.iter().zip(&hole_boxes) {
+        if aabb_disjoint(outer_box, *hole_box) {
+            return Err("normalized case hole is not strictly inside its outer".into());
+        }
+        let (_, _, info) = pair(&outer_ring, hole, BooleanOp::And)?;
+        if !matches!(info, BooleanResultInfo::Pline2InsidePline1) {
+            return Err("normalized case hole is not strictly inside its outer".into());
+        }
+    }
+    for (i, a) in hole_rings.iter().enumerate() {
+        for (b, b_box) in hole_rings[i + 1..].iter().zip(&hole_boxes[i + 1..]) {
+            if !aabb_disjoint(hole_boxes[i], *b_box) {
+                let (_, _, info) = pair(a, b, BooleanOp::And)?;
+                if !matches!(info, BooleanResultInfo::Disjoint) {
+                    return Err("normalized case holes intersect or touch".into());
+                }
+            }
+        }
+    }
+    Ok(vec![Region {
+        outer: outer_ring,
+        holes: hole_rings,
+    }])
 }
 fn ccw(mut r: Ring) -> Ring {
     if r.area() < 0. {
@@ -252,6 +335,19 @@ fn pair(
     b: &Ring,
     op: BooleanOp,
 ) -> Result<(Vec<Ring>, Vec<Ring>, BooleanResultInfo), String> {
+    if let (Some(ea), Some(eb)) = (ring_bounds(a), ring_bounds(b))
+        && aabb_disjoint(ea, eb)
+    {
+        return match op {
+            BooleanOp::And => Ok((vec![], vec![], BooleanResultInfo::Disjoint)),
+            BooleanOp::Not => Ok((vec![ccw(a.clone())], vec![], BooleanResultInfo::Disjoint)),
+            BooleanOp::Or | BooleanOp::Xor => Ok((
+                vec![ccw(a.clone()), ccw(b.clone())],
+                vec![],
+                BooleanResultInfo::Disjoint,
+            )),
+        };
+    }
     // No collapsed-area filter; the private XY position equality budget is 1e-10 mm.
     let r: BooleanResult<Polyline<f64>> = a.pline.boolean_opt(
         &b.pline,
@@ -314,9 +410,11 @@ pub(super) fn from_rings(rings: Vec<(Ring, bool)>) -> Result<Profile, String> {
             .min_by(|&a, &b| p[a].outer.area().total_cmp(&p[b].outer.area()))
             .ok_or("2D hole has no fully containing material owner")?;
         for existing in &p[owner].holes {
-            let (overlap, _, _) = pair(existing, h, BooleanOp::And)?;
-            if !overlap.is_empty() {
-                return Err("2D hole interiors overlap".into());
+            // `difference()` requires pairwise-disjoint holes, so touching holes fail
+            // closed here rather than slipping a degenerate region into topology/CDT.
+            let (_, _, info) = pair(existing, h, BooleanOp::And)?;
+            if !matches!(info, BooleanResultInfo::Disjoint) {
+                return Err("2D hole interiors overlap or touch".into());
             }
         }
         p[owner].holes.push(ccw(h.clone()));
@@ -376,11 +474,18 @@ pub(super) fn frame<'a>(rings: impl Iterator<Item = &'a Ring>) -> Result<Ring, S
     ])
 }
 fn complement(p: &Profile, frame: &Ring) -> Result<Profile, String> {
-    let mut rings = vec![];
+    if p.is_empty() {
+        return Ok(vec![Region {
+            outer: frame.clone(),
+            holes: vec![],
+        }]);
+    }
+    let mut rings = Vec::with_capacity(p.len() + 1);
     let mut has_frame = false;
     for r in p {
-        let (_, _, info) = pair(frame, &r.outer, BooleanOp::And)?;
-        if matches!(info, BooleanResultInfo::Overlapping) {
+        // `proven_coincident` rejects vertex-count mismatches in O(1), so no AABB
+        // pre-filter is needed before this exact frame-identity check.
+        if proven_coincident(frame, &r.outer) {
             has_frame = true;
         } else {
             rings.push((r.outer.clone(), false));
@@ -395,15 +500,35 @@ fn complement(p: &Profile, frame: &Ring) -> Result<Profile, String> {
     from_rings(rings)
 }
 pub(super) fn difference(p: &Profile, cutter: &Ring) -> Result<Profile, String> {
-    let mut result = Vec::new();
+    let cutter_extents = ring_bounds(cutter);
+    let mut result = Vec::with_capacity(p.len());
     'regions: for r in p {
-        let mut voids = r.holes.clone();
-        voids.push(ccw(cutter.clone()));
-        let mut merged: Vec<Ring> = vec![];
-        for mut pending in voids {
+        if let (Some(outer_ext), Some(cut_ext)) = (ring_bounds(&r.outer), cutter_extents)
+            && aabb_disjoint(outer_ext, cut_ext)
+        {
+            result.push(r.clone());
+            continue;
+        }
+        // Existing holes in `r` are already pairwise disjoint and strictly inside `r.outer`.
+        // Only merge `cutter` against holes whose bounds overlap the growing void.
+        let mut remaining_holes: Vec<(Ring, Option<[f64; 4]>)> = r
+            .holes
+            .iter()
+            .map(|h| (h.clone(), ring_bounds(h)))
+            .collect();
+        let mut pending = ccw(cutter.clone());
+        let mut pending_extents = cutter_extents;
+        loop {
+            let mut grew = false;
             let mut i = 0;
-            while i < merged.len() {
-                let (pos, neg, info) = pair(&pending, &merged[i], BooleanOp::Or)?;
+            while i < remaining_holes.len() {
+                if let (Some(pe), Some(he)) = (pending_extents, remaining_holes[i].1)
+                    && aabb_disjoint(pe, he)
+                {
+                    i += 1;
+                    continue;
+                }
+                let (pos, neg, info) = pair(&pending, &remaining_holes[i].0, BooleanOp::Or)?;
                 if !neg.is_empty() {
                     let void = from_rings(
                         pos.into_iter()
@@ -424,15 +549,43 @@ pub(super) fn difference(p: &Profile, cutter: &Ring) -> Result<Profile, String> 
                 if pos.len() != 1 {
                     return Err("unsupported touching void union".into());
                 }
-                pending = pos.into_iter().next().unwrap();
-                merged.remove(i);
-                i = 0;
+                pending = pos.into_iter().next().ok_or("empty positive void union")?;
+                pending_extents = ring_bounds(&pending);
+                remaining_holes.remove(i);
+                grew = true;
+                break;
             }
-            merged.push(pending);
+            if !grew {
+                break;
+            }
         }
-        let mut outers = vec![r.outer.clone()];
-        let mut holes = vec![];
-        for void in merged {
+        let (pos, neg, info) = pair(&r.outer, &pending, BooleanOp::Not)?;
+        match info {
+            BooleanResultInfo::Disjoint => {
+                result.push(Region {
+                    outer: r.outer.clone(),
+                    holes: remaining_holes.into_iter().map(|(h, _)| h).collect(),
+                });
+                continue 'regions;
+            }
+            BooleanResultInfo::Pline2InsidePline1 if pos.len() == 1 => {
+                let mut holes: Vec<Ring> = remaining_holes.into_iter().map(|(h, _)| h).collect();
+                holes.extend(neg);
+                if let Some(outer) = pos.into_iter().next() {
+                    result.push(Region { outer, holes });
+                }
+                continue 'regions;
+            }
+            BooleanResultInfo::Pline1InsidePline2 | BooleanResultInfo::Overlapping
+                if pos.is_empty() =>
+            {
+                continue 'regions;
+            }
+            _ => {}
+        }
+        let mut outers = pos;
+        let mut holes = neg;
+        for (void, _) in remaining_holes {
             let mut next = vec![];
             for outer in outers {
                 let (pos, neg, _) = pair(&outer, &void, BooleanOp::Not)?;
@@ -452,6 +605,12 @@ pub(super) fn difference(p: &Profile, cutter: &Ring) -> Result<Profile, String> 
     Ok(result)
 }
 pub(super) fn union(p: &Profile, add: &Ring, frame: &Ring) -> Result<Profile, String> {
+    if p.is_empty() {
+        return Ok(vec![Region {
+            outer: ccw(add.clone()),
+            holes: vec![],
+        }]);
+    }
     complement(&difference(&complement(p, frame)?, add)?, frame)
 }
 fn intersection(a: &Profile, b: &Profile) -> Result<Profile, String> {
@@ -546,5 +705,157 @@ pub(super) fn check_contained_cone(
         Err("cone crosses a vertical wall or has unproved containment".into())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Ring {
+        polygon(&[
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn pair_matches_across_disjoint_nested_and_sub_eps_gaps() {
+        let a = rect(0., 0., 2., 2.);
+        let b = rect(5., 5., 7., 7.);
+        // Disjoint far apart: AABB fast path.
+        let (pos, neg, info) = pair(&a, &b, BooleanOp::And).unwrap();
+        assert!(pos.is_empty() && neg.is_empty());
+        assert!(matches!(info, BooleanResultInfo::Disjoint));
+        for op in [BooleanOp::Or, BooleanOp::Xor] {
+            let (pos, neg, info) = pair(&a, &b, op).unwrap();
+            assert_eq!(pos.len(), 2);
+            assert!(neg.is_empty());
+            assert!(matches!(info, BooleanResultInfo::Disjoint));
+        }
+        let (pos, neg, info) = pair(&a, &b, BooleanOp::Not).unwrap();
+        assert_eq!(pos.len(), 1);
+        assert!(neg.is_empty());
+        assert!(matches!(info, BooleanResultInfo::Disjoint));
+        assert!((pos[0].area() - a.area()).abs() < 1e-12);
+
+        // Nested: full Boolean.
+        let outer = rect(0., 0., 10., 10.);
+        let inner = rect(2., 2., 4., 4.);
+        let (pos, _, info) = pair(&outer, &inner, BooleanOp::And).unwrap();
+        assert!(matches!(info, BooleanResultInfo::Pline2InsidePline1));
+        assert_eq!(pos.len(), 1);
+        assert!((pos[0].area() - 4.).abs() < 1e-9);
+        let (pos, neg, info) = pair(&outer, &inner, BooleanOp::Not).unwrap();
+        assert!(matches!(info, BooleanResultInfo::Pline2InsidePline1));
+        assert_eq!(pos.len(), 1);
+        assert_eq!(neg.len(), 1);
+
+        // 1e-9 gap: inside the AABB epsilon, so Cavalier resolves it as disjoint.
+        let near = rect(2. + 1e-9, 0., 4., 2.);
+        let (pos, neg, info) = pair(&a, &near, BooleanOp::And).unwrap();
+        assert!(pos.is_empty() && neg.is_empty());
+        assert!(matches!(info, BooleanResultInfo::Disjoint));
+    }
+
+    #[test]
+    fn difference_union_complement_agree_on_nested_and_disjoint() {
+        let outer = rect(0., 0., 10., 10.);
+        let far = rect(20., 20., 22., 22.);
+        let frame_ring = frame([&outer, &far].into_iter()).unwrap();
+        let base = from_rings(vec![(outer.clone(), true)]).unwrap();
+
+        // Disjoint cutter leaves the profile unchanged.
+        let kept = difference(&base, &far).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert!((kept[0].outer().area() - 100.).abs() < 1e-9);
+        assert!(kept[0].holes().is_empty());
+
+        // Strictly interior cutter becomes a hole.
+        let inner = rect(2., 2., 4., 4.);
+        let holed = difference(&base, &inner).unwrap();
+        assert_eq!(holed.len(), 1);
+        assert_eq!(holed[0].holes().len(), 1);
+        assert!((holed[0].outer().area() - 100.).abs() < 1e-9);
+
+        // Union onto empty and disjoint union add regions.
+        let single = union(&vec![], &outer, &frame_ring).unwrap();
+        assert_eq!(single.len(), 1);
+        let two = union(&base, &far, &frame_ring).unwrap();
+        assert_eq!(two.len(), 2);
+        let area: f64 = two.iter().map(|r| r.outer().area()).sum();
+        assert!((area - 104.).abs() < 1e-9);
+
+        // Double complement restores the profile; complement of the frame is empty.
+        let inverted = complement(&base, &frame_ring).unwrap();
+        let restored = complement(&inverted, &frame_ring).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert!((restored[0].outer().area() - 100.).abs() < 1e-6);
+        let framed = from_rings(vec![(frame_ring.clone(), true)]).unwrap();
+        assert!(complement(&framed, &frame_ring).unwrap().is_empty());
+    }
+
+    #[test]
+    fn from_rings_rejects_touching_overlapping_and_nested_holes() {
+        let outer = rect(0., 0., 20., 20.);
+        let h1 = rect(2., 2., 4., 4.);
+        // Shared edge with h1.
+        let touching = rect(4., 2., 6., 4.);
+        assert!(
+            from_rings(vec![
+                (outer.clone(), true),
+                (h1.clone(), false),
+                (touching, false),
+            ])
+            .is_err()
+        );
+        // Overlapping interiors.
+        let overlap = rect(3., 3., 5., 5.);
+        assert!(
+            from_rings(vec![
+                (outer.clone(), true),
+                (h1.clone(), false),
+                (overlap, false),
+            ])
+            .is_err()
+        );
+        // Hole nested inside h1.
+        let nested = rect(2.5, 2.5, 3.5, 3.5);
+        assert!(
+            from_rings(vec![
+                (outer.clone(), true),
+                (h1.clone(), false),
+                (nested, false),
+            ])
+            .is_err()
+        );
+        // Disjoint holes are fine.
+        let h2 = rect(10., 10., 12., 12.);
+        let ok = from_rings(vec![(outer, true), (h1, false), (h2, false)]).unwrap();
+        assert_eq!(ok[0].holes().len(), 2);
+    }
+
+    #[test]
+    fn from_normalized_region_rejects_sub_eps_near_touching() {
+        let outer = vec![[0., 0.], [20., 0.], [20., 20.], [0., 20.]];
+        let h1 = vec![[2., 2.], [4., 2.], [4., 4.], [2., 4.]];
+        // Well-separated control.
+        let far = vec![[10., 10.], [12., 10.], [12., 12.], [10., 12.]];
+        assert!(from_normalized_region(&outer, &[h1.clone(), far]).is_ok());
+        // 1e-9 gap resolves as disjoint (above the 1e-10 vertex budget).
+        let near = vec![[4. + 1e-9, 2.], [6., 2.], [6., 4.], [4. + 1e-9, 4.]];
+        assert!(from_normalized_region(&outer, &[h1.clone(), near]).is_ok());
+        // 5e-11 gap is below the vertex budget: fail closed.
+        let grazing = vec![[4. + 5e-11, 2.], [6., 2.], [6., 4.], [4. + 5e-11, 4.]];
+        assert!(from_normalized_region(&outer, &[h1.clone(), grazing]).is_err());
+        // Shared edge fails closed.
+        let touching = vec![[4., 2.], [6., 2.], [6., 4.], [4., 4.]];
+        assert!(from_normalized_region(&outer, &[h1.clone(), touching]).is_err());
+        // Hole grazing the outer boundary fails closed.
+        let edge_graze = vec![[2., 2.], [4., 2.], [4., 20. - 5e-11], [2., 20. - 5e-11]];
+        assert!(from_normalized_region(&outer, &[edge_graze]).is_err());
     }
 }

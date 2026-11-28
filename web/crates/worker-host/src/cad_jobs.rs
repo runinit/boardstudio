@@ -467,14 +467,26 @@ fn validate_result_payload(request: &CadRequest, result: &CadResult) -> Result<(
                 return Err(bad("exact assembly omitted valid STEP data"));
             }
             if !result.mesh.as_ref().is_some_and(valid_mesh)
-                || result.bodies.is_empty()
-                || result.bodies.iter().any(|body| {
-                    body.id.is_empty() || !valid_mesh_parts(&body.positions, &body.normals, 3)
-                })
                 || result
                     .bounds
                     .as_ref()
                     .is_some_and(|bounds| !valid_bounds(bounds))
+            {
+                return Err(bad(
+                    "exact assembly mesh, bodies, or supplied bounds are invalid",
+                ));
+            }
+            if let Some(prepared) = request.prepared.as_ref() {
+                let expected_ids = prepared.bodies.iter().map(|body| body.body.id.as_str());
+                if !valid_body_meshes(&result.bodies, expected_ids, 3) {
+                    return Err(bad(
+                        "exact assembly body meshes are missing, malformed, or out of order",
+                    ));
+                }
+            } else if result.bodies.is_empty()
+                || result.bodies.iter().any(|body| {
+                    body.id.is_empty() || !valid_mesh_parts(&body.positions, &body.normals, 3)
+                })
             {
                 return Err(bad(
                     "exact assembly mesh, bodies, or supplied bounds are invalid",

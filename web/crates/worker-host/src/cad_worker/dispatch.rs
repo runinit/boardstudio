@@ -212,9 +212,29 @@ async fn execute_operation(
         }
         CadOperation::Exact | CadOperation::ExportStep => {
             let prepared = prepare()?;
+            let step_only = request.operation == CadOperation::ExportStep;
+            if !step_only {
+                // Warm each body through the same per-body cache keys `Preview` uses,
+                // yielding between bodies so queued cancels land before more CAD runs.
+                // `export_cached_assembly` then hits the warm cache and validates STEP.
+                for body in &prepared.bodies {
+                    check_cancelled()?;
+                    let key = prepared_body_cache_key(identity, body).map_err(failed)?;
+                    let progress = Closure::<dyn FnMut(JsValue, JsValue)>::new(|_, _| {});
+                    invoke(
+                        "preview_body",
+                        &[
+                            json_to_js(body)?,
+                            JsValue::from_str(&key),
+                            progress.as_ref().clone(),
+                        ],
+                    )?;
+                    yield_to_worker().await;
+                }
+                check_cancelled()?;
+            }
             let input = json_to_js(prepared)?;
             let keys = Array::new();
-            let step_only = request.operation == CadOperation::ExportStep;
             js_set(&input, "stepOnly", &JsValue::from_bool(step_only))?;
             for body in &prepared.bodies {
                 // ADR-0016: STEP-only export runs independently and deliberately misses.

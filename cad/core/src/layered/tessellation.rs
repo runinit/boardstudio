@@ -1,6 +1,6 @@
 //! Tessellate the validated layer boundaries in model coordinates.
 use super::brep::{EdgeUse, Face, Point3, Strip, Support, Topology};
-use crate::profile::closed_oriented_shell_triangles;
+use crate::profile::closed_oriented_shell_triangle_iter;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 use std::{
     borrow::Cow,
@@ -95,11 +95,11 @@ pub(crate) fn tessellate(
     if faces.iter().any(|face| face.triangles.is_empty()) {
         return Err("Layered tessellation left a source face empty".into());
     }
-    let triangles = faces
-        .iter()
-        .flat_map(FaceMesh::triangle_points)
-        .collect::<Vec<_>>();
-    if !closed_oriented_shell_triangles(&triangles) {
+    let tri_count: usize = faces.iter().map(|face| face.triangles.len()).sum();
+    if !closed_oriented_shell_triangle_iter(
+        faces.iter().flat_map(FaceMesh::triangle_points),
+        tri_count,
+    ) {
         return Err("Layered tessellation has an open or inconsistently wound shell".into());
     }
     Ok(faces)
@@ -309,16 +309,36 @@ fn cap(face: &Face, samples: &EdgeSamples) -> Result<FaceMesh> {
 
     // Flood from the exterior. Crossing a ring toggles material, including holes,
     // without computing a centroid that can round onto a boundary.
-    let mut adjacent = vec![Vec::new(); cdt.num_all_faces()];
-    for edge in cdt.directed_edges() {
-        adjacent[edge.face().index()].push((edge.rev().face().index(), edge.is_constraint_edge()));
-    }
+    let face_count = cdt.num_all_faces();
     let exterior = cdt.outer_face().index();
-    let mut material = vec![None; adjacent.len()];
+    let mut outer_adj: Vec<(usize, bool)> = Vec::new();
+    let mut inner_adj: Vec<[(usize, bool); 3]> = vec![[(0, false); 3]; face_count];
+    let mut inner_len: Vec<u8> = vec![0; face_count];
+    for edge in cdt.directed_edges() {
+        let f = edge.face().index();
+        let entry = (edge.rev().face().index(), edge.is_constraint_edge());
+        if f == exterior {
+            outer_adj.push(entry);
+        } else {
+            let slot = inner_len[f] as usize;
+            if slot >= 3 {
+                return Err("Layered cap has unexpected inner-face arity".into());
+            }
+            inner_adj[f][slot] = entry;
+            inner_len[f] = (slot + 1) as u8;
+        }
+    }
+    let mut material = vec![None; face_count];
     material[exterior] = Some(false);
-    let mut pending = vec![(exterior, false)];
+    let mut pending = Vec::with_capacity(face_count);
+    pending.push((exterior, false));
     while let Some((face, inside)) = pending.pop() {
-        for &(neighbor, boundary) in &adjacent[face] {
+        let neighbors = if face == exterior {
+            outer_adj.as_slice()
+        } else {
+            &inner_adj[face][..inner_len[face] as usize]
+        };
+        for &(neighbor, boundary) in neighbors {
             let next = inside ^ boundary;
             match material[neighbor] {
                 None => {

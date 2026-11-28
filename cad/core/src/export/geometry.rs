@@ -52,15 +52,51 @@ impl Writer {
 #[derive(Clone, Copy)]
 pub(super) struct Real(pub(super) f64);
 
+struct StackBuf {
+    buf: [u8; 48],
+    len: usize,
+}
+
+impl StackBuf {
+    fn as_str(&self) -> Result<&str, fmt::Error> {
+        std::str::from_utf8(&self.buf[..self.len]).map_err(|_| fmt::Error)
+    }
+}
+
+fn write_step_real(f: &mut fmt::Formatter<'_>, real: &str) -> fmt::Result {
+    if let Some((mantissa, exponent)) = real.split_once('e') {
+        let decimal = if mantissa.contains('.') { "" } else { "." };
+        write!(f, "{mantissa}{decimal}E{exponent}")
+    } else {
+        f.write_str(real)
+    }
+}
+
+impl fmt::Write for StackBuf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let bytes = s.as_bytes();
+        let end = self.len + bytes.len();
+        if end > self.buf.len() {
+            return Err(fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
+}
+
 impl Display for Real {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write as _;
         let value = self.0;
-        let real = format!("{value:?}");
-        if let Some((mantissa, exponent)) = real.split_once('e') {
-            let decimal = if mantissa.contains('.') { "" } else { "." };
-            write!(f, "{mantissa}{decimal}E{exponent}")
+        let mut stack = StackBuf {
+            buf: [0; 48],
+            len: 0,
+        };
+        if write!(&mut stack, "{value:?}").is_ok() {
+            write_step_real(f, stack.as_str()?)
         } else {
-            f.write_str(&real)
+            write_step_real(f, &format!("{value:?}"))
         }
     }
 }

@@ -27,10 +27,23 @@ pub fn export_step_bodies(bodies: &[StepBody<'_>]) -> Result<Vec<u8>, String> {
         return Err("STEP export requires at least one exact solid per body".into());
     }
 
-    let mut step = Writer {
-        text: PREAMBLE.into(),
-        next: 14,
-    };
+    // Region topology is shared by every shell of the region; count it once per region.
+    let estimated_entities: usize = bodies
+        .iter()
+        .flat_map(|body| &body.model.regions)
+        .map(|region| {
+            region.topology.edges.len() * 6
+                + region
+                    .shells
+                    .iter()
+                    .map(|shell| shell.len() * 8)
+                    .sum::<usize>()
+        })
+        .sum();
+    let reservation = (PREAMBLE.len() + estimated_entities * 64 + 32).min(32 * 1024 * 1024);
+    let mut text = String::with_capacity(reservation);
+    text.push_str(PREAMBLE);
+    let mut step = Writer { text, next: 14 };
     for body in bodies {
         step.body(body)
             .map_err(|error| format!("STEP body '{}': {error}", body.id))?;
@@ -92,7 +105,7 @@ impl Writer {
         ));
         let mut items = vec![Ref(9)];
         for (topology, shell) in body.model.shells() {
-            items.push(self.generated_solid(topology, shell));
+            items.push(self.generated_solid(topology, shell)?);
         }
         let representation = self.entity(format_args!(
             "SHAPE_REPRESENTATION('', {}, #2)",

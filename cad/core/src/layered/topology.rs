@@ -6,7 +6,7 @@ use super::{
 };
 use cavalier_contours::polyline::*;
 use cgmath::{EuclideanSpace, InnerSpace};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 type Result<T> = std::result::Result<T, String>;
 pub(super) struct Band {
     pub low: f64,
@@ -30,11 +30,12 @@ struct Patch {
 }
 #[derive(Default)]
 struct Cache {
-    vertices: BTreeMap<[u64; 3], usize>,
-    edges: BTreeMap<EdgeKey, usize>,
+    vertices: HashMap<[u64; 3], usize>,
+    edges: HashMap<EdgeKey, usize>,
     topology: Topology,
 }
 type EdgeKey = ([u64; 3], [u64; 3], [u64; 4]);
+type SurfaceKey = [u64; 6];
 
 fn bits(x: f64) -> u64 {
     if x == 0. { 0 } else { x.to_bits() }
@@ -109,8 +110,8 @@ impl Cache {
 fn rings(p: &Profile) -> Vec<Ring> {
     p.iter()
         .flat_map(|r| {
-            let mut rings = vec![r.outer.clone()];
-            for h in &r.holes {
+            let mut rings = vec![r.outer().clone()];
+            for h in r.holes() {
                 let mut h = h.clone();
                 h.invert_direction_mut();
                 rings.push(h);
@@ -153,7 +154,11 @@ fn ring_points(ring: &Ring) -> Vec<PartitionPoint> {
         })
         .collect()
 }
-fn partition_points(caps: &[Cap], bands: &[Band]) -> Vec<PartitionPoint> {
+struct PartitionIndex {
+    points: Vec<PartitionPoint>,
+    by_circle: HashMap<[u64; 3], Vec<[f64; 2]>>,
+}
+fn partition_points(caps: &[Cap], bands: &[Band]) -> PartitionIndex {
     let mut by_z: BTreeMap<u64, Vec<PartitionPoint>> = BTreeMap::new();
     let profiles = caps.iter().map(|cap| (cap.z, &cap.profile)).chain(
         bands
@@ -165,8 +170,37 @@ fn partition_points(caps: &[Cap], bands: &[Band]) -> Vec<PartitionPoint> {
             .or_default()
             .extend(rings(profile).iter().flat_map(ring_points));
     }
-    // All bands share source-proven partitions, in the same height order.
-    by_z.into_values().flatten().collect()
+    // Deduplicate vertices across z-levels while preserving their combined line/circle sources.
+    let mut dedup_map: HashMap<[u64; 2], usize> = HashMap::new();
+    let mut points: Vec<PartitionPoint> = Vec::new();
+    let mut by_circle: HashMap<[u64; 3], Vec<[f64; 2]>> = HashMap::new();
+    for p in by_z.into_values().flatten() {
+        let xy_key = [bits(p.xy[0]), bits(p.xy[1])];
+        if let Some(&idx) = dedup_map.get(&xy_key) {
+            let existing = &mut points[idx];
+            for line in p.lines {
+                if !existing.lines.contains(&line) {
+                    existing.lines.push(line);
+                }
+            }
+            for circle in p.circles {
+                if !existing.circles.contains(&circle) {
+                    existing.circles.push(circle);
+                    let ckey = [bits(circle.0[0]), bits(circle.0[1]), bits(circle.1)];
+                    by_circle.entry(ckey).or_default().push(p.xy);
+                }
+            }
+        } else {
+            let idx = points.len();
+            dedup_map.insert(xy_key, idx);
+            for &circle in &p.circles {
+                let ckey = [bits(circle.0[0]), bits(circle.0[1]), bits(circle.1)];
+                by_circle.entry(ckey).or_default().push(p.xy);
+            }
+            points.push(p);
+        }
+    }
+    PartitionIndex { points, by_circle }
 }
 fn arc_distance(center: [f64; 2], from: [f64; 2], to: [f64; 2], sign: f64) -> f64 {
     let [x, y] = [from[0] - center[0], from[1] - center[1]];
@@ -180,14 +214,22 @@ fn partitions(
     a: PlineVertex,
     b: PlineVertex,
     source: Option<&contours::Source>,
-    points: &[PartitionPoint],
+    index: &PartitionIndex,
 ) -> Vec<(f64, [f64; 2])> {
     let mut values = vec![(0., [a.x, a.y]), (1., [b.x, b.y])];
     if a.bulge == 0. {
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         let length = dx * dx + dy * dy;
-        for p in points {
+        let pad = contours::AABB_DISJOINT_EPS;
+        let min_x = a.x.min(b.x) - pad;
+        let max_x = a.x.max(b.x) + pad;
+        let min_y = a.y.min(b.y) - pad;
+        let max_y = a.y.max(b.y) + pad;
+        for p in &index.points {
+            if p.xy[0] < min_x || p.xy[0] > max_x || p.xy[1] < min_y || p.xy[1] > max_y {
+                continue;
+            }
             let x = p.xy[0] - a.x;
             let y = p.xy[1] - a.y;
             let same_source = matches!(source,Some(contours::Source::Line(first,last)) if p.lines.iter().any(|(a,b)| (a==first && b==last)||(b==first && a==last)));
@@ -203,14 +245,20 @@ fn partitions(
         let last = [b.x, b.y];
         let sign = a.bulge.signum();
         let span = arc_distance(circle.center, first, last, sign);
-        for p in points {
-            if p.xy == first || p.xy == last || !p.circles.contains(&(circle.center, circle.radius))
-            {
-                continue;
-            }
-            let distance = arc_distance(circle.center, first, p.xy, sign);
-            if distance > 0. && distance < span {
-                values.push((distance / span, p.xy));
+        let ckey = [
+            bits(circle.center[0]),
+            bits(circle.center[1]),
+            bits(circle.radius),
+        ];
+        if let Some(candidates) = index.by_circle.get(&ckey) {
+            for &xy in candidates {
+                if xy == first || xy == last {
+                    continue;
+                }
+                let distance = arc_distance(circle.center, first, xy, sign);
+                if distance > 0. && distance < span {
+                    values.push((distance / span, xy));
+                }
             }
         }
     }
@@ -241,12 +289,7 @@ fn segment_point(a: PlineVertex, b: PlineVertex, t: f64, z: f64) -> Point3 {
         z,
     )
 }
-fn ring_wire(
-    cache: &mut Cache,
-    ring: &Ring,
-    z: f64,
-    points: &[PartitionPoint],
-) -> Result<EdgeRing> {
+fn ring_wire(cache: &mut Cache, ring: &Ring, z: f64, points: &PartitionIndex) -> Result<EdgeRing> {
     let mut edges = vec![];
     for (index, (a, b)) in ring.iter_segments().enumerate() {
         let ts = partitions(a, b, ring.sources[index].as_ref(), points);
@@ -329,7 +372,7 @@ fn surface_key(
     bulge: f64,
     authored: Option<([f64; 2], f64, f64)>,
     authored_line: Option<([f64; 2], [f64; 2])>,
-) -> Result<(Vec<u64>, Support, bool)> {
+) -> Result<(SurfaceKey, Support, bool)> {
     if bulge == 0. {
         let (first, last) = authored_line.ok_or("planar wall has no structural authored line")?;
         let mut first = Point3::new(first[0], first[1], 0.);
@@ -350,7 +393,7 @@ fn surface_key(
             v: Vector3::unit_z(),
         };
         Ok((
-            vec![0, bits(normal.x), bits(normal.y), bits(d)],
+            [0, bits(normal.x), bits(normal.y), bits(d), 0, 0],
             support,
             false,
         ))
@@ -371,7 +414,7 @@ fn surface_key(
         let slope = (top_radius - r) / (c.z - a.z);
         let intercept = r - slope * a.z;
         Ok((
-            vec![
+            [
                 1,
                 bits(x),
                 bits(y),
@@ -386,10 +429,10 @@ fn surface_key(
 }
 fn wall_patches(
     bands: &[Band],
-    points: &[PartitionPoint],
+    points: &PartitionIndex,
     cache: &mut Cache,
-) -> Result<BTreeMap<Vec<u64>, Vec<Patch>>> {
-    let mut groups: BTreeMap<Vec<u64>, Vec<Patch>> = BTreeMap::new();
+) -> Result<BTreeMap<SurfaceKey, Vec<Patch>>> {
+    let mut groups: BTreeMap<SurfaceKey, Vec<Patch>> = BTreeMap::new();
     for band in bands {
         let lower = rings(&band.lower);
         let upper = rings(&band.upper);
@@ -508,12 +551,13 @@ fn merge(mut patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
         let support = seed.support;
         let reversed = seed.reversed;
         let mut boundary = seed.wire.to_vec();
+        let mut boundary_edges: HashSet<usize> = seed.wire.iter().map(|e| e.index).collect();
         let mut strips = vec![seed.strip];
         loop {
             let index = patches.iter().position(|p| {
                 p.wire
                     .iter()
-                    .any(|edge| boundary.iter().any(|e| e.index == edge.index))
+                    .any(|edge| boundary_edges.contains(&edge.index))
             });
             let Some(index) = index else {
                 break;
@@ -521,12 +565,16 @@ fn merge(mut patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
             let patch = patches.remove(index);
             strips.push(patch.strip);
             for edge in patch.wire {
-                if let Some(i) = boundary.iter().position(|e| e.index == edge.index) {
+                if boundary_edges.remove(&edge.index) {
+                    let Some(i) = boundary.iter().position(|e| e.index == edge.index) else {
+                        return Err("wall merge boundary disagrees with its edge set".into());
+                    };
                     if boundary[i].forward == edge.forward {
                         return Err("coincident wall patches have inconsistent orientation".into());
                     }
                     boundary.remove(i);
                 } else {
+                    boundary_edges.insert(edge.index);
                     boundary.push(edge);
                 }
             }
@@ -572,8 +620,9 @@ pub(super) fn assemble(bands: &[Band], features: &[Feature], frame: &Ring) -> Re
     let mut faces = vec![];
     for cap in caps {
         for region in cap.profile {
-            let mut wires = vec![ring_wire(&mut cache, &region.outer, cap.z, &points)?];
-            for mut hole in region.holes {
+            let (outer, holes) = region.into_parts();
+            let mut wires = vec![ring_wire(&mut cache, &outer, cap.z, &points)?];
+            for mut hole in holes {
                 hole.invert_direction_mut();
                 wires.push(ring_wire(&mut cache, &hole, cap.z, &points)?);
             }
@@ -593,4 +642,63 @@ pub(super) fn assemble(bands: &[Band], features: &[Feature], frame: &Ring) -> Re
         faces.extend(merge(patches, &cache.topology)?);
     }
     Region::new(cache.topology, faces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_contracts::Vec2;
+
+    fn poly(points: &[[f64; 2]]) -> Ring {
+        contours::polygon(
+            &points
+                .iter()
+                .map(|&[x, y]| Vec2 { x, y })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    }
+
+    fn cap_at(z: f64, ring: Ring) -> Cap {
+        Cap {
+            z,
+            profile: contours::from_rings(vec![(ring, true)]).unwrap(),
+            up: true,
+        }
+    }
+
+    #[test]
+    fn partition_points_merge_shared_xy_across_z_levels() {
+        // Square at z=0 and triangle at z=1 share vertex (0,0) with different line sources.
+        let square = poly(&[[0., 0.], [4., 0.], [4., 4.], [0., 4.]]);
+        let triangle = poly(&[[0., 0.], [6., 0.], [0., 6.]]);
+        let index = partition_points(&[cap_at(0., square), cap_at(1., triangle)], &[]);
+        // Seven vertices collapse to six; the shared corner keeps every incident source.
+        assert_eq!(index.points.len(), 6);
+        let shared = index.points.iter().find(|p| p.xy == [0., 0.]).unwrap();
+        assert_eq!(shared.lines.len(), 4);
+        assert!(shared.circles.is_empty());
+    }
+
+    #[test]
+    fn partition_points_merge_shared_xy_with_different_circle_sources() {
+        // Two circles through (2,0) with different centers and radii.
+        let outer = super::super::circle([0., 0.], 2., "outer");
+        let inner = super::super::circle([1., 0.], 1., "inner");
+        let index = partition_points(&[cap_at(0., outer), cap_at(2., inner)], &[]);
+        let shared = index.points.iter().find(|p| p.xy == [2., 0.]).unwrap();
+        assert!(shared.lines.is_empty());
+        assert!(shared.circles.contains(&([0., 0.], 2.)));
+        assert!(shared.circles.contains(&([1., 0.], 1.)));
+        for (center, radius) in [([0., 0.], 2.), ([1., 0.], 1.)] {
+            let key = [bits(center[0]), bits(center[1]), bits(radius)];
+            assert!(
+                index
+                    .by_circle
+                    .get(&key)
+                    .is_some_and(|points| points.contains(&[2., 0.])),
+                "circle ({center:?}, {radius}) must index the shared vertex"
+            );
+        }
+    }
 }
