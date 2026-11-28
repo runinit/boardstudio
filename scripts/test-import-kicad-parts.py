@@ -100,9 +100,11 @@ class ImportKicadPartsTests(unittest.TestCase):
         self.assertEqual(valid.returncode, 0, valid.stderr)
         accepted = self.output.read_bytes()
         crossing = [{"x": 0, "y": 0}, {"x": 2, "y": 1}, {"x": 0, "y": 2}, {"x": 2, "y": 2}, {"x": 2, "y": 0}]
+        spike = [{"x": 0, "y": 0}, {"x": 4, "y": 0}, {"x": 2, "y": 0}, {"x": 2, "y": 2}]
         overflow = [{"x": 0, "y": 0}, {"x": 1e308, "y": 0}, {"x": 0, "y": 1e308}]
         for courtyard, message in [
             (crossing, "polygon must not self-intersect"),
+            (spike, "polygon must not self-intersect"),
             (overflow, "polygon area is not finite"),
         ]:
             with self.subTest(courtyard=courtyard):

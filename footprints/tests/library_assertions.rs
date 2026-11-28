@@ -816,6 +816,40 @@ fn mx_courtyard_contains_wide_stabilizer_holes() {
     }
 }
 
+/// Wide Choc V1 stabilizer drills stay inside the Choc courtyard, plated or not.
+#[test]
+fn choc_v1_courtyard_contains_wide_stabilizer_holes() {
+    for plated in [false, true] {
+        let rendered = forms(
+            "ceoloide/switch_choc_v1_v2",
+            json!({
+                "choc_v1_support": true,
+                "choc_v1_stabilizers_diameter": 4,
+                "solder": true,
+                "hotswap": false,
+                "include_plated_holes": plated,
+            }),
+        )
+        .unwrap();
+        let measured = boardstudio_footprints::geometry::geometry(&rendered).unwrap();
+        assert!(!measured.courtyard_fallback);
+        let pad_reach = measured
+            .pads
+            .iter()
+            .map(|pad| pad.at.x.abs() + pad.size.x / 2.0)
+            .fold(0.0, f64::max);
+        assert!(
+            pad_reach > 7.0,
+            "stabilizer pads must reach past the default ±7.0 mm box (got {pad_reach})"
+        );
+        let (min_x, max_x) = courtyard_x_extent(&rendered);
+        assert!(
+            min_x <= -pad_reach - 0.25 + 1e-9 && max_x >= pad_reach + 0.25 - 1e-9,
+            "courtyard [{min_x}, {max_x}] must cover pads to ±{pad_reach} + 0.25 mm"
+        );
+    }
+}
+
 /// Narrowing the Gateron outer pads must not expose the fixed socket outline.
 #[test]
 fn gateron_courtyard_contains_the_socket_outline_at_narrow_pad_widths() {

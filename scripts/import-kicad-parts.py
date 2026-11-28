@@ -75,6 +75,12 @@ def reviewed_courtyard(entry: dict) -> list[dict]:
         raise ValueError(f"Invalid courtyard for {entry['id']}: polygon must have non-zero area")
     count = len(courtyard)
     for i in range(count):
+        prev_pt, curr_pt, next_pt = courtyard[i - 1], courtyard[i], courtyard[(i + 1) % count]
+        e1 = (curr_pt["x"] - prev_pt["x"], curr_pt["y"] - prev_pt["y"])
+        e2 = (next_pt["x"] - curr_pt["x"], next_pt["y"] - curr_pt["y"])
+        if e1[0] * e2[1] - e1[1] * e2[0] == 0 and e1[0] * e2[0] + e1[1] * e2[1] < 0:
+            raise ValueError(f"Invalid courtyard for {entry['id']}: polygon must not self-intersect")
+    for i in range(count):
         for j in range(i + 1, count):
             if j == i + 1 or (i == 0 and j == count - 1):
                 continue
@@ -174,6 +180,7 @@ def main(argv: list[str]) -> int:
                 with tempfile.NamedTemporaryFile(dir=output_path.parent, delete=False) as tmp:
                     tmp_path = Path(tmp.name)
                     tmp.write(output.encode("utf-8"))
+                os.chmod(tmp_path, 0o644)
                 os.replace(tmp_path, output_path)
             except BaseException:
                 if tmp_path is not None:

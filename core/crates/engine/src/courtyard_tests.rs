@@ -150,8 +150,43 @@ fn open_regenerates_stale_generator_courtyards_but_keeps_authored_ones() {
         courtyard: Some(EnvelopeOrigin::Authored),
         keycap: None,
     });
+    let mut unrenderable = catalogue
+        .iter()
+        .find(|definition| {
+            definition
+                .generator
+                .as_ref()
+                .is_some_and(|generator| generator.source == "ceoloide/switch_gateron_ks27_ks33")
+        })
+        .expect("bundled gateron switch")
+        .clone();
+    unrenderable.id = "legacy-unrenderable".into();
+    unrenderable.courtyard = vec![
+        Vec2 { x: -4.0, y: -4.0 },
+        Vec2 { x: 4.0, y: -4.0 },
+        Vec2 { x: 4.0, y: 4.0 },
+        Vec2 { x: -4.0, y: 4.0 },
+    ];
+    unrenderable.envelope_source = None;
+    let params = &mut unrenderable
+        .generator
+        .as_mut()
+        .expect("generator")
+        .parameters;
+    params.insert("hotswap".into(), json!(true));
+    params.insert("reversible".into(), json!(true));
+    assert!(
+        generators::normalize_definition(unrenderable.clone()).is_err(),
+        "test fixture must fail generator normalization"
+    );
+
     let mut doc = ProjectDoc::empty("stale", "Stale");
-    doc.definitions = vec![stale.clone(), unknown.clone(), authored.clone()];
+    doc.definitions = vec![
+        stale.clone(),
+        unknown.clone(),
+        authored.clone(),
+        unrenderable.clone(),
+    ];
 
     let opened = CoreEngine::new().open(doc).unwrap().document;
     for (id, input) in [("stale-hole", stale), ("unknown-hole", unknown)] {
@@ -186,6 +221,13 @@ fn open_regenerates_stale_generator_courtyards_but_keeps_authored_ones() {
         .expect("authored definition");
     assert_eq!(kept.courtyard, authored.courtyard);
     assert_eq!(kept.pads, authored.pads);
+    let preserved = opened
+        .definitions
+        .iter()
+        .find(|definition| definition.id == "legacy-unrenderable")
+        .expect("legacy unrenderable definition");
+    assert_eq!(preserved.courtyard, unrenderable.courtyard);
+    assert_eq!(preserved.pads, unrenderable.pads);
 }
 
 #[test]
