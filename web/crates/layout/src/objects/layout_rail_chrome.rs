@@ -8,7 +8,7 @@ pub(super) fn feedback_line_width(text: &str, size_px: f64) -> f64 {
     text.chars().count() as f64 * size_px * 0.58
 }
 
-/// the value popup panel for resolved content, or `None` without
+/// Compact single-line value pill for resolved content, or `None` without
 /// a position. `top_left` is world; `px` is world units per screen px.
 pub(super) fn feedback_popup_panel(
     popup: &boardstudio_web_ui_model::transform_feedback::ValuePopup,
@@ -16,36 +16,60 @@ pub(super) fn feedback_popup_panel(
     rail: Option<(f64, f64, f64, f64)>,
     px: f64,
 ) -> Option<Element> {
-    let mut rows: Vec<(String, f64, &'static str, bool)> = vec![
-        (popup.name.clone(), 11.0, "var(--muted-foreground)", false),
-        (popup.value.clone(), 15.0, "inherit", true),
-    ];
-    if let Some(delta) = popup.delta.as_ref() {
-        rows.push((delta.clone(), 12.0, "var(--primary)", false));
-    }
-    rows.push((
-        "Drag the handle, or type in the Inspector · Esc: close".to_owned(),
-        10.5,
-        "var(--muted-foreground)",
-        false,
-    ));
-    let panel_w = rows
-        .iter()
-        .map(|(text, size, _, _)| feedback_line_width(text, *size))
-        .fold(0.0_f64, f64::max)
-        + 16.0;
-    // A following drag anchors its own top-left; a hover or focus centres
-    // the panel above the rail.
-    let top_left: Option<(f64, f64)> = follow
-        .or_else(|| rail.map(|(x, y, w, h)| (x + w / 2.0 - panel_w * px / 2.0, y + h + 8.0 * px)));
+    let pad_x = 10.0;
+    let gap = 7.0;
+    let panel_h = 26.0;
+    let name_w = feedback_line_width(&popup.name, 11.0);
+    let value_w = feedback_line_width(&popup.value, 12.5);
+    let delta_w = popup
+        .delta
+        .as_deref()
+        .map_or(0.0, |delta| gap + feedback_line_width(delta, 11.5));
+    let panel_w = pad_x * 2.0 + name_w + gap + value_w + delta_w;
+    // A following drag anchors its own top-left; a hover or focus sits cleanly
+    // above the rail (`scale(px, -px)` draws downward from `panel_y`, so add
+    // `panel_h` to place the pill's bottom edge above `y + h`).
+    let top_left: Option<(f64, f64)> = follow.or_else(|| {
+        rail.map(|(x, y, w, h)| {
+            (
+                x + w / 2.0 - panel_w * px / 2.0,
+                y + h + (panel_h + 8.0) * px,
+            )
+        })
+    });
     let (panel_x, panel_y) = top_left?;
+    let name = popup.name.clone();
+    let value = popup.value.clone();
+    let delta = popup.delta.clone();
+    let value_x = pad_x + name_w + gap;
+    let delta_x = value_x + value_w + gap;
     Some(rsx! {
         g {
             "data-feedback-popup": "true", class: "fill-foreground",
             transform: "translate({panel_x} {panel_y}) scale({px} {-px})",
             style: "pointer-events:none",
             "aria-hidden": "true",
-            {feedback_panel_contents(panel_w, rows)}
+            {chrome_panel_rect(panel_w, panel_h, "0 2px 6px rgb(24 35 49 / 16%)")}
+            text {
+                x: "{pad_x}",
+                y: "16.5",
+                style: "font-size:11px;fill:var(--muted-foreground)",
+                "{name}"
+            }
+            text {
+                x: "{value_x}",
+                y: "17",
+                style: "font-size:12.5px;fill:inherit;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600",
+                "{value}"
+            }
+            if let Some(delta) = delta {
+                text {
+                    x: "{delta_x}",
+                    y: "16.5",
+                    style: "font-size:11.5px;fill:var(--primary)",
+                    "{delta}"
+                }
+            }
         }
     })
 }

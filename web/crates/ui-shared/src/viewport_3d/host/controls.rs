@@ -156,7 +156,7 @@ pub(crate) fn ViewerChrome(
             display: overlay.display.clone(),
             on_display_change: change_display,
         }
-        if !inline {
+        if !inline && context != ViewerCanvasContext::Parts {
             {layer_controls(&overlay.layers, &overlay.selected_layer, &overlay.display, select_layer, change_display)}
         }
     });

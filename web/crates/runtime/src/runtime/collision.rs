@@ -117,7 +117,7 @@ impl Runtime {
             .await?;
         let result = validate_reply(&request, reply, &identity).map_err(|error| {
             let _ = worker.cancel(&request.job_id);
-            format!("{error:?}")
+            error.to_string()
         })?;
         let mesh = result
             .mesh
@@ -677,7 +677,7 @@ impl Runtime {
                 )
                 .await?;
             let result =
-                validate_reply(&request, reply, &identity).map_err(|error| format!("{error:?}"))?;
+                validate_reply(&request, reply, &identity).map_err(|error| error.to_string())?;
             Ok(Rc::new(
                 result
                     .generated_analysis

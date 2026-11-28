@@ -973,6 +973,17 @@ pub enum CadJobError {
     Cancelled,
 }
 
+impl std::fmt::Display for CadJobError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stale(reason) | Self::Blocked(reason) | Self::Failed(reason) => {
+                f.write_str(reason)
+            }
+            Self::Cancelled => f.write_str("CAD job was cancelled"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedCadSnapshot {
     pub identity: CadSnapshotIdentity,
