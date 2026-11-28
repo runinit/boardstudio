@@ -11,7 +11,6 @@ use boardstudio_web_layout::canvas_interaction::{CanvasEvent, CanvasMode, Layout
 use boardstudio_web_layout::workspace::use_layout_input;
 use boardstudio_web_runtime::runtime::Runtime;
 use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_shared::ui::card::Card;
 use boardstudio_web_ui_shared::{dom, panels};
 use boardstudio_web_workspaces::library::{Library, use_project_tools};
 use boardstudio_web_workspaces::setup::use_keyboard_creation;
@@ -151,10 +150,7 @@ fn WorkbenchApp() -> Element {
                     router::Editor {}
                 }
             }
-            if project_browser() || !has_project {
-                header::LibraryNavigation { has_project }
-            }
-            LibraryLanding { visible: project_browser() || !has_project }
+            LibraryLanding { visible: project_browser() || !has_project, has_project }
             notifications::RuntimeNotifications {}
             if preference_warning() {
                 p { role: "status", "aria-live": "polite", class: "m-0 flex-none truncate border-t border-border bg-card px-3 py-[5px] text-xs text-muted-foreground",
@@ -169,14 +165,34 @@ fn WorkbenchApp() -> Element {
 }
 
 #[component]
-fn LibraryLanding(visible: bool) -> Element {
+fn LibraryLanding(visible: bool, has_project: bool) -> Element {
     header::use_guide_request_relay();
     if !visible {
         return rsx! {};
     }
-    rsx! {
-        Card { class: "block min-h-0 w-full flex-1 overflow-hidden border-0 bg-canvas p-0 [&>[id=m1-library-landing-content]]:grid [&>[id=m1-library-landing-content]]:h-full [&>[id=m1-library-landing-content]]:min-h-0 [&>[id=m1-library-landing-content]]:w-full [&>[id=m1-library-landing-content]]:max-w-none [&>[id=m1-library-landing-content]]:grid-cols-[minmax(0,2.7fr)_minmax(280px,1fr)] [&>[id=m1-library-landing-content]]:gap-0 max-[1100px]:[&>[id=m1-library-landing-content]]:grid-cols-[minmax(0,1.8fr)_minmax(260px,1fr)] max-[760px]:overflow-auto max-[760px]:[&>[id=m1-library-landing-content]]:flex max-[760px]:[&>[id=m1-library-landing-content]]:h-auto max-[760px]:[&>[id=m1-library-landing-content]]:min-h-full max-[760px]:[&>[id=m1-library-landing-content]]:flex-col",
-            Library { project_menu: false }
+    if has_project {
+        rsx! {
+            div { class: "library-shell",
+                div { class: "library-surface",
+                    div { class: "library-inner",
+                        header::LibraryNavigation { has_project }
+                        Library { project_menu: false }
+                    }
+                }
+                aside { class: "library-side-panel", "aria-label": "Library panel",
+                    header::LibraryPanelChrome {}
+                    boardstudio_web_workspaces::library::LibrarySidePanel {}
+                }
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "library-surface",
+                div { class: "library-inner",
+                    header::LibraryNavigation { has_project }
+                    Library { project_menu: false }
+                }
+            }
         }
     }
 }

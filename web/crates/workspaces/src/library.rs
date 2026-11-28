@@ -15,8 +15,6 @@ use boardstudio_web_ui_shared::ui::{
     },
     button::{Button, ButtonSize, ButtonVariant},
     callout::Callout,
-    card::Card,
-    collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     empty::{Empty, EmptyDescription, EmptyTitle},
     field::FieldError,
     input::{Input, InputType},
@@ -179,13 +177,10 @@ impl PartialEq for KeyboardCardSource {
 
 #[component]
 fn LibraryPreview(preview: Option<Preview>, fallback: String) -> Element {
-    let frame = "grid place-items-center w-full h-[108px] mb-1 p-3.5 rounded bg-canvas text-geometry-key [&_svg]:w-full [&_svg]:h-full [&_svg]:max-w-full [&_rect]:fill-geometry-body [&_rect]:stroke-geometry-key [&_rect]:stroke-[1] max-[760px]:h-[92px] max-[760px]:p-2.5 [#m1-library-landing-content_&]:h-[clamp(120px,12vw,190px)]";
-    let empty_cls = format!(
-        "{frame} content-center gap-2 text-muted-foreground text-xs [&_svg]:!w-[30px] [&_svg]:!h-[30px] [&_svg]:justify-self-center"
-    );
+    let empty_cls = "project-card-preview content-center gap-2 text-muted-foreground text-xs [&_svg]:!w-[28px] [&_svg]:!h-[28px] [&_svg]:justify-self-center";
     match preview {
         Some(p) if !p.keys.is_empty() => rsx! {
-            div { class: "{frame}",
+            div { class: "project-card-preview",
                 svg { view_box: "{p.left} {p.top} {p.width} {p.height}", "aria-hidden": "true",
                     for k in &p.keys {
                         rect { key: "{k.id}", transform: "translate({k.x} {k.y}) rotate({k.angle})",
@@ -209,14 +204,15 @@ fn LibraryPreview(preview: Option<Preview>, fallback: String) -> Element {
 fn KeyboardCard(
     document: KeyboardCardSource,
     current: bool,
-    selected: bool,
-    on_select: EventHandler<Arc<ProjectDoc>>,
+    on_open: EventHandler<Arc<ProjectDoc>>,
+    on_rename: EventHandler<Arc<ProjectDoc>>,
 ) -> Element {
     let doc = document.0;
+    let runtime = boardstudio_web_ui_model::use_app_store().runtime();
     let mut pending_delete = use_context::<Signal<Option<Arc<ProjectDoc>>>>();
     let name = project_display_name(&doc);
     let p = preview(&doc);
-    let action_name = format!("Preview {name}");
+    let action_name = format!("Open {name}");
     let detail = match &p {
         None => "Open to check this keyboard".into(),
         Some(p) => format!(
@@ -229,79 +225,119 @@ fn KeyboardCard(
             }
         ),
     };
-    let (sel_doc, del_doc, del_id, del_name) =
-        (doc.clone(), doc.clone(), doc.id.clone(), name.clone());
+    let (open_doc, rename_doc, del_doc, del_id, del_name) = (
+        doc.clone(),
+        doc.clone(),
+        doc.clone(),
+        doc.id.clone(),
+        name.clone(),
+    );
     rsx! {
-        Card { class: if selected { "relative min-w-0 p-0 gap-0 bg-selected text-selected-foreground" } else { "relative min-w-0 p-0 gap-0" },
-            div { "data-project-id": "{doc.id}",
-                Button { variant: ButtonVariant::Ghost, class: "flex w-full h-auto min-h-11 flex-col items-stretch justify-start gap-[5px] p-3 text-left whitespace-normal",
-                    button_type: "button", aria_label: "{action_name}", aria_current: current.then_some("true".to_owned()), aria_pressed: Some(selected),
-                    onclick: move |_| on_select.call(sel_doc.clone()),
-                    LibraryPreview { preview: p, fallback: "Preview unavailable".to_owned() }
-                    span { class: "display-font max-w-full px-1.5 text-foreground text-[15px] font-normal [overflow-wrap:anywhere]", "{name}" }
-                    span { class: "flex flex-wrap items-center gap-x-2 gap-y-1 px-1.5 text-muted-foreground text-[14px]",
-                        span { "{detail}" }
-                        if current { span { class: "inline-flex items-center gap-0.5 text-primary", "Current" } }
-                    }
+        article { class: "project-card", "data-current": current.then_some("true"), "data-project-id": "{doc.id}",
+            Button {
+                variant: ButtonVariant::Ghost,
+                class: "project-card-main",
+                button_type: "button",
+                aria_label: "{action_name}",
+                aria_current: current.then_some("true".to_owned()),
+                onclick: move |_| on_open.call(open_doc.clone()),
+                LibraryPreview { preview: p, fallback: "Preview unavailable".to_owned() }
+                span { class: "project-card-title", "{name}" }
+                span { class: "project-card-meta",
+                    span { "{detail}" }
+                    if current { span { class: "text-primary font-medium", "Current" } }
                 }
             }
-            Tooltip { class: "library-card-delete",
-                TooltipTrigger { r#as: move |mut attrs: Vec<Attribute>| {
-                    let del_doc = del_doc.clone();
-                    attrs.push(Attribute::new("data-project-id", del_id.clone(), None, false));
-                    rsx! {
-                        Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, button_type: "button",
-                            aria_label: format!("Delete {del_name}"), aria_haspopup: "dialog", aria_controls: "library-project-delete",
-                            aria_expanded: pending_delete().as_ref().is_some_and(|p| p.id == del_id),
-                            onclick: move |_| pending_delete.set(Some(del_doc.clone())),
-                            svg { class: "size-4 fill-none stroke-current stroke-[1.5]", view_box: "0 0 20 20", "aria-hidden": "true", path { d: "M3 5h14M7 5V3h6v2M5 5l1 12h8l1-12M8 8v6M12 8v6" } }
-                        }
+            div { class: "project-card-actions",
+                if current {
+                    Tooltip {
+                        TooltipTrigger { r#as: move |attrs: Vec<Attribute>| {
+                            let rename_doc = rename_doc.clone();
+                            rsx! {
+                                Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, button_type: "button",
+                                    aria_label: "Rename project",
+                                    onclick: move |_| on_rename.call(rename_doc.clone()),
+                                    svg { class: "size-3.5 fill-none stroke-current stroke-[1.7]", view_box: "0 0 24 24", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                                        path { d: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" }
+                                    }
+                                }
+                            }
+                        } }
+                        TooltipContent { "Rename project" }
                     }
-                } }
-                TooltipContent { "Delete {name}" }
+                    Tooltip {
+                        TooltipTrigger { r#as: move |attrs: Vec<Attribute>| {
+                            let rt = runtime.clone();
+                            rsx! {
+                                Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, button_type: "button",
+                                    aria_label: "Save project copy",
+                                    onclick: move |_| rt.export_project_copy(),
+                                    svg { class: "size-3.5 fill-none stroke-current stroke-[1.7]", view_box: "0 0 24 24", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                                        path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" }
+                                    }
+                                }
+                            }
+                        } }
+                        TooltipContent { "Save project copy" }
+                    }
+                }
+                Tooltip {
+                    TooltipTrigger { r#as: move |mut attrs: Vec<Attribute>| {
+                        let del_doc = del_doc.clone();
+                        attrs.push(Attribute::new("data-project-id", del_id.clone(), None, false));
+                        rsx! {
+                            Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, button_type: "button",
+                                aria_label: format!("Delete {del_name}"), aria_haspopup: "dialog", aria_controls: "library-project-delete",
+                                aria_expanded: pending_delete().as_ref().is_some_and(|p| p.id == del_id),
+                                onclick: move |_| pending_delete.set(Some(del_doc.clone())),
+                                svg { class: "size-3.5 fill-none stroke-current stroke-[1.7]", view_box: "0 0 24 24", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                                    path { d: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6" }
+                                }
+                            }
+                        }
+                    } }
+                    TooltipContent { "Delete {name}" }
+                }
             }
         }
     }
 }
 
 #[component]
-fn DemoActionCard(mut open: Signal<bool>) -> Element {
+fn DemoTray(mut open: Signal<bool>) -> Element {
     let runtime = boardstudio_web_ui_model::use_app_store().runtime();
     let browser = try_use_context::<ProjectBrowserState>();
-    let content_id = format!(
-        "library-demo-options-{}",
-        dioxus::core::current_scope_id().0
-    );
-    let trigger_id = content_id.clone();
     rsx! {
-        Card { class: "min-w-0 min-h-[354px] items-stretch px-6 [&_h2]:text-lg [&>p]:min-h-[2.8em] [&>p]:m-0 [&>p]:text-muted-foreground [&>p]:text-sm [&>p]:leading-relaxed max-[1100px]:p-3 max-[760px]:min-h-0",
-            h2 { "Try a demo" }
-            p { "Explore a sample keyboard to see BoardStudio in action." }
-            Collapsible { class: "relative w-full mt-auto", open: open(), on_open_change: move |next| open.set(next), keep_mounted: true,
-                CollapsibleTrigger { r#as: move |attrs: Vec<Attribute>| rsx! {
-                    Button { attributes: attrs, variant: ButtonVariant::Default, class: "w-full", aria_expanded: open(), aria_controls: trigger_id.clone(), "Open demo" }
-                } }
-                CollapsibleContent { id: Some(content_id), class: "grid gap-2 mt-2 [&[hidden]]:hidden", aria_label: "Demo keyboards", hidden: !open(),
-                    for demo in DEMO_PROJECTS {
-                        {
-                            let doc = demo.document();
-                            let rt = runtime.clone();
-                            rsx! {
-                                article { class: "grid grid-cols-[72px_minmax(0,1fr)] items-center gap-2 p-2 border border-border rounded-md bg-canvas [&>div:first-child]:row-span-2 [&>div:first-child]:!h-[54px] [&>div:first-child]:!bg-transparent [&>[data-slot=button]]:col-span-full [&>[data-slot=button]]:w-full",
-                                    LibraryPreview { preview: preview(&doc), fallback: demo.name.to_owned() }
-                                    div { class: "min-w-0", h3 { class: "text-xs font-semibold", "{demo.name}" } p { class: "text-[11px] text-muted-foreground", "{demo.summary}" } }
-                                    Button { variant: ButtonVariant::Default, onclick: move |_| {
-                                        match rt.open_demo_copy(doc.clone()) {
-                                            Ok(()) => { close_project_menu(); dismiss_browser(browser); }
-                                            Err(err) => rt.report(err),
-                                        }
-                                    }, "Open demo copy" }
+        div { id: "library-demo-tray", role: "region", class: "library-demo-tray", aria_label: "Demo keyboards",
+            div { class: "library-demo-tray-head",
+                h2 { "Try a demo keyboard" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, button_type: "button", onclick: move |_| open.set(false), "Hide" }
+            }
+            div { class: "library-demo-grid",
+                for demo in DEMO_PROJECTS {
+                    {
+                        let doc = demo.document();
+                        let rt = runtime.clone();
+                        rsx! {
+                            article { class: "library-demo-card",
+                                LibraryPreview { preview: preview(&doc), fallback: demo.name.to_owned() }
+                                div { class: "min-w-0",
+                                    h3 { class: "project-card-title !mt-0", "{demo.name}" }
+                                    p { class: "project-card-meta !mt-0.5", "{demo.summary}" }
                                 }
+                                Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm, class: "w-full mt-auto", onclick: move |_| {
+                                    match rt.open_demo_copy(doc.clone()) {
+                                        Ok(()) => { close_project_menu(); dismiss_browser(browser); }
+                                        Err(err) => rt.report(err),
+                                    }
+                                }, "Open demo copy" }
                             }
                         }
                     }
-                    Callout { "These examples demonstrate layout only. Add and verify hardware before fabrication." }
                 }
+            }
+            div { class: "mt-2.5",
+                Callout { "These examples demonstrate layout only. Add and verify hardware before fabrication." }
             }
         }
     }
@@ -347,9 +383,9 @@ pub fn Library(
     let pending_new = use_context::<Signal<Option<PendingNewKeyboard>>>();
     let new_error = use_context::<Signal<String>>();
     let mut guide_counter = use_signal(|| 0_u64);
-    let mut selected_project = use_signal(|| None::<Arc<ProjectDoc>>);
     let mut rename_open = use_signal(|| false);
     let mut demo_open = use_signal(|| false);
+    let auto_opened_demos = use_hook(|| Rc::new(Cell::new(false)));
     let mut name_failure = use_signal(|| None::<String>);
     let mut saved = use_signal(Vec::<Arc<ProjectDoc>>::new);
     let mut unreadable = use_signal(Vec::<UnreadableProject>::new);
@@ -397,8 +433,8 @@ pub fn Library(
                             m.accepted.as_ref().is_some_and(|s| s.document.id == id)
                         })
                     {
-                        selected_project.set(Some(cur));
                         rename_open.set(true);
+                        focus_element_by_selector("[aria-label='Project name']");
                     }
                 }
                 ProjectTool::Demo => demo_open.set(true),
@@ -415,11 +451,12 @@ pub fn Library(
         };
         list_gen.set(g);
         status.set(ListStatus::Loading);
-        let (rt, m, gens, req_id) = (
+        let (rt, m, gens, req_id, auto_demos) = (
             list_rt.clone(),
             list_m.clone(),
             list_gen.clone(),
             list_id.clone(),
+            auto_opened_demos.clone(),
         );
         spawn(async move {
             let res = rt.store.list_projects().await;
@@ -432,7 +469,11 @@ pub fn Library(
                     unreadable.set(listing.unreadable);
                     let mut docs = listing.documents;
                     sort_saved(&mut docs);
+                    let empty = docs.is_empty() && req_id.is_none();
                     saved.set(docs.into_iter().map(Arc::new).collect());
+                    if empty && !auto_demos.replace(true) {
+                        demo_open.set(true);
+                    }
                     status.set(ListStatus::Ready);
                 }
                 Err(_) => status.set(ListStatus::Failed),
@@ -453,19 +494,14 @@ pub fn Library(
     } else {
         cards.extend(saved.read().iter().map(|d| (Arc::clone(d), false)));
     }
-    let selected_doc = selected_project().and_then(|sel| {
-        cards
-            .iter()
-            .find(|(d, _)| d.id == sel.id)
-            .map(|(d, _)| Arc::clone(d))
-    });
-    let selected_preview = selected_doc.as_ref().and_then(|d| preview(d));
     let saved_count = cards.len();
+    let show_demos = demo_open();
     let query = search_query();
     cards.retain(|(d, _)| matches_project_search(d, &query));
     let storage_readiness = store.status.read().storage_readiness.clone();
     let import_disabled = !matches!(storage_readiness, Ok(true));
-    let (new_rt, import_rt, del_rt, del_unr_rt, rename_rt) = (
+    let (new_rt, import_rt, open_rt, del_rt, del_unr_rt, rename_rt) = (
+        runtime.clone(),
         runtime.clone(),
         runtime.clone(),
         runtime.clone(),
@@ -474,140 +510,171 @@ pub fn Library(
     );
     let (del_m, unr_m, rename_m) = (mounted.clone(), mounted.clone(), mounted.clone());
     let (retry_gen, del_gen) = (generation.clone(), generation.clone());
+    let current_id_for_open = current_id.clone();
     rsx! {
-        section { id: "m1-library-landing-content", class: "grid grid-cols-[minmax(0,2.7fr)_minmax(280px,1fr)] gap-0 w-full h-full min-h-0 bg-card max-[1100px]:grid-cols-[minmax(0,1.8fr)_minmax(260px,1fr)] max-[760px]:flex max-[760px]:h-auto max-[760px]:min-h-full max-[760px]:flex-col", "aria-label": "Your keyboards",
-            if let Err(err) = &storage_readiness { p { role: "alert", class: "text-sm text-destructive", "{err}" } }
-            div { class: "col-start-1 min-w-0 min-h-0 overflow-auto pt-14 px-[clamp(24px,3vw,48px)] pb-8 bg-canvas max-[760px]:overflow-visible max-[760px]:px-4 max-[760px]:py-6",
-                header { class: "mb-3", h1 { class: "display-font text-[28px] font-normal leading-tight tracking-tight max-[520px]:text-[23px]", "Your keyboards" } p { class: "mt-1 text-muted-foreground text-sm", "Create, customize and manage your keyboard projects." } }
-                div { class: "mb-4 text-muted-foreground text-sm", "{saved_count} saved keyboards" }
-                div { class: "grid grid-cols-3 items-stretch gap-3 mb-[34px] max-[760px]:grid-cols-1", aria_label: "Start a keyboard project",
-                    DemoActionCard { open: demo_open }
-                    Card { class: "min-w-0 min-h-[354px] items-stretch px-6 [&_h2]:text-lg [&>p]:min-h-[2.8em] [&>p]:m-0 [&>p]:text-muted-foreground [&>p]:text-sm [&>p]:leading-relaxed max-[1100px]:p-3 max-[760px]:min-h-0",
-                        h2 { "New keyboard" }
-                        p { "Start from a blank canvas and build your keyboard." }
-                        Button { variant: ButtonVariant::Default, class: "w-full mt-auto", button_type: "button", aria_label: "Create new keyboard", disabled: pending_new().is_some(),
-                            onclick: move |_| start_new_keyboard(new_rt.clone(), browser, pending_new, new_error), "Create new" }
+        section { id: "m1-library-landing-content", "aria-label": "Your keyboards",
+            if let Err(err) = &storage_readiness { p { role: "alert", class: "mb-3 text-sm text-destructive", "{err}" } }
+            header { class: "library-head",
+                div {
+                    h1 { "Project library" }
+                    p {
+                        if saved_count == 1 {
+                            "1 saved keyboard · stored in this browser"
+                        } else {
+                            "{saved_count} saved keyboards · stored in this browser"
+                        }
                     }
-                    Card { class: "min-w-0 min-h-[354px] items-stretch px-6 [&_h2]:text-lg [&>p]:min-h-[2.8em] [&>p]:m-0 [&>p]:text-muted-foreground [&>p]:text-sm [&>p]:leading-relaxed max-[1100px]:p-3 max-[760px]:min-h-0",
-                        h2 { "Import project" }
-                        p { "Bring in a keyboard file from your computer." }
-                        div { class: "w-full mt-auto",
-                            Button { variant: ButtonVariant::Default, class: "w-full", disabled: import_disabled, onclick: move |_| {
-                                if let Some(input) = dom::get_element_by_id("library-import-file") { dom::click(&input); }
-                            }, "Import project" }
-                            Input { id: "library-import-file", hidden: true, class: "hidden", r#type: InputType::File, accept: ".boardstudio", disabled: import_disabled, onchange: move |e: FormEvent| {
-                                if let Some(file) = e.files().into_iter().next() {
-                                    let rt = import_rt.clone();
-                                    spawn(async move {
-                                        match file.read_bytes().await {
-                                            Ok(bytes) => rt.import_project_bytes(bytes.to_vec()),
-                                            Err(error) => rt.report(format!("Import read failed: {error}")),
-                                        }
-                                    });
-                                    dismiss_browser(browser);
+                }
+                div { class: "library-actions", role: "group", "aria-label": "Start a keyboard project",
+                    Button {
+                        variant: ButtonVariant::Default,
+                        button_type: "button",
+                        aria_label: "Create new keyboard",
+                        disabled: pending_new().is_some(),
+                        onclick: move |_| start_new_keyboard(new_rt.clone(), browser, pending_new, new_error),
+                        svg { class: "size-4 fill-none stroke-current stroke-[1.7]", view_box: "0 0 24 24", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                            path { d: "M12 5v14M5 12h14" }
+                        }
+                        "New keyboard"
+                    }
+                    Button {
+                        variant: ButtonVariant::Secondary,
+                        button_type: "button",
+                        aria_label: "Import project",
+                        disabled: import_disabled,
+                        onclick: move |_| {
+                            if let Some(input) = dom::get_element_by_id("library-import-file") { dom::click(&input); }
+                        },
+                        "Import…"
+                    }
+                    Button {
+                        variant: ButtonVariant::Secondary,
+                        button_type: "button",
+                        aria_expanded: show_demos,
+                        aria_controls: "library-demo-tray",
+                        onclick: move |_| demo_open.set(!demo_open()),
+                        "Try a demo"
+                    }
+                    if let Some(pid) = current_id.clone() {
+                        Button {
+                            variant: ButtonVariant::Ghost,
+                            button_type: "button",
+                            onclick: move |_| {
+                                guide_counter += 1;
+                                guide_request.set(Some(SetupGuideRequest { project_id: pid.clone(), request_id: format!("{pid}-guide-{}", guide_counter()), start_at_project: false }));
+                                dismiss_browser(browser);
+                            },
+                            "Setup guide"
+                        }
+                    }
+                    Input { id: "library-import-file", hidden: true, class: "hidden", r#type: InputType::File, accept: ".boardstudio", disabled: import_disabled, onchange: move |e: FormEvent| {
+                        if let Some(file) = e.files().into_iter().next() {
+                            let rt = import_rt.clone();
+                            spawn(async move {
+                                match file.read_bytes().await {
+                                    Ok(bytes) => rt.import_project_bytes(bytes.to_vec()),
+                                    Err(error) => rt.report(format!("Import read failed: {error}")),
                                 }
-                                if let Some(input) = dom::get_element_by_id("library-import-file") { dom::clear_input_value(&input); }
-                            } }
-                        }
-                    }
-                }
-                div { class: "flex items-baseline justify-between mb-2 pt-[31px] border-t border-border", h2 { class: "text-base", "Your saved keyboards" } }
-                if saved_count > 0 {
-                    div { class: "flex items-center gap-2 mb-3.5",
-                        InputGroup {
-                            InputGroupAddon { svg { class: "size-4 fill-none stroke-current", view_box: "0 0 20 20", "aria-hidden": "true", path { d: "M13.5 13.5 18 18M15 8.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z" } } }
-                            InputGroupInput { r#type: InputType::Search, aria_label: "Search saved keyboards", placeholder: "Search your keyboards", value: "{query}", oninput: move |e: FormEvent| search_query.set(e.value()) }
-                        }
-                        if !query.is_empty() { Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: move |_| search_query.set(String::new()), "Clear search" } }
-                    }
-                }
-                if status() == ListStatus::Loading { p { role: "status", class: "flex items-center gap-2", Spinner {} "Loading saved keyboards…" } }
-                if status() == ListStatus::Failed {
-                    Alert { variant: AlertVariant::Destructive, "Saved keyboards could not be loaded. "
-                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| { if let Some(g) = retry_gen.get().checked_add(1) { retry_gen.set(g); retry += 1; } }, "Try again" }
-                    }
-                }
-                if !cards.is_empty() {
-                    div { class: "grid grid-cols-3 gap-3 max-[760px]:grid-cols-2",
-                        for (doc, is_cur) in cards {
-                            KeyboardCard { key: "{doc.id}", selected: selected_project().as_ref().is_some_and(|s| s.id == doc.id),
-                                document: KeyboardCardSource(doc), current: is_cur,
-                                on_select: move |doc: Arc<ProjectDoc>| {
-                                    selected_project.set(Some(doc));
-                                    focus_element_by_selector("#m1-browser-open-keyboard");
-                                }
-                            }
-                        }
-                    }
-                } else if status() == ListStatus::Ready && query.trim().is_empty() {
-                    Empty { class: "grid justify-items-center gap-4 py-[18px] px-5 text-center",
-                        EmptyTitle { "No keyboards yet" }
-                        EmptyDescription { "Get started by trying a demo, creating a new keyboard or importing a project." }
-                    }
-                } else if !query.trim().is_empty() {
-                    p { class: "my-3.5 text-muted-foreground text-[13px]", "No keyboards match your search." }
-                }
-                for rec in unreadable() {
-                    Alert { variant: AlertVariant::Destructive, class: "max-w-[min(44vw,440px)] m-0 text-xs",
-                        strong { "Unreadable saved keyboard: {rec.label}" }
-                        p { "{rec.error}" }
-                        Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: { let (rt, k) = (runtime.clone(), rec.key.clone()); move |_| rt.download_raw_project(k.clone()) }, "Download raw saved data (JSON only)" }
-                        Button { variant: ButtonVariant::Destructive, button_type: "button", onclick: move |_| { unreadable_err.set(String::new()); pending_unreadable.set(Some(rec.clone())); }, "Delete unreadable keyboard…" }
-                    }
-                }
-                if let Some(pid) = current_id.clone() {
-                    div { class: "mt-2",
-                        Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: move |_| {
-                            guide_counter += 1;
-                            guide_request.set(Some(SetupGuideRequest { project_id: pid.clone(), request_id: format!("{pid}-guide-{}", guide_counter()), start_at_project: false }));
+                            });
                             dismiss_browser(browser);
-                        }, "Setup guide" }
-                    }
+                        }
+                        if let Some(input) = dom::get_element_by_id("library-import-file") { dom::clear_input_value(&input); }
+                    } }
                 }
             }
-            aside { class: "col-start-2 row-start-1 self-stretch sticky top-0 overflow-auto flex flex-col gap-3 py-12 px-10 border-l border-border bg-selected max-[1100px]:py-7 max-[1100px]:px-6 max-[760px]:static max-[760px]:px-4 max-[760px]:py-6 max-[760px]:border-t max-[760px]:border-l-0", aria_label: "Keyboard details and starting guidance",
-                if let Some(doc) = selected_doc {
-                    h2 { class: "text-base", "{project_display_name(&doc)}" }
-                    if current_id.as_deref() == Some(doc.id.as_str()) {
-                        Collapsible { open: rename_open(), on_open_change: move |o| rename_open.set(o), keep_mounted: true,
-                            CollapsibleTrigger { r#as: move |attrs: Vec<Attribute>| rsx! { Button { attributes: attrs, variant: ButtonVariant::Secondary, "Rename project" } } }
-                            CollapsibleContent { hidden: !rename_open(),
-                                TextCommitField {
-                                    label: "Project name".to_owned(), aria_label: "Project name", value: doc.name.clone(),
-                                    on_commit: {
-                                        let (rt, owner, m) = (rename_rt.clone(), name_owner.clone(), rename_m.clone());
-                                        move |val: String| {
-                                            let Some(owner) = &owner else { return; };
-                                            match project_name_resolver(&rt, owner, &m, &val) {
-                                                Ok(resolver) => name_failure.set(rt.commit("project-name", resolver).err()),
-                                                Err(ProjectNameRejection::OwnerChanged) => rt.report("Project changed while renaming; the project name was not changed."),
-                                                Err(_) => {}
+            if rename_open() {
+                if let Some(doc) = current.as_ref() {
+                    div { class: "library-rename-bar",
+                        div { class: "min-w-[220px] flex-1",
+                            TextCommitField {
+                                label: "Project name".to_owned(), aria_label: "Project name", value: doc.name.clone(),
+                                on_commit: {
+                                    let (rt, owner, m) = (rename_rt.clone(), name_owner.clone(), rename_m.clone());
+                                    move |val: String| {
+                                        let Some(owner) = &owner else { return; };
+                                        match project_name_resolver(&rt, owner, &m, &val) {
+                                            Ok(resolver) => {
+                                                let err = rt.commit("project-name", resolver).err();
+                                                if err.is_none() {
+                                                    rename_open.set(false);
+                                                    focus_element_by_selector("[aria-label='Rename project']");
+                                                }
+                                                name_failure.set(err);
                                             }
+                                            Err(ProjectNameRejection::OwnerChanged) => rt.report("Project changed while renaming; the project name was not changed."),
+                                            Err(_) => {}
                                         }
                                     }
                                 }
                             }
                         }
+                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, button_type: "button", onclick: move |_| {
+                            rename_open.set(false);
+                            name_failure.set(None);
+                            focus_element_by_selector("[aria-label='Rename project']");
+                        }, "Done" }
+                        if let Some(msg) = name_failure() { div { id: "library-project-name-error", class: "w-full", FieldError { "{msg}" } } }
                     }
-                    if let Some(msg) = name_failure() { div { id: "library-project-name-error", FieldError { "{msg}" } } }
-                    p { class: "m-0 text-foreground text-sm", "{selected_preview.as_ref().map_or(0, |p| p.keys.len())} keys · {doc.boards.len()} board(s) · Revision {doc.revision}" }
-                    div { class: "[&>div]:!h-[clamp(180px,18vw,280px)] [&>div]:!bg-card", LibraryPreview { preview: selected_preview, fallback: "Preview unavailable".to_owned() } }
-                    div { class: "grid grid-cols-2 gap-2 [&>#m1-browser-open-keyboard]:col-span-full [&>#m1-browser-open-keyboard]:w-full",
-                        Button { id: "m1-browser-open-keyboard", variant: ButtonVariant::Default, onclick: {
-                            let (rt, id) = (runtime.clone(), doc.id.clone());
-                            move |_| { rt.open_saved(id.clone()); dismiss_browser(browser); }
-                        }, "Open keyboard" }
-                        if current_id.as_deref() == Some(doc.id.as_str()) {
-                            Button { variant: ButtonVariant::Secondary, onclick: { let rt = runtime.clone(); move |_| rt.export_project_copy() }, "Save project copy" }
-                        }
-                        Button { variant: ButtonVariant::Destructive, onclick: { let d = doc.clone(); move |_| pending_delete.set(Some(d.clone())) }, "Delete keyboard" }
-                    }
-                } else {
-                    h2 { class: "text-base", "Start here" }
-                    p { class: "text-muted-foreground text-sm", "Choose a demo, create a new keyboard, or import a .boardstudio file." }
                 }
-                p { class: "mt-8 text-muted-foreground text-xs", "Projects are saved in this browser. Download a .boardstudio copy to move or back them up." }
             }
+            if show_demos {
+                DemoTray { open: demo_open }
+            }
+            if saved_count > 0 {
+                div { class: "library-search",
+                    InputGroup {
+                        InputGroupAddon { svg { class: "size-4 fill-none stroke-current", view_box: "0 0 20 20", "aria-hidden": "true", path { d: "M13.5 13.5 18 18M15 8.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z" } } }
+                        InputGroupInput { r#type: InputType::Search, aria_label: "Search saved keyboards", placeholder: "Search projects", value: "{query}", oninput: move |e: FormEvent| search_query.set(e.value()) }
+                    }
+                    if !query.is_empty() { Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: move |_| search_query.set(String::new()), "Clear search" } }
+                }
+            }
+            if status() == ListStatus::Loading { p { role: "status", class: "flex items-center gap-2 text-sm text-muted-foreground", Spinner {} "Loading saved keyboards…" } }
+            if status() == ListStatus::Failed {
+                Alert { variant: AlertVariant::Destructive, "Saved keyboards could not be loaded. "
+                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| { if let Some(g) = retry_gen.get().checked_add(1) { retry_gen.set(g); retry += 1; } }, "Try again" }
+                }
+            }
+            if !cards.is_empty() {
+                div { class: "project-grid", id: "projectGrid",
+                    for (doc, is_cur) in cards {
+                        KeyboardCard {
+                            key: "{doc.id}",
+                            document: KeyboardCardSource(doc),
+                            current: is_cur,
+                            on_open: {
+                                let (rt, cur_id) = (open_rt.clone(), current_id_for_open.clone());
+                                move |doc: Arc<ProjectDoc>| {
+                                    if cur_id.as_deref() != Some(doc.id.as_str()) {
+                                        rt.open_saved(doc.id.clone());
+                                    }
+                                    dismiss_browser(browser);
+                                }
+                            },
+                            on_rename: move |_doc: Arc<ProjectDoc>| {
+                                rename_open.set(true);
+                                focus_element_by_selector("[aria-label='Project name']");
+                            },
+                        }
+                    }
+                }
+            } else if status() == ListStatus::Ready && query.trim().is_empty() {
+                Empty { class: "grid justify-items-center gap-4 py-[18px] px-5 text-center",
+                    EmptyTitle { "No keyboards yet" }
+                    EmptyDescription { "Start a new project, import a .boardstudio file, or open one of the demos above." }
+                }
+            } else if !query.trim().is_empty() {
+                p { class: "my-3.5 text-muted-foreground text-[13px]", "No keyboards match your search." }
+            }
+            for rec in unreadable() {
+                Alert { variant: AlertVariant::Destructive, class: "mt-3 text-xs",
+                    strong { "Unreadable saved keyboard: {rec.label}" }
+                    p { "{rec.error}" }
+                    Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: { let (rt, k) = (runtime.clone(), rec.key.clone()); move |_| rt.download_raw_project(k.clone()) }, "Download raw saved data (JSON only)" }
+                    Button { variant: ButtonVariant::Destructive, button_type: "button", onclick: move |_| { unreadable_err.set(String::new()); pending_unreadable.set(Some(rec.clone())); }, "Delete unreadable keyboard…" }
+                }
+            }
+            p { class: "library-foot-note", "Projects are saved in this browser. Download a .boardstudio copy to move or back them up." }
             AlertDialog { id: Some("library-project-delete".to_owned()), open: pending_delete().is_some(),
                 on_open_change: move |o: bool| if !o && !deleting() { pending_delete.set(None); delete_error.set(String::new()); },
                 AlertDialogTitle { if let Some(p) = pending_delete() { "Delete “{project_display_name(&p)}”?" } else { "Delete keyboard?" } }
@@ -627,7 +694,6 @@ pub fn Library(
                                 Ok(()) => {
                                     let rem = saved.read().iter().filter(|s| s.id != proj.id).cloned().collect();
                                     saved.set(rem);
-                                    if selected_project.peek().as_ref().is_some_and(|s| s.id == proj.id) { selected_project.set(None); }
                                     pending_delete.set(None);
                                     if let Some(g) = gens.get().checked_add(1) { gens.set(g); retry += 1; }
                                     focus_element_by_selector("[type=search][aria-label='Search saved keyboards']");
@@ -665,6 +731,90 @@ pub fn Library(
             }
             if pending_new().is_some() { p { role: "status", class: "flex items-center gap-2", Spinner {} "Creating keyboard…" } }
             if !new_error().is_empty() { Alert { variant: AlertVariant::Destructive, "{new_error()}" } }
+        }
+    }
+}
+
+/// Compact right-hand panel shown alongside Project Library when a project is open,
+/// matching OpenDesign's `libraryPanelHTML()` (Library hint + Recent projects list).
+#[component]
+pub fn LibrarySidePanel() -> Element {
+    let store = boardstudio_web_ui_model::use_app_store();
+    let runtime = store.runtime();
+    let browser = try_use_context::<ProjectBrowserState>();
+    let mut recent = use_signal(Vec::<Arc<ProjectDoc>>::new);
+    let mounted = use_hook(|| Rc::new(Cell::new(true)));
+    use_drop({
+        let m = mounted.clone();
+        move || m.set(false)
+    });
+    let current = store.document.read().as_ref().map(|d| d.0.clone());
+    let current_id = current.as_ref().map(|d| d.id.clone());
+    let list_id = current_id.clone();
+    let (list_rt, list_m) = (runtime.clone(), mounted.clone());
+    use_effect(use_reactive!(|list_id| {
+        let _ = &list_id;
+        let (rt, m) = (list_rt.clone(), list_m.clone());
+        spawn(async move {
+            if let Ok(listing) = rt.store.list_projects().await
+                && m.get()
+            {
+                let mut docs = listing.documents;
+                sort_saved(&mut docs);
+                recent.set(docs.into_iter().take(6).map(Arc::new).collect());
+            }
+        });
+    }));
+    let mut items: Vec<Arc<ProjectDoc>> = Vec::new();
+    if let Some(cur) = current {
+        items.push(cur.clone());
+        for doc in recent.read().iter() {
+            if doc.id != cur.id {
+                items.push(Arc::clone(doc));
+            }
+        }
+    } else {
+        items.extend(recent.read().iter().cloned());
+    }
+    rsx! {
+        div { class: "library-side-body",
+            section {
+                h2 { class: "library-side-section-title", "Library" }
+                p { class: "library-side-hint", "Choose a project card on the canvas to open it. Search there filters the grid." }
+            }
+            if !items.is_empty() {
+                section {
+                    h2 { class: "library-side-section-title", "Recent" }
+                    div { class: "library-recent-list",
+                        for doc in items.into_iter().take(5) {
+                            {
+                                let name = project_display_name(&doc);
+                                let keys = preview(&doc).map_or(0, |p| p.keys.len());
+                                let is_cur = current_id.as_deref() == Some(doc.id.as_str());
+                                let rt = runtime.clone();
+                                let id = doc.id.clone();
+                                rsx! {
+                                    Button {
+                                        key: "{doc.id}",
+                                        class: "library-recent-row",
+                                        variant: ButtonVariant::Ghost,
+                                        button_type: "button",
+                                        aria_current: is_cur.then_some("true".to_owned()),
+                                        onclick: move |_| {
+                                            if !is_cur {
+                                                rt.open_saved(id.clone());
+                                            }
+                                            dismiss_browser(browser);
+                                        },
+                                        span { class: "truncate", "{name}" }
+                                        span { class: "library-recent-meta", "{keys} keys" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

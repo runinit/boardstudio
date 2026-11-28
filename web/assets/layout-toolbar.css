@@ -199,6 +199,7 @@
 
 .handle-rail {
   --rail-target: 18px;
+  --rail-pad: 3px;
   position: absolute;
   z-index: 6;
   width: max-content;
@@ -216,17 +217,26 @@
 .handle-rail .rail-card {
   display: flex;
   align-items: center;
-  padding: 2px 3px;
+  padding: 2px var(--rail-pad);
   border: 1px solid var(--border-strong);
   border-radius: 5px;
   background: var(--card);
   box-shadow: var(--theme-shadow-sm);
 }
 
+.handle-rail[data-dragging='true'] .rail-card {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 1px var(--ring), var(--theme-shadow-sm);
+}
+
 .handle-rail :is(.rail-base, .rail-options) {
   display: flex;
   align-items: center;
   gap: 3px;
+}
+
+.handle-rail .rail-base {
+  flex: none;
 }
 
 .handle-rail.opens-left :is(.rail-card, .rail-base, .rail-options) {
@@ -239,6 +249,8 @@
   place-items: center;
   width: var(--rail-target);
   height: var(--rail-target);
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 3px;
@@ -252,13 +264,45 @@
   height: 14px;
 }
 
-.handle-rail button:is(:hover, [aria-pressed='true'], [aria-expanded='true']):enabled {
+.handle-rail .rail-stack svg {
+  width: 12px;
+  height: 12px;
+}
+
+.handle-rail :is(.rail-front, button:hover, button[aria-pressed='true'], button[aria-expanded='true']):enabled {
   background: var(--selected);
   color: var(--selected-foreground);
 }
 
+.handle-rail .rail-front[data-rail-drag='true']:enabled {
+  cursor: grab;
+  user-select: none;
+}
+
+@media (hover: hover) {
+  .handle-rail .rail-front[data-rail-drag='true']:enabled:hover {
+    box-shadow: inset 0 0 0 1px var(--ring);
+  }
+}
+
+.handle-rail button[data-grabbed='true']:enabled {
+  cursor: grabbing;
+  background: var(--selected-foreground);
+  color: var(--card);
+  box-shadow: none;
+}
+
+.handle-rail .rail-stack:not(:hover):not([aria-expanded='true']),
 .handle-rail .rail-options button:not(:hover):not(:focus-visible):not([aria-pressed='true']) {
   color: var(--muted-foreground);
+}
+
+.handle-rail.opens-left .rail-stack svg {
+  rotate: 180deg;
+}
+
+.handle-rail .rail-stack[aria-expanded='true'] svg {
+  transform: rotate(180deg);
 }
 
 .handle-rail button:disabled {
@@ -311,6 +355,8 @@
   border-radius: 5px;
   background: var(--card);
   color: var(--foreground);
+  font-family: var(--theme-font-sans);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   pointer-events: none;
 }
@@ -396,9 +442,13 @@
     transition: grid-template-columns 220ms cubic-bezier(.22,1,.36,1), opacity 220ms cubic-bezier(.22,1,.36,1), display 220ms allow-discrete;
   }
 
+  .handle-rail .rail-options,
+  .handle-rail .rail-stack svg {
+    transition: transform 220ms cubic-bezier(.22,1,.36,1);
+  }
+
   .handle-rail .rail-options {
     transform: translateX(-8px);
-    transition: transform 220ms cubic-bezier(.22,1,.36,1);
   }
 
   .handle-rail.opens-left .rail-options {

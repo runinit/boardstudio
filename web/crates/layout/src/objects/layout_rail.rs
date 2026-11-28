@@ -105,7 +105,7 @@ fn glyph(tool: T, quick: bool, deg: f64, stroke: &str) -> Element {
 
 pub(super) fn token_paint(active: bool, lit: bool) -> (&'static str, &'static str) {
     match (active, lit) {
-        (true, _) => ("var(--primary)", "var(--primary-foreground)"),
+        (true, _) => ("var(--selected-foreground)", "var(--card)"),
         (false, true) => ("var(--selected)", "var(--selected-foreground)"),
         _ => ("transparent", "var(--muted-foreground)"),
     }
@@ -150,17 +150,39 @@ pub(super) fn rail_backdrop(
     layout: &handle_rail::WorldRailLayout,
     count: usize,
     px: f64,
+    dragging: bool,
 ) -> Element {
     let (w, cx, cy) = (
         handle_rail::rail_width(count),
         layout.rail.x + layout.rail.w / 2.0,
         layout.rail.y + layout.rail.h / 2.0,
     );
-    let st = "fill:var(--card);stroke:var(--border-strong);stroke-width:1px;vector-effect:non-scaling-stroke;filter:drop-shadow(0 2px 4px rgb(24 35 49 / 12%))";
-    rsx! { g { "aria-hidden": "true", transform: "translate({cx} {cy}) scale({px} {-px})", style: "pointer-events:none", rect { x: "{-w / 2.0}", y: "-11", width: "{w}", height: "22", rx: "6", style: "{st}" } } }
+    let st = if dragging {
+        "fill:var(--card);stroke:var(--ring);stroke-width:1.5px;vector-effect:non-scaling-stroke;filter:drop-shadow(0 2px 4px rgb(24 35 49 / 14%))"
+    } else {
+        "fill:var(--card);stroke:var(--border-strong);stroke-width:1px;vector-effect:non-scaling-stroke;filter:drop-shadow(0 2px 4px rgb(24 35 49 / 12%))"
+    };
+    rsx! { g { "aria-hidden": "true", transform: "translate({cx} {cy}) scale({px} {-px})", style: "pointer-events:none", rect { x: "{-w / 2.0}", y: "-11", width: "{w}", height: "22", rx: "5", style: "{st}" } } }
 }
 
 type StagePlane = Callback<(f64, f64), Option<(Vec2, f64)>>;
+type RailPlacement = (f64, f64, bool, f64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RailShelfState {
+    Closed,
+    Hover,
+    Pinned,
+}
+
+fn focus_rail_front() {
+    spawn(async move {
+        platform::sleep(0).await;
+        if let Some(el) = dom::query("#handleRail .rail-front") {
+            dom::focus(&el);
+        }
+    });
+}
 
 #[derive(Clone)]
 struct RailView {
@@ -179,6 +201,9 @@ struct RailView {
     preview_source: Option<FieldPreviewSource>,
     affect: MatrixSplayAffect,
     stage_plane: Option<StagePlane>,
+    front_tool: Signal<Option<T>>,
+    shelf: Signal<RailShelfState>,
+    pending_promote: Rc<std::cell::Cell<Option<T>>>,
 }
 
 impl RailView {
@@ -539,8 +564,16 @@ fn handle_rail_pointer(
         }
         commit_rail_edit(&view.runtime, target, tx, Some(active.revision), op);
         drag_feedback(view, lbl, v.clone(), dl.clone(), true);
+        view.pending_promote.set(None);
     } else {
         clear_rail_preview(&view.runtime, &active);
+        if let Some(tool) = view.pending_promote.take() {
+            let mut front = view.front_tool;
+            let mut shelf = view.shelf;
+            front.set(Some(tool));
+            shelf.set(RailShelfState::Closed);
+            focus_rail_front();
+        }
         if let Some((v, _)) = eff {
             feedback_event(
                 view.feedback,
@@ -914,6 +947,33 @@ pub(super) fn part_courtyard_top(doc: &ProjectDoc, def_id: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Top world `+y` extent of a part's courtyard after applying its rotation,
+/// falling back to `9.0` mm for switches without an explicit courtyard.
+pub fn part_world_top_offset(doc: &ProjectDoc, part: &boardstudio_model::model::Part) -> f64 {
+    let def = doc.definitions.iter().find(|d| d.id == part.definition_id);
+    let (sin, cos) = part.pose.rotation.to_radians().sin_cos();
+    let mirrored = part.side == boardstudio_model::model::Side::Back;
+    if let Some(top) = def
+        .and_then(|d| {
+            d.courtyard
+                .iter()
+                .map(|p| {
+                    let x = if mirrored { -p.x } else { p.x };
+                    x * sin + p.y * cos
+                })
+                .reduce(f64::max)
+        })
+        .filter(|y| y.is_finite() && *y > 0.0)
+    {
+        return top;
+    }
+    if def.is_some_and(|d| d.kind == boardstudio_model::model::PartKind::Switch) {
+        9.0
+    } else {
+        part_courtyard_top(doc, &part.definition_id)
+    }
+}
+
 fn matrix_target_points(m: &Matrix, p: &MatrixScene, ctx: &TreeContext) -> Vec<Vec2> {
     let cell_ok = |c: &&boardstudio_model::model::MatrixSceneCell| {
         c.enabled
@@ -941,7 +1001,10 @@ fn render_rail_token(
     (tx, ty): (f64, f64),
 ) -> Element {
     let Token(tool, lbl, val_f, deg, guide, dis) = tok;
-    let (drag, lit) = (active == Some(tool.label()), hovered == Some(idx));
+    let (drag, lit) = (
+        active == Some(tool.label()),
+        hovered == Some(idx) || idx == 0,
+    );
     let (fill, stroke) = token_paint(drag, lit);
     let quick = control && matches!(tool, T::Stagger | T::Offset);
     let titled = match &view.target {
@@ -956,6 +1019,7 @@ fn render_rail_token(
         val_f.clone()
     };
     let op = if active.is_some() && !drag { 0.35 } else { 1.0 };
+    let cursor = if drag { "grabbing" } else { "grab" };
     let (v1, v2, v3, v4, v5, v6) = (
         view.clone(),
         view.clone(),
@@ -970,7 +1034,7 @@ fn render_rail_token(
         g { "data-transform-handle": "true", class: "outline-none focus-visible:stroke-foreground",
             transform: "translate({tx} {ty}) scale({px} {-px})", role: "button", tabindex: "0",
             "aria-label": "{lbl}", "aria-description": "{desc}", "aria-disabled": "{dis}",
-            "data-quick-offset": "{quick}", style: "cursor:grab;touch-action:none;opacity:{op}",
+            "data-quick-offset": "{quick}", style: "cursor:{cursor};touch-action:none;opacity:{op}",
             onpointerdown: move |e: PointerEvent| {
                 if let RailTarget::Part { on_focus_half, .. } = &v1.target { on_focus_half.call(()); }
                 if !dis { start_rail_drag(&v1, &e, tool); }
@@ -1004,13 +1068,17 @@ pub fn LayoutRailOverlay(
     #[props(default)] dock_clearance: f64,
     #[props(default)] stage_plane: Option<StagePlane>,
     #[props(default)] anchor_button: Option<Element>,
+    #[props(default)] active_tool: Option<T>,
 ) -> Element {
     let _ = surface_size.map(|s| s());
     let runtime = runtime.0;
     let interaction = use_context::<LayoutInteraction>();
     let _ = interaction.version();
     let control = interaction.control_down();
-    let shelf_open = use_signal(|| false);
+    let mut shelf = use_signal(|| RailShelfState::Closed);
+    let mut front_tool = use_signal(|| None::<T>);
+    let pending_promote = use_hook(|| Rc::new(std::cell::Cell::new(None::<T>)));
+    let frozen_placement = use_hook(|| Rc::new(std::cell::Cell::new(None::<RailPlacement>)));
     let (feedback, toast_gen, chrome) = (
         use_signal(FeedbackState::default),
         use_signal(|| 0_u64),
@@ -1051,6 +1119,9 @@ pub fn LayoutRailOverlay(
         preview_source,
         affect: splay_affect(),
         stage_plane,
+        front_tool,
+        shelf,
+        pending_promote,
     };
     use_drop(move || abandon_rail_drag(interaction, mode));
     let ctx_key = match &target {
@@ -1058,7 +1129,13 @@ pub fn LayoutRailOverlay(
         RailTarget::Part { part_id, .. } => format!("part:{part_id}"),
     };
     use_effect(use_reactive((&ctx_key, &tools), move |_| {
-        abandon_rail_drag(interaction, mode)
+        abandon_rail_drag(interaction, mode);
+        if *shelf.peek() != RailShelfState::Closed {
+            shelf.set(RailShelfState::Closed);
+        }
+        if front_tool.peek().is_some() {
+            front_tool.set(None);
+        }
     }));
     let Some(accepted) = accepted else {
         return rsx! {};
@@ -1110,13 +1187,22 @@ pub fn LayoutRailOverlay(
                 false,
             ));
         }
+        // Promote the locally chosen or active tool to the front (`.rail-front`).
+        if let Some(promoted_tool) = front_tool().or(active_tool)
+            && let Some(pos) = tokens.iter().position(|t| t.0 == promoted_tool)
+            && pos > 0
+        {
+            let promoted = tokens.remove(pos);
+            tokens.insert(0, promoted);
+        }
         return projected_handle_rail(
             &rv,
             tokens,
             control,
             (stage_anchor, size, dock_clearance),
             anchor_button,
-            shelf_open,
+            shelf,
+            &frozen_placement,
         );
     }
     let slots = tokens.len() + usize::from(tools.contains(&T::Anchor));
@@ -1131,7 +1217,7 @@ pub fn LayoutRailOverlay(
         interaction.rail_drag().map(|a| a.tool_label),
     );
     rsx! {
-        if slots > 0 { {rail_backdrop(&layout, slots, px)} }
+        if slots > 0 { {rail_backdrop(&layout, slots, px, active.is_some())} }
         if let Some(pt) = ch_st.guide {
             g { class: "pointer-events-none fill-none stroke-primary stroke-[0.45] [&_circle]:fill-card", "aria-hidden": "true", circle { cx: "{pt.x}", cy: "{pt.y}", r: "{width / 170.0}" } }
         }
@@ -1156,7 +1242,8 @@ fn projected_handle_rail(
     control: bool,
     (anchor, stage_size, dock_clearance): (Option<(f64, f64)>, (f64, f64), f64),
     anchor_button: Option<Element>,
-    mut open: Signal<bool>,
+    mut shelf: Signal<RailShelfState>,
+    frozen_placement: &std::cell::Cell<Option<RailPlacement>>,
 ) -> Element {
     let interaction = view.interaction;
     let target_px = if dom::match_media("(pointer: coarse)") {
@@ -1175,13 +1262,21 @@ fn projected_handle_rail(
     } else {
         0.0
     };
-    let placement = super::layout_rail_chrome::compute_handle_rail_placement(
+    let is_dragging = interaction.rail_drag().is_some();
+    let computed_placement = super::layout_rail_chrome::compute_handle_rail_placement(
         anchor,
         stage_size,
         dock_clearance,
         (base_width, target_px + 6.0),
         shelf_width,
     );
+    // Keep the rail anchored in place while actively dragging (matches OpenDesign placeRail).
+    let placement = if is_dragging {
+        frozen_placement.get().or(computed_placement)
+    } else {
+        frozen_placement.set(computed_placement);
+        computed_placement
+    };
     let offscreen = placement.is_none();
     let (x, y, opens_left, room) = placement.unwrap_or_default();
     let value_below = rail_value_below(y);
@@ -1196,7 +1291,7 @@ fn projected_handle_rail(
         .map(|(idx, token)| projected_rail_token(view, token, control, idx));
     let primary = buttons.next();
     let has_shelf = shelf_width > 0.0;
-    let expanded = open() && has_shelf;
+    let expanded = shelf() != RailShelfState::Closed && has_shelf;
     let state = (view.feedback)();
     rsx! {
         div {
@@ -1204,6 +1299,7 @@ fn projected_handle_rail(
             class,
             "data-offscreen": offscreen.then_some("true"),
             "data-value-below": value_below.then_some("true"),
+            "data-dragging": is_dragging.then_some("true"),
             hidden: offscreen,
             inert: (offscreen).then_some(""),
             style: "left:{x}px;top:{y}px;--rail-room:{room}px",
@@ -1212,6 +1308,21 @@ fn projected_handle_rail(
             onpointerup: move |event: PointerEvent| { interaction.route_pointer(&event, true); },
             onpointercancel: move |event: PointerEvent| interaction.cancel(event.pointer_id()),
             onlostpointercapture: move |event: PointerEvent| interaction.cancel(event.pointer_id()),
+            onpointerleave: move |_| {
+                if shelf() == RailShelfState::Hover && interaction.rail_drag().is_none() {
+                    shelf.set(RailShelfState::Closed);
+                }
+            },
+            onkeydown: move |event: KeyboardEvent| {
+                if event.key() == Key::Escape && expanded && interaction.rail_drag().is_none() {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    shelf.set(RailShelfState::Closed);
+                    if let Some(el) = dom::query("#handleRail .rail-stack") {
+                        dom::focus(&el);
+                    }
+                }
+            },
             div { class: "rail-card",
                 div { class: "rail-base",
                     {primary}
@@ -1219,11 +1330,49 @@ fn projected_handle_rail(
                     if has_shelf {
                         button {
                             r#type: "button",
+                            class: "rail-stack",
                             aria_label: "More transform handles",
                             aria_controls: "handleRailShelf",
                             aria_expanded: expanded,
-                            onclick: move |_| open.set(!expanded),
-                            if opens_left != expanded { "‹" } else { "›" }
+                            title: "More transform handles",
+                            onpointerenter: move |_| {
+                                if !dom::match_media("(pointer: coarse)")
+                                    && shelf() == RailShelfState::Closed
+                                {
+                                    shelf.set(RailShelfState::Hover);
+                                }
+                            },
+                            onclick: move |_| {
+                                let next = if shelf() == RailShelfState::Pinned {
+                                    RailShelfState::Closed
+                                } else {
+                                    RailShelfState::Pinned
+                                };
+                                shelf.set(next);
+                            },
+                            onkeydown: move |event: KeyboardEvent| {
+                                let forward = if opens_left { Key::ArrowLeft } else { Key::ArrowRight };
+                                if event.key() == forward || event.key() == Key::ArrowDown {
+                                    event.prevent_default();
+                                    shelf.set(RailShelfState::Pinned);
+                                    spawn(async move {
+                                        platform::sleep(0).await;
+                                        if let Some(el) = dom::query("#handleRailShelf button") {
+                                            dom::focus(&el);
+                                        }
+                                    });
+                                }
+                            },
+                            svg {
+                                view_box: "0 0 24 24",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "1.8",
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                "aria-hidden": "true",
+                                path { d: "M9 6l6 6-6 6" }
+                            }
                         }
                     }
                 }
@@ -1250,6 +1399,7 @@ fn projected_handle_rail(
 
 fn projected_rail_token(view: &RailView, token: Token, control: bool, idx: usize) -> Element {
     let Token(tool, label, value, angle, _, disabled) = token;
+    let is_front = idx == 0;
     let quick = control && matches!(tool, T::Stagger | T::Offset);
     let active = view
         .interaction
@@ -1263,18 +1413,36 @@ fn projected_rail_token(view: &RailView, token: Token, control: bool, idx: usize
         view.clone(),
         view.clone(),
     );
+    let mut front_sig = view.front_tool;
+    let mut shelf_sig = view.shelf;
     let hover_value = value.clone();
+    let btn_class = if is_front {
+        "rail-btn rail-front"
+    } else {
+        "rail-btn"
+    };
     rsx! {
         button {
             key: "{tool.label()}",
             r#type: "button",
+            class: btn_class,
             "data-transform-handle": "true",
+            "data-rail-drag": (!disabled).then_some("true"),
+            "data-grabbed": active.then_some("true"),
             aria_label: label,
             aria_pressed: active,
             disabled,
             title: "{label} · {value}",
+            onclick: move |_| {
+                if !is_front {
+                    front_sig.set(Some(tool));
+                    shelf_sig.set(RailShelfState::Closed);
+                    focus_rail_front();
+                }
+            },
             onpointerdown: move |event: PointerEvent| {
                 if let RailTarget::Part { on_focus_half, .. } = &drag.target { on_focus_half.call(()); }
+                drag.pending_promote.set((!is_front).then_some(tool));
                 start_rail_drag(&drag, &event, tool);
             },
             onkeydown: move |event: KeyboardEvent| handle_token_keydown(&nudge, tool, &event),

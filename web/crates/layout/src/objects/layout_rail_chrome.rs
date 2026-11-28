@@ -59,7 +59,7 @@ pub(super) fn feedback_popup_panel(
             text {
                 x: "{value_x}",
                 y: "17",
-                style: "font-size:12.5px;fill:inherit;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600",
+                style: "font-size:12.5px;fill:inherit;font-family:var(--theme-font-sans);font-variant-numeric:tabular-nums;font-weight:600",
                 "{value}"
             }
             if let Some(delta) = delta {

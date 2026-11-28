@@ -125,7 +125,8 @@ fn LayoutWorkspaceBody(
     // workspace or scene re-renders.
     let needs_overlay_camera = bundle.outline_inspector.is_some()
         || bundle.part_placement.projection.is_some()
-        || bundle.matrix_transform_inspector.is_active();
+        || bundle.matrix_transform_inspector.is_active()
+        || !store.selection.read().part_ids.is_empty();
     if needs_overlay_camera {
         let _ = store.camera.read();
     }
@@ -273,7 +274,6 @@ fn LayoutWorkspaceBody(
             bundle: &bundle,
             overlay: &overlay,
             selection: &ctx.selection,
-            transform_actions: &ctx.transform,
             canvas_aria_label: ctx.canvas_aria_label,
             visible: &visible,
         },

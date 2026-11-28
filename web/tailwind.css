@@ -250,8 +250,7 @@
 :is(input, textarea)::placeholder { color: var(--muted-foreground); opacity: 1; }
 [hidden] { display: none !important; }
 
-.library-card-delete { position: absolute; top: 6px; right: 6px; }
-.library-card-delete [data-slot=tooltip-content] { left: auto; right: 0; translate: none; width: max-content; max-width: min(260px, calc(100vw - 48px)); white-space: normal; overflow-wrap: anywhere; }
+.project-card-actions [data-slot=tooltip-content] { left: auto; right: 0; translate: none; width: max-content; max-width: min(260px, calc(100vw - 48px)); white-space: normal; overflow-wrap: anywhere; }
 
 @media (max-width: 960px), (pointer: coarse) {
   :is([aria-label="Your keyboards"], [aria-label="Project menu"], [aria-label="Export package"], [aria-label="Project setup guide"]) [data-slot=button],

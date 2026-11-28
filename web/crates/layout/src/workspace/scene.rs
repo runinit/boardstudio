@@ -1,10 +1,10 @@
 //! Layout 2D SVG scene composition, rails, outline overlays, spacing ghost, and 3D toggle.
 
-use crate::canvas_interaction::{CanvasMode, LayoutInteraction, PointerSample};
+use crate::canvas_interaction::CanvasMode;
 use crate::mirrored_pair_geometry;
 use crate::objects::{
-    self, LayoutSnapSettings, LayoutTransformActions, LayoutWorkspaceState, MatrixPlacementSession,
-    MatrixTransformController, MirroredPairSession, ScopedTreeContext, TreeContext,
+    self, LayoutSnapSettings, LayoutWorkspaceState, MatrixPlacementSession, MirroredPairSession,
+    ScopedTreeContext, TreeContext,
 };
 use crate::outline::{
     OutlineDraftCanvasOverlay, OutlineInspectorData, OutlinePointCanvasOverlay,
@@ -16,9 +16,7 @@ use crate::screen_scale::px_to_world;
 use crate::workspace::canvas::{
     LayoutCanvasScene, SceneHighlights, SceneLayers, SceneViewport, SpacingGhost, snap_origins,
 };
-use crate::workspace::canvas_adapter::{
-    LayoutPointer, capture_selected_part_drag, matrix_snap_parameters,
-};
+use crate::workspace::canvas_adapter::{LayoutPointer, matrix_snap_parameters};
 use crate::workspace::pending_picks::{apply_pending_anchor_pick, apply_pending_splay_origin_pick};
 use crate::workspace::selection_handlers::layout_owner_is_current;
 use crate::{anchor_badge, part_rail};
@@ -35,7 +33,6 @@ use boardstudio_web_ui_model::{
     },
     spacing_ghost, split_focus,
     state::{LayerVisibility, LayoutOwnerIdentity},
-    svg_coordinates::coordinates,
     tree::{OwnedTreeCellAnchor, tree_cell_anchor_for_owner, update_tree_cell_anchor},
 };
 use boardstudio_web_ui_shared::viewport_3d::{
@@ -93,7 +90,6 @@ pub(crate) struct LayoutCanvasInputs<'a> {
     pub bundle: &'a crate::workspace::runtime_providers::LayoutRuntimeBundle,
     pub overlay: &'a OutlineOverlay,
     pub selection: &'a CanvasSelectionState,
-    pub transform_actions: &'a LayoutTransformActions,
     pub canvas_aria_label: &'a str,
     pub visible: &'a [&'a Part],
 }
@@ -367,39 +363,82 @@ struct ProjectedRail {
     anchor: Option<(f64, f64)>,
     dock_clearance: f64,
     project: ProjectLayoutParts,
-    plane: LayoutStagePlane,
+    plane: Option<LayoutStagePlane>,
+}
+
+fn project_2d_world_point(
+    pt: Vec2,
+    (vx, vy, vw, vh): (f64, f64, f64, f64),
+    (sw, sh): (f64, f64),
+) -> Option<(f64, f64)> {
+    if ![pt.x, pt.y, vx, vy, vw, vh, sw, sh]
+        .into_iter()
+        .all(f64::is_finite)
+        || vw <= 0.0
+        || vh <= 0.0
+        || sw <= 0.0
+        || sh <= 0.0
+    {
+        return None;
+    }
+    let scale = (sw / vw).min(sh / vh);
+    let pad_x = (sw - vw * scale) * 0.5;
+    let pad_y = (sh - vh * scale) * 0.5;
+    Some((pad_x + (pt.x - vx) * scale, pad_y + (-pt.y - vy) * scale))
 }
 
 fn use_projected_rail(
     input: &LayoutCanvasInputs<'_>,
     bridge: Option<&Stage3dBridge>,
+    allow_2d: bool,
 ) -> Option<ProjectedRail> {
+    let has_selection = input.selection.layout_transform_target.is_some()
+        || input.selection.part_rail_selection.is_some();
     // Watch live camera changes only while a projected selection can appear.
-    let size = bridge.and_then(|bridge| {
-        if input.selection.layout_transform_target.is_none()
-            && input.selection.part_rail_selection.is_none()
-        {
-            return None;
+    let size = if let Some(bridge) = bridge {
+        if has_selection {
+            let _ = (bridge.camera_revision)();
+            bridge.canvas_css_size.call(()).filter(|&(width, height)| {
+                width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0
+            })
+        } else {
+            None
         }
-        let _ = (bridge.camera_revision)();
-        bridge.canvas_css_size.call(()).filter(|&(width, height)| {
-            width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0
-        })
-    });
+    } else if allow_2d && has_selection {
+        let (width, height) = (input.zoom_surface_size)();
+        (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
+            .then_some((width, height))
+    } else {
+        None
+    };
+    let cam_2d = (
+        input.camera.view_x,
+        input.camera.view_y,
+        input.camera.width,
+        input.camera.height,
+    );
     let live_projection = use_hook(|| {
         Rc::new(RefCell::new((
             None::<(ProjectStagePoints, PartTop)>,
             None::<(f64, f64)>,
+            (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64),
         )))
     });
     *live_projection.borrow_mut() = (
         bridge.map(|bridge| (bridge.project_points.clone(), bridge.part_top_z.clone())),
         size,
+        cam_2d,
     );
     let project = use_callback(move |parts: Vec<(String, Vec2)>| {
         let borrowed = live_projection.borrow();
         if let (Some((project, height)), Some(size)) = (&borrowed.0, borrowed.1) {
             project_layout_parts(parts, height.as_ref(), project.as_ref(), size)
+        } else if let Some(size) = borrowed.1 {
+            let cam = borrowed.2;
+            parts
+                .into_iter()
+                .map(|(_, pt)| project_2d_world_point(pt, cam, size))
+                .collect()
         } else {
             vec![None; parts.len()]
         }
@@ -425,7 +464,14 @@ fn use_projected_rail(
             scale,
         ))
     });
-    let dock_clearance = use_stage_dock_clearance(bridge.is_some());
+    let dock_stage_mode = if bridge.is_some() {
+        2_u8
+    } else if allow_2d {
+        1_u8
+    } else {
+        0_u8
+    };
+    let dock_clearance = use_stage_dock_clearance(dock_stage_mode);
     let size = size?;
     let selected = input
         .visible
@@ -440,7 +486,18 @@ fn use_projected_rail(
                 .iter()
                 .find(|transform| transform.id == part.id)
                 .map_or(part.pose.at, |transform| transform.pose.at);
-            (part.id.clone(), at)
+            if bridge.is_some() {
+                (part.id.clone(), at)
+            } else {
+                let half_h = objects::part_world_top_offset(&input.snapshot.document, part);
+                (
+                    part.id.clone(),
+                    Vec2 {
+                        x: at.x,
+                        y: at.y + half_h,
+                    },
+                )
+            }
         })
         .collect::<Vec<_>>();
     let mut points = project.call(selected).into_iter().flatten();
@@ -455,7 +512,7 @@ fn use_projected_rail(
         anchor,
         dock_clearance: dock_clearance(),
         project,
-        plane,
+        plane: bridge.map(|_| plane),
     })
 }
 
@@ -480,22 +537,24 @@ fn project_layout_parts(
         .collect()
 }
 
-fn use_stage_dock_clearance(attached: bool) -> Signal<f64> {
+fn use_stage_dock_clearance(stage_mode: u8) -> Signal<f64> {
     use boardstudio_web_ui_shared::dom;
 
     const MIN_CLEARANCE: f64 = 64.0;
     let clearance = use_signal(|| MIN_CLEARANCE);
-    // Observe both the 3D stage and the dock: either resizing (viewport, panels,
-    // dock lanes) moves the dock's top edge relative to the stage bottom.
+    // Observe both the active stage (2D or 3D) and the dock: either resizing
+    // moves the dock's top edge relative to the stage bottom.
     let observer = use_hook(|| Rc::new(RefCell::new(Vec::<dom::ResizeObserver>::new())));
-    use_effect(use_reactive((&attached,), move |(attached,)| {
+    use_effect(use_reactive((&stage_mode,), move |(stage_mode,)| {
         observer.borrow_mut().clear();
-        if !attached {
+        if stage_mode == 0 {
             return;
         }
-        let Some(stage) =
+        let Some(stage) = (if stage_mode == 2 {
             dom::query("#stage-3d .viewport-3d-canvas-wrap").or_else(|| dom::query("#stage-3d"))
-        else {
+        } else {
+            dom::query("#stage-2d")
+        }) else {
             return;
         };
         let Some(dock) =
@@ -797,6 +856,7 @@ pub(crate) fn render_layout_canvas(
     let stage = use_projected_rail(
         &input,
         stage_3d.filter(|_| assembly_3d && morph.tween.is_none()),
+        !assembly_3d && morph.tween.is_none(),
     );
     let rails = use_layout_rails(&input, stage);
     let assembly = use_layout_assembly(
@@ -804,7 +864,7 @@ pub(crate) fn render_layout_canvas(
         bridge,
         focused_keycaps_finding.clone(),
         on_mounted_module_pick,
-        stage.is_some().then_some(rails.clone()),
+        (assembly_3d && stage.is_some()).then_some(rails.clone()),
         LayoutMorphProps {
             tween: morph.tween,
             on_settled: Some(morph.on_settled),
@@ -816,7 +876,8 @@ pub(crate) fn render_layout_canvas(
         morph.view(),
         || {
             rsx! {
-                {render_layout_svg(&input, focused_keycaps_finding.clone(), rails.clone(), input.handlers)}
+                {render_layout_svg(&input, focused_keycaps_finding.clone(), rsx! {}, input.handlers)}
+                if stage.is_some() { {rails.clone()} }
                 {status_pills()}
             }
         },
@@ -860,14 +921,6 @@ fn render_layout_svg(
     };
     let focused_half = split_focus::has_split(&camera.canvas_source.document)
         .then(|| (input.layout_state.split_focus())());
-    let anchor = selection_geometry_anchor(
-        input.visible,
-        &camera.canvas_source.scene,
-        &input.model.selected_part_ids,
-        input.svg.borrow().is_some(),
-        input.zoom_surface_size,
-        camera,
-    );
     let canvas_grid = &input.overlay.canvas_grid;
     let CanvasEventHandlers {
         mount,
@@ -900,18 +953,6 @@ fn render_layout_svg(
         layer_visibility,
         &bundle.matrix_placement,
         &bundle.mirrored_pair,
-    );
-    let sel_anchor = selection_anchor(
-        &runtime,
-        input.store.workspace,
-        input.owner,
-        input.scope,
-        input.svg,
-        camera,
-        &bundle.matrix_transform_inspector,
-        input.selection,
-        anchor,
-        input.transform_actions,
     );
     let place_preview = placement_preview(
         &bundle.part_placement,
@@ -999,7 +1040,6 @@ fn render_layout_svg(
                     on_matrix_pointer_down: input.pointer.matrix_pointer_down,
                     on_part_pointer_down: input.pointer.part_pointer_down,
                 }
-                {sel_anchor}
                 {transform_ovs}
                 {place_preview}
                 {markers_draft}
@@ -1200,99 +1240,6 @@ pub(crate) fn scene_placement_previews(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn selection_anchor(
-    runtime: &Rc<crate::runtime::Runtime>,
-    workspace: Signal<Workspace>,
-    owner: &LayoutOwnerIdentity,
-    scope: &Scope,
-    svg: &SvgRef,
-    camera: &SceneBounds,
-    matrix_transform_inspector: &MatrixTransformController,
-    selection: &CanvasSelectionState,
-    selection_geometry_anchor: Option<(f64, f64, f64)>,
-    tools: &LayoutTransformActions,
-) -> Element {
-    let selected_tree_context = &selection.selected_tree_context;
-    let (view_x, view_y, width, height) =
-        (camera.view_x, camera.view_y, camera.width, camera.height);
-    rsx! {
-        if let Some((x, y, scale)) = selection_geometry_anchor
-            && matrix_transform_inspector.is_active()
-        {
-            g {
-                foreignObject {
-                    class: "overflow-visible",
-                    transform: "translate({x - 60.0 * scale} {y - 66.0 * scale}) scale({scale} {-scale})",
-                    width: "120",
-                    height: "44",
-                    objects::SelectionDeleteControl { controller: matrix_transform_inspector.clone() }
-                }
-                if !matches!(
-                    selected_tree_context.as_ref().map(|selected| &selected.context),
-                    Some(TreeContext::Column { .. } | TreeContext::Row { .. })
-                ) {
-                    {
-                        let runtime = runtime.clone();
-                        let svg = svg.clone();
-                        let owner = owner.clone();
-                        let arbiter = consume_context::<LayoutInteraction>();
-                        let scope = scope.clone();
-                        let on_show_properties = tools.on_show_properties;
-                        rsx! {
-                            g {
-                                class: "cursor-grab touch-none fill-card stroke-current text-primary outline-none [pointer-events:all] [stroke-width:0.4] active:cursor-grabbing focus-visible:stroke-foreground [&_path]:fill-none",
-                                transform: "translate({x} {y - 18.0 * scale}) scale({scale * 3.0})",
-                                role: "button",
-                                tabindex: "0",
-                                "aria-label": "Move selection",
-                                "aria-description": "Drag to move. Press Enter to edit the exact position.",
-                                onkeydown: move |event: KeyboardEvent| {
-                                    if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) {
-                                        event.prevent_default();
-                                        event.stop_propagation();
-                                        on_show_properties.call(());
-                                    }
-                                },
-                                onpointerdown: move |event: PointerEvent| {
-                                    let pointer = PointerSample::from_event(&event);
-                                    if pointer.button() != 0
-                                        || arbiter.current().is_some()
-                                        || !layout_owner_is_current(&runtime, workspace, &owner)
-                                        || runtime.model().gesture.is_some()
-                                    {
-                                        return;
-                                    }
-                                    event.prevent_default();
-                                    event.stop_propagation();
-                                    let borrowed = svg.borrow();
-                                    let element = borrowed.as_ref().map(|surface| {
-                                        boardstudio_web_ui_shared::dom::Element::from(surface.clone())
-                                    });
-                                    if let Some(origin) = coordinates(
-                                        element.as_ref(),
-                                        pointer.client_x(),
-                                        pointer.client_y(),
-                                        view_x,
-                                        view_y,
-                                        width,
-                                        height,
-                                    ) {
-                                        capture_selected_part_drag(arbiter, &pointer, &scope, origin, &runtime, &svg);
-                                    }
-                                },
-                                circle { r: "5" }
-                                path { d: "M0 -3.2v6.4M-3.2 0h6.4M-1.4 -1.8 0 -3.2l1.4 1.4M-1.4 1.8 0 3.2l1.4 -1.4M-1.8 -1.4-3.2 0l1.4 1.4M1.8 -1.4 3.2 0l-1.4 1.4" }
-                                title { "Move selection" }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// The same tool inventory and target drive both the SVG and projected rails.
 fn use_layout_rails(input: &LayoutCanvasInputs<'_>, stage: Option<ProjectedRail>) -> Element {
     let state = input.layout_state;
@@ -1387,11 +1334,12 @@ fn use_layout_rails(input: &LayoutCanvasInputs<'_>, stage: Option<ProjectedRail>
                     snap_settings: snap_settings.clone(),
                     snap_origins: snap_origins.clone(),
                     splay_affect, surface_size, view_x, view_y, width, height,
-                    stage_size: stage.map(|stage| stage.size),
-                    stage_anchor: stage.and_then(|stage| stage.anchor),
-                    dock_clearance: stage.map_or(0.0, |stage| stage.dock_clearance),
-                    stage_plane: stage.map(|stage| stage.plane),
+                    stage_size: stage.as_ref().map(|stage| stage.size),
+                    stage_anchor: stage.as_ref().and_then(|stage| stage.anchor),
+                    dock_clearance: stage.as_ref().map_or(0.0, |stage| stage.dock_clearance),
+                    stage_plane: stage.as_ref().and_then(|stage| stage.plane),
                     anchor_button,
+                    active_tool,
                 }
             }
         }
@@ -1776,43 +1724,6 @@ pub(crate) fn use_outline_overlay(
         canvas_grid,
         outline_overlay_key,
     }
-}
-
-fn selection_geometry_anchor(
-    visible: &[&Part],
-    scene: &SceneDelta,
-    selected_ids: &[String],
-    svg_mounted: bool,
-    zoom_surface_size: Signal<(f64, f64)>,
-    camera: &SceneBounds,
-) -> Option<(f64, f64, f64)> {
-    let points: Vec<_> = visible
-        .iter()
-        .filter(|part| selected_ids.contains(&part.id))
-        .map(|part| {
-            scene
-                .transforms
-                .iter()
-                .find(|t| t.id == part.id)
-                .map_or(part.pose.at, |t| t.pose.at)
-        })
-        .collect();
-    if points.is_empty() {
-        return None;
-    }
-    let (width, height, view_x) = (camera.width, camera.height, camera.view_x);
-    let scale = if svg_mounted {
-        let (surface_width, surface_height) = zoom_surface_size();
-        (width / surface_width.max(1.0)).max(height / surface_height.max(1.0))
-    } else {
-        1.0
-    };
-    let x = (points.iter().map(|p| p.x).sum::<f64>() / points.len() as f64).clamp(
-        view_x + 60.0 * scale,
-        (view_x + width - 60.0 * scale).max(view_x + 60.0 * scale),
-    );
-    let y = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min) - 12.0 - 6.0 * scale;
-    Some((x, y, scale))
 }
 
 #[cfg(test)]

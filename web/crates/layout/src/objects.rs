@@ -37,7 +37,7 @@ pub use layout_align::{AlignCommand, AlignReference, LayoutAlignState, use_canva
 pub use layout_anchor_pick::{AnchorPickOwner, LayoutAnchorPickOverlay};
 pub use layout_rail::{
     LayoutRailOverlay, LayoutTransformRuntime, LayoutTransformTool, RailTarget, ToolActivation,
-    activate_transform_tool,
+    activate_transform_tool, part_world_top_offset,
 };
 pub use layout_rail_menu::{LayoutTransformActions, LayoutTransformToolbar};
 pub(crate) use layout_toolbar::scope_choices as layout_scope_choices;

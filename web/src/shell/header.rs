@@ -194,20 +194,64 @@ pub(super) fn ExportNavigation() -> Element {
 }
 
 #[component]
+pub(super) fn LibraryPanelChrome() -> Element {
+    let store = use_app_store();
+    let mut settings_open = use_signal(|| false);
+    let project_name = store
+        .document
+        .read()
+        .as_ref()
+        .map_or_else(|| "Open project".into(), |doc| doc.name.clone());
+    let undo = store.runtime();
+    let redo = undo.clone();
+    rsx! {
+        header { class: "workspace-panel-header",
+            LibraryButton {}
+            div { class: "workspace-project-selector display-font",
+                ProjectHeaderMenu {
+                    project_name,
+                    on_undo: move |_| { let _ = undo.undo(); },
+                    on_redo: move |_| { let _ = redo.redo(); },
+                    on_export: move |_| store.toggle_export(),
+                    on_settings: move |_| settings_open.set(true),
+                }
+            }
+            div { class: "workspace-theme-control", ThemePicker { open: settings_open } }
+        }
+    }
+}
+
+#[component]
 pub(super) fn LibraryNavigation(has_project: bool) -> Element {
     let store = use_app_store();
     let mut library = use_context::<ProjectBrowserState>().0;
     rsx! {
-        header { class: "workspace-task-navigation",
+        div { class: "library-topbar",
             if has_project {
-                Button { variant: ButtonVariant::Ghost, onclick: move |_| {
-                    if *store.workspace.peek() == Workspace::Export {
-                        store.toggle_export();
+                Button {
+                    class: "library-crumb",
+                    variant: ButtonVariant::Ghost,
+                    onclick: move |_| {
+                        if *store.workspace.peek() == Workspace::Export {
+                            store.toggle_export();
+                        }
+                        library.set(false);
+                    },
+                    svg {
+                        class: "size-[15px] fill-none stroke-current",
+                        "aria-hidden": "true",
+                        view_box: "0 0 24 24",
+                        stroke_width: "1.7",
+                        stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        path { d: "M19 12H5M12 19l-7-7 7-7" }
                     }
-                    library.set(false);
-                }, "Return to editor" }
+                    "Back to workbench"
+                }
+            } else {
+                span {}
+                div { class: "workspace-theme-control", ThemePicker {} }
             }
-            div { class: "workspace-theme-control", ThemePicker {} }
         }
     }
 }
