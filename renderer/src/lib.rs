@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 mod assets;
+#[cfg(any(target_arch = "wasm32", test))]
+mod contact_shadow;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod geometry;
 mod math;

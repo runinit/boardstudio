@@ -19,7 +19,7 @@ impl Renderer {
                     old.pose = Mat4::identity();
                     old
                 } else {
-                    self.upload(item)
+                    self.upload(item, fingerprint)
                 }
             })
             .collect();
@@ -27,6 +27,7 @@ impl Renderer {
         self.board_base = items.board_base;
         self.transient_board = None;
         self.transient_board_fingerprint = None;
+        self.live_preview_active = false;
         if let Some((center, radius)) = items.bounds {
             self.bounds_center = center;
             self.bounds_radius = radius.max(0.1);
@@ -48,18 +49,11 @@ impl Renderer {
     /// stay as-is; batched print layers have no per-part identity, so they refresh
     /// on the next accepted scene while models and keycaps follow a drag live.
     pub(super) fn scene_objects(&self) -> impl Iterator<Item = &RenderObject> {
-        let transient = self.transient_board.as_deref();
-        self.objects
-            .iter()
-            .filter(move |o| {
-                transient.is_none()
-                    || !(is_board_body(&o.id, &o.groups) || is_print_layer(&o.groups))
-            })
-            .chain(transient.into_iter().flatten())
+        displayed_objects(&self.objects, self.transient_board.as_deref())
     }
 
     pub(super) fn visible_objects(&self) -> impl Iterator<Item = &RenderObject> {
-        self.scene_objects().filter(|o| o.visible)
+        visible_scene_objects(&self.objects, self.transient_board.as_deref())
     }
 
     /// Set each scene object's live pose (`None` returns it to the accepted
@@ -80,6 +74,7 @@ impl Renderer {
         self.set_object_poses(|_| None);
         self.transient_board = None;
         self.transient_board_fingerprint = None;
+        self.live_preview_active = false;
     }
 
     /// Re-tessellate the board body and selection stroke for a live outline,
@@ -94,6 +89,7 @@ impl Renderer {
             return Ok(());
         };
         let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.state.theme.hash(&mut hash);
         outline.keep_holes.hash(&mut hash);
         for contour in &outline.contours {
             contour.hole.hash(&mut hash);
@@ -140,9 +136,15 @@ impl Renderer {
         push_data(
             &mut built,
             "pcb",
-            board_body_mesh(&contour_refs, base.thickness, base.pcb_transform)?,
+            board_body_mesh(
+                &contour_refs,
+                base.thickness,
+                base.pcb_transform,
+                &base.board_style,
+                &self.state.theme,
+            )?,
             BOARD_BODY_COLOR,
-            0.82,
+            0.78,
             0.0,
         );
         for stroke in board_selection_meshes(&contours, base.thickness, base.pcb_transform)? {
@@ -150,7 +152,7 @@ impl Renderer {
                 &mut built,
                 "pcb-selection",
                 stroke,
-                BOARD_SELECTION_COLOR,
+                board_selection_color(&self.state.theme),
                 0.45,
                 0.15,
             );
@@ -162,7 +164,8 @@ impl Renderer {
             .map(|mut object| {
                 object.groups.push("PCB".into());
                 object.explode = explode;
-                self.upload(object)
+                let fingerprint = mesh_fingerprint(&object);
+                self.upload(object, fingerprint)
             })
             .collect::<Vec<_>>();
         for item in &mut objects {
@@ -200,6 +203,16 @@ impl Renderer {
         )
     }
     pub(super) fn apply_state(&mut self) {
+        let dark = self.state.theme == "dark";
+        self.ambient.intensity = if dark { 0.28 } else { 0.36 };
+        self.light.intensity = if dark { 1.95 } else { 2.35 };
+        self.fill.intensity = if dark { 0.48 } else { 0.58 };
+        self.rim.intensity = if dark { 0.58 } else { 0.45 };
+        self.ground.apply_theme(
+            &self.state.theme,
+            &self.state.view,
+            self.state.explode_amount,
+        );
         for item in self
             .objects
             .iter_mut()
@@ -226,6 +239,47 @@ impl Renderer {
             .chain(self.transient_board.iter_mut().flatten())
         {
             apply_object_state(item, &self.state, &self.focused_ids, clip);
+        }
+        self.update_shadows();
+    }
+
+    pub(super) fn update_shadows(&mut self) {
+        // The light's depth material has no section clip, so it would include
+        // geometry removed by the section plane.
+        let shadows_visible = !self.live_preview_active
+            && self.state.view != "section"
+            && self.state.mode != "wireframe";
+        self.ground.set_shadow_visible(shadows_visible);
+        if self.live_preview_active {
+            self.light.clear_shadow_map();
+            self.directional_shadow_key = None;
+            return;
+        }
+
+        let casters =
+            visible_scene_objects(&self.objects, self.transient_board.as_deref()).filter(|o| {
+                !o.triangles.is_empty()
+                    && o.id != "pcb-selection"
+                    && !is_print_layer(&o.groups)
+                    && !is_keycap_legend_id(&o.id)
+            });
+        let ground_key = caster_fingerprint(casters.clone());
+        self.ground.rebuild(casters.clone(), ground_key);
+
+        let key = (shadows_visible && casters.clone().next().is_some()).then(|| {
+            let direction: [f32; 3] = self.light.direction.into();
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            (ground_key, direction.map(f32::to_bits)).hash(&mut hash);
+            hash.finish()
+        });
+        if key != self.directional_shadow_key {
+            self.directional_shadow_key = key;
+            self.light.clear_shadow_map();
+            if key.is_some() {
+                let _ = self
+                    .light
+                    .generate_shadow_map(2048, casters.map(|o| &o.object.geometry));
+            }
         }
     }
     pub(super) fn ray(&self, x: f32, y: f32) -> (Vec3, Vec3) {
@@ -258,8 +312,6 @@ impl Renderer {
         let extent = radius * 1.5 + (self.target - self.bounds_center).magnitude();
         let near = (self.distance - extent).max(radius * 0.001).max(0.01);
         let far = (self.distance + extent).max(near + radius);
-        self.light.direction = (-direction + Vec3::new(-0.5, 0.2, -0.7)).normalize();
-        self.fill.direction = (-direction + Vec3::new(0.8, -0.6, 0.1)).normalize();
         self.camera = Camera::new_perspective(
             Viewport::new_at_origo(self.width, self.height),
             self.target + direction * self.distance,
@@ -285,8 +337,7 @@ impl Renderer {
         material
     }
 
-    pub(super) fn upload(&self, item: SceneObject) -> RenderObject {
-        let fingerprint = mesh_fingerprint(&item);
+    pub(super) fn upload(&self, item: SceneObject, fingerprint: MeshFingerprint) -> RenderObject {
         let triangles = item
             .indices
             .as_chunks::<3>()
@@ -302,9 +353,10 @@ impl Renderer {
             .collect();
         // Feature edges are skipped only where no display mode can show them:
         // CAD `lines` already outline the object in every mode, and the
-        // Copper/Mask/Silkscreen print layers never join the wireframe/hybrid edge
-        // pass. Every other mesh, however dense, keeps outlines in wireframe/hybrid.
-        let skip_feature_edges = !item.lines.is_empty() || is_print_layer(&item.groups);
+        // Copper/Mask/Silkscreen and procedural keycap ink have no feature outlines.
+        let skip_feature_edges = !item.lines.is_empty()
+            || is_print_layer(&item.groups)
+            || is_procedural_legend_id(&item.id);
         let edge_data = item.edges.unwrap_or_else(|| {
             if skip_feature_edges {
                 MeshData::default()
@@ -417,6 +469,35 @@ impl Renderer {
     }
 }
 
+fn displayed_objects<'a>(
+    objects: &'a [RenderObject],
+    transient: Option<&'a [RenderObject]>,
+) -> impl Iterator<Item = &'a RenderObject> + Clone {
+    objects
+        .iter()
+        .filter(move |o| {
+            transient.is_none() || !(is_board_body(&o.id, &o.groups) || is_print_layer(&o.groups))
+        })
+        .chain(transient.into_iter().flatten())
+}
+
+fn visible_scene_objects<'a>(
+    objects: &'a [RenderObject],
+    transient: Option<&'a [RenderObject]>,
+) -> impl Iterator<Item = &'a RenderObject> + Clone {
+    displayed_objects(objects, transient).filter(|o| o.visible)
+}
+
+fn caster_fingerprint<'a>(casters: impl Iterator<Item = &'a RenderObject>) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    for caster in casters {
+        caster.fingerprint.geometry.hash(&mut hash);
+        let transform: [[f32; 4]; 4] = caster.object.geometry.transformation().into();
+        transform.map(|col| col.map(f32::to_bits)).hash(&mut hash);
+    }
+    hash.finish()
+}
+
 /// Place `item` at its exploded-view offset times its live pose.
 fn sync_transform(item: &mut RenderObject, state: &DisplayState) {
     let transform = Mat4::from_translation(Vec3::new(
@@ -492,15 +573,26 @@ fn apply_object_state(
     sync_transform(item, state);
     item.object.material.section = clip;
     item.edges.material.section = clip;
-    item.object.material.depth_only = state.mode == "wireframe";
+    item.object.material.depth_only =
+        state.mode == "wireframe" && !is_procedural_legend_id(&item.id);
     let selected =
         viewer_selected || item.id == state.selected_layer || focused_ids.contains(&item.id);
     let line_emissive = if selected {
-        Srgba::new(255, 186, 58, 255)
-    } else if state.mode == "wireframe" && state.theme == "dark" {
-        Srgba::new(180, 205, 215, 255)
+        if state.theme == "dark" {
+            Srgba::new(154, 173, 255, 255)
+        } else {
+            Srgba::new(56, 88, 214, 255)
+        }
+    } else if state.mode == "wireframe" {
+        if state.theme == "dark" {
+            Srgba::new(180, 205, 215, 255)
+        } else {
+            Srgba::new(48, 62, 76, 255)
+        }
+    } else if state.theme == "dark" {
+        Srgba::new(72, 82, 98, 255)
     } else {
-        Srgba::new(30, 42, 48, 255)
+        Srgba::new(136, 150, 166, 255)
     };
     item.edges.material.physical.albedo = Srgba::BLACK;
     item.edges.material.physical.emissive = line_emissive;
@@ -514,15 +606,17 @@ fn apply_object_state(
     }
 }
 
-/// Blend `base` 40% toward the selection accent: amber on light themes, a
-/// brighter gold on dark ones so the tint reads against both canvas backgrounds.
+/// Blend `base` toward the 2D workbench blue selection accent (`--primary` /
+/// `--geometry-key`: `#3858D6` light, `#9AADFF` dark) so selected parts read
+/// crisply against both light and dark studio backgrounds.
 fn selection_tint(base: Srgba, theme: &str) -> Srgba {
-    let accent: [u8; 3] = if theme == "dark" {
-        [255, 200, 92]
+    let (accent, weight): ([u8; 3], f32) = if theme == "dark" {
+        ([154, 173, 255], 0.36)
     } else {
-        [222, 140, 16]
+        ([76, 110, 238], 0.30)
     };
-    let mix = |from: u8, to: u8| (f32::from(from) * 0.6 + f32::from(to) * 0.4).round() as u8;
+    let keep = 1.0 - weight;
+    let mix = |from: u8, to: u8| (f32::from(from) * keep + f32::from(to) * weight).round() as u8;
     Srgba::new(
         mix(base.r, accent[0]),
         mix(base.g, accent[1]),

@@ -227,7 +227,7 @@ fn retained_pick_part(document: &ProjectDoc, board_id: &str, reference: &str) ->
 
 /// Renderer object IDs that show a selected Part: its housing or delivered model
 /// (Layout names delivered models after their exact Part, so mirrored halves that
-/// share a `reference` highlight independently) and its CAD keycap and legend.
+/// share a `reference` highlight independently) and its keycap and legend.
 fn selection_highlight_ids(part_ids: &[String]) -> Vec<String> {
     part_ids
         .iter()
@@ -237,6 +237,7 @@ fn selection_highlight_ids(part_ids: &[String]) -> Vec<String> {
                 format!("keycap:{id}"),
                 format!("keycap-legend:{id}"),
                 format!("{}{id}", super::geometry::PROCEDURAL_KEYCAP_PREFIX),
+                format!("{}{id}", super::geometry::PROCEDURAL_LEGEND_PREFIX),
             ]
         })
         .collect()
@@ -763,6 +764,7 @@ pub fn AssemblyViewer3d(
                 source,
                 keycaps_preview,
                 model_rows,
+                selected_layer: String::new(),
                 live_preview,
                 display: display(),
                 selected_ids,

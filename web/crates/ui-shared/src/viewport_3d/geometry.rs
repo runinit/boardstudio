@@ -9,6 +9,16 @@ use std::{
     rc::Rc,
 };
 
+mod glyph;
+mod keycap;
+mod legend;
+
+use keycap::{
+    procedural_keycap_color, procedural_keycap_shape, push_keycap_mesh, push_tapered_prism,
+};
+use legend::{keycap_legend_mesh, legend_color};
+pub(super) use legend::{legacy_key_bindings, procedural_legend};
+
 pub(super) fn board_packet(
     revision: u64,
     thickness: f64,
@@ -193,6 +203,7 @@ pub fn enabled_board_reference<'a>(
 }
 
 pub(super) const PROCEDURAL_KEYCAP_PREFIX: &str = "keycap-prism:";
+pub(super) const PROCEDURAL_LEGEND_PREFIX: &str = "keycap-prism-legend:";
 
 /// A procedural or retained mesh resolves picks to its exact Layout part.
 #[must_use]
@@ -203,6 +214,7 @@ pub fn procedural_part_for_pick(
 ) -> Option<String> {
     let reference = reference
         .strip_prefix(PROCEDURAL_KEYCAP_PREFIX)
+        .or_else(|| reference.strip_prefix(PROCEDURAL_LEGEND_PREFIX))
         .unwrap_or(reference);
     let board = document.boards.iter().find(|board| board.id == board_id)?;
     document
@@ -236,79 +248,42 @@ impl PrismPlacement {
             z + elevation,
         ]
     }
-}
 
-fn push_tapered_prism(
-    positions: &mut Vec<f32>,
-    normals: &mut Vec<f32>,
-    placement: PrismPlacement,
-    near: (f32, f32),
-    far: (f32, f32),
-    z_range: (f32, f32),
-) {
-    // `near` sits at `z_range.0` (the board face). Back-side parts grow toward -Z,
-    // so order the faces by Z to keep the quad winding outward under `Cull::Back`.
-    let (bottom, top, (z0, z1)) = if z_range.0 <= z_range.1 {
-        (near, far, z_range)
-    } else {
-        (far, near, (z_range.1, z_range.0))
-    };
-    let (bw, bd) = (bottom.0 * 0.5, bottom.1 * 0.5);
-    let (tw, td) = (top.0 * 0.5, top.1 * 0.5);
-    let xform = |lx: f32, ly: f32, z: f32| placement.apply(lx, ly, z);
-    let c = [
-        xform(-bw, -bd, z0),
-        xform(bw, -bd, z0),
-        xform(bw, bd, z0),
-        xform(-bw, bd, z0),
-        xform(-tw, -td, z1),
-        xform(tw, -td, z1),
-        xform(tw, td, z1),
-        xform(-tw, td, z1),
-    ];
-    let quads = [
-        [3, 2, 1, 0], // bottom
-        [4, 5, 6, 7], // top
-        [0, 1, 5, 4], // front (-y)
-        [1, 2, 6, 5], // right (+x)
-        [2, 3, 7, 6], // back (+y)
-        [3, 0, 4, 7], // left (-x)
-    ];
-    for [i0, i1, i2, i3] in quads {
-        let (p0, p1, p2, p3) = (c[i0], c[i1], c[i2], c[i3]);
-        let ax = p1[0] - p0[0];
-        let ay = p1[1] - p0[1];
-        let az = p1[2] - p0[2];
-        let bx = p2[0] - p0[0];
-        let by = p2[1] - p0[1];
-        let bz = p2[2] - p0[2];
-        let nx = ay * bz - az * by;
-        let ny = az * bx - ax * bz;
-        let nz = ax * by - ay * bx;
-        let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
-        let n = [nx / len, ny / len, nz / len];
-        for p in [p0, p1, p2, p0, p2, p3] {
-            positions.extend_from_slice(&p);
-            normals.extend_from_slice(&n);
-        }
+    /// Transform a local-space direction (e.g. a smooth surface normal) by the
+    /// same Z rotations as `apply`.
+    pub(super) fn apply_normal(self, nx: f32, ny: f32, nz: f32) -> [f32; 3] {
+        let (sin, cos) = (self.rotation_deg as f32).to_radians().sin_cos();
+        let x = nx * cos - ny * sin;
+        let y = nx * sin + ny * cos;
+        let Some((_, rotation, _)) = self.reference else {
+            return [x, y, nz];
+        };
+        let (sin, cos) = (rotation as f32).to_radians().sin_cos();
+        [x * cos - y * sin, x * sin + y * cos, nz]
     }
 }
 
-/// Canonical PCB-preview model albedo (`renderer` loaded-model colour
-/// `[0.70, 0.73, 0.77]`, theme-independent), so the in-place upgrade from
-/// procedural prisms to vendor models does not flash a different palette.
-const CANONICAL_MODEL_COLOR: &str = "#b3bac4";
+/// Subtle neutral slate for switch housings and non-keycap component placeholders.
+fn procedural_housing_color(theme: &str) -> &'static str {
+    if theme == "dark" {
+        "#606b7a"
+    } else {
+        "#8c98a8"
+    }
+}
 
 /// Build procedural 3D bodies/keycaps for visible parts on `board_id`, skipping
 /// component housings whose `part.id` already has a delivered 3D model (keyed by
 /// Part, never by the `reference` mirrored halves share) and switch keycaps whose
 /// `part.id` already has a generated CAD keycap.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn procedural_layout_bodies_filtered(
     document: &ProjectDoc,
     scene_transforms: Option<&[Transform]>,
     transient: bool,
     board_id: &str,
     thickness: f64,
+    theme: &str,
     skip_component_part_ids: &BTreeSet<&str>,
     skip_keycap_part_ids: &BTreeSet<&str>,
 ) -> Vec<SceneMeshEntry> {
@@ -331,12 +306,17 @@ pub(super) fn procedural_layout_bodies_filtered(
         )
     });
     let board_top = thickness as f32;
+    let housing_color = procedural_housing_color(theme);
+    let default_keycap_color = procedural_keycap_color(theme);
+    let keycap_config = document.keycaps.as_ref();
+    let board_keycap_settings = keycap_config.and_then(|config| config.boards.get(board_id));
     let entry = |part: &boardstudio_model::model::Part,
+                 color: &str,
                  (positions, normals): (Vec<f32>, Vec<f32>)| {
         SceneMeshEntry {
             id: part.id.clone(),
             name: Some(part.reference.clone()),
-            color: Some(CANONICAL_MODEL_COLOR.to_owned()),
+            color: Some(color.to_owned()),
             positions: Rc::from(positions),
             normals: Rc::from(normals),
             colors: None,
@@ -372,9 +352,34 @@ pub(super) fn procedural_layout_bodies_filtered(
             board_top
         };
         if definition.kind == PartKind::Switch {
+            let matrix = document.matrices.iter().find(|m| {
+                m.part_ids.contains(&part.id) || part.id.contains(&format!("matrix/{}/", m.id))
+            });
+            let matrix_settings =
+                keycap_config.and_then(|config| matrix.and_then(|m| config.matrices.get(&m.id)));
+            let key_settings = keycap_config.and_then(|config| config.keys.get(&part.id));
+            let profile = key_settings
+                .and_then(|s| s.profile)
+                .or_else(|| matrix_settings.and_then(|s| s.profile));
+            let row_index = part
+                .id
+                .split('/')
+                .find_map(|s| {
+                    s.strip_prefix('r')
+                        .and_then(|s| s.split('c').next())
+                        .and_then(|s| s.parse::<u32>().ok())
+                })
+                .unwrap_or(0)
+                .min(4) as u8;
+            let first_row = matrix_settings.map_or(1, |s| s.first_row);
+            let row = key_settings
+                .and_then(|s| s.row)
+                .unwrap_or_else(|| first_row.saturating_add(row_index).min(5));
+            let shape = procedural_keycap_shape(profile, row);
             if !skip_component_part_ids.contains(part.id.as_str()) {
                 entries.push(entry(
                     part,
+                    housing_color,
                     prism(
                         placement,
                         (
@@ -382,28 +387,52 @@ pub(super) fn procedural_layout_bodies_filtered(
                             boardstudio_model::courtyard::SWITCH_BODY_MM as f32,
                         ),
                         (13.2, 13.2),
-                        (z_base, z_base + dir * 3.2),
+                        (z_base, z_base + dir * shape.base_lift),
                     ),
                 ));
             }
             if !skip_keycap_part_ids.contains(part.id.as_str()) {
-                let cap = part
-                    .keycap
+                let cap = key_settings
+                    .and_then(|s| s.units)
+                    .map(|units| Vec2 {
+                        x: units.x * 19.05 - 0.85,
+                        y: units.y * 19.05 - 0.85,
+                    })
+                    .or(part.keycap)
                     .or(definition.keycap)
                     .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
                 let bw = (cap.x as f32 - 0.9).max(6.0);
                 let bd = (cap.y as f32 - 0.9).max(6.0);
-                let mut cap = entry(
-                    part,
-                    prism(
-                        placement,
-                        (bw, bd),
-                        ((bw - 3.6).max(4.0), (bd - 3.6).max(4.0)),
-                        (z_base + dir * 3.2, z_base + dir * 9.0),
+                let cap_color = key_settings
+                    .and_then(|s| s.color.as_deref())
+                    .or(board_keycap_settings.map(|s| s.color.as_str()))
+                    .unwrap_or(default_keycap_color);
+                let mut mesh = (Vec::with_capacity(324), Vec::with_capacity(324));
+                let top = push_keycap_mesh(
+                    &mut mesh.0,
+                    &mut mesh.1,
+                    placement,
+                    (bw, bd),
+                    (
+                        z_base + dir * shape.base_lift,
+                        z_base + dir * (shape.base_lift + shape.height),
                     ),
+                    shape,
                 );
+                let mut cap = entry(part, cap_color, mesh);
                 cap.id = format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id);
                 entries.push(cap);
+                if let Some(legend) = procedural_legend(document, board_id, &part.id, key_settings)
+                {
+                    let ink = legend_color(
+                        board_keycap_settings.map(|s| s.legend_color.as_str()),
+                        cap_color,
+                    );
+                    let mut marking =
+                        entry(part, ink, keycap_legend_mesh(&legend, &top, placement));
+                    marking.id = format!("{PROCEDURAL_LEGEND_PREFIX}{}", part.id);
+                    entries.push(marking);
+                }
             }
         } else if !skip_component_part_ids.contains(part.id.as_str())
             && definition.kind != PartKind::Utility
@@ -455,6 +484,7 @@ pub(super) fn procedural_layout_bodies_filtered(
             };
             entries.push(entry(
                 part,
+                housing_color,
                 prism(
                     placement,
                     (w, d),
@@ -469,7 +499,10 @@ pub(super) fn procedural_layout_bodies_filtered(
 
 #[cfg(test)]
 mod tests {
+    use super::legend::LEGEND_LIFT_MM;
     use super::*;
+    use boardstudio_model::model::{KeyBinding, KeycapKeySettings, KeycapProfile};
+    use std::borrow::Cow;
 
     #[test]
     fn imported_board_preserves_contours_and_reference_transform() {
@@ -736,6 +769,7 @@ mod tests {
             false,
             "board-1",
             1.6,
+            "light",
             &none,
             &none,
         );
@@ -743,9 +777,19 @@ mod tests {
         assert_eq!(bodies[0].id, "sw1");
         assert_eq!(bodies[1].id, "keycap-prism:sw1");
         assert_eq!(bodies[2].id, "u1");
+        assert_eq!(bodies[0].positions.len(), 108);
+        assert_eq!(bodies[2].positions.len(), 108);
+        let top_z = |body: &SceneMeshEntry| {
+            body.positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| p[2])
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        assert!(top_z(&bodies[1]) > top_z(&bodies[0]));
         for entry in &bodies {
-            assert_eq!(entry.positions.len(), 108);
-            assert_eq!(entry.normals.len(), 108);
+            assert_eq!(entry.normals.len(), entry.positions.len());
             assert!(entry.positions.iter().all(|v| v.is_finite()));
         }
     }
@@ -770,6 +814,7 @@ mod tests {
             false,
             "board-1",
             1.6,
+            "light",
             &BTreeSet::from(["u1"]),
             &BTreeSet::new(),
         );
@@ -790,8 +835,9 @@ mod tests {
                 .part("sw1", 4.0, -3.0)
                 .with(|doc| doc.parts[0].side = side.clone())
                 .build();
-            let bodies =
-                procedural_layout_bodies_filtered(&doc, None, false, "board-1", 1.6, &none, &none);
+            let bodies = procedural_layout_bodies_filtered(
+                &doc, None, false, "board-1", 1.6, "light", &none, &none,
+            );
             assert_eq!(bodies.len(), 2);
             for body in &bodies {
                 let points = body.positions.as_chunks::<3>().0;
@@ -855,8 +901,9 @@ mod tests {
             .with(|doc| doc.board_references.push(reference.clone()))
             .build();
         assert_eq!(enabled_board_reference(&doc, "board-1"), Some(&reference));
-        let bodies =
-            procedural_layout_bodies_filtered(&doc, None, false, "board-1", 1.6, &none, &none);
+        let bodies = procedural_layout_bodies_filtered(
+            &doc, None, false, "board-1", 1.6, "light", &none, &none,
+        );
         let points = bodies[0].positions.as_chunks::<3>().0;
         let centre = points.iter().fold([0.0_f32; 3], |acc, p| {
             [acc[0] + p[0], acc[1] + p[1], acc[2] + p[2]]
@@ -897,8 +944,10 @@ mod tests {
         let keycap_ready = BTreeSet::from(["sw1"]);
 
         assert_eq!(
-            procedural_layout_bodies_filtered(&doc, None, false, "board-1", 1.6, &empty, &empty)
-                .len(),
+            procedural_layout_bodies_filtered(
+                &doc, None, false, "board-1", 1.6, "light", &empty, &empty
+            )
+            .len(),
             2,
             "missing model + missing CAD keycap -> housing and keycap"
         );
@@ -909,6 +958,7 @@ mod tests {
                 false,
                 "board-1",
                 1.6,
+                "light",
                 &model_delivered,
                 &empty
             )
@@ -923,6 +973,7 @@ mod tests {
                 false,
                 "board-1",
                 1.6,
+                "light",
                 &model_delivered,
                 &keycap_ready,
             )
@@ -986,8 +1037,9 @@ mod tests {
             })
             .build();
         let none = BTreeSet::new();
-        let bodies =
-            procedural_layout_bodies_filtered(&doc, None, false, "board-1", 1.6, &none, &none);
+        let bodies = procedural_layout_bodies_filtered(
+            &doc, None, false, "board-1", 1.6, "light", &none, &none,
+        );
         assert_eq!(
             bodies
                 .iter()
@@ -1039,8 +1091,9 @@ mod tests {
                 })
                 .build();
             let none = BTreeSet::new();
-            let bodies =
-                procedural_layout_bodies_filtered(&doc, None, false, "board-1", 1.6, &none, &none);
+            let bodies = procedural_layout_bodies_filtered(
+                &doc, None, false, "board-1", 1.6, "light", &none, &none,
+            );
             assert_eq!(bodies.len(), 1, "{side:?}");
             let (mut min_x, mut max_x, mut min_y, mut max_y) = (
                 f32::INFINITY,
@@ -1065,5 +1118,382 @@ mod tests {
                 "{center:?} != {expected:?} on {side:?}"
             );
         }
+    }
+
+    #[test]
+    fn procedural_legend_prefers_override_then_base_layer_then_board_binding() {
+        use boardstudio_model::model::{
+            ElectricalBoardConfiguration, HardwareConfiguration, KeymapConfiguration, KeymapLayer,
+        };
+        use boardstudio_web_runtime::test_support::TestDoc;
+
+        let mut doc = TestDoc::new("legends")
+            .with(|doc| {
+                doc.hardware = Some(HardwareConfiguration {
+                    boards: vec![ElectricalBoardConfiguration {
+                        board_id: "board".into(),
+                        key_bindings: BTreeMap::from([("sw".into(), "&kp N5".into())]),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+            })
+            .build();
+        let label = |doc: &ProjectDoc, key: Option<&KeycapKeySettings>| {
+            procedural_legend(doc, "board", "sw", key).map(Cow::into_owned)
+        };
+        assert_eq!(label(&doc, None).as_deref(), Some("5"));
+        let mut map = KeymapConfiguration::default();
+        for id in ["lower", "raise", "media"] {
+            map.layers.push(KeymapLayer {
+                id: id.into(),
+                name: id.into(),
+                bindings: BTreeMap::from([("sw".into(), KeyBinding::None)]),
+                sensors: BTreeMap::new(),
+            });
+        }
+        for (binding, expected) in [
+            (
+                KeyBinding::KeyPress {
+                    keycode: "Q".into(),
+                },
+                Some("Q"),
+            ),
+            (
+                KeyBinding::KeyPress {
+                    keycode: "BSLH".into(),
+                },
+                Some("\\"),
+            ),
+            (
+                KeyBinding::StickyKey {
+                    keycode: "RSHFT".into(),
+                },
+                Some("SHFT"),
+            ),
+            (
+                KeyBinding::LayerTap {
+                    layer_id: "lower".into(),
+                    tap: "ENTER".into(),
+                },
+                Some("ENT"),
+            ),
+            (
+                KeyBinding::ModTap {
+                    hold: "LCTRL".into(),
+                    tap: "LEFT".into(),
+                },
+                Some("←"),
+            ),
+            (
+                KeyBinding::MomentaryLayer {
+                    layer_id: "lower".into(),
+                },
+                Some("LWR"),
+            ),
+            (
+                KeyBinding::MomentaryLayer {
+                    layer_id: "raise".into(),
+                },
+                Some("RSE"),
+            ),
+            (
+                KeyBinding::MomentaryLayer {
+                    layer_id: "media".into(),
+                },
+                Some("MO3"),
+            ),
+            (KeyBinding::None, None),
+            (KeyBinding::Transparent, None),
+        ] {
+            map.layers[0].bindings.insert("sw".into(), binding);
+            doc.keymap = Some(map.clone());
+            assert_eq!(label(&doc, None).as_deref(), expected);
+            let override_key = |legend: &str| KeycapKeySettings {
+                legend: Some(legend.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                label(&doc, Some(&override_key("HOME"))).as_deref(),
+                Some("HOME")
+            );
+            assert_eq!(label(&doc, Some(&override_key(""))), None);
+        }
+    }
+
+    #[test]
+    fn cylindrical_keycap_bevel_and_roof_share_closed_edges() {
+        let placement = PrismPlacement {
+            center: Vec2 { x: 15.0, y: -4.0 },
+            rotation_deg: 37.0,
+            reference: None,
+        };
+        for profile in [
+            KeycapProfile::Cherry,
+            KeycapProfile::Oem,
+            KeycapProfile::Dcs,
+        ] {
+            let shape = procedural_keycap_shape(Some(profile), 1);
+            for dir in [1.0, -1.0] {
+                let mut positions = Vec::new();
+                push_keycap_mesh(
+                    &mut positions,
+                    &mut Vec::new(),
+                    placement,
+                    (17.0, 17.0),
+                    (0.0, dir * shape.height),
+                    shape,
+                );
+                let mut edges = BTreeMap::<_, (usize, i32)>::new();
+                for triangle in positions.as_chunks::<3>().0.as_chunks::<3>().0 {
+                    let [a, b, c] = triangle.map(|p| p.map(f32::to_bits));
+                    for (start, end) in [(a, b), (b, c), (c, a)] {
+                        assert_ne!(start, end);
+                        let (edge, winding) = if start < end {
+                            ([start, end], 1)
+                        } else {
+                            ([end, start], -1)
+                        };
+                        let (count, orientation) = edges.entry(edge).or_default();
+                        *count += 1;
+                        *orientation += winding;
+                    }
+                }
+                for (edge, counts) in edges {
+                    assert_eq!(counts, (2, 0), "{profile:?}, dir={dir}, edge={edge:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sculpted_keycap_surface_follows_cad_tilt_dish_axis_and_side() {
+        let placement = PrismPlacement {
+            center: Vec2::default(),
+            rotation_deg: 0.0,
+            reference: None,
+        };
+        for profile in [KeycapProfile::Cherry, KeycapProfile::Sa] {
+            let shape = procedural_keycap_shape(Some(profile), 5);
+            for dir in [1.0, -1.0] {
+                let top = push_keycap_mesh(
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    placement,
+                    (17.0, 17.0),
+                    (0.0, dir * shape.height),
+                    shape,
+                );
+                // CAD uses height + local Y * tan(tilt) - sag, then rotates
+                // the back cap around X. Compare both surfaces in board XY.
+                let tilt = shape.tilt_deg.to_radians().tan();
+                let tilt_across_rim = top.height(0.0, 1.0) - top.height(0.0, -1.0);
+                assert!((tilt_across_rim - 2.0 * top.half_depth * tilt).abs() < 1e-5);
+                let center = top.height(0.0, 0.0);
+                assert!(
+                    ((top.height(0.0, 1.0) - center) * dir
+                        - top.half_depth * tilt * dir
+                        - shape.dish_depth)
+                        .abs()
+                        < 1e-5
+                );
+                if profile == KeycapProfile::Cherry {
+                    assert_eq!(top.height(0.7, 0.0), center);
+                }
+
+                let (u, v, step) = (0.25, 0.45, 0.01);
+                let (_, normal) = top.vertex(placement, u, v, top.height(u, v));
+                let dx = (top.height(u + step, v) - top.height(u - step, v))
+                    / (2.0 * step * top.half_width);
+                let dy = (top.height(u, v + step) - top.height(u, v - step))
+                    / (2.0 * step * top.half_depth);
+                assert!(normal[2] * dir > 0.0);
+                assert!((normal[0] / normal[2] + dx).abs() < 1e-4);
+                assert!((normal[1] / normal[2] + dy).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn procedural_legends_follow_rendered_dishes_and_yield_to_cad() {
+        use boardstudio_model::model::{KeycapBoardSettings, KeycapConfiguration, Pose2};
+        use boardstudio_web_runtime::test_support::TestDoc;
+
+        // Recover the rendered height beneath each ink triangle using the
+        // actual cap triangles, independent of the legend's surface sampler.
+        let height_at = |tri: &[[f32; 3]; 3], p: [f32; 3]| {
+            let [a, b, c] = *tri;
+            let (ux, uy) = (b[0] - a[0], b[1] - a[1]);
+            let (vx, vy) = (c[0] - a[0], c[1] - a[1]);
+            let (px, py) = (p[0] - a[0], p[1] - a[1]);
+            let det = ux * vy - uy * vx;
+            let u = (px * vy - py * vx) / det;
+            let v = (ux * py - uy * px) / det;
+            (u >= -1e-5 && v >= -1e-5 && u + v <= 1.0 + 1e-5)
+                .then_some(a[2] + (b[2] - a[2]) * u + (c[2] - a[2]) * v)
+        };
+
+        for profile in [KeycapProfile::Sa, KeycapProfile::Cherry] {
+            for (side, dir, cap_color, ink) in [
+                (Side::Front, 1.0, "#f7f9fc", "#553377"),
+                (Side::Back, -1.0, "#151a20", "#453355"),
+            ] {
+                let mut doc = TestDoc::new("dished-legend")
+                    .board("board", &["sw"])
+                    .part("sw", 21.0, -3.0)
+                    .with(|doc| {
+                        doc.parts[0].side = side.clone();
+                        doc.parts[0].pose.rotation = 32.0;
+                        doc.board_references.push(BoardReference {
+                            id: "ref".into(),
+                            board_id: "board".into(),
+                            asset_id: "board-source".into(),
+                            enabled: true,
+                            elevation: 5.0,
+                            pose: Pose2 {
+                                at: Vec2 { x: 17.0, y: 9.0 },
+                                rotation: -63.0,
+                            },
+                            model_assets: BTreeMap::new(),
+                        });
+                        doc.keycaps = Some(KeycapConfiguration {
+                            boards: BTreeMap::from([(
+                                "board".into(),
+                                KeycapBoardSettings {
+                                    color: cap_color.into(),
+                                    legend_color: ink.into(),
+                                    ..Default::default()
+                                },
+                            )]),
+                            keys: BTreeMap::from([(
+                                "sw".into(),
+                                KeycapKeySettings {
+                                    legend: Some("BSPC".into()),
+                                    profile: Some(profile),
+                                    row: Some(1),
+                                    ..Default::default()
+                                },
+                            )]),
+                            ..Default::default()
+                        });
+                    })
+                    .build();
+                let bodies = |doc: &ProjectDoc, skip: &BTreeSet<&str>| {
+                    procedural_layout_bodies_filtered(
+                        doc,
+                        None,
+                        false,
+                        "board",
+                        1.6,
+                        "light",
+                        &BTreeSet::new(),
+                        skip,
+                    )
+                };
+                let entries = bodies(&doc, &BTreeSet::new());
+                let [_, cap, legend] = entries.as_slice() else {
+                    panic!("expected switch, keycap, and marking");
+                };
+                assert_eq!(legend.id, "keycap-prism-legend:sw");
+                assert_eq!(legend.color.as_deref(), Some(ink));
+                assert!(!legend.positions.is_empty());
+                assert_eq!(legend.positions.len(), legend.normals.len());
+                let cap_triangles = cap.positions.as_chunks::<3>().0.as_chunks::<3>().0;
+                for (triangle, normals) in legend
+                    .positions
+                    .as_chunks::<3>()
+                    .0
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(legend.normals.as_chunks::<3>().0.as_chunks::<3>().0)
+                {
+                    let [a, b, c] = *triangle;
+                    let signed_area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                    assert!(signed_area * dir > 0.0);
+                    for normal in normals {
+                        assert!(normal[2] * dir > 0.0);
+                        assert!((normal.iter().map(|n| n * n).sum::<f32>() - 1.0).abs() < 1e-5);
+                    }
+                    let centroid = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
+                    for point in [a, b, c, centroid] {
+                        let surface = cap_triangles
+                            .iter()
+                            .filter_map(|tri| height_at(tri, point))
+                            .max_by(|a, b| (dir * a).total_cmp(&(dir * b)))
+                            .unwrap();
+                        assert!(((point[2] - surface) * dir - LEGEND_LIFT_MM).abs() < 1e-4);
+                    }
+                }
+                assert_eq!(bodies(&doc, &BTreeSet::from(["sw"])).len(), 1);
+                // The same legend stays visible with the studio default colorway.
+                doc.keycaps.as_mut().unwrap().boards.clear();
+                assert_eq!(
+                    bodies(&doc, &BTreeSet::new())[2].color.as_deref(),
+                    Some("#2a3444")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn procedural_keycaps_follow_selected_profile_and_colorway() {
+        use boardstudio_model::model::{
+            KeycapBoardSettings, KeycapConfiguration, KeycapKeySettings,
+        };
+        use boardstudio_web_runtime::test_support::TestDoc;
+
+        let max_z = |entry: &SceneMeshEntry| {
+            entry
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| p[2])
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        let build_with = |profile: KeycapProfile, board_color: &str, key_color: Option<&str>| {
+            let doc = TestDoc::new("proc")
+                .board("board-1", &["sw1"])
+                .part("sw1", 0.0, 0.0)
+                .with(|doc| {
+                    let mut config = KeycapConfiguration::default();
+                    config.boards.insert(
+                        "board-1".into(),
+                        KeycapBoardSettings {
+                            color: board_color.into(),
+                            ..Default::default()
+                        },
+                    );
+                    config.keys.insert(
+                        "sw1".into(),
+                        KeycapKeySettings {
+                            profile: Some(profile),
+                            color: key_color.map(str::to_owned),
+                            ..Default::default()
+                        },
+                    );
+                    doc.keycaps = Some(config);
+                })
+                .build();
+            let none = BTreeSet::new();
+            procedural_layout_bodies_filtered(
+                &doc, None, false, "board-1", 1.6, "light", &none, &none,
+            )
+            .into_iter()
+            .find(|body| body.id == "keycap-prism:sw1")
+            .expect("procedural keycap")
+        };
+
+        let choc = build_with(KeycapProfile::Choc, "#397568", None);
+        let sa = build_with(KeycapProfile::Sa, "#397568", Some("#8c4a3c"));
+        assert_eq!(choc.color.as_deref(), Some("#397568"));
+        assert_eq!(sa.color.as_deref(), Some("#8c4a3c"));
+        assert!(
+            max_z(&sa) > max_z(&choc) + 5.0,
+            "SA profile ({}) should stand markedly taller than Choc ({})",
+            max_z(&sa),
+            max_z(&choc)
+        );
     }
 }

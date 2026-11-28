@@ -2,9 +2,13 @@ use boardstudio_application::CoreEngine;
 use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
     Board, ColumnLayout, EditCommand, EditOperation, EditPhase, EnvelopeOrigin, EnvelopeSource,
-    Follow, Layout, Material, Matrix, MatrixAnchor, Mirror, Operation, OutlineFeature,
-    OutlineSettings, PartDefinition, PartKind, Pose2, ProjectDoc, RowLayout, Vec2,
+    Follow, KeymapConfiguration, Layout, Material, Matrix, MatrixAnchor, Mirror, Operation,
+    OutlineFeature, OutlineSettings, PartDefinition, PartKind, Pose2, ProjectDoc, RowLayout,
+    Transform, Vec2,
 };
+mod keymaps;
+
+use keymaps::{default_macro12_keymap, default_split42_keymap, default_studio60_keymap};
 
 #[derive(Clone, Copy)]
 pub(crate) struct DemoProject {
@@ -53,7 +57,7 @@ impl DemoBuilder {
         })
     }
 
-    fn commit(&mut self, operation: EditOperation) -> Result<ProjectDoc, String> {
+    fn commit(&mut self, operation: EditOperation) -> Result<(ProjectDoc, Vec<Transform>), String> {
         let rev = self.revision;
         let committed = self.engine.commit_edit(EditCommand {
             base_revision: rev,
@@ -63,11 +67,7 @@ impl DemoBuilder {
             operation,
         })?;
         self.revision = committed.document.revision;
-        Ok(committed.document)
-    }
-
-    fn snapshot(&self) -> Result<ProjectDoc, String> {
-        self.engine.snapshot().map(|snapshot| snapshot.document)
+        Ok((committed.document, committed.scene.transforms))
     }
 }
 
@@ -150,7 +150,13 @@ fn demo_matrix(id: &str, name: Option<&str>, rows: u32, columns: u32, origin: Ve
     }
 }
 
-fn single_matrix(name: &str, rows: u32, cols: u32, origin: Vec2) -> ProjectDoc {
+fn single_matrix(
+    name: &str,
+    rows: u32,
+    cols: u32,
+    origin: Vec2,
+    keymap: fn(&ProjectDoc, &[Transform]) -> KeymapConfiguration,
+) -> ProjectDoc {
     let mut b = DemoBuilder::open(demo_shell(name)).expect("open demo");
     let mut m = demo_matrix("main", Some("Main"), rows, cols, origin);
     m.row_layout = vec![
@@ -160,12 +166,12 @@ fn single_matrix(name: &str, rows: u32, cols: u32, origin: Vec2) -> ProjectDoc {
             ..Default::default()
         },
     ];
-    b.commit(EditOperation::SetMatrix {
-        matrix: m,
-        definitions: None,
-    })
-    .expect("matrix");
-    let mut doc = b.snapshot().expect("snap");
+    let (mut doc, _) = b
+        .commit(EditOperation::SetMatrix {
+            matrix: m,
+            definitions: None,
+        })
+        .expect("matrix");
     doc.layouts.push(Layout {
         id: "layout".into(),
         name: "Main".into(),
@@ -174,11 +180,12 @@ fn single_matrix(name: &str, rows: u32, cols: u32, origin: Vec2) -> ProjectDoc {
         part_ids: vec![],
         mirror_link: None,
     });
-    let mut doc = b
+    let (mut doc, transforms) = b
         .commit(EditOperation::ReplaceDocument {
             document: Box::new(doc),
         })
         .expect("replace");
+    doc.keymap = Some(keymap(&doc, &transforms));
     doc.revision = 0;
     doc
 }
@@ -201,12 +208,12 @@ fn split42(name: &str) -> ProjectDoc {
         ..Default::default()
     };
     lm.row_layout = vec![RowLayout::default(), shift, shift];
-    b.commit(EditOperation::SetMatrix {
-        matrix: lm,
-        definitions: None,
-    })
-    .expect("left-main");
-    let mut doc = b.snapshot().expect("snap");
+    let (mut doc, _) = b
+        .commit(EditOperation::SetMatrix {
+            matrix: lm,
+            definitions: None,
+        })
+        .expect("left-main");
     doc.layouts.push(Layout {
         id: "left".into(),
         name: "Left".into(),
@@ -250,12 +257,12 @@ fn split42(name: &str) -> ProjectDoc {
         ..Default::default()
     };
     lt.column_layout = vec![ColumnLayout::default(), stag, stag];
-    b.commit(EditOperation::SetMatrix {
-        matrix: lt,
-        definitions: None,
-    })
-    .expect("left-thumb");
-    let mut doc = b.snapshot().expect("snap");
+    let (mut doc, _) = b
+        .commit(EditOperation::SetMatrix {
+            matrix: lt,
+            definitions: None,
+        })
+        .expect("left-thumb");
     doc.layouts.push(Layout {
         id: "right".into(),
         name: "Right".into(),
@@ -274,11 +281,12 @@ fn split42(name: &str) -> ProjectDoc {
         },
         overrides: vec![],
     });
-    let mut doc = b
+    let (mut doc, transforms) = b
         .commit(EditOperation::ReplaceDocument {
             document: Box::new(doc),
         })
         .expect("replace");
+    doc.keymap = Some(default_split42_keymap(&doc, &transforms));
     doc.revision = 0;
     doc
 }
@@ -294,6 +302,7 @@ impl DemoProject {
                     x: -104.775,
                     y: -38.1,
                 },
+                default_studio60_keymap,
             ),
             DemoLayout::Macro12 => single_matrix(
                 self.name,
@@ -303,6 +312,7 @@ impl DemoProject {
                     x: -28.575,
                     y: -19.05,
                 },
+                default_macro12_keymap,
             ),
             DemoLayout::Split42 => split42(self.name),
         }
@@ -311,8 +321,11 @@ impl DemoProject {
 
 #[cfg(test)]
 mod demo_rebuild_tests {
+    use super::keymaps::{kp, mo};
     use super::*;
     use boardstudio_core_kernel::document_format::CURRENT_VERSION;
+    use boardstudio_model::{matrix::member_id, mirrored_half::mirrored_part_id};
+    use std::collections::BTreeSet;
 
     fn build_demo(name: &str) -> ProjectDoc {
         DEMO_PROJECTS
@@ -329,16 +342,59 @@ mod demo_rebuild_tests {
             assert_eq!(doc.format_version, CURRENT_VERSION);
             assert_eq!((doc.boards.len(), doc.materials.len()), (1, 1));
             assert!(doc.hardware.is_none() && doc.nets.is_empty() && doc.modules.is_empty());
+            let resolved = boardstudio_core::project_document(&doc);
+            let switch_ids = resolved
+                .geometry()
+                .parts
+                .iter()
+                .filter(|part| part.definition_id == "demo-switch")
+                .map(|part| part.id.as_str())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(switch_ids.len(), expected_keys);
+            let keymap = doc.keymap.as_ref().expect("default demo keymap");
+            assert!(
+                boardstudio_model::keymap::validate(keymap).is_ok(),
+                "{name} default keymap should validate"
+            );
             assert_eq!(
-                boardstudio_core::project_document(&doc)
-                    .geometry()
-                    .parts
-                    .len(),
-                expected_keys
+                keymap.layers[0]
+                    .bindings
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>(),
+                switch_ids,
+                "{name} base layer should bind exactly the resolved switches"
             );
             for m in &doc.matrices {
                 assert_eq!((m.pitch, m.edge_gap), (DEMO_PITCH, Some(DEMO_GAP)));
             }
+        }
+    }
+
+    #[test]
+    fn split42_binds_known_switches_across_both_halves() {
+        let doc = build_demo("Split 42");
+        let right = |id: &str| mirrored_part_id(&doc, &doc.mirrored_pairs[0], id);
+        let keymap = doc.keymap.as_ref().expect("default split keymap");
+        let near_top = member_id("left-main", 0, 0);
+        let thumb_middle = member_id("left-thumb", 0, 1);
+        for (layer, id, expected) in [
+            ("base", member_id("left-main", 0, 4), kp("Q")),
+            ("base", near_top.clone(), kp("T")),
+            ("base", right(&near_top), kp("Y")),
+            ("base", right(&member_id("left-main", 0, 4)), kp("P")),
+            ("base", thumb_middle.clone(), mo("lower")),
+            ("base", right(&thumb_middle), mo("raise")),
+            ("lower", near_top.clone(), kp("N5")),
+            ("raise", right(&near_top), kp("F6")),
+        ] {
+            let layer = keymap.layers.iter().find(|l| l.id == layer).unwrap();
+            assert_eq!(
+                layer.bindings.get(&id),
+                Some(&expected),
+                "{} {id}",
+                layer.name
+            );
         }
     }
 }

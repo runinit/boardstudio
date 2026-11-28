@@ -107,6 +107,7 @@ pub(super) struct ProjectionInputs {
     pub keycaps: Option<u64>,
     pub models: Vec<(String, usize, Option<[f64; 16]>)>,
     pub theme: String,
+    pub board_style: &'static str,
 }
 
 impl ProjectionInputs {
@@ -117,6 +118,7 @@ impl ProjectionInputs {
             && self.keycaps == next.keycaps
             && self.models == next.models
             && self.theme == next.theme
+            && self.board_style == next.board_style
     }
 }
 
@@ -129,6 +131,7 @@ fn only_a_provisional_geometry_change_can_carry_a_drag() {
         keycaps: Some(3),
         models: vec![("module-model/a/0".into(), 4, None)],
         theme: "dark".into(),
+        board_style: "pcb",
     };
     let next = ProjectionInputs {
         source: 5,

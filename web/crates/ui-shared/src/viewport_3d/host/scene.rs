@@ -12,10 +12,12 @@ use std::collections::BTreeSet;
 /// Project `source` into a renderer payload. The payload is independent of the
 /// renderer sequence (`stamp_scene` stamps `revision` and `board.revision` at
 /// submit time), so a warm cached payload can be resubmitted under any identity.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn project_source(
     source: &ViewportSource,
     identity: &ViewerIdentity,
     theme: &str,
+    board_style: &'static str,
     preview: Option<&NativePreviewSnapshot>,
     model_rows: Option<&ModelDeliveryRows>,
     keycaps_preview: Option<&KeycapsCadPreview>,
@@ -28,7 +30,6 @@ pub(super) fn project_source(
     let mut layout_document = None;
     let mut layout_models = Vec::new();
     let mut reference = None;
-    let mut selected_layer = "";
     let (thickness, contours, pcb) = match source {
         ViewportSource::Case(case) => {
             if let Some(scene) = &case.scene {
@@ -78,7 +79,6 @@ pub(super) fn project_source(
                 .board_reference
                 .as_ref()
                 .filter(|reference| reference.enabled);
-            selected_layer = "pcb";
             // Placeholders are keyed by Part ID: a model delivered for one mirrored
             // half never hides the other half's placeholder.
             let delivered_parts = layout_delivered_parts(preview, model_rows);
@@ -88,6 +88,7 @@ pub(super) fn project_source(
                 false,
                 &identity.scope.board_id,
                 preview.preview.thickness,
+                theme,
                 &delivered_parts,
                 &cad_keycap_parts(keycaps_preview),
             ));
@@ -125,7 +126,6 @@ pub(super) fn project_source(
             )
         }
         ViewportSource::ProceduralLayout(procedural) => {
-            selected_layer = "pcb";
             // Same board-local -> world placement the canonical preview captures.
             reference = enabled_board_reference(&procedural.document, &identity.scope.board_id);
             bodies.extend(procedural_layout_bodies_filtered(
@@ -134,6 +134,7 @@ pub(super) fn project_source(
                 procedural.transient_preview,
                 &identity.scope.board_id,
                 procedural.thickness,
+                theme,
                 &BTreeSet::new(),
                 &cad_keycap_parts(keycaps_preview),
             ));
@@ -169,9 +170,10 @@ pub(super) fn project_source(
         "revision": 0,
         "kind": "assembly",
         "theme": theme,
+        "boardStyle": board_style,
         "view": "assembled",
         "keepCamera": true,
-        "selectedLayer": selected_layer,
+        "selectedLayer": "",
         "hidden": [],
         "board": board_packet(
             0,
@@ -234,6 +236,7 @@ impl<T> PartialEq for SameArc<T> {
 pub(super) struct WarmSceneKey {
     source: WarmSource,
     theme: String,
+    board_style: &'static str,
     /// `(generation, scope, token, revision)` of the keycap bodies appended.
     keycaps: Option<(u64, Scope, SnapshotToken, u64)>,
 }
@@ -284,6 +287,7 @@ pub(super) fn warm_scene_key(
     source: &ViewportSource,
     identity: (&Scope, SnapshotToken, u64),
     theme: &str,
+    board_style: &'static str,
     model_rows: Option<&ModelDeliveryRows>,
     keycaps_preview: Option<&KeycapsCadPreview>,
 ) -> Option<WarmSceneKey> {
@@ -326,6 +330,7 @@ pub(super) fn warm_scene_key(
     Some(WarmSceneKey {
         source,
         theme: theme.to_owned(),
+        board_style,
         keycaps,
     })
 }

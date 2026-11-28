@@ -316,7 +316,13 @@ pub fn Viewport3D(
     };
     let matching_preview = view.preview;
     let matching_model_rows = view.model_rows;
-    let inputs = view.projection_inputs(keycaps_preview.as_deref(), &theme);
+    let board_style = match view.context {
+        ViewerCanvasContext::Layout
+        | ViewerCanvasContext::Keymap
+        | ViewerCanvasContext::Keycaps => "layout",
+        _ => "pcb",
+    };
+    let inputs = view.projection_inputs(keycaps_preview.as_deref(), &theme, board_style);
     let handle_projection = case
         .and_then(|case| case.handle_source.clone())
         .filter(|accepted| {
@@ -346,6 +352,7 @@ pub fn Viewport3D(
             &source,
             view.identity,
             &theme,
+            board_style,
             matching_model_rows,
             keycaps_preview.as_deref(),
         );
@@ -355,6 +362,7 @@ pub fn Viewport3D(
                     &source,
                     &identity,
                     &theme,
+                    board_style,
                     matching_preview.map(Rc::as_ref),
                     matching_model_rows,
                     keycaps_preview.as_deref(),
@@ -645,6 +653,7 @@ impl SourceView<'_> {
         &self,
         keycaps_preview: Option<&KeycapsCadPreview>,
         theme: &str,
+        board_style: &'static str,
     ) -> ProjectionInputs {
         ProjectionInputs {
             source: self.pointer,
@@ -668,6 +677,7 @@ impl SourceView<'_> {
                 })
                 .unwrap_or_default(),
             theme: theme.to_owned(),
+            board_style,
         }
     }
 }
@@ -1508,13 +1518,21 @@ mod host_tests {
         let view = source.view(Some(&rows), Workspace::Layout).unwrap();
         let owner = ViewerOwner::default();
         let identity = owner.next(view.identity).unwrap();
-        let warm_key = warm_scene_key(&source, view.identity, "light", Some(&rows), Some(&keycaps));
+        let warm_key = warm_scene_key(
+            &source,
+            view.identity,
+            "light",
+            "layout",
+            Some(&rows),
+            Some(&keycaps),
+        );
         assert!(warm_key.is_some());
         let payload = warm_projection(warm_key.clone(), |key| {
             project_source(
                 &source,
                 &identity,
                 "light",
+                "layout",
                 None,
                 Some(&rows),
                 Some(&keycaps),
@@ -1522,12 +1540,13 @@ mod host_tests {
             )
         })
         .unwrap();
+        assert_eq!(payload.input["selectedLayer"], "");
         let projection = Rc::new(RendererSceneProjection { identity, payload });
         let cache = ProjectionCache {
             _source: source.clone(),
             _preview: None,
             _models: Some(rows.clone()),
-            inputs: view.projection_inputs(Some(&keycaps), "light"),
+            inputs: view.projection_inputs(Some(&keycaps), "light", "layout"),
             projection: projection.clone(),
         };
 
@@ -1536,7 +1555,7 @@ mod host_tests {
         let retained =
             ViewportSource::Layout(preview, Some((scope, SnapshotToken(5), revision + 1)));
         let view = retained.view(Some(&rows), Workspace::Layout).unwrap();
-        let inputs = view.projection_inputs(Some(&keycaps), "light");
+        let inputs = view.projection_inputs(Some(&keycaps), "light", "layout");
         let cached = cache.current_projection(&inputs, &owner).unwrap();
         assert!(Rc::ptr_eq(&cached, &projection));
         assert!(
@@ -1544,6 +1563,7 @@ mod host_tests {
                 &retained,
                 view.identity,
                 "light",
+                "layout",
                 Some(&rows),
                 Some(&keycaps)
             ) == warm_key
@@ -1597,7 +1617,7 @@ mod host_tests {
         };
         let base = procedural(&scope, document.clone(), scene.clone());
         let key = |source: &ViewportSource, theme, keycaps: Option<&KeycapsCadPreview>| {
-            warm_scene_key(source, identity, theme, None, keycaps)
+            warm_scene_key(source, identity, theme, "layout", None, keycaps)
         };
         let projected = std::cell::Cell::new(0);
         let fetch = |key| {

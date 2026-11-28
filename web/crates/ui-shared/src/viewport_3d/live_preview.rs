@@ -4,7 +4,10 @@
 //! canonical scene with per-object rigid overrides instead of re-projecting it,
 //! as long as [`is_pose_only_board_compatible`] still holds.
 
-use super::geometry::{PROCEDURAL_KEYCAP_PREFIX, enabled_board_reference};
+use super::geometry::{
+    PROCEDURAL_KEYCAP_PREFIX, PROCEDURAL_LEGEND_PREFIX, enabled_board_reference,
+    legacy_key_bindings, procedural_legend,
+};
 use boardstudio_model::model::{
     BoardReference, Contour, PartKind, PcbModel, Pose2, ProjectDoc, ResolvedModule, SceneDelta,
     Transform,
@@ -106,8 +109,8 @@ fn board_contours<'a>(scene: &'a SceneDelta, board_id: &str) -> Option<&'a [Cont
 
 /// Per-object rigid overrides that move the accepted canonical scene to
 /// `target_scene` (over `target_document`, resolved):
-/// - placeholders (`part.id`) and procedural keycap prisms (`keycap-prism:<part.id>`) move about their
-///   evaluated seat, through the board reference like their geometry;
+/// - placeholders (`part.id`), procedural keycaps, and their legends move about
+///   their evaluated seat, through the board reference like their geometry;
 /// - delivered models on authored boards (`part.id`) move about their canonical
 ///   `PcbModel` seat; on imported boards the asset's models stay put (they never
 ///   follow Layout parts), so a delivered part gets no override;
@@ -190,21 +193,25 @@ pub(super) fn build_live_preview_buffers(
                 push(id, rigid_2d_delta_matrix(from, to, None));
             }
         }
+        let procedural_pose = || rigid_2d_delta_matrix(from, to, baseline.board_reference);
         if switch_definitions.contains(part.definition_id.as_str())
             && !baseline
                 .keycap_body_ids
                 .contains(format!("keycap:{}", part.id).as_str())
         {
-            push(
-                format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id),
-                rigid_2d_delta_matrix(from, to, baseline.board_reference),
-            );
+            let pose = procedural_pose();
+            push(format!("{PROCEDURAL_KEYCAP_PREFIX}{}", part.id), pose);
+            let doc = baseline.document;
+            let key = doc
+                .keycaps
+                .as_ref()
+                .and_then(|keys| keys.keys.get(&part.id));
+            if procedural_legend(doc, board_id, &part.id, key).is_some() {
+                push(format!("{PROCEDURAL_LEGEND_PREFIX}{}", part.id), pose);
+            }
         }
         if !baseline.delivered_parts.contains(part.id.as_str()) {
-            push(
-                part.id.clone(),
-                rigid_2d_delta_matrix(from, to, baseline.board_reference),
-            );
+            push(part.id.clone(), procedural_pose());
         } else if baseline.board_reference.is_none() {
             let pivot = Pose2 {
                 at: model_seats
@@ -245,7 +252,8 @@ pub(super) fn build_live_preview_buffers(
 /// Whether `next` still renders `board_id` as the canonical scene captured from
 /// `prev` apart from part placement: same parts, nets, routing, thickness, board
 /// reference, mounted modules (and their resolved scenes), referenced definitions,
-/// and every board Part equal except `pose`/`anchor`. Only then may a retained
+/// matrix membership for keycap profiles, and every board Part equal except
+/// `pose`/`anchor`. Only then may a retained
 /// canonical scene, posed by live overrides, stand in for `next`.
 #[must_use]
 pub fn is_pose_only_board_compatible(
@@ -261,6 +269,18 @@ pub fn is_pose_only_board_compatible(
     let Some(b) = next.boards.iter().find(|board| board.id == board_id) else {
         return false;
     };
+    let keycap_matrix_members_changed = prev
+        .keycaps
+        .as_ref()
+        .is_some_and(|keycaps| !keycaps.matrices.is_empty())
+        && !prev
+            .matrices
+            .iter()
+            .map(|matrix| (&matrix.id, &matrix.part_ids))
+            .eq(next
+                .matrices
+                .iter()
+                .map(|matrix| (&matrix.id, &matrix.part_ids)));
     if a.part_ids != b.part_ids
         || a.net_ids != b.net_ids
         || a.traces != b.traces
@@ -268,6 +288,9 @@ pub fn is_pose_only_board_compatible(
         || a.thickness != b.thickness
         || prev.assets != next.assets
         || prev.keycaps != next.keycaps
+        || keycap_matrix_members_changed
+        || prev.keymap != next.keymap
+        || legacy_key_bindings(prev, board_id) != legacy_key_bindings(next, board_id)
         || !prev
             .nets
             .iter()
@@ -405,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn live_buffers_follow_mirrored_ids_model_seats_and_cad_keycap_bodies() {
+    fn live_buffers_follow_mirrored_ids_model_seats_and_keycap_markings() {
         let (mount, module, _) = test_module();
         let document = TestDoc::new("doc")
             .board("board", &["left/sw", "right/sw"])
@@ -416,6 +439,14 @@ mod tests {
                 for part in &mut doc.parts {
                     part.reference = "SW1".into();
                 }
+                let mut map = boardstudio_model::model::KeymapConfiguration::default();
+                map.layers[0].bindings.insert(
+                    "left/sw".into(),
+                    boardstudio_model::model::KeyBinding::KeyPress {
+                        keycode: "Q".into(),
+                    },
+                );
+                doc.keymap = Some(map);
                 doc.modules.push(mount);
             })
             .build();
@@ -503,10 +534,12 @@ mod tests {
                 panic!("expected the procedural cap to follow the switch");
             };
             let cap_id = "keycap-prism:left/sw";
+            let legend_id = "keycap-prism-legend:left/sw";
             assert_eq!(buffers.ids[0], cap_id);
+            assert_eq!(buffers.ids[1], legend_id);
             assert_eq!(
                 buffers.ids.len(),
-                if board_reference.is_some() { 1 } else { 2 }
+                if board_reference.is_some() { 2 } else { 3 }
             );
             let placement = |pose: Pose2| PrismPlacement {
                 center: pose.at,
@@ -516,7 +549,9 @@ mod tests {
             };
             let before = placement(transforms[0].pose).apply(2., -1., 8.);
             let after = placement(target.transforms[0].pose).apply(2., -1., 8.);
-            let cap_matrix = buffers.matrices.as_chunks::<16>().0[0].map(f64::from);
+            let matrices = buffers.matrices.as_chunks::<16>().0;
+            assert_eq!(matrices[0], matrices[1]);
+            let cap_matrix = matrices[1].map(f64::from);
             for (actual, expected) in transformed_module_points(&before, &cap_matrix)
                 .iter()
                 .zip(after)
@@ -524,7 +559,7 @@ mod tests {
                 assert!((actual - expected).abs() < 1e-5);
             }
             assert_eq!(
-                procedural_part_for_pick(&document, "board", cap_id).as_deref(),
+                procedural_part_for_pick(&document, "board", legend_id).as_deref(),
                 Some("left/sw")
             );
         }
@@ -541,6 +576,7 @@ mod tests {
             true,
             "board",
             1.6,
+            "light",
             &BTreeSet::new(),
             &BTreeSet::new(),
         );
@@ -549,7 +585,11 @@ mod tests {
                 .iter()
                 .map(|body| body.id.as_str())
                 .collect::<Vec<_>>(),
-            ["left/sw", "keycap-prism:left/sw"]
+            [
+                "left/sw",
+                "keycap-prism:left/sw",
+                "keycap-prism-legend:left/sw"
+            ]
         );
         let mut missing_part = document.clone();
         missing_part.boards[0].part_ids.pop();
@@ -619,7 +659,20 @@ mod tests {
         moved.parts[0].anchor = Some(PartAnchor::default());
         assert!(compatible(&moved, &current));
         type DocumentEdit = fn(&mut ProjectDoc);
-        let changes: [(&str, DocumentEdit); 15] = [
+        let changes: [(&str, DocumentEdit); 17] = [
+            ("keymap", |doc| {
+                doc.keymap = Some(boardstudio_model::model::KeymapConfiguration::default());
+            }),
+            ("hardware bindings", |doc| {
+                doc.hardware = Some(boardstudio_model::model::HardwareConfiguration {
+                    boards: vec![boardstudio_model::model::ElectricalBoardConfiguration {
+                        board_id: "board".into(),
+                        key_bindings: BTreeMap::from([("part".into(), "&kp Q".into())]),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+            }),
             ("board removal", |doc| {
                 doc.boards.clear();
             }),

@@ -1,3 +1,5 @@
+mod aa;
+mod ground;
 mod render;
 mod scene;
 mod text;
@@ -5,9 +7,11 @@ mod text;
 #[cfg(test)]
 mod live_preview_tests;
 
+use aa::SupersamplePass;
+use ground::GroundStage;
 use scene::{
-    BOARD_BODY_COLOR, BOARD_SELECTION_COLOR, BoardBaseContext, BuiltScene, board_body_mesh,
-    board_selection_meshes, build_scene, push_data,
+    BOARD_BODY_COLOR, BoardBaseContext, BuiltScene, board_body_mesh, board_selection_color,
+    board_selection_meshes, build_scene, is_keycap_legend_id, is_procedural_legend_id, push_data,
 };
 
 use crate::{
@@ -29,14 +33,17 @@ use serde::Deserialize;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use three_d::{
-    AmbientLight, AxisAlignedBoundingBox, Camera, ClearState, ColorTexture, CpuMaterial, CpuMesh,
-    Cull, DepthTexture, DirectionalLight, Effect, EffectMaterialId, Geometry, GeometryId, Gm,
-    Indices, InnerSpace, Light, Mat4, Material, MaterialType, Matrix, Mesh, PhysicalMaterial,
-    Positions, Program, RenderStates, RenderTarget, SquareMatrix, Srgba, Vec3, Vec4, VertexBuffer,
-    Viewer, Viewport,
+    AmbientLight, AxisAlignedBoundingBox, Blend, BlendEquationType, BlendMultiplierType, Camera,
+    ClearState, ColorTexture, CpuMaterial, CpuMesh, Cull, DepthTexture, DirectionalLight, Effect,
+    EffectMaterialId, Geometry, GeometryId, Gm, Indices, InnerSpace, Light, Mat4, Material,
+    MaterialType, Matrix, Mesh, PhysicalMaterial, Positions, Program, RenderStates, RenderTarget,
+    SquareMatrix, Srgba, Vec2, Vec3, Vec4, VertexBuffer, Viewer, Viewport,
 };
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
+
+const GROUND_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4752);
+const SUPERSAMPLE_MATERIAL_ID: EffectMaterialId = EffectMaterialId(0x4001);
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -44,6 +51,7 @@ struct SceneInput {
     revision: u64,
     kind: String,
     theme: String,
+    board_style: String,
     view: String,
     selected_layer: String,
     keep_camera: bool,
@@ -350,7 +358,7 @@ struct RenderObject {
     id: String,
     groups: Vec<String>,
     explode: f32,
-    fingerprint: u64,
+    fingerprint: MeshFingerprint,
     visible: bool,
     triangles: Vec<[Vec3; 3]>,
     line_points: Vec<Vec3>,
@@ -369,6 +377,16 @@ struct SectionMaterial {
     section: Option<Vec4>,
     depth_only: bool,
 }
+
+// Keep the transparent canvas and the supersample target premultiplied.
+const SOURCE_OVER_BLEND: Blend = Blend::Enabled {
+    rgb_equation: BlendEquationType::Add,
+    alpha_equation: BlendEquationType::Add,
+    source_rgb_multiplier: BlendMultiplierType::SrcAlpha,
+    source_alpha_multiplier: BlendMultiplierType::One,
+    destination_rgb_multiplier: BlendMultiplierType::OneMinusSrcAlpha,
+    destination_alpha_multiplier: BlendMultiplierType::OneMinusSrcAlpha,
+};
 
 impl Material for SectionMaterial {
     fn fragment_shader_source(&self, lights: &[&dyn three_d::Light]) -> String {
@@ -399,6 +417,9 @@ impl Material for SectionMaterial {
 
     fn render_states(&self) -> RenderStates {
         let mut states = self.physical.render_states();
+        if self.physical.material_type() == MaterialType::Transparent {
+            states.blend = SOURCE_OVER_BLEND;
+        }
         if self.depth_only {
             states.write_mask = three_d::WriteMask::DEPTH;
         }
@@ -415,6 +436,7 @@ pub struct Renderer {
     gl: WebGl2RenderingContext,
     camera: Camera,
     light: DirectionalLight,
+    directional_shadow_key: Option<u64>,
     fill: DirectionalLight,
     rim: DirectionalLight,
     state: DisplayState,
@@ -422,6 +444,8 @@ pub struct Renderer {
     objects: Vec<RenderObject>,
     handles: Vec<RenderObject>,
     section_plane: Gm<Mesh, SectionMaterial>,
+    ground: GroundStage,
+    supersample: Option<SupersamplePass>,
     width: u32,
     height: u32,
     target: Vec3,
@@ -439,6 +463,7 @@ pub struct Renderer {
     /// replace the accepted board body and its print layers (`scene_objects`).
     transient_board: Option<Vec<RenderObject>>,
     transient_board_fingerprint: Option<u64>,
+    live_preview_active: bool,
     /// Section clip last applied by `apply_state`, reused for transient objects
     /// so a drag frame never rescans every triangle for the section plane.
     section_clip: Option<Vec4>,
@@ -469,21 +494,28 @@ impl Renderer {
         let context = three_d::core::Context::from_gl_context(Arc::new(low_level))
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
         let viewport = Viewport::new_at_origo(1, 1);
+        let ground = GroundStage::new(&context);
         let mut renderer = Renderer {
             light: DirectionalLight::new(
                 &context,
-                2.4,
-                Srgba::new(255, 244, 229, 255),
-                Vec3::new(-1.0, 1.0, -2.0),
+                2.35,
+                Srgba::WHITE,
+                Vec3::new(-0.42, 0.48, -0.77).normalize(),
             ),
+            directional_shadow_key: None,
             fill: DirectionalLight::new(
                 &context,
-                0.65,
-                Srgba::new(196, 219, 255, 255),
-                Vec3::new(1.0, -0.4, -0.3),
+                0.58,
+                Srgba::new(190, 206, 255, 255),
+                Vec3::new(0.62, -0.52, -0.58).normalize(),
             ),
-            rim: DirectionalLight::new(&context, 1.1, Srgba::WHITE, Vec3::new(0.2, -1.0, 0.4)),
-            ambient: AmbientLight::new(&context, 0.22, Srgba::WHITE),
+            rim: DirectionalLight::new(
+                &context,
+                0.45,
+                Srgba::new(235, 242, 255, 255),
+                Vec3::new(0.15, -0.82, 0.55).normalize(),
+            ),
+            ambient: AmbientLight::new(&context, 0.36, Srgba::WHITE),
             state: DisplayState::default(),
             camera: Camera::new_perspective(
                 viewport,
@@ -514,6 +546,8 @@ impl Renderer {
                     },
                 )
             },
+            ground,
+            supersample: None,
             context,
             gl,
             objects: Vec::new(),
@@ -532,6 +566,7 @@ impl Renderer {
             board_base: None,
             transient_board: None,
             transient_board_fingerprint: None,
+            live_preview_active: false,
             section_clip: None,
             camera_placed: false,
         };
@@ -541,10 +576,16 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = resize)]
     pub fn resize(&mut self, width: u32, height: u32) {
-        self.width = width.max(1);
-        self.height = height.max(1);
+        let (width, height) = (width.max(1), height.max(1));
+        if (self.width, self.height) == (width, height) {
+            return;
+        }
+        self.width = width;
+        self.height = height;
         self.camera
             .set_viewport(Viewport::new_at_origo(self.width, self.height));
+        self.supersample = None;
+        self.supersample = SupersamplePass::new(&self.context, &self.gl, width, height);
     }
 
     #[wasm_bindgen(js_name = setScene)]
@@ -572,11 +613,13 @@ impl Renderer {
     ///
     /// This deliberately skips `apply_state` (and its whole-scene section scan):
     /// the section plane stays anchored where the accepted scene put it and
-    /// moves on the next `setState`/`setScene`.
+    /// moves on the next `setState`/`setScene`. Shadows are hidden during the
+    /// gesture and restored when the preview clears or a scene is accepted.
     #[wasm_bindgen(js_name = setLivePreview)]
     pub fn set_live_preview(&mut self, value: JsValue) -> Result<(), JsValue> {
         if value.is_null() || value.is_undefined() {
             self.clear_live_preview();
+            self.update_shadows();
             return Ok(());
         }
         let input: LivePreviewInput = serde_wasm_bindgen::from_value(value)
@@ -604,6 +647,10 @@ impl Renderer {
             }
         }
         self.set_object_poses(|id| poses.get(id).copied());
+        if !self.live_preview_active {
+            self.live_preview_active = true;
+            self.update_shadows();
+        }
         Ok(())
     }
 
@@ -691,17 +738,26 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = render)]
     pub fn render(&self) -> Result<(), JsValue> {
-        let target = RenderTarget::screen(&self.context, self.width, self.height);
+        if let Some(ss) = &self.supersample {
+            let mut ss_camera = self.camera.clone();
+            ss_camera.set_viewport(ss.viewport());
+            self.render_into(ss.render_target(), &ss_camera);
+            ss.blit_to_screen(&self.context);
+        } else {
+            let target = RenderTarget::screen(&self.context, self.width, self.height);
+            self.render_into(&target, &self.camera);
+        }
+        Ok(())
+    }
+
+    fn render_into(&self, target: &RenderTarget<'_>, camera: &Camera) {
         target.clear(ClearState::color_and_depth(0., 0., 0., 0., 1.));
+        self.ground.render(target, camera, self.fov_y_degrees);
         let lights: [&dyn three_d::Light; 4] = [&self.light, &self.fill, &self.rim, &self.ambient];
-        target.render(
-            &self.camera,
-            self.visible_objects().map(|o| &o.object),
-            &lights,
-        );
+        target.render(camera, self.visible_objects().map(|o| &o.object), &lights);
         if self.state.mode != "shaded" || self.state.show_hidden {
             target.render(
-                &self.camera,
+                camera,
                 self.visible_objects()
                     .filter(|o| !is_print_layer(&o.groups))
                     .map(|o| &o.edges),
@@ -709,7 +765,7 @@ impl Renderer {
             );
         } else {
             target.render(
-                &self.camera,
+                camera,
                 self.visible_objects()
                     .filter(|o| o.id == self.state.selected_layer)
                     .map(|o| &o.edges),
@@ -717,29 +773,28 @@ impl Renderer {
             );
         }
         target.render(
-            &self.camera,
+            camera,
             self.visible_objects().filter_map(|o| o.lines.as_ref()),
             &lights,
         );
         if self.state.view == "section" && self.state.show_section_plane {
-            target.render(&self.camera, [&self.section_plane], &lights);
+            target.render(camera, [&self.section_plane], &lights);
         }
         // Editing handles are an overlay: bottom-case mounts must remain
         // visible and reachable through the PCB and retained solids.
         target.clear(ClearState::depth(1.));
         target.render(
-            &self.camera,
+            camera,
             self.handles.iter().filter(|o| o.visible).map(|o| &o.object),
             &lights,
         );
         if self.state.mode != "shaded" || self.state.show_hidden {
             target.render(
-                &self.camera,
+                camera,
                 self.handles.iter().filter(|o| o.visible).map(|o| &o.edges),
                 &lights,
             );
         }
-        Ok(())
     }
 
     #[wasm_bindgen(js_name = fit)]
@@ -879,7 +934,8 @@ impl Renderer {
                 push_data(&mut built, &handle.id, data, [1., 0.65, 0.15, 1.], 0.6, 0.0);
                 let mut object = built.objects.remove(0);
                 object.groups = vec!["GasketHandles".into()];
-                let mut uploaded = self.upload(object);
+                let fingerprint = mesh_fingerprint(&object);
+                let mut uploaded = self.upload(object, fingerprint);
                 uploaded_count += 1;
                 uploaded.handle_length = Some(handle.length);
                 uploaded
@@ -994,6 +1050,9 @@ impl Renderer {
         self.objects.clear();
         self.handles.clear();
         self.transient_board = None;
+        self.supersample = None;
+        self.light.clear_shadow_map();
+        self.directional_shadow_key = None;
         // Cached Programs hold cloned Contexts. Empty the cache to break that
         // ownership cycle before the renderer's final Context is dropped.
         if let Ok(mut programs) = self.context.programs.write() {
@@ -1053,19 +1112,26 @@ struct DisplayState {
     theme: String,
 }
 
-fn mesh_fingerprint(object: &SceneObject) -> u64 {
+#[derive(PartialEq, Eq)]
+struct MeshFingerprint {
+    geometry: u64,
+    appearance: u64,
+}
+
+fn mesh_fingerprint(object: &SceneObject) -> MeshFingerprint {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    for p in object
-        .positions
-        .iter()
-        .chain(&object.normals)
-        .chain(&object.lines)
-    {
-        for v in [p.x, p.y, p.z] {
-            v.to_bits().hash(&mut hash);
-        }
+    object.positions.len().hash(&mut hash);
+    for p in &object.positions {
+        [p.x, p.y, p.z].map(f32::to_bits).hash(&mut hash);
     }
     object.indices.hash(&mut hash);
+    let geometry = hash.finish();
+
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    object.normals.len().hash(&mut hash);
+    for p in object.normals.iter().chain(&object.lines) {
+        [p.x, p.y, p.z].map(f32::to_bits).hash(&mut hash);
+    }
     object.roughness.to_bits().hash(&mut hash);
     object.metallic.to_bits().hash(&mut hash);
     if let Some(colors) = &object.colors {
@@ -1080,7 +1146,10 @@ fn mesh_fingerprint(object: &SceneObject) -> u64 {
         object.color.a,
     ]
     .hash(&mut hash);
-    hash.finish()
+    MeshFingerprint {
+        geometry,
+        appearance: hash.finish(),
+    }
 }
 fn batch_surfaces(objects: &mut Vec<SceneObject>) {
     let mut result: Vec<SceneObject> = Vec::new();
@@ -1116,8 +1185,8 @@ fn edge_mesh(mesh: &MeshData) -> MeshData {
         } else {
             Vec3::unit_y()
         };
-        let perpendicular = direction.cross(axis).normalize() * 0.055;
-        let other = direction.cross(perpendicular).normalize() * 0.055;
+        let perpendicular = direction.cross(axis).normalize() * 0.075;
+        let other = direction.cross(perpendicular).normalize() * 0.075;
         for delta in [perpendicular, other] {
             let start = result.positions.len() as u32;
             let normal = direction.cross(delta).normalize();
