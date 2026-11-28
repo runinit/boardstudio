@@ -391,7 +391,8 @@ pub(crate) fn validate(
             }
             let required = &support[definition.id.as_str()];
             let world = world_transform(doc, part);
-            let body = world(&definition.courtyard);
+            let effective = definition.effective_courtyard(part.keycap);
+            let body = world(&effective.points);
             if let Some(Some(Err(error))) = native.get(definition.id.as_str()) {
                 report(
                     format!("support-source:{}", part.id),
@@ -422,7 +423,7 @@ pub(crate) fn validate(
                     Severity::Error,
                 );
             }
-            if definition.courtyard.len() >= 3
+            if effective.source == CourtyardSource::Authored
                 && !*valid_courtyards
                     .entry(definition.id.as_str())
                     .or_insert_with(|| geometry::valid_polygon(&definition.courtyard))
@@ -435,7 +436,9 @@ pub(crate) fn validate(
                     Severity::Error,
                 );
             }
-            if missing(&body, &material, 0.0, &mut clipper) {
+            if effective.source == CourtyardSource::Authored
+                && missing(&body, &material, 0.0, &mut clipper)
+            {
                 let permitted = part
                     .outline
                     .as_ref()
@@ -662,10 +665,9 @@ pub(crate) fn feature_markers(
                     doc.definitions
                         .iter()
                         .find(|definition| definition.id == part.definition_id)
-                        .filter(|definition| !definition.courtyard.is_empty())
-                        .map(|definition| {
-                            contour(world_transform(doc, part)(&definition.courtyard))
-                        })
+                        .map(|definition| definition.effective_courtyard(part.keycap))
+                        .filter(|effective| !effective.points.is_empty())
+                        .map(|effective| contour(world_transform(doc, part)(&effective.points)))
                 })
                 .collect();
             if !contours.is_empty() {

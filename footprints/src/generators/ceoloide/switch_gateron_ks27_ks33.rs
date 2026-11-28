@@ -8,6 +8,7 @@ use crate::Result;
 use crate::context::{NetRef, RenderContext};
 use crate::error::GeneratorError;
 use crate::generators::switch_shared::{emit_keycap_rect, outer_pad_rratio};
+use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, KeycapParameters, License};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
@@ -108,6 +109,36 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         1.0
     };
     // KS-33 feet define the mounting plane; hotswap mounts opposite the footprint.
+    let mut courtyard = [-7.0_f64, -7.0, 7.0, 7.0];
+    if hotswap {
+        let ow = if side == "F" {
+            p.number("outer_pad_width_front")
+        } else {
+            p.number("outer_pad_width_back")
+        };
+        // Outer pad center shifts outward from ±8.05 when width differs from 2.6 mm,
+        // placing its outer edge at 6.75 + ow; inner pad reaches ±7.55 (+0.25 = ±7.80).
+        // The fixed socket body outline (FAB_F/FAB_B) reaches ±8.45 regardless of
+        // pad width, so the hotswap side keeps an 8.70 mm floor.
+        let hx = (6.75 + ow + 0.25).max(8.45 + 0.25);
+        if side == "F" {
+            courtyard[0] = -7.80;
+            courtyard[2] = hx;
+        } else {
+            courtyard[0] = -hx;
+            courtyard[2] = 7.80;
+        }
+        courtyard[3] = 8.175;
+    }
+    if p.flag("solder") {
+        // Solder pad (2.1 mm at y = ±5.75) reaches ±6.80 mm (+0.25 mm = ±7.05 mm).
+        if solder_y_sign < 0.0 {
+            courtyard[1] = courtyard[1].min(-7.05);
+        } else {
+            courtyard[3] = courtyard[3].max(7.05);
+        }
+    }
+
     let (model_cx, model_z, back) = (60.0, 3.25, side == "B");
     let model_rot = p
         .vec3("switch_3dmodel_xyz_rotation")?
@@ -149,6 +180,8 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         p.flag("include_centerhole_net")
             .then(|| p.net("CENTERHOLE")),
     );
+
+    emit_courtyard_rect(&mut w, side, reversible, courtyard);
 
     if p.flag("include_corner_marks") {
         w.style(StrokeStyle::StrokeLayer)

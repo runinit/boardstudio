@@ -3,7 +3,9 @@ use super::{
     FeatureShape, MAX_ARC_SEGMENTS, MAX_CHORD_ERROR_MM, OutlineClipper, Path, SCALE, Shapes,
     cleanup, rect, snap,
 };
-use crate::model::{CornerStyle, OutlineSettings, PartKind, Pose2, ProjectDoc, Vec2};
+use crate::model::{
+    CornerStyle, CourtyardSource, OutlineSettings, PartKind, Pose2, ProjectDoc, Vec2,
+};
 use boardstudio_contracts::{path_contains, path_signed_area};
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
@@ -221,7 +223,8 @@ fn bridge(shapes: &Shapes, width: f64) -> (Path, [[f64; 2]; 2]) {
 #[derive(PartialEq)]
 enum LocalEnvelope<'a> {
     Keycap(Vec2),
-    Courtyard(&'a str),
+    /// The definition plus the part keycap that can size an inferred courtyard.
+    Courtyard(&'a str, Option<Vec2>),
 }
 
 type OffsetKey = (u64, Vec<[u64; 2]>);
@@ -419,7 +422,10 @@ pub(super) fn envelope(
             ));
         }
         let source = (
-            keycap_size.map_or(LocalEnvelope::Courtyard(&d.id), LocalEnvelope::Keycap),
+            keycap_size.map_or(
+                LocalEnvelope::Courtyard(&d.id, p.keycap),
+                LocalEnvelope::Keycap,
+            ),
             &p.side,
         );
         // Local validation depends only on the resolved dimensions or definition
@@ -431,9 +437,16 @@ pub(super) fn envelope(
                 }
                 rect(Vec2::default(), size, 0.0)
             } else {
-                check_persisted_path_size(d.courtyard.len())
+                let courtyard = d.effective_courtyard(p.keycap);
+                if courtyard.source == CourtyardSource::Missing {
+                    return Err(format!(
+                        "{}: footprint has no courtyard, pads or keycap to size its outline envelope",
+                        p.reference
+                    ));
+                }
+                check_persisted_path_size(courtyard.points.len())
                     .map_err(|error| format!("{}: {error}", p.reference))?;
-                d.courtyard.iter().map(|p| [p.x, p.y]).collect()
+                courtyard.points.iter().map(|p| [p.x, p.y]).collect()
             };
             for point in &mut local_path {
                 point[0] = snap(point[0]);

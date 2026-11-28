@@ -12,6 +12,24 @@ use crate::model::{
 };
 use kiutils_sexpr::Node;
 
+pub const MISSING_COURTYARD_AND_BOUNDS: &str =
+    "No closed courtyard or reliable physical bounds were found; add an authored layout envelope";
+pub const COURTYARD_FALLBACK_BOUNDS: &str =
+    "No closed courtyard was found; preview uses conservative physical bounds";
+
+/// Largest circle tessellation this projection will allocate. The radius bound
+/// below already keeps real tessellations near ~22k vertices; this cap is
+/// defense in depth so allocation is always bounded.
+const MAX_CIRCLE_VERTICES: usize = 65_536;
+
+pub fn is_courtyard_fallback_diagnostic(diagnostic: &ArtifactDiagnostic) -> bool {
+    diagnostic.kind == ArtifactDiagnosticKind::Approximation
+        && matches!(
+            diagnostic.message.as_str(),
+            COURTYARD_FALLBACK_BOUNDS | MISSING_COURTYARD_AND_BOUNDS
+        )
+}
+
 pub struct SourceGeometryProjection {
     pub pads: Vec<Pad>,
     pub courtyard: Vec<Vec2>,
@@ -41,9 +59,9 @@ pub fn project_source_geometry(
     };
     if courtyard.is_empty() {
         diagnostics.push(notice(if conservative_bounds.is_empty() {
-            "No closed courtyard or reliable physical bounds were found; add an authored layout envelope"
+            MISSING_COURTYARD_AND_BOUNDS
         } else {
-            "No closed courtyard was found; preview uses conservative physical bounds"
+            COURTYARD_FALLBACK_BOUNDS
         }));
     }
     Ok(SourceGeometryProjection {
@@ -357,8 +375,16 @@ fn project_courtyard(
                 let c = convert(c);
                 let e = convert(e);
                 let r = ((e.x - c.x).powi(2) + (e.y - c.y).powi(2)).sqrt();
+                if r > boardstudio_contracts::MAX_COORDINATE_MM {
+                    return Err(error("Courtyard circle radius exceeds the supported range"));
+                }
                 let half_step = (r / (r + 0.01)).acos();
                 let count = (std::f64::consts::PI / half_step).ceil().max(12.0) as usize;
+                if count > MAX_CIRCLE_VERTICES {
+                    return Err(error(
+                        "Courtyard circle tessellation exceeds the supported vertex count",
+                    ));
+                }
                 let vertex_radius = r / (std::f64::consts::PI / count as f64).cos();
                 explicit_shapes.push(regular_polygon(
                     c,
@@ -872,6 +898,19 @@ mod tests {
                 .iter()
                 .any(|point| point.x == 1.0 && point.y == 2.0)
         );
+    }
+
+    #[test]
+    fn huge_courtyard_circles_fail_cleanly_without_allocating() {
+        for radius in ["1e12", "2e14"] {
+            let failure = project(&format!(
+                "(fp_circle (center 0 0) (end {radius} 0) (layer \"F.CrtYd\"))"
+            ));
+            assert!(
+                failure.is_err(),
+                "radius {radius} should exceed the supported range"
+            );
+        }
     }
 
     #[test]

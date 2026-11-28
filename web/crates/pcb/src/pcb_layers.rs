@@ -158,7 +158,10 @@ fn layer_groups_for_resolved_scene(
     for part in &parts {
         has_references |= !part.reference.is_empty();
         if let Some(definition) = definitions.get(part.definition_id.as_str()).copied() {
-            has_courtyards |= !definition.courtyard.is_empty();
+            has_courtyards |= !definition
+                .effective_courtyard(part.keycap)
+                .points
+                .is_empty();
             for pad in &definition.pads {
                 has_holes |= pad.drill.is_some();
                 if pad.plated != Some(false) {

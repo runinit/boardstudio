@@ -2,9 +2,11 @@
 
 The reusable library includes two approved marbastlib MX PCB stabilizers (2u and
 6.25u). Source files and their CERN-OHL-P-2.0 license are retained under `sources/`.
-These parts have four non-plated PCB holes and two plate openings each. Drawing
-layers remain guides; they are not plate cuts. The importer reports a conservative
-preview envelope because these sources have no closed courtyard.
+Each part has four non-plated PCB holes and two plate openings.
+`STAB_MX_2u` and `STAB_MX_6.25u` carry reviewed authored courtyards that enclose
+the housings, NPTH pads, and screw heads with a nominal 0.25 mm margin. The
+`Dwgs.User` keycap guide is excluded from this envelope. The upstream
+`.kicad_mod` source bytes are preserved verbatim.
 
 The stabilizer profiles explicitly use the MX switch family. The resolver derives
 the underside gap from the 5 mm mounting datum minus the configured plate
@@ -25,10 +27,15 @@ Reuse existing generator definitions where possible.
    copper pads map to the same role; NPTH holes cannot become terminals. Optional
    `matrixTerminals` names the reviewed row and column roles. No electrical
    function is inferred from a footprint's geometry or name.
+   An optional `courtyard` supplies a reviewed polygon as an array of at least
+   three points with finite numeric `x` and `y` coordinates in Board Studio
+   Y-up millimetres. It sets the definition's courtyard origin to `authored`
+   and clears the fallback envelope notice. Catalogue diagnostics still record
+   the raw KiCad import.
 3. Build the existing Rust artifact driver and generate the catalogue:
 
    ```sh
-   cargo build --manifest-path core/Cargo.toml --locked --example artifact_request
+   cargo build --manifest-path Cargo.toml --workspace --locked --example artifact_request
    python3 scripts/import-kicad-parts.py
    python3 scripts/import-kicad-parts.py --check
    ```

@@ -738,6 +738,49 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_stabilizers_decode_with_authored_courtyards() {
+        use boardstudio_model::model::EnvelopeOrigin;
+
+        let definitions = imported_definitions();
+        for id in [
+            "kicad:marbastlib/STAB_MX_2u",
+            "kicad:marbastlib/STAB_MX_6.25u",
+        ] {
+            let definition = definitions
+                .iter()
+                .find(|definition| definition.id == id)
+                .unwrap_or_else(|| panic!("Missing bundled definition {id}"));
+            assert_eq!(
+                definition
+                    .envelope_source
+                    .as_ref()
+                    .and_then(|source| source.courtyard.as_ref()),
+                Some(&EnvelopeOrigin::Authored),
+                "{id}"
+            );
+            assert!(definition.envelope_notice.is_none(), "{id}");
+            assert!(definition.courtyard.len() >= 3, "{id}");
+        }
+
+        let mut unqualified = definitions
+            .iter()
+            .filter(|definition| definition.id.starts_with("thqwgd001:"))
+            .peekable();
+        assert!(unqualified.peek().is_some());
+        for definition in unqualified {
+            assert_eq!(
+                definition
+                    .envelope_source
+                    .as_ref()
+                    .and_then(|source| source.courtyard.as_ref()),
+                Some(&EnvelopeOrigin::Generated),
+                "{}",
+                definition.id
+            );
+        }
+    }
+
+    #[test]
     fn imported_and_project_overrides_keep_the_first_id_position() {
         let actual = imported_definitions().remove(0);
         let id = actual.id.clone();

@@ -570,6 +570,11 @@ pub struct ExportArtifact {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub skipped_utilities: Vec<String>,
+    #[cfg_attr(
+        feature = "wire-json",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub diagnostics: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

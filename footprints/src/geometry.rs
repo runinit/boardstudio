@@ -1,4 +1,7 @@
 //! Pads and the courtyard envelope measured from generated forms.
+use std::f64::consts::{PI, TAU};
+
+use boardstudio_contracts::MAX_COORDINATE_MM;
 use serde::Serialize;
 
 use crate::error::{GeneratorError, Result};
@@ -52,6 +55,11 @@ fn is_footprint(form: &Expr) -> Option<&[Expr]> {
 
 const GRAPHICS: [&str; 5] = ["fp_line", "fp_rect", "fp_poly", "fp_circle", "fp_arc"];
 
+/// Largest circle tessellation this projection will allocate. The radius bound
+/// below already keeps real tessellations near ~22k vertices; this cap is
+/// defense in depth so allocation is always bounded.
+const MAX_CIRCLE_VERTICES: usize = 65_536;
+
 fn layer_matches(layer: &str) -> bool {
     let Some((side, rest)) = layer.split_once('.') else {
         return false;
@@ -65,7 +73,8 @@ pub fn geometry(forms: &[Expr]) -> Result<Geometry> {
     let mut pads: Vec<Pad> = Vec::new();
     let mut courtyard_points: Vec<Vec2> = Vec::new();
     let mut body_points: Vec<Vec2> = Vec::new();
-    let mut courtyard_segments: Vec<(Vec2, Vec2)> = Vec::new();
+    let mut courtyard_segments_front: Vec<(Vec2, Vec2)> = Vec::new();
+    let mut courtyard_segments_back: Vec<(Vec2, Vec2)> = Vec::new();
     let mut courtyard_polygons: Vec<Vec<Vec2>> = Vec::new();
     for footprint in forms.iter().filter_map(is_footprint) {
         for item in children(footprint, "pad") {
@@ -145,6 +154,45 @@ pub fn geometry(forms: &[Expr]) -> Result<Geometry> {
             } else {
                 &mut body_points
             };
+            if graphic == "fp_circle"
+                && courtyard_graphic
+                && let (Some(center), Some(end)) = (child(item, "center"), child(item, "end"))
+            {
+                let center = point(center)?;
+                let end = point(end)?;
+                let radius = hypot(end.x - center.x, end.y - center.y);
+                if radius > MAX_COORDINATE_MM {
+                    return Err(GeneratorError::Geometry(
+                        "Courtyard circle radius exceeds the supported range".into(),
+                    ));
+                }
+                let half_step = libm::acos(radius / (radius + 0.01));
+                if radius > 0.0 && half_step > 0.0 {
+                    let count = (PI / half_step).ceil().max(12.0) as usize;
+                    if count > MAX_CIRCLE_VERTICES {
+                        return Err(GeneratorError::Geometry(
+                            "Courtyard circle tessellation exceeds the supported vertex count"
+                                .into(),
+                        ));
+                    }
+                    let vertex_radius = radius / cos(PI / count as f64);
+                    let polygon: Vec<_> = (0..count)
+                        .map(|index| {
+                            let angle = index as f64 * TAU / count as f64;
+                            Vec2 {
+                                x: center.x + vertex_radius * cos(angle),
+                                y: center.y + vertex_radius * sin(angle),
+                            }
+                        })
+                        .collect();
+                    // A circle repeated on both board faces has one outline.
+                    if !courtyard_polygons.contains(&polygon) {
+                        destination.extend(polygon.iter().copied());
+                        courtyard_polygons.push(polygon);
+                    }
+                    continue;
+                }
+            }
             for name in ["start", "end", "center", "mid", "xy"] {
                 for node in children(item, name) {
                     if node.len() >= 3 && !matches!(node[1], Expr::List(_)) {
@@ -188,28 +236,36 @@ pub fn geometry(forms: &[Expr]) -> Result<Geometry> {
                 && courtyard_graphic
                 && let (Some(start), Some(end)) = (child(item, "start"), child(item, "end"))
             {
-                courtyard_segments.push((point(start)?, point(end)?));
+                // Each face chains separately so touching front/back loops never merge.
+                if layer.starts_with("F.") {
+                    courtyard_segments_front.push((point(start)?, point(end)?));
+                } else {
+                    courtyard_segments_back.push((point(start)?, point(end)?));
+                }
             }
         }
     }
     let mut closed = courtyard_polygons;
-    closed.extend(join_segments(courtyard_segments));
-    let has_closed = !closed.is_empty();
-    let source = if has_closed {
-        if closed.len() == 1 {
-            closed[0].clone()
-        } else {
-            bounds(&closed.concat())
+    let mut loops = join_segments(courtyard_segments_front);
+    loops.extend(join_segments(courtyard_segments_back));
+    // A line loop repeated on both faces is one outline; distinct loops still
+    // combine into a conservative bounding box below. Rectangular duplicates
+    // already combine exactly, so only collapse loops whose shape combining
+    // would destroy.
+    let mut unique_loops: Vec<Vec<Vec2>> = Vec::new();
+    for ring in loops {
+        if !is_bounds_exact(&ring) && unique_loops.iter().any(|known| same_ring(known, &ring)) {
+            continue;
         }
-    } else if courtyard_points.len() >= 3 {
-        courtyard_points
-    } else {
-        body_points
-    };
-    let mut courtyard = if has_closed && closed.len() == 1 {
-        source
-    } else {
-        bounds(&source)
+        unique_loops.push(ring);
+    }
+    closed.extend(unique_loops);
+    let has_closed = !closed.is_empty();
+    let mut courtyard = match closed.len() {
+        0 if courtyard_points.len() >= 3 => bounds(&courtyard_points),
+        0 => bounds(&body_points),
+        1 => closed.pop().unwrap_or_default(),
+        _ => bounds(&closed.concat()),
     };
     if courtyard.len() < 3 {
         let extents: Vec<Vec2> = pads
@@ -259,6 +315,71 @@ fn join_segments(source: Vec<(Vec2, Vec2)>) -> Vec<Vec<Vec2>> {
     loops
 }
 
+/// Whether two rings trace the same loop, ignoring start vertex and direction.
+fn same_ring(first: &[Vec2], second: &[Vec2]) -> bool {
+    first.len() == second.len() && canonical_ring(first) == canonical_ring(second)
+}
+
+/// Whether a ring is exactly the four corners of its axis-aligned bounds, so
+/// combining duplicates through [`bounds`] already preserves it precisely and
+/// collapsing them would only rotate the vertex order.
+fn is_bounds_exact(ring: &[Vec2]) -> bool {
+    if ring.len() != 4 {
+        return false;
+    }
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for point in ring {
+        min_x = min_x.min(point.x);
+        max_x = max_x.max(point.x);
+        min_y = min_y.min(point.y);
+        max_y = max_y.max(point.y);
+    }
+    let mut corners: Vec<(u64, u64)> = ring
+        .iter()
+        .map(|point| (point.x.to_bits(), point.y.to_bits()))
+        .collect();
+    corners.sort_unstable();
+    let mut expected = [
+        (min_x.to_bits(), min_y.to_bits()),
+        (max_x.to_bits(), min_y.to_bits()),
+        (max_x.to_bits(), max_y.to_bits()),
+        (min_x.to_bits(), max_y.to_bits()),
+    ];
+    expected.sort_unstable();
+    corners == expected
+}
+
+/// A ring rotated to start at its smallest vertex, in the smaller direction.
+fn canonical_ring(ring: &[Vec2]) -> Vec<Vec2> {
+    let order = |a: &Vec2, b: &Vec2| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
+    let start = (0..ring.len())
+        .min_by(|&a, &b| order(&ring[a], &ring[b]))
+        .unwrap_or(0);
+    let rotated: Vec<Vec2> = (0..ring.len())
+        .map(|i| ring[(start + i) % ring.len()])
+        .collect();
+    if rotated.is_empty() {
+        return rotated;
+    }
+    let mut reversed = vec![rotated[0]];
+    reversed.extend(rotated[1..].iter().rev().copied());
+    let first_difference = reversed
+        .iter()
+        .zip(rotated.iter())
+        .map(|(a, b)| order(a, b))
+        .find(|difference| *difference != std::cmp::Ordering::Equal);
+    if first_difference == Some(std::cmp::Ordering::Less) {
+        reversed
+    } else {
+        rotated
+    }
+}
+
 /// The bounding rectangle, or nothing when it is thinner than 0.01 mm.
 fn bounds(points: &[Vec2]) -> Vec<Vec2> {
     if points.is_empty() {
@@ -285,4 +406,66 @@ fn bounds(points: &[Vec2]) -> Vec<Vec2> {
         Vec2 { x: max_x, y: max_y },
         Vec2 { x: min_x, y: max_y },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sexpr::parse_forms;
+
+    #[test]
+    fn identical_front_and_back_line_loops_keep_their_contour() {
+        let edges = [
+            ("0 0", "2 0"),
+            ("2 0", "2 1"),
+            ("2 1", "1 1"),
+            ("1 1", "1 2"),
+            ("1 2", "0 2"),
+            ("0 2", "0 0"),
+        ];
+        let mut source = String::from("(footprint \"test\"");
+        for (a, b) in &edges {
+            source.push_str(&format!(
+                " (fp_line (start {a}) (end {b}) (layer \"F.CrtYd\"))"
+            ));
+        }
+        // The same loop on the back face, shuffled and reversed.
+        for (a, b) in edges.iter().rev() {
+            source.push_str(&format!(
+                " (fp_line (start {b}) (end {a}) (layer \"B.CrtYd\"))"
+            ));
+        }
+        source.push(')');
+        let forms = parse_forms(&source).expect("test forms parse");
+        let measured = geometry(&forms).expect("geometry");
+        assert!(!measured.courtyard_fallback);
+        assert_eq!(measured.courtyard.len(), 6);
+        let mut actual: Vec<(f64, f64)> = measured.courtyard.iter().map(|p| (p.x, p.y)).collect();
+        actual.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        assert_eq!(
+            actual,
+            vec![
+                (0.0, -2.0),
+                (0.0, 0.0),
+                (1.0, -2.0),
+                (1.0, -1.0),
+                (2.0, -1.0),
+                (2.0, 0.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn huge_courtyard_circles_fail_cleanly_without_allocating() {
+        for radius in ["1e12", "2e14"] {
+            let forms = parse_forms(&format!(
+                "(footprint \"test\" (fp_circle (center 0 0) (end {radius} 0) (layer \"F.CrtYd\")))"
+            ))
+            .expect("test forms parse");
+            assert!(
+                geometry(&forms).is_err(),
+                "radius {radius} should exceed the supported range"
+            );
+        }
+    }
 }

@@ -4,6 +4,33 @@ use serde_json::Value;
 use crate::context::RenderContext;
 use crate::error::{GeneratorError, Result};
 use crate::number::js_number;
+use crate::sexpr_writer::{SexprWriter, side_layer};
+
+pub(crate) fn emit_courtyard_rect(
+    w: &mut SexprWriter,
+    side: &str,
+    reversible: bool,
+    bounds: [f64; 4],
+) {
+    emit_courtyard_rect_faces(w, side, reversible, bounds, bounds);
+}
+
+/// One courtyard rectangle per emitted face, for reversible parts whose front
+/// and back pads sit on opposite sides. Each face covers only its own
+/// housing and pads so adjacent parts do not overlap on either face.
+pub(crate) fn emit_courtyard_rect_faces(
+    w: &mut SexprWriter,
+    side: &str,
+    reversible: bool,
+    front: [f64; 4],
+    back: [f64; 4],
+) {
+    for (face, bounds) in [("F", front), ("B", back)] {
+        if reversible || side == face {
+            w.rect(bounds, side_layer(face, "CrtYd"), 0.05, Some("none"));
+        }
+    }
+}
 
 /// `(xy x y) ` for each `[x, y]` of a list-of-pairs parameter.
 pub(crate) fn points_text(generator: &str, p: &RenderContext<'_>, name: &str) -> Result<String> {

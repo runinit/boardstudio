@@ -7,6 +7,7 @@
 use crate::Result;
 use crate::context::RenderContext;
 use crate::generators::switch_shared::{CORNER_MARKS, emit_keycap_rect, emit_switch_routes};
+use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, KeycapParameters, License};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
@@ -90,6 +91,30 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     let mut w = SexprWriter::kicad7(8192, rot);
     w.fp_head("ceoloide:switch_mx", side_layer(side, "Cu"), p)
         .ref_prop(p, [0.0, -7.5], Some(180.0), side_layer(side, "SilkS"));
+
+    // The stabilizer and center holes are always present: stabilizers at ±5.08 mm
+    // with `stabilizers_diameter` (+ 0.3 mm annular ring when plated) and the
+    // 4.1 mm center hole. Solder pads (2.286 mm at ±5.08/±3.81 extremes) reach
+    // 6.223 mm and stay inside this base.
+    let base = 7.0_f64
+        .max(5.08 + stab_sz / 2.0 + 0.25)
+        .max(center_sz / 2.0 + 0.25);
+    let mut courtyard = [-base, -base, base, base];
+    if hotswap {
+        let outer_half_height = p.number("outer_pad_height") / 2.0 + 0.25;
+        courtyard[1] = courtyard[1].min(-2.54 - outer_half_height);
+        courtyard[3] = courtyard[3].max(-2.54 + outer_half_height);
+        let inner = 5.842 + 1.275 + 0.25;
+        if reversible || !back {
+            courtyard[0] = courtyard[0].min(-inner);
+            courtyard[2] = courtyard[2].max(5.81 + p.number("outer_pad_width_front") + 0.25);
+        }
+        if reversible || back {
+            courtyard[0] = courtyard[0].min(-5.81 - p.number("outer_pad_width_back") - 0.25);
+            courtyard[2] = courtyard[2].max(inner);
+        }
+    }
+    emit_courtyard_rect(&mut w, side, reversible, courtyard);
 
     let center_net = (plated && p.flag("include_centerhole_net")).then(|| p.net("CENTERHOLE"));
     if plated {

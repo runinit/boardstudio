@@ -37,34 +37,48 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
 
 fn body(p: &RenderContext<'_>) -> Result<Vec<Expr>> {
     let size = p.number("hole_size");
-    Ok(vec![form(
-        "footprint",
-        [
-            string("ceoloide:mounting_hole_npth"),
-            layer(p, "Cu"),
-            placement(p),
-            form(
-                "property",
-                [
-                    string("Reference"),
-                    string(p.reference()),
-                    at(0.0, 2.55, p.rotation()),
-                    layer(p, "SilkS"),
-                    effects(1.0, 0.15),
-                ],
-            ),
-            form(
-                "pad",
-                [
-                    string(""),
-                    atom("np_thru_hole"),
-                    atom("circle"),
-                    at(0.0, 0.0, p.rotation()),
-                    nums("size", &[size, size]),
-                    nums("drill", &[p.number("hole_drill")]),
-                    form("layers", [string("*.Cu"), string("*.Mask")]),
-                ],
-            ),
-        ],
-    )])
+    let mut items = vec![
+        string("ceoloide:mounting_hole_npth"),
+        layer(p, "Cu"),
+        placement(p),
+        form(
+            "property",
+            [
+                string("Reference"),
+                string(p.reference()),
+                at(0.0, 2.55, p.rotation()),
+                layer(p, "SilkS"),
+                effects(1.0, 0.15),
+            ],
+        ),
+        form(
+            "pad",
+            [
+                string(""),
+                atom("np_thru_hole"),
+                atom("circle"),
+                at(0.0, 0.0, p.rotation()),
+                nums("size", &[size, size]),
+                nums("drill", &[p.number("hole_drill")]),
+                form("layers", [string("*.Cu"), string("*.Mask")]),
+            ],
+        ),
+    ];
+    let courtyard_r = size.max(p.number("hole_drill")) / 2.0 + 0.25;
+    for face in ["F.CrtYd", "B.CrtYd"] {
+        items.push(form(
+            "fp_circle",
+            [
+                nums("center", &[0.0, 0.0]),
+                nums("end", &[courtyard_r, 0.0]),
+                form("layer", [string(face)]),
+                form(
+                    "stroke",
+                    [nums("width", &[0.05]), form("type", [atom("solid")])],
+                ),
+                form("fill", [atom("none")]),
+            ],
+        ));
+    }
+    Ok(vec![form("footprint", items)])
 }

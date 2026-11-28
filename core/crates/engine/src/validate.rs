@@ -213,6 +213,35 @@ impl<'a> Validator<'a> {
                     );
                 }
             }
+            // Generated and imported footprints own their courtyards; an authored
+            // one without a closed polygon falls back to the shared inferred
+            // rectangle, which fabrication should know about.
+            let fabricated: Vec<&str> = parts
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.parts_by_id
+                        .get(id)
+                        .is_some_and(|part| !part.is_visual_only())
+                })
+                .collect();
+            if def.generator.is_none()
+                && def.kicad_source.is_none()
+                && def.courtyard.len() < 3
+                && !fabricated.is_empty()
+                && let Some(message) = def.effective_courtyard(None).warning(def)
+            {
+                findings.push(Finding {
+                    id: format!("definition:{}:courtyard-inferred", def.id),
+                    severity: Severity::Warning,
+                    scope: Scope::Pcb,
+                    message,
+                    target_ids: std::iter::once(def.id.as_str())
+                        .chain(fabricated)
+                        .map(str::to_owned)
+                        .collect(),
+                });
+            }
         }
     }
 

@@ -370,7 +370,10 @@ pub(super) fn procedural_layout_bodies_filtered(
                     part,
                     prism(
                         placement,
-                        (14.0, 14.0),
+                        (
+                            boardstudio_model::courtyard::SWITCH_BODY_MM as f32,
+                            boardstudio_model::courtyard::SWITCH_BODY_MM as f32,
+                        ),
                         (13.2, 13.2),
                         (z_base, z_base + dir * 3.2),
                     ),
@@ -394,7 +397,8 @@ pub(super) fn procedural_layout_bodies_filtered(
                 ));
             }
         } else if !skip_component_part_ids.contains(part.id.as_str()) {
-            let (min_x, max_x, min_y, max_y) = definition.courtyard.iter().fold(
+            let courtyard = definition.effective_courtyard(part.keycap);
+            let (min_x, max_x, min_y, max_y) = courtyard.points.iter().fold(
                 (
                     f64::INFINITY,
                     f64::NEG_INFINITY,

@@ -7,6 +7,7 @@
 use crate::Result;
 use crate::context::RenderContext;
 use crate::error::GeneratorError;
+use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
@@ -131,6 +132,27 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     if p.flag("include_plate_hole_marking") {
         w.rect([-5.9, -6.0, 5.9, 6.0], "Dwgs.User", 0.15, Some("none"));
     }
+    let tab_excess = if p.flag("include_plated_mounting_holes") {
+        0.3
+    } else {
+        0.0
+    };
+    let hx = 6.0_f64
+        .max(mp_x.abs() + (mp_w + tab_excess) / 2.0)
+        .max(2.5 + pw / 2.0)
+        + 0.25;
+    let tab_hy = 6.0_f64.max((mp_h + tab_excess) / 2.0);
+    let mut top = (-tab_hy).min(enc_y - ph / 2.0);
+    if p.flag("include_momentary_switch_pads") {
+        top = top.min(-7.0 - ph / 2.0);
+    }
+    let bottom = tab_hy.max(enc_y + ph / 2.0);
+    emit_courtyard_rect(
+        &mut w,
+        side,
+        p.flag("reversible"),
+        [-hx, top - 0.25, hx, bottom + 0.25],
+    );
     w.model_p(
         p,
         "encoder",

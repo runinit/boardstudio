@@ -88,7 +88,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         p,
         "ceoloide:mcu_supermini_nrf52840",
         10,
-        USB_LINES,
+        (USB_LINES, -17.20),
         [moff, mscale, mrot],
         |w, p, invert_pins| {
             const L: &str = "\"*.Cu\" \"*.Mask\"";

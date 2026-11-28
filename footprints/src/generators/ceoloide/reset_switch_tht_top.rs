@@ -6,6 +6,7 @@
 //! Authors: @ceoloide
 use crate::Result;
 use crate::context::RenderContext;
+use crate::generators::util::emit_courtyard_rect;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
@@ -45,6 +46,8 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     let mut w = SexprWriter::kicad7(2048, rot);
     w.fp_head("ceoloide:reset_switch_tht_top", side_layer(side, "Cu"), p)
         .ref_prop(p, [0.0, 2.55], Some(90.0 + rot), side_layer(side, "SilkS"));
+
+    emit_courtyard_rect(&mut w, side, reversible, [-4.40, -2.00, 4.40, 2.00]);
 
     for (active, suffix, lines, justify) in [
         (silk && (side == "F" || reversible), "F", SILK_F, None),

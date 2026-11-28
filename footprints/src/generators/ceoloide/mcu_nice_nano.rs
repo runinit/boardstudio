@@ -74,7 +74,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         p,
         "ceoloide:mcu_nice_nano",
         9,
-        USB_LINES,
+        (USB_LINES, -18.034),
         [moff, mscale, mrot],
         |w, p, invert_pins| {
             let s = if invert_pins { 1.0 } else { -1.0 };

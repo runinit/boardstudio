@@ -52,6 +52,7 @@ pub(super) fn export(
         snapshot_token: format!("mechanical:{}:{}", document.id, document.revision),
         revision: document.revision,
         skipped_utilities: vec![],
+        diagnostics: vec![],
         files: vec![
             ArtifactFile {
                 filename: "mechanical-plate.kicad_pcb".into(),

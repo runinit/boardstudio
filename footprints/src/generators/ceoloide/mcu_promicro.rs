@@ -11,6 +11,7 @@
 use crate::Result;
 use crate::context::{NetRef, RenderContext};
 use crate::error::GeneratorError;
+use crate::generators::util::emit_courtyard_rect;
 use crate::number::js_number as n;
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
 
@@ -348,7 +349,7 @@ pub(crate) fn render_promicro_body(
     p: &RenderContext<'_>,
     fp_name: &str,
     extra_pin_row: usize,
-    usb_lines: &str,
+    (usb_lines, usb_top): (&str, f64),
     model: [[f64; 3]; 3],
     emit_extra_pins: impl FnOnce(&mut SexprWriter, &RenderContext<'_>, bool),
 ) -> Result<String> {
@@ -359,6 +360,12 @@ pub(crate) fn render_promicro_body(
         .atom("(attr exclude_from_pos_files exclude_from_bom)")
         .draw("Dwgs.User", "0.15", usb_lines)
         .draw("Dwgs.User", "0.15", BOARD_OUTLINE);
+    emit_courtyard_rect(
+        &mut w,
+        p.side(),
+        reversible,
+        [-9.20, usb_top - 0.25, 9.20, 16.82],
+    );
 
     let (show_silk, show_via) = (p.flag("show_silk_labels"), p.flag("show_via_labels"));
     for (row, pins) in PIN_NAMES.iter().enumerate() {

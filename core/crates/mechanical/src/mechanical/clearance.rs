@@ -521,14 +521,20 @@ mod tests {
             "pads": [{"id":"pad-0", "number":"", "at":{"x":0,"y":0},
                 "size":{"x":7.6,"y":7.6}, "shape":"circle", "drill":7.6,
                 "plated":false, "rotation":0}],
-            "courtyard": [{"x":-3.8,"y":-3.8},{"x":3.8,"y":-3.8},
-                {"x":3.8,"y":3.8},{"x":-3.8,"y":3.8}],
+            "courtyard": definition.courtyard,
             "envelopeSource":{"courtyard":"generated"},
-            "envelopeNotice":"No closed courtyard is available; the outline uses physical graphics and pad extents.",
             "generator":{"source":"ceoloide/mounting_hole_npth", "version":"bundled-1",
                 "parameters":{"hole_drill":7.6, "hole_size":7.6}}
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(definition, &expected_definition);
+        assert!(definition.courtyard.len() > 4);
+        assert!(
+            definition
+                .courtyard
+                .iter()
+                .all(|point| { (4.05..4.061).contains(&point.x.hypot(point.y)) })
+        );
         assert!(projected.definitions.contains(&template));
         assert_eq!(projected.boards[0].part_ids.len(), 2);
         assert_eq!(projected.boards[0].part_ids[0], "authored");

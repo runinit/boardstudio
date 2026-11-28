@@ -180,7 +180,7 @@ fn rotated_oblong_uses_absolute_angle_and_back_side_canonical_mirror() {
     };
     let front = native_footprint(
         &definition,
-        &compile::authored_geometry(&definition, part.side.clone()).unwrap(),
+        &compile::authored_geometry(&definition, part.side.clone(), part.keycap).unwrap(),
         "board:part:placed",
         Some(&part),
         &BTreeMap::new(),
@@ -194,7 +194,7 @@ fn rotated_oblong_uses_absolute_angle_and_back_side_canonical_mirror() {
     back_part.side = Side::Back;
     let back = native_footprint(
         &definition,
-        &compile::authored_geometry(&definition, back_part.side.clone()).unwrap(),
+        &compile::authored_geometry(&definition, back_part.side.clone(), back_part.keycap).unwrap(),
         "board:part:placed",
         Some(&back_part),
         &BTreeMap::new(),
@@ -211,7 +211,7 @@ fn footprint_without_any_courtyard_exports_no_courtyard_lines() {
     definition.courtyard.clear();
     definition.pads.clear();
     definition.keycap = None;
-    let geometry = compile::authored_geometry(&definition, Side::Front).unwrap();
+    let geometry = compile::authored_geometry(&definition, Side::Front, None).unwrap();
     assert!(geometry.courtyard.is_empty());
     let footprint = native_footprint(
         &definition,
@@ -248,7 +248,7 @@ fn native_models_use_safe_project_paths_and_kicad_axis_transforms() {
         },
     }]);
     let paths = BTreeMap::from([("mesh".into(), "models/body.step".into())]);
-    let geometry = compile::authored_geometry(&definition, Side::Front).unwrap();
+    let geometry = compile::authored_geometry(&definition, Side::Front, None).unwrap();
     let footprint = native_footprint(
         &definition,
         &geometry,
@@ -557,4 +557,156 @@ fn escapes_supported_control_whitespace_and_rejects_others() {
         "(gr_text \"a\\nb\\rc\\td\" (layer \"F.SilkS\"))"
     );
     assert!(escape_quoted_controls("(gr_text \"a\u{1}b\")").is_err());
+}
+
+/// A board holding `asym` (authored courtyard), `bare` (pads only) and a
+/// `visualOnly` assembly member of `model-only` (pads only).
+fn courtyard_document() -> ProjectDoc {
+    let mut document = board_document();
+    let authored = asymmetric_definition();
+    let mut bare = asymmetric_definition();
+    bare.id = "bare".into();
+    bare.courtyard.clear();
+    let mut model_only = bare.clone();
+    model_only.id = "model-only".into();
+    document.definitions = vec![authored, bare, model_only];
+    for (index, (id, definition_id, visual_only)) in [
+        ("authored-part", "asym", false),
+        ("bare-part", "bare", false),
+        ("visual-part", "model-only", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        document.parts.push(Part {
+            anchor: None,
+            id: id.into(),
+            definition_id: definition_id.into(),
+            reference: format!("U{}", index + 1),
+            pose: Pose2 {
+                at: Vec2 {
+                    x: 2.0 + index as f64 * 3.0,
+                    y: 1.0,
+                },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            keycap: None,
+            outline: None,
+            locked: None,
+            properties: visual_only.then(|| {
+                BTreeMap::from([("visualOnly".to_owned(), serde_json::Value::Bool(true))])
+            }),
+            generator_parameters: None,
+        });
+        document.boards[0].part_ids.push(id.into());
+    }
+    document
+}
+
+const BARE_WARNING: &str =
+    "Footprint bare has no authored courtyard; an approximate rectangle was inferred";
+
+#[test]
+fn board_export_and_preview_surface_unauthored_courtyard_warnings() {
+    let board = ExportTarget::Board {
+        board_id: "board".into(),
+    };
+    let plan = prepare(courtyard_document(), board.clone());
+    let artifact = finish_export(FinishExportRequest {
+        plan: plan.clone(),
+        results: vec![],
+    })
+    .unwrap();
+    assert_eq!(artifact.diagnostics, vec![BARE_WARNING]);
+    assert!(artifact.files[0].content.contains("F.CrtYd"));
+    let preview = finish_preview(FinishExportRequest {
+        plan,
+        results: vec![],
+    })
+    .unwrap();
+    assert_eq!(
+        preview
+            .diagnostics
+            .iter()
+            .filter(|message| message.contains("courtyard"))
+            .collect::<Vec<_>>(),
+        vec![BARE_WARNING]
+    );
+
+    let mut authored = courtyard_document();
+    authored.parts.retain(|part| part.id != "bare-part");
+    authored.boards[0].part_ids.retain(|id| id != "bare-part");
+    let plan = prepare(authored, board);
+    let artifact = finish_export(FinishExportRequest {
+        plan: plan.clone(),
+        results: vec![],
+    })
+    .unwrap();
+    assert!(
+        artifact.diagnostics.is_empty(),
+        "authored and visualOnly members stay quiet"
+    );
+    let preview = finish_preview(FinishExportRequest {
+        plan,
+        results: vec![],
+    })
+    .unwrap();
+    assert!(
+        !preview
+            .diagnostics
+            .iter()
+            .any(|message| message.contains("courtyard"))
+    );
+}
+
+#[test]
+fn standalone_export_surfaces_unauthored_courtyard_warnings() {
+    let export = |ids: &[&str]| {
+        let plan = prepare(
+            courtyard_document(),
+            ExportTarget::StandaloneFootprints {
+                definition_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            },
+        );
+        finish_export(FinishExportRequest {
+            plan,
+            results: vec![],
+        })
+        .unwrap()
+    };
+    assert_eq!(export(&["asym", "bare"]).diagnostics, vec![BARE_WARNING]);
+    assert!(export(&["asym"]).diagnostics.is_empty());
+}
+
+#[test]
+fn placed_keycap_override_exports_its_inferred_courtyard() {
+    let mut document = courtyard_document();
+    document
+        .parts
+        .iter_mut()
+        .find(|part| part.id == "bare-part")
+        .expect("bare part")
+        .keycap = Some(Vec2 { x: 20.0, y: 20.0 });
+    let board = ExportTarget::Board {
+        board_id: "board".into(),
+    };
+    let plan = prepare(document, board);
+    let artifact = finish_export(FinishExportRequest {
+        plan: plan.clone(),
+        results: vec![],
+    })
+    .unwrap();
+    // The inferred ±10 mm rect, in footprint-local KiCad coordinates. The
+    // definition-level fallback would only cover the pads.
+    let content = &artifact.files[0].content;
+    assert!(content.contains("(fp_line (start -10 10) (end 10 10)"));
+    assert!(content.contains("(fp_line (start 10 -10) (end -10 -10)"));
+    assert_eq!(artifact.diagnostics, vec![BARE_WARNING]);
+    let preview = finish_preview(FinishExportRequest {
+        plan,
+        results: vec![],
+    })
+    .unwrap();
+    assert!(preview.diagnostics.contains(&BARE_WARNING.to_owned()));
 }

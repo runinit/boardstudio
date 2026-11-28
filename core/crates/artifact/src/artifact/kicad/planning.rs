@@ -52,7 +52,7 @@ fn needs_render_job(
     if let Some(source) = &definition.kicad_source {
         source::import_footprint(&source.source, &definition.id)?;
     } else {
-        let geometry = compile::authored_geometry(definition, side).map_err(validation)?;
+        let geometry = compile::authored_geometry(definition, side, None).map_err(validation)?;
         unique_ids(geometry.pads.iter().map(|pad| pad.id.as_str()), "pad")?;
     }
     Ok(false)

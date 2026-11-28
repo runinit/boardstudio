@@ -5,10 +5,10 @@
 //! Author: @infused-kim
 use crate::Result;
 use crate::context::{NetRef, RenderContext};
-use crate::generators::util::side_label_justify;
+use crate::generators::util::{emit_courtyard_rect, side_label_justify};
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
-use crate::sexpr_writer::{SexprWriter, side_layer};
+use crate::sexpr_writer::{SexprWriter, StrokeStyle, side_layer};
 use crate::types::PartKind;
 
 static PARAMS: &[ParamSpec] = param_specs!(
@@ -98,6 +98,14 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     }
     if side == "B" || reverse {
         emit_pads_side(&mut w, p, &items, "B", mirror);
+    }
+    if !items.is_empty() {
+        let n = items.len() as f64;
+        let total_w = n * p.number("width") + (n - 1.0) * p.number("space");
+        let hx = total_w / 2.0 + 0.25;
+        let hy = p.number("height") / 2.0 + 0.25;
+        w.style(StrokeStyle::LayerStroke);
+        emit_courtyard_rect(&mut w, side, reverse, [-hx, -hy, hx, hy]);
     }
     w.raw("\n  )\n");
     Ok(w.finish())

@@ -13,7 +13,7 @@ use crate::types::PartKind;
 
 static PARAMS: &[ParamSpec] = param_specs!(
     side, str("designator", "RST"), bool("reversible", false), bool("include_bosses", false),
-    bool("include_silkscreen", true), bool("include_courtyard", false),
+    bool("include_silkscreen", true), bool("include_courtyard", true),
     model_c("reset_switch", "${KIPRJMOD}/models/boardstudio/kicad/Panasonic_EVQPUJ_EVQPUA.step", "[0,0,0]", "[]", "[1,1,1]"),
     net_defaults[("from", "GND"), ("to", "RST")],
 );
@@ -95,7 +95,7 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             }
             if p.flag("include_courtyard") {
                 w.rect(
-                    [2.36, 1.75, -2.36, -1.75],
+                    [-3.65, -3.00, 3.65, 2.00],
                     side_layer(suffix, "CrtYd"),
                     0.05,
                     Some("none"),

@@ -438,29 +438,26 @@ pub(super) fn envelope_deficit(
 }
 
 /// Board-space x extents of one independent part at its evaluated pose: its
-/// courtyard, or its keycap size, or its bare pose when neither is available.
+/// effective courtyard (authored polygon, or inferred body/pad bounds), or its
+/// bare pose when neither is available.
 pub fn part_extents_at(
     pose: &Pose2,
     side: Side,
     keycap: Option<Vec2>,
     definition: &PartDefinition,
 ) -> (f64, f64) {
-    let project = |point: Vec2| crate::geometry::part_to_world(point, pose, side.clone());
-    if !definition.courtyard.is_empty() {
-        let mut min = f64::INFINITY;
-        let mut max = f64::NEG_INFINITY;
-        for point in &definition.courtyard {
-            let placed = project(*point);
-            min = min.min(placed.x);
-            max = max.max(placed.x);
-        }
-        return (min, max);
+    let courtyard = definition.effective_courtyard(keycap);
+    if courtyard.points.is_empty() {
+        return (pose.at.x, pose.at.x);
     }
-    if let Some(size) = keycap.or(definition.keycap) {
-        let half_width = rotated_half_width(size, pose.rotation);
-        return (pose.at.x - half_width, pose.at.x + half_width);
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    for point in courtyard.points.iter() {
+        let placed = crate::geometry::part_to_world(*point, pose, side.clone());
+        min = min.min(placed.x);
+        max = max.max(placed.x);
     }
-    (pose.at.x, pose.at.x)
+    (min, max)
 }
 
 /// Relative x extents of one independent part about its own center, for the

@@ -108,11 +108,12 @@ pub async fn build_handoff(
     let board_archive = pack_files(model_files)?;
 
     let mut handoff = vec![(format!("{}-kicad.zip", board.name), board_archive)];
-    let report = serde_json::to_vec_pretty(&json!({
-        "draft": draft,
-        "plan": electrical_plan,
-        "populations": populations.iter().map(|(name, plan)| json!({ "name": name, "plan": plan })).collect::<Vec<_>>(),
-    }))
+    let report = serde_json::to_vec_pretty(&wiring_report(
+        draft,
+        &electrical_plan,
+        &populations,
+        &exported.diagnostics,
+    ))
     .map_err(|error| format!("Could not encode the wiring report: {error}"))?;
     push_file(&mut handoff, "wiring-report.json".into(), report)?;
     let assemblies = if populations.is_empty() {
@@ -217,6 +218,22 @@ fn push_file(
     Ok(())
 }
 
+/// The wiring report, including Core's non-blocking export notices so they
+/// travel with the download instead of being discarded.
+fn wiring_report(
+    draft: bool,
+    plan: &ElectricalPlan,
+    populations: &[(String, ElectricalPlan)],
+    diagnostics: &[String],
+) -> serde_json::Value {
+    json!({
+        "draft": draft,
+        "plan": plan,
+        "populations": populations.iter().map(|(name, plan)| json!({ "name": name, "plan": plan })).collect::<Vec<_>>(),
+        "diagnostics": diagnostics,
+    })
+}
+
 fn assembly_instructions(name: &str, plan: &ElectricalPlan, draft: bool) -> String {
     let mut lines = vec![
         format!("# {name}"),
@@ -309,4 +326,48 @@ fn escape_xml(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_model::electrical::ElectricalMode;
+    use std::collections::BTreeMap;
+
+    fn test_plan() -> ElectricalPlan {
+        ElectricalPlan {
+            instance_id: None,
+            jumpers: Vec::new(),
+            module_aliases: BTreeMap::new(),
+            mode: ElectricalMode::Matrix,
+            assignments: Vec::new(),
+            row_pins: Vec::new(),
+            column_pins: Vec::new(),
+            diagnostics: Vec::new(),
+            fingerprint: String::new(),
+            board_id: None,
+            controller_part_id: None,
+            revision: 0,
+            controller_profile: None,
+            free_pins: Vec::new(),
+            nets: Vec::new(),
+            diode_direction: String::new(),
+            peripherals: Vec::new(),
+            peripheral_pins: BTreeMap::new(),
+            peripheral_terminals: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn wiring_report_carries_core_diagnostics() {
+        let plan = test_plan();
+        let report = wiring_report(false, &plan, &[], &["first notice".to_owned()]);
+        assert_eq!(report["diagnostics"], json!(["first notice"]));
+        assert_eq!(report["draft"], json!(false));
+        assert_eq!(report["populations"], json!([]));
+        let quiet = wiring_report(true, &plan, &[("pop".to_owned(), plan.clone())], &[]);
+        assert_eq!(quiet["diagnostics"], json!([]));
+        assert_eq!(quiet["draft"], json!(true));
+        assert_eq!(quiet["populations"][0]["name"], json!("pop"));
+    }
 }

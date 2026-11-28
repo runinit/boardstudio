@@ -12,6 +12,12 @@
       "sourcePath": "footprints/marbastlib-mx.pretty/STAB_MX_2u.kicad_mod",
       "license": "CERN-OHL-P-2.0",
       "licenseFile": "sources/LICENSE",
+      "courtyard": [
+        {"x": -15.55, "y": -10.5},
+        {"x": 15.55, "y": -10.5},
+        {"x": 15.55, "y": 9.25},
+        {"x": -15.55, "y": 9.25}
+      ],
       "mechanical": {
         "plateToPcb": 3.5,
         "switchFamily": "mx",
@@ -66,6 +72,12 @@
       "sourcePath": "footprints/marbastlib-mx.pretty/STAB_MX_6.25u.kicad_mod",
       "license": "CERN-OHL-P-2.0",
       "licenseFile": "sources/LICENSE",
+      "courtyard": [
+        {"x": -53.65, "y": -10.5},
+        {"x": 53.65, "y": -10.5},
+        {"x": 53.65, "y": 9.25},
+        {"x": -53.65, "y": 9.25}
+      ],
       "mechanical": {
         "plateToPcb": 3.5,
         "switchFamily": "mx",

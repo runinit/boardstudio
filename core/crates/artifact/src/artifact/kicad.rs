@@ -10,7 +10,7 @@ use super::{ArtifactError, ArtifactErrorCode, sexpr};
 use crate::artifact::{compile, source};
 use crate::model::*;
 use kiutils_sexpr::{Atom, CstDocument, Node};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const FILE_VERSION: u32 = 20241229;
 const EDGE_WIDTH: f64 = 0.05;

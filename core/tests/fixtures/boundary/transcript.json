@@ -320,7 +320,156 @@
         ],
         "changedIds": [],
         "contours": [],
+        "findingMarkers": [
+          {
+            "boardId": "board",
+            "contours": [
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 0.0,
+                    "y": -10.0
+                  },
+                  {
+                    "x": 14.0,
+                    "y": -10.0
+                  },
+                  {
+                    "x": 14.0,
+                    "y": 4.0
+                  },
+                  {
+                    "x": 0.0,
+                    "y": 4.0
+                  }
+                ]
+              },
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 14.845120933774734,
+                    "y": -6.44056024484381
+                  },
+                  {
+                    "x": 28.36808250182169,
+                    "y": -2.8170936134085194
+                  },
+                  {
+                    "x": 24.744615870386397,
+                    "y": 10.705867954638435
+                  },
+                  {
+                    "x": 11.221654302339445,
+                    "y": 7.082401323203146
+                  }
+                ]
+              },
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 32.311540489022164,
+                    "y": -1.7166185797691478
+                  },
+                  {
+                    "x": 46.20718661200067,
+                    "y": -0.010447772097083252
+                  },
+                  {
+                    "x": 44.5010158043286,
+                    "y": 13.885198350881424
+                  },
+                  {
+                    "x": 30.605369681350098,
+                    "y": 12.179027543209362
+                  }
+                ]
+              },
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 0.0,
+                    "y": 28.0
+                  },
+                  {
+                    "x": 14.0,
+                    "y": 28.0
+                  },
+                  {
+                    "x": 14.0,
+                    "y": 42.0
+                  },
+                  {
+                    "x": 0.0,
+                    "y": 42.0
+                  }
+                ]
+              },
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 5.009997219878948,
+                    "y": 30.264621154140784
+                  },
+                  {
+                    "x": 18.532958787925907,
+                    "y": 33.888087785576076
+                  },
+                  {
+                    "x": 14.909492156490614,
+                    "y": 47.41104935362303
+                  },
+                  {
+                    "x": 1.3865305884436578,
+                    "y": 43.787582722187736
+                  }
+                ]
+              },
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 27.680505439626558,
+                    "y": 36.00013518260109
+                  },
+                  {
+                    "x": 41.57615156260506,
+                    "y": 37.70630599027316
+                  },
+                  {
+                    "x": 39.869980754932996,
+                    "y": 51.60195211325166
+                  },
+                  {
+                    "x": 25.97433463195449,
+                    "y": 49.8957813055796
+                  }
+                ]
+              }
+            ],
+            "findingId": "definition:switch:courtyard-inferred"
+          }
+        ],
         "findings": [
+          {
+            "id": "definition:switch:courtyard-inferred",
+            "message": "Footprint switch has no authored courtyard; an approximate rectangle was inferred",
+            "scope": "pcb",
+            "severity": "warning",
+            "targetIds": [
+              "switch",
+              "matrix/matrix/r0c0",
+              "matrix/matrix/r0c1",
+              "matrix/matrix/r0c2",
+              "matrix/matrix/r2c0",
+              "matrix/matrix/r2c1",
+              "matrix/matrix/r2c2"
+            ]
+          },
           {
             "id": "board:board:outline",
             "message": "Board has no outline feature",
@@ -904,7 +1053,7 @@
       }
     },
     {
-      "bodyDigest": "8522:a0b28de671a9e014",
+      "bodyDigest": "10019:f83a62724b1aa742",
       "documentKeys": [
         "assets",
         "boards",
@@ -932,6 +1081,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -3852,7 +4002,7 @@
       "revision": 0
     },
     {
-      "bodyDigest": "6579:bd874ef70034195d",
+      "bodyDigest": "8074:2ee0ec183db6820f",
       "id": "preview",
       "kind": "preview",
       "sceneKeys": [
@@ -3861,6 +4011,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -3870,7 +4021,7 @@
       ]
     },
     {
-      "bodyDigest": "8523:331bdf07a6f1e98f",
+      "bodyDigest": "10020:b04ac53c4219f163",
       "documentKeys": [
         "assets",
         "boards",
@@ -3898,6 +4049,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -4128,7 +4280,156 @@
           "matrix/matrix/r0c0"
         ],
         "contours": [],
+        "findingMarkers": [
+          {
+            "boardId": "board",
+            "contours": [
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 3.0,
+                    "y": 5.0
+                  },
+                  {
+                    "x": 17.0,
+                    "y": 5.0
+                  },
+                  {
+                    "x": 17.0,
+                    "y": 19.0
+                  },
+                  {
+                    "x": 3.0,
+                    "y": 19.0
+                  }
+                ]
+              },
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 14.845120933774734,
+                    "y": -6.44056024484381
+                  },
+                  {
+                    "x": 28.36808250182169,
+                    "y": -2.8170936134085194
+                  },
+                  {
+                    "x": 24.744615870386397,
+                    "y": 10.705867954638435
+                  },
+                  {
+                    "x": 11.221654302339445,
+                    "y": 7.082401323203146
+                  }
+                ]
+              },
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 32.311540489022164,
+                    "y": -1.7166185797691478
+                  },
+                  {
+                    "x": 46.20718661200067,
+                    "y": -0.010447772097083252
+                  },
+                  {
+                    "x": 44.5010158043286,
+                    "y": 13.885198350881424
+                  },
+                  {
+                    "x": 30.605369681350098,
+                    "y": 12.179027543209362
+                  }
+                ]
+              },
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 0.0,
+                    "y": 28.0
+                  },
+                  {
+                    "x": 14.0,
+                    "y": 28.0
+                  },
+                  {
+                    "x": 14.0,
+                    "y": 42.0
+                  },
+                  {
+                    "x": 0.0,
+                    "y": 42.0
+                  }
+                ]
+              },
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 5.009997219878948,
+                    "y": 30.264621154140784
+                  },
+                  {
+                    "x": 18.532958787925907,
+                    "y": 33.888087785576076
+                  },
+                  {
+                    "x": 14.909492156490614,
+                    "y": 47.41104935362303
+                  },
+                  {
+                    "x": 1.3865305884436578,
+                    "y": 43.787582722187736
+                  }
+                ]
+              },
+              {
+                "hole": false,
+                "points": [
+                  {
+                    "x": 27.680505439626558,
+                    "y": 36.00013518260109
+                  },
+                  {
+                    "x": 41.57615156260506,
+                    "y": 37.70630599027316
+                  },
+                  {
+                    "x": 39.869980754932996,
+                    "y": 51.60195211325166
+                  },
+                  {
+                    "x": 25.97433463195449,
+                    "y": 49.8957813055796
+                  }
+                ]
+              }
+            ],
+            "findingId": "definition:switch:courtyard-inferred"
+          }
+        ],
         "findings": [
+          {
+            "id": "definition:switch:courtyard-inferred",
+            "message": "Footprint switch has no authored courtyard; an approximate rectangle was inferred",
+            "scope": "pcb",
+            "severity": "warning",
+            "targetIds": [
+              "switch",
+              "matrix/matrix/r0c0",
+              "matrix/matrix/r0c1",
+              "matrix/matrix/r0c2",
+              "matrix/matrix/r2c0",
+              "matrix/matrix/r2c1",
+              "matrix/matrix/r2c2"
+            ]
+          },
           {
             "id": "board:board:outline",
             "message": "Board has no outline feature",
@@ -4719,7 +5020,7 @@
       "revision": 1
     },
     {
-      "bodyDigest": "8639:398902143344be06",
+      "bodyDigest": "10136:66982e12fbce480c",
       "documentKeys": [
         "assets",
         "boards",
@@ -4747,6 +5048,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -4756,7 +5058,7 @@
       ]
     },
     {
-      "bodyDigest": "8752:2d8144595250422a",
+      "bodyDigest": "10247:b07364f9bbf4c326",
       "documentKeys": [
         "assets",
         "boards",
@@ -4784,6 +5086,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -4799,7 +5102,7 @@
       "revision": 3
     },
     {
-      "bodyDigest": "6750:6330c111f10e0fb9",
+      "bodyDigest": "8241:a2a9c213b98931c9",
       "id": "splay-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -4808,6 +5111,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -4817,7 +5121,7 @@
       ]
     },
     {
-      "bodyDigest": "8900:f1248f60dbd99820",
+      "bodyDigest": "10391:bb5483ca31c93648",
       "documentKeys": [
         "assets",
         "boards",
@@ -4845,6 +5149,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -4854,7 +5159,7 @@
       ]
     },
     {
-      "bodyDigest": "9073:ae283a96deccf0ba",
+      "bodyDigest": "10564:043c453ac1ef67b2",
       "documentKeys": [
         "assets",
         "boards",
@@ -4883,6 +5188,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -4892,7 +5198,7 @@
       ]
     },
     {
-      "bodyDigest": "10385:a49d1f0d6be0b3cb",
+      "bodyDigest": "11876:3d223a1c7a1476cd",
       "documentKeys": [
         "assets",
         "boards",
@@ -4922,6 +5228,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -4931,7 +5238,7 @@
       ]
     },
     {
-      "bodyDigest": "10325:a8c989d70392be88",
+      "bodyDigest": "11816:63dd9ed5af727e28",
       "documentKeys": [
         "assets",
         "boards",
@@ -4961,6 +5268,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -4970,7 +5278,7 @@
       ]
     },
     {
-      "bodyDigest": "10437:fa94493ba582670c",
+      "bodyDigest": "11928:9f765d6cb89a7ed8",
       "documentKeys": [
         "assets",
         "boards",
@@ -5000,6 +5308,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5009,7 +5318,7 @@
       ]
     },
     {
-      "bodyDigest": "7766:0a907479cc0f37a4",
+      "bodyDigest": "9257:7fcc542c881ba132",
       "id": "placement-stagger-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -5018,6 +5327,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5027,7 +5337,7 @@
       ]
     },
     {
-      "bodyDigest": "10481:e65e3f7ca668ea30",
+      "bodyDigest": "11972:e243a2c4c2453b48",
       "documentKeys": [
         "assets",
         "boards",
@@ -5057,6 +5367,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5066,7 +5377,7 @@
       ]
     },
     {
-      "bodyDigest": "7780:062505d57446a527",
+      "bodyDigest": "9268:4432088429e8cb89",
       "id": "placement-column-offset-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -5075,6 +5386,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5084,7 +5396,7 @@
       ]
     },
     {
-      "bodyDigest": "10526:d8f2f5a23b0101a6",
+      "bodyDigest": "12014:a5c7e7c6a9523a30",
       "documentKeys": [
         "assets",
         "boards",
@@ -5114,6 +5426,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5123,7 +5436,7 @@
       ]
     },
     {
-      "bodyDigest": "7792:5b7b55afa5c5b951",
+      "bodyDigest": "9285:7faab6fa21078d42",
       "id": "placement-row-offset-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -5132,6 +5445,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5141,7 +5455,7 @@
       ]
     },
     {
-      "bodyDigest": "10578:beb2cb6dea6da965",
+      "bodyDigest": "12071:287a72f8133735bc",
       "documentKeys": [
         "assets",
         "boards",
@@ -5171,6 +5485,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5180,7 +5495,7 @@
       ]
     },
     {
-      "bodyDigest": "14375:88914b3895d888e7",
+      "bodyDigest": "17092:cfb22aa86a9d671e",
       "documentKeys": [
         "assets",
         "boards",
@@ -5210,6 +5525,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5219,7 +5535,7 @@
       ]
     },
     {
-      "bodyDigest": "14331:a4cbb92d24018a7a",
+      "bodyDigest": "17048:dbd98a546eb372b9",
       "documentKeys": [
         "assets",
         "boards",
@@ -5249,6 +5565,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5258,7 +5575,7 @@
       ]
     },
     {
-      "bodyDigest": "14374:fee6ef4ce79e2bad",
+      "bodyDigest": "17091:af77b26044fe126e",
       "documentKeys": [
         "assets",
         "boards",
@@ -5288,6 +5605,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5297,7 +5615,7 @@
       ]
     },
     {
-      "bodyDigest": "14344:017247c6e27fa955",
+      "bodyDigest": "17061:4c3094cc8047859a",
       "documentKeys": [
         "assets",
         "boards",
@@ -5327,6 +5645,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5336,7 +5655,7 @@
       ]
     },
     {
-      "bodyDigest": "15199:0610a5ce9ecd7b30",
+      "bodyDigest": "17916:9c1df2c4c3c61027",
       "documentKeys": [
         "assets",
         "boards",
@@ -5367,6 +5686,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5376,7 +5696,7 @@
       ]
     },
     {
-      "bodyDigest": "10525:1c7fe34cd28ff540",
+      "bodyDigest": "13242:7b2a0f3ca5b4243f",
       "id": "mechanical-closure-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -5385,6 +5705,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5394,7 +5715,7 @@
       ]
     },
     {
-      "bodyDigest": "18022:28e891812828878b",
+      "bodyDigest": "22943:7dc05ce7e0365534",
       "documentKeys": [
         "assets",
         "boards",
@@ -5425,6 +5746,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5434,7 +5756,7 @@
       ]
     },
     {
-      "bodyDigest": "17776:afdf994ca04ac335",
+      "bodyDigest": "22697:aacc92fe102d90c2",
       "documentKeys": [
         "assets",
         "boards",
@@ -5465,6 +5787,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5474,7 +5797,7 @@
       ]
     },
     {
-      "bodyDigest": "15524:8acd0f5cdb63eeb5",
+      "bodyDigest": "18241:3e8af24a949afdf4",
       "documentKeys": [
         "assets",
         "boards",
@@ -5505,6 +5828,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5514,7 +5838,7 @@
       ]
     },
     {
-      "bodyDigest": "15739:beac50c9c770b30b",
+      "bodyDigest": "18456:92b3defb8e9557c0",
       "documentKeys": [
         "assets",
         "boards",
@@ -5545,6 +5869,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",
@@ -5554,7 +5879,7 @@
       ]
     },
     {
-      "bodyDigest": "15676:ae24a42a700b3656",
+      "bodyDigest": "18393:b2598768a690d035",
       "documentKeys": [
         "assets",
         "boards",
@@ -5585,6 +5910,7 @@
         "boardReadiness",
         "changedIds",
         "contours",
+        "findingMarkers",
         "findings",
         "matrixScenes",
         "readiness",

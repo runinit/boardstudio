@@ -1,5 +1,5 @@
 //! Pure accepted-envelope and axis-alignment policy for Layout Align.
-use boardstudio_model::model::{Part, PartDefinition, PartKind, Vec2};
+use boardstudio_model::model::{Part, PartDefinition, PartKind, Side, Vec2};
 
 pub fn reference_choice(
     current: Option<&str>,
@@ -209,10 +209,16 @@ pub fn transformed_envelope(part: &Part, definition: &PartDefinition) -> Result<
                     part.reference
                 ));
             }
-            None => definition.courtyard.clone(),
+            None => definition
+                .effective_courtyard(part.keycap)
+                .points
+                .into_owned(),
         }
     } else {
-        definition.courtyard.clone()
+        definition
+            .effective_courtyard(part.keycap)
+            .points
+            .into_owned()
     };
     if local.len() < 3 || local.iter().any(|point| !finite_point(*point)) {
         return Err(format!(
@@ -225,11 +231,16 @@ pub fn transformed_envelope(part: &Part, definition: &PartDefinition) -> Result<
     }
     let angle = part.pose.rotation.to_radians();
     let (sin, cos) = angle.sin_cos();
+    // Back-side parts mirror local X before rotation, matching Core's `part_to_world`.
+    let back = part.side == Side::Back;
     Ok(local
         .into_iter()
-        .map(|point| Vec2 {
-            x: part.pose.at.x + point.x * cos - point.y * sin,
-            y: part.pose.at.y + point.x * sin + point.y * cos,
+        .map(|point| {
+            let x = if back { -point.x } else { point.x };
+            Vec2 {
+                x: part.pose.at.x + x * cos - point.y * sin,
+                y: part.pose.at.y + x * sin + point.y * cos,
+            }
         })
         .collect())
 }
@@ -351,8 +362,10 @@ mod tests {
     #[test]
     fn missing_exact_envelope_and_nonfinite_bounds_are_rejected() {
         let part = part("definition-1", None, 0.0);
-        let definition = definition("switch", None, vec![]);
-        assert!(transformed_envelope(&part, &definition).is_err());
+        let bare_passive = definition("passive", None, vec![]);
+        assert!(transformed_envelope(&part, &bare_passive).is_err());
+        let bare_switch = definition("switch", None, vec![]);
+        assert_eq!(transformed_envelope(&part, &bare_switch).unwrap().len(), 4);
         assert!(alignment_delta(&[], &[Vec2 { x: 1.0, y: 1.0 }], AlignCommand::Left).is_err());
         assert!(
             Bounds::from_points(&[Vec2 {

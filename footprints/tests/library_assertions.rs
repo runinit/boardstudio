@@ -546,6 +546,35 @@ fn every_model_path_is_one_quoted_token() {
 }
 
 #[test]
+fn the_plated_oval_hole_courtyard_is_closed_and_can_be_disabled() {
+    let source = "ceoloide/mounting_hole_plated";
+    let with = forms(
+        source,
+        json!({"drill": 2.0, "drill_y": 3.0, "outline": 0.5}),
+    )
+    .unwrap();
+    let without = forms(
+        source,
+        json!({"drill": 2.0, "drill_y": 3.0, "outline": 0.5, "include_courtyard": false}),
+    )
+    .unwrap();
+    let with = boardstudio_footprints::geometry::geometry(&with).unwrap();
+    let without = boardstudio_footprints::geometry::geometry(&without).unwrap();
+    assert!(!with.courtyard_fallback);
+    assert_eq!(
+        with.courtyard,
+        vec![
+            Vec2 { x: -1.75, y: -2.25 },
+            Vec2 { x: 1.75, y: -2.25 },
+            Vec2 { x: 1.75, y: 2.25 },
+            Vec2 { x: -1.75, y: 2.25 },
+        ]
+    );
+    assert!(without.courtyard_fallback);
+    assert_eq!(with.pads, without.pads);
+}
+
+#[test]
 fn the_catalogue_lists_every_bundled_generator_with_shape() {
     let registry = bundled();
     let entries = registry.catalogue().unwrap();
@@ -569,6 +598,12 @@ fn the_catalogue_lists_every_bundled_generator_with_shape() {
             entry.courtyard.len() >= 3,
             "{} must have a physical outline envelope",
             entry.id
+        );
+        assert!(
+            entry.envelope_notice.is_none(),
+            "{} must have a closed authored courtyard: {:?}",
+            entry.id,
+            entry.envelope_notice
         );
     }
     for source in [
@@ -690,5 +725,169 @@ fn local_nets_follow_part_identity() {
             .iter()
             .all(|name| !stable.contains(name)),
         "same reference on different parts cannot join local nets"
+    );
+}
+
+fn courtyard_rect(forms: &[Expr], layer: &str) -> [f64; 4] {
+    let footprint = child(forms, "footprint").expect("footprint form");
+    let number = |node: Option<&Expr>| {
+        node.and_then(|node| node.value().ok())
+            .and_then(|text| text.parse::<f64>().ok())
+            .expect("rect coordinate")
+    };
+    let mut found = None;
+    for item in children(footprint, "fp_rect") {
+        let item_layer = child(item, "layer")
+            .and_then(|layer| layer.get(1))
+            .and_then(|node| node.value().ok());
+        if item_layer != Some(layer) {
+            continue;
+        }
+        let start = child(item, "start").expect("rect start");
+        let end = child(item, "end").expect("rect end");
+        let (x1, y1) = (number(start.get(1)), number(start.get(2)));
+        let (x2, y2) = (number(end.get(1)), number(end.get(2)));
+        found = Some([x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)]);
+    }
+    found.unwrap_or_else(|| panic!("{layer} courtyard rect"))
+}
+
+/// Each reversible Choc face covers only its own pads, so two keys at the
+/// 18 mm pitch never overlap on either face.
+#[test]
+fn reversible_choc_courtyards_do_not_overlap_at_18mm_pitch_on_either_face() {
+    let rendered = forms("ceoloide/switch_choc_v1_v2", json!({"reversible": true})).unwrap();
+    for layer in ["F.CrtYd", "B.CrtYd"] {
+        let rect = courtyard_rect(&rendered, layer);
+        assert!(
+            rect[2] - rect[0] <= 18.0,
+            "{layer} spans {} mm, overlapping adjacent keys at 18 mm pitch",
+            rect[2] - rect[0]
+        );
+    }
+}
+
+fn courtyard_x_extent(forms: &[Expr]) -> (f64, f64) {
+    let measured = boardstudio_footprints::geometry::geometry(forms).unwrap();
+    assert!(!measured.courtyard_fallback);
+    let mut extent = (f64::INFINITY, f64::NEG_INFINITY);
+    for point in &measured.courtyard {
+        extent.0 = extent.0.min(point.x);
+        extent.1 = extent.1.max(point.x);
+    }
+    extent
+}
+
+/// Wide stabilizer drills stay inside the MX courtyard, plated or not.
+#[test]
+fn mx_courtyard_contains_wide_stabilizer_holes() {
+    for plated in [false, true] {
+        let rendered = forms(
+            "ceoloide/switch_mx",
+            json!({
+                "stabilizers_diameter": 4,
+                "solder": true,
+                "hotswap": false,
+                "include_plated_holes": plated,
+            }),
+        )
+        .unwrap();
+        let measured = boardstudio_footprints::geometry::geometry(&rendered).unwrap();
+        assert!(!measured.courtyard_fallback);
+        let pad_reach = measured
+            .pads
+            .iter()
+            .map(|pad| {
+                let angle = pad.rotation.unwrap_or(0.0).to_radians();
+                pad.at.x.abs()
+                    + (pad.size.x / 2.0) * angle.cos().abs()
+                    + (pad.size.y / 2.0) * angle.sin().abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            pad_reach > 7.0,
+            "stabilizer pads must reach past the old ±7.0 mm box (got {pad_reach})"
+        );
+        let (min_x, max_x) = courtyard_x_extent(&rendered);
+        assert!(
+            min_x <= -pad_reach - 0.25 + 1e-9 && max_x >= pad_reach + 0.25 - 1e-9,
+            "courtyard [{min_x}, {max_x}] must cover pads to ±{pad_reach} + 0.25 mm"
+        );
+    }
+}
+
+/// Wide Choc V1 stabilizer drills stay inside the Choc courtyard, plated or not.
+#[test]
+fn choc_v1_courtyard_contains_wide_stabilizer_holes() {
+    for plated in [false, true] {
+        let rendered = forms(
+            "ceoloide/switch_choc_v1_v2",
+            json!({
+                "choc_v1_support": true,
+                "choc_v1_stabilizers_diameter": 4,
+                "solder": true,
+                "hotswap": false,
+                "include_plated_holes": plated,
+            }),
+        )
+        .unwrap();
+        let measured = boardstudio_footprints::geometry::geometry(&rendered).unwrap();
+        assert!(!measured.courtyard_fallback);
+        let pad_reach = measured
+            .pads
+            .iter()
+            .map(|pad| pad.at.x.abs() + pad.size.x / 2.0)
+            .fold(0.0, f64::max);
+        assert!(
+            pad_reach > 7.0,
+            "stabilizer pads must reach past the default ±7.0 mm box (got {pad_reach})"
+        );
+        let (min_x, max_x) = courtyard_x_extent(&rendered);
+        assert!(
+            min_x <= -pad_reach - 0.25 + 1e-9 && max_x >= pad_reach + 0.25 - 1e-9,
+            "courtyard [{min_x}, {max_x}] must cover pads to ±{pad_reach} + 0.25 mm"
+        );
+    }
+}
+
+/// Narrowing the Gateron outer pads must not expose the fixed socket outline.
+#[test]
+fn gateron_courtyard_contains_the_socket_outline_at_narrow_pad_widths() {
+    let rendered = forms(
+        "ceoloide/switch_gateron_ks27_ks33",
+        json!({"outer_pad_width_front": 1, "include_socket_fabs": true}),
+    )
+    .unwrap();
+    let footprint = child(&rendered, "footprint").expect("footprint form");
+    let mut fab_max_x = f64::NEG_INFINITY;
+    for name in ["fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly"] {
+        for item in children(footprint, name) {
+            let item_layer = child(item, "layer")
+                .and_then(|layer| layer.get(1))
+                .and_then(|node| node.value().ok());
+            if item_layer != Some("F.Fab") {
+                continue;
+            }
+            for field in ["start", "end", "mid", "center"] {
+                if let Some(node) = child(item, field)
+                    && let Some(x) = node
+                        .get(1)
+                        .and_then(|node| node.value().ok())
+                        .and_then(|text| text.parse::<f64>().ok())
+                {
+                    fab_max_x = fab_max_x.max(x);
+                }
+            }
+        }
+    }
+    assert!(
+        (fab_max_x - 8.45).abs() < 1e-9,
+        "the socket outline must still reach x = 8.45 (got {fab_max_x})"
+    );
+    let rect = courtyard_rect(&rendered, "F.CrtYd");
+    assert!(
+        rect[2] >= fab_max_x + 0.25 - 1e-9,
+        "courtyard edge {} must cover the socket outline at {fab_max_x} + 0.25 mm",
+        rect[2]
     );
 }

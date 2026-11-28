@@ -344,11 +344,14 @@ pub(super) fn finalize_assembly(
             else {
                 continue;
             };
-            if definition.kind != PartKind::Switch && definition.courtyard.len() >= 3 {
-                mounting_contours.push(Contour {
-                    hole: true,
-                    points: transform_part_points(part, &definition.courtyard),
-                });
+            if definition.kind != PartKind::Switch {
+                let courtyard = definition.effective_courtyard(part.keycap);
+                if courtyard.points.len() >= 3 {
+                    mounting_contours.push(Contour {
+                        hole: true,
+                        points: transform_part_points(part, &courtyard.points),
+                    });
+                }
             }
             for pad in &definition.pads {
                 let (sin, cos) = pad.rotation.unwrap_or(0.0).to_radians().sin_cos();

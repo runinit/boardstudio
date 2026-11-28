@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reviewed KiCad sources -> reusable Board Studio definitions via the Rust importer.
 
-Build the driver first: cargo build --manifest-path core/Cargo.toml --example artifact_request
+Build the driver first: cargo build --manifest-path Cargo.toml --workspace --locked --example artifact_request
 
 Usage: import-kicad-parts.py [--check] [MANIFEST [OUTPUT]]
 """
@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import os
 from pathlib import Path
 import sys
+import tempfile
 
 import artifact_driver
 from catalogue_json import dumps
@@ -30,6 +33,64 @@ def artifact(payload: dict) -> dict:
     return reply["result"]
 
 
+def _orientation(a: dict, b: dict, c: dict):
+    return (b["x"] - a["x"]) * (c["y"] - a["y"]) - (b["y"] - a["y"]) * (c["x"] - a["x"])
+
+
+def _segments_intersect(p1: dict, p2: dict, p3: dict, p4: dict) -> bool:
+    """Whether two segments cross or touch, matching the kernel simplicity check."""
+    d1 = _orientation(p3, p4, p1)
+    d2 = _orientation(p3, p4, p2)
+    d3 = _orientation(p1, p2, p3)
+    d4 = _orientation(p1, p2, p4)
+    if (d1 > 0) != (d2 > 0) and (d1 < 0) != (d2 < 0) and (d3 > 0) != (d4 > 0) and (d3 < 0) != (d4 < 0):
+        return True
+    for zero, a, b, point in ((d1, p3, p4, p1), (d2, p3, p4, p2), (d3, p1, p2, p3), (d4, p1, p2, p4)):
+        if zero != 0:
+            continue
+        if min(a["x"], b["x"]) <= point["x"] <= max(a["x"], b["x"]) and min(a["y"], b["y"]) <= point["y"] <= max(a["y"], b["y"]):
+            return True
+    return False
+
+
+def reviewed_courtyard(entry: dict) -> list[dict]:
+    courtyard = entry["courtyard"]
+    if not isinstance(courtyard, list) or len(courtyard) < 3:
+        raise ValueError(f"Invalid courtyard for {entry['id']}: expected at least three points")
+    for index, point in enumerate(courtyard):
+        # Match the finite range of the Rust f64 coordinates, including for JSON integers.
+        if not isinstance(point, dict) or point.keys() != {"x", "y"} or not all(
+            type(value) in (int, float) and -sys.float_info.max <= value <= sys.float_info.max
+            for value in point.values()
+        ):
+            raise ValueError(f"Invalid courtyard for {entry['id']}: point {index + 1} must have finite numeric x and y")
+    twice_area = sum(
+        courtyard[i]["x"] * courtyard[(i + 1) % len(courtyard)]["y"]
+        - courtyard[(i + 1) % len(courtyard)]["x"] * courtyard[i]["y"]
+        for i in range(len(courtyard))
+    )
+    if not math.isfinite(twice_area):
+        raise ValueError(f"Invalid courtyard for {entry['id']}: polygon area is not finite")
+    if abs(twice_area) <= 1e-9:
+        raise ValueError(f"Invalid courtyard for {entry['id']}: polygon must have non-zero area")
+    count = len(courtyard)
+    for i in range(count):
+        prev_pt, curr_pt, next_pt = courtyard[i - 1], courtyard[i], courtyard[(i + 1) % count]
+        e1 = (curr_pt["x"] - prev_pt["x"], curr_pt["y"] - prev_pt["y"])
+        e2 = (next_pt["x"] - curr_pt["x"], next_pt["y"] - curr_pt["y"])
+        if e1[0] * e2[1] - e1[1] * e2[0] == 0 and e1[0] * e2[0] + e1[1] * e2[1] < 0:
+            raise ValueError(f"Invalid courtyard for {entry['id']}: polygon must not self-intersect")
+    for i in range(count):
+        for j in range(i + 1, count):
+            if j == i + 1 or (i == 0 and j == count - 1):
+                continue
+            edge = (courtyard[i], courtyard[(i + 1) % count])
+            other = (courtyard[j], courtyard[(j + 1) % count])
+            if _segments_intersect(*edge, *other):
+                raise ValueError(f"Invalid courtyard for {entry['id']}: polygon must not self-intersect")
+    return courtyard
+
+
 def import_parts(manifest_path: Path) -> list[dict]:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("formatVersion") != 1 or not isinstance(manifest.get("entries"), list):
@@ -44,6 +105,7 @@ def import_parts(manifest_path: Path) -> list[dict]:
         if entry["id"] in ids:
             raise ValueError(f"Duplicate definition ID: {entry['id']}")
         ids.add(entry["id"])
+        courtyard = reviewed_courtyard(entry) if "courtyard" in entry else None
         (base / entry["licenseFile"]).read_bytes()
         raw = (base / entry["file"]).read_bytes()
         if hashlib.sha256(raw).hexdigest() != entry["sha256"]:
@@ -51,6 +113,10 @@ def import_parts(manifest_path: Path) -> list[dict]:
         source = raw.decode("utf-8")
         imported = artifact({"kind": "import-footprint", "definitionId": entry["id"], "source": source})
         definition = {**imported["definition"], "name": entry["name"], "kind": entry["kind"]}
+        if courtyard is not None:
+            definition["courtyard"] = courtyard
+            definition["envelopeSource"] = {**(definition.get("envelopeSource") or {}), "courtyard": "authored"}
+            definition.pop("envelopeNotice", None)
         if entry["kind"] not in KINDS:
             raise ValueError(f"Invalid kind: {entry['kind']}")
         # Roles are explicit review decisions; never guess a circuit from pad numbers.
@@ -109,7 +175,17 @@ def main(argv: list[str]) -> int:
             print(f"Verified {len(parts)} imported parts")
         else:
             # All sources and conversions must succeed before publishing a catalogue.
-            output_path.write_bytes(output.encode("utf-8"))
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=output_path.parent, delete=False) as tmp:
+                    tmp_path = Path(tmp.name)
+                    tmp.write(output.encode("utf-8"))
+                os.chmod(tmp_path, 0o644)
+                os.replace(tmp_path, output_path)
+            except BaseException:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
             print(f"Imported {len(parts)} parts into {output_path}")
     except (ValueError, RuntimeError, OSError) as error:
         print(error, file=sys.stderr)

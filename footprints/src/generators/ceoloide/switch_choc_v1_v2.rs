@@ -10,6 +10,7 @@ use crate::error::GeneratorError;
 use crate::generators::switch_shared::{
     CORNER_MARKS, emit_keycap_rect, emit_switch_routes, outer_pad_rratio,
 };
+use crate::generators::util::emit_courtyard_rect_faces;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, KeycapParameters, License};
 use crate::sexpr_writer::{Drill, SexprWriter, StrokeStyle, side_layer};
@@ -136,6 +137,44 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         3.4
     };
     let swapped = hotswap && p.flag("solder");
+    let plated = p.flag("include_plated_holes");
+    // Per-face bounds: the front outer pad sits on the left and the back outer
+    // pad on the right, so each face extends only toward its own pads. The
+    // 19.65 mm union stays the definition-level envelope; emitting it on both
+    // faces would overlap adjacent keys at 18 mm pitch on each face.
+    let mut front = [-7.0_f64, -7.0, 7.0, 7.0];
+    let mut back = [-7.0_f64, -7.0, 7.0, 7.0];
+    if p.flag("choc_v1_support") {
+        let sz = p.number("choc_v1_stabilizers_diameter") + if plated { 0.3 } else { 0.0 };
+        let reach = 5.5 + sz / 2.0 + 0.25;
+        front[0] = front[0].min(-reach);
+        front[2] = front[2].max(reach);
+        back[0] = back[0].min(-reach);
+        back[2] = back[2].max(reach);
+    }
+    if hotswap {
+        // Outer pad center shifts outward from ±8.275 when width differs from 2.6 mm,
+        // placing its outer edge at 6.975 + ow.
+        if reversible || side == "F" {
+            front[0] = front[0].min(-(6.975 + p.number("outer_pad_width_front") + 0.25));
+        }
+        if reversible || side == "B" {
+            back[2] = back[2].max(6.975 + p.number("outer_pad_width_back") + 0.25);
+        }
+        front[1] = front[1].min(-8.45);
+        back[1] = back[1].min(-8.45);
+    }
+    if p.flag("solder") {
+        // Solder pad "2" (2.032 mm circle at y = ±5.9) reaches ±6.916 mm (+0.25 mm = ±7.166 mm).
+        if swapped {
+            front[3] = front[3].max(7.166);
+            back[3] = back[3].max(7.166);
+        } else {
+            front[1] = front[1].min(-7.166);
+            back[1] = back[1].min(-7.166);
+        }
+    }
+
     let model_rot = if side == "B" {
         [180.0, 0.0, 0.0]
     } else {
@@ -143,7 +182,6 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     };
     let model_off = [0.0, 0.0, -pcb_thickness];
     let (rot, r195) = (p.rotation(), 195.0 + p.rotation());
-    let plated = p.flag("include_plated_holes");
     let sc = |k| [0, 1, 2].map(|i| p.component(k, i));
 
     let mut w = SexprWriter::kicad7(16 * 1024, rot);
@@ -154,6 +192,8 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         } else {
             "\n  (attr exclude_from_pos_files exclude_from_bom)"
         });
+
+    emit_courtyard_rect_faces(&mut w, side, reversible, front, back);
 
     let center_net = (plated && p.flag("include_centerhole_net")).then(|| p.net("CENTERHOLE"));
     if plated {
