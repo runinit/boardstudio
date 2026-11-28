@@ -125,13 +125,7 @@ pub(super) fn build(
         return Err("source and cadmpeg face catalogues disagree".into());
     }
     retained.extend(instances.iter().map(|(_, _, rep)| *rep));
-    for curve in wireframe.presentation().occurrences() {
-        retained.extend([
-            curve.trimmed_curve_id,
-            curve.curve_set_id,
-            curve.representation_id,
-        ]);
-    }
+    retained.extend(wireframe.retained_ids().iter().copied());
     scene.require_complete_presentations(&retained)?;
     let geometry = analytic::Geometry::new(ir);
     let mut mesh = MeshBuffers::default();

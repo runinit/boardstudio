@@ -4,6 +4,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct ShellUses {
     edges: HashMap<u64, Vec<(u64, bool)>>,
+    vertices: HashSet<u64>,
 }
 
 impl ShellUses {
@@ -30,6 +31,10 @@ impl ShellUses {
                 let forward = flag(&oriented[4])?;
                 let edge = parameters(named_record(records, edge_id, "EDGE_CURVE")?, 5)?;
                 let mut endpoints = [reference(&edge[1])?, reference(&edge[2])?];
+                for vertex_id in endpoints {
+                    named_record(records, vertex_id, "VERTEX_POINT")?;
+                    self.vertices.insert(vertex_id);
+                }
                 if !forward {
                     endpoints.reverse();
                 }
@@ -80,6 +85,7 @@ impl ShellUses {
             }
             retained.insert(id);
         }
+        retained.extend(self.vertices);
         Ok(two_use)
     }
 }

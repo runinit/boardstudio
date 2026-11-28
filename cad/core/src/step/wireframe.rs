@@ -92,13 +92,21 @@ impl StepLinePresentation<'_> {
     }
 }
 
+enum CurveSetMember {
+    Line(SourceLine),
+    Point(Point3),
+}
+
 /// Retained source data; delivery borrows a view without exposing its storage.
 #[derive(Default)]
 pub(super) struct Wireframe {
     _definitions: HashMap<u64, SourceLine>,
+    _members: HashMap<u64, CurveSetMember>,
     _sets: HashMap<u64, Vec<u64>>,
+    retained_ids: HashSet<u64>,
     occurrences: Vec<CurveOccurrence>,
     segments: Vec<[Point3; 2]>,
+    points: Vec<Point3>,
     render_positions: Vec<[f32; 3]>,
     _segment_occurrences: Vec<usize>,
 }
@@ -145,11 +153,22 @@ impl Wireframe {
                         return Err("source curve set repeats a member".into());
                     }
                     if let std::collections::hash_map::Entry::Vacant(entry) =
-                        result._definitions.entry(curve_id)
+                        result._members.entry(curve_id)
                     {
-                        let line = source_line(&records, curve_id)
+                        let member = curve_set_member(&records, curve_id)
                             .map_err(|error| format!("source curve #{curve_id}: {error}"))?;
-                        entry.insert(line);
+                        if let CurveSetMember::Line(ref line) = member {
+                            result._definitions.insert(
+                                curve_id,
+                                SourceLine {
+                                    _basis_id: line._basis_id,
+                                    _interval: line._interval,
+                                    _sense_agreement: line._sense_agreement,
+                                    endpoints: line.endpoints,
+                                },
+                            );
+                        }
+                        entry.insert(member);
                     }
                     ids.push(curve_id);
                 }
@@ -166,23 +185,38 @@ impl Wireframe {
                 return Err("nonfinite placed wireframe declaration".into());
             }
             for curve_id in &result._sets[set_id] {
-                let endpoints = result._definitions[curve_id]
-                    .endpoints
-                    .map(|p| world.transform_point(p));
-                let rendered = render_segment(endpoints)?;
-                let index = result.occurrences.len();
-                result.occurrences.push(CurveOccurrence {
-                    _curve_id: *curve_id,
-                    _set_id: *set_id,
-                    _representation_id: *representation_id,
-                    _mm_per_unit: factor,
-                    _placement: *placement,
-                    _declared_uncertainty_mm: uncertainty,
-                });
-                result.segments.push(endpoints);
-                result.render_positions.extend(rendered);
-                result._segment_occurrences.push(index);
+                match &result._members[curve_id] {
+                    CurveSetMember::Line(line) => {
+                        let endpoints = line.endpoints.map(|p| world.transform_point(p));
+                        let rendered = render_segment(endpoints)?;
+                        let index = result.occurrences.len();
+                        result.occurrences.push(CurveOccurrence {
+                            _curve_id: *curve_id,
+                            _set_id: *set_id,
+                            _representation_id: *representation_id,
+                            _mm_per_unit: factor,
+                            _placement: *placement,
+                            _declared_uncertainty_mm: uncertainty,
+                        });
+                        result.segments.push(endpoints);
+                        result.render_positions.extend(rendered);
+                        result._segment_occurrences.push(index);
+                    }
+                    CurveSetMember::Point(point) => {
+                        let placed = world.transform_point(*point);
+                        if ![placed.x, placed.y, placed.z]
+                            .iter()
+                            .all(|v| v.is_finite() && (*v as f32).is_finite())
+                        {
+                            return Err("nonfinite placed source point coordinate".into());
+                        }
+                        result.points.push(placed);
+                    }
+                }
+                result.retained_ids.insert(*curve_id);
             }
+            result.retained_ids.insert(*set_id);
+            result.retained_ids.insert(*representation_id);
         }
         if curve_sets.iter().any(|id| !result._sets.contains_key(id)) {
             return Err("unreferenced source curve set was not traversed".into());
@@ -194,11 +228,16 @@ impl Wireframe {
         self.occurrences.is_empty()
     }
 
+    pub(super) fn retained_ids(&self) -> &HashSet<u64> {
+        &self.retained_ids
+    }
+
     pub(super) fn include_bounds(&self, bounds: &mut [[f64; 3]; 2]) {
         for point in self
             .segments
             .iter()
             .flatten()
+            .chain(&self.points)
             .map(|p| [p.x, p.y, p.z])
             .chain(self.render_positions.iter().map(|p| p.map(f64::from)))
         {
@@ -210,6 +249,38 @@ impl Wireframe {
     }
 }
 
+fn read_vec3(records: &SourceRecords<'_>, id: u64, kind: &str) -> Result<Vector3, String> {
+    let values = super::parameters(named_record(records, id, kind)?, 2)?;
+    let Parameter::List(values) = &values[1] else {
+        return Err(format!("{kind} #{id} lacks values"));
+    };
+    let [x, y, z] = values.as_slice() else {
+        return Err("invalid finite three-dimensional source LINE frame".into());
+    };
+    let value = |p: &Parameter| match p {
+        Parameter::Real(v) => Ok(*v),
+        Parameter::Integer(v) => Ok(*v as f64),
+        _ => Err("invalid finite three-dimensional source LINE frame".to_string()),
+    };
+    let v = Vector3::new(value(x)?, value(y)?, value(z)?);
+    if ![v.x, v.y, v.z].iter().all(|c| c.is_finite()) {
+        return Err("invalid finite three-dimensional source LINE frame".into());
+    }
+    Ok(v)
+}
+
+/// ISO 10303-42 `geometric_curve_set` allows `point | curve` (`geometric_set_select`).
+/// Validate `CARTESIAN_POINT` construction points (as emitted by FreeCAD/OCCT) and retain
+/// them in bounds; extract finite `TRIMMED_CURVE` lines as wireframe occurrences.
+fn curve_set_member(records: &SourceRecords<'_>, id: u64) -> Result<CurveSetMember, String> {
+    let record = simple_record(records, id)?;
+    if record.name == "CARTESIAN_POINT" {
+        let v = read_vec3(records, id, "CARTESIAN_POINT")?;
+        return Ok(CurveSetMember::Point(Point3::new(v.x, v.y, v.z)));
+    }
+    source_line(records, id).map(CurveSetMember::Line)
+}
+
 fn source_line(records: &SourceRecords<'_>, id: u64) -> Result<SourceLine, String> {
     let parameters = parameters(named_record(records, id, "TRIMMED_CURVE")?, 6)?;
     if !matches!(&parameters[0], Parameter::String(_))
@@ -219,43 +290,16 @@ fn source_line(records: &SourceRecords<'_>, id: u64) -> Result<SourceLine, Strin
     }
     let basis_id = reference(&parameters[1])?;
     let line = super::parameters(named_record(records, basis_id, "LINE")?, 3)?;
-    let point = |id: u64, kind: &str| -> Result<Vector3, String> {
-        let values = super::parameters(named_record(records, id, kind)?, 2)?;
-        let Parameter::List(values) = &values[1] else {
-            return Err(format!("{kind} #{id} lacks values"));
-        };
-        let [x, y, z] = values.as_slice() else {
-            return Err("invalid finite three-dimensional source LINE frame".into());
-        };
-        let value = |p: &Parameter| match p {
-            Parameter::Real(v) => Ok(*v),
-            Parameter::Integer(v) => Ok(*v as f64),
-            _ => Err("invalid finite three-dimensional source LINE frame".to_string()),
-        };
-        Ok(Vector3::new(value(x)?, value(y)?, value(z)?))
-    };
-    let origin = point(reference(&line[1])?, "CARTESIAN_POINT")?;
+    let origin = read_vec3(records, reference(&line[1])?, "CARTESIAN_POINT")?;
     let vector_record =
         super::parameters(named_record(records, reference(&line[2])?, "VECTOR")?, 3)?;
-    let direction = point(reference(&vector_record[1])?, "DIRECTION")?;
+    let direction = read_vec3(records, reference(&vector_record[1])?, "DIRECTION")?;
     let magnitude = match &vector_record[2] {
         Parameter::Real(v) => *v,
         Parameter::Integer(v) => *v as f64,
         _ => return Err("invalid finite three-dimensional source LINE frame".into()),
     };
-    if ![
-        origin.x,
-        origin.y,
-        origin.z,
-        direction.x,
-        direction.y,
-        direction.z,
-    ]
-    .iter()
-    .all(|x| x.is_finite())
-        || !magnitude.is_finite()
-        || magnitude <= 0.
-    {
+    if !magnitude.is_finite() || magnitude <= 0. {
         return Err("invalid finite three-dimensional source LINE frame".into());
     }
     if !direction.magnitude2().is_finite() || direction.magnitude2() == 0. {
@@ -263,8 +307,8 @@ fn source_line(records: &SourceRecords<'_>, id: u64) -> Result<SourceLine, Strin
     }
     let vector = direction.normalize() * magnitude;
     let interval = (
-        trim_parameter(&parameters[2])?,
-        trim_parameter(&parameters[3])?,
+        trim_parameter(records, &parameters[2])?,
+        trim_parameter(records, &parameters[3])?,
     );
     if interval.0 >= interval.1 {
         return Err("source LINE trim interval must be finite and ordered".into());
@@ -311,23 +355,39 @@ fn render_segment(endpoints: [Point3; 2]) -> Result<[[f32; 3]; 2], String> {
     Ok(rendered)
 }
 
-fn trim_parameter(parameter: &Parameter) -> Result<f64, String> {
+/// ISO 10303-42 `trimming_select` is `SET [1:2]` containing `PARAMETER_VALUE`
+/// and/or a `CARTESIAN_POINT` reference (FreeCAD/OCCT emits both).
+fn trim_parameter(records: &SourceRecords<'_>, parameter: &Parameter) -> Result<f64, String> {
     let Parameter::List(selectors) = parameter else {
         return Err("source curve trim lacks a SET".into());
     };
-    let [Parameter::Typed { keyword, parameter }] = selectors.as_slice() else {
+    if selectors.is_empty() || selectors.len() > 2 {
         return Err("source curve requires one parameter trim selector".into());
-    };
-    if keyword != "PARAMETER_VALUE" {
-        return Err("source curve trim is not PARAMETER_VALUE".into());
     }
-    let value = match parameter.as_ref() {
-        Parameter::Real(value) => *value,
-        Parameter::Integer(value) => *value as f64,
-        _ => return Err("source curve parameter is not numeric".into()),
-    };
-    if !value.is_finite() {
-        return Err("nonfinite source curve parameter".into());
+    let mut param_value = None;
+    let mut saw_point = false;
+    for selector in selectors {
+        match selector {
+            Parameter::Typed { keyword, parameter } if keyword == "PARAMETER_VALUE" => {
+                if param_value.is_some() {
+                    return Err("source curve repeats PARAMETER_VALUE trim selector".into());
+                }
+                let value = match parameter.as_ref() {
+                    Parameter::Real(value) => *value,
+                    Parameter::Integer(value) => *value as f64,
+                    _ => return Err("source curve parameter is not numeric".into()),
+                };
+                if !value.is_finite() {
+                    return Err("nonfinite source curve parameter".into());
+                }
+                param_value = Some(value);
+            }
+            Parameter::Ref(_) if !saw_point => {
+                read_vec3(records, reference(selector)?, "CARTESIAN_POINT")?;
+                saw_point = true;
+            }
+            _ => return Err("source curve trim is not PARAMETER_VALUE".into()),
+        }
     }
-    Ok(value)
+    param_value.ok_or_else(|| "source curve trim is not PARAMETER_VALUE".into())
 }

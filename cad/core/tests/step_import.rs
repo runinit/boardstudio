@@ -794,7 +794,7 @@ fn source_curve_sets_never_drop_an_unsupported_or_invalid_member() {
     let source = include_str!("fixtures/tetra-and-finite-wires.step");
     for (old, new) in [
         ("(#414,#419)", "(#414,#999)"),
-        ("(#414,#419)", "(#414,#415)"),
+        ("(#414,#419)", "(#414,#416)"),
         ("(#414,#419)", "(#414,#414)"),
         (
             "#418=LINE('',#415,#417);",
@@ -1359,4 +1359,21 @@ fn explicit_preview_repair_budget_is_honored_on_generic_context() {
         .expect("explicit 0.03125 mm preview repair budget is honored on generic context");
     assert_eq!(model.accuracy().selected_repair_budget_mm, Some(0.03125));
     assert_eq!(model.accuracy().max_repair_displacement_mm, None);
+}
+
+#[test]
+fn geometric_curve_sets_accept_cartesian_points_and_dual_point_parameter_trims() {
+    let bytes =
+        include_bytes!("../../../ergogen/library/vendor/keebio/3d_models/SK6812MINI-E v1.step");
+    let model = import_step(bytes.to_vec()).expect("SK6812MINI-E v1.step should import cleanly");
+    assert!(model.solid_count() >= 4, "expected LED body + leads solids");
+    assert!(!model.triangle_faces().is_empty());
+    assert!(
+        model.line_presentation().segments_mm().len() > 0,
+        "expected finite trimmed wireframe lines from curve sets"
+    );
+    let [min, max] = model.bounds();
+    for axis in 0..3 {
+        assert!(min[axis].is_finite() && max[axis].is_finite() && max[axis] > min[axis]);
+    }
 }
