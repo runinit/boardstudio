@@ -568,7 +568,6 @@ pub fn CasePanel(
         runtime.clone(),
         runtime.native_case_preview_key(),
     );
-    let accepted_preview = runtime.native_case_preview();
     use_effect(use_reactive((&native_preview_slice.snapshot,), {
         let runtime = runtime.clone();
         move |(snapshot,)| {
@@ -588,16 +587,37 @@ pub fn CasePanel(
     let Some(actions) = actions else {
         return rsx! {};
     };
-    // The automatic-generation effect lives only here in `CasePanel` (never in
-    // `CaseToolbar`), so the shared `CaseActions` signals never double-dispatch.
-    let live_preview = actions.live_preview;
-    let automatic_generation = actions.automatic_generation;
-    let generation_owner = actions.generation_owner.clone();
-    let generation_ready = actions.generation_ready;
-    let has_reusable_result = actions.has_reusable_result;
-    let generation_busy = actions.generation_busy;
-    let current_scene = actions.current_scene.clone();
-    let title = actions.title.clone();
+    rsx! {
+        CasePanelBody {
+            live_preview: actions.live_preview,
+            automatic_generation: actions.automatic_generation,
+            generation_owner: actions.generation_owner.clone(),
+            generation_ready: actions.generation_ready,
+            has_reusable_result: actions.has_reusable_result,
+            generation_busy: actions.generation_busy,
+            title: actions.title.clone(),
+            show_inline_controls: show_inline_controls,
+        }
+    }
+}
+
+/// Mounted only while case actions resolve, so the automatic-generation effect
+/// below (which lives in the panel, never in `CaseToolbar`, so the shared
+/// `CaseActions` signals never double-dispatch) never runs conditionally.
+#[component]
+fn CasePanelBody(
+    live_preview: Signal<bool>,
+    automatic_generation: Signal<AutomaticCaseGeneration>,
+    generation_owner: Option<CaseGenerationOwner>,
+    generation_ready: bool,
+    has_reusable_result: bool,
+    generation_busy: bool,
+    title: String,
+    show_inline_controls: bool,
+) -> Element {
+    let runtime = use_context::<Rc<Runtime>>();
+    let accepted_preview = runtime.native_case_preview();
+    let current_scene = runtime.cad_scene();
     use_effect(use_reactive(
         (
             &generation_ready,

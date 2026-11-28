@@ -10,7 +10,7 @@ use crate::ui::{
     icons::ChevronDown,
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
 };
-use boardstudio_application::{ReadModel, Scope, SelectionMode, SessionEpoch};
+use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode, SessionEpoch};
 use boardstudio_web_ui_model::{
     selection,
     tree::{
@@ -171,9 +171,55 @@ pub fn SharedObjectsTree(
         let _ = store.snapshot_meta.read();
     }
     let model = runtime.model();
-    let Some(snapshot) = model.accepted.as_ref() else {
+    let Some(snapshot) = model.accepted.clone() else {
         return rsx! {};
     };
+    let active_scope = runtime.scope();
+    rsx! {
+        SharedObjectsTreeBody {
+            selected_context: selected_context,
+            on_select: on_select,
+            on_navigate: on_navigate,
+            on_nudge: on_nudge,
+            header_action: header_action,
+            top_slot: top_slot,
+            placement_error: placement_error,
+            hide_tree: hide_tree,
+            extra_expanded: extra_expanded,
+            on_toggle_extra: on_toggle_extra,
+            on_row_selected: on_row_selected,
+            title: title,
+            embedded: embedded,
+            snapshot: snapshot,
+            model: model,
+            active_scope: active_scope,
+        }
+    }
+}
+
+/// Mounted only while an accepted snapshot exists, so the disclosure signals
+/// and tree memos below initialize once per snapshot and never run
+/// conditionally.
+#[component]
+fn SharedObjectsTreeBody(
+    selected_context: Signal<Option<ScopedTreeContext>>,
+    on_select: EventHandler<TreeSelectRequest>,
+    on_navigate: EventHandler<(Scope, String, Option<String>)>,
+    on_nudge: EventHandler<TreeNudgeRequest>,
+    header_action: Option<Element>,
+    top_slot: Option<Element>,
+    placement_error: Option<String>,
+    hide_tree: bool,
+    extra_expanded: Option<BTreeSet<String>>,
+    on_toggle_extra: Option<EventHandler<()>>,
+    on_row_selected: Option<EventHandler<(Scope, TreeContext)>>,
+    title: Option<&'static str>,
+    embedded: bool,
+    snapshot: AcceptedSnapshot,
+    model: ReadModel,
+    active_scope: Option<Scope>,
+) -> Element {
+    let store = boardstudio_web_ui_model::try_use_app_store();
     let raw = boardstudio_web_ui_model::store::PtrArc(snapshot.document.clone());
     let resolved = use_memo(use_reactive((&raw,), move |(raw,)| {
         store
@@ -185,7 +231,6 @@ pub fn SharedObjectsTree(
     }))();
     let document = &*resolved;
     let board_id = model.active_board_id.clone();
-    let active_scope = runtime.scope();
     let mut defaults = tree::default_disclosures(document, &board_id);
     defaults.extend(
         [

@@ -263,12 +263,32 @@ pub fn BoardInspector(
     state: BoardInspectorState,
     #[props(default)] on_edit_outline: Option<EventHandler<()>>,
 ) -> Element {
-    let failure = state.failure;
-    let mut mounted = state.mounted;
     let Some(projection) = state.projection else {
         return rsx! {};
     };
-    let on_rename = state.on_rename;
+    rsx! {
+        BoardInspectorBody {
+            projection: projection,
+            on_rename: state.on_rename,
+            mounted: state.mounted,
+            failure: state.failure,
+            on_edit_outline: on_edit_outline,
+        }
+    }
+}
+
+/// Mounted only while a projection is visible, so `mounted` (which gates
+/// [`use_board_inspector`] rename commits) tracks projection visibility and the
+/// lifecycle hooks below never run conditionally.
+#[component]
+fn BoardInspectorBody(
+    projection: BoardInspectorProjection,
+    on_rename: EventHandler<BoardRenameAction>,
+    mounted: CopyValue<bool>,
+    failure: Signal<Option<String>>,
+    on_edit_outline: Option<EventHandler<()>>,
+) -> Element {
+    let mut mounted = mounted;
     use_hook(move || mounted.set(true));
     use_drop(move || mounted.set(false));
     let owner = projection.owner.clone();
@@ -312,5 +332,70 @@ pub fn BoardInspector(
                 "Select a key, component, or matrix on the canvas or in Board to edit its properties."
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn sample_projection() -> BoardInspectorProjection {
+        let scope = Scope {
+            session_epoch: boardstudio_application::SessionEpoch(1),
+            scope_epoch: 1,
+            document_id: "doc".into(),
+            board_id: "board".into(),
+            instance_id: None,
+        };
+        BoardInspectorProjection {
+            owner: BoardInspectorOwner {
+                scope: scope.clone(),
+                token: SnapshotToken(1),
+                revision: 1,
+                context: ContextIdentity {
+                    scope: Some(scope),
+                    selected: None,
+                    workspace: Workspace::Layout,
+                },
+                generation: 1,
+                board_id: "board".into(),
+                accepted_name: "Board".into(),
+            },
+            board_name: "Board".into(),
+            outline_status: "Ready",
+            placed_parts: 3,
+            editable: true,
+        }
+    }
+
+    #[test]
+    fn board_inspector_mounts_and_unmounts_cleanly_across_projection_transitions() {
+        type FixtureStash =
+            Rc<Cell<Option<(Signal<Option<BoardInspectorProjection>>, CopyValue<bool>)>>>;
+        fn fixture(stash: FixtureStash) -> Element {
+            let projection = use_signal(|| None::<BoardInspectorProjection>);
+            let mounted = use_hook(|| CopyValue::new(false));
+            stash.set(Some((projection, mounted)));
+            let state = BoardInspectorState {
+                projection: projection(),
+                on_rename: EventHandler::new(|_| {}),
+                mounted,
+                failure: use_signal(|| None::<String>),
+            };
+            rsx! { BoardInspector { state } }
+        }
+
+        let stash = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(fixture, stash.clone());
+        dom.rebuild_in_place();
+        let (mut projection, mounted) = stash.take().expect("fixture signals");
+        assert!(!*mounted.read(), "unmounted while projection is None");
+        projection.set(Some(sample_projection()));
+        dom.render_immediate_to_vec();
+        assert!(*mounted.read(), "mounted while projection is Some");
+        projection.set(None);
+        dom.render_immediate_to_vec();
+        assert!(!*mounted.read(), "unmounted after projection clears");
     }
 }

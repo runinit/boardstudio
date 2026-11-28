@@ -420,6 +420,7 @@ pub fn PartsInspectorPanel(
     let mut preview_activation = use_context::<PartsPreviewActivation>().0;
     let active_assembly = assembly_selection_sig();
     let catalogue = use_catalogue(&snapshot, &scope);
+    let noop_created = use_callback(|_: ()| {});
     let selected_module_id = modules_catalogue::selected_id(selected(), &scope);
     let selected_module_selection = selected().map(|(_, id)| id);
     let selected_module_placement = selected_context()
@@ -578,7 +579,7 @@ pub fn PartsInspectorPanel(
                 }
                 if let (Some(workspace), Some(view_generation)) = (workspace, view_generation) {
                     {
-                        let created_cb = on_created.unwrap_or_else(|| EventHandler::new(|_| {}));
+                        let created_cb = on_created.unwrap_or(noop_created);
                         rsx! {
                             section { class: "od-panel-section", "aria-label": "Create or import",
                                 boardstudio_web_ui_shared::inspector_primitives::SectionHeading {

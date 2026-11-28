@@ -519,7 +519,7 @@ pub fn ControllerSetupPicker(
             .clone()
     });
     let owner = scope.clone();
-    let choose = EventHandler::new(move |id: String| {
+    let choose = use_callback(move |id: String| {
         selected.set(Some((owner.clone(), id)));
         assembly.set(None);
         generation.with_mut(|value| *value = value.wrapping_add(1));

@@ -900,7 +900,6 @@ pub fn MechanicalSettings(
     #[props(default)] on_show_finding: Option<EventHandler<String>>,
 ) -> Element {
     let state = try_use_context::<MechanicalSettingsSlot>().map(|slot| slot.current());
-    let case_selection = try_use_context::<CaseSelection>();
     let Some(state) = state else {
         return rsx! {};
     };
@@ -914,7 +913,30 @@ pub fn MechanicalSettings(
         }
         return rsx! {};
     };
+    rsx! {
+        MechanicalSettingsBody {
+            state: state,
+            status: status,
+            source: source,
+            scene: scene,
+            basics_only: basics_only,
+            on_show_finding: on_show_finding,
+        }
+    }
+}
 
+/// Mounted only while edit status, source and scene all resolve, so the sender
+/// memo below never runs conditionally.
+#[component]
+fn MechanicalSettingsBody(
+    state: MechanicalSettingsState,
+    status: MechanicalEditStatus,
+    source: Source,
+    scene: MechanicalSceneData,
+    basics_only: bool,
+    on_show_finding: Option<EventHandler<String>>,
+) -> Element {
+    let case_selection = try_use_context::<CaseSelection>();
     let identity = use_memo(use_reactive((&status.identity,), |(identity,)| identity));
     let send = Sender {
         identity: identity.into(),
