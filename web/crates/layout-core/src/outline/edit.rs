@@ -366,6 +366,10 @@ fn update(
         S::SetRepairEnabled(enabled) => {
             linked_or_generated(C::SetRepairEnabled { enabled: *enabled })
         }
+        S::SetRepairStyle(style) => linked_or_generated(C::SetRepairStyle { style: *style }),
+        S::SetRepairGapJoin(gap_join) => linked_or_generated(C::SetRepairGapJoin {
+            gap_join: *gap_join,
+        }),
         S::SetMaximumGapSpan(value) => linked_or_generated(C::SetMaximumGapSpan { value: *value }),
         S::SetCorners(corners) => Some(any_target(C::SetCorners { corners: *corners })),
         S::SetSize(size) => Some(any_target(C::SetSize { size: *size })),

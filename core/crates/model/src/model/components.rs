@@ -663,11 +663,31 @@ impl Default for OutlineSettings {
         }
     }
 }
+/// How automatic gap cleanup treats shallow steps vs. deeper recesses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutlineCleanupStyle {
+    #[default]
+    Cohesive,
+    Stepped,
+}
+
+/// Corner geometry used when automatic gap cleanup fills an inside concavity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutlineGapJoin {
+    #[default]
+    Round,
+    Bevel,
+}
+
 /// Generated cleanup is enabled for legacy documents as well as new outlines.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OutlineRepairSettings {
     pub enabled: bool,
+    pub style: OutlineCleanupStyle,
+    pub gap_join: OutlineGapJoin,
     pub maximum_gap_span: f64,
     pub minimum_connection_width: f64,
     pub edge_clearance: f64,
@@ -678,6 +698,8 @@ impl Default for OutlineRepairSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            style: OutlineCleanupStyle::Cohesive,
+            gap_join: OutlineGapJoin::Round,
             maximum_gap_span: 20.0,
             minimum_connection_width: 2.0,
             edge_clearance: 0.0,

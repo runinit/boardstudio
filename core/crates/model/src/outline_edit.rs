@@ -58,6 +58,12 @@ pub enum OutlineChange {
     SetRepairEnabled {
         enabled: bool,
     },
+    SetRepairStyle {
+        style: OutlineCleanupStyle,
+    },
+    SetRepairGapJoin {
+        gap_join: OutlineGapJoin,
+    },
     SetMaximumGapSpan {
         value: f64,
     },

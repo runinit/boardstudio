@@ -172,6 +172,70 @@ pub(super) fn outline_settings(
                             }
                         }
                     }
+                    {
+                        let style_id = format!(
+                            "layout-choice-{}-Outline-cleanup-style",
+                            dioxus::core::current_scope_id().0
+                        );
+                        let style_value = match settings.repair.style {
+                            boardstudio_model::model::OutlineCleanupStyle::Cohesive => "cohesive",
+                            boardstudio_model::model::OutlineCleanupStyle::Stepped => "stepped",
+                        };
+                        let join_id = format!(
+                            "layout-choice-{}-Outline-gap-join",
+                            dioxus::core::current_scope_id().0
+                        );
+                        let join_value = match settings.repair.gap_join {
+                            boardstudio_model::model::OutlineGapJoin::Round => "round",
+                            boardstudio_model::model::OutlineGapJoin::Bevel => "bevel",
+                        };
+                        rsx! {
+                            SelectField::<String> {
+                                id: style_id,
+                                label: "Cleanup style",
+                                aria_label: "Cleanup style",
+                                value: style_value.to_owned(),
+                                disabled: !enabled,
+                                options: vec![
+                                    ("cohesive".into(), "Cohesive".into()),
+                                    ("stepped".into(), "Stepped".into()),
+                                ],
+                                on_commit: commit_setting(
+                                    session.clone(),
+                                    |choice: String| match choice.as_str() {
+                                        "stepped" => OutlineEdit::SetRepairStyle(
+                                            boardstudio_model::model::OutlineCleanupStyle::Stepped,
+                                        ),
+                                        _ => OutlineEdit::SetRepairStyle(
+                                            boardstudio_model::model::OutlineCleanupStyle::Cohesive,
+                                        ),
+                                    },
+                                ),
+                            }
+                            SelectField::<String> {
+                                id: join_id,
+                                label: "Gap fill corners",
+                                aria_label: "Gap fill corners",
+                                value: join_value.to_owned(),
+                                disabled: !enabled,
+                                options: vec![
+                                    ("round".into(), "Round".into()),
+                                    ("bevel".into(), "Bevel".into()),
+                                ],
+                                on_commit: commit_setting(
+                                    session.clone(),
+                                    |choice: String| match choice.as_str() {
+                                        "bevel" => OutlineEdit::SetRepairGapJoin(
+                                            boardstudio_model::model::OutlineGapJoin::Bevel,
+                                        ),
+                                        _ => OutlineEdit::SetRepairGapJoin(
+                                            boardstudio_model::model::OutlineGapJoin::Round,
+                                        ),
+                                    },
+                                ),
+                            }
+                        }
+                    }
                     OutlineDimension {
                         label: "Maximum gap span",
                         value: settings.repair.maximum_gap_span,

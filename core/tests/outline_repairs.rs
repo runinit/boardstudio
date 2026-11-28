@@ -150,23 +150,216 @@ fn an_automatic_bridge_exposes_the_matrix_context_of_its_members() {
 }
 
 #[test]
-fn a_shallow_matrix_stagger_remains_an_open_outline_alternative() {
-    let result = open(two_matrix_component_outline(19.0, 3.0));
-    let scene = &result.board_outline_scenes[0];
+fn a_shallow_matrix_stagger_fills_in_cohesive_mode_and_stays_stepped_in_stepped_mode() {
+    let cohesive_doc = two_matrix_component_outline(19.0, 3.0);
+    let cohesive = open(cohesive_doc.clone());
     assert!(
-        scene.bridges.is_empty(),
+        cohesive.board_outline_scenes[0].bridges.is_empty(),
         "shallow steps are not converted into automatic bridges: {:?}",
-        scene.bridges
+        cohesive.board_outline_scenes[0].bridges
     );
-    let retained_shallow_corner = result.board_contours[0]
+    assert!(
+        !cohesive.board_outline_scenes[0].gaps.is_empty(),
+        "cohesive mode exposes the shallow stagger recess as an inspectable gap"
+    );
+    let cohesive_keeps_sharp_step = cohesive.board_contours[0]
+        .contours
+        .iter()
+        .flat_map(|contour| &contour.points)
+        .any(|point| (point.x - 9.0).abs() < 0.1 && (point.y - 8.0).abs() < 0.1);
+    assert!(
+        !cohesive_keeps_sharp_step,
+        "cohesive default fills the 3 mm shallow stagger corner"
+    );
+
+    let mut stepped_doc = cohesive_doc;
+    if let OutlineFeature::PartEnvelope { settings, .. } = &mut stepped_doc.outline[0] {
+        settings.repair = Some(OutlineRepairSettings {
+            style: OutlineCleanupStyle::Stepped,
+            ..Default::default()
+        });
+    }
+    let stepped = open(stepped_doc);
+    assert!(
+        stepped.board_outline_scenes[0].bridges.is_empty(),
+        "stepped mode does not add automatic bridges: {:?}",
+        stepped.board_outline_scenes[0].bridges
+    );
+    let retained_shallow_corner = stepped.board_contours[0]
         .contours
         .iter()
         .flat_map(|contour| &contour.points)
         .any(|point| (point.x - 9.0).abs() < 0.1 && (point.y - 8.0).abs() < 0.1);
     assert!(
         retained_shallow_corner,
-        "the 3 mm authored stagger retains its independently derived shallow boundary corner"
+        "stepped mode retains the 3 mm authored stagger shallow boundary corner"
     );
+}
+
+#[test]
+fn cohesive_cleanup_fills_corner_to_edge_gap_from_rotated_part() {
+    let mut document = two_matrix_component_outline(20.0, 4.0);
+    document
+        .parts
+        .iter_mut()
+        .find(|part| part.id == "matrix/matrix/r0c1")
+        .unwrap()
+        .pose
+        .rotation = 25.0;
+
+    let mut disabled_doc = document.clone();
+    if let OutlineFeature::PartEnvelope { settings, .. } = &mut disabled_doc.outline[0] {
+        settings.repair = Some(OutlineRepairSettings {
+            enabled: false,
+            ..Default::default()
+        });
+    }
+    let raw = open(disabled_doc);
+    let cohesive = open(document);
+
+    assert_eq!(cohesive.board_contours[0].contours.len(), 1);
+    assert!(
+        !cohesive.board_outline_scenes[0].gaps.is_empty(),
+        "rotated neighbour wedge is detected as a fillable gap"
+    );
+    // At least one detected gap centroid lies outside the raw outline and inside the cohesive outline.
+    let filled_gap = cohesive.board_outline_scenes[0].gaps.iter().any(|gap| {
+        let p = gap_probe(&raw_doc_with_rotation(), gap);
+        !query::contains(&raw.board_contours[0].contours, p.x, p.y)
+            && query::contains(&cohesive.board_contours[0].contours, p.x, p.y)
+    });
+    assert!(
+        filled_gap,
+        "cohesive cleanup fills the corner-to-edge wedge created by the rotated part"
+    );
+}
+
+fn raw_doc_with_rotation() -> ProjectDoc {
+    let mut document = two_matrix_component_outline(20.0, 4.0);
+    document
+        .parts
+        .iter_mut()
+        .find(|part| part.id == "matrix/matrix/r0c1")
+        .unwrap()
+        .pose
+        .rotation = 25.0;
+    document
+}
+
+#[test]
+fn gap_join_round_and_bevel_produce_distinct_inside_corner_geometry() {
+    let mut round_doc = two_matrix_component_outline(19.0, 6.0);
+    if let OutlineFeature::PartEnvelope { settings, .. } = &mut round_doc.outline[0] {
+        settings.repair = Some(OutlineRepairSettings {
+            style: OutlineCleanupStyle::Cohesive,
+            gap_join: OutlineGapJoin::Round,
+            ..Default::default()
+        });
+    }
+    let mut bevel_doc = round_doc.clone();
+    if let OutlineFeature::PartEnvelope { settings, .. } = &mut bevel_doc.outline[0] {
+        settings.repair = Some(OutlineRepairSettings {
+            style: OutlineCleanupStyle::Cohesive,
+            gap_join: OutlineGapJoin::Bevel,
+            ..Default::default()
+        });
+    }
+    let round = open(round_doc);
+    let bevel = open(bevel_doc);
+    assert_eq!(round.board_contours[0].contours.len(), 1);
+    assert_eq!(bevel.board_contours[0].contours.len(), 1);
+    let round_pts = round.board_contours[0].contours[0].points.len();
+    let bevel_pts = bevel.board_contours[0].contours[0].points.len();
+    assert!(
+        round_pts > bevel_pts,
+        "round gap join should tessellate curved fillets ({round_pts} pts) vs flat bevel ({bevel_pts} pts)"
+    );
+}
+
+#[test]
+fn repair_style_and_gap_join_edits_roundtrip_and_undo() {
+    use boardstudio_core::outline_edit::{OutlineChange, OutlineEdit, OutlineEditTarget};
+
+    let mut engine = CoreEngine::new();
+    let doc = two_matrix_component_outline(19.0, 3.0);
+    let board_id = doc.boards[0].id.clone();
+    let Ok(CommittedScene { scene: initial, .. }) = engine.open(doc) else {
+        panic!("open")
+    };
+    let Ok(EditOutcome::Committed(CommittedScene {
+        scene: stepped,
+        document: stepped_doc,
+        ..
+    })) = engine.apply_edit(EditCommand {
+        base_revision: initial.revision,
+        transaction_id: "style-stepped".into(),
+        phase: EditPhase::Commit,
+        target_ids: vec!["board-envelope".into()],
+        operation: EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board {
+                    board_id: board_id.clone(),
+                },
+                change: OutlineChange::SetRepairStyle {
+                    style: OutlineCleanupStyle::Stepped,
+                },
+                seed: 1,
+                reviewed: None,
+            }),
+        },
+    })
+    else {
+        panic!("set repair style")
+    };
+    assert_ne!(initial.board_contours, stepped.board_contours);
+    if let OutlineFeature::PartEnvelope { settings, .. } = &stepped_doc.outline[0] {
+        assert_eq!(
+            settings.repair.as_ref().unwrap().style,
+            OutlineCleanupStyle::Stepped
+        );
+    } else {
+        panic!("expected part envelope");
+    }
+
+    let Ok(EditOutcome::Committed(CommittedScene {
+        document: beveled_doc,
+        ..
+    })) = engine.apply_edit(EditCommand {
+        base_revision: stepped.revision,
+        transaction_id: "join-bevel".into(),
+        phase: EditPhase::Commit,
+        target_ids: vec!["board-envelope".into()],
+        operation: EditOperation::ApplyOutlineEdit {
+            edit: Box::new(OutlineEdit {
+                target: OutlineEditTarget::Board { board_id },
+                change: OutlineChange::SetRepairGapJoin {
+                    gap_join: OutlineGapJoin::Bevel,
+                },
+                seed: 2,
+                reviewed: None,
+            }),
+        },
+    })
+    else {
+        panic!("set repair gap join")
+    };
+    if let OutlineFeature::PartEnvelope { settings, .. } = &beveled_doc.outline[0] {
+        assert_eq!(
+            settings.repair.as_ref().unwrap().gap_join,
+            OutlineGapJoin::Bevel
+        );
+    } else {
+        panic!("expected part envelope");
+    }
+
+    let Ok(CommittedScene { scene: undone1, .. }) = engine.undo() else {
+        panic!("undo 1")
+    };
+    let Ok(CommittedScene { scene: undone2, .. }) = engine.undo() else {
+        panic!("undo 2")
+    };
+    assert_eq!(undone1.board_contours, stepped.board_contours);
+    assert_eq!(undone2.board_contours, initial.board_contours);
 }
 
 #[test]

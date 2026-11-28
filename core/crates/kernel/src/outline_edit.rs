@@ -381,6 +381,8 @@ enum SettingsField {
     Size(f64),
     BridgeWidth(f64),
     RepairEnabled(bool),
+    RepairStyle(OutlineCleanupStyle),
+    RepairGapJoin(OutlineGapJoin),
     MaximumGapSpan(f64),
     MinimumConnectionWidth(f64),
     EdgeClearance(f64),
@@ -395,6 +397,10 @@ fn settings_field(change: &OutlineChange) -> Option<SettingsField> {
             Some(SettingsField::BridgeWidth(*bridge_width))
         }
         OutlineChange::SetRepairEnabled { enabled } => Some(SettingsField::RepairEnabled(*enabled)),
+        OutlineChange::SetRepairStyle { style } => Some(SettingsField::RepairStyle(*style)),
+        OutlineChange::SetRepairGapJoin { gap_join } => {
+            Some(SettingsField::RepairGapJoin(*gap_join))
+        }
         OutlineChange::SetMaximumGapSpan { value } => Some(SettingsField::MaximumGapSpan(*value)),
         OutlineChange::SetMinimumConnectionWidth { value } => {
             Some(SettingsField::MinimumConnectionWidth(*value))
@@ -414,7 +420,10 @@ fn validate_settings_field(field: SettingsField) -> Result<(), String> {
         SettingsField::MaximumGapSpan(value) => ("maximum gap span", value, false),
         SettingsField::MinimumConnectionWidth(value) => ("minimum connection width", value, false),
         SettingsField::EdgeClearance(value) => ("edge clearance", value, false),
-        SettingsField::Corners(_) | SettingsField::RepairEnabled(_) => return Ok(()),
+        SettingsField::Corners(_)
+        | SettingsField::RepairEnabled(_)
+        | SettingsField::RepairStyle(_)
+        | SettingsField::RepairGapJoin(_) => return Ok(()),
     };
     match (positive, value.is_finite()) {
         (true, true) if value > 0.0 => Ok(()),
@@ -433,6 +442,15 @@ fn write_settings(settings: &mut OutlineSettings, field: SettingsField) {
         SettingsField::BridgeWidth(value) => settings.bridge_width = value,
         SettingsField::RepairEnabled(value) => {
             settings.repair.get_or_insert_with(Default::default).enabled = value
+        }
+        SettingsField::RepairStyle(value) => {
+            settings.repair.get_or_insert_with(Default::default).style = value
+        }
+        SettingsField::RepairGapJoin(value) => {
+            settings
+                .repair
+                .get_or_insert_with(Default::default)
+                .gap_join = value
         }
         SettingsField::MaximumGapSpan(value) => {
             settings

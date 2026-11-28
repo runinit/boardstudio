@@ -165,6 +165,37 @@ pub(super) fn persisted_simple(p: &Path) -> Result<bool, String> {
     Ok(simple(p))
 }
 
+fn snap_shapes(shapes: &mut Shapes) {
+    for shape in shapes {
+        for ring in shape {
+            for point in ring {
+                point[0] = snap(point[0]);
+                point[1] = snap(point[1]);
+            }
+        }
+    }
+}
+
+fn path_bounds(path: &Path) -> [f64; 4] {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for &[x, y] in path {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    [min_x, min_y, max_x, max_y]
+}
+
+fn bounds_min_distance(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let dx = (a[0] - b[2]).max(b[0] - a[2]).max(0.0);
+    let dy = (a[1] - b[3]).max(b[1] - a[3]).max(0.0);
+    dx.hypot(dy)
+}
+
 fn nearest(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     let d = sub(b, a);
     let v = sub(p, a);
@@ -172,9 +203,13 @@ fn nearest(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     [a[0] + t * d[0], a[1] + t * d[1]]
 }
 fn bridge(shapes: &Shapes, width: f64) -> (Path, [[f64; 2]; 2]) {
+    let bounds: Vec<[f64; 4]> = shapes.iter().map(|s| path_bounds(&s[0])).collect();
     let mut best = (f64::INFINITY, [0.0; 2], [0.0; 2]);
     for i in 0..shapes.len() {
         for j in i + 1..shapes.len() {
+            if bounds_min_distance(bounds[i], bounds[j]) >= best.0 {
+                continue;
+            }
             for (a, b) in [
                 (&shapes[i][0], &shapes[j][0]),
                 (&shapes[j][0], &shapes[i][0]),
@@ -405,6 +440,7 @@ pub(super) fn envelope(
     let mut local_path = Vec::new();
     let mut path = Vec::new();
     let mut quad_offsets = None;
+    let mut pending_batch: Shapes = Vec::new();
     for (index, p) in selected.iter().enumerate() {
         let d = defs
             .get(&p.definition_id)
@@ -501,10 +537,18 @@ pub(super) fn envelope(
             expand_envelope(&path, m)?
         };
         if index >= reused_len {
-            shapes = clipper.overlay(&shapes, &expanded, OverlayRule::Union, FillRule::NonZero);
+            pending_batch.extend(expanded.iter().cloned());
             if index + 1 == prefix_len
                 && let Some(reuse) = reuse.as_deref_mut()
             {
+                shapes = clipper.overlay(
+                    &shapes,
+                    &pending_batch,
+                    OverlayRule::Union,
+                    FillRule::NonZero,
+                );
+                snap_shapes(&mut shapes);
+                pending_batch.clear();
                 reuse
                     .cache
                     .prefixes
@@ -513,12 +557,24 @@ pub(super) fn envelope(
         }
         envelopes.push((p.id.as_str(), expanded));
     }
+    if !pending_batch.is_empty() {
+        shapes = clipper.overlay(
+            &shapes,
+            &pending_batch,
+            OverlayRule::Union,
+            FillRule::NonZero,
+        );
+        snap_shapes(&mut shapes);
+    }
     if shapes.is_empty() {
         return Err("Outline has no included physical envelopes".into());
     }
     // Authored paths join islands before the nearest automatic bridges are chosen.
     let mut bridges = vec![];
     for connection in connections {
+        if !connection.width.is_finite() || connection.width < 0.001 {
+            return Err("Bridge width must be at least 0.001 mm".into());
+        }
         let points = connection
             .points
             .iter()
@@ -747,8 +803,17 @@ pub(super) fn finish(
         }
     }
     let rings: Vec<_> = result.iter().flatten().collect();
+    let ring_bounds: Vec<[f64; 4]> = rings.iter().map(|ring| path_bounds(ring)).collect();
     for (i, a) in rings.iter().enumerate() {
-        if rings.iter().skip(i + 1).any(|b| rings_intersect(a, b)) {
+        let ba = ring_bounds[i];
+        if rings.iter().enumerate().skip(i + 1).any(|(j, b)| {
+            let bb = ring_bounds[j];
+            !(ba[2] + 1e-8 < bb[0]
+                || bb[2] + 1e-8 < ba[0]
+                || ba[3] + 1e-8 < bb[1]
+                || bb[3] + 1e-8 < ba[1])
+                && rings_intersect(a, b)
+        }) {
             return Err("Corner finishing intersects another contour; reduce its size".into());
         }
     }

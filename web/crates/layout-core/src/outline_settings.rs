@@ -1,5 +1,8 @@
 //! The presentation outline settings intent vocabulary.
-use boardstudio_model::model::{Board, CornerStyle, OutlineFeature, OutlineSettings, ProjectDoc};
+use boardstudio_model::model::{
+    Board, CornerStyle, OutlineCleanupStyle, OutlineFeature, OutlineGapJoin, OutlineSettings,
+    ProjectDoc,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum OutlineEdit {
@@ -10,6 +13,8 @@ pub enum OutlineEdit {
     SetSize(f64),
     SetBridgeWidth(f64),
     SetRepairEnabled(bool),
+    SetRepairStyle(OutlineCleanupStyle),
+    SetRepairGapJoin(OutlineGapJoin),
     SetMaximumGapSpan(f64),
     SetMinimumConnectionWidth(f64),
     SetEdgeClearance(f64),
