@@ -1,6 +1,6 @@
 //! Shared project-scoped navigation actions, design-canvas key selection,
 //! inspector quick-jump toolbar, and DOM focus helpers.
-use crate::panels::{PanelSettings, pin_inspector_on_desktop};
+use crate::panels::{PanelSettings, PanelSide, pin_inspector_on_desktop, select_panel};
 use crate::runtime::Runtime;
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_web_ui_model::{
@@ -144,17 +144,28 @@ pub fn focus_first_inspector_control_on_next_frame(
 }
 
 pub fn focus_layout_finding_return_destination() -> bool {
+    let eligible = |selector: &str| {
+        dom::query_all(&format!(
+            ":is({selector}):not([inert], [hidden], :is([inert], [hidden]) *)"
+        ))
+        .into_iter()
+        .find(|element| {
+            dom::is_visible(element)
+                && dom::client_rect(element).is_some_and(|(_, _, w, h)| w > 0.0 && h > 0.0)
+        })
+    };
     for selector in [
-        "#m1-inspector-panel-content .layout-inspector-tabs [role='tab'][aria-selected='true']",
+        "#m1-inspector-panel-content .od-scope-crumbs .od-crumb.is-current",
         "#m1-inspector-panel-content [aria-label='Board Inspector'] :is(input, select, button):not(:disabled)",
         "#m1-inspector-panel-content [aria-label='Board outline'] :is(input, select, button):not(:disabled)",
+        "#m1-inspector-panel-content :is(input, select, button):not(:disabled)",
     ] {
-        if let Some(element) = dom::query(selector) {
+        if let Some(element) = eligible(selector) {
             dom::focus(&element);
             return true;
         }
     }
-    if let Some(element) = dom::query(
+    if let Some(element) = eligible(
         "#m1-inspector-panel-content > div, #m1-inspector-panel-content [aria-label='Board Inspector'], #m1-inspector-panel-content [aria-label='Board outline']",
     ) {
         dom::set_attribute(&element, "tabindex", "-1");
@@ -168,25 +179,47 @@ pub fn focus_layout_finding_return_destination() -> bool {
 pub fn jump_to_inspector_selector(
     store: AppStore,
     workspace: Signal<Workspace>,
-    mut inspect_open: Signal<bool>,
+    inspect_open: Signal<bool>,
     inspector_settings: Signal<PanelSettings>,
     selector: &'static str,
     activate: bool,
 ) {
     let (ws, sc) = (workspace(), store.scope.peek().clone());
     pin_inspector_on_desktop(inspector_settings);
-    inspect_open.set(true);
+    let side = if inspect_open == store.panels.objects_open {
+        PanelSide::Objects
+    } else {
+        PanelSide::Inspector
+    };
+    select_panel(store.panels, Some(side));
     spawn(async move {
         boardstudio_web_runtime::platform::sleep(0).await;
         if workspace() != ws || *store.scope.peek() != sc {
             return;
         }
-        let Some(el) = dom::query(selector) else {
+        // A selector can include a section as a focus fallback. The section
+        // precedes its controls in DOM order, so prefer a matching child.
+        let matches = dom::query_all(selector);
+        let Some(first) = matches.first() else {
             return;
         };
+        let el = matches
+            .iter()
+            .find(|element| {
+                !dom::tag_name(element).eq_ignore_ascii_case("section")
+                    && !dom::has_attribute(element, "disabled")
+            })
+            .unwrap_or(first)
+            .clone();
+        let mut focus_target = el.clone();
         let mut anc = dom::parent_element(&el);
         let mut triggers: Vec<dom::Element> = Vec::new();
         while let Some(p) = anc {
+            if dom::has_attribute(&focus_target, "disabled")
+                && dom::get_attribute(&p, "tabindex").as_deref() == Some("-1")
+            {
+                focus_target = p.clone();
+            }
             if dom::tag_name(&p).eq_ignore_ascii_case("details") {
                 dom::set_attribute(&p, "open", "");
             }
@@ -212,7 +245,7 @@ pub fn jump_to_inspector_selector(
             if activate {
                 dom::click(&el);
             }
-            dom::focus(&el);
+            dom::focus(&focus_target);
         }
     });
 }

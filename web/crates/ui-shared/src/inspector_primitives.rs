@@ -43,7 +43,7 @@ pub fn SectionHeading(
 ) -> Element {
     rsx! {
         div { class: "od-section-title",
-            h2 { class: "m-0 text-[inherit] font-[inherit] tracking-[inherit] leading-[inherit]", "{title}" }
+            h2 { class: "m-0 [font-size:inherit] [font-weight:inherit] [letter-spacing:inherit] [line-height:inherit] [color:inherit]", "{title}" }
             if let Some(badge) = badge {
                 StatusBadge { label: badge, tone: badge_tone }
             }
@@ -75,6 +75,8 @@ pub fn ChoiceRow<T: Clone + PartialEq + 'static>(
     value: T,
     options: Vec<(T, String)>,
     on_select: EventHandler<T>,
+    #[props(default)] disabled: bool,
+    #[props(into, optional)] disabled_reason: Option<String>,
 ) -> Element {
     rsx! {
         div { class: "od-choice-row", role: "group", aria_label: "{aria_label}",
@@ -86,6 +88,8 @@ pub fn ChoiceRow<T: Clone + PartialEq + 'static>(
                             key: "{index}",
                             r#type: "button",
                             aria_pressed: pressed,
+                            disabled,
+                            title: disabled_reason.clone(),
                             onclick: move |_| on_select.call(option_value.clone()),
                             "{label}"
                         }
@@ -135,5 +139,294 @@ pub fn CompactListRow(
             strong { title: "{tooltip}", "{label}" }
             span { "{meta}" }
         }
+    }
+}
+
+/// Top summary card inside a semantic pane (`.od-summary-card`), with optional
+/// status badge, muted subtitle, progress bar, and nested summary lines or controls.
+#[component]
+pub fn SummaryCard(
+    title: String,
+    #[props(into, optional)] badge: Option<String>,
+    #[props(default)] badge_tone: StatusBadgeTone,
+    #[props(into, optional)] subtitle: Option<String>,
+    #[props(default)] progress_percent: Option<u8>,
+    #[props(default)] class: String,
+    #[props(default)] children: Element,
+) -> Element {
+    let card_class = if class.is_empty() {
+        "od-summary-card".to_owned()
+    } else {
+        format!("od-summary-card {class}")
+    };
+    rsx! {
+        div { class: "{card_class}",
+            div { class: "od-summary-top",
+                h3 { "{title}" }
+                if let Some(badge) = badge {
+                    StatusBadge { label: badge, tone: badge_tone }
+                }
+            }
+            if let Some(subtitle) = subtitle {
+                p { "{subtitle}" }
+            }
+            if let Some(pct) = progress_percent {
+                {
+                    let clamped = pct.min(100);
+                    rsx! {
+                        div {
+                            class: "od-progress",
+                            role: "progressbar",
+                            "aria-valuenow": "{clamped}",
+                            "aria-valuemin": "0",
+                            "aria-valuemax": "100",
+                            i { style: "width: {clamped}%" }
+                        }
+                    }
+                }
+            }
+            {children}
+        }
+    }
+}
+
+/// Horizontal label/value divider line inside a [`SummaryCard`].
+#[component]
+pub fn SummaryLine(label: String, value: String) -> Element {
+    rsx! {
+        div { class: "od-summary-line",
+            span { "{label}" }
+            span { "{value}" }
+        }
+    }
+}
+
+/// One step in a [`ScopeBreadcrumb`] chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeCrumb {
+    pub id: String,
+    pub label: String,
+    pub current: bool,
+}
+
+/// Clickable parent-scope breadcrumb strip (`.od-scope-crumbs`), e.g. `Board › Left half › Left main › Col 2 › Key R1 C2`.
+#[component]
+pub fn ScopeBreadcrumb(
+    aria_label: String,
+    crumbs: Vec<ScopeCrumb>,
+    on_select: EventHandler<String>,
+) -> Element {
+    rsx! {
+        nav { class: "od-scope-crumbs", aria_label: "{aria_label}",
+            for (index, crumb) in crumbs.into_iter().enumerate() {
+                {
+                    let id = crumb.id;
+                    let label = crumb.label;
+                    let current = crumb.current;
+                    rsx! {
+                        Fragment {
+                            key: "{id}",
+                            if index > 0 {
+                                span { class: "od-crumb-sep", "aria-hidden": "true", "›" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: if current { "od-crumb is-current" } else { "od-crumb" },
+                                "aria-current": current.then_some("location"),
+                                onclick: move |_| on_select.call(id.clone()),
+                                "{label}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Muted bordered container for inline parent/mirror/anchor relation summaries.
+#[component]
+pub fn RelationCard(children: Element) -> Element {
+    rsx! {
+        div { class: "od-relation-card", {children} }
+    }
+}
+
+/// Single key/value line inside a [`RelationCard`] with an optional right-aligned link action.
+#[component]
+pub fn RelationLine(
+    label: String,
+    value: String,
+    #[props(into, optional)] action_label: Option<String>,
+    #[props(default)] on_action: Option<EventHandler<()>>,
+    #[props(default)] wrap: bool,
+) -> Element {
+    rsx! {
+        div { class: if wrap { "od-relation-line is-wrap" } else { "od-relation-line" },
+            span { "{label}" }
+            strong { title: "{value}", "{value}" }
+            if let (Some(action_label), Some(on_action)) = (action_label, on_action) {
+                button {
+                    r#type: "button",
+                    class: "od-footer-link",
+                    onclick: move |_| on_action.call(()),
+                    "{action_label}"
+                }
+            }
+        }
+    }
+}
+
+/// Native `<details>` disclosure card (`.od-disclosure`) for secondary or advanced controls.
+#[component]
+pub fn DisclosureCard(
+    title: String,
+    #[props(into, optional)] badge: Option<String>,
+    #[props(default)] badge_tone: StatusBadgeTone,
+    #[props(default)] default_open: bool,
+    children: Element,
+) -> Element {
+    rsx! {
+        details { class: "od-disclosure", open: default_open,
+            summary {
+                svg {
+                    view_box: "0 0 24 24",
+                    fill: "none",
+                    stroke: "currentColor",
+                    stroke_width: "1.8",
+                    stroke_linecap: "round",
+                    stroke_linejoin: "round",
+                    "aria-hidden": "true",
+                    path { d: "m9 18 6-6-6-6" }
+                }
+                span { class: "min-w-0 flex-1 truncate", "{title}" }
+                if let Some(badge) = badge {
+                    StatusBadge { label: badge, tone: badge_tone }
+                }
+            }
+            div { class: "od-disc-body", {children} }
+        }
+    }
+}
+
+/// Sticky bottom action footer card (`.od-catalog-footer`) for catalog placement or jump links.
+#[component]
+pub fn StickyActionFooter(
+    title: String,
+    #[props(into, default = "Placement".to_owned())] aria_label: String,
+    #[props(into, optional)] badge: Option<String>,
+    #[props(default)] badge_tone: StatusBadgeTone,
+    #[props(into, optional)] subtitle: Option<String>,
+    #[props(default)] options: Option<Element>,
+    children: Element,
+) -> Element {
+    rsx! {
+        div { class: "od-catalog-footer", role: "region", aria_label: "{aria_label}",
+            div { class: "od-footer-top",
+                h3 { "{title}" }
+                if let Some(badge) = badge {
+                    StatusBadge { label: badge, tone: badge_tone }
+                }
+            }
+            if let Some(subtitle) = subtitle {
+                p { "{subtitle}" }
+            }
+            if let Some(options) = options {
+                div { class: "od-catalog-footer-options", {options} }
+            }
+            div { class: "od-footer-actions", {children} }
+        }
+    }
+}
+
+/// Compact inline integer stepper (`-  value  +`) for matrix dimensions or counts.
+#[component]
+pub fn CompactStepper(
+    label: String,
+    value: u32,
+    min: u32,
+    max: u32,
+    #[props(default)] disabled: bool,
+    on_change: EventHandler<u32>,
+) -> Element {
+    let can_dec = !disabled && value > min;
+    let can_inc = !disabled && value < max;
+    rsx! {
+        div { class: "od-count-control",
+            span { "{label}" }
+            div { class: "od-stepper",
+                button {
+                    r#type: "button",
+                    aria_label: "Decrease {label}",
+                    disabled: !can_dec,
+                    onclick: move |_| {
+                        if value > min {
+                            on_change.call(value - 1);
+                        }
+                    },
+                    "−"
+                }
+                b { aria_live: "polite", "{value}" }
+                button {
+                    r#type: "button",
+                    aria_label: "Increase {label}",
+                    disabled: !can_inc,
+                    onclick: move |_| {
+                        if value < max {
+                            on_change.call(value + 1);
+                        }
+                    },
+                    "+"
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus::core::{AttributeValue, Mutation};
+
+    #[test]
+    fn optional_choice_value_supports_disabled_options() {
+        fn fixture() -> Element {
+            rsx! {
+                ChoiceRow::<Option<u32>> {
+                    aria_label: "Profile".to_owned(),
+                    value: None,
+                    options: vec![(None, "Default".to_owned()), (Some(1), "Custom".to_owned())],
+                    disabled: true,
+                    disabled_reason: "Placement is busy",
+                    on_select: |_| {},
+                }
+            }
+        }
+
+        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
+        let disabled_count = edits
+            .iter()
+            .filter(|edit| {
+                matches!(
+                    edit,
+                    Mutation::SetAttribute {
+                        name: "disabled",
+                        value: AttributeValue::Bool(true),
+                        ..
+                    }
+                )
+            })
+            .count();
+        let titled_count = edits
+            .iter()
+            .filter(|edit| {
+                matches!(edit,
+                    Mutation::SetAttribute { name: "title", value: AttributeValue::Text(value), .. }
+                        if value == "Placement is busy"
+                )
+            })
+            .count();
+        assert_eq!(disabled_count, 2);
+        assert_eq!(titled_count, 2);
     }
 }

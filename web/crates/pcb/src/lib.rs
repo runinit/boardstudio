@@ -11,7 +11,6 @@ pub(crate) use board_reference_owner::{
     dispatch_board_reference_action, submit_board_reference_document,
 };
 pub(crate) use boardstudio_web_catalogue::physical_setup;
-pub(crate) use boardstudio_web_runtime::firmware_position_projection;
 pub(crate) use boardstudio_web_runtime::runtime;
 pub(crate) use boardstudio_web_ui_model::selection::{
     self, SelectionAdapter, active_board_scope_matches,
@@ -23,13 +22,11 @@ pub(crate) use boardstudio_web_ui_shared::{
 };
 
 pub mod connector_admission;
-pub mod firmware_position_choices;
 mod pcb_layer_inventory;
 mod pcb_layer_projection;
 pub mod pcb_physical_setup;
 
 pub mod board_reference_owner;
-pub mod firmware_positions;
 pub mod pcb_board_reference;
 pub mod pcb_layers;
 pub mod pcb_module_footprints;

@@ -84,6 +84,188 @@ impl PanelSide {
     }
 }
 
+/// One semantic tab slot inside the workspace right panel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PanelTabSlot {
+    pub side: PanelSide,
+    pub label: &'static str,
+    pub aria_label: &'static str,
+}
+
+/// Per-workspace semantic panel tabs replacing hardcoded `Objects | Inspect`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorkspacePanelTabs {
+    pub tabs: [PanelTabSlot; 2],
+    pub default_side: PanelSide,
+}
+
+impl Default for WorkspacePanelTabs {
+    fn default() -> Self {
+        Self::legacy()
+    }
+}
+
+impl WorkspacePanelTabs {
+    pub const fn for_workspace(workspace: Workspace) -> Self {
+        match workspace {
+            Workspace::Layout => Self::layout(),
+            Workspace::Pcb => Self::pcb(),
+            Workspace::Keymap => Self::keymap(),
+            Workspace::Keycaps => Self::keycaps(),
+            Workspace::Case => Self::case(),
+            Workspace::Parts => Self::parts(),
+            Workspace::Export => Self::legacy(),
+        }
+    }
+
+    pub const fn legacy() -> Self {
+        Self {
+            tabs: [
+                PanelTabSlot {
+                    side: PanelSide::Objects,
+                    label: "Objects",
+                    aria_label: "Objects",
+                },
+                PanelTabSlot {
+                    side: PanelSide::Inspector,
+                    label: "Inspect",
+                    aria_label: "Inspector",
+                },
+            ],
+            default_side: PanelSide::Objects,
+        }
+    }
+
+    pub const fn layout() -> Self {
+        Self {
+            tabs: [
+                PanelTabSlot {
+                    side: PanelSide::Inspector,
+                    label: "Inspect",
+                    aria_label: "Layout inspector",
+                },
+                PanelTabSlot {
+                    side: PanelSide::Objects,
+                    label: "Board",
+                    aria_label: "Layout board",
+                },
+            ],
+            default_side: PanelSide::Inspector,
+        }
+    }
+
+    pub const fn pcb() -> Self {
+        Self {
+            tabs: [
+                PanelTabSlot {
+                    side: PanelSide::Inspector,
+                    label: "Wiring",
+                    aria_label: "PCB wiring",
+                },
+                PanelTabSlot {
+                    side: PanelSide::Objects,
+                    label: "Nets",
+                    aria_label: "PCB nets",
+                },
+            ],
+            default_side: PanelSide::Inspector,
+        }
+    }
+
+    pub const fn parts() -> Self {
+        Self {
+            tabs: [
+                PanelTabSlot {
+                    side: PanelSide::Objects,
+                    label: "Catalog",
+                    aria_label: "Parts catalog",
+                },
+                PanelTabSlot {
+                    side: PanelSide::Inspector,
+                    label: "Customize",
+                    aria_label: "Parts customization",
+                },
+            ],
+            default_side: PanelSide::Objects,
+        }
+    }
+
+    pub const fn keymap() -> Self {
+        Self {
+            tabs: [
+                PanelTabSlot {
+                    side: PanelSide::Inspector,
+                    label: "Bindings",
+                    aria_label: "Keymap bindings",
+                },
+                PanelTabSlot {
+                    side: PanelSide::Objects,
+                    label: "Layers",
+                    aria_label: "Keymap layers",
+                },
+            ],
+            default_side: PanelSide::Inspector,
+        }
+    }
+
+    pub const fn keycaps() -> Self {
+        Self {
+            tabs: [
+                PanelTabSlot {
+                    side: PanelSide::Inspector,
+                    label: "Style",
+                    aria_label: "Keycap style",
+                },
+                PanelTabSlot {
+                    side: PanelSide::Objects,
+                    label: "Fit",
+                    aria_label: "Keycap fit",
+                },
+            ],
+            default_side: PanelSide::Inspector,
+        }
+    }
+
+    pub const fn case() -> Self {
+        Self {
+            tabs: [
+                PanelTabSlot {
+                    side: PanelSide::Inspector,
+                    label: "Settings",
+                    aria_label: "Case settings",
+                },
+                PanelTabSlot {
+                    side: PanelSide::Objects,
+                    label: "Case parts",
+                    aria_label: "Case parts",
+                },
+            ],
+            default_side: PanelSide::Inspector,
+        }
+    }
+
+    pub const fn slot_for(self, side: PanelSide) -> PanelTabSlot {
+        if self.tabs[0].side as u8 == side as u8 {
+            self.tabs[0]
+        } else {
+            self.tabs[1]
+        }
+    }
+
+    pub const fn slot_index(self, side: PanelSide) -> usize {
+        if self.tabs[0].side as u8 == side as u8 {
+            0
+        } else {
+            1
+        }
+    }
+}
+
+/// Default panel tab side for a workspace when no user selection is remembered yet.
+pub const fn default_panel_side(workspace: Workspace) -> PanelSide {
+    WorkspacePanelTabs::for_workspace(workspace).default_side
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PanelMode {
     Pinned,

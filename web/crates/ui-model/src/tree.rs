@@ -146,6 +146,21 @@ impl Grouping {
     }
 }
 
+/// Count enabled keys, including cells whose settings use the matrix defaults.
+pub fn matrix_key_count(matrix: &Matrix) -> u64 {
+    let omitted = matrix
+        .cells
+        .iter()
+        .filter(|cell| {
+            (cell.deleted || !cell.enabled)
+                && cell.row < matrix.rows
+                && cell.column < matrix.columns
+        })
+        .map(|cell| (cell.row, cell.column))
+        .collect::<HashSet<_>>();
+    u64::from(matrix.rows) * u64::from(matrix.columns) - omitted.len() as u64
+}
+
 pub fn visible_matrices<'a>(
     document: &'a ProjectDoc,
     board_id: &str,

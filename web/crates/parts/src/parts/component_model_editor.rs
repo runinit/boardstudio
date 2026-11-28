@@ -12,7 +12,7 @@ use crate::{presentation::WorkspaceState, runtime::Runtime};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Scope};
 use boardstudio_model::model::{PartDefinition, PartModel};
 use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_shared::inspector_fields::{FilePickerButton, InspectorSection, TOUCH_CLS};
+use boardstudio_web_ui_shared::inspector_fields::{FilePickerButton, TOUCH_CLS};
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -428,14 +428,20 @@ pub fn ComponentModelEditor(
         .or_else(|| binding.as_ref().map(|model| model.asset_id.clone()));
 
     rsx! {
-        InspectorSection { title: "3D model", default_open: false,
-            badge: if binding.is_some() { "Attached" } else { "Optional" },
+        section { class: "od-panel-section", "aria-label": "Footprint options",
+            boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
+                title: "Footprint options".to_owned(),
+            }
+            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                title: "Footprint & 3D model".to_owned(),
+                badge: if binding.is_some() { "Attached" } else { "Optional" },
+                default_open: false,
                 if let Some(model) = binding.as_ref() {
                     if let Some(name) = asset_name.as_ref() {
-                    p { "Bound asset: {name}" }
+                        p { class: "od-hint", "Bound asset: {name}" }
                     }
                     fieldset { class: "grid gap-2",
-                        legend { "Model alignment" }
+                        legend { class: "text-xs font-semibold text-muted-foreground", "Model alignment" }
                         for (title, unit, positive, vector, field) in [("Offset", "mm", false, model.offset, ModelVector::Offset), ("Rotation", "°", false, model.rotation, ModelVector::Rotation), ("Scale", "×", true, model.scale, ModelVector::Scale)] {
                             ModelTransformFieldset { key: "{owner:?}-{title}", title: format!("{title} · {unit}"), value: vector,
                                 min: positive.then_some(0.001),
@@ -448,7 +454,7 @@ pub fn ComponentModelEditor(
                     }
                     Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: remove_model, "Remove attached model" }
                 } else {
-                    p { "No model attached to this component." }
+                    p { class: "od-hint", "No 3D model attached to this component." }
                 }
                 FilePickerButton {
                     label: "Attach STEP / STL / WRL model",
@@ -457,7 +463,7 @@ pub fn ComponentModelEditor(
                     on_files: move |files: Vec<dioxus::html::FileData>| if let Some(file) = files.into_iter().next() { upload_model(file); },
                 }
                 if uploading() {
-                    div { role: "status", class: "flex flex-wrap items-center gap-2",
+                    div { role: "status", class: "flex flex-wrap items-center gap-2 text-xs text-muted-foreground",
                         Spinner {}
                         "Reading and saving model file…"
                         Button { variant: ButtonVariant::Secondary, onclick: cancel_upload, "Cancel model import" }
@@ -465,6 +471,7 @@ pub fn ComponentModelEditor(
                 }
 
                 if let Some(message) = visible_error { Alert { variant: AlertVariant::Destructive, "{message}" } }
+            }
         }
     }
 }

@@ -73,9 +73,9 @@ mod ui {
         rsx! {
             Button {
                 variant: ButtonVariant::Secondary,
-                class: TOUCH_CLS,
+                class: "flex-1 {TOUCH_CLS}",
                 onclick: create,
-                "New custom component"
+                "+ New component"
             }
             if let Some((_, _, message)) = error().filter(|(owner, view, _)| runtime.scope().as_ref() == Some(owner) && workspace() == Workspace::Parts && view_generation() == *view) {
                 Alert { variant: AlertVariant::Destructive, "{message}" }

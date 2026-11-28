@@ -6,9 +6,8 @@ use crate::binding::{
 use crate::encoder::EncoderEditorProjection;
 use crate::macro_edit::MacroEditAction;
 use boardstudio_model::model::{EncoderDirection, KeyBinding, KeymapMacro, MacroChange, MacroStep};
-use boardstudio_web_ui_shared::inspector_fields::{
-    InspectorSection, NumericField, SelectField, TextCommitField,
-};
+use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, TextCommitField};
+use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, DisclosureCard};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
@@ -55,59 +54,93 @@ pub fn BindingEditor(
         let (lid, tgt) = (active_layer_id.clone(), target.clone());
         move |next: KeyBinding| on_commit.call((lid.clone(), tgt.clone(), next))
     };
-    let (e_beh, e_kc, e_hold, e_lay, e_mac) =
-        (emit.clone(), emit.clone(), emit.clone(), emit.clone(), emit);
+    let (e_quick, e_beh, e_kc, e_hold, e_lay, e_mac) = (
+        emit.clone(),
+        emit.clone(),
+        emit.clone(),
+        emit.clone(),
+        emit.clone(),
+        emit,
+    );
     let (v_kc, v_hold, v_lay) = (value.clone(), value.clone(), value.clone());
+    let layers_quick = layers.clone();
+    let macros_quick = macros.clone();
+    let v_quick = value.clone();
+    let v_beh = value.clone();
+    let has_two_cols = matches!(
+        value,
+        KeyBinding::ModTap { .. } | KeyBinding::LayerTap { .. }
+    );
+
     rsx! {
         div { class: "grid min-w-0 gap-2",
+            ChoiceRow::<Behavior> {
+                aria_label: format!("Quick behavior for {label}"),
+                value: behavior,
+                options: vec![
+                    (Behavior::KeyPress, "Tap".to_owned()),
+                    (Behavior::ModTap, "Hold-Tap".to_owned()),
+                    (Behavior::LayerTap, "Layer-Tap".to_owned()),
+                    (Behavior::MomentaryLayer, "Momentary".to_owned()),
+                ],
+                disabled: !enabled,
+                on_select: move |b| {
+                    if b != behavior {
+                        e_quick(choose_behavior(b, &v_quick, &layers_quick, &macros_quick));
+                    }
+                },
+            }
             SelectField::<String> {
-                label: format!("Behavior ({label})"), aria_label: format!("Behavior for {label}"),
+                label: "All behaviors".to_owned(), aria_label: format!("Behavior for {label}"),
                 value: behavior.value().to_owned(), options: behavior_opts, disabled: !enabled,
-                on_commit: move |v: String| if let Some(b) = Behavior::from_value(&v) { e_beh(choose_behavior(b, &layers, &macros)); },
+                on_commit: move |v: String| if let Some(b) = Behavior::from_value(&v) { e_beh(choose_behavior(b, &v_beh, &layers, &macros)); },
             }
-            if let Some((kc_label, kc_val)) = match &value {
-                KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode } => Some(("Keycode", keycode.clone())),
-                KeyBinding::ModTap { tap, .. } | KeyBinding::LayerTap { tap, .. } => Some(("Tap keycode", tap.clone())),
-                _ => None,
-            } {
-                SelectField::<String> {
-                    label: kc_label.to_owned(), aria_label: format!("{kc_label} for {label}"),
-                    value: kc_val, options: keycode_options(), disabled: !enabled,
-                    on_commit: move |v: String| if let Some(next) = with_keycode(&v_kc, v) { e_kc(next); },
+            div { class: if has_two_cols { "od-field-row" } else { "grid min-w-0 gap-2" },
+                if let Some((kc_label, kc_val)) = match &value {
+                    KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode } => Some(("Keycode", keycode.clone())),
+                    KeyBinding::ModTap { tap, .. } | KeyBinding::LayerTap { tap, .. } => Some(("Tap", tap.clone())),
+                    _ => None,
+                } {
+                    SelectField::<String> {
+                        label: kc_label.to_owned(), aria_label: format!("{kc_label} for {label}"),
+                        value: kc_val, options: keycode_options(), disabled: !enabled,
+                        on_commit: move |v: String| if let Some(next) = with_keycode(&v_kc, v) { e_kc(next); },
+                    }
                 }
-            }
-            if let KeyBinding::ModTap { hold, tap } = &v_hold {
-                {
-                    let tap = tap.clone();
-                    rsx! {
-                        SelectField::<String> {
-                            label: "Hold modifier".to_owned(), aria_label: format!("Hold modifier for {label}"),
-                            value: hold.clone(), options: mod_opts, disabled: !enabled,
-                            on_commit: move |v: String| e_hold(KeyBinding::ModTap { hold: v, tap: tap.clone() }),
+                if let KeyBinding::ModTap { hold, tap } = &v_hold {
+                    {
+                        let tap = tap.clone();
+                        rsx! {
+                            SelectField::<String> {
+                                label: "Hold modifier".to_owned(), aria_label: format!("Hold modifier for {label}"),
+                                value: hold.clone(), options: mod_opts, disabled: !enabled,
+                                on_commit: move |v: String| e_hold(KeyBinding::ModTap { hold: v, tap: tap.clone() }),
+                            }
                         }
                     }
                 }
-            }
-            if let Some(lid) = match &v_lay {
-                KeyBinding::LayerTap { layer_id, .. }
-                | KeyBinding::MomentaryLayer { layer_id }
-                | KeyBinding::ToggleLayer { layer_id }
-                | KeyBinding::ToLayer { layer_id }
-                | KeyBinding::StickyLayer { layer_id } => Some(layer_id.clone()),
-                _ => None,
-            } {
-                SelectField::<String> {
-                    label: "Layer".to_owned(), aria_label: format!("Layer for {label}"),
-                    value: lid, options: layer_opts, disabled: !enabled,
-                    on_commit: move |v: String| if let Some(next) = with_layer_id(&v_lay, v) { e_lay(next); },
+                if let Some(lid) = match &v_lay {
+                    KeyBinding::LayerTap { layer_id, .. }
+                    | KeyBinding::MomentaryLayer { layer_id }
+                    | KeyBinding::ToggleLayer { layer_id }
+                    | KeyBinding::ToLayer { layer_id }
+                    | KeyBinding::StickyLayer { layer_id } => Some(layer_id.clone()),
+                    _ => None,
+                } {
+                    SelectField::<String> {
+                        label: if matches!(v_lay, KeyBinding::LayerTap { .. }) { "Hold layer".to_owned() } else { "Layer".to_owned() },
+                        aria_label: format!("Layer for {label}"),
+                        value: lid, options: layer_opts, disabled: !enabled,
+                        on_commit: move |v: String| if let Some(next) = with_layer_id(&v_lay, v) { e_lay(next); },
+                    }
                 }
-            }
-            if let KeyBinding::Macro { macro_id } = &value {
-                SelectField::<String> {
-                    label: "Macro".to_owned(), aria_label: format!("Macro for {label}"),
-                    value: macro_id.clone(), options: macro_opts, disabled: !enabled,
-                    placeholder: "Select macro",
-                    on_commit: move |v: String| e_mac(KeyBinding::Macro { macro_id: v }),
+                if let KeyBinding::Macro { macro_id } = &value {
+                    SelectField::<String> {
+                        label: "Macro".to_owned(), aria_label: format!("Macro for {label}"),
+                        value: macro_id.clone(), options: macro_opts, disabled: !enabled,
+                        placeholder: "Select macro",
+                        on_commit: move |v: String| e_mac(KeyBinding::Macro { macro_id: v }),
+                    }
                 }
             }
         }
@@ -121,12 +154,12 @@ pub fn EncoderEditor(
     on_commit: EventHandler<(String, BindingTarget, KeyBinding)>,
 ) -> Element {
     if projection.rows.is_empty() {
-        return rsx! { p { class: "text-sm text-muted-foreground", "No rotary encoders on this board." } };
+        return rsx! { p { class: "od-hint", "No rotary encoders on this board." } };
     }
     rsx! {
-        div { class: "grid min-w-0 gap-3",
+        div { class: "grid min-w-0 gap-2",
             for row in projection.rows.iter() {
-                InspectorSection { key: "{row.id}", title: row.label.to_string(), default_open: true,
+                DisclosureCard { key: "{row.id}", title: row.label.to_string(), default_open: true,
                     BindingEditor {
                         label: format!("{} clockwise", row.label),
                         active_layer_id: projection.effective_layer_id.clone(),
@@ -178,6 +211,7 @@ pub fn MacroEditor(
     rsx! {
         div { class: "grid min-w-0 gap-3",
             Button {
+                aria_label: "Add macro",
                 variant: ButtonVariant::Secondary, disabled: !enabled || macros.len() >= 128,
                 onclick: move |_| on_action.call(MacroEditAction::Add {
                     tap_ms: 40, wait_ms: 40,
@@ -191,7 +225,7 @@ pub fn MacroEditor(
                     let (id, can_remove_step) = (item.id.clone(), item.steps.len() > 1);
                     let (id_n, id_t, id_w, id_add, id_rm) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
                     rsx! {
-                        InspectorSection { key: "{id}", title: item.name.clone(), default_open: true,
+                        DisclosureCard { key: "{id}", title: item.name.clone(), default_open: true,
                             TextCommitField {
                                 label: "Name".to_owned(), value: item.name.clone(),
                                 on_commit: move |v: String| on_action.call(MacroEditAction::Change { macro_id: id_n.clone(), change: MacroChange::Name { value: v } }),

@@ -122,3 +122,30 @@ fn tree_selection_never_collapses_desktop_panel_or_steals_tree_focus() {
     assert_eq!(tree_selection_panel_update(&part, true), (true, true));
     assert!(should_close_panels_on_matrix_place(true));
 }
+
+#[test]
+fn workspace_panel_tabs_map_semantic_labels_and_slot_indices() {
+    let layout = WorkspacePanelTabs::layout();
+    assert_eq!(layout.tabs[0].label, "Inspect");
+    assert_eq!(layout.tabs[1].label, "Board");
+    assert_eq!(layout.slot_index(PanelSide::Inspector), 0);
+    assert_eq!(layout.slot_index(PanelSide::Objects), 1);
+    assert_eq!(layout.slot_for(PanelSide::Objects).label, "Board");
+    assert_eq!(layout.default_side, PanelSide::Inspector);
+
+    let parts = WorkspacePanelTabs::parts();
+    assert_eq!(parts.tabs[0].label, "Catalog");
+    assert_eq!(parts.tabs[1].label, "Customize");
+    assert_eq!(parts.slot_index(PanelSide::Objects), 0);
+    assert_eq!(parts.slot_index(PanelSide::Inspector), 1);
+    assert_eq!(parts.default_side, PanelSide::Objects);
+
+    for (workspace, tabs) in [
+        (Workspace::Layout, layout),
+        (Workspace::Pcb, WorkspacePanelTabs::pcb()),
+        (Workspace::Parts, parts),
+    ] {
+        assert_eq!(WorkspacePanelTabs::for_workspace(workspace), tabs);
+        assert_eq!(default_panel_side(workspace), tabs.tabs[0].side);
+    }
+}

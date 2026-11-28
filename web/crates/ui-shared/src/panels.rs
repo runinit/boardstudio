@@ -7,8 +7,9 @@ use crate::ui::{
 use boardstudio_web_ui_model::{Workspace, state::CompactPanelState};
 use dioxus::prelude::*;
 pub use policy::{
-    DEFAULT_PANEL_WIDTH, PanelMode, PanelSettings, PanelSide, browse_parts_workspace,
-    should_close_panels_on_matrix_place, tree_selection_panel_update,
+    DEFAULT_PANEL_WIDTH, PanelMode, PanelSettings, PanelSide, PanelTabSlot, WorkspacePanelTabs,
+    browse_parts_workspace, default_panel_side, should_close_panels_on_matrix_place,
+    tree_selection_panel_update,
 };
 use policy::{
     MAX_PANEL_WIDTH, decode_settings, decode_sheet_height, encode_sheet_height,
@@ -42,13 +43,42 @@ pub fn pin_inspector_on_desktop(mut settings: Signal<PanelSettings>) {
     }
 }
 
-/// Apply ordinary workspace panel defaults without overriding an explicit reveal.
+/// Per-workspace remembered panel tab choice so switching workspaces restores
+/// the user's last semantic tab instead of snapping back to slot 0.
+#[derive(Clone, Default)]
+pub struct PanelTabMemory(std::collections::HashMap<Workspace, PanelSide>);
+
+impl PanelTabMemory {
+    pub fn record(&mut self, workspace: Workspace, side: PanelSide) {
+        self.0.insert(workspace, side);
+    }
+
+    pub fn resolve(&self, workspace: Workspace) -> PanelSide {
+        self.0
+            .get(&workspace)
+            .copied()
+            .unwrap_or_else(|| default_panel_side(workspace))
+    }
+}
+
+/// Apply workspace panel defaults (or remembered tab) without overriding an explicit reveal.
 pub fn apply_workspace_panel_defaults(
+    previous: Workspace,
     workspace: Workspace,
     mut requested_workspace: Signal<Option<Workspace>>,
+    mut memory: CopyValue<PanelTabMemory>,
     objects_open: Signal<bool>,
     inspector_open: Signal<bool>,
 ) {
+    let was_objects = *objects_open.peek();
+    let was_inspector = *inspector_open.peek();
+    if previous != Workspace::Export {
+        if was_objects && !was_inspector {
+            memory.write().record(previous, PanelSide::Objects);
+        } else if was_inspector && !was_objects {
+            memory.write().record(previous, PanelSide::Inspector);
+        }
+    }
     let requested = *requested_workspace.peek();
     if requested.is_some() {
         requested_workspace.set(None);
@@ -56,9 +86,11 @@ pub fn apply_workspace_panel_defaults(
     if requested == Some(workspace) {
         return;
     }
-    if workspace == Workspace::Keymap || workspace == Workspace::Case {
-        set_bool(objects_open, false);
-        set_bool(inspector_open, true);
+    let panel_open = was_objects || was_inspector;
+    if panel_open || workspace == Workspace::Keymap || workspace == Workspace::Case {
+        let target = memory.read().resolve(workspace);
+        set_bool(objects_open, target == PanelSide::Objects);
+        set_bool(inspector_open, target == PanelSide::Inspector);
     }
 }
 
@@ -151,6 +183,7 @@ pub fn DockLayout(
     objects: Option<Element>,
     inspector: Option<Element>,
     #[props(default)] guide: Option<Element>,
+    #[props(default)] panel_tabs: WorkspacePanelTabs,
     children: Element,
 ) -> Element {
     let state = use_context::<CompactPanelState>();
@@ -182,7 +215,7 @@ pub fn DockLayout(
     let narrow = viewport_width < 980.0;
     // The sheet spans the measured desk minus its two 8px insets.
     let split = narrow && desk_width >= 616.0 && objects.is_some() && inspector.is_some();
-    let mut last = use_signal(|| PanelSide::Objects);
+    let mut last = use_signal(|| panel_tabs.default_side);
     let active = requested_side(
         (state.objects_open)(),
         (state.inspector_open)(),
@@ -249,6 +282,35 @@ pub fn DockLayout(
         PanelSide::Inspector if inspector.is_none() => PanelSide::Objects,
         side => side,
     };
+    let active_slot_index = panel_tabs.slot_index(shown);
+    let slot_content = |side: PanelSide,
+                        objects: &mut Option<Element>,
+                        inspector: &mut Option<Element>| match side {
+        PanelSide::Objects => objects.take(),
+        PanelSide::Inspector => inspector.take(),
+    };
+    let mut objects_slot = objects;
+    let mut inspector_slot = inspector;
+    let first_tab = panel_tabs.tabs[0];
+    let second_tab = panel_tabs.tabs[1];
+    let first_disabled = match first_tab.side {
+        PanelSide::Objects => objects_slot.is_none(),
+        PanelSide::Inspector => inspector_slot.is_none(),
+    };
+    let second_disabled = match second_tab.side {
+        PanelSide::Objects => objects_slot.is_none(),
+        PanelSide::Inspector => inspector_slot.is_none(),
+    };
+    let ordered_columns = [
+        (
+            first_tab.side,
+            slot_content(first_tab.side, &mut objects_slot, &mut inspector_slot),
+        ),
+        (
+            second_tab.side,
+            slot_content(second_tab.side, &mut objects_slot, &mut inspector_slot),
+        ),
+    ];
     rsx! {
         div { class: "dock-desk", "data-narrow": narrow,
             style: "--workspace-panel-size: {size}px",
@@ -311,22 +373,22 @@ pub fn DockLayout(
                         },
                         div {
                             class: "workspace-panel-switcher",
-                            "data-active": match shown { PanelSide::Objects => "objects", PanelSide::Inspector => "inspect" },
+                            "data-active-index": "{active_slot_index}",
                             hidden: split || guide_active,
                             TabsList { aria_label: "Panel section",
                                 span { class: "workspace-seg-indicator", "aria-hidden": "true" }
-                                for (index, side, disabled) in [
-                                    (0usize, PanelSide::Objects, objects.is_none()),
-                                    (1usize, PanelSide::Inspector, inspector.is_none()),
+                                for (index, slot, disabled) in [
+                                    (0usize, first_tab, first_disabled),
+                                    (1usize, second_tab, second_disabled),
                                 ] {
-                                    TabsTrigger { id: "workspace-{side.tab_value()}-tab", value: side.tab_value(), index, disabled,
-                                        aria_controls: "workspace-{side.tab_value()}-content", "{side.label()}" }
+                                    TabsTrigger { id: "workspace-{slot.side.tab_value()}-tab", value: slot.side.tab_value(), index, disabled,
+                                        aria_controls: "workspace-{slot.side.tab_value()}-content", "{slot.label}" }
                                 }
                             }
                         }
                         div { class: "workspace-panel-columns", "data-split": split, hidden: guide_active, inert: guide_active.then_some(""),
                             // TabContent unmounts its child. These wrappers retain local workspace drafts.
-                            for (side, content) in [(PanelSide::Objects, objects), (PanelSide::Inspector, inspector)] {
+                            for (side, content) in ordered_columns {
                                 div { key: "{side.tab_value()}", class: "workspace-panel-column",
                                     id: "workspace-{side.tab_value()}-content",
                                     role: (!split).then_some("tabpanel"),
@@ -476,13 +538,17 @@ pub fn ObjectsPanel(
     compact_open: Signal<bool>,
     settings: Signal<PanelSettings>,
     header_action: Option<Element>,
+    #[props(default)] heading: Option<&'static str>,
+    #[props(default)] aria_label: Option<&'static str>,
     children: Element,
 ) -> Element {
     let _ = (compact_open, settings);
+    let title = heading.unwrap_or("Objects");
+    let aria = aria_label.unwrap_or(title);
     rsx! {
-        section { id: "m1-objects-panel", class: "dock-pane", aria_label: "Objects",
+        section { id: "m1-objects-panel", class: "dock-pane", aria_label: aria,
             header { class: "dock-heading",
-                h2 { "Objects" }
+                h2 { "{title}" }
             }
             {header_action}
             div { id: "m1-objects-panel-content", class: "dock-body", {children} }
@@ -494,12 +560,16 @@ pub fn ObjectsPanel(
 pub fn InspectorPanel(
     compact_open: Signal<bool>,
     settings: Signal<PanelSettings>,
+    #[props(default)] heading: Option<&'static str>,
+    #[props(default)] aria_label: Option<&'static str>,
     children: Element,
 ) -> Element {
     let _ = (compact_open, settings);
+    let title = heading.unwrap_or("Inspect");
+    let aria = aria_label.unwrap_or("Inspector");
     rsx! {
-        section { id: "m1-inspector-panel", class: "dock-pane", aria_label: "Inspector",
-            header { class: "dock-heading", h2 { "Inspect" } }
+        section { id: "m1-inspector-panel", class: "dock-pane", aria_label: aria,
+            header { class: "dock-heading", h2 { "{title}" } }
             div { id: "m1-inspector-panel-content", class: "dock-body dock-inspector", {children} }
         }
     }
@@ -572,5 +642,84 @@ mod tests {
         assert_eq!(requested_side(true, true, Inspector), Some(Objects));
         assert_eq!(requested_side(true, true, Objects), Some(Inspector));
         assert_eq!(requested_side(false, false, Inspector), None);
+    }
+
+    #[test]
+    fn switcher_renders_tabs_in_workspace_order_and_tracks_active_index() {
+        use dioxus::core::{AttributeValue, Mutation};
+
+        fn fixture(
+            (signals, tabs): (Rc<Cell<Option<CompactPanelState>>>, WorkspacePanelTabs),
+        ) -> Element {
+            let state = CompactPanelState {
+                objects_open: use_signal(|| tabs.default_side == PanelSide::Objects),
+                inspector_open: use_signal(|| tabs.default_side == PanelSide::Inspector),
+            };
+            signals.set(Some(state));
+            use_context_provider(|| state);
+            rsx! {
+                DockLayout {
+                    panel_tabs: tabs,
+                    objects: Some(rsx! { div {} }),
+                    inspector: Some(rsx! { div {} }),
+                    div { "Canvas" }
+                }
+            }
+        }
+
+        let has_index = |edits: &[Mutation], index: &str| {
+            edits.iter().any(|edit| {
+                matches!(edit, Mutation::SetAttribute {
+                name: "data-active-index",
+                value: AttributeValue::Text(value),
+                ..
+            } if value == index)
+            })
+        };
+
+        for (tabs, expected_labels) in [
+            (WorkspacePanelTabs::layout(), ["Inspect", "Board"]),
+            (WorkspacePanelTabs::parts(), ["Catalog", "Customize"]),
+        ] {
+            let signals = Rc::new(Cell::new(None));
+            let mut dom = VirtualDom::new_with_props(fixture, (signals.clone(), tabs));
+            let edits = dom.rebuild_to_vec().edits;
+            let labels: Vec<_> = edits
+                .iter()
+                .filter_map(|edit| match edit {
+                    Mutation::SetText { value, .. } | Mutation::CreateTextNode { value, .. }
+                        if expected_labels.contains(&value.as_str()) =>
+                    {
+                        Some(value.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, expected_labels);
+            assert!(has_index(&edits, "0"));
+            assert!(!edits.iter().any(|edit| matches!(
+                edit,
+                Mutation::SetAttribute {
+                    name: "data-active",
+                    ..
+                }
+            )));
+
+            select_panel(
+                signals.get().expect("panel fixture signals"),
+                Some(tabs.tabs[1].side),
+            );
+            assert!(has_index(&dom.render_immediate_to_vec().edits, "1"));
+        }
+    }
+
+    #[test]
+    fn panel_tab_memory_restores_layout_after_a_pcb_visit() {
+        let mut memory = PanelTabMemory::default();
+        assert_eq!(memory.resolve(Workspace::Layout), PanelSide::Inspector);
+        memory.record(Workspace::Layout, PanelSide::Objects);
+        assert_eq!(memory.resolve(Workspace::Pcb), PanelSide::Inspector);
+        memory.record(Workspace::Pcb, PanelSide::Inspector);
+        assert_eq!(memory.resolve(Workspace::Layout), PanelSide::Objects);
     }
 }

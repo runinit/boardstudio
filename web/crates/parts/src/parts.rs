@@ -47,38 +47,20 @@ pub fn use_assembly_action_provider() {
 }
 
 #[component]
-fn AssemblyCreateButton() -> Element {
+fn NewAssemblyActionButton() -> Element {
     let action = try_consume_context::<AssemblyCreateAction>();
     let current = action.and_then(|action| action.0.read().as_ref().map(|(_, action)| *action));
-    rsx! { Tooltip {
-        TooltipTrigger { as: move |attributes| rsx! {
-            Button { attributes, variant: ButtonVariant::Ghost, size: ButtonSize::IconSm,
-                class: "{TOUCH_CLS} max-[960px]:min-w-control-touch [@media(pointer:coarse)]:min-w-control-touch",
-                aria_label: "New assembly", disabled: current.is_none(),
-                onclick: move |event: MouseEvent| { event.prevent_default(); event.stop_propagation(); if let Some(action) = current { action.call(event); } },
-                svg { class: "fill-none stroke-current stroke-[1.5]", view_box: "0 0 20 20", "aria-hidden": "true", path { d: "M10 4v12M4 10h12" } }
-            }
-        } }
-        TooltipContent { "New key assembly" }
-    } }
-}
-
-#[component]
-fn PartsCatalogueCategory(label: String, reveal: bool, children: Element) -> Element {
-    let generation = use_owner_generation(&reveal);
-    let mut choice = use_signal(|| None);
-    let open = choice()
-        .filter(|(owner, _)| *owner == generation)
-        .map_or(reveal, |(_, v)| v);
     rsx! {
-        Collapsible { class: "py-1", aria_label: label.clone(),
-            open: Some(open), on_open_change: move |next| choice.set(Some((generation, next))),
-            CollapsibleTrigger { class: TOUCH_CLS, "{label}" }
-            CollapsibleContent { class: "data-[open=false]:hidden",
-                if open {
-                    ItemGroup { {children} }
+        Button {
+            variant: ButtonVariant::Secondary,
+            class: "flex-1 {TOUCH_CLS}",
+            disabled: current.is_none(),
+            onclick: move |event: MouseEvent| {
+                if let Some(action) = current {
+                    action.call(event);
                 }
-            }
+            },
+            "+ New assembly"
         }
     }
 }
@@ -112,7 +94,7 @@ use crate::parts_mechanical_profile::ProfileDefinitionSource;
 use crate::parts_mechanical_profile::ui::PartsMechanicalProfileWorkspace;
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
 use boardstudio_model::model::ProjectDoc;
-use catalogue::{CatalogEntry, catalogue_choices, group_choices, preferred_label};
+use catalogue::{CatalogEntry, catalogue_choices, preferred_label};
 use details::SelectedDefinition;
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -416,7 +398,7 @@ fn matching_assembly_presets(search: &str) -> Vec<assembly_editor::Preset> {
 mod library_panels;
 pub use library_panels::{ControllerSetupPicker, PartsLibraryPanel};
 
-/// Place inside the existing Inspector panel when Parts is active.
+/// Dedicated `Parts > Customize` panel: mounting options, definition & fit, footprint/3D model, and create/import.
 #[component]
 pub fn PartsInspectorPanel(
     snapshot: AcceptedSnapshot,
@@ -424,18 +406,19 @@ pub fn PartsInspectorPanel(
     query: PartsQuery,
     selected: PartsSelection,
     selected_context: Signal<Option<super::objects::ScopedTreeContext>>,
-    on_place_controller: EventHandler<String>,
-    on_place_component: EventHandler<super::part_placement::ComponentPlacementAction>,
-    controller_placement_enabled: bool,
-    placement_busy: bool,
-    placement_error: Option<String>,
-    mut layout_target: Signal<Option<String>>,
     on_place_assembly: EventHandler<super::objects::MatrixPlacementSource>,
     on_board_placed: EventHandler<()>,
     on_open_module_placement: EventHandler<String>,
     on_module_attached: EventHandler<AttachedModuleNavigation>,
+    #[props(default)] workspace: Option<Signal<boardstudio_web_ui_model::Workspace>>,
+    #[props(default)] view_generation: Option<Signal<u64>>,
+    #[props(default)] on_created: Option<EventHandler<()>>,
 ) -> Element {
-    let active_assembly = use_context::<PartsAssemblySelection>().0();
+    let mut assembly_selection_sig = use_context::<PartsAssemblySelection>().0;
+    let mut assembly_orientation_sig = use_context::<PartsAssemblyOrientation>().0;
+    let mut selection_generation = use_context::<PartsSelectionGeneration>().0;
+    let mut preview_activation = use_context::<PartsPreviewActivation>().0;
+    let active_assembly = assembly_selection_sig();
     let catalogue = use_catalogue(&snapshot, &scope);
     let selected_module_id = modules_catalogue::selected_id(selected(), &scope);
     let selected_module_selection = selected().map(|(_, id)| id);
@@ -503,31 +486,8 @@ pub fn PartsInspectorPanel(
                 && entry.definition.generator.is_none()
         })
         .map(|entry| (*entry.definition).clone());
-    let controller_id = entry
-        .as_ref()
-        .filter(|entry| {
-            matches!(
-                entry.definition.kind,
-                boardstudio_model::model::PartKind::Controller
-            )
-        })
-        .map(|entry| entry.definition.id.clone());
-    let apply_to_key = selected_context().as_ref().is_some_and(|selected| {
-        scope.as_ref() == Some(&selected.scope)
-            && matches!(selected.context, super::objects::TreeContext::Key { .. })
-    });
-
     rsx! {
-        section { class: "flex flex-1 flex-col gap-3 min-w-0 min-h-0 overflow-auto px-3.5 py-2.5 text-foreground", "aria-label": "Selected component details",
-            assembly_editor::SavedAssembliesEditor {
-                snapshot: snapshot.clone(),
-                scope: scope.clone(),
-                definitions: snapshot.document.definitions.iter().cloned().chain(catalogue.entries.as_ref().into_iter().flat_map(|entries| entries.iter()).map(|entry| (*entry.definition).clone())).collect(),
-                preset_definitions: catalogue.entries.as_ref().into_iter().flat_map(|entries| entries.iter()).map(|entry| (*entry.definition).clone()).collect(),
-                selected_context,
-                on_place: on_place_assembly,
-                on_board_placed,
-            }
+        div { class: "od-panel-stack", "aria-label": "Customize part",
             if selected_module_id.is_some() {
                 if let Some(module) = module_catalogue.selected {
                     modules_catalogue::ModuleInspector { snapshot: snapshot.clone(), module, variants: module_catalogue.variants, scope: scope.clone(), selected, placement_id: selected_module_placement.clone(), on_open_placement: on_open_module_placement, on_attached: on_module_attached }
@@ -535,97 +495,119 @@ pub fn PartsInspectorPanel(
                     {catalogue_status(module_catalogue.error.clone(), "Module sources", "Loading module sources…")}
                 }
             } else {
-            if catalogue.entries.is_none() {
-                {catalogue_status(catalogue.error.clone(), "Component catalogue", "Loading component catalogue…")}
-            }
-            SelectedDefinition { entry: entry.clone() }
-            if let Some(preset) = active_assembly {
-                Button {
-                    class: "w-full {TOUCH_CLS}",
-                    disabled: placement_busy,
-                    onclick: move |_| on_place_assembly.call(super::objects::MatrixPlacementSource::Preset(preset)),
-                    "Place key assembly"
+                if catalogue.entries.is_none() {
+                    {catalogue_status(catalogue.error.clone(), "Component catalogue", "Loading component catalogue…")}
                 }
-            }
-            if let Some(definition) = editable_definition {
-                crate::parts_custom_definition::CustomDefinitionFields {
-                    key: "{definition.id}",
+                if let Some(preset_id) = active_assembly {
+                    {
+                        let info = assembly_editor::preset_info(preset_id);
+                        rsx! {
+                            section { class: "od-panel-section", "aria-label": "Assembly mounting",
+                                boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
+                                    title: format!("Mounting · {}", info.name),
+                                }
+                                boardstudio_web_ui_shared::inspector_primitives::ChoiceRow::<bool> {
+                                    aria_label: format!("Mounting mode for {}", info.name),
+                                    value: info.hotswap,
+                                    options: vec![
+                                        (false, "Solder".to_owned()),
+                                        (true, "Hotswap".to_owned()),
+                                    ],
+                                    on_select: move |hotswap| {
+                                        let next = info.with_hotswap(hotswap);
+                                        assembly_selection_sig.set(Some(next));
+                                        selection_generation.with_mut(|v| *v = v.wrapping_add(1));
+                                        preview_activation.with_mut(|v| *v = v.wrapping_add(1));
+                                    },
+                                }
+                                if info.led {
+                                    boardstudio_web_ui_shared::inspector_primitives::ChoiceRow::<assembly_editor::SwitchOrientation> {
+                                        aria_label: "LED orientation".to_owned(),
+                                        value: assembly_orientation_sig(),
+                                        options: vec![
+                                            (assembly_editor::SwitchOrientation::South, "South-facing LED".to_owned()),
+                                            (assembly_editor::SwitchOrientation::North, "North-facing LED".to_owned()),
+                                        ],
+                                        on_select: move |next| {
+                                            assembly_orientation_sig.set(next);
+                                            selection_generation.with_mut(|v| *v = v.wrapping_add(1));
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                SelectedDefinition { entry: entry.clone(), active_assembly }
+                if let Some(definition) = editable_definition {
+                    crate::parts_custom_definition::CustomDefinitionFields {
+                        key: "{definition.id}",
+                        snapshot: snapshot.clone(),
+                        scope: scope.clone(),
+                        selection: selected,
+                        definition,
+                    }
+                }
+                if let Some(entry) = entry.as_ref().filter(|entry| entry.definition.generator.is_some()) {
+                    generator_settings::GeneratorSettingsEditor {
+                        snapshot: snapshot.clone(),
+                        scope: scope.clone(),
+                        selected,
+                        definition: (*entry.definition).clone(),
+                    }
+                }
+                if active_assembly.is_none()
+                    && let Some(entry) = entry.as_ref().filter(|entry| entry.definition.generator.is_none())
+                {
+                    component_model_editor::ComponentModelEditor {
+                        snapshot: snapshot.clone(),
+                        scope: scope.clone(),
+                        selected,
+                        definition: (*entry.definition).clone(),
+                        project_owned: entry.source == catalogue::CatalogueSource::Project,
+                    }
+                }
+                assembly_editor::SavedAssembliesEditor {
                     snapshot: snapshot.clone(),
                     scope: scope.clone(),
-                    selection: selected,
-                    definition,
+                    definitions: snapshot.document.definitions.iter().cloned().chain(catalogue.entries.as_ref().into_iter().flat_map(|entries| entries.iter()).map(|entry| (*entry.definition).clone())).collect(),
+                    preset_definitions: catalogue.entries.as_ref().into_iter().flat_map(|entries| entries.iter()).map(|entry| (*entry.definition).clone()).collect(),
+                    selected_context,
+                    on_place: on_place_assembly,
+                    on_board_placed,
                 }
-            }
-            if let Some(entry) = entry.as_ref().filter(|entry| entry.definition.generator.is_some()) {
-                generator_settings::GeneratorSettingsEditor {
-                    snapshot: snapshot.clone(),
-                    scope: scope.clone(),
-                    selected,
-                    definition: (*entry.definition).clone(),
-                }
-            }
-            if active_assembly.is_none()
-                && let Some(entry) = entry.as_ref().filter(|entry| entry.definition.generator.is_none())
-            {
-                component_model_editor::ComponentModelEditor {
-                    snapshot: snapshot.clone(),
-                    scope: scope.clone(),
-                    selected,
-                    definition: (*entry.definition).clone(),
-                    project_owned: entry.source == catalogue::CatalogueSource::Project,
-                }
-            }
-            if !controller_placement_enabled && let Some(entry) = entry.as_ref() {
-                PartsInspectorPlacementAction {
-                    entry: entry.clone(),
-                    apply_to_key,
-                    busy: placement_busy,
-                    on_place: on_place_component,
-                }
-            }
-            if controller_placement_enabled {
-                {placement_layout_select(&snapshot, &scope, layout_target)}
-                if let Some(definition_id) = controller_id {
-                    Button {
-                        class: "w-full {TOUCH_CLS}",
-                        disabled: placement_busy,
-                        onclick: move |_| on_place_controller.call(definition_id.clone()),
-                        if placement_busy { "Preparing controller…" } else { "Place component" }
+                if let (Some(workspace), Some(view_generation)) = (workspace, view_generation) {
+                    {
+                        let created_cb = on_created.unwrap_or_else(|| EventHandler::new(|_| {}));
+                        rsx! {
+                            section { class: "od-panel-section", "aria-label": "Create or import",
+                                boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
+                                    title: "Create or import".to_owned(),
+                                }
+                                crate::presentation::parts_import_footprint::ImportKiCadFootprintAction {
+                                    scope: scope.clone(),
+                                    view_generation,
+                                    workspace,
+                                    selected,
+                                    query,
+                                    on_select: created_cb,
+                                }
+                                div { class: "flex gap-2",
+                                    crate::parts_new_component::NewCustomComponentAction {
+                                        scope: scope.clone(),
+                                        view_generation,
+                                        workspace,
+                                        query,
+                                        selected,
+                                        on_select: created_cb,
+                                    }
+                                    NewAssemblyActionButton {}
+                                }
+                            }
+                        }
                     }
                 }
             }
-            }
-        }
-        if let Some(message) = placement_error {
-            Alert { variant: AlertVariant::Destructive, "{message}" }
-        }
-    }
-}
-
-#[component]
-fn PartsInspectorPlacementAction(
-    entry: CatalogEntry,
-    apply_to_key: bool,
-    busy: bool,
-    on_place: EventHandler<super::part_placement::ComponentPlacementAction>,
-) -> Element {
-    let definition_id = entry.definition.id.clone();
-    let kind = entry.definition.kind.clone();
-    let can_apply_to_key = matrix_input_available(&entry.definition);
-    rsx! {
-        Button {
-            class: "w-full {TOUCH_CLS}",
-            disabled: busy || (apply_to_key && !can_apply_to_key),
-            onclick: move |_| on_place.call(
-                super::part_placement::ComponentPlacementAction::PartsInspector {
-                    definition_id: definition_id.clone(),
-                    kind: kind.clone(),
-                }
-            ),
-            if apply_to_key { "Apply to selected key" } else { "Place component" }
-        }
-        if apply_to_key && !can_apply_to_key {
-            Callout { "This footprint needs an independent press contact pair to replace a matrix key. Clear the key selection to place it as a standalone component." }
         }
     }
 }
@@ -894,7 +876,7 @@ fn selected_definition_id(
             .or_else(|| {
                 entries
                     .iter()
-                    .find(|entry| entry.matches_library_search(search))
+                    .find(|entry| details_logic::matches_catalog_search(entry, search))
             })
             .or_else(|| entries.first())
             .map(|entry| entry.definition.id.clone())

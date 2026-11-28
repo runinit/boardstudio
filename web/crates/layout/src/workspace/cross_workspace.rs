@@ -1,12 +1,9 @@
 //! Cross-workspace components exported by Layout for PCB, Export, and Setup Guide.
 
-use crate::objects::{
-    self, LayoutToolbarParts, LayoutWorkspaceState, Objects, TreeContext, TreeSelectRequest,
-    layout_scope_choices,
-};
+use crate::objects::{self, LayoutToolbarParts, Objects, TreeSelectRequest, layout_scope_choices};
 use crate::workspace::runtime_providers::LayoutRuntimeHandle;
 use crate::workspace::selection_handlers::{tree_select_to_ui, use_selection_kind_handler};
-use boardstudio_application::{Durability, EditResolver, Lifecycle, Resolution};
+use boardstudio_application::{EditResolver, Resolution};
 use boardstudio_core_mechanical::electrical::ElectricalMode;
 use boardstudio_model::model::{EditOperation, PartKind};
 use boardstudio_web_parts::parts::{ControllerSetupPicker, PartsQuery};
@@ -28,7 +25,6 @@ use boardstudio_web_ui_shared::{
     workbench_actions::{WorkbenchActions, design_consumer_view_mode_handler},
 };
 use dioxus::prelude::*;
-use std::rc::Rc;
 
 struct DockObjectsInputs {
     query: PartsQuery,
@@ -70,7 +66,6 @@ pub fn ExportObjects(
     #[props(default)] on_browse_parts: Option<EventHandler<()>>,
 ) -> Element {
     let adapter = use_context::<SelectionAdapter>();
-    let layout_state = use_context::<LayoutWorkspaceState>();
     let bundle = use_context::<LayoutRuntimeHandle>().current();
     let dock = use_dock_objects_inputs(parts_query, on_browse_parts);
     rsx! {
@@ -88,7 +83,7 @@ pub fn ExportObjects(
                 parts_query: Some(dock.query),
                 on_browse_parts: dock.browse,
                 placement_error: bundle.placement_error(),
-                add_object_menu_open: Some(layout_state.add_object_menu_open()),
+                add_object_menu_open: None,
             }
         }
     }
@@ -322,147 +317,6 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
         trailing: None,
         shelf_content,
         visible,
-    })
-}
-
-/// Add-object & matrix-entry strip mounted in the PCB Objects dock.
-#[component]
-pub fn PcbAddObjectControl(
-    #[props(default)] parts_query: Option<PartsQuery>,
-    #[props(default)] on_browse_parts: Option<EventHandler<()>>,
-) -> Element {
-    let store = use_app_store();
-    let adapter = use_context::<SelectionAdapter>();
-    let bundle = use_context::<LayoutRuntimeHandle>().current();
-    let layout_state = bundle.layout_state;
-    let interaction = bundle.input.interaction();
-    let dock = use_dock_objects_inputs(parts_query, on_browse_parts);
-
-    let runtime = store.runtime();
-    let workspace = store.workspace;
-    let Some(snapshot) = store.accepted_snapshot() else {
-        return rsx! {};
-    };
-    let Some(scope) = store.scope.read().clone() else {
-        return rsx! {};
-    };
-    let add_owner = LayoutOwnerIdentity {
-        scope: Some(scope),
-        token: Some(snapshot.token),
-        revision: Some(snapshot.document.revision),
-        workspace: Workspace::Pcb,
-    };
-    let add_is_current = pcb_add_layout_owner_is_current(&runtime, workspace, &add_owner);
-    let assembly_3d = layout_state.assembly_3d();
-    let on_select = pcb_add_outline_select_handler(
-        runtime.clone(),
-        workspace,
-        add_owner.clone(),
-        assembly_3d,
-        dock.on_select,
-    );
-    let mut matrix_setup = bundle.matrix_setup.clone();
-    matrix_setup.can_open =
-        add_is_current && matrix_setup.projection.is_none() && interaction.current().is_none();
-    matrix_setup.on_open = pcb_add_layout_open_handler(
-        runtime,
-        workspace,
-        add_owner,
-        assembly_3d,
-        matrix_setup.on_open,
-    );
-
-    rsx! {
-        div {
-            Objects {
-                selected_context: adapter.selected_context,
-                on_select,
-                on_navigate: dock.on_navigate,
-                on_nudge: dock.on_nudge,
-                matrix_setup: Some(matrix_setup),
-                pair_created: None,
-                on_place_component: Some(bundle.part_placement.on_place_component),
-                layout_target: Some(bundle.layout_target),
-                parts_query: Some(dock.query),
-                on_browse_parts: dock.browse,
-                placement_error: bundle.placement_error(),
-                matrix_inspector: None,
-                add_object_menu_open: None,
-            }
-        }
-    }
-}
-
-fn pcb_add_layout_owner_is_current(
-    runtime: &crate::runtime::Runtime,
-    workspace: Signal<Workspace>,
-    owner: &LayoutOwnerIdentity,
-) -> bool {
-    let Some(scoped) = owner.scoped_owner() else {
-        return false;
-    };
-    if !scoped.matches_model(
-        &runtime.model(),
-        runtime.scope().as_ref(),
-        Some(workspace()),
-    ) {
-        return false;
-    }
-    let m = runtime.model();
-    let rev = scoped.revision;
-    m.lifecycle == Lifecycle::Ready
-        && matches!(
-            m.durability,
-            Durability::Saved { revision } | Durability::Saving { revision } if revision == rev
-        )
-        && m.display_preview.is_none()
-        && m.gesture.is_none()
-        && m.accepted.as_ref().is_some_and(|s| {
-            s.document
-                .boards
-                .iter()
-                .any(|b| b.id == scoped.scope.board_id)
-        })
-}
-
-fn pcb_add_layout_open_handler(
-    runtime: Rc<crate::runtime::Runtime>,
-    mut workspace: Signal<Workspace>,
-    owner: LayoutOwnerIdentity,
-    mut assembly_3d: Signal<bool>,
-    on_open: EventHandler<()>,
-) -> EventHandler<()> {
-    use_callback(move |()| {
-        if pcb_add_layout_owner_is_current(&runtime, workspace, &owner) {
-            workspace.set(Workspace::Layout);
-            assembly_3d.set(false);
-            on_open.call(());
-        }
-    })
-}
-
-fn pcb_add_outline_select_handler(
-    runtime: Rc<crate::runtime::Runtime>,
-    mut workspace: Signal<Workspace>,
-    owner: LayoutOwnerIdentity,
-    mut assembly_3d: Signal<bool>,
-    on_select: EventHandler<TreeSelectRequest>,
-) -> EventHandler<TreeSelectRequest> {
-    use_callback(move |req: TreeSelectRequest| {
-        let TreeContext::Outline { board_id } = &req.context else {
-            on_select.call(req);
-            return;
-        };
-        if owner
-            .scope
-            .as_ref()
-            .is_some_and(|s| board_id == &s.board_id && req.scope == *s)
-            && pcb_add_layout_owner_is_current(&runtime, workspace, &owner)
-        {
-            workspace.set(Workspace::Layout);
-            assembly_3d.set(false);
-            on_select.call(req);
-        }
     })
 }
 

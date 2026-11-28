@@ -6,7 +6,9 @@ use boardstudio_web_ui_model::finding_navigation::{
     FindingNavigationRequest, FindingNavigationTarget, KeycapsFitSource, KeycapsFitState,
     finding_navigation_target_with_layers, grouped_findings, target_board_id,
 };
-use boardstudio_web_ui_shared::inspector_fields::InspectorSection;
+use boardstudio_web_ui_shared::inspector_primitives::{
+    FindingCard, SectionHeading, StatusBadgeTone, SummaryCard, SummaryLine,
+};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -14,7 +16,7 @@ use boardstudio_web_ui_shared::ui::{
     spinner::Spinner,
 };
 use dioxus::prelude::*;
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 #[derive(Clone)]
 pub struct KeycapsFitActions {
@@ -76,13 +78,82 @@ pub fn use_keycaps_fit_with_state<R: KeycapsPreviewResolver + 'static>(
     }
 }
 
+fn fit_badge(
+    state: Option<&KeycapsFitState>,
+    count: usize,
+    has_errors: bool,
+    specs_count: usize,
+) -> (String, StatusBadgeTone, &'static str) {
+    let Some(state) = state else {
+        return (
+            "Waiting".to_owned(),
+            StatusBadgeTone::Neutral,
+            "Waiting for an accepted board snapshot.",
+        );
+    };
+    if state.refreshing {
+        (
+            "Checking…".to_owned(),
+            StatusBadgeTone::Neutral,
+            "Evaluating full switch-travel keycap envelopes…",
+        )
+    } else if state.error.is_some() {
+        (
+            "Check failed".to_owned(),
+            StatusBadgeTone::Blocked,
+            "Keycap clearance assessment failed. Retry below.",
+        )
+    } else if !state.is_current() {
+        (
+            "Stale".to_owned(),
+            StatusBadgeTone::Warn,
+            "Showing earlier accepted clearance results while this revision updates.",
+        )
+    } else if has_errors {
+        (
+            format!("{count} {}", if count == 1 { "error" } else { "errors" }),
+            StatusBadgeTone::Blocked,
+            "One or more keycaps intersect adjacent geometry or case walls.",
+        )
+    } else if count > 0 {
+        (
+            format!(
+                "{count} {}",
+                if count == 1 { "finding" } else { "findings" }
+            ),
+            StatusBadgeTone::Warn,
+            "Review clearance warnings below before fabrication.",
+        )
+    } else if specs_count == 0 {
+        (
+            "No profile".to_owned(),
+            StatusBadgeTone::Neutral,
+            "Assign a keycap profile in Style to check 3D clearance.",
+        )
+    } else if !state.source.case_preview_current {
+        (
+            "Case pending".to_owned(),
+            StatusBadgeTone::Warn,
+            "Switch-to-switch envelopes checked. Generate Case geometry to check walls and lid.",
+        )
+    } else {
+        (
+            "Fit verified".to_owned(),
+            StatusBadgeTone::Ready,
+            "No active findings for the conservative full switch-travel envelope check.",
+        )
+    }
+}
+
 #[component]
 pub fn KeycapsFitInspector(
-    document: Rc<ProjectDoc>,
+    document: Arc<ProjectDoc>,
     state: Option<KeycapsFitState>,
     mechanical_layer_ids: Rc<[String]>,
     on_retry: EventHandler<()>,
     on_navigate: EventHandler<FindingNavigationRequest>,
+    #[props(default)] key_count: usize,
+    #[props(default)] clearance_mm: Option<f64>,
 ) -> Element {
     let current_case = state
         .as_ref()
@@ -92,62 +163,82 @@ pub fn KeycapsFitInspector(
     let findings = accepted.map_or(&[][..], |a| a.result.findings.as_slice());
     let groups = grouped_findings(findings, &document);
     let count: usize = groups.iter().map(|g| g.findings.len()).sum();
+    let has_errors = findings.iter().any(|f| f.severity == Severity::Error);
+    let specs_count = accepted.map_or(0, |a| a.result.specs.len());
+
+    let (badge, badge_tone, subtitle) = fit_badge(state.as_ref(), count, has_errors, specs_count);
+
     rsx! {
-        InspectorSection { title: "Clearance findings", badge: count.to_string(), default_open: count > 0,
-            section { class: "grid min-w-0 gap-2 p-3 text-foreground [&_p]:m-0", "aria-label": "Clearance findings details",
-                if let Some(st) = state.as_ref() {
-                    if st.refreshing {
-                        p { class: "text-sm text-muted-foreground", role: "status", Spinner {} if accepted.is_some() { "Refreshing…" } else { "Checking keycap fit…" } }
+        section { class: "od-panel-section", "aria-label": "Fit check",
+            SectionHeading { title: "Fit check".to_owned() }
+            SummaryCard {
+                title: "Board clearance".to_owned(),
+                badge,
+                badge_tone,
+                subtitle: subtitle.to_owned(),
+                class: "mb-0".to_owned(),
+                if key_count > 0 {
+                    SummaryLine {
+                        label: "Keys checked".to_owned(),
+                        value: format!("{specs_count} / {key_count}"),
                     }
-                    if let Some(error) = st.error.as_ref() {
-                        Alert { variant: AlertVariant::Destructive, p { "{error}" }
-                            Button { variant: ButtonVariant::Secondary, onclick: move |_| on_retry.call(()), "Retry assessment" }
-                        }
+                }
+                if let Some(clearance) = clearance_mm {
+                    SummaryLine {
+                        label: "Clearance target".to_owned(),
+                        value: format!("{clearance:.2} mm"),
                     }
-                } else {
-                    p { class: "text-sm text-muted-foreground", role: "status", "Waiting for an accepted board snapshot." }
                 }
-                if !current && let Some(acc) = accepted {
-                    Callout { variant: CalloutVariant::Info, "Earlier accepted findings · revision {acc.source.revision}" }
+                SummaryLine {
+                    label: "Active findings".to_owned(),
+                    value: format!("{count}"),
                 }
-                if !current_case {
-                    Callout { variant: CalloutVariant::Warning, "Current Case walls and solids have not been checked. Generate or update the Case preview for this revision." }
+            }
+            if let Some(st) = state.as_ref() {
+                if st.refreshing {
+                    p { class: "od-hint flex items-center gap-1.5", role: "status", Spinner {} if accepted.is_some() { "Refreshing…" } else { "Checking keycap fit…" } }
                 }
-                if findings.is_empty() {
-                    if let Some(acc) = accepted {
-                        if acc.result.specs.is_empty() { p { "No generated keycaps are configured for this board." } }
-                        else { p { class: "text-sm text-success-dark", "No active findings for the conservative full switch-travel envelope check." } }
+                if let Some(error) = st.error.as_ref() {
+                    Alert { variant: AlertVariant::Destructive, p { "{error}" }
+                        Button { variant: ButtonVariant::Secondary, onclick: move |_| on_retry.call(()), "Retry assessment" }
                     }
-                } else {
-                    div { class: "grid min-w-0 gap-2",
-                        for group in groups {
-                            section { class: "grid min-w-0 gap-1.5", "aria-label": "{group.label}",
-                                h3 { class: "m-0 text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground", "{group.label}" }
-                                ul { class: "m-0 grid list-none gap-1.5 p-0",
-                                    for finding in group.findings {
-                                        {
-                                            let (sev, is_error) = match &finding.severity {
-                                                Severity::Error => ("Error", true),
-                                                Severity::Warning => ("Warning", false),
-                                                Severity::Info => ("Information", false),
-                                            };
-                                            let src = accepted.unwrap().source.clone();
-                                            let nav = finding_navigation_target_with_layers(&finding, &document, &src.scope.board_id, &mechanical_layer_ids)
-                                                .filter(|t| target_board_id(t) == src.scope.board_id)
-                                                .map(|target| (
-                                                    if matches!(target, FindingNavigationTarget::Outline { .. }) { "Show outline" } else { "Select affected geometry" },
-                                                    FindingNavigationRequest { source: src, finding: finding.clone(), target },
-                                                ));
-                                            rsx! {
-                                                li { class: "grid gap-1.5",
-                                                    boardstudio_web_ui_shared::inspector_primitives::FindingCard {
-                                                        title: sev.to_owned(),
-                                                        message: finding.message.clone(),
-                                                        is_error,
-                                                    }
-                                                    if let Some((label, req)) = nav {
-                                                        Button { variant: ButtonVariant::Secondary, onclick: move |_| on_navigate.call(req.clone()), "{label}" }
-                                                    }
+                }
+            }
+            if state.is_some() && !current_case && count > 0 {
+                Callout { variant: CalloutVariant::Warning, "Current Case walls and solids have not been checked. Generate or update the Case preview for this revision." }
+            }
+            if !current && let Some(acc) = accepted {
+                Callout { variant: CalloutVariant::Info, "Earlier accepted findings · revision {acc.source.revision}" }
+            }
+            if let Some(accepted) = accepted && !findings.is_empty() {
+                div { class: "grid min-w-0 gap-2", "aria-label": "Clearance findings details",
+                    for group in groups {
+                        section { class: "grid min-w-0 gap-1.5", "aria-label": "{group.label}",
+                            h3 { class: "m-0 text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground", "{group.label}" }
+                            ul { class: "m-0 grid list-none gap-1.5 p-0",
+                                for finding in group.findings {
+                                    {
+                                        let (sev, is_error) = match &finding.severity {
+                                            Severity::Error => ("Clearance error", true),
+                                            Severity::Warning => ("Clearance warning", false),
+                                            Severity::Info => ("Fit note", false),
+                                        };
+                                        let src = accepted.source.clone();
+                                        let nav = finding_navigation_target_with_layers(&finding, &document, &src.scope.board_id, &mechanical_layer_ids)
+                                            .filter(|t| target_board_id(t) == src.scope.board_id)
+                                            .map(|target| (
+                                                if matches!(target, FindingNavigationTarget::Outline { .. }) { "Show outline" } else { "Select affected geometry" },
+                                                FindingNavigationRequest { source: src, finding: finding.clone(), target },
+                                            ));
+                                        rsx! {
+                                            li { class: "grid gap-1.5",
+                                                FindingCard {
+                                                    title: sev.to_owned(),
+                                                    message: finding.message.clone(),
+                                                    is_error,
+                                                }
+                                                if let Some((label, req)) = nav {
+                                                    Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: move |_| on_navigate.call(req.clone()), "{label}" }
                                                 }
                                             }
                                         }
@@ -175,6 +266,54 @@ mod lifecycle_tests {
         rc::Rc,
         task::{Context, Waker},
     };
+
+    #[test]
+    fn fit_badge_prioritizes_assessment_state_and_findings() {
+        use StatusBadgeTone::{Blocked, Neutral, Ready, Warn};
+
+        let source = KeycapsFitSource {
+            scope: Scope {
+                session_epoch: SessionEpoch(1),
+                scope_epoch: 0,
+                document_id: "document".into(),
+                board_id: "board".into(),
+                instance_id: None,
+            },
+            token: SnapshotToken(1),
+            revision: 1,
+            case_preview_current: false,
+        };
+        let mut checking = KeycapsFitState::begin(source.clone(), None);
+        checking.error = Some("assessment failed".into());
+        let mut failed = checking.clone();
+        failed.refreshing = false;
+        let mut current = KeycapsFitState::begin(source, None);
+        current.finish(Ok(KeycapResolution {
+            revision: 1,
+            specs: Vec::new(),
+            findings: Vec::new(),
+        }));
+        let mut stale = current.clone();
+        stale.source.revision = 2;
+        let mut verified = current.clone();
+        verified.source.case_preview_current = true;
+        verified.accepted.as_mut().unwrap().source = verified.source.clone();
+
+        for (state, count, errors, specs, label, tone) in [
+            (None, 2, true, 1, "Waiting", Neutral),
+            (Some(&checking), 2, true, 1, "Checking…", Neutral),
+            (Some(&failed), 2, true, 1, "Check failed", Blocked),
+            (Some(&stale), 2, true, 1, "Stale", Warn),
+            (Some(&current), 2, true, 0, "2 errors", Blocked),
+            (Some(&current), 1, false, 0, "1 finding", Warn),
+            (Some(&current), 0, false, 0, "No profile", Neutral),
+            (Some(&current), 0, false, 1, "Case pending", Warn),
+            (Some(&verified), 0, false, 1, "Fit verified", Ready),
+        ] {
+            let (actual_label, actual_tone, _) = fit_badge(state, count, errors, specs);
+            assert_eq!((actual_label.as_str(), actual_tone), (label, tone));
+        }
+    }
 
     #[derive(Default)]
     pub struct Runtime {
@@ -208,7 +347,7 @@ mod lifecycle_tests {
         let probe = use_context::<Probe>();
         probe.renders.set(probe.renders.get() + 1);
         let fit = use_keycaps_fit(probe.runtime, probe.source);
-        let document = Rc::new(ProjectDoc::empty("document", "Test document"));
+        let document = Arc::new(ProjectDoc::empty("document", "Test document"));
         rsx! {
             KeycapsFitInspector {
                 document,

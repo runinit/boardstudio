@@ -13,7 +13,7 @@ use boardstudio_model::model::{EditOperation, ProjectDoc};
 use std::rc::Rc;
 
 /// The accepted board plan matching `identity`; ADR-0005 `Unchanged` stays in `replace_document_resolver`.
-pub(super) fn current_plan_for(
+pub(crate) fn current_plan_for(
     resolution: &PcbWiringResolution,
     identity: &WiringPlanIdentity,
 ) -> Option<Rc<ElectricalPlan>> {
@@ -50,14 +50,6 @@ pub(super) fn resolve_preview_plan(document: &ProjectDoc, board_id: &str) -> Ele
         board_id: Some(board_id.to_owned()),
         controller_part_id: configuration.and_then(|item| item.controller_part_id.clone()),
     })
-}
-
-/// The label used in the wiring panel header.
-pub(super) fn mode_text(mode: ElectricalMode) -> &'static str {
-    match mode {
-        ElectricalMode::Matrix => "matrix",
-        ElectricalMode::Direct => "direct",
-    }
 }
 
 /// The board's accepted wiring mode; a board without configuration is a matrix.

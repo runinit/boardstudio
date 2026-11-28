@@ -275,8 +275,8 @@ mod ui {
         };
         let busy = pending().is_some();
         rsx! {
-            FilePickerButton { label: "Import KiCad footprint", accept: ".kicad_mod",
-                variant: ButtonVariant::Default, disabled: busy || scope.is_none(),
+            FilePickerButton { label: "Import KiCad footprint (.kicad_mod)", accept: ".kicad_mod",
+                variant: ButtonVariant::Secondary, disabled: busy || scope.is_none(),
                 on_files: move |files: Vec<dioxus::html::FileData>| if let Some(file) = files.into_iter().next() { on_file(file); },
             }
             if let Some((task, filename)) = pending() {

@@ -1,26 +1,27 @@
-//! Declarative Keymap navigation (layers & key picker) and tabbed inspector panel.
+//! Dedicated `Keymap > Bindings` and `Keymap > Layers` panels.
 use super::view::KeymapView;
+use crate::encoder::EncoderEditorProjection;
 use crate::layer_edit::{KeymapLayerFeedback, KeymapLayerOperation};
-use boardstudio_application::Scope;
+use boardstudio_model::model::KeymapMacro;
+use boardstudio_web_ui_model::ZMK_TARGET_VERSION;
 use boardstudio_web_ui_shared::inspector_fields::{
     SelectField, TOUCH_CLS, TextCommitField, TextField,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
-    KeyValueRow, SectionHeading, StatusBadgeTone,
+    DisclosureCard, KeyValueRow, SectionHeading, StatusBadgeTone,
 };
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
     input::InputType,
-    tabs::{Tabs, TabsContent, TabsList, TabsTrigger},
 };
 use dioxus::prelude::*;
 use std::rc::Rc;
 
+/// Dedicated `Keymap > Layers` panel: layers list, layer actions, macros & encoders, and key finder.
 #[component]
 pub fn KeymapNavigation(
     view: Rc<KeymapView>,
-    scope: Scope,
     active_layer_id: String,
     selected_key_id: Option<String>,
     layer_operations_enabled: bool,
@@ -28,8 +29,10 @@ pub fn KeymapNavigation(
     on_layer_operation: EventHandler<KeymapLayerOperation>,
     on_layer: EventHandler<String>,
     on_select_key: EventHandler<String>,
+    macros: Rc<[KeymapMacro]>,
+    encoder_projection: Option<Rc<EncoderEditorProjection>>,
+    macros_editor: Element,
 ) -> Element {
-    let _ = scope;
     let active_idx = view
         .layers
         .iter()
@@ -46,24 +49,16 @@ pub fn KeymapNavigation(
         ));
     }
     let key_count = view.keys.len();
+    let encoder_rows = encoder_projection
+        .as_deref()
+        .map_or(&[][..], |p| p.rows.as_ref());
+
     rsx! {
-        section { class: "objects-tree-pane flex flex-col gap-3 px-3.5 py-2.5 text-foreground", "aria-label": "Keymap layers",
-            div { class: "flex flex-col gap-1.5",
-                div { class: "flex items-center justify-between gap-2",
-                    span { class: "objects-section-title", "Keymap layers" }
-                    button {
-                        r#type: "button",
-                        class: "objects-add-btn",
-                        disabled: !layer_operations_enabled || view.layers.len() >= 32,
-                        onclick: move |_| on_layer_operation.call(KeymapLayerOperation::Add),
-                        svg {
-                            class: "size-3 shrink-0 fill-none stroke-current stroke-[1.8]",
-                            view_box: "0 0 24 24",
-                            "aria-hidden": "true",
-                            path { d: "M12 5v14M5 12h14" }
-                        }
-                        span { "Add layer" }
-                    }
+        div { class: "od-panel-stack",
+            section { class: "od-panel-section", "aria-label": "Keymap layers list",
+                SectionHeading {
+                    title: "Keymap layers".to_owned(),
+                    badge: format!("{}", view.layers.len()),
                 }
                 div { class: "grid gap-0.5", role: "group", aria_label: "Layer list",
                     for (index, layer) in view.layers.iter().enumerate() {
@@ -98,57 +93,112 @@ pub fn KeymapNavigation(
                         }
                     }
                 }
-            }
-            if let Some(layer) = active {
-                {
-                    let (id_ren, id_rem) = (layer.id.to_string(), layer.id.to_string());
-                    rsx! {
-                        div { class: "flex flex-col gap-2 border-t border-border pt-2.5",
-                            TextCommitField {
-                                label: "Layer name".to_owned(), aria_label: "Layer name", value: layer.name.to_string(),
-                                disabled_reason: (!layer_operations_enabled).then(|| "Layer editing unavailable.".to_owned()),
-                                on_commit: move |name: String| on_layer_operation.call(KeymapLayerOperation::Rename { layer_id: id_ren.clone(), name }),
-                            }
-                            if active_idx > 0 {
-                                Button { variant: ButtonVariant::Destructive, size: ButtonSize::Sm, class: TOUCH_CLS, disabled: !layer_operations_enabled,
-                                    onclick: move |_| on_layer_operation.call(KeymapLayerOperation::Remove { layer_id: id_rem.clone() }), "Remove layer" }
+                div { class: "flex flex-wrap gap-1.5 pt-1",
+                    Button {
+                        variant: ButtonVariant::Secondary,
+                        size: ButtonSize::Sm,
+                        class: TOUCH_CLS,
+                        disabled: !layer_operations_enabled || view.layers.len() >= 32,
+                        onclick: move |_| on_layer_operation.call(KeymapLayerOperation::Add),
+                        svg { class: "size-4 fill-none stroke-current", view_box: "0 0 24 24", stroke_width: "2", "aria-hidden": "true",
+                            path { d: "M12 5v14M5 12h14" }
+                        }
+                        "Add layer"
+                    }
+                    if let Some(layer) = active.filter(|_| active_idx > 0) {
+                        {
+                            let id_rem = layer.id.to_string();
+                            rsx! {
+                                Button {
+                                    variant: ButtonVariant::Destructive,
+                                    size: ButtonSize::Sm,
+                                    class: TOUCH_CLS,
+                                    disabled: !layer_operations_enabled,
+                                    onclick: move |_| on_layer_operation.call(KeymapLayerOperation::Remove { layer_id: id_rem.clone() }),
+                                    {format!("Remove {}", layer.name)}
+                                }
                             }
                         }
                     }
                 }
-            }
-            if let Some(KeymapLayerFeedback::Failed(msg)) = layer_feedback {
-                Alert { variant: AlertVariant::Destructive, "{msg}" }
-            }
-            div { class: "flex flex-col gap-2 border-t border-border pt-2.5",
-                SectionHeading { title: "Keys".to_owned(), badge: format!("{key_count}") }
-                TextField {
-                    id: format!("keymap-key-search-{}", dioxus::core::current_scope_id().0),
-                    label: "Find a key".to_owned(), aria_label: "Find a key", r#type: InputType::Search,
-                    value: query(), oninput: move |e: FormEvent| query.set(e.value()),
+                if let Some(layer) = active {
+                    {
+                        let id_ren = layer.id.to_string();
+                        rsx! {
+                            TextCommitField {
+                                label: "Active layer name".to_owned(),
+                                aria_label: "Layer name",
+                                value: layer.name.to_string(),
+                                disabled_reason: (!layer_operations_enabled).then(|| "Layer editing unavailable.".to_owned()),
+                                on_commit: move |name: String| on_layer_operation.call(KeymapLayerOperation::Rename { layer_id: id_ren.clone(), name }),
+                            }
+                        }
+                    }
                 }
-                SelectField::<String> {
-                    label: "Key".to_owned(), aria_label: "Selected key",
-                    value: selected_key_id.unwrap_or_default(), options: key_opts,
-                    on_commit: move |v: String| if !v.is_empty() { on_select_key.call(v); },
+                if let Some(KeymapLayerFeedback::Failed(msg)) = layer_feedback {
+                    Alert { variant: AlertVariant::Destructive, "{msg}" }
+                }
+            }
+
+            section { class: "od-panel-section", "aria-label": "Macros & encoders", tabindex: "-1",
+                SectionHeading {
+                    title: "Macros & encoders".to_owned(),
+                    badge: (!macros.is_empty() || !encoder_rows.is_empty()).then(|| format!("{}", macros.len() + encoder_rows.len())),
+                }
+                if !macros.is_empty() || !encoder_rows.is_empty() {
+                    div { class: "grid gap-0.5",
+                        for item in macros.iter() {
+                            KeyValueRow { key: "m-{item.id}", label: item.name.clone(), value: format!("{} steps", item.steps.len()) }
+                        }
+                        for row in encoder_rows.iter() {
+                            KeyValueRow { key: "e-{row.id}", label: format!("{} CW / CCW", row.label), value: "Encoder".to_owned() }
+                        }
+                    }
+                } else {
+                    p { class: "od-hint", "No macros or rotary encoders configured yet." }
+                }
+                DisclosureCard {
+                    title: format!("Manage macros ({})", macros.len()),
+                    default_open: false,
+                    {macros_editor}
+                }
+            }
+
+            section { class: "od-panel-section", "aria-label": "Key finder",
+                DisclosureCard {
+                    title: format!("Find a key ({key_count})"),
+                    default_open: false,
+                    TextField {
+                        id: format!("keymap-key-search-{}", dioxus::core::current_scope_id().0),
+                        label: "Find a key".to_owned(), aria_label: "Find a key", r#type: InputType::Search,
+                        value: query(), oninput: move |e: FormEvent| query.set(e.value()),
+                    }
+                    SelectField::<String> {
+                        label: "Key".to_owned(), aria_label: "Selected key",
+                        value: selected_key_id.unwrap_or_default(), options: key_opts,
+                        on_commit: move |v: String| if !v.is_empty() { on_select_key.call(v); },
+                    }
                 }
             }
         }
     }
 }
 
+/// Dedicated `Keymap > Bindings` panel: selected binding editor, encoder bindings, and live ZMK preview.
 #[component]
 pub fn KeymapPanel(
     view: Rc<KeymapView>,
+    active_layer_name: String,
     selected_key_id: Option<String>,
+    selected_key_label: Option<String>,
+    zmk_snippet: Result<String, String>,
+    encoder_count: usize,
     on_export: EventHandler<()>,
     firmware_export_enabled: bool,
     binding_error: Option<String>,
     keys_editor: Element,
-    macros_editor: Element,
     encoders_editor: Element,
 ) -> Element {
-    let mut tab = use_signal(|| "keys".to_owned());
     let assigned = view
         .keys
         .iter()
@@ -160,34 +210,58 @@ pub fn KeymapPanel(
     } else {
         StatusBadgeTone::Neutral
     };
+    let zmk_title = format!("Live {ZMK_TARGET_VERSION}");
     rsx! {
-        section { class: "flex flex-1 flex-col gap-3 min-w-0 min-h-0 overflow-auto px-3.5 py-2.5 text-foreground bg-card", "aria-label": "Keymap",
-            SectionHeading {
-                title: "Keymap bindings".to_owned(),
-                badge: format!("{assigned}/{total} assigned"),
-                badge_tone,
-            }
-            if let Some(msg) = binding_error { Alert { variant: AlertVariant::Destructive, "{msg}" } }
-            div { "aria-label": "Keymap editors", class: "flex flex-col gap-2.5",
-                Tabs { value: tab(), on_value_change: move |v: String| tab.set(v),
-                    TabsList { class: "w-full",
-                        TabsTrigger { value: "keys".to_owned(), index: 0usize, aria_label: "Keys", class: "flex-1", "Keys" }
-                        TabsTrigger { value: "encoders".to_owned(), index: 1usize, aria_label: "Encoders", class: "flex-1", "Encoders" }
-                        TabsTrigger { value: "macros".to_owned(), index: 2usize, aria_label: "Macros", class: "flex-1", "Macros" }
+        div { class: "od-panel-stack",
+            section { class: "od-panel-section", "aria-label": "Selected binding", tabindex: "-1",
+                SectionHeading {
+                    title: "Selected binding".to_owned(),
+                }
+                if let Some(msg) = binding_error {
+                    Alert { variant: AlertVariant::Destructive, "{msg}" }
+                }
+                if let Some(key_label) = selected_key_label {
+                    KeyValueRow {
+                        label: "Key".to_owned(),
+                        value: format!("{key_label} · {active_layer_name}"),
                     }
-                    TabsContent { value: "keys".to_owned(), index: 0usize, class: "pt-2",
-                        if selected_key_id.is_some() { {keys_editor} }
-                        else { p { class: "my-1 text-xs text-muted-foreground", "Select a key on the layout to edit its binding." } }
-                    }
-                    TabsContent { value: "encoders".to_owned(), index: 1usize, class: "pt-2", {encoders_editor} }
-                    TabsContent { value: "macros".to_owned(), index: 2usize, class: "pt-2", {macros_editor} }
+                }
+                if selected_key_id.is_some() {
+                    {keys_editor}
+                } else {
+                    p { class: "od-hint", "Select a key on the layout to edit its tap, hold, or layer binding." }
                 }
             }
-            div { class: "flex flex-col gap-2 border-t border-border pt-2.5",
-                SectionHeading { title: "Firmware".to_owned() }
-                KeyValueRow { label: "Assigned keys".to_owned(), value: format!("{assigned} / {total}") }
-                KeyValueRow { label: "Layers".to_owned(), value: format!("{}", view.layers.len()) }
-                Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, disabled: !firmware_export_enabled, onclick: move |_| on_export.call(()), "Export firmware" }
+
+            section { class: "od-panel-section", "aria-label": "Encoder bindings", tabindex: "-1",
+                SectionHeading {
+                    title: "Encoder bindings".to_owned(),
+                    badge: (encoder_count > 0).then(|| encoder_count.to_string()),
+                }
+                {encoders_editor}
+            }
+
+            section { class: "od-panel-section", "aria-label": "{zmk_title}",
+                SectionHeading {
+                    title: zmk_title.clone(),
+                    badge: format!("{assigned}/{total} assigned"),
+                    badge_tone,
+                }
+                match zmk_snippet {
+                    Ok(snippet) => rsx! { pre { class: "od-code-block", "{snippet}" } },
+                    Err(message) => rsx! { p { class: "od-hint", "{message}" } },
+                }
+                div { class: "flex flex-col",
+                    KeyValueRow { label: "Active layer".to_owned(), value: active_layer_name }
+                    KeyValueRow { label: "Layers".to_owned(), value: format!("{}", view.layers.len()) }
+                }
+                Button {
+                    variant: ButtonVariant::Secondary,
+                    class: "justify-self-start {TOUCH_CLS}",
+                    disabled: !firmware_export_enabled,
+                    onclick: move |_| on_export.call(()),
+                    "Export firmware"
+                }
             }
         }
     }

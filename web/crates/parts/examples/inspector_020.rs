@@ -87,7 +87,6 @@ fn InspectorHost() -> Element {
     let mut selected = use_signal(|| Some((runtime.scope(), "module:module".into())));
     let query = use_signal(String::new);
     let selected_context = use_signal(|| None);
-    let layout_target = use_signal(|| None);
     let snapshot = runtime.model().accepted.unwrap();
     let scope = runtime.scope();
     let choose_scope = scope.clone();
@@ -99,9 +98,7 @@ fn InspectorHost() -> Element {
             }
             boardstudio_web_ui_shared::ui::button::Button { onclick: move |_| { refresh += 1; }, "Refresh parent" }
             PartsInspectorPanel {
-                snapshot, scope, query, selected, selected_context, layout_target,
-                on_place_controller: |_| {}, on_place_component: |_| {},
-                controller_placement_enabled: true, placement_busy: false, placement_error: None,
+                snapshot, scope, query, selected, selected_context,
                 on_place_assembly: |_| {}, on_board_placed: |_| {},
                 on_open_module_placement: |_| {}, on_module_attached: |_| {},
             }

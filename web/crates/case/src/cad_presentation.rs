@@ -2,10 +2,14 @@
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{CaseViewport, CaseViewportSource};
 use crate::viewport_camera::current_exact_case;
-use boardstudio_application::GenerationStatus;
+use boardstudio_application::{Durability, GenerationStatus};
 use boardstudio_web_ui_model::use_app_store;
+use boardstudio_web_ui_shared::inspector_primitives::{
+    SectionHeading, StatusBadgeTone, SummaryCard,
+};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
+    button::{Button, ButtonVariant},
     checkbox::{Checkbox, CheckboxState},
     collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     field::FieldLabel,
@@ -25,6 +29,79 @@ use crate::case_generation_lifecycle::{
     AutomaticCaseGeneration, CaseGenerationOwner, CaseGeometryStatus, case_generation_title,
 };
 
+/// Compact `Case > Settings` build readiness summary card backed by the shared Case actions.
+#[component]
+pub(crate) fn CaseBuildReadinessCard(generation_ready: bool) -> Element {
+    let Some(actions) = use_case_actions(Some(generation_ready)) else {
+        return rsx! {};
+    };
+    let (badge, badge_tone) = actions.build_badge();
+    let on_generate = actions.on_generate;
+    let on_cancel = actions.on_cancel;
+    rsx! {
+        section { class: "od-panel-section", "aria-label": "Build readiness", tabindex: "-1",
+            SectionHeading {
+                title: "Build readiness".to_owned(),
+            }
+            SummaryCard {
+                title: "Case geometry".to_owned(),
+                badge,
+                badge_tone,
+                subtitle: actions.title,
+                class: "mb-0".to_owned(),
+                if actions.generation_busy {
+                    Button {
+                        variant: ButtonVariant::Secondary,
+                        button_type: "button",
+                        class: "mt-2 justify-self-start",
+                        onclick: move |_| on_cancel.call(()),
+                        "Cancel generation"
+                    }
+                } else {
+                    Button {
+                        variant: ButtonVariant::Secondary,
+                        button_type: "button",
+                        class: "mt-2 justify-self-start",
+                        disabled: !actions.generation_ready,
+                        onclick: move |_| on_generate.call(()),
+                        if actions.has_reusable_result { "Regenerate geometry" } else { "Generate geometry" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn CaseBuildOutputCard(
+    generation_ready: bool,
+    on_open_settings: EventHandler<()>,
+) -> Element {
+    let Some(actions) = use_case_actions(Some(generation_ready)) else {
+        return rsx! {};
+    };
+    let (badge, badge_tone) = actions.build_badge();
+    rsx! {
+        section { class: "od-panel-section", "aria-label": "Build output",
+            SectionHeading { title: "Build output".to_owned() }
+            SummaryCard {
+                title: "Case geometry".to_owned(),
+                badge,
+                badge_tone,
+                subtitle: actions.title,
+                class: "mb-0".to_owned(),
+                Button {
+                    variant: ButtonVariant::Secondary,
+                    button_type: "button",
+                    class: "mt-2 justify-self-start",
+                    onclick: move |_| on_open_settings.call(()),
+                    "Open build controls"
+                }
+            }
+        }
+    }
+}
+
 /// Shared Case generation/export action state (ADR-0016 export ownership).
 ///
 /// Both [`CaseToolbar`] and [`CasePanel`] read the same context signals through
@@ -38,6 +115,7 @@ struct CaseActions {
     generation_owner: Option<CaseGenerationOwner>,
     generation_ready: bool,
     generation_busy: bool,
+    saved: bool,
     generation_enabled: bool,
     has_reusable_result: bool,
     mechanical_export_configured: bool,
@@ -48,6 +126,23 @@ struct CaseActions {
     on_cancel: Callback<()>,
     on_export: Callback<()>,
     on_toggle_live_preview: Callback<CheckboxState>,
+}
+
+impl CaseActions {
+    fn build_badge(&self) -> (String, StatusBadgeTone) {
+        let (label, tone) = if self.generation_busy {
+            ("Generating…", StatusBadgeTone::Neutral)
+        } else if !self.saved {
+            ("Saving…", StatusBadgeTone::Neutral)
+        } else if self.has_reusable_result {
+            ("Current", StatusBadgeTone::Ready)
+        } else if self.generation_ready {
+            ("Needs build", StatusBadgeTone::Warn)
+        } else {
+            ("Setup needed", StatusBadgeTone::Neutral)
+        };
+        (label.to_owned(), tone)
+    }
 }
 
 fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActions> {
@@ -68,16 +163,17 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
     let generation_status = (store.generation)();
     let current_scope = (store.scope)();
     let snapshot_meta = (store.snapshot_meta)();
+    let saved = snapshot_meta.is_some_and(|meta| {
+        durability
+            == Durability::Saved {
+                revision: meta.revision,
+            }
+    });
     // Only read the reactive slot when no direct override was supplied — reading
     // a ReactiveSlot inside the component that owns it creates a render loop.
     let generation_ready = generation_ready_override.unwrap_or_else(|| {
         mechanical_settings_slot.is_some_and(|slot| slot.current().generation_ready)
-    }) && snapshot_meta.is_some_and(|meta| {
-        durability
-            == boardstudio_application::Durability::Saved {
-                revision: meta.revision,
-            }
-    });
+    }) && saved;
     let model = runtime.model();
     let generation_owner = model.accepted.as_ref().and_then(|snapshot| {
         current_scope.clone().map(|scope| CaseGenerationOwner {
@@ -208,6 +304,7 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
         generation_owner,
         generation_ready,
         generation_busy,
+        saved,
         generation_enabled,
         has_reusable_result,
         mechanical_export_configured,

@@ -99,24 +99,34 @@ impl Behavior {
 
 pub(crate) fn choose_behavior(
     b: Behavior,
+    current: &KeyBinding,
     layers: &[BindingLayerChoice],
     macros: &[BindingMacroChoice],
 ) -> KeyBinding {
+    if b == Behavior::from_binding(current) {
+        return current.clone();
+    }
+    let tap = match current {
+        KeyBinding::KeyPress { keycode } => Some(keycode),
+        KeyBinding::ModTap { tap, .. } | KeyBinding::LayerTap { tap, .. } => Some(tap),
+        _ => None,
+    };
+    let tap_or = |default: &str| tap.cloned().unwrap_or_else(|| default.to_owned());
     let layer_id = layers
         .get(1)
         .or_else(|| layers.first())
         .map_or_else(|| "base".into(), |l| l.id.clone());
     match b {
         Behavior::KeyPress => KeyBinding::KeyPress {
-            keycode: "A".into(),
+            keycode: tap_or("A"),
         },
         Behavior::ModTap => KeyBinding::ModTap {
             hold: "LSHIFT".into(),
-            tap: "A".into(),
+            tap: tap_or("A"),
         },
         Behavior::LayerTap => KeyBinding::LayerTap {
             layer_id,
-            tap: "SPACE".into(),
+            tap: tap_or("SPACE"),
         },
         Behavior::MomentaryLayer => KeyBinding::MomentaryLayer { layer_id },
         Behavior::ToggleLayer => KeyBinding::ToggleLayer { layer_id },
@@ -262,7 +272,7 @@ mod tests {
             id: "m1".into(),
             name: "M1".into(),
         }];
-        let mt = choose_behavior(Behavior::ModTap, &layers, &macros);
+        let mt = choose_behavior(Behavior::ModTap, &KeyBinding::None, &layers, &macros);
         assert_eq!(
             with_keycode(&mt, "B".into()),
             Some(KeyBinding::ModTap {
@@ -270,7 +280,7 @@ mod tests {
                 tap: "B".into()
             })
         );
-        let lt = choose_behavior(Behavior::LayerTap, &layers, &macros);
+        let lt = choose_behavior(Behavior::LayerTap, &KeyBinding::None, &layers, &macros);
         assert_eq!(
             with_layer_id(&lt, "base".into()),
             Some(KeyBinding::LayerTap {

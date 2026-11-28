@@ -196,9 +196,9 @@ and panel corners) with **no global topbar**:
   canvas dock** at bottom.
   - **Stage toolbar:** One open tool group at a time, with **Undo and Redo fixed
     at the right** outside the scrolling group. In **Layout**, opening a tool
-    group (`Select`, `Align`, `Transform`, `Snap`, `View`) reveals its options
-    in a **second, horizontally scrollable shelf** below the 42px base row;
-    non-Layout workspaces use inline horizontal lanes in the 42px row.
+    group (`Add`, `Select`, `Align`, `Transform`, `Snap`, `View`) reveals its
+    options in a **second, horizontally scrollable shelf** below the 42px base
+    row; non-Layout workspaces use inline horizontal lanes in the 42px row.
   - **Canvas dock:** One coordinated bottom dock — accordion **Findings** and
     (in Layout) **Anchor** readout on the left; **`2D | 3D` view mode** (hidden
     on Case), **Zoom**, and **Fit** controls on the right. Status and viewport
@@ -212,9 +212,16 @@ and panel corners) with **no global topbar**:
     shortcut** (project search belongs in the Library).
   - **Workspace Tabs:** `Layout | PCB | Keymap | Keycaps | Case | Parts` with
     `aria-current="page"`.
-  - **Panel Body (`Objects | Inspect` segmented switcher):** Independently
-    scrolling contextual tree (+ `Add` in Layout/PCB/Keymap/Parts) and
-    Inspector, keeping inactive tab draft owners mounted via `hidden` + `inert`.
+  - **Panel Body (per-workspace semantic 2-tab segmented switcher):** Independently
+    scrolling primary and secondary tabs tailored to each workspace's workflow,
+    keeping inactive tab draft owners mounted via `hidden` + `inert` and
+    remembering per-workspace tab choice within the session:
+    - **Layout:** `Inspect` (default) | `Board`
+    - **PCB:** `Wiring` (default) | `Nets`
+    - **Keymap:** `Bindings` (default) | `Layers`
+    - **Keycaps:** `Style` (default) | `Fit`
+    - **Case:** `Settings` (default) | `Case parts`
+    - **Parts:** `Catalog` (default) | `Customize`
   - **Sticky Panel Footer:** Local Save status (`Saved` / `Saving…` / `Save failed`)
     beside the primary `Export` action.
 
@@ -240,10 +247,10 @@ Below `980px` the right panel becomes a **resizable, non-modal bottom sheet**
 (`min(45dvh, 400px)` default height, with a horizontal pointer- and
 keyboard-operable resize divider and no backdrop, scroll lock, or focus trap so
 the visible stage remains interactive and reserves space above the sheet):
-- At **`>= 600px` panel width**, `Objects` and `Inspect` sit **side by side**
-  in the sheet.
-- At **`< 600px` panel width**, the sheet uses the `Objects | Inspect`
-  segmented switcher.
+- At **`>= 600px` panel width**, the workspace's primary and secondary panes
+  sit **side by side** in the sheet.
+- At **`< 600px` panel width**, use the workspace's segmented tabs from the
+  six-workspace list above.
 - Inactive tab contents stay mounted (`hidden` + `inert`), preserving active
   draft owners. The Project Library and Export task screens do not display the
   workbench panel.
@@ -253,17 +260,21 @@ Wiring and Case sections remain freely navigable. Hide guide returns to the
 normal workspace panel. Guide state is a project-scoped browser preference,
 while completion derives from the document.
 
-Objects holds the active workspace's contextual tree and view controls; Layout
-places Add beside its heading. Inspector presents the selected object's edits.
-Visibility controls are view-only. Layout's Canvas visibility is in Objects,
-while Snap stays in the canvas toolbar. PCB, Case and Parts have their own layer
-or assembly visibility controls; Keymap layers are in the Keymap Objects list.
+Each workspace's tabs group its editors, contextual lists, and view controls.
+In Layout, `Inspect` presents edits for the selection and `Board` contains the
+board tree and Canvas visibility. Open placement tools from the stage toolbar's
+`Add` group and set snapping in `Snap`. In Keymap, `Layers` holds the layer list
+and `Bindings` holds the key and encoder editors. PCB, Case, and Parts have
+their own view-only layer or assembly visibility controls.
 
 **The Stationary Controls Rule:** scope, tool, and snap controls stay anchored
 in the stage toolbar while world geometry pans and zooms.
 
-The Case action bar owns geometry readiness and its next action: configure,
-generate, wait/cancel, retry, review errors, or export. Export requires valid captured
+The Case action bar presents geometry readiness and its next action: configure,
+generate, wait/cancel, retry, review errors, or export. `Settings > Build readiness`
+and `Case parts > Build output` reflect the same geometry state. A `Current`
+badge describes the geometry. Manufacturing readiness and export remain separate
+under ADR-0016. Export requires valid captured
 accepted inputs and matching prepared manufacturing geometry for the configured
 board and revision. Applicable mechanical errors block the outputs they affect;
 warnings remain reviewable without blocking. Disposable display-preview currency
@@ -278,11 +289,12 @@ controls. Counts match the grouped lists they open. Mechanical review opens and
 focuses diagnostics, including from a closed compact inspector. Model notices
 remain separate from mechanical findings.
 
-The mechanical inspector orders active diagnostics, Construction, Inherited part profiles,
-Dimensions & clearances, and Resolved stack before optional openings/battery,
-mounting/hardware, and manufacturing overrides. Async results can open an
-untouched disclosure; ordinary edits preserve a user's open/closed choice.
-Disable mechanical stack belongs in Configuration management at the end.
+Mechanical settings start with `Mechanical diagnostics`. Active findings are visible
+immediately, and the empty state is a collapsed disclosure. `Construction` includes
+the inherited switch fit profiles. It is followed by `Dimensions & clearances`,
+`Resolved stack height`, `Openings & hardware` (including battery and mounting),
+and `Manufacturing overrides`. Disable and unlink actions belong in
+`Configuration management` at the end.
 Part fit comes from the key assembly or definition selected in Parts. The inherited
 summary links to that definition's fit editor, where standard switch profiles,
 custom cutouts and clearances, and imported KiCad geometry can be reviewed before
@@ -298,7 +310,7 @@ project and board. Long labels wrap; lists scroll inside.
 
 Assembly display and assembled/exploded/section controls occupy a wrapping rail
 above the drawing. Camera controls remain with the viewport; assembly visibility
-stays in Objects.
+stays in `Case parts`.
 Compact Case settings has a visible label, and compact generation, layer, and
 settings controls use 44px touch targets. Passive canvas hints do not intercept
 geometry selection or gasket dragging.
@@ -345,9 +357,9 @@ persistent problems, readiness blockers and field errors remain inline.
 
 ### Workspace navigation and preview switching
 
-Workspace navigation belongs to the right panel's workspace tabs;
-Objects remains contextual to the current workspace. Export is separate in the
-sticky panel footer. Parts preview and camera controls switch views without
+Workspace navigation belongs to the right panel's workspace tabs. The panel body
+shows the current workspace's semantic tabs. Export is separate in the sticky
+panel footer. Parts preview and camera controls switch views without
 taking ownership of document edits. Layout's view controls and bottom-dock
 zoom/fit remain anchored to the workspace rather than to drawing geometry.
 
@@ -391,17 +403,15 @@ settings in place. Draft-owning contents stay mounted when closed.
 
 ### Workspace grouping and layer names
 
-The header owns project actions and workspace navigation buttons. The Objects dock holds
-the active workspace's object tree; contextual tools sit beside the canvas, and
-the Inspector begins with the selected object and its common edits. Group
-specialist controls by task and use clearly named, single-level disclosures for
-optional settings.
+The header owns project actions, and workspace navigation sits below it. Object
+trees sit in the workspace tab that owns them, contextual tools sit beside the
+canvas, and selection editors begin with common edits. Group specialist controls
+by task and use clearly named, single-level disclosures for optional settings.
 
 Use distinct names for distinct meanings: Canvas visibility, PCB layers,
-Keymap layers, Case assembly visibility, and Parts preview layers. In Keymap, the
-layer list is **Keymap layers** and the Inspector includes the **Keymap editor**.
-Keep visibility controls view-only, and preserve each
-workspace's existing state owner and edit path.
+Keymap layers, Case assembly visibility, and Parts preview layers. Keep
+visibility controls view-only, and preserve each workspace's existing state
+owner and edit path.
 
 ### Parts catalog
 

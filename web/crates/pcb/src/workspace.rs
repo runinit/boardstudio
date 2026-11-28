@@ -7,7 +7,9 @@ pub use bounds::pcb_bounds;
 use crate::pcb_layers::PcbLayerControls;
 use crate::pcb_module_inspector;
 use crate::pcb_scene::PcbScene;
-use crate::pcb_wiring::{PcbWiringInspector, PcbWiringSource};
+use crate::pcb_wiring::{
+    PcbNetsPanel, PcbWiringInspector, PcbWiringSource, current_plan_for, resolve_selected_net,
+};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SnapshotToken};
 use boardstudio_web_ui_model::{
@@ -25,11 +27,8 @@ use boardstudio_web_ui_shared::{
     canvas_surface::{
         CanvasGestureHost, WorkspaceCanvasInput, svg_canvas_viewport, use_workspace_canvas,
     },
-    inspector_fields::InspectorSection,
-    objects_tree::SharedObjectsTree,
+    panels::WorkspacePanelTabs,
     pcb_wiring::SharedPcbWiring,
-    position_inspector::PositionInspector,
-    ui::toggle_group::{ToggleGroup, ToggleItem},
     viewport_3d::{
         assembly_viewer::AssemblyViewer3d,
         morph::{board_midplane_z, render_morphed_stage, use_stage_morph},
@@ -38,14 +37,13 @@ use boardstudio_web_ui_shared::{
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
 #[component]
 pub fn PcbWorkspace(
     #[props(default)] toolbar: Option<Element>,
     #[props(default)] toolbar_shelf: Option<Element>,
     #[props(default)] toolbar_shelf_open: bool,
-    #[props(default)] objects: Option<Element>,
     #[props(default)] guide: ChromeGuideSlots,
 ) -> Element {
     let store = use_app_store();
@@ -61,7 +59,6 @@ pub fn PcbWorkspace(
                 toolbar,
                 toolbar_shelf,
                 toolbar_shelf_open,
-                objects,
                 guide,
             }
         },
@@ -76,7 +73,6 @@ fn PcbWorkspaceBody(
     toolbar: Option<Element>,
     toolbar_shelf: Option<Element>,
     toolbar_shelf_open: bool,
-    objects: Option<Element>,
     guide: ChromeGuideSlots,
 ) -> Element {
     let store = use_app_store();
@@ -165,6 +161,28 @@ fn PcbWorkspaceBody(
         }
     });
 
+    let net_owner = boardstudio_web_ui_shared::use_owner_generation(&render_scope);
+    let mut net_selection = use_signal(|| None::<(u64, String)>);
+    let on_select_net = use_callback(move |id: Option<String>| {
+        net_selection.set(id.map(|id| (net_owner, id)));
+    });
+    let selected_net = net_selection
+        .read()
+        .as_ref()
+        .filter(|(owner, _)| *owner == net_owner)
+        .and_then(|(_, id)| {
+            let board = resolved_doc
+                .boards
+                .iter()
+                .find(|board| board.id == render_scope.board_id)?;
+            let matching_plan = pcb_wiring_source
+                .as_ref()
+                .and_then(|source| current_plan_for(&resolution, &source.identity));
+            let preview_nets = matching_plan
+                .as_ref()
+                .map_or(&[][..], |plan| plan.nets.as_slice());
+            resolve_selected_net(&resolved_doc, board, preview_nets, id).cloned()
+        });
     let inspector = if let Some(module_id) = selected_module {
         pcb_module_inspector::inspector(pcb_module_inspector::InspectorInput {
             runtime: runtime.clone(),
@@ -174,33 +192,27 @@ fn PcbWorkspaceBody(
             selected_context: adapter.selected_context,
             on_place_component: placement_bridge.on_place_component,
         })
-    } else if let Some(source) = pcb_wiring_source {
+    } else if let Some(source) = pcb_wiring_source.clone() {
         rsx! {
-            PcbInspector { selected: source.active_part_id.is_some(),
-                PcbWiringInspector {
-                    board_overview: true,
-                    source,
-                    resolution,
-                    on_choose_controller: placement_bridge.on_choose_controller,
-                    on_edit_board_wiring: pcb_wiring_edit_board,
-                }
+            PcbWiringInspector {
+                source,
+                resolution: resolution.clone(),
+                on_choose_controller: placement_bridge.on_choose_controller,
+                on_edit_board_wiring: pcb_wiring_edit_board,
             }
         }
     } else {
         rsx! {}
     };
 
-    let objects = objects.unwrap_or_else(|| {
-        rsx! {
-            SharedObjectsTree {
-                selected_context: adapter.selected_context,
-                on_select: actions.select_tree,
-                on_navigate: actions.navigate,
-                on_nudge: actions.nudge_tree,
-                placement_error: (placement_bridge.error)(),
-            }
+    let objects = rsx! {
+        PcbNetsPanel {
+            source: pcb_wiring_source,
+            resolution,
+            selected_net: selected_net.clone(),
+            on_select_net,
         }
-    });
+    };
 
     let on_part_hit = interaction::part_hit(
         store,
@@ -255,8 +267,15 @@ fn PcbWorkspaceBody(
                     empty_hit,
                     rsx! {
                         PcbScene {
-                            snapshot: snapshot.clone(), document: resolved_doc.clone(), scope: render_scope.clone(), selected_ids: model.selected_part_ids.clone(), generation: render_scope.scope_epoch,
-                            on_part_hit, on_part_pointer_down, on_module_select: actions.select_module,
+                            snapshot: snapshot.clone(),
+                            document: resolved_doc.clone(),
+                            scope: render_scope.clone(),
+                            selected_ids: model.selected_part_ids.clone(),
+                            selected_net: selected_net.clone(),
+                            generation: render_scope.scope_epoch,
+                            on_part_hit,
+                            on_part_pointer_down,
+                            on_module_select: actions.select_module,
                         }
                     },
                 )}
@@ -294,6 +313,7 @@ fn PcbWorkspaceBody(
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Pcb,
+            panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Pcb),
             objects: Some(objects),
             layers,
             inspector: Some(inspector),
@@ -303,27 +323,6 @@ fn PcbWorkspaceBody(
             canvas,
             status: Some(canvas_out.dock_state.render(None, Some(is_3d), Some(on_view_mode))),
             guide,
-        }
-    }
-}
-
-#[component]
-fn PcbInspector(selected: bool, children: Element) -> Element {
-    let mut wiring = use_signal(|| true);
-    rsx! {
-        section { class: "flex flex-col gap-3 px-3.5 py-2.5", aria_label: "PCB inspector",
-            ToggleGroup { class: "od-choice-row w-full", aria_label: "PCB inspector mode", horizontal: true,
-                pressed: Some([if wiring() { 1usize } else { 0usize }].into_iter().collect()),
-                on_pressed_change: move |p: HashSet<usize>| {
-                    if p.contains(&1) { wiring.set(true); } else if p.contains(&0) && selected { wiring.set(false); }
-                },
-                ToggleItem { index: 0usize, disabled: !selected, "Selection" }
-                ToggleItem { index: 1usize, "Routing & nets" }
-            }
-            div { hidden: wiring(), inert: wiring().then_some(""),
-                InspectorSection { title: "Position", default_open: true, PositionInspector {} }
-            }
-            div { hidden: !wiring(), inert: (!wiring()).then_some(""), {children} }
         }
     }
 }

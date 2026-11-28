@@ -10,8 +10,7 @@ pub use crate::inspector_types::{
     ComponentRelations, LayoutComponentInspectorOwner,
 };
 use crate::objects::{
-    ComponentInspectorDraftEntry, ComponentInspectorDraftOwner, LayoutInspectorTab,
-    LayoutWorkspaceState,
+    ComponentInspectorDraftEntry, ComponentInspectorDraftOwner, LayoutWorkspaceState,
 };
 use boardstudio_application::Scope;
 use boardstudio_model::model::{
@@ -22,12 +21,14 @@ use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::{
     CheckboxField, DraftField, InspectorSection, NumericField, SelectField,
 };
+use boardstudio_web_ui_shared::inspector_primitives::{
+    RelationCard, RelationLine, SectionHeading, StatusBadgeTone,
+};
 use boardstudio_web_ui_shared::keyboard::stop_space_pan;
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};
 use boardstudio_web_ui_shared::ui::checkbox::CheckboxState;
 use boardstudio_web_ui_shared::ui::field::FieldError;
-use boardstudio_web_ui_shared::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger};
 use dioxus::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -161,6 +162,8 @@ impl LayoutComponentInspectorAction {
 pub struct LayoutComponentInspectorProps {
     pub view: ComponentInspectorView,
     pub on_action: EventHandler<LayoutComponentInspectorAction>,
+    #[props(default)]
+    pub on_browse_parts: Option<EventHandler<()>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,11 +239,10 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
         owner.part_id.clone(),
         owner.selected_part_ids.clone(),
     );
-    let mut tab = layout_state.inspector_tab();
     let drafts = layout_state.component_inspector();
     let mut x = drafts.x;
     let mut y = drafts.y;
-    let mut margin = drafts.margin;
+    let margin = drafts.margin;
     let x_failure = drafts.x_failure;
     let y_failure = drafts.y_failure;
     let margin_failure = drafts.margin_failure;
@@ -326,7 +328,7 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
             display: &margin_display,
         },
     );
-    let (constraint, mut reset_constraint) = constraint::use_constraint_controls(
+    let constraint = constraint::use_constraint_controls(
         relations,
         &header.reference,
         &identity,
@@ -334,133 +336,114 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
         props.on_action,
         error,
     );
-    // Clearing the tagged entries falls back to the accepted values with zero
-    // render-time writes.
-    let reset_properties_drafts = move || {
-        x.set(None);
-        y.set(None);
-        margin.set(None);
-        reset_constraint();
+    let badge_text = if header.locked {
+        "Locked".to_owned()
+    } else if group_selection {
+        format!("{} selected", header.selection_count)
+    } else {
+        header.definition_kind.clone()
+    };
+    let badge_tone = if header.locked {
+        StatusBadgeTone::Warn
+    } else {
+        StatusBadgeTone::Neutral
     };
     rsx! {
-        section {
-            class: "grid min-w-0 content-start gap-3 px-4 pt-3 pb-5 text-foreground [&_h2]:m-0 [&_h3]:m-0 [&_p]:m-0 [&_fieldset_small]:text-[11px] [&_fieldset_small]:leading-[1.45] [&_fieldset_small]:text-muted-foreground",
+        div {
+            class: "grid min-w-0",
             aria_label: "Component inspector",
             onkeydown: stop_space_pan,
-            header { class: "flex items-start justify-between gap-2 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:[overflow-wrap:anywhere]",
-                h2 { "{header.reference}" }
-                if header.locked {
-                    span { class: "flex-none rounded-[9px] border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground",
-                        "Locked"
+            section { class: "od-panel-section",
+                SectionHeading {
+                    title: "Part position".to_owned(),
+                    badge: badge_text,
+                    badge_tone,
+                }
+                if group_selection {
+                    p { class: "od-hint",
+                        "{header.selection_count} parts selected. Position edits apply to the selection."
+                    }
+                } else {
+                    p { class: "od-hint", "{header.reference} · {header.definition_name}" }
+                    if let Some(notice) = header.envelope_notice.as_ref() {
+                        Callout {
+                            class: "text-xs leading-[1.45] text-muted-foreground",
+                            variant: CalloutVariant::Info,
+                            "{notice}"
+                        }
+                    }
+                }
+                {properties::position_fields(
+                    &owner,
+                    placement,
+                    pos_locked,
+                    &x_display,
+                    &y_display,
+                    commit_position,
+                )}
+                if let Some(message) = x_failure()
+                    .or_else(&*y_failure)
+                    .or_else(&*margin_failure)
+                    .or_else(&*error)
+                {
+                    FieldError { "{message}" }
+                }
+            }
+            section { class: "od-panel-section",
+                SectionHeading { title: "Placement".to_owned() }
+                if !group_selection && !layout_binding.layouts.is_empty() {
+                    {
+                        properties::layout_assignment(
+                            layout_binding,
+                            layout_choice,
+                            owner.clone(),
+                            props.on_action,
+                        )
+                    }
+                }
+                {mirrors}
+                {anchors}
+                if !group_selection {
+                    {outline}
+                    {constraint}
+                }
+            }
+            if !relations.relationship_summary.is_empty() {
+                section { class: "od-panel-section",
+                    SectionHeading { title: "Relations".to_owned() }
+                    RelationCard {
+                        RelationLine {
+                            label: "Status".to_owned(),
+                            value: relations.relationship_summary.clone(),
+                            wrap: true,
+                        }
                     }
                 }
             }
-            Tabs {
-                horizontal: true,
-                value: Some(
-                    if tab() == LayoutInspectorTab::Properties {
-                        "properties".to_owned()
-                    } else {
-                        "relations".to_owned()
-                    },
-                ),
-                on_value_change: {
-                    let mut reset = reset_properties_drafts;
-                    move |value: String| {
-                        let next = if value == "relations" {
-                            LayoutInspectorTab::Relations
-                        } else {
-                            LayoutInspectorTab::Properties
-                        };
-                        if next == LayoutInspectorTab::Properties && *tab.peek() != next {
-                            reset();
+            section { class: "od-panel-section",
+                SectionHeading { title: "Part library & wiring".to_owned() }
+                div { class: "flex flex-wrap gap-2",
+                    if let Some(on_browse_parts) = props.on_browse_parts {
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            button_type: "button",
+                            onclick: move |_| on_browse_parts.call(()),
+                            "Open in Parts"
                         }
-                        tab.set(next);
-                    }
-                },
-                TabsList {
-                    aria_label: "Inspector details",
-                    class: "layout-inspector-tabs",
-                    TabsTrigger { index: 0usize, value: "properties", "Properties" }
-                    TabsTrigger { index: 1usize, value: "relations", "Relations" }
-                }
-                TabsContent { index: 0usize, value: "properties",
-                    if group_selection {
-                        p {
-                            "{header.selection_count} parts selected. Position edits apply to the selection."
-                        }
-                    } else {
-                        p { class: "grid min-w-0 grid-cols-[1fr_auto] items-baseline gap-[5px] text-[13px] text-foreground [&_span]:text-xs [&_span]:leading-[1.45] [&_span]:text-muted-foreground",
-                            "{header.definition_name}"
-                            span { "{header.definition_kind}" }
-                        }
-                        if let Some(notice) = header.envelope_notice.as_ref() {
-                            Callout {
-                                class: "text-xs leading-[1.45] text-muted-foreground",
-                                variant: CalloutVariant::Info,
-                                "{notice}"
-                            }
-                        }
-                    }
-                    {mirrors}
-                    if !group_selection && !layout_binding.layouts.is_empty() {
-                        {
-                            properties::layout_assignment(
-                                layout_binding,
-                                layout_choice,
-                                owner.clone(),
-                                props.on_action,
-                            )
-                        }
-                    }
-                    {anchors}
-                    {properties::position_fields(
-                        &owner,
-                        placement,
-                        pos_locked,
-                        &x_display,
-                        &y_display,
-                        commit_position,
-                    )}
-                    if !group_selection {
-                        {outline}
-                        {constraint}
-                    }
-                    if let Some(message) = x_failure()
-                        .or_else(&*y_failure)
-                        .or_else(&*margin_failure)
-                        .or_else(&*error)
-                    {
-                        FieldError { "{message}" }
                     }
                     Button {
                         variant: ButtonVariant::Secondary,
-                        class: "min-h-[34px] justify-self-start text-left",
                         button_type: "button",
                         onclick: {
                             let action = props.on_action;
                             let owner = owner.clone();
                             move |_| {
-                                action
-                                    .call(LayoutComponentInspectorAction::NavigateElectrical {
-                                        owner: owner.clone(),
-                                    })
+                                action.call(LayoutComponentInspectorAction::NavigateElectrical {
+                                    owner: owner.clone(),
+                                })
                             }
                         },
                         "Edit electrical connections"
-                    }
-                }
-                TabsContent { index: 1usize, value: "relations",
-                    h2 { "Relationships" }
-                    p { class: "text-xs leading-normal", "{relations.relationship_summary}" }
-                    Button {
-                        variant: ButtonVariant::Secondary,
-                        button_type: "button",
-                        onclick: move |_| tab.set(LayoutInspectorTab::Properties),
-                        "Go to Properties"
-                    }
-                    p { class: "text-xs leading-[1.45] text-muted-foreground",
-                        "Matrix rows and columns share pitch, stagger and splay. Edit those in Properties."
                     }
                 }
             }

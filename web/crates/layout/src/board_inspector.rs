@@ -6,6 +6,8 @@ use boardstudio_application::{
 use boardstudio_model::model::EditOperation;
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::TextCommitField;
+use boardstudio_web_ui_shared::inspector_primitives::{KeyValueRow, SectionHeading};
+use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::field::FieldError;
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
@@ -257,7 +259,10 @@ fn board_context_is_current(
 }
 
 #[component]
-pub fn BoardInspector(state: BoardInspectorState) -> Element {
+pub fn BoardInspector(
+    state: BoardInspectorState,
+    #[props(default)] on_edit_outline: Option<EventHandler<()>>,
+) -> Element {
     let failure = state.failure;
     let mut mounted = state.mounted;
     let Some(projection) = state.projection else {
@@ -269,10 +274,8 @@ pub fn BoardInspector(state: BoardInspectorState) -> Element {
     let owner = projection.owner.clone();
     let accepted_name = projection.owner.accepted_name.clone();
     rsx! {
-        section { class: "grid content-start gap-2.5 min-w-0 px-4 pt-3 pb-5 text-foreground", aria_label: "Board Inspector",
-            p { class: "m-0 mb-[5px] text-muted-foreground text-[11px] leading-[1.6]",
-                "Select a key, component, or matrix to edit it."
-            }
+        div { class: "od-panel-section", aria_label: "Board Inspector",
+            SectionHeading { title: "Board outline".to_owned(), badge: projection.outline_status }
             TextCommitField {
                 label: "Board name".to_owned(),
                 value: accepted_name.clone(),
@@ -292,13 +295,21 @@ pub fn BoardInspector(state: BoardInspectorState) -> Element {
             if let Some(message) = failure() {
                 FieldError { "{message}" }
             }
-            div { class: "flex justify-between py-2 border-b border-border text-muted-foreground text-[10px]",
-                span { "Outline" }
-                strong { class: "text-foreground font-mono text-[10px] font-normal", "{projection.outline_status}" }
+            div { class: "grid",
+                KeyValueRow { label: "Outline".to_owned(), value: projection.outline_status.to_owned() }
+                KeyValueRow { label: "Placed parts".to_owned(), value: projection.placed_parts.to_string() }
             }
-            div { class: "flex justify-between py-2 border-b border-border text-muted-foreground text-[10px]",
-                span { "Placed parts" }
-                strong { class: "text-foreground font-mono text-[10px] font-normal", "{projection.placed_parts}" }
+            if let Some(on_edit_outline) = on_edit_outline {
+                Button {
+                    variant: ButtonVariant::Secondary,
+                    button_type: "button",
+                    class: "justify-self-start",
+                    onclick: move |_| on_edit_outline.call(()),
+                    "Edit outline"
+                }
+            }
+            p { class: "od-hint",
+                "Select a key, component, or matrix on the canvas or in Board to edit its properties."
             }
         }
     }

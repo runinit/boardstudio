@@ -20,6 +20,7 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     canvas_status_footer::StatusFooter,
+    panels::WorkspacePanelTabs,
     ui::button::{Button, ButtonVariant},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
@@ -33,6 +34,7 @@ pub struct PartsWorkspaceState {
     assembly_orientation: Signal<SwitchOrientation>,
     selection_generation: Signal<u64>,
     preview_activation: Signal<u64>,
+    view_generation: Signal<u64>,
     generator_draft: Signal<Option<GeneratorPreviewDraft>>,
     preview_3d: Signal<bool>,
 }
@@ -45,6 +47,7 @@ pub fn use_parts_workspace_state() -> PartsWorkspaceState {
         assembly_orientation: use_signal(|| SwitchOrientation::South),
         selection_generation: use_signal(|| 0),
         preview_activation: use_signal(|| 0),
+        view_generation: use_signal(|| 0),
         generator_draft: use_signal(|| None),
         preview_3d: use_signal(|| false),
     };
@@ -76,6 +79,10 @@ impl PartsWorkspaceState {
 
     pub fn selection_generation(self) -> Signal<u64> {
         self.selection_generation
+    }
+
+    pub fn view_generation(self) -> Signal<u64> {
+        self.view_generation
     }
 
     pub fn preview_3d(self) -> Signal<bool> {
@@ -237,6 +244,10 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     };
 
     let mut panels = store.panels;
+    let on_open_customize = EventHandler::new(move |()| {
+        panels.objects_open.set(false);
+        panels.inspector_open.set(true);
+    });
     let objects = rsx! {
         PartsLibraryPanel {
             snapshot: snapshot.clone(),
@@ -244,10 +255,16 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             workspace: store.workspace,
             query: state.query(),
             selected: state.selected(),
-            on_select: move |_| {
-                panels.objects_open.set(false);
-                panels.inspector_open.set(true);
-            },
+            view_generation: state.view_generation(),
+            selected_context: adapter.selected_context,
+            on_place_controller: bridge.on_place_controller,
+            on_place_component: bridge.on_place_component,
+            controller_placement_enabled: (bridge.controller_placement_enabled)(),
+            placement_busy: (bridge.busy)(),
+            placement_error: (bridge.error)(),
+            layout_target: bridge.layout_target,
+            on_place_assembly: bridge.on_place_assembly,
+            on_open_customize,
         }
     };
     let inspector = rsx! {
@@ -257,16 +274,13 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             query: state.query(),
             selected: state.selected(),
             selected_context: adapter.selected_context,
-            on_place_controller: bridge.on_place_controller,
-            on_place_component: bridge.on_place_component,
-            controller_placement_enabled: (bridge.controller_placement_enabled)(),
-            placement_busy: (bridge.busy)(),
-            placement_error: (bridge.error)(),
-            layout_target: bridge.layout_target,
             on_place_assembly: bridge.on_place_assembly,
             on_board_placed,
             on_open_module_placement,
             on_module_attached,
+            workspace: Some(store.workspace),
+            view_generation: Some(state.view_generation()),
+            on_created: Some(on_open_customize),
         }
     };
     let parts_summary = assembly_selection()
@@ -374,6 +388,7 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Parts,
+            panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Parts),
             objects,
             inspector,
             toolbar: Some(toolbar),

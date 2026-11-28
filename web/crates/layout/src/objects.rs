@@ -10,7 +10,6 @@ use boardstudio_web_ui_shared::ui::{
     item::Item,
 };
 use dioxus::prelude::*;
-use existing_half::use_existing_half;
 use std::{collections::BTreeSet, rc::Rc};
 
 mod add_matrix_surface;
@@ -24,9 +23,10 @@ mod layout_rail_menu;
 mod workspace_state;
 pub use workspace_state::{
     ComponentInspectorDraftEntry, ComponentInspectorDraftOwner, ComponentInspectorDrafts,
-    LayoutInspectorTab, LayoutWorkspaceState, use_layout_workspace_state,
+    LayoutWorkspaceState, use_layout_workspace_state,
 };
 mod layout_toolbar;
+pub(crate) use layout_toolbar::close_layout_command_menu;
 mod matrix_inspector;
 mod matrix_preparation;
 mod matrix_preset;
@@ -39,7 +39,7 @@ pub use add_matrix_surface::{AddMatrixMode, AddMatrixSurface};
 pub use boardstudio_web_layout_core::layout_rail_tool::transform_tools;
 pub use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
 use boardstudio_web_ui_model::tree;
-pub use existing_half::{ExistingHalfController, ExistingHalfSetup};
+pub use existing_half::{ExistingHalfController, ExistingHalfSetup, use_existing_half};
 pub use keycap_size::{KeySizeControls, KeySizeState, use_key_size};
 pub use layout_align::{AlignCommand, AlignReference, LayoutAlignState, use_canvas_align};
 pub use layout_anchor_pick::{AnchorPickOwner, LayoutAnchorPickOverlay};

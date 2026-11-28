@@ -1,15 +1,42 @@
+use super::assembly_editor::{MatrixPresetId, preset_info};
 use super::catalogue::{CatalogEntry, preferred_label};
 use super::details_logic::{category_label, envelope_size, source_detail, source_name};
 use boardstudio_web_ui_shared::inspector_primitives::{KeyValueRow, SectionHeading};
 use dioxus::prelude::*;
 
 #[component]
-pub fn SelectedDefinition(entry: Option<CatalogEntry>) -> Element {
+pub fn SelectedDefinition(
+    entry: Option<CatalogEntry>,
+    #[props(default)] active_assembly: Option<MatrixPresetId>,
+) -> Element {
+    if let Some(preset_id) = active_assembly {
+        let info = preset_info(preset_id);
+        return rsx! {
+            section { class: "od-panel-section", "aria-label": "Selected assembly details",
+                SectionHeading {
+                    title: "Definition & fit".to_owned(),
+                    badge: info.mount_label(),
+                }
+                div { class: "flex flex-col",
+                    KeyValueRow { label: "Definition ID".to_owned(), value: info.definition_id.to_owned(), wrap: true }
+                    KeyValueRow { label: "Source".to_owned(), value: "BoardStudio assembly preset".to_owned() }
+                    KeyValueRow { label: "Composition".to_owned(), value: info.composition_label().to_owned() }
+                    KeyValueRow { label: "Cutout".to_owned(), value: info.cutout_label().to_owned() }
+                    if let Some(entry) = entry.as_ref() {
+                        if let Some((width, height)) = envelope_size(&entry.definition) {
+                            KeyValueRow { label: "Courtyard".to_owned(), value: format!("{width:.1} × {height:.1} mm") }
+                        }
+                    }
+                }
+            }
+        };
+    }
+
     let Some(entry) = entry else {
         return rsx! {
-            section { class: "flex flex-col gap-1.5", "aria-label": "Selected component",
-                SectionHeading { title: "Select a component".to_owned() }
-                p { class: "m-0 text-xs text-muted-foreground", "Choose a footprint from the catalogue to inspect its definition." }
+            section { class: "od-panel-section", "aria-label": "Selected component",
+                SectionHeading { title: "Definition & fit".to_owned() }
+                p { class: "od-hint", "Choose a part or assembly from Catalog to inspect and customize it." }
             }
         };
     };
@@ -20,18 +47,19 @@ pub fn SelectedDefinition(entry: Option<CatalogEntry>) -> Element {
     let envelope = envelope_size(&definition);
 
     rsx! {
-        section { class: "flex flex-col gap-1.5", "aria-label": "Selected component details",
+        section { class: "od-panel-section", "aria-label": "Selected component details",
             SectionHeading {
-                title: preferred_label(&definition),
+                title: "Definition & fit".to_owned(),
                 badge: category,
             }
             div { class: "flex flex-col",
+                KeyValueRow { label: "Name".to_owned(), value: preferred_label(&definition).to_owned() }
                 KeyValueRow { label: "Definition ID".to_owned(), value: definition.id.clone(), wrap: true }
-                KeyValueRow { label: "Catalogue source".to_owned(), value: source_name.to_owned() }
+                KeyValueRow { label: "Source".to_owned(), value: source_name.to_owned() }
                 if let Some(source_detail) = source_detail {
-                    KeyValueRow { label: "Source detail".to_owned(), value: source_detail, wrap: true }
+                    KeyValueRow { label: "Library".to_owned(), value: source_detail, wrap: true }
                 }
-                KeyValueRow { label: "Pads".to_owned(), value: definition.pads.len().to_string() }
+                KeyValueRow { label: "Pad count".to_owned(), value: format!("{} pads", definition.pads.len()) }
                 if let Some((width, height)) = envelope {
                     KeyValueRow { label: "Courtyard".to_owned(), value: format!("{width:.1} × {height:.1} mm") }
                 }

@@ -63,6 +63,7 @@ fn WorkbenchApp() -> Element {
     let previous_view = use_hook(|| Rc::new(Cell::new(current_view)));
     let interaction = use_context::<LayoutInteraction>();
     let requested_workspace_panel = use_context::<panels::RequestedWorkspacePanel>().0;
+    let panel_tab_memory = use_hook(|| CopyValue::new(panels::PanelTabMemory::default()));
     let mut ret_ws = return_workspace;
     let obj_open = store.panels.objects_open;
     let insp_open = store.panels.inspector_open;
@@ -83,8 +84,10 @@ fn WorkbenchApp() -> Element {
                 }
                 if previous.0 != active {
                     panels::apply_workspace_panel_defaults(
+                        previous.0,
                         active,
                         requested_workspace_panel,
+                        panel_tab_memory,
                         obj_open,
                         insp_open,
                     );

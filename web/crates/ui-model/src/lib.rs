@@ -33,3 +33,6 @@ pub mod svg_coordinates;
 
 mod workspace;
 pub use workspace::Workspace;
+
+/// ZMK release targeted by the firmware tooling.
+pub const ZMK_TARGET_VERSION: &str = "ZMK v0.3.0";

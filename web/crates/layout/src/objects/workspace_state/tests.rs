@@ -23,11 +23,7 @@ fn host() -> Element {
     let state = use_layout_workspace_state(selected, workspace, use_signal(|| None));
     probe.set(Some((state, selected, workspace)));
     // Subscribe the probe to the state exposed by the former browser readouts.
-    let _ = (
-        state.selection_kind()(),
-        state.inspector_tab()(),
-        selected(),
-    );
+    let _ = (state.selection_kind()(), selected());
     let _ = (
         state.pending_splay_origin_pick()(),
         state.pending_anchor_pick()(),
@@ -74,9 +70,6 @@ fn handle_resets_layout_interactions_when_selection_or_owner_changes() {
         },
     };
 
-    state.inspector_tab().set(LayoutInspectorTab::Relations);
-    flush(&mut dom);
-    assert_eq!(*state.inspector_tab().peek(), LayoutInspectorTab::Relations);
     selected.set(Some(ScopedTreeContext {
         scope: owner.scope.clone(),
         context: owner.context.clone(),
@@ -85,10 +78,6 @@ fn handle_resets_layout_interactions_when_selection_or_owner_changes() {
     flush(&mut dom);
     assert!(selected.peek().is_some());
     assert_eq!(*state.selection_kind().peek(), LayoutSelectionKind::Matrix);
-    assert_eq!(
-        *state.inspector_tab().peek(),
-        LayoutInspectorTab::Properties
-    );
 
     state.pending_splay_origin_pick().set(Some(owner.clone()));
     flush(&mut dom);
@@ -154,8 +143,4 @@ fn handle_resets_layout_interactions_when_selection_or_owner_changes() {
     assert!(state.pending_anchor_pick().peek().is_some());
     state.on_leave_layout();
     assert!(state.pending_anchor_pick().peek().is_none());
-    // Re-selecting the same context preserves the user's tab.
-    state.inspector_tab().set(LayoutInspectorTab::Relations);
-    state.set_selection_kind_from_context(&owner.context);
-    assert_eq!(*state.inspector_tab().peek(), LayoutInspectorTab::Relations);
 }

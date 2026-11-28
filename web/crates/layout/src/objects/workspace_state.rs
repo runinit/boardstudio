@@ -18,6 +18,7 @@ pub type TransformToolOwner = (Option<Scope>, u64, Option<String>, Workspace, bo
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutCommandMenu {
+    Add,
     Select,
     Align,
     Transform,
@@ -42,7 +43,7 @@ mod command_menu_tests {
     #[test]
     fn clicking_a_group_replaces_the_previous_group_or_closes_it() {
         let mut open = None;
-        for group in [Select, Align, Transform, Snap, View] {
+        for group in [Add, Select, Align, Transform, Snap, View] {
             open = LayoutCommandMenu::toggle(open, group);
             assert_eq!(open, Some(group));
             assert_eq!(LayoutCommandMenu::toggle(open, group), None);
@@ -88,13 +89,6 @@ pub struct MirroredPairCreated {
     pub right_layout_id: String,
     pub left_matrix_id: String,
     pub right_matrix_id: String,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LayoutInspectorTab {
-    #[default]
-    Properties,
-    Relations,
 }
 
 /// Stable identity of one Component Inspector editing session: the scope, the
@@ -146,11 +140,6 @@ struct AnchorPickState {
 pub struct LayoutWorkspaceState {
     selection_kind: Signal<LayoutSelectionKind>,
     snap_settings: Signal<LayoutSnapSettings>,
-    inspector_tab: Signal<LayoutInspectorTab>,
-    /// Last tree context the inspector tab was reset for. Updated only from
-    /// the selection event handler (`set_selection_kind_from_context`), never
-    /// during render.
-    tab_context: CopyValue<Option<TreeContext>>,
     command_menu: Signal<Option<LayoutCommandMenu>>,
     transform_state: TransformToolState,
     /// Split editing focus starts on the source half and survives workspace
@@ -161,7 +150,6 @@ pub struct LayoutWorkspaceState {
     pair_created_selection: Signal<Option<MirroredPairCreated>>,
     component_inspector: ComponentInspectorDrafts,
     companion_placement_error: Signal<Option<String>>,
-    add_object_menu_open: Signal<bool>,
     /// The Align toolbar's reference part. Owned here at session lifetime so
     /// `use_canvas_align` can run inside `LayoutWorkspace` (which unmounts on
     /// workspace switches) without losing the choice.
@@ -182,8 +170,6 @@ pub fn use_layout_workspace_state(
     LayoutWorkspaceState {
         selection_kind,
         snap_settings: use_signal(LayoutSnapSettings::default),
-        inspector_tab: use_signal(LayoutInspectorTab::default),
-        tab_context: use_hook(|| CopyValue::new(None)),
         command_menu,
         transform_state: TransformToolState {
             tool: use_signal(|| None),
@@ -208,7 +194,6 @@ pub fn use_layout_workspace_state(
             margin_failure: use_signal(|| None),
         },
         companion_placement_error: use_signal(|| None),
-        add_object_menu_open: use_signal(|| false),
         selected_reference: use_signal(|| None),
     }
 }
@@ -216,9 +201,6 @@ pub fn use_layout_workspace_state(
 impl LayoutWorkspaceState {
     pub fn component_inspector(self) -> ComponentInspectorDrafts {
         self.component_inspector
-    }
-    pub fn add_object_menu_open(self) -> Signal<bool> {
-        self.add_object_menu_open
     }
     pub fn selected_reference(self) -> Signal<Option<String>> {
         self.selected_reference
@@ -228,9 +210,6 @@ impl LayoutWorkspaceState {
     }
     pub fn snap_settings(self) -> Signal<LayoutSnapSettings> {
         self.snap_settings
-    }
-    pub fn inspector_tab(self) -> Signal<LayoutInspectorTab> {
-        self.inspector_tab
     }
     pub fn command_menu(self) -> Signal<Option<LayoutCommandMenu>> {
         self.command_menu
@@ -263,20 +242,10 @@ impl LayoutWorkspaceState {
         self.companion_placement_error
     }
 
-    /// Runs in the tree-select event handler: refresh the selection kind and
-    /// reset the inspector tab when the selection actually changed. Keeping
-    /// the reset here (instead of render) avoids mid-render signal writes;
-    /// re-selecting the same context preserves the user's tab.
+    /// Runs in the tree-select event handler to keep the selection kind in sync.
     pub fn set_selection_kind_from_context(mut self, context: &TreeContext) {
         if let Some(kind) = selection_kind_for_tree_context(context) {
             self.selection_kind.set(kind);
-        }
-        let mut previous = self.tab_context.write();
-        if previous.as_ref() != Some(context) {
-            previous.replace(context.clone());
-            if *self.inspector_tab.peek() != LayoutInspectorTab::Properties {
-                self.inspector_tab.set(LayoutInspectorTab::Properties);
-            }
         }
     }
 

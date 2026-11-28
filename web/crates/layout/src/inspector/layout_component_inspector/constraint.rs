@@ -7,7 +7,7 @@ pub(super) fn use_constraint_controls(
     owner: LayoutComponentInspectorOwner,
     on_action: EventHandler<LayoutComponentInspectorAction>,
     mut error: Signal<Option<String>>,
-) -> (Element, impl FnMut() + Clone + use<>) {
+) -> Element {
     let part_id = owner.part_id.clone();
     let mut constraint_open = use_signal(|| relations.active_constraint.is_some());
     let mut constraint_kind = use_signal(|| match relations.active_constraint.as_ref() {
@@ -78,7 +78,6 @@ pub(super) fn use_constraint_controls(
             .to_owned(),
         )
     });
-    let initial_constraint = relations.active_constraint.clone();
     let board_parts = relations.board_parts.clone();
     let reset_part_id = part_id.clone();
     let reset_board_parts = board_parts.clone();
@@ -123,15 +122,12 @@ pub(super) fn use_constraint_controls(
         }
         error.set(None);
     };
-    let accepted_constraint = (identity.clone(), initial_constraint.clone());
-    use_effect(use_reactive((&accepted_constraint,), {
-        let mut reset = reset_constraint.clone();
-        move |((_, constraint),)| reset(constraint)
-    }));
-    let reset_properties_drafts = {
-        let mut reset = reset_constraint;
-        move || reset(initial_constraint.clone())
-    };
+    let accepted_constraint = (identity.clone(), relations.active_constraint.clone());
+    let mut reset = reset_constraint;
+    use_effect(use_reactive(
+        (&accepted_constraint,),
+        move |((_, constraint),)| reset(constraint),
+    ));
     let has_active_constraint = relations.active_constraint.is_some();
     // A choice on a saved offset converts it at once; a new one only sets the default.
     let mut choose_offset_axes = {
@@ -310,7 +306,7 @@ pub(super) fn use_constraint_controls(
         })
         .unwrap_or_else(|| reference.to_owned());
 
-    let controls = rsx! {
+    rsx! {
         InspectorSection {
             title: "Layout constraint",
             badge: if active_constraint.is_some() { "Active" } else { "Optional" },
@@ -487,6 +483,5 @@ pub(super) fn use_constraint_controls(
                     p { "Add another part on this board to create a layout constraint." }
                 }
         }
-    };
-    (controls, reset_properties_drafts)
+    }
 }

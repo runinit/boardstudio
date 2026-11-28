@@ -185,7 +185,7 @@ pub fn keycode(value: &str) -> bool {
 pub fn legacy_binding(value: &str) -> bool {
     matches!(value, "&none" | "&trans") || value.strip_prefix("&kp ").is_some_and(keycode)
 }
-fn binding(binding: &KeyBinding, map: &KeymapConfiguration) -> Result<String, String> {
+pub fn zmk_binding(binding: &KeyBinding, map: &KeymapConfiguration) -> Result<String, String> {
     let code = |value: &str| {
         if keycode(value) {
             Ok(value.to_string())
@@ -231,11 +231,11 @@ pub fn validate(map: &KeymapConfiguration) -> Result<(), String> {
             return Err("Layers need unique ids and valid names of 1–32 characters".into());
         }
         for value in layer.bindings.values() {
-            binding(value, map)?;
+            zmk_binding(value, map)?;
         }
         for value in layer.sensors.values() {
-            binding(&value.clockwise, map)?;
-            binding(&value.counterclockwise, map)?;
+            zmk_binding(&value.clockwise, map)?;
+            zmk_binding(&value.counterclockwise, map)?;
         }
     }
     ids.clear();
@@ -281,13 +281,63 @@ pub fn validate(map: &KeymapConfiguration) -> Result<(), String> {
                     if matches!(b, KeyBinding::Macro { .. }) {
                         return Err("Nested macro calls are not supported".into());
                     }
-                    binding(b, map)?;
+                    zmk_binding(b, map)?;
                 }
             }
         }
     }
     Ok(())
 }
+fn zmk_layer_bindings(
+    map: &KeymapConfiguration,
+    keys: &[String],
+    legacy: &[String],
+    index: usize,
+) -> Result<Vec<String>, String> {
+    let layer = map
+        .layers
+        .get(index)
+        .ok_or_else(|| format!("Unknown layer index {index}"))?;
+    keys.iter()
+        .enumerate()
+        .map(|(position, id)| match layer.bindings.get(id) {
+            Some(binding) => zmk_binding(binding, map),
+            None if index == 0 => Ok(legacy
+                .get(position)
+                .cloned()
+                .unwrap_or_else(|| "&none".into())),
+            None => Ok("&trans".into()),
+        })
+        .collect()
+}
+
+fn zmk_layer_node(index: usize, name: &str, bindings: &str, sensor: &str) -> String {
+    format!("layer_{index} {{ label = \"{name}\"; bindings = <{bindings}>; {sensor} }};")
+}
+
+/// Render the key bindings for a layer using the firmware matrix order.
+/// Legacy bindings, when present, must be in the same order as the keys.
+pub fn zmk_layer_preview(
+    map: &KeymapConfiguration,
+    keys: &[String],
+    legacy: &[String],
+    layer_index: usize,
+) -> Result<String, String> {
+    validate(map)?;
+    let values = zmk_layer_bindings(map, keys, legacy, layer_index)?;
+    let layer = &map.layers[layer_index];
+    let bindings = if values.len() > 6 {
+        let rows = values
+            .chunks(6)
+            .map(|row| row.join(" "))
+            .collect::<Vec<_>>();
+        format!("\n  {}\n", rows.join("\n  "))
+    } else {
+        values.join(" ")
+    };
+    Ok(zmk_layer_node(layer_index, &layer.name, &bindings, ""))
+}
+
 pub fn source(
     map: &KeymapConfiguration,
     keys: &[String],
@@ -307,13 +357,13 @@ pub fn source(
                         mac.wait_ms
                     ),
                     MacroStep::Tap { binding: b } => {
-                        format!("<&macro_tap>, <{}>", binding(b, map)?)
+                        format!("<&macro_tap>, <{}>", zmk_binding(b, map)?)
                     }
                     MacroStep::Press { binding: b } => {
-                        format!("<&macro_press>, <{}>", binding(b, map)?)
+                        format!("<&macro_press>, <{}>", zmk_binding(b, map)?)
                     }
                     MacroStep::Release { binding: b } => {
-                        format!("<&macro_release>, <{}>", binding(b, map)?)
+                        format!("<&macro_release>, <{}>", zmk_binding(b, map)?)
                     }
                 })
             })
@@ -326,19 +376,7 @@ pub fn source(
     }
     let mut layers = String::new();
     for (i, layer) in map.layers.iter().enumerate() {
-        let values = keys
-            .iter()
-            .enumerate()
-            .map(|(k, id)| match layer.bindings.get(id) {
-                Some(b) => binding(b, map),
-                None => Ok(if i == 0 {
-                    legacy.get(k).cloned().unwrap_or("&none".into())
-                } else {
-                    "&trans".into()
-                }),
-            })
-            .collect::<Result<Vec<_>, String>>()?
-            .join(" ");
+        let values = zmk_layer_bindings(map, keys, legacy, i)?.join(" ");
         let mut sensors = vec![];
         for (j, id) in encoders.iter().enumerate() {
             let default = EncoderBinding {
@@ -349,8 +387,8 @@ pub fn source(
             let label = format!("bs_sensor_{i}_{j}");
             nodes += &format!(
                 "{label}: {label} {{ compatible = \"zmk,behavior-sensor-rotate\"; #sensor-binding-cells = <0>; bindings = <{}>, <{}>; }};\n",
-                binding(&b.clockwise, map)?,
-                binding(&b.counterclockwise, map)?
+                zmk_binding(&b.clockwise, map)?,
+                zmk_binding(&b.counterclockwise, map)?
             );
             sensors.push(format!("&{label}"));
         }
@@ -359,12 +397,95 @@ pub fn source(
         } else {
             format!("sensor-bindings = <{}>;", sensors.join(" "))
         };
-        layers += &format!(
-            "layer_{i} {{ label = \"{}\"; bindings = <{values}>; {sensor} }};\n",
-            layer.name
-        );
+        layers += &zmk_layer_node(i, &layer.name, &values, &sensor);
+        layers.push('\n');
     }
     Ok(format!(
         "#include <behaviors.dtsi>\n#include <dt-bindings/zmk/keys.h>\n/ {{ behaviors {{ {nodes} }}; keymap {{ compatible = \"zmk,keymap\"; {layers} }}; }};\n"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_uses_export_bindings_in_firmware_matrix_order() {
+        let mut map = KeymapConfiguration::default();
+        map.layers.push(KeymapLayer {
+            id: "nav".into(),
+            name: "Navigation".into(),
+            bindings: BTreeMap::new(),
+            sensors: BTreeMap::new(),
+        });
+        map.macros.push(KeymapMacro {
+            id: "greeting".into(),
+            name: "Greeting".into(),
+            steps: vec![MacroStep::Tap {
+                binding: KeyBinding::KeyPress {
+                    keycode: "H".into(),
+                },
+            }],
+            tap_ms: 40,
+            wait_ms: 40,
+        });
+        let cases = [
+            (
+                "z",
+                KeyBinding::ModTap {
+                    hold: "LSHIFT".into(),
+                    tap: "ENTER".into(),
+                },
+                "&mt LSHIFT ENTER",
+            ),
+            (
+                "a",
+                KeyBinding::LayerTap {
+                    layer_id: "nav".into(),
+                    tap: "SPACE".into(),
+                },
+                "&lt 1 SPACE",
+            ),
+            (
+                "q",
+                KeyBinding::MomentaryLayer {
+                    layer_id: "nav".into(),
+                },
+                "&mo 1",
+            ),
+            (
+                "b",
+                KeyBinding::Macro {
+                    macro_id: "greeting".into(),
+                },
+                "&bs_macro_0",
+            ),
+            ("c", KeyBinding::Transparent, "&trans"),
+        ];
+        let mut keys = Vec::new();
+        for (id, binding, expected) in cases {
+            assert_eq!(zmk_binding(&binding, &map).unwrap(), expected);
+            map.layers[0].bindings.insert(id.into(), binding);
+            keys.push(id.into());
+        }
+        keys.push("legacy".into());
+        let mut legacy = vec!["&none".into(); keys.len()];
+        legacy[5] = "&kp F1".into();
+        map.layers[1].bindings.insert("a".into(), KeyBinding::None);
+        let export = source(&map, &keys, &legacy, &[]).unwrap();
+        for (index, label, expected) in [
+            (
+                0,
+                "Base",
+                "&mt LSHIFT ENTER &lt 1 SPACE &mo 1 &bs_macro_0 &trans &kp F1",
+            ),
+            (1, "Navigation", "&trans &none &trans &trans &trans &trans"),
+        ] {
+            let preview = zmk_layer_preview(&map, &keys, &legacy, index).unwrap();
+            assert!(preview.starts_with(&format!("layer_{index} {{ label = \"{label}\";")));
+            assert!(preview.contains(&format!("bindings = <{expected}>;")));
+            assert!(export.contains(&preview));
+        }
+        assert!(zmk_layer_preview(&map, &keys, &legacy, 2).is_err());
+    }
 }

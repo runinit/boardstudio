@@ -56,9 +56,60 @@ pub struct Preset {
     pub id: MatrixPresetId,
     pub name: &'static str,
     pub definition_id: &'static str,
-    family: &'static str,
-    hotswap: bool,
-    led: bool,
+    pub family: &'static str,
+    pub hotswap: bool,
+    pub led: bool,
+}
+
+impl Preset {
+    pub fn spec_label(self) -> &'static str {
+        match (self.family, self.led) {
+            ("mx", true) => "MX · RGB · 14.0 mm",
+            ("mx", false) => "MX · 14.0 mm",
+            (_, true) => "Choc · RGB · 13.8 mm",
+            (_, false) => "Choc · 13.8 mm",
+        }
+    }
+
+    pub const fn composition_label(self) -> &'static str {
+        match (self.hotswap, self.led) {
+            (true, true) => "Switch + hotswap + diode + RGB",
+            (true, false) => "Switch + hotswap + diode",
+            (false, true) => "Switch + diode + RGB",
+            (false, false) => "Switch + diode",
+        }
+    }
+
+    pub fn cutout_label(self) -> &'static str {
+        match self.family {
+            "mx" => "14.0 × 14.0 mm",
+            _ => "13.8 × 13.8 mm",
+        }
+    }
+
+    pub fn mount_label(self) -> &'static str {
+        match self.family {
+            "mx" => "MX",
+            _ => "Choc V1",
+        }
+    }
+
+    pub fn with_hotswap(self, hotswap: bool) -> MatrixPresetId {
+        match (self.family, hotswap, self.led) {
+            ("mx", false, false) => MatrixPresetId::MxSolder,
+            ("mx", true, false) => MatrixPresetId::MxHotswap,
+            ("mx", false, true) => MatrixPresetId::MxRgb,
+            ("mx", true, true) => MatrixPresetId::MxHotswapRgb,
+            (_, false, false) => MatrixPresetId::ChocSolder,
+            (_, true, false) => MatrixPresetId::ChocHotswap,
+            (_, false, true) => MatrixPresetId::ChocRgb,
+            (_, true, true) => MatrixPresetId::ChocHotswapRgb,
+        }
+    }
+}
+
+pub fn preset_info(id: MatrixPresetId) -> Preset {
+    *preset(id)
 }
 
 pub const PRESETS: [Preset; 8] = [

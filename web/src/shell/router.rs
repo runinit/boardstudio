@@ -7,7 +7,7 @@ use boardstudio_web_case::workspace::{
 };
 use boardstudio_web_layout::workspace::{
     EmptyBoardCanvas, GuideControllerPickerPanel, GuideMatrixSetupPanel, LayoutWorkspace,
-    PcbAddObjectControl, use_layout_runtime_providers, use_pcb_toolbar_parts,
+    use_layout_runtime_providers, use_pcb_toolbar_parts,
 };
 use boardstudio_web_parts::workspace::{PartsWorkspace, use_parts_workspace_state};
 use boardstudio_web_pcb::{
@@ -72,7 +72,7 @@ fn WorkspaceRouter() -> Element {
     let tree_cell_anchor =
         use_hook(|| TreeCellAnchorSlot(Rc::new(RefCell::new(None::<OwnedTreeCellAnchor>))));
     use_context_provider(|| tree_cell_anchor.clone());
-    let active_selection_kind = ActiveSelectionKind(use_signal(|| LayoutSelectionKind::Part));
+    let active_selection_kind = ActiveSelectionKind(use_signal(LayoutSelectionKind::default));
     use_context_provider(|| active_selection_kind);
     let assembly_3d = Assembly3dMode(use_signal(|| false));
     use_context_provider(|| assembly_3d);
@@ -219,7 +219,6 @@ fn PcbRoute(guide: ChromeGuideSlots) -> Element {
             toolbar: Some(toolbar),
             toolbar_shelf,
             toolbar_shelf_open,
-            objects: Some(rsx! { PcbAddObjectControl {} }),
             guide,
         }
     }

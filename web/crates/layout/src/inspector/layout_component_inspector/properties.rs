@@ -42,8 +42,8 @@ pub(super) fn position_fields(
     let position = placement.position;
     let field = |axis| {
         let (id_suffix, label, aria_label, display, fallback) = match axis {
-            ComponentPositionAxis::X => (10, "X (mm)", "X mm", x_display, position.x),
-            ComponentPositionAxis::Y => (9, "Y (mm)", "Y mm", y_display, position.y),
+            ComponentPositionAxis::X => (10, "Position X", "X mm", x_display, position.x),
+            ComponentPositionAxis::Y => (9, "Position Y", "Y mm", y_display, position.y),
         };
         let value = display.parse::<f64>().unwrap_or(fallback);
         let id = format!(
@@ -55,6 +55,7 @@ pub(super) fn position_fields(
             NumericField {
                 id,
                 label,
+                unit: "mm",
                 draft_owner: format!("{}-{}", owner.context_generation, owner.scope.scope_epoch),
                 aria_label,
                 value,
@@ -66,11 +67,7 @@ pub(super) fn position_fields(
         }
     };
     rsx! {
-        h3 { class: "flex items-baseline justify-between text-[13px] [&_small]:text-[11px] [&_small]:font-normal [&_small]:text-muted-foreground",
-            "Position"
-            small { "millimetres" }
-        }
-        div { class: "grid grid-cols-2 gap-2",
+        div { class: "od-field-row",
             {field(ComponentPositionAxis::X)}
             {field(ComponentPositionAxis::Y)}
         }

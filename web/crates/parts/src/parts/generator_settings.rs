@@ -7,7 +7,7 @@ use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::{Asset, PartDefinition};
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
-    FilePickerButton, InspectorSection, TOUCH_CLS, TextareaField, ToggleField,
+    FilePickerButton, TOUCH_CLS, TextareaField, ToggleField,
 };
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, TextCommitField};
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
@@ -621,50 +621,64 @@ fn GeneratorForm(
         "3D model placement",
         "Advanced footprint options",
     ];
+    let has_any_group = groups
+        .iter()
+        .any(|group| entries.iter().any(|entry| entry.group == *group));
+    if !has_any_group {
+        return rsx! {};
+    }
     rsx! {
-        section { class: "grid gap-2", "aria-label": "Generator settings",
+        section { class: "od-panel-section", "aria-label": "Generator settings",
+            boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
+                title: "Footprint options".to_owned(),
+            }
             for group in groups {
-                { let group_entries = entries.iter().filter(|entry| entry.group == group).cloned().collect::<Vec<_>>();
-                  rsx! {
-                    if !group_entries.is_empty() {
-                    InspectorSection {
-                        key: "{group}", title: "{group}",
-                        default_open: matches!(group, "Footprint options" | "Keycap dimensions"),
-                        fieldset {
-                            class: "grid gap-2",
-                            "aria-label": "{group}",
-                            for entry in group_entries {
-                                GeneratorParameterField {
-                                    entry: entry.clone(),
-                                    value: edits().get(&entry.key).cloned().unwrap_or(entry.value.clone()),
-                                    on_change: EventHandler::new({ let key = entry.key.clone(); move |value| change_parameter.call((key.clone(), value)) }),
-                                    on_import: import_generator_model,
-                                    busy: model_uploading(),
-                                    feedback: commit
-                                        .error_for(&owner.definition_id)
-                                        .filter(|_| owner_context_is_current(
-                                            &owner,
-                                            &runtime,
-                                            selected,
-                                            selection_generation(),
-                                            workspace(),
-                                        )),
+                {
+                    let group_entries = entries.iter().filter(|entry| entry.group == group);
+                    if group_entries.clone().next().is_none() {
+                        rsx! {}
+                    } else {
+                        rsx! {
+                            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                                key: "{group}",
+                                title: group.to_owned(),
+                                default_open: false,
+                                fieldset {
+                                    class: "grid gap-2",
+                                    "aria-label": "{group}",
+                                    for entry in group_entries {
+                                        GeneratorParameterField {
+                                            key: "{entry.key}",
+                                            entry: entry.clone(),
+                                            value: edits().get(&entry.key).cloned().unwrap_or(entry.value.clone()),
+                                            on_change: EventHandler::new({ let key = entry.key.clone(); move |value| change_parameter.call((key.clone(), value)) }),
+                                            on_import: import_generator_model,
+                                            busy: model_uploading(),
+                                            feedback: commit
+                                                .error_for(&owner.definition_id)
+                                                .filter(|_| owner_context_is_current(
+                                                    &owner,
+                                                    &runtime,
+                                                    selected,
+                                                    selection_generation(),
+                                                    workspace(),
+                                                )),
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                    }
-                  }
                 }
             }
             if let Some(draft) = active_draft.as_ref() {
                 match &draft.status {
-                    GeneratorPreviewStatus::Pending => rsx! { div { role: "status", class: "flex items-center gap-2", Spinner {} "Generating footprint preview…" } },
-                    GeneratorPreviewStatus::Ready => rsx! { div { role: "status", "Current generator preview is ready to apply." } },
+                    GeneratorPreviewStatus::Pending => rsx! { div { role: "status", class: "flex items-center gap-2 text-xs text-muted-foreground", Spinner {} "Generating footprint preview…" } },
+                    GeneratorPreviewStatus::Ready => rsx! { div { role: "status", class: "od-hint", "Current generator preview is ready to apply." } },
                     GeneratorPreviewStatus::Failed(error) => rsx! { Alert { variant: AlertVariant::Destructive, "Generator preview failed: {error}" } },
                 }
             }
-            if model_uploading() { div { role: "status", class: "flex items-center gap-2", Spinner {} "Reading and saving generator model…" } }
+            if model_uploading() { div { role: "status", class: "flex items-center gap-2 text-xs text-muted-foreground", Spinner {} "Reading and saving generator model…" } }
             if let Some(message) = commit
                 .error_for(&owner.definition_id)
                 .filter(|_| owner_context_is_current(

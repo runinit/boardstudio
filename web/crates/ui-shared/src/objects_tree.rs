@@ -159,6 +159,8 @@ pub fn SharedObjectsTree(
     #[props(default)] extra_expanded: Option<BTreeSet<String>>,
     #[props(default)] on_toggle_extra: Option<EventHandler<()>>,
     #[props(default)] on_row_selected: Option<EventHandler<(Scope, TreeContext)>>,
+    #[props(default)] title: Option<&'static str>,
+    #[props(default)] embedded: bool,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = boardstudio_web_ui_model::try_use_app_store();
@@ -272,11 +274,17 @@ pub fn SharedObjectsTree(
         on_toggle_extra,
         expanded,
     };
+    let section_title = title.unwrap_or("Assembly tree");
+    let pane_class = if embedded {
+        "objects-tree-pane is-embedded"
+    } else {
+        "objects-tree-pane"
+    };
     rsx! {
-        aside { class: "objects-tree-pane", "aria-label": "Objects",
+        aside { class: "{pane_class}", "aria-label": "{section_title}",
             onkeydown: stop_space_pan,
             div { class: "objects-tree-header",
-                span { class: "objects-section-title", "Assembly tree" }
+                span { class: "objects-section-title", "{section_title}" }
                 div { class: "objects-tree-actions",
                     if !hide_tree {
                         select {

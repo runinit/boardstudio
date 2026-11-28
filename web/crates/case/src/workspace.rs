@@ -23,13 +23,14 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     canvas_status_footer::StatusFooter,
-    inspector_fields::{InspectorSection, SelectField, TextField, ToggleField},
+    inspector_fields::{SelectField, TextField, ToggleField},
+    panels::{WorkspacePanelSettings, WorkspacePanelTabs},
     ui::{
         button::{Button, ButtonVariant},
         callout::Callout,
         input::InputType,
     },
-    workbench_actions::WorkbenchActions,
+    workbench_actions::{WorkbenchActions, jump_to_inspector_selector},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
@@ -137,6 +138,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
 
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<WorkbenchActions>();
+    let panel_settings = use_context::<WorkspacePanelSettings>();
     let physical_setup = try_use_context::<PhysicalSetupHandle>();
 
     let existing_case_state = try_use_context::<CaseWorkspaceState>();
@@ -223,6 +225,16 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         apply_display_request(request, store, &display_runtime, case_state);
     });
 
+    let on_open_settings = use_callback(move |()| {
+        jump_to_inspector_selector(
+            store,
+            store.workspace,
+            store.panels.inspector_open,
+            panel_settings.inspector,
+            "[aria-label='Build readiness'] [data-slot='button'], [aria-label='Build readiness']",
+            false,
+        );
+    });
     let objects_view = objects(ObjectsInput {
         model: model.as_ref(),
         scope: scope.clone(),
@@ -236,6 +248,8 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         on_action,
         on_select: actions.select_tree,
         on_display,
+        on_open_settings,
+        generation_ready: mechanical_settings.generation_ready,
     });
     let generated = mechanical_settings.is_generated();
     let pcb_sel = context.as_ref().is_some_and(|s| {
@@ -280,63 +294,72 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         .map(|handle| (handle.projection)())
         .unwrap_or_default();
     let inspector_view = rsx! {
-        section { class: "flex min-w-0 flex-col gap-3 px-3.5 py-2.5 text-foreground", "aria-label": "Case Inspector",
-            if instance_scope_pending { p { class: "my-0 text-xs text-muted-foreground", role: "status", "Selecting physical assembly…" } }
+        div { class: "od-panel-stack",
+            if instance_scope_pending { p { class: "od-hint", role: "status", "Selecting physical assembly…" } }
             if let Some(summary) = selected_part.as_ref() {
-                p { class: "m-0 text-xs text-muted-foreground", "aria-label": "Current selection", "{summary.breadcrumb}" }
+                p { class: "od-hint", "aria-label": "Current selection", "{summary.breadcrumb}" }
             }
             if !instance_scope_pending {
-                section { class: "grid gap-2 border-b border-border pb-2.5", "aria-label": "Physical assembly",
-                    if let Some(inst) = physical_proj.case_instance.clone() {
-                        InspectorSection { title: "Assembly setup", default_open: false,
-                            if physical_proj.topology == HardwareTopology::Split {
+                crate::cad_presentation::CaseBuildReadinessCard {
+                    generation_ready: mechanical_settings.generation_ready,
+                }
+                if physical_proj.case_instance.is_some() || physical_proj.feedback.is_some() {
+                    section { class: "od-panel-section", "aria-label": "Physical assembly",
+                        if let Some(inst) = physical_proj.case_instance.clone() {
+                            boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
+                                title: "Assembly setup".to_owned(),
+                                default_open: false,
+                                if physical_proj.topology == HardwareTopology::Split {
+                                    SelectField::<String> {
+                                        label: "Half connection".to_owned(),
+                                        value: (if physical_proj.transport == HardwareTransport::Wired { "wired" } else { "wireless" }).to_owned(),
+                                        options: vec![("wireless".into(), "Wireless · local battery on each half".into()), ("wired".into(), "Wired serial · local power on each half".into())],
+                                        disabled: physical_proj.busy,
+                                        on_commit: move |v: String| {
+                                            if let Some(handle) = physical_setup {
+                                                handle.submit(PhysicalSetupIntent::CaseTransport(if v == "wired" { HardwareTransport::Wired } else { HardwareTransport::Wireless }));
+                                            }
+                                        },
+                                    }
+                                    if physical_proj.transport == HardwareTransport::Wired {
+                                        Callout { "Use a straight TRRS cable: tip and ring 2 carry crossed TX/RX, sleeve is ground, ring 1 is unused." }
+                                    }
+                                }
+                                p { class: "od-hint", "{inst.name} · {inst.board_label} · {inst.role}" }
                                 SelectField::<String> {
-                                    label: "Half connection".to_owned(),
-                                    value: (if physical_proj.transport == HardwareTransport::Wired { "wired" } else { "wireless" }).to_owned(),
-                                    options: vec![("wireless".into(), "Wireless · local battery on each half".into()), ("wired".into(), "Wired serial · local power on each half".into())],
+                                    label: "PCB design".to_owned(), value: inst.board_id.clone(),
+                                    options: physical_proj.case_boards.iter().map(|b| (b.id.clone(), b.name.clone())).collect(),
                                     disabled: physical_proj.busy,
-                                    on_commit: move |v: String| {
+                                    on_commit: move |id: String| {
                                         if let Some(handle) = physical_setup {
-                                            handle.submit(PhysicalSetupIntent::CaseTransport(if v == "wired" { HardwareTransport::Wired } else { HardwareTransport::Wireless }));
+                                            handle.submit(PhysicalSetupIntent::CasePcbDesign(id));
                                         }
                                     },
                                 }
-                                if physical_proj.transport == HardwareTransport::Wired {
-                                    Callout { "Use a straight TRRS cable: tip and ring 2 carry crossed TX/RX, sleeve is ground, ring 1 is unused." }
+                                ToggleField {
+                                    label: "Turn PCB over for this half".to_owned(), checked: inst.flipped,
+                                    disabled_reason: physical_proj.busy.then(|| "Updating…".into()),
+                                    on_commit: move |v: bool| {
+                                        if let Some(handle) = physical_setup {
+                                            handle.submit(PhysicalSetupIntent::CaseFlip(v));
+                                        }
+                                    },
                                 }
+                                if inst.has_board_reference { Callout { "Imported routing is a reference. Review it after changing the assembly." } }
                             }
-                            p { "{inst.name} · {inst.board_label} · {inst.role}" }
-                            SelectField::<String> {
-                                label: "PCB design".to_owned(), value: inst.board_id.clone(),
-                                options: physical_proj.case_boards.iter().map(|b| (b.id.clone(), b.name.clone())).collect(),
-                                disabled: physical_proj.busy,
-                                on_commit: move |id: String| {
-                                    if let Some(handle) = physical_setup {
-                                        handle.submit(PhysicalSetupIntent::CasePcbDesign(id));
-                                    }
-                                },
-                            }
-                            ToggleField {
-                                label: "Turn PCB over for this half".to_owned(), checked: inst.flipped,
-                                disabled_reason: physical_proj.busy.then(|| "Updating…".into()),
-                                on_commit: move |v: bool| {
-                                    if let Some(handle) = physical_setup {
-                                        handle.submit(PhysicalSetupIntent::CaseFlip(v));
-                                    }
-                                },
-                            }
-                            if inst.has_board_reference { Callout { "Imported routing is a reference. Review it after changing the assembly." } }
                         }
+                        if let Some(fb) = physical_proj.feedback.clone() { p { class: "od-hint", role: "status", "{fb}" } }
                     }
-                    if let Some(fb) = physical_proj.feedback.clone() { p { role: "status", "{fb}" } }
                 }
                 MechanicalSettings {}
                 if generated && active_display_layer.is_some() {
-                    section { "aria-label": "Part appearance",
-                        h3 { "Display" }
+                    section { class: "od-panel-section", "aria-label": "Part appearance",
+                        boardstudio_web_ui_shared::inspector_primitives::SectionHeading {
+                            title: "Part appearance".to_owned(),
+                        }
                         TextField { id: format!("case-part-colour-{}", dioxus::core::current_scope_id().0), label: "Colour".to_owned(), r#type: InputType::Color, aria_label: "Part colour", value: color,
                             oninput: move |e: FormEvent| if let Some((s, id)) = &adl_c { on_display.call(DisplayRequest { target_scope: s.clone(), id: id.clone(), action: DisplayAction::SetColor(e.value()) }); } }
-                        Button { variant: ButtonVariant::Secondary, button_type: "button",
+                        Button { variant: ButtonVariant::Secondary, button_type: "button", class: "justify-self-start",
                             onclick: move |_| if let Some((s, id)) = &adl_r { on_display.call(DisplayRequest { target_scope: s.clone(), id: id.clone(), action: DisplayAction::ResetColor }); }, "Reset colour" }
                         ToggleField { label: "Visible".to_owned(), checked: visible,
                             on_commit: move |_| if let Some((s, id)) = &adl_v { on_display.call(DisplayRequest { target_scope: s.clone(), id: id.clone(), action: DisplayAction::ToggleVisibility }); } }
@@ -381,6 +404,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Case,
+            panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Case),
             objects: objects_view,
             inspector: inspector_view,
             toolbar: Some(toolbar_view),

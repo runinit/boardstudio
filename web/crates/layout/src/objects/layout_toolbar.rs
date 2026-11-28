@@ -24,6 +24,7 @@ const SHELF_ID: &str = "m1-layout-toolbar-shelf";
 impl LayoutCommandMenu {
     const fn trigger_meta(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Self::Add => ("add", "Add", "m1-layout-add-trigger"),
             Self::Select => ("select", "Select", "m1-layout-select-trigger"),
             Self::Align => ("align", "Align", "m1-layout-align-trigger"),
             Self::Transform => ("transform", "Transform", "m1-layout-transform-trigger"),
@@ -34,6 +35,7 @@ impl LayoutCommandMenu {
 
     fn from_group_id(id: &str) -> Option<Self> {
         match id {
+            "add" => Some(Self::Add),
             "select" => Some(Self::Select),
             "align" => Some(Self::Align),
             "transform" => Some(Self::Transform),
@@ -44,7 +46,7 @@ impl LayoutCommandMenu {
     }
 }
 
-pub(super) fn close_layout_command_menu(mut open_menu: Signal<Option<LayoutCommandMenu>>) {
+pub(crate) fn close_layout_command_menu(mut open_menu: Signal<Option<LayoutCommandMenu>>) {
     if let Some(menu) = *open_menu.peek()
         && let Some(trigger) = dom::get_element_by_id(menu.trigger_meta().2)
     {
@@ -87,6 +89,7 @@ pub struct LayoutToolbarConfig {
     pub on_snap_intent: EventHandler<LayoutSnapIntent>,
     pub has_selection_context: bool,
     pub on_show_relationships: EventHandler<()>,
+    pub add_controls: Option<Element>,
     pub view_controls: Option<Element>,
     pub visible: bool,
 }
@@ -107,6 +110,7 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
         on_snap_intent,
         has_selection_context,
         on_show_relationships,
+        add_controls,
         view_controls,
         visible,
     } = cfg;
@@ -119,8 +123,10 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
     use LayoutCommandMenu as Menu;
     let active = if visible { open_menu() } else { None };
     let settings = snap_settings();
+    let include_add = add_controls.is_some();
     let include_view = view_controls.is_some();
     let contents = match active {
+        Some(Menu::Add) => add_controls.unwrap_or_else(|| rsx! {}),
         Some(Menu::Select) => scope_choices(selection_kind, on_selection_kind),
         Some(Menu::Align) => rsx! {
             LayoutAlignToolbar { align, open_menu, show_relationships, has_selection_context, on_show_relationships }
@@ -134,17 +140,14 @@ pub fn use_layout_toolbar_parts(cfg: LayoutToolbarConfig) -> LayoutToolbarParts 
         Some(Menu::View) => view_controls.unwrap_or_else(|| rsx! {}),
         None => rsx! {},
     };
-    let groups: &[Menu] = if include_view {
-        &[
-            Menu::Select,
-            Menu::Align,
-            Menu::Transform,
-            Menu::Snap,
-            Menu::View,
-        ]
-    } else {
-        &[Menu::Select, Menu::Align, Menu::Transform, Menu::Snap]
-    };
+    let mut groups: Vec<Menu> = Vec::with_capacity(6);
+    if include_add {
+        groups.push(Menu::Add);
+    }
+    groups.extend([Menu::Select, Menu::Align, Menu::Transform, Menu::Snap]);
+    if include_view {
+        groups.push(Menu::View);
+    }
     let toolbar_groups = groups
         .iter()
         .map(|&group| {
@@ -201,6 +204,7 @@ pub fn LayoutCommandPill(
     on_snap_intent: EventHandler<LayoutSnapIntent>,
     has_selection_context: bool,
     on_show_relationships: EventHandler<()>,
+    #[props(default)] add_controls: Option<Element>,
     #[props(default)] view_controls: Option<Element>,
     #[props(default = true)] visible: bool,
 ) -> Element {
@@ -217,6 +221,7 @@ pub fn LayoutCommandPill(
         on_snap_intent,
         has_selection_context,
         on_show_relationships,
+        add_controls,
         view_controls,
         visible,
     });

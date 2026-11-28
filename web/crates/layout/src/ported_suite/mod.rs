@@ -14,7 +14,7 @@ mod chrome_readout_tests;
 mod escape_tests;
 mod field_preview_tests;
 mod finding_return_tests;
-mod key_selection_actions_tests;
+pub(crate) mod key_selection_actions_tests;
 mod layers_tests;
 mod position_tests;
 

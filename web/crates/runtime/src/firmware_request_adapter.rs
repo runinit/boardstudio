@@ -81,30 +81,7 @@ fn build_request(
             })
         })
         .collect::<Vec<_>>();
-    let auxiliary = plan
-        .peripherals
-        .iter()
-        .flat_map(|peripheral| {
-            peripheral
-                .gpio_terminals
-                .iter()
-                .filter(move |(terminal, function)| {
-                    matches!(peripheral.kind.as_str(), "encoder" | "press")
-                        && (function.ends_with("/encoder-push")
-                            || function.ends_with("/input-push")
-                            || terminal == "S1")
-                })
-                .map(move |(_, function)| {
-                    (
-                        peripheral
-                            .press_key_id
-                            .clone()
-                            .unwrap_or_else(|| format!("{}/push", peripheral.part_id)),
-                        function,
-                    )
-                })
-        })
-        .collect::<Vec<_>>();
+    let auxiliary = auxiliary_keys(plan);
     let auxiliary_pins = auxiliary
         .iter()
         .map(|(_, function)| {
@@ -131,16 +108,7 @@ fn build_request(
             column: index,
         });
     }
-    let configured_bindings = document
-        .hardware
-        .as_ref()
-        .and_then(|hardware| {
-            hardware
-                .boards
-                .iter()
-                .find(|board| Some(board.board_id.as_str()) == plan.board_id.as_deref())
-        })
-        .map(|board| &board.key_bindings);
+    let configured_bindings = legacy_bindings(document, plan);
     let all_peripherals = plan
         .peripherals
         .iter()
@@ -401,6 +369,75 @@ fn legacy_plan(plan: &ElectricalPlan, profiled: bool) -> Cow<'_, ElectricalPlan>
     Cow::Owned(legacy)
 }
 
+/// Preview the selected board's portion of a ZMK layer in firmware scan order.
+pub fn zmk_board_layer_preview(
+    document: &ProjectDoc,
+    plan: &ElectricalPlan,
+    layer_index: usize,
+) -> Result<String, String> {
+    let auxiliary = auxiliary_keys(plan);
+    let keys = plan
+        .assignments
+        .iter()
+        .map(|assignment| assignment.key_id.clone())
+        .chain(auxiliary.iter().map(|(id, _)| id.clone()))
+        .collect::<Vec<_>>();
+    if keys.is_empty() {
+        return Err("No keys are available in the current board’s firmware matrix.".into());
+    }
+    let legacy = keys_for_bindings(
+        &plan.assignments,
+        &auxiliary,
+        legacy_bindings(document, plan),
+    );
+    let map = document
+        .keymap
+        .as_ref()
+        .map_or_else(|| Cow::Owned(Default::default()), Cow::Borrowed);
+    boardstudio_model::keymap::zmk_layer_preview(&map, &keys, &legacy, layer_index)
+}
+
+fn auxiliary_keys(plan: &ElectricalPlan) -> Vec<(String, &String)> {
+    plan.peripherals
+        .iter()
+        .flat_map(|peripheral| {
+            peripheral
+                .gpio_terminals
+                .iter()
+                .filter(move |(terminal, function)| {
+                    matches!(peripheral.kind.as_str(), "encoder" | "press")
+                        && (function.ends_with("/encoder-push")
+                            || function.ends_with("/input-push")
+                            || terminal == "S1")
+                })
+                .map(move |(_, function)| {
+                    (
+                        peripheral
+                            .press_key_id
+                            .clone()
+                            .unwrap_or_else(|| format!("{}/push", peripheral.part_id)),
+                        function,
+                    )
+                })
+        })
+        .collect()
+}
+
+fn legacy_bindings<'a>(
+    document: &'a ProjectDoc,
+    plan: &ElectricalPlan,
+) -> Option<&'a BTreeMap<String, String>> {
+    document
+        .hardware
+        .as_ref()
+        .and_then(|hardware| {
+            hardware
+                .boards
+                .iter()
+                .find(|board| Some(board.board_id.as_str()) == plan.board_id.as_deref())
+        })
+        .map(|board| &board.key_bindings)
+}
 fn keys_for_bindings(
     assignments: &[boardstudio_core_mechanical::electrical::ElectricalAssignment],
     auxiliary: &[(String, &String)],

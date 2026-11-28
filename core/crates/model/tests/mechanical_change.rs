@@ -25,6 +25,8 @@ fn a_mechanical_edit_round_trips_through_its_wire_shape() {
     assert_eq!(parsed, edit);
 }
 
+// EditOperation has serde support only at the wire boundary.
+#[cfg(feature = "wire-json")]
 #[test]
 fn a_mechanical_edit_serializes_inside_an_edit_operation() {
     let operation = boardstudio_model::model::EditOperation::ApplyMechanicalEdit {

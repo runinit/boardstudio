@@ -133,7 +133,7 @@ fn cross_matrix_document() -> ProjectDoc {
     document
 }
 
-fn open_cross_matrix_selection() -> Rc<Runtime> {
+pub(crate) fn open_cross_matrix_selection() -> Rc<Runtime> {
     let runtime = open_runtime(cross_matrix_document());
     runtime
         .select_parts(

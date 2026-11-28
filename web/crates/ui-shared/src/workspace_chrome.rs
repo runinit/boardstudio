@@ -5,7 +5,9 @@
 //! `canvas`, `layers`, `status`, plus optional header/overlay slots).
 use crate::findings_inspector::{FindingNavigator, LayoutFindingsInspector};
 use crate::layer_dock::{LayerDockOutlet, has_docked_layers};
-use crate::panels::{DockLayout, InspectorPanel, ObjectsPanel, WorkspacePanelSettings};
+use crate::panels::{
+    DockLayout, InspectorPanel, ObjectsPanel, PanelSide, WorkspacePanelSettings, WorkspacePanelTabs,
+};
 use boardstudio_web_ui_model::{
     Workspace,
     finding_navigation::{LayoutFindingSource, layout_findings_for_display},
@@ -85,12 +87,15 @@ pub fn WorkspaceChrome(
     #[props(default)] canvas_overlay: Option<Element>,
     #[props(default)] status: Option<Element>,
     #[props(default)] guide: ChromeGuideSlots,
+    #[props(default)] panel_tabs: WorkspacePanelTabs,
 ) -> Element {
     let store = use_app_store();
     let panel_settings = use_context::<WorkspacePanelSettings>();
     let navigator = try_use_context::<FindingNavigator>();
     let runtime = store.runtime();
     let is_export = workspace == Workspace::Export;
+    let objects_slot_meta = panel_tabs.slot_for(PanelSide::Objects);
+    let inspector_slot_meta = panel_tabs.slot_for(PanelSide::Inspector);
     let local_viewport_3d_bridge = crate::viewport_3d::use_viewport_3d_bridge();
     let viewport_3d_bridge = try_use_context::<crate::viewport_3d::Viewport3dControlBridge>()
         .unwrap_or(local_viewport_3d_bridge);
@@ -102,6 +107,8 @@ pub fn WorkspaceChrome(
                 compact_open: store.panels.objects_open,
                 settings: panel_settings.objects,
                 header_action: objects_header_action,
+                heading: Some(objects_slot_meta.label),
+                aria_label: Some(objects_slot_meta.aria_label),
                 div { class: "min-h-0 min-w-0 flex-[1_1_auto] overflow-x-hidden overflow-y-auto",
                     {objects}
                 }
@@ -168,6 +175,8 @@ pub fn WorkspaceChrome(
             InspectorPanel {
                 compact_open: store.panels.inspector_open,
                 settings: panel_settings.inspector,
+                heading: Some(inspector_slot_meta.label),
+                aria_label: Some(inspector_slot_meta.aria_label),
                 {inspector_content}
             }
         })
@@ -308,7 +317,13 @@ pub fn WorkspaceChrome(
             if is_export {
                 {stage}
             } else {
-                DockLayout { objects: objects_panel, inspector: inspector_panel, guide: guide_slot, {stage} }
+                DockLayout {
+                    objects: objects_panel,
+                    inspector: inspector_panel,
+                    guide: guide_slot,
+                    panel_tabs,
+                    {stage}
+                }
             }
         }
     }

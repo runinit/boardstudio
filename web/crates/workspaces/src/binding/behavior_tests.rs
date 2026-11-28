@@ -16,7 +16,7 @@ fn every_behavior_round_trips_through_its_default_binding_and_stored_value() {
     }];
     for (behavior, label) in Behavior::ALL {
         assert!(!label.is_empty());
-        let binding = choose_behavior(behavior, &layers, &macros);
+        let binding = choose_behavior(behavior, &KeyBinding::None, &layers, &macros);
         assert_eq!(Behavior::from_binding(&binding), behavior);
         assert_eq!(Behavior::from_value(behavior.value()), Some(behavior));
     }
@@ -25,7 +25,9 @@ fn every_behavior_round_trips_through_its_default_binding_and_stored_value() {
 
 #[test]
 fn layer_behaviors_target_the_first_non_base_layer_and_fall_back_gracefully() {
-    let target = |layers: &[BindingLayerChoice]| choose_behavior(Behavior::ToLayer, layers, &[]);
+    let target = |layers: &[BindingLayerChoice]| {
+        choose_behavior(Behavior::ToLayer, &KeyBinding::None, layers, &[])
+    };
     assert_eq!(
         target(&[layer("base"), layer("nav")]),
         KeyBinding::ToLayer {
@@ -45,7 +47,7 @@ fn layer_behaviors_target_the_first_non_base_layer_and_fall_back_gracefully() {
         }
     );
     assert_eq!(
-        choose_behavior(Behavior::Macro, &[], &[]),
+        choose_behavior(Behavior::Macro, &KeyBinding::None, &[], &[]),
         KeyBinding::Macro {
             macro_id: String::new()
         }
@@ -113,4 +115,31 @@ fn editing_a_keycode_or_layer_keeps_the_rest_of_the_binding() {
     }
     assert!(with_keycode(&KeyBinding::Transparent, "Z".into()).is_none());
     assert!(with_layer_id(&KeyBinding::None, "b".into()).is_none());
+}
+
+#[test]
+fn switching_tap_behaviors_preserves_the_current_keycode() {
+    let keypress = KeyBinding::KeyPress {
+        keycode: "ESCAPE".into(),
+    };
+    let mod_tap = choose_behavior(Behavior::ModTap, &keypress, &[], &[]);
+    assert_eq!(
+        mod_tap,
+        KeyBinding::ModTap {
+            hold: "LSHIFT".into(),
+            tap: "ESCAPE".into()
+        }
+    );
+    let layer_tap = choose_behavior(Behavior::LayerTap, &mod_tap, &[], &[]);
+    assert_eq!(
+        layer_tap,
+        KeyBinding::LayerTap {
+            layer_id: "base".into(),
+            tap: "ESCAPE".into()
+        }
+    );
+    assert_eq!(
+        choose_behavior(Behavior::KeyPress, &layer_tap, &[], &[]),
+        keypress
+    );
 }

@@ -10,6 +10,9 @@ use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{
     InspectorSection, NumericField, SelectField, TOUCH_CLS, TextField,
 };
+use boardstudio_web_ui_shared::inspector_primitives::{
+    KeyValueRow, SectionHeading, StatusBadgeTone, SummaryCard,
+};
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::input::InputType;
@@ -48,6 +51,8 @@ pub enum PartInputIntent {
 pub struct PartSectionProps {
     pub source: PcbWiringSource,
     pub editable: bool,
+    #[props(default)]
+    pub on_clear: Option<EventHandler<()>>,
 }
 
 #[component]
@@ -277,64 +282,65 @@ pub fn PartSection(props: PartSectionProps) -> Element {
         }
     };
     let editable = props.editable;
+    let on_clear = props.on_clear;
     rsx! {
-        section { class: "{super::WIRING_SECTION_CLS}",
-            p { class: "!mt-0 !mb-3 !text-[11px]", "{board.name} / PCB" }
-            h2 { "{part.reference} · {definition.name}" }
-            PartInputSection { source: props.source.clone(), editable, failure: for_part(&input_failure), on_edit: on_input_edit }
-            div { class: "{WIRING_CARD_CLS}", InspectorSection { default_open: false, title: "Board details",
-                ul {
-                    li { span { "Board thickness" } strong { "{board.thickness:.2} mm" } }
-                    li { span { "Placed parts" } strong { "{board.part_ids.len()}" } }
-                    li { span { "Net assignments" } strong { "{assigned_pins}" } }
-                }
-            } }
-            div { class: "{WIRING_CARD_CLS}",
-                h3 { "Connections" }
-                if connections.is_empty() {
-                    p { class: "text-muted-foreground", "This part has no assignable terminals or pads." }
-                } else {
-                    for (label, pad_ids, selected, standalone) in connections.iter().filter(|row| !row.3 || standalone_pads_allowed) {
-                        {
-                            let request = net_request.clone();
-                            let pad_ids = pad_ids.clone();
-                            let options = std::iter::once((String::new(), "Unmapped".into()))
-                                .chain(nets.iter().map(|net| (net.id.clone(), net.name.clone()))).collect::<Vec<_>>();
-                            let _ = standalone;
-                            rsx! {
-                                SelectField::<String> { key: "{label}",
-                                    label: label.clone(), aria_label: format!("Net for {label}"),
-                                    value: selected.clone().unwrap_or_default(), disabled: !editable,
-                                    on_commit: move |value: String| {
-                                        on_net_edit.call(request(PartNetEditAction::AssignPads {
-                                            pad_ids: pad_ids.clone(),
-                                            net_id: (!value.is_empty()).then_some(value),
-                                        }));
-                                    },
-                                    options,
+        section { class: "od-panel-section", aria_label: "Selected peripheral",
+            SectionHeading {
+                title: "Selected peripheral".to_owned(),
+                badge: "Selected".to_owned(),
+                badge_tone: StatusBadgeTone::Ready,
+            }
+            SummaryCard {
+                title: format!("{} · {}", part.reference, definition.name),
+                subtitle: format!("{assigned_pins} net pins assigned on {}", board.name),
+                class: "mb-0".to_owned(),
+                PartInputSection { source: props.source.clone(), editable, failure: for_part(&input_failure), on_edit: on_input_edit }
+                div { class: "mt-2 grid gap-2",
+                    if connections.is_empty() {
+                        p { class: "od-hint", "This part has no assignable terminals or pads." }
+                    } else {
+                        for (label, pad_ids, selected, standalone) in connections.iter().filter(|row| !row.3 || standalone_pads_allowed) {
+                            {
+                                let request = net_request.clone();
+                                let pad_ids = pad_ids.clone();
+                                let options = std::iter::once((String::new(), "Unmapped".into()))
+                                    .chain(nets.iter().map(|net| (net.id.clone(), net.name.clone()))).collect::<Vec<_>>();
+                                let _ = standalone;
+                                rsx! {
+                                    SelectField::<String> { key: "{label}",
+                                        label: label.clone(), aria_label: format!("Net for {label}"),
+                                        value: selected.clone().unwrap_or_default(), disabled: !editable,
+                                        on_commit: move |value: String| {
+                                            on_net_edit.call(request(PartNetEditAction::AssignPads {
+                                                pad_ids: pad_ids.clone(),
+                                                net_id: (!value.is_empty()).then_some(value),
+                                            }));
+                                        },
+                                        options,
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            }
-            form { class: "grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2.5 gap-y-[3px] py-2 border-b border-border text-xs [&_strong]:[overflow-wrap:anywhere] [&_small]:col-span-full [&_small]:text-muted-foreground !items-center !gap-2 mt-2.5", onsubmit: add_net,
-                TextField { id: "pcb-new-net".to_owned(), label: "New net name", r#type: InputType::Text,
-                    placeholder: Some("New net name".into()), value: new_net_name(), disabled: !editable,
-                    oninput: move |event: FormEvent| new_net_name.set(event.value()),
-                }
-                Button { button_type: "submit", variant: ButtonVariant::Secondary, class: TOUCH_CLS,
-                    disabled: !editable || new_net_name().trim().is_empty() || create_pending(), "Add net" }
-            }
-            div { class: "{WIRING_CARD_CLS}", InspectorSection { default_open: false, title: format!("Electrical nets ({})", nets.len()),
-                ul {
-                    for net in &nets {
-                        li { key: "{net.id}", span { "{net.name}" }
-                            small { "{net.pins.iter().filter(|pin| board.part_ids.contains(&pin.part_id)).count()} pins" } }
+                    form { class: "grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 pt-1", onsubmit: add_net,
+                        TextField { id: "pcb-new-net".to_owned(), label: "New net name", r#type: InputType::Text,
+                            placeholder: Some("New net name".into()), value: new_net_name(), disabled: !editable,
+                            oninput: move |event: FormEvent| new_net_name.set(event.value()),
+                        }
+                        Button { button_type: "submit", variant: ButtonVariant::Secondary, class: TOUCH_CLS,
+                            disabled: !editable || new_net_name().trim().is_empty() || create_pending(), "Add net" }
                     }
-                    if nets.is_empty() { li { "No nets are assigned to this board." } }
+                    if let Some(on_clear) = on_clear {
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            button_type: "button",
+                            class: "justify-self-start",
+                            onclick: move |_| on_clear.call(()),
+                            "Clear selection"
+                        }
+                    }
                 }
-            } }
+            }
             if let Some(failure) = for_part(&net_failure) {
                 Alert { variant: AlertVariant::Destructive, "{failure}" }
             }
@@ -557,28 +563,52 @@ pub fn switch_section(source: &PcbWiringSource, on_edit_board_wiring: EventHandl
     else {
         return rsx! {};
     };
+    let terminal_nets: Vec<_> = definition
+        .terminals
+        .iter()
+        .map(|(name, pad_ids)| {
+            let net = document.nets.iter().find(|net| {
+                net_on_board(net, board)
+                    && net
+                        .pins
+                        .iter()
+                        .any(|pin| pin.part_id == part.id && pad_ids.contains(&pin.pad_id))
+            });
+            (name, net)
+        })
+        .collect();
+    let all_mapped =
+        !terminal_nets.is_empty() && terminal_nets.iter().all(|(_, net)| net.is_some());
     rsx! {
-        section { class: "{super::WIRING_SECTION_CLS}",
-            p { class: "!mt-0 !mb-3 !text-[11px]", "{board.name} / PCB" }
-            h2 { "{part.reference} · {definition.name}" }
-            p { "Switch wiring is inherited from its key assembly." }
-            div { class: "{WIRING_CARD_CLS}",
-                h3 { "Named terminals" }
-                if definition.terminals.is_empty() {
-                    p { class: "text-muted-foreground", "This switch has no named terminals." }
-                } else {
-                    ul {
-                        for (name, pad_ids) in &definition.terminals {
-                            li { key: "{name}",
-                                strong { "{name}" }
-                                span { " → " }
-                                span { "{document.nets.iter().find(|net| net_on_board(net, board) && net.pins.iter().any(|pin| pin.part_id == part.id && pad_ids.contains(&pin.pad_id))).map_or(\"Unmapped\", |net| net.name.as_str())}" }
+        section { class: "od-panel-section", aria_label: "Selected switch",
+            SectionHeading {
+                title: "Selected key".to_owned(),
+                badge: if all_mapped { "Auto-mapped".to_owned() } else { "Unmapped pins".to_owned() },
+                badge_tone: if all_mapped { StatusBadgeTone::Ready } else { StatusBadgeTone::Warn },
+            }
+            SummaryCard {
+                title: format!("{} · {}", part.reference, definition.name),
+                subtitle: "Switch wiring is inherited automatically from its key matrix.".to_owned(),
+                class: "mb-0".to_owned(),
+                if !terminal_nets.is_empty() {
+                    div { class: "mt-1 grid",
+                        for (name, net) in terminal_nets {
+                            KeyValueRow {
+                                key: "{name}",
+                                label: name.clone(),
+                                value: net.map_or_else(|| "Unmapped".to_owned(), |net| net.name.clone()),
                             }
                         }
                     }
                 }
+                Button {
+                    variant: ButtonVariant::Secondary,
+                    button_type: "button",
+                    class: "mt-2 justify-self-start",
+                    onclick: move |_| on_edit_board_wiring.call(()),
+                    "Clear selection"
+                }
             }
-            Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: move |_| on_edit_board_wiring.call(()), "Edit board wiring" }
         }
     }
 }

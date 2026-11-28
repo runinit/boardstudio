@@ -19,12 +19,13 @@ use boardstudio_web_ui_model::{
     state::{Assembly3dMode, LayoutOwnerIdentity},
     tree::accepted_board_contours,
     use_app_store,
+    wiring::PcbWiringResolution,
 };
 use boardstudio_web_ui_shared::{
     canvas_surface::{
         CanvasGestureHost, WorkspaceCanvasInput, svg_canvas_viewport, use_workspace_canvas,
     },
-    panels::WorkspacePanelSettings,
+    panels::{WorkspacePanelSettings, WorkspacePanelTabs},
     pcb_wiring::SharedPcbWiring,
     stage_toolbar::{
         StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_view_shelf,
@@ -224,7 +225,9 @@ fn KeymapWorkspaceBody(
     let active_group = toolbar_state.active();
     let active_layer_id = layer_id();
     let inspect_open = store.panels.inspector_open;
+    let objects_open = store.panels.objects_open;
     let inspector_settings = panel_settings.inspector;
+    let objects_settings = panel_settings.objects;
     let toolbar_shelf_content = match active_group {
         Some("layer") => {
             if let Some(view) = view.as_ref() {
@@ -255,10 +258,10 @@ fn KeymapWorkspaceBody(
         }
         Some("tools") => rsx! {
             div { class: "layout-toolbar-controls", role: "group", aria_label: "Keymap tools",
-                for (name, selector) in [
-                    ("Assign", "[aria-label='Keymap editors'] [aria-label='Keys']"),
-                    ("Macros", "[aria-label='Keymap editors'] [aria-label='Macros']"),
-                    ("Encoders", "[aria-label='Keymap editors'] [aria-label='Encoders']"),
+                for (name, selector, is_layers) in [
+                    ("Assign", "[aria-label='Selected binding'] :is(button, input, [data-slot='select-trigger']), [aria-label='Selected binding']", false),
+                    ("Encoders", "[aria-label='Encoder bindings'] :is(button, [data-slot='select-trigger'], summary), [aria-label='Encoder bindings']", false),
+                    ("Macros", "[aria-label='Macros & encoders'] [aria-label='Add macro']", true),
                 ] {
                     button {
                         key: "{name}",
@@ -266,7 +269,11 @@ fn KeymapWorkspaceBody(
                         class: "layout-toolbar-control",
                         aria_label: name,
                         onclick: move |_| {
-                            jump_to_inspector_selector(store, workspace, inspect_open, inspector_settings, selector, true);
+                            if is_layers {
+                                jump_to_inspector_selector(store, workspace, objects_open, objects_settings, selector, false);
+                            } else {
+                                jump_to_inspector_selector(store, workspace, inspect_open, inspector_settings, selector, false);
+                            }
                         },
                         "{name}"
                     }
@@ -303,11 +310,20 @@ fn KeymapWorkspaceBody(
             .encoder_projection
             .as_ref()
             .is_some_and(|projection| !projection.rows.is_empty());
+    let macros_list = macro_actions.macros.clone();
+    let encoder_projection_for_layers = binding_actions.encoder_projection.clone();
+    let macros_editor = rsx! {
+        MacroEditor {
+            macros: macro_actions.macros,
+            enabled: macro_actions.enabled,
+            error: macro_actions.error,
+            on_action: macro_actions.on_action,
+        }
+    };
     let objects_view = rsx! {
         if let Some(view) = view.clone() {
             KeymapNavigation {
                 view,
-                scope: render_scope,
                 active_layer_id: layer_id(),
                 selected_key_id: selected_key_id.clone(),
                 layer_operations_enabled: layer_actions.enabled,
@@ -315,14 +331,44 @@ fn KeymapWorkspaceBody(
                 on_layer_operation: layer_actions.on_operation,
                 on_layer,
                 on_select_key,
+                macros: macros_list,
+                encoder_projection: encoder_projection_for_layers,
+                macros_editor,
             }
         } else {
-            p { role: "status", "Layers are unavailable for the current board." }
+            p { class: "od-hint p-3.5", role: "status", "Layers are unavailable for the current board." }
         }
     };
     let inspector_view = if let Some(view) = view.clone() {
         let ba = binding_actions;
-        let ma = macro_actions;
+        let layer_index = view
+            .layers
+            .iter()
+            .position(|layer| layer.id.as_ref() == active_layer_id)
+            .unwrap_or(0);
+        let active_layer_name = view
+            .layers
+            .get(layer_index)
+            .map_or_else(|| "Base".to_owned(), |layer| layer.name.to_string());
+        let selected_key_label = ba.projection.as_ref().map(|proj| proj.key_label.clone());
+        let zmk_snippet = match wiring.current_resolution(&runtime, true) {
+            PcbWiringResolution::Current { identity, plan, .. }
+                if identity.token == snapshot.token
+                    && identity.scope.board_id == render_scope.board_id =>
+            {
+                boardstudio_web_runtime::firmware_request_adapter::zmk_board_layer_preview(
+                    &snapshot.document,
+                    &plan,
+                    layer_index,
+                )
+            }
+            PcbWiringResolution::Failed { message, .. } => Err(message),
+            _ => Err("Waiting for the current board’s firmware matrix order.".into()),
+        };
+        let encoder_count = ba
+            .encoder_projection
+            .as_ref()
+            .map_or(0, |proj| proj.rows.len());
         let keys_editor = if let (Some(proj), Some(key_id)) =
             (ba.projection.as_ref(), selected_key_id.as_ref())
         {
@@ -342,28 +388,28 @@ fn KeymapWorkspaceBody(
             rsx! {}
         };
         let encoders_editor = ba.encoder_projection.as_ref().map_or_else(
-            || rsx! {},
+            || rsx! { p { class: "od-hint", "No rotary encoders on this board." } },
             |proj| rsx! { EncoderEditor { projection: proj.clone(), enabled: ba.enabled, on_commit: ba.on_commit } },
         );
-        let macros_editor = rsx! {
-            MacroEditor { macros: ma.macros, enabled: ma.enabled, error: ma.error, on_action: ma.on_action }
-        };
         rsx! {
             KeymapPanel {
                 view,
+                active_layer_name,
                 selected_key_id,
+                selected_key_label,
+                zmk_snippet,
+                encoder_count,
                 on_export,
                 firmware_export_enabled,
                 binding_error: ba.error,
                 keys_editor,
-                macros_editor,
                 encoders_editor,
             }
         }
     } else {
         rsx! {
-            section { class: "flex flex-1 flex-col min-w-0 min-h-0 overflow-auto px-6 py-2 text-foreground bg-card", "aria-label": "Keymap",
-                p { class: "my-2 text-base text-muted-foreground", role: "status", "Keymap is unavailable for the current board." }
+            div { class: "od-panel-stack",
+                p { class: "od-hint", role: "status", "Keymap is unavailable for the current board." }
             }
         }
     };
@@ -409,6 +455,7 @@ fn KeymapWorkspaceBody(
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Keymap,
+            panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Keymap),
             objects: Some(objects_view),
             inspector: Some(inspector_view),
             toolbar: Some(toolbar),

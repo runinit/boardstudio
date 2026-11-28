@@ -1,5 +1,5 @@
 //! Layout Inspector controls and synchronous commit path for accepted keycap size.
-use super::{ScopedTreeContext, TreeContext};
+use super::ScopedTreeContext;
 use crate::runtime::Runtime;
 use boardstudio_application::{Durability, Lifecycle};
 use boardstudio_model::model::Vec2;
@@ -8,7 +8,9 @@ use boardstudio_web_layout_core::keycap_size_logic::{
     overlap_references, placements, quarter, resize_resolver_for, selected_keycap_ids,
 };
 use boardstudio_web_ui_model::Workspace;
-use boardstudio_web_ui_shared::inspector_fields::{SelectField, ToggleField};
+use boardstudio_web_ui_shared::inspector_fields::NumericField;
+use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, SectionHeading};
+use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};
 use boardstudio_web_ui_shared::ui::field::FieldError;
 use dioxus::prelude::*;
@@ -151,19 +153,6 @@ fn project(
     }
     let model = runtime.model();
     let scope = runtime.scope()?;
-    let selected = selected?;
-    if scope != selected.scope {
-        return None;
-    }
-    if !matches!(
-        selected.context,
-        TreeContext::Matrix { .. }
-            | TreeContext::Row { .. }
-            | TreeContext::Column { .. }
-            | TreeContext::Key { .. }
-    ) {
-        return None;
-    }
     let snapshot = model.accepted.as_ref()?;
     if snapshot.session_epoch != scope.session_epoch
         || snapshot.document.id != scope.document_id
@@ -172,7 +161,10 @@ fn project(
     {
         return None;
     }
-    if !crate::selection::context_is_current(&model, &scope, &selected.context) {
+    if selected.is_some_and(|selected| {
+        scope != selected.scope
+            || !crate::selection::context_is_current(&model, &scope, &selected.context)
+    }) {
         return None;
     }
     let placement_list = placements(
@@ -241,13 +233,10 @@ fn project(
 
 #[component]
 pub fn KeySizeControls(state: KeySizeState) -> Element {
-    let on_size_commit = {
+    let on_preset_select = {
         let projection = state.projection.clone();
         let on_resize = state.on_resize;
-        use_callback(move |choice: String| {
-            let Ok(size) = choice.parse::<f64>() else {
-                return;
-            };
+        use_callback(move |size: f64| {
             let Some(projection) = projection.as_ref() else {
                 return;
             };
@@ -259,19 +248,50 @@ pub fn KeySizeControls(state: KeySizeState) -> Element {
             on_resize.call((next, None));
         })
     };
-    let on_rotate_commit = {
+    let on_width_commit = {
         let projection = state.projection.clone();
         let on_resize = state.on_resize;
-        use_callback(move |checked: bool| {
+        use_callback(move |next_x: f64| {
             let Some(projection) = projection.as_ref() else {
                 return;
             };
-            let long = projection.units.x.max(projection.units.y);
-            let short = projection.units.x.min(projection.units.y);
-            let next = if checked {
-                Vec2 { x: short, y: long }
-            } else {
-                Vec2 { x: long, y: short }
+            let clamped = quarter(next_x).clamp(0.5, 10.0);
+            on_resize.call((
+                Vec2 {
+                    x: clamped,
+                    y: projection.units.y,
+                },
+                Some(ResizeAxis::X),
+            ));
+        })
+    };
+    let on_height_commit = {
+        let projection = state.projection.clone();
+        let on_resize = state.on_resize;
+        use_callback(move |next_y: f64| {
+            let Some(projection) = projection.as_ref() else {
+                return;
+            };
+            let clamped = quarter(next_y).clamp(0.5, 10.0);
+            on_resize.call((
+                Vec2 {
+                    x: projection.units.x,
+                    y: clamped,
+                },
+                Some(ResizeAxis::Y),
+            ));
+        })
+    };
+    let on_swap_wh = {
+        let projection = state.projection.clone();
+        let on_resize = state.on_resize;
+        use_callback(move |()| {
+            let Some(projection) = projection.as_ref() else {
+                return;
+            };
+            let next = Vec2 {
+                x: projection.units.y,
+                y: projection.units.x,
             };
             on_resize.call((next, None));
         })
@@ -289,84 +309,96 @@ pub fn KeySizeControls(state: KeySizeState) -> Element {
         let references = overlap_references[..shown].join(", ");
         let remaining = overlap_references.len().saturating_sub(8);
         if remaining > 0 {
-            format!("Keycaps overlap: {references} and {remaining} more. Adjust their rows or columns to clear the overlap.")
+            format!(
+                "Keycaps overlap: {references} and {remaining} more. Adjust their rows or columns to clear the overlap."
+            )
         } else {
-            format!("Keycaps overlap: {references}. Adjust their rows or columns to clear the overlap.")
+            format!(
+                "Keycaps overlap: {references}. Adjust their rows or columns to clear the overlap."
+            )
         }
     });
-    let value_label = if mixed {
+    let value_badge = if mixed {
         "Mixed".to_owned()
     } else {
         format!("{}u × {}u", units.x, units.y)
     };
-    let custom = mixed || units.x.min(units.y) != 1.0;
-    let selected_size = if custom {
-        "custom".to_owned()
+    let active_preset = if !mixed && units.x.min(units.y) == 1.0 {
+        units.x.max(units.y)
     } else {
-        units.x.max(units.y).to_string()
+        0.0
     };
-    let mut options = Vec::new();
-    if custom {
-        options.push(("custom".to_owned(), value_label.clone()));
-    }
-    for step in 4..=28 {
-        let size = f64::from(step) / 4.0;
-        options.push((size.to_string(), format!("{size}u")));
-    }
-    let scale = 80.0 / units.y.max(units.x / 2.0).max(1.0);
-    let width = units.x * scale;
-    let height = units.y * scale;
+    let preset_options: Vec<(f64, String)> = vec![
+        (1.0, "1u".to_owned()),
+        (1.25, "1.25u".to_owned()),
+        (1.5, "1.5u".to_owned()),
+        (1.75, "1.75u".to_owned()),
+        (2.0, "2u".to_owned()),
+        (2.25, "2.25u".to_owned()),
+        (2.75, "2.75u".to_owned()),
+        (6.25, "6.25u".to_owned()),
+        (7.0, "7u".to_owned()),
+    ];
 
     rsx! {
-        section { class: "grid min-w-0 gap-2.5 border-b border-border p-0 text-foreground", aria_label: "Key size",
+        section { class: "od-panel-section", aria_label: "Key size",
             onkeydown: super::stop_space_pan,
-            figure { class: "m-0 mb-3 text-center",
-                svg {
-                    class: "block h-[100px] w-full",
-                    view_box: "0 0 200 120",
-                    role: "img",
-                    "aria-label": "Keycap size {value_label}",
-                    rect {
-                        class: "fill-secondary stroke-primary stroke-[1]",
-                        x: "{100.0 - width / 2.0}",
-                        y: "{60.0 - height / 2.0}",
-                        width: "{width}",
-                        height: "{height}",
-                        rx: "5",
-                    }
-                    rect {
-                        class: "fill-field stroke-border-strong stroke-[1]",
-                        x: "{104.0 - width / 2.0}",
-                        y: "{64.0 - height / 2.0}",
-                        width: "{(width - 8.0).max(1.0)}",
-                        height: "{(height - 8.0).max(1.0)}",
-                        rx: "3",
-                    }
-                }
-                figcaption { output { "{value_label}" } }
-            }
-            SelectField {
-                label: "Size".to_owned(),
-                value: selected_size,
-                options,
-                aria_label: "Key size",
+            SectionHeading { title: "Key size".to_owned(), badge: value_badge }
+            ChoiceRow::<f64> {
+                aria_label: "Size preset".to_owned(),
+                value: active_preset,
+                options: preset_options,
                 disabled: !editable,
-                on_commit: on_size_commit,
+                on_select: on_preset_select,
             }
-            ToggleField {
-                label: "Rotate 90°".to_owned(),
-                checked: !mixed && units.y > units.x,
-                aria_label: "Rotate keycap",
-                disabled_reason: (!editable).then(|| "Placement is unavailable".to_owned()),
-                on_commit: on_rotate_commit,
+            div { class: "od-field-row",
+                NumericField {
+                    label: "Width",
+                    unit: "u",
+                    aria_label: "Key width",
+                    value: units.x,
+                    mixed,
+                    step: Some(0.25),
+                    precision: 2,
+                    disabled_reason: (!editable).then(|| "Placement is unavailable".to_owned()),
+                    on_commit: on_width_commit,
+                }
+                NumericField {
+                    label: "Height",
+                    unit: "u",
+                    aria_label: "Key height",
+                    value: units.y,
+                    mixed,
+                    step: Some(0.25),
+                    precision: 2,
+                    disabled_reason: (!editable).then(|| "Placement is unavailable".to_owned()),
+                    on_commit: on_height_commit,
+                }
+            }
+            Button {
+                variant: ButtonVariant::Secondary,
+                button_type: "button",
+                class: "justify-self-start",
+                disabled: !editable || mixed || (units.x - units.y).abs() < f64::EPSILON,
+                onclick: move |_| on_swap_wh.call(()),
+                svg {
+                    class: "size-[13px] fill-none stroke-current stroke-[1.7] [stroke-linecap:round] [stroke-linejoin:round]",
+                    view_box: "0 0 24 24",
+                    "aria-hidden": "true",
+                    path { d: "m16 3 4 4-4 4" }
+                    path { d: "M20 7H4" }
+                    path { d: "m8 21-4-4 4-4" }
+                    path { d: "M4 17h16" }
+                }
+                "Swap W / H"
             }
             if let Some(error) = state.error.as_deref() {
                 FieldError { "{error}" }
             }
-        }
-        if let Some(warning) = overlap_warning {
-            div { role: "status", class: "-mt-1 mx-4 mb-3 rounded-[4px] border border-warning-dark bg-warning-light px-2.5 py-2 text-[14px] leading-[1.55] text-warning-dark",
-                Callout { variant: CalloutVariant::Warning, "{warning}" }
+            if let Some(warning) = overlap_warning {
+                div { role: "status",
+                    Callout { variant: CalloutVariant::Warning, "{warning}" }
+                }
             }
         }
     }
