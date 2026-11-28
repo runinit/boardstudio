@@ -11,7 +11,7 @@ use std::{
 };
 
 pub struct KeycapsCadPreviewState {
-    pub preview: Option<KeycapsCadPreview>,
+    pub preview: Option<Rc<KeycapsCadPreview>>,
     pub pending: bool,
     pub error: Option<String>,
     pub retry: EventHandler<()>,
@@ -32,9 +32,9 @@ pub fn use_keycaps_cad_preview(
             runtime.cancel_keycaps_cad_preview();
         }
     });
-    let mut preview = use_signal(|| None::<KeycapsCadPreview>);
+    let mut preview = use_signal(|| None::<Rc<KeycapsCadPreview>>);
     let mut pending = use_signal(|| false);
-    let mut error = use_signal(|| None::<String>);
+    let mut error = use_signal(|| None::<(KeycapsPreviewInput, String)>);
     let mut sequence = use_signal(|| 0_u64);
     let mut retry_generation = use_signal(|| 0_u64);
     use_effect(use_reactive((&input, &retry_generation()), {
@@ -56,17 +56,17 @@ pub fn use_keycaps_cad_preview(
             let runtime = runtime.clone();
             let alive = alive.clone();
             spawn(async move {
-                let result = runtime.request_keycaps_cad_preview(input).await;
+                let result = runtime.request_keycaps_cad_preview(input.clone()).await;
                 if !alive.get() || sequence.peek().ne(&next) {
                     return;
                 }
                 pending.set(false);
                 match result {
                     Ok(ready) => {
-                        preview.set(Some(ready));
+                        preview.set(Some(Rc::new(ready)));
                         error.set(None);
                     }
-                    Err(message) => error.set(Some(message)),
+                    Err(message) => error.set(Some((input, message))),
                 }
             });
         }
@@ -74,7 +74,8 @@ pub fn use_keycaps_cad_preview(
     KeycapsCadPreviewState {
         preview: preview(),
         pending: pending(),
-        error: error(),
+        error: error()
+            .and_then(|(failed, message)| (input.as_ref() == Some(&failed)).then_some(message)),
         retry: EventHandler::new(move |_| retry_generation.set(retry_generation() + 1)),
     }
 }

@@ -202,6 +202,34 @@ impl LayoutSourceCapture {
     }
 }
 
+/// Resolve IDs from the displayed module geometry against current board membership.
+pub fn mounted_module_for_pick(
+    document: &ProjectDoc,
+    module_scenes: &[ResolvedModule],
+    board_id: &str,
+    renderer_id: &str,
+) -> Option<String> {
+    let module_id = module_scenes.iter().find_map(|module| {
+        if let Some(body) = renderer_id.strip_prefix(&format!("module:{}:", module.id)) {
+            return ["pcb:", "volume:", "standoff:"]
+                .iter()
+                .any(|kind| body.starts_with(kind))
+                .then_some(module.id.as_str());
+        }
+        let model_index = renderer_id
+            .strip_prefix("module-model/")?
+            .strip_prefix(&format!("{}/", module.id))?
+            .parse::<usize>()
+            .ok()?;
+        module.models.get(model_index).map(|_| module.id.as_str())
+    })?;
+    document
+        .modules
+        .iter()
+        .any(|m| m.id == module_id && m.host_board_id == board_id)
+        .then(|| module_id.to_owned())
+}
+
 impl LayoutPreviewSnapshot {
     pub fn same_live_source(&self, expected: &Self) -> bool {
         self.owner == expected.owner
@@ -232,27 +260,15 @@ impl LayoutPreviewSnapshot {
         source_generation: u64,
         renderer_id: &str,
     ) -> Option<String> {
-        let module_id = self.module_scenes.iter().find_map(|module| {
-            if let Some(body) = renderer_id.strip_prefix(&format!("module:{}:", module.id)) {
-                return ["pcb:", "volume:", "standoff:"]
-                    .iter()
-                    .any(|kind| body.starts_with(kind))
-                    .then_some(module.id.as_str());
-            }
-            let model_index = renderer_id
-                .strip_prefix("module-model/")?
-                .strip_prefix(&format!("{}/", module.id))?
-                .parse::<usize>()
-                .ok()?;
-            module.models.get(model_index).map(|_| module.id.as_str())
-        })?;
-        (self.is_current_for_pick(snapshot, scope, source_generation)
-            && self
-                .resolved_document
-                .modules
-                .iter()
-                .any(|m| m.id == module_id && m.host_board_id == scope.board_id))
-        .then(|| module_id.to_owned())
+        if !self.is_current_for_pick(snapshot, scope, source_generation) {
+            return None;
+        }
+        mounted_module_for_pick(
+            &self.resolved_document,
+            &self.module_scenes,
+            &scope.board_id,
+            renderer_id,
+        )
     }
 
     /// A renderer reference selects only a unique Part on this captured board and

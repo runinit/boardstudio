@@ -627,14 +627,14 @@ fn use_layout_assembly(
         // Mounted-module clicks route only when idle (never hijacking active pick modes).
         if mode.is_none()
             && let Some(reference) = raw_ref.as_deref()
-            && let Some(preview) = runtime.layout_preview()
             && let Some(accepted) = model.accepted.as_ref()
-            && let Some(module_id) = preview.module_for_current_pick(
-                accepted,
-                &preview.owner.scope,
-                preview.owner.source_generation,
-                reference,
-            )
+            && let Some(module_id) =
+                boardstudio_web_runtime::layout_viewer_source::mounted_module_for_pick(
+                    &store.resolved_document_or(accepted),
+                    &accepted.scene.module_scenes,
+                    &scope.board_id,
+                    reference,
+                )
         {
             if let Some(on_pick) = on_mounted_module_pick {
                 on_pick.call(module_id);
@@ -643,9 +643,9 @@ fn use_layout_assembly(
                     &runtime,
                     &adapter,
                     ContextRequest {
-                        scope: preview.owner.scope.clone(),
+                        scope: scope.clone(),
                         context: TreeContext::MountedModule {
-                            board_id: preview.owner.scope.board_id.clone(),
+                            board_id: scope.board_id.clone(),
                             module_id,
                         },
                         mode: SelectionMode::Replace,

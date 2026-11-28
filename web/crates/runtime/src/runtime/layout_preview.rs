@@ -26,6 +26,8 @@ impl Runtime {
             .with_owner(|owner| owner.source_generation)
     }
 
+    /// Rows are published once both board and module delivery have settled,
+    /// including an empty result for a terminal batch failure.
     pub fn layout_model_delivery(
         &self,
         preview: &LayoutPreviewSnapshot,
@@ -74,22 +76,10 @@ impl Runtime {
             && self.previews.layout_preview.owns(owner)
     }
 
-    pub(super) async fn deliver_layout_models(
+    async fn deliver_layout_models(
         self: &Rc<Self>,
         preview: Rc<LayoutPreviewSnapshot>,
-    ) -> Result<(), String> {
-        if !self.layout_source_owner_is_current(&preview.owner) {
-            return Ok(());
-        }
-        if self
-            .previews
-            .layout_model_rows
-            .borrow()
-            .as_ref()
-            .is_some_and(|(owner, _)| owner == &preview.owner)
-        {
-            return Ok(());
-        }
+    ) -> Result<Option<ModelDeliveryRows>, String> {
         let guarded = preview.clone();
         let source_is_current = self.weak_guard(move |runtime| {
             runtime.layout_source_owner_is_current(&guarded.owner)
@@ -121,7 +111,7 @@ impl Runtime {
             )
             .await?;
         if !source_is_current() {
-            return Ok(());
+            return Ok(None);
         }
         if !module_placements.is_empty() {
             let module_results = batch
@@ -129,18 +119,34 @@ impl Runtime {
                 .await;
             match (&mut rows, module_results) {
                 (Some(rows), Some(modules)) => rows.extend(modules),
-                (_, None) => return Ok(()),
+                (_, None) => return Ok(None),
                 (None, Some(modules)) => rows = Some(modules),
             }
         }
-        if let Some(rows) = rows
-            && source_is_current()
-            && self.layout_source_owner_is_current(&preview.owner)
+        Ok(rows)
+    }
+
+    fn settle_layout_models(
+        &self,
+        expected: &LayoutPreviewSnapshot,
+        result: Result<Option<ModelDeliveryRows>, String>,
+    ) {
+        if !self
+            .layout_preview()
+            .is_some_and(|current| current.same_live_source(expected))
         {
-            *self.previews.layout_model_rows.borrow_mut() = Some((preview.owner.clone(), rows));
-            self.notify_dirty(DirtySlices::PREVIEWS);
+            return;
         }
-        Ok(())
+        let (rows, error) = match result {
+            Ok(Some(rows)) => (rows, None),
+            Ok(None) => return,
+            Err(error) => (ModelDeliveryRows::default(), Some(error)),
+        };
+        *self.previews.layout_model_rows.borrow_mut() = Some((expected.owner.clone(), rows));
+        if let Some(error) = error {
+            self.report(format!("Layout model preview failed: {error}"));
+        }
+        self.notify_dirty(DirtySlices::PREVIEWS);
     }
 
     pub async fn prepare_layout_preview(
@@ -207,15 +213,8 @@ impl Runtime {
         if let Some(published) = published {
             let runtime = self.clone();
             self.scheduler.spawn(async move {
-                let weak = Rc::downgrade(&runtime);
-                let reporter = runtime.clone();
-                crate::model_delivery::settle_layout_model_delivery(
-                    published.clone(),
-                    runtime.deliver_layout_models(published),
-                    move || weak.upgrade().and_then(|r| r.layout_preview()),
-                    move |error| reporter.report(format!("Layout model preview failed: {error}")),
-                )
-                .await;
+                let result = runtime.deliver_layout_models(published.clone()).await;
+                runtime.settle_layout_models(&published, result);
             });
         }
         Ok(())
@@ -284,5 +283,90 @@ impl Runtime {
             .borrow_mut()
             .insert(asset.sha256.clone(), bytes.clone());
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        in_process_support::opened_session, new_native_runtime, project_name_test_support::install,
+    };
+
+    #[test]
+    fn model_delivery_handoff_waits_for_module_rows_and_settles_batch_errors() {
+        let runtime = new_native_runtime();
+        let (session, accepted, scope) = opened_session();
+        install(&runtime, session);
+        let slot = &runtime.previews.layout_preview;
+
+        let publish = || {
+            let generation = slot.next_generation("layout source exhausted").unwrap();
+            let capture = LayoutSourceCapture::capture(
+                &accepted,
+                &scope,
+                generation,
+                format!("layout-{generation}"),
+                BTreeMap::new(),
+            )
+            .unwrap();
+            let mut preview = capture
+                .accept_preview(PcbPreview {
+                    revision: accepted.document.revision,
+                    thickness: 1.6,
+                    contours: vec![],
+                    surfaces: vec![],
+                    holes: vec![],
+                    models: vec![],
+                    diagnostics: vec![],
+                })
+                .unwrap();
+            preview.module_scenes.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": "daughter", "definitionId": "daughter", "at": {"x": 0, "y": 0},
+                    "rotation": 0, "midplaneZ": 1, "flipped": false,
+                    "board": [], "volumes": [], "openings": [], "mounts": [], "gates": [],
+                    "models": [{
+                        "assetId": "step", "offset": {"x": 0, "y": 0, "z": 0},
+                        "rotation": {"x": 0, "y": 0, "z": 0}, "scale": {"x": 1, "y": 1, "z": 1}
+                    }]
+                }))
+                .unwrap(),
+            );
+            slot.begin(capture.lease);
+            slot.publish(preview, generation, "retired").unwrap();
+            runtime.layout_preview().unwrap()
+        };
+
+        let preview = publish();
+        assert!(
+            runtime.layout_model_delivery(&preview).is_none(),
+            "empty PCB models do not settle a module-only preview"
+        );
+        runtime.settle_layout_models(
+            &preview,
+            Ok(Some(ModelDeliveryRows {
+                failures: vec![crate::model_delivery::ModelFailure {
+                    reference: "module-model/daughter/0".into(),
+                    reason: "STEP missing".into(),
+                }],
+                ..Default::default()
+            })),
+        );
+        assert_eq!(
+            runtime.layout_model_delivery(&preview).unwrap().failures[0].reference,
+            "module-model/daughter/0"
+        );
+
+        runtime.retire_layout_source(preview.owner.source_generation);
+        let next = publish();
+        runtime.settle_layout_models(&preview, Err("obsolete batch failure".into()));
+        assert!(runtime.layout_model_delivery(&next).is_none());
+        runtime.settle_layout_models(&next, Err("batch failed before publishing".into()));
+        let rows = runtime
+            .layout_model_delivery(&next)
+            .expect("a terminal failure permits canonical handoff");
+        assert!(rows.delivered.is_empty());
+        assert!(runtime.layout_preview_error().is_none());
     }
 }

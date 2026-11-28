@@ -78,6 +78,13 @@ impl RendererPageHost {
         Err("3D renderer is unavailable in this build".into())
     }
 
+    pub fn set_live_preview(
+        &self,
+        _preview: Option<&super::LivePreviewBuffers>,
+    ) -> Result<(), String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
     pub fn orbit(&self, _x: f64, _y: f64) -> Result<(), String> {
         Err("3D renderer is unavailable in this build".into())
     }

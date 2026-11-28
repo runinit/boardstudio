@@ -13,13 +13,21 @@ use crate::viewport_3d::{
     ProceduralLayoutSnapshot, ScopedDisplayChange, ScopedViewerSignal, ViewerFocusRequest,
     ViewerSignalKind, Viewport3D, Viewport3dControlBridge, ViewportSource,
     camera::CameraMorphTween,
-    geometry::procedural_part_for_pick,
+    geometry::{
+        LiveBaseline, LivePreviewResolution, build_live_preview_buffers,
+        is_pose_only_board_compatible, procedural_part_for_pick,
+    },
     sources::{use_keycaps_cad_preview, use_layout_preview_source},
 };
 use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode, SnapshotToken};
-use boardstudio_model::model::FindingMarker;
-use boardstudio_web_runtime::layout_viewer_source::LayoutKeycapPickSource;
-use boardstudio_web_runtime::runtime::Runtime;
+use boardstudio_model::model::{FindingMarker, ProjectDoc, SceneDelta};
+use boardstudio_web_runtime::{
+    layout_viewer_source::{
+        LayoutKeycapPickSource, LayoutPreviewSnapshot, mounted_module_for_pick,
+    },
+    model_delivery::ModelDeliveryRows,
+    runtime::{KeycapsCadPreview, Runtime},
+};
 use boardstudio_web_ui_model::{
     Workspace,
     finding_navigation::{
@@ -32,7 +40,7 @@ use boardstudio_web_ui_model::{
     tree::{TreeContext, context_for_part},
 };
 use dioxus::prelude::*;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[component]
 pub fn FocusedFindingMarker(
@@ -163,6 +171,59 @@ fn resolved_document_for(
     }
 }
 
+#[derive(Clone)]
+pub(super) struct RetainedCanonicalScene {
+    pub(super) preview: Rc<LayoutPreviewSnapshot>,
+    pub(super) model_rows: Option<ModelDeliveryRows>,
+    pub(super) keycaps: Option<Rc<KeycapsCadPreview>>,
+}
+
+thread_local! {
+    // The warm projection cache clears this slot with the parked canvas at scope changes.
+    static WARM_CANONICAL: Rc<RefCell<Option<RetainedCanonicalScene>>> = Rc::default();
+}
+
+pub(super) fn warm_canonical() -> Rc<RefCell<Option<RetainedCanonicalScene>>> {
+    WARM_CANONICAL.with(Clone::clone)
+}
+
+impl RetainedCanonicalScene {
+    fn baseline(&self) -> LiveBaseline<'_> {
+        let preview = &self.preview;
+        LiveBaseline {
+            document: &preview.resolved_document,
+            transforms: &preview.transforms,
+            module_scenes: &preview.module_scenes,
+            contours: &preview.contours,
+            models: &preview.preview.models,
+            model_parts: &preview.model_parts,
+            delivered_parts: super::host::layout_delivered_parts(preview, self.model_rows.as_ref()),
+            board_reference: preview.board_reference.as_ref().filter(|r| r.enabled),
+            keycap_body_ids: self
+                .keycaps
+                .iter()
+                .flat_map(|preview| &preview.bodies)
+                .map(|body| body.id.as_str())
+                .collect(),
+        }
+    }
+}
+
+struct LivePreviewCache {
+    baseline: Rc<LayoutPreviewSnapshot>,
+    target: Arc<SceneDelta>,
+    keycaps_generation: Option<u64>,
+    resolution: LivePreviewResolution,
+}
+
+fn retained_pick_part(document: &ProjectDoc, board_id: &str, reference: &str) -> Option<String> {
+    let id = reference
+        .strip_prefix("keycap:")
+        .or_else(|| reference.strip_prefix("keycap-legend:"))
+        .unwrap_or(reference);
+    procedural_part_for_pick(document, board_id, id)
+}
+
 /// Renderer object IDs that show a selected Part: its housing or delivered model
 /// (Layout names delivered models after their exact Part, so mirrored halves that
 /// share a `reference` highlight independently) and its CAD keycap and legend.
@@ -174,6 +235,7 @@ fn selection_highlight_ids(part_ids: &[String]) -> Vec<String> {
                 id.clone(),
                 format!("keycap:{id}"),
                 format!("keycap-legend:{id}"),
+                format!("{}{id}", super::geometry::PROCEDURAL_KEYCAP_PREFIX),
             ]
         })
         .collect()
@@ -205,81 +267,194 @@ pub fn AssemblyViewer3d(
     let selection = use_context::<SelectionAdapter>();
     let theme = use_context::<ResolvedAppearance>().0;
 
-    let live_display_preview = runtime.model().display_preview;
-    // Hold the canonical request until the 2D <-> 3D morph or active live drag
-    // preview settles so procedural updates animate unblocked in place.
+    let model = runtime.model();
+    let live_display_preview = model.display_preview.as_ref();
     let (canonical_preview, has_request) = use_layout_preview_source(
         runtime.clone(),
         morph_tween.is_some() || live_display_preview.is_some(),
     );
-    // During an active live drag/transform preview (`display_preview`), render
-    // the live procedural scene with real-time part transforms and board contours;
-    // cancelling returns straight to the warm canonical preview.
-    let preview = if live_display_preview.is_some() {
-        None
-    } else {
-        canonical_preview
-    };
     let procedural_cache = use_hook(|| Rc::new(RefCell::new(None::<Rc<ProceduralLayoutSnapshot>>)));
-    let keycaps = use_keycaps_cad_preview(
-        runtime.clone(),
-        keycaps_fit
-            .as_ref()
-            .and_then(KeycapsFitState::current_preview_input),
-    );
-    let keycaps_preview = keycaps.preview.clone();
-    let rendered_keycaps_generation = keycaps_preview.as_ref().map(|preview| preview.generation);
-
-    let model_rows = preview
+    let retained_canonical = use_hook(warm_canonical);
+    let live_cache = use_hook(|| Rc::new(RefCell::new(None::<LivePreviewCache>)));
+    let current = runtime.scope().zip(model.accepted.as_ref());
+    let keycaps_input = keycaps_fit
         .as_ref()
-        .and_then(|preview| runtime.layout_model_delivery(preview));
+        .and_then(KeycapsFitState::current_preview_input)
+        .filter(|input| {
+            current.as_ref().is_some_and(|(scope, accepted)| {
+                input.scope == *scope
+                    && input.token == accepted.token
+                    && input.revision == accepted.document.revision
+            })
+        });
+    let keycaps = use_keycaps_cad_preview(runtime.clone(), keycaps_input.clone());
+    let preview_error = runtime.layout_preview_error();
+    let resolved = current.as_ref().map(|(_, accepted)| {
+        canonical_preview.as_ref().map_or_else(
+            || resolved_document_for(store, accepted),
+            |preview| preview.resolved_document.clone(),
+        )
+    });
+    let mut canonical = None;
+    let mut retained_for = None;
+    let mut live_preview = None;
+
+    if let Some(((scope, accepted), resolved)) = current.as_ref().zip(resolved.as_ref()) {
+        let mut retained = retained_canonical.borrow_mut();
+        if preview_error.is_some()
+            || retained.as_ref().is_some_and(|base| {
+                let preview = &base.preview;
+                &preview.owner.scope != scope
+                    || (preview.owner.snapshot_token != accepted.token
+                        && !is_pose_only_board_compatible(
+                            &preview.resolved_document,
+                            resolved,
+                            &preview.module_scenes,
+                            &accepted.scene.module_scenes,
+                            &scope.board_id,
+                        ))
+            })
+        {
+            retained.take();
+            live_cache.borrow_mut().take();
+        }
+        if let Some(preview) = canonical_preview {
+            let model_rows = runtime.layout_model_delivery(&preview);
+            let keycaps_preview = keycaps.preview.as_ref().filter(|caps| {
+                keycaps_input.as_ref().is_some_and(|input| {
+                    caps.scope == input.scope
+                        && caps.token == input.token
+                        && caps.revision == input.revision
+                        && caps.specs == input.specs
+                })
+            });
+            // A stale fit can have no CAD input while its new snapshot is being
+            // assessed. Keep the retained CAD bodies through that interval.
+            let awaiting_fit = retained.as_ref().is_some_and(|base| base.keycaps.is_some())
+                && keycaps_fit.as_ref().is_some_and(|fit| {
+                    fit.refreshing
+                        || fit.source.scope != *scope
+                        || fit.source.token != accepted.token
+                        || fit.source.revision != accepted.document.revision
+                });
+            let canonical_ready = preview_error.is_none()
+                && model_rows.is_some()
+                && ((keycaps_input.is_none() && !awaiting_fit)
+                    || keycaps_preview.is_some()
+                    || keycaps.error.is_some());
+            // A prepare already in flight may finish during the next drag. Keep
+            // the uploaded scene and its model/keycap rows for the whole gesture.
+            if canonical_ready && live_display_preview.is_none() {
+                *retained = Some(RetainedCanonicalScene {
+                    preview,
+                    model_rows,
+                    keycaps: keycaps_preview.cloned(),
+                });
+                live_cache.borrow_mut().take();
+            }
+        }
+
+        if let Some(base) = retained.as_ref() {
+            let preview = &base.preview;
+            let lease_current = preview.owner.snapshot_token == accepted.token
+                && preview.lease.matches(&preview.owner);
+            if !lease_current {
+                retained_for = Some((scope.clone(), accepted.token, accepted.document.revision));
+            }
+            if !lease_current || live_display_preview.is_some() {
+                let target = live_display_preview.unwrap_or(&accepted.scene);
+                let keycaps_generation = base.keycaps.as_ref().map(|caps| caps.generation);
+                let mut cache = live_cache.borrow_mut();
+                cache.take_if(|entry| {
+                    !Rc::ptr_eq(&entry.baseline, preview)
+                        || !Arc::ptr_eq(&entry.target, target)
+                        || entry.keycaps_generation != keycaps_generation
+                });
+                let frame = cache.get_or_insert_with(|| LivePreviewCache {
+                    baseline: preview.clone(),
+                    target: target.clone(),
+                    keycaps_generation,
+                    resolution: build_live_preview_buffers(
+                        &base.baseline(),
+                        resolved,
+                        target,
+                        &scope.board_id,
+                    ),
+                });
+                match &frame.resolution {
+                    LivePreviewResolution::NoChange => canonical = Some(base.clone()),
+                    LivePreviewResolution::Overrides(buffers) => {
+                        live_preview = Some(buffers.clone());
+                        canonical = Some(base.clone());
+                    }
+                    LivePreviewResolution::FallbackToProcedural => {
+                        if live_display_preview.is_none() {
+                            retained.take();
+                        }
+                    }
+                }
+            } else {
+                canonical = Some(base.clone());
+            }
+        }
+    } else {
+        retained_canonical.borrow_mut().take();
+        live_cache.borrow_mut().take();
+    }
+
+    let (preview, model_rows, keycaps_preview) = canonical.map_or((None, None, None), |base| {
+        (Some(base.preview), base.model_rows, base.keycaps)
+    });
+    let rendered_keycaps_generation = keycaps_preview.as_ref().map(|preview| preview.generation);
     let procedural_fallback = if preview.is_none() {
-        let model = runtime.model();
-        runtime
-            .scope()
-            .zip(model.accepted.as_ref())
-            .and_then(|(scope, accepted)| {
-                let resolved = resolved_document_for(store, accepted);
-                let (scene, transient_preview) = match live_display_preview.as_ref() {
-                    Some(preview_scene) => (preview_scene, true),
-                    None => (&accepted.scene, false),
-                };
+        current
+            .as_ref()
+            .zip(resolved.as_ref())
+            .and_then(|((scope, accepted), resolved)| {
                 cached_procedural_snapshot(
                     &procedural_cache,
-                    scope,
+                    scope.clone(),
                     accepted,
-                    &resolved,
-                    scene,
-                    transient_preview,
+                    resolved,
+                    live_display_preview.unwrap_or(&accepted.scene),
+                    live_display_preview.is_some(),
                 )
             })
     } else {
-        procedural_cache.borrow_mut().take();
         None
     };
+    let source = preview
+        .as_ref()
+        .map(|preview| ViewportSource::Layout(preview.clone(), retained_for.clone()))
+        .or_else(|| {
+            procedural_fallback
+                .clone()
+                .map(ViewportSource::ProceduralLayout)
+        });
+    let retained = retained_for.is_some() && preview.is_some();
     let mut display = use_signal(CaseDisplay::default);
     let on_signal = {
         let runtime = runtime.clone();
         let selection = selection.clone();
         let preview = preview.clone();
         let procedural_fallback = procedural_fallback.clone();
+        let source = source.clone();
+        let keycaps_preview = keycaps_preview.clone();
         move |event: ScopedViewerSignal| {
-            if !event.is_current() {
+            if !event.is_current()
+                || !source
+                    .as_ref()
+                    .is_some_and(|source| source.is_current(&runtime))
+            {
                 return;
             }
             if let Some(preview) = preview.as_ref() {
-                let Some(current) = runtime.layout_preview() else {
-                    return;
-                };
-                if current.owner != preview.owner
-                    || !Rc::ptr_eq(&current.lease, &preview.lease)
-                    || !owner_is_current(
-                        &preview.owner.scope,
-                        preview.owner.snapshot_token,
-                        &event.identity.scope,
-                        event.identity.snapshot_token,
-                    )
-                {
+                if !owner_is_current(
+                    &preview.owner.scope,
+                    preview.owner.snapshot_token,
+                    &event.identity.scope,
+                    event.identity.snapshot_token,
+                ) {
                     return;
                 }
             } else if let Some(procedural) = procedural_fallback.as_ref() {
@@ -298,6 +473,10 @@ pub fn AssemblyViewer3d(
             let resolve_part_id = |accepted: &boardstudio_application::AcceptedSnapshot,
                                    reference: &str|
              -> Option<String> {
+                if retained {
+                    let resolved = resolved_document_for(store, accepted);
+                    return retained_pick_part(&resolved, &event_scope.board_id, reference);
+                }
                 let Some(preview) = preview.as_ref() else {
                     let resolved = procedural_fallback.as_ref().map_or_else(
                         || resolved_document_for(store, accepted),
@@ -359,6 +538,19 @@ pub fn AssemblyViewer3d(
                     {
                         return;
                     }
+                    let reference = if retained {
+                        model
+                            .accepted
+                            .as_ref()
+                            .and_then(|accepted| {
+                                reference
+                                    .as_deref()
+                                    .and_then(|id| resolve_part_id(accepted, id))
+                            })
+                            .or(reference)
+                    } else {
+                        reference
+                    };
                     on_client_pick.call((reference, client_x, client_y, modifiers));
                 }
                 ViewerSignalKind::Picked(reference) => {
@@ -386,12 +578,21 @@ pub fn AssemblyViewer3d(
                         );
                     };
                     if let Some(preview) = preview.as_ref()
-                        && let Some(module_id) = preview.module_for_current_pick(
-                            accepted,
-                            &preview.owner.scope,
-                            preview.owner.source_generation,
-                            &reference,
-                        )
+                        && let Some(module_id) = if retained {
+                            mounted_module_for_pick(
+                                &resolved_document_for(store, accepted),
+                                &preview.module_scenes,
+                                &event_scope.board_id,
+                                &reference,
+                            )
+                        } else {
+                            preview.module_for_current_pick(
+                                accepted,
+                                &preview.owner.scope,
+                                preview.owner.source_generation,
+                                &reference,
+                            )
+                        }
                     {
                         if let Some(on_pick) = on_mounted_module_pick {
                             on_pick.call(module_id);
@@ -430,6 +631,8 @@ pub fn AssemblyViewer3d(
     let on_display_change = {
         let preview = preview.clone();
         let procedural_fallback = procedural_fallback.clone();
+        let source = source.clone();
+        let runtime = runtime.clone();
         move |event: ScopedDisplayChange| {
             let current = |scope: &Scope, token: SnapshotToken| {
                 owner_is_current(
@@ -442,12 +645,17 @@ pub fn AssemblyViewer3d(
             let matches_source = match (preview.as_ref(), procedural_fallback.as_ref()) {
                 (Some(preview), _) => {
                     current(&preview.owner.scope, preview.owner.snapshot_token)
-                        && preview.lease.matches(&preview.owner)
+                        && (retained || preview.lease.matches(&preview.owner))
                 }
                 (None, Some(procedural)) => current(&procedural.scope, procedural.snapshot_token),
                 (None, None) => false,
             };
-            if event.is_current() && matches_source {
+            if event.is_current()
+                && matches_source
+                && source
+                    .as_ref()
+                    .is_some_and(|source| source.is_current(&runtime))
+            {
                 display.set(event.display);
             }
         }
@@ -461,8 +669,7 @@ pub fn AssemblyViewer3d(
         keycaps.error.clone(),
         keycaps.retry,
     );
-    // Never mask a canonical preview failure behind the procedural placeholder.
-    let preview_error = runtime.layout_preview_error();
+    // Report canonical preview failures alongside the procedural placeholder.
     let error_banner = preview_error.as_ref().map(|error| {
         rsx! {
             Alert { class: "m-0 px-3 py-2", variant: AlertVariant::Destructive,
@@ -470,10 +677,9 @@ pub fn AssemblyViewer3d(
             }
         }
     });
-    let source = match (preview.as_ref(), procedural_fallback) {
-        (Some(preview), _) => ViewportSource::Layout(preview.clone()),
-        (None, Some(procedural)) => ViewportSource::ProceduralLayout(procedural),
-        (None, None) => {
+    let source = match source {
+        Some(source) => source,
+        None => {
             return rsx! {
                 div { class: "viewport-3d-host",
                     div { class: "viewport-3d-banners",
@@ -546,7 +752,6 @@ pub fn AssemblyViewer3d(
     // One template for the procedural and canonical sources: the upgrade only
     // changes props, so the same `MountedCanvas` (and WebGL2 context) keeps its
     // camera via `keepCamera` instead of remounting and snapping to `fit()`.
-    let keycaps_preview = keycaps.preview.filter(|_| preview.is_some());
     rsx! {
         div { class: "viewport-3d-host",
             div { class: "viewport-3d-banners",
@@ -557,6 +762,7 @@ pub fn AssemblyViewer3d(
                 source,
                 keycaps_preview,
                 model_rows,
+                live_preview,
                 display: display(),
                 selected_ids,
                 resolved_theme: theme,

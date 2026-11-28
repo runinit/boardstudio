@@ -110,7 +110,7 @@ fn use_case_keycaps(
     scope: &Scope,
     token: SnapshotToken,
     revision: u64,
-) -> (Option<crate::runtime::KeycapsCadPreview>, Element) {
+) -> (Option<Rc<crate::runtime::KeycapsCadPreview>>, Element) {
     let store = use_app_store();
     // Targeted subscriptions replacing the blanket runtime-version read. The
     // keycap source below stays a live runtime read.

@@ -73,7 +73,7 @@ pub(super) fn project_source(
                 return Err("3D preview source is unavailable.".into());
             }
         }
-        ViewportSource::Layout(preview) => {
+        ViewportSource::Layout(preview, _) => {
             reference = preview
                 .board_reference
                 .as_ref()
@@ -81,16 +81,11 @@ pub(super) fn project_source(
             selected_layer = "pcb";
             // Placeholders are keyed by Part ID: a model delivered for one mirrored
             // half never hides the other half's placeholder.
-            let delivered_parts: BTreeSet<&str> = model_rows
-                .into_iter()
-                .flat_map(|rows| rows.delivered.iter())
-                .filter(|model| model.matrix.is_none())
-                .filter_map(|model| preview.model_parts.get(&model.id))
-                .map(String::as_str)
-                .collect();
+            let delivered_parts = layout_delivered_parts(preview, model_rows);
             bodies.extend(procedural_layout_bodies_filtered(
                 &preview.resolved_document,
                 Some(&preview.transforms),
+                false,
                 &identity.scope.board_id,
                 preview.preview.thickness,
                 &delivered_parts,
@@ -136,6 +131,7 @@ pub(super) fn project_source(
             bodies.extend(procedural_layout_bodies_filtered(
                 &procedural.document,
                 Some(&procedural.scene.transforms),
+                procedural.transient_preview,
                 &identity.scope.board_id,
                 procedural.thickness,
                 &BTreeSet::new(),
@@ -182,7 +178,7 @@ pub(super) fn project_source(
             thickness,
             contours,
             pcb,
-            if matches!(source, ViewportSource::Layout(_)) {
+            if matches!(source, ViewportSource::Layout(..)) {
                 &layout_models
             } else {
                 pcb.map_or(&[][..], |pcb| &pcb.models)
@@ -293,7 +289,7 @@ pub(super) fn warm_scene_key(
 ) -> Option<WarmSceneKey> {
     let (scope, token, revision) = identity;
     let source = match source {
-        ViewportSource::Layout(preview) => WarmSource::Layout {
+        ViewportSource::Layout(preview, _) => WarmSource::Layout {
             preview: SameRc(Rc::downgrade(preview)),
             models: warm_models(model_rows),
         },
@@ -332,6 +328,20 @@ pub(super) fn warm_scene_key(
         theme: theme.to_owned(),
         keycaps,
     })
+}
+
+/// Delivered board models replace the procedural housing for their exact Part.
+pub(in crate::viewport_3d) fn layout_delivered_parts<'a>(
+    preview: &'a LayoutPreviewSnapshot,
+    model_rows: Option<&ModelDeliveryRows>,
+) -> BTreeSet<&'a str> {
+    model_rows
+        .into_iter()
+        .flat_map(|rows| &rows.delivered)
+        .filter(|model| model.matrix.is_none())
+        .filter_map(|model| preview.model_parts.get(&model.id))
+        .map(String::as_str)
+        .collect()
 }
 
 pub(super) fn js_obj(

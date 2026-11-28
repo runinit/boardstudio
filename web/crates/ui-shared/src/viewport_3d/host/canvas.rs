@@ -31,6 +31,8 @@ pub(super) struct ViewportCanvas {
     pub morph_tween: Option<crate::viewport_3d::camera::CameraMorphTween>,
     pub on_morph_settled: Option<EventHandler<u64>>,
     pub on_first_frame: Option<EventHandler<u64>>,
+    #[props(default)]
+    pub live_preview: Option<Rc<LivePreviewBuffers>>,
 }
 
 // The canvas can disappear when a source lease is revoked. Give its WebGL
@@ -492,11 +494,16 @@ fn use_renderer_updates(
     // Layout's projected rail subscribes to it, so an unconditional bump re-renders
     // the stage and re-runs this effect in a loop while a selection is active.
     let applied_display = use_hook(|| Rc::new(RefCell::new(None::<serde_json::Value>)));
-    // `use_reactive` takes at most eight dependencies; selection travels with the layer.
+    // A parked canvas starts its new lease with resetView. The mounted effect
+    // replays the active pose even when the warm payload skipped setScene.
+    let applied_live_preview = use_hook(|| Rc::new(RefCell::new(None::<Rc<LivePreviewBuffers>>)));
+    let applied_handles = use_hook(|| Rc::new(RefCell::new(None::<serde_json::Value>)));
+    // Keep paired inputs together within the eight-dependency `use_reactive` limit.
     let selection = (
         props.overlay.selected_layer.clone(),
         props.selected_ids.clone(),
     );
+    let live = (interaction.handles.clone(), props.live_preview.clone());
     use_effect(use_reactive(
         (
             &props.projection,
@@ -505,7 +512,7 @@ fn use_renderer_updates(
             &selection,
             &props.theme,
             &transient,
-            &interaction.handles,
+            &live,
             &mounted,
         ),
         {
@@ -517,7 +524,7 @@ fn use_renderer_updates(
                 (layer, selected_ids),
                 theme,
                 transient,
-                handles,
+                (handles, live_preview),
                 mounted,
             )| {
                 let current = (interaction.source.0)();
@@ -549,6 +556,8 @@ fn use_renderer_updates(
                             projection.payload.warm_scene_key.clone(),
                         )? {
                             *interaction.applied.borrow_mut() = Some(identity.clone());
+                            applied_live_preview.borrow_mut().take();
+                            applied_handles.borrow_mut().take();
                             // Live drag frames keep the camera, so they must not
                             // re-render every camera subscriber per pointer move.
                             if !projection.payload.transient
@@ -558,6 +567,18 @@ fn use_renderer_updates(
                             }
                         }
                     }
+                    let same_preview = match (&*applied_live_preview.borrow(), &live_preview) {
+                        (Some(previous), Some(current)) => {
+                            Rc::ptr_eq(previous, current) || previous == current
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same_preview {
+                        host.set_live_preview(live_preview.as_deref())?;
+                        *applied_live_preview.borrow_mut() = live_preview.clone();
+                    }
+
                     let state = display_state(&display, &layer, &selected_ids, &theme, transient)?;
                     let previous = applied_display.borrow().clone();
                     if previous.as_ref() != Some(&state) {
@@ -570,7 +591,12 @@ fn use_renderer_updates(
                             bridge.bump_camera_revision();
                         }
                     }
-                    host.set_handles(handles_value(&handles)?)
+                    let handles = handles_value(&handles)?;
+                    if applied_handles.borrow().as_ref() != Some(&handles) {
+                        host.set_handles(handles.clone())?;
+                        *applied_handles.borrow_mut() = Some(handles);
+                    }
+                    Ok(())
                 })();
                 if let Err(error) = result {
                     interaction.fail(error);

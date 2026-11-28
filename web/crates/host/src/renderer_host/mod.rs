@@ -56,3 +56,30 @@ pub struct SceneMeshEntry {
 }
 
 pub(crate) type Status = std::rc::Rc<dyn Fn(RendererStatus)>;
+
+/// One board outline contour in board-local millimetres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineContour {
+    pub points: Vec<[f32; 2]>,
+    pub hole: bool,
+}
+
+/// A live drag's new board outline. The renderer re-tessellates it against the
+/// accepted board's thickness, placement and drills; `keep_holes` keeps those
+/// drills, which stay valid only while no part moved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransientBoardOutline {
+    pub contours: Vec<OutlineContour>,
+    pub keep_holes: bool,
+}
+
+/// One live drag frame for the renderer's accepted scene: a rigid pose per
+/// moved render-object id (`matrices` holds sixteen column-major floats per id)
+/// and an optional transient board outline. Objects not named keep their
+/// accepted placement.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LivePreviewBuffers {
+    pub ids: Vec<String>,
+    pub matrices: Vec<f32>,
+    pub board_outline: Option<TransientBoardOutline>,
+}

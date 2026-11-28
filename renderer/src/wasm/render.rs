@@ -15,6 +15,8 @@ impl Renderer {
                 }) {
                     let mut old = previous.swap_remove(index);
                     old.explode = item.explode;
+                    // A new scene is the accepted placement; live poses never carry over.
+                    old.pose = Mat4::identity();
                     old
                 } else {
                     self.upload(item)
@@ -22,6 +24,9 @@ impl Renderer {
             })
             .collect();
         self.revision = items.revision;
+        self.board_base = items.board_base;
+        self.transient_board = None;
+        self.transient_board_fingerprint = None;
         if let Some((center, radius)) = items.bounds {
             self.bounds_center = center;
             self.bounds_radius = radius.max(0.1);
@@ -36,8 +41,141 @@ impl Renderer {
         }
         Ok(true)
     }
+    /// The scene objects as currently displayed: while a transient live board is
+    /// present it stands in for the accepted board body and its print layers
+    /// (copper/mask/silkscreen are clipped to the old outline and would overhang a
+    /// shrinking hull). Without one the accepted board, copper, mask and silkscreen
+    /// stay as-is; batched print layers have no per-part identity, so they refresh
+    /// on the next accepted scene while models and keycaps follow a drag live.
+    pub(super) fn scene_objects(&self) -> impl Iterator<Item = &RenderObject> {
+        let transient = self.transient_board.as_deref();
+        self.objects
+            .iter()
+            .filter(move |o| {
+                transient.is_none()
+                    || !(is_board_body(&o.id, &o.groups) || is_print_layer(&o.groups))
+            })
+            .chain(transient.into_iter().flatten())
+    }
+
+    pub(super) fn visible_objects(&self) -> impl Iterator<Item = &RenderObject> {
+        self.scene_objects().filter(|o| o.visible)
+    }
+
+    /// Set each scene object's live pose (`None` returns it to the accepted
+    /// placement) and sync only the transforms of objects whose pose changed.
+    pub(super) fn set_object_poses(&mut self, pose_for: impl Fn(&str) -> Option<Mat4>) {
+        for item in &mut self.objects {
+            let next = pose_for(&item.id).unwrap_or_else(Mat4::identity);
+            if item.pose != next {
+                item.pose = next;
+                sync_transform(item, &self.state);
+            }
+        }
+    }
+
+    /// Return every scene object to its accepted placement and drop the
+    /// transient board.
+    pub(super) fn clear_live_preview(&mut self) {
+        self.set_object_poses(|_| None);
+        self.transient_board = None;
+        self.transient_board_fingerprint = None;
+    }
+
+    /// Re-tessellate the board body and selection stroke for a live outline,
+    /// reusing them while the outline is unchanged.
+    pub(super) fn set_transient_board(
+        &mut self,
+        outline: TransientBoardOutlineInput,
+    ) -> Result<(), JsValue> {
+        let Some(base) = self.board_base.as_ref() else {
+            self.transient_board = None;
+            self.transient_board_fingerprint = None;
+            return Ok(());
+        };
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        outline.keep_holes.hash(&mut hash);
+        for contour in &outline.contours {
+            contour.hole.hash(&mut hash);
+            contour.points.len().hash(&mut hash);
+            for point in &contour.points {
+                [point.x.to_bits(), point.y.to_bits()].hash(&mut hash);
+            }
+        }
+        let fingerprint = hash.finish();
+        if self.transient_board_fingerprint == Some(fingerprint) {
+            return Ok(());
+        }
+        let contours = outline
+            .contours
+            .iter()
+            .map(|contour| {
+                (
+                    contour
+                        .points
+                        .iter()
+                        .map(|p| [p.x, p.y])
+                        .collect::<Vec<_>>(),
+                    contour.hole,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut contour_refs = contours
+            .iter()
+            .map(|(points, hole)| BoardContour {
+                points,
+                hole: *hole,
+            })
+            .collect::<Vec<_>>();
+        if outline.keep_holes {
+            crate::geometry::append_retained_drills(&mut contour_refs, &base.holes);
+        }
+        let mut built = BuiltScene {
+            objects: vec![],
+            bounds: None,
+            revision: 0,
+            keep_camera: true,
+            board_base: None,
+        };
+        push_data(
+            &mut built,
+            "pcb",
+            board_body_mesh(&contour_refs, base.thickness, base.pcb_transform)?,
+            BOARD_BODY_COLOR,
+            0.82,
+            0.0,
+        );
+        for stroke in board_selection_meshes(&contours, base.thickness, base.pcb_transform)? {
+            push_data(
+                &mut built,
+                "pcb-selection",
+                stroke,
+                BOARD_SELECTION_COLOR,
+                0.45,
+                0.15,
+            );
+        }
+        let explode = base.explode;
+        let mut objects = built
+            .objects
+            .into_iter()
+            .map(|mut object| {
+                object.groups.push("PCB".into());
+                object.explode = explode;
+                self.upload(object)
+            })
+            .collect::<Vec<_>>();
+        for item in &mut objects {
+            item.visible = object_visible(item, &self.state, &self.focused_ids);
+            apply_object_state(item, &self.state, &self.focused_ids, self.section_clip);
+        }
+        self.transient_board = Some(objects);
+        self.transient_board_fingerprint = Some(fingerprint);
+        Ok(())
+    }
+
     pub(super) fn section_equation(&self) -> (Vec4, Vec3, f32) {
-        let (mut low, mut high) = bounds_of(self.objects.iter().flat_map(|object| {
+        let (mut low, mut high) = bounds_of(self.visible_objects().flat_map(|object| {
             object
                 .triangles
                 .iter()
@@ -62,6 +200,14 @@ impl Renderer {
         )
     }
     pub(super) fn apply_state(&mut self) {
+        for item in self
+            .objects
+            .iter_mut()
+            .chain(&mut self.handles)
+            .chain(self.transient_board.iter_mut().flatten())
+        {
+            item.visible = object_visible(item, &self.state, &self.focused_ids);
+        }
         let (equation, center, radius) = self.section_equation();
         let rotation = match self.state.section_plane.as_str() {
             "XY" => Mat4::identity(),
@@ -71,97 +217,15 @@ impl Renderer {
         self.section_plane.geometry.set_transformation(
             Mat4::from_translation(center) * rotation * Mat4::from_scale(radius),
         );
-        for item in self.objects.iter_mut().chain(&mut self.handles) {
-            item.visible = self.focused_ids.contains(&item.id)
-                || !self.state.hidden.iter().any(|g| {
-                    g == "Assembly"
-                        || g == &item.id
-                        || item.groups.contains(g)
-                        || (g == "Gaskets"
-                            && (item.id.starts_with("gasket:")
-                                || item.id.starts_with("gasket-handle:")))
-                        || (item.id.starts_with("gasket-handle:")
-                            && g == &format!(
-                                "{}:lower",
-                                item.id.replacen("gasket-handle:", "gasket:", 1)
-                            ))
-                });
-            let color = self
-                .state
-                .colors
-                .get(&item.id)
-                .or_else(|| {
-                    item.groups
-                        .iter()
-                        .find_map(|group| self.state.colors.get(group))
-                })
-                .or_else(|| {
-                    item.id
-                        .starts_with("gasket:")
-                        .then(|| self.state.colors.get("Gaskets"))
-                        .flatten()
-                });
-            let albedo = color
-                .and_then(|value| hex_rgb(value))
-                .map(|rgb| Srgba::new(rgb[0], rgb[1], rgb[2], item.base_color.a))
-                .unwrap_or(item.base_color);
-            let viewer_selected = self
-                .state
-                .selected_ids
-                .iter()
-                .any(|id| id == &item.id || item.groups.contains(id));
-            // Selection tints over (never replaces) the user's saved color so the
-            // part stays recognisable; the accent edge below carries the contrast.
-            item.object.material.physical.albedo = if viewer_selected {
-                selection_tint(albedo, &self.state.theme)
-            } else {
-                albedo
-            };
-            item.edges.material.physical.render_states.depth_test = if self.state.show_hidden {
-                three_d::DepthTest::Always
-            } else {
-                three_d::DepthTest::LessOrEqual
-            };
-            item.edges.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
-            if item.id == "pcb-selection" {
-                item.visible &= self.state.selected_layer == "pcb";
-            }
-            let transform = Mat4::from_translation(Vec3::new(
-                0.,
-                0.,
-                exploded_view_offset(&self.state.view, item.explode, self.state.explode_amount),
-            )) * item.pose;
-            item.object.geometry.set_transformation(transform);
-            item.edges.geometry.set_transformation(transform);
-            let clip = if self.state.view == "section" {
-                Some(equation)
-            } else {
-                None
-            };
-            item.object.material.section = clip;
-            item.edges.material.section = clip;
-            item.object.material.depth_only = self.state.mode == "wireframe";
-            let selected = viewer_selected
-                || item.id == self.state.selected_layer
-                || self.focused_ids.contains(&item.id);
-            let line_emissive = if selected {
-                Srgba::new(255, 186, 58, 255)
-            } else if self.state.mode == "wireframe" && self.state.theme == "dark" {
-                Srgba::new(180, 205, 215, 255)
-            } else {
-                Srgba::new(30, 42, 48, 255)
-            };
-            item.edges.material.physical.albedo = Srgba::BLACK;
-            item.edges.material.physical.emissive = line_emissive;
-            if let Some(lines) = &mut item.lines {
-                lines.geometry.transformation = transform;
-                lines.material.section = clip;
-                lines.material.physical.render_states.depth_test =
-                    item.edges.material.physical.render_states.depth_test;
-                lines.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
-                lines.material.physical.albedo = Srgba::BLACK;
-                lines.material.physical.emissive = line_emissive;
-            }
+        let clip = (self.state.view == "section").then_some(equation);
+        self.section_clip = clip;
+        for item in self
+            .objects
+            .iter_mut()
+            .chain(&mut self.handles)
+            .chain(self.transient_board.iter_mut().flatten())
+        {
+            apply_object_state(item, &self.state, &self.focused_ids, clip);
         }
     }
     pub(super) fn ray(&self, x: f32, y: f32) -> (Vec3, Vec3) {
@@ -240,11 +304,7 @@ impl Renderer {
         // CAD `lines` already outline the object in every mode, and the
         // Copper/Mask/Silkscreen print layers never join the wireframe/hybrid edge
         // pass. Every other mesh, however dense, keeps outlines in wireframe/hybrid.
-        let skip_feature_edges = !item.lines.is_empty()
-            || item
-                .groups
-                .iter()
-                .any(|g| matches!(g.as_str(), "Copper" | "Mask" | "Silkscreen"));
+        let skip_feature_edges = !item.lines.is_empty() || is_print_layer(&item.groups);
         let edge_data = item.edges.unwrap_or_else(|| {
             if skip_feature_edges {
                 MeshData::default()
@@ -354,6 +414,103 @@ impl Renderer {
             handle_length: None,
             base_color: cpu_material.albedo,
         }
+    }
+}
+
+/// Place `item` at its exploded-view offset times its live pose.
+fn sync_transform(item: &mut RenderObject, state: &DisplayState) {
+    let transform = Mat4::from_translation(Vec3::new(
+        0.,
+        0.,
+        exploded_view_offset(&state.view, item.explode, state.explode_amount),
+    )) * item.pose;
+    item.object.geometry.set_transformation(transform);
+    item.edges.geometry.set_transformation(transform);
+    if let Some(lines) = &mut item.lines {
+        lines.geometry.transformation = transform;
+    }
+}
+
+fn object_visible(item: &RenderObject, state: &DisplayState, focused_ids: &[String]) -> bool {
+    if item.id == "pcb-selection"
+        && state.selected_layer != "pcb"
+        && !focused_ids.contains(&item.id)
+    {
+        return false;
+    }
+    focused_ids.contains(&item.id)
+        || !state.hidden.iter().any(|g| {
+            g == "Assembly"
+                || g == &item.id
+                || item.groups.contains(g)
+                || (g == "Gaskets"
+                    && (item.id.starts_with("gasket:") || item.id.starts_with("gasket-handle:")))
+                || (item.id.starts_with("gasket-handle:")
+                    && g == &format!("{}:lower", item.id.replacen("gasket-handle:", "gasket:", 1)))
+        })
+}
+
+/// Colour, selection, section clip and placement of one object
+/// under the current display state.
+fn apply_object_state(
+    item: &mut RenderObject,
+    state: &DisplayState,
+    focused_ids: &[String],
+    clip: Option<Vec4>,
+) {
+    let color = state
+        .colors
+        .get(&item.id)
+        .or_else(|| item.groups.iter().find_map(|group| state.colors.get(group)))
+        .or_else(|| {
+            item.id
+                .starts_with("gasket:")
+                .then(|| state.colors.get("Gaskets"))
+                .flatten()
+        });
+    let albedo = color
+        .and_then(|value| hex_rgb(value))
+        .map(|rgb| Srgba::new(rgb[0], rgb[1], rgb[2], item.base_color.a))
+        .unwrap_or(item.base_color);
+    let viewer_selected = state
+        .selected_ids
+        .iter()
+        .any(|id| id == &item.id || item.groups.contains(id));
+    // Selection tints over (never replaces) the user's saved color so the
+    // part stays recognisable; the accent edge below carries the contrast.
+    item.object.material.physical.albedo = if viewer_selected {
+        selection_tint(albedo, &state.theme)
+    } else {
+        albedo
+    };
+    item.edges.material.physical.render_states.depth_test = if state.show_hidden {
+        three_d::DepthTest::Always
+    } else {
+        three_d::DepthTest::LessOrEqual
+    };
+    item.edges.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
+    sync_transform(item, state);
+    item.object.material.section = clip;
+    item.edges.material.section = clip;
+    item.object.material.depth_only = state.mode == "wireframe";
+    let selected =
+        viewer_selected || item.id == state.selected_layer || focused_ids.contains(&item.id);
+    let line_emissive = if selected {
+        Srgba::new(255, 186, 58, 255)
+    } else if state.mode == "wireframe" && state.theme == "dark" {
+        Srgba::new(180, 205, 215, 255)
+    } else {
+        Srgba::new(30, 42, 48, 255)
+    };
+    item.edges.material.physical.albedo = Srgba::BLACK;
+    item.edges.material.physical.emissive = line_emissive;
+    if let Some(lines) = &mut item.lines {
+        lines.material.section = clip;
+        lines.material.physical.render_states.depth_test =
+            item.edges.material.physical.render_states.depth_test;
+        lines.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
+        lines.material.physical.albedo = Srgba::BLACK;
+        lines.material.physical.emissive = line_emissive;
     }
 }
 

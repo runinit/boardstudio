@@ -227,6 +227,94 @@ pub(crate) fn camera_up_for_angles(yaw: f32, pitch: f32) -> [f32; 3] {
     [-cos_y * sin_p, -sin_y * sin_p, cos_p]
 }
 
+/// Copper, mask and silkscreen print layers, batched under the board's `"pcb"` id.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn is_print_layer(groups: &[String]) -> bool {
+    groups
+        .iter()
+        .any(|g| matches!(g.as_str(), "Copper" | "Mask" | "Silkscreen"))
+}
+
+/// The board body and its selection outline: the objects a transient live
+/// board outline replaces while it is shown.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn is_board_body(id: &str, groups: &[String]) -> bool {
+    (id == "pcb" && !is_print_layer(groups)) || id == "pcb-selection"
+}
+
+/// One column-major rigid pose per live preview id. Rejects a buffer that is
+/// not exactly sixteen finite floats per id, so a bad packet never moves a part.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn live_pose_matrices(id_count: usize, matrices: &[f32]) -> Result<Vec<Mat4>, String> {
+    if matrices.len() != id_count.saturating_mul(16) {
+        return Err(format!(
+            "Live preview needs 16 matrix values per id ({id_count} ids, {} values)",
+            matrices.len()
+        ));
+    }
+    if matrices.iter().any(|value| !value.is_finite()) {
+        return Err("Live preview matrices must be finite".into());
+    }
+    Ok(matrices
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|m| {
+            Mat4::new(
+                m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12],
+                m[13], m[14], m[15],
+            )
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod live_preview_tests {
+    use super::*;
+
+    #[test]
+    fn live_pose_matrices_are_column_major_and_validated() {
+        let mut moved = [0.0_f32; 16];
+        moved[0] = 1.0;
+        moved[5] = 1.0;
+        moved[10] = 1.0;
+        moved[15] = 1.0;
+        moved[12] = 3.0;
+        moved[13] = -2.0;
+        let poses = live_pose_matrices(1, &moved).unwrap();
+        assert_eq!(transform_point(poses[0], [1.0, 1.0, 1.0]), [4.0, -1.0, 1.0]);
+        assert!(live_pose_matrices(0, &[]).unwrap().is_empty());
+        assert!(live_pose_matrices(2, &moved).is_err(), "short buffer");
+        assert!(live_pose_matrices(0, &moved).is_err(), "extra values");
+        assert!(
+            live_pose_matrices(usize::MAX, &moved).is_err(),
+            "overflowing count"
+        );
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut invalid = moved;
+            invalid[7] = bad;
+            assert!(live_pose_matrices(1, &invalid).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn board_body_excludes_print_layers_batched_under_the_pcb_id() {
+        let groups = |items: &[&str]| items.iter().map(|g| (*g).to_owned()).collect::<Vec<_>>();
+        assert!(is_board_body("pcb", &groups(&["pcb", "PCB"])));
+        assert!(is_board_body(
+            "pcb-selection",
+            &groups(&["pcb-selection", "PCB"])
+        ));
+        for layer in ["Copper", "Mask", "Silkscreen"] {
+            let print = groups(&["PCB", layer, "F.Cu"]);
+            assert!(!is_board_body("pcb", &print));
+            assert!(is_print_layer(&print));
+        }
+        assert!(!is_board_body("left/U1", &groups(&["left/U1"])));
+        assert!(!is_print_layer(&groups(&["pcb", "PCB"])));
+    }
+}
+
 #[cfg(test)]
 mod handle_tests {
     use super::*;
