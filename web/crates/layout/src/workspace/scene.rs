@@ -707,10 +707,8 @@ fn use_layout_assembly(
         }
         update_tree_cell_anchor(&retained, &owner, &model, Some(&hit));
         if let Some(accepted) = model.accepted.as_ref()
-            && let Some(half) = split_focus::context_half(
-                &boardstudio_application::resolved_document(&accepted.document),
-                &hit,
-            )
+            && let Some(half) =
+                split_focus::context_half(&store.resolved_document_or(accepted), &hit)
             && half != state.split_focus()()
         {
             state.split_focus().set(half);

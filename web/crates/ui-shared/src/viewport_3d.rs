@@ -10,6 +10,7 @@ pub mod assembly_viewer;
 pub mod camera;
 pub mod geometry;
 mod host;
+pub mod live_preview;
 pub mod morph;
 pub mod sources;
 

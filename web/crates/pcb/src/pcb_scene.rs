@@ -155,13 +155,17 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
         part_template_ids.push(Some(idx));
     }
     let selected_net = selected_net.as_ref();
+    let parts_by_id: HashMap<&str, _> = board_parts
+        .iter()
+        .map(|part| (part.id.as_str(), *part))
+        .collect();
     let highlighted_pad_points: Vec<(f64, f64)> = selected_net
         .map(|net| {
             net.pins
                 .iter()
                 .filter(|pin| member_ids.contains(pin.part_id.as_str()))
                 .filter_map(|pin| {
-                    let part = document.parts.iter().find(|p| p.id == pin.part_id)?;
+                    let part = parts_by_id.get(pin.part_id.as_str()).copied()?;
                     let pose = transforms
                         .get(part.id.as_str())
                         .copied()

@@ -13,9 +13,10 @@ use crate::viewport_3d::{
     ProceduralLayoutSnapshot, ScopedDisplayChange, ScopedViewerSignal, ViewerFocusRequest,
     ViewerSignalKind, Viewport3D, Viewport3dControlBridge, ViewportSource,
     camera::CameraMorphTween,
-    geometry::{
+    geometry::procedural_part_for_pick,
+    live_preview::{
         LiveBaseline, LivePreviewResolution, build_live_preview_buffers,
-        is_pose_only_board_compatible, procedural_part_for_pick,
+        is_pose_only_board_compatible,
     },
     sources::{use_keycaps_cad_preview, use_layout_preview_source},
 };

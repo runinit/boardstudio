@@ -976,7 +976,7 @@ impl Renderer {
                 }
                 let p = origin + direction * distance;
                 if section.is_some_and(|plane| {
-                    let world = (object.pose * p.extend(1.)).truncate();
+                    let world = (object.pose * p.extend(1.)).truncate() + Vec3::new(0., 0., offset);
                     world.dot(plane.truncate()) > plane.w
                 }) {
                     continue;

@@ -208,10 +208,10 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         morph,
     );
 
-    let on_pointer_cancel = EventHandler::new(
+    let on_pointer_cancel = use_callback(
         interaction.bind_pointer(|view, event| view.finish(event, HandleGesturePhase::Cancel)),
     );
-    let select_layer = EventHandler::new({
+    let select_layer = use_callback({
         let interaction = interaction.clone();
         move |id| {
             if (interaction.source.0)() {
@@ -220,7 +220,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
         }
     });
     let on_display_change = props.on_display_change;
-    let change_display = EventHandler::new({
+    let change_display = use_callback({
         let interaction = interaction.clone();
         move |display| {
             if (interaction.source.0)() {
@@ -230,7 +230,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
             }
         }
     });
-    let camera = EventHandler::new({
+    let camera = use_callback({
         let bridge = bridge.clone();
         let morph_token = morph_token.clone();
         move |command: Viewport3dCommand| {

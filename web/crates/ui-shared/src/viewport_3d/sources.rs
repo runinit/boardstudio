@@ -71,12 +71,13 @@ pub fn use_keycaps_cad_preview(
             });
         }
     }));
+    let retry = use_callback(move |_| retry_generation.set(retry_generation() + 1));
     KeycapsCadPreviewState {
         preview: preview(),
         pending: pending(),
         error: error()
             .and_then(|(failed, message)| (input.as_ref() == Some(&failed)).then_some(message)),
-        retry: EventHandler::new(move |_| retry_generation.set(retry_generation() + 1)),
+        retry,
     }
 }
 
