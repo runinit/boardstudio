@@ -30,11 +30,19 @@ pub(super) fn use_guide_request_relay() {
 }
 
 pub(super) fn panel_header(on_collapse: EventHandler<()>) -> Element {
-    rsx! { PanelHeader { on_collapse } }
+    rsx! { PanelHeader { on_collapse: Some(on_collapse), id_prefix: "workspace", panel_label: "workspace panel" } }
+}
+
+pub(super) fn library_panel_header(on_collapse: EventHandler<()>) -> Element {
+    rsx! { PanelHeader { on_collapse: Some(on_collapse), id_prefix: "library", panel_label: "Library panel" } }
 }
 
 #[component]
-fn PanelHeader(on_collapse: EventHandler<()>) -> Element {
+fn PanelHeader(
+    #[props(default)] on_collapse: Option<EventHandler<()>>,
+    #[props(default = "workspace")] id_prefix: &'static str,
+    #[props(default = "workspace panel")] panel_label: &'static str,
+) -> Element {
     use_guide_request_relay();
     let store = use_app_store();
     let mut settings_open = use_signal(|| false);
@@ -58,11 +66,13 @@ fn PanelHeader(on_collapse: EventHandler<()>) -> Element {
                 }
             }
             div { class: "workspace-theme-control", ThemePicker { open: settings_open } }
-            Button {
-                id: "workspace-panel-collapse", class: "workspace-panel-collapse", variant: ButtonVariant::Ghost,
-                aria_label: "Collapse workspace panel", aria_controls: "workspace-panel-sheet", aria_expanded: true,
-                onclick: move |_| on_collapse.call(()),
-                ChevronDown {}
+            if let Some(on_collapse) = on_collapse {
+                Button {
+                    id: "{id_prefix}-panel-collapse", class: "workspace-panel-collapse", variant: ButtonVariant::Ghost,
+                    aria_label: "Collapse {panel_label}", aria_controls: "{id_prefix}-panel-sheet", aria_expanded: true,
+                    onclick: move |_| on_collapse.call(()),
+                    ChevronDown {}
+                }
             }
         }
     }
@@ -158,11 +168,19 @@ fn PanelSaveStatus() -> Element {
 #[component]
 fn LibraryButton() -> Element {
     let mut library = use_context::<ProjectBrowserState>().0;
+    let label = if library() {
+        "Back to workbench"
+    } else {
+        "Open project library"
+    };
     rsx! {
         Button {
             class: "workspace-library-button", variant: ButtonVariant::Ghost,
-            aria_label: "Open project library", title: "Project library",
-            onclick: move |_| library.set(true),
+            aria_label: "{label}", title: "{label}",
+            onclick: move |_| {
+                let open = library();
+                library.set(!open);
+            },
             span { class: "inline-flex items-center justify-center", "aria-hidden": "true",
                 svg {
                     class: "size-[17px] fill-none stroke-current",
@@ -189,34 +207,6 @@ pub(super) fn ExportNavigation() -> Element {
                 aria_label: "Return to editor", onclick: move |_| store.toggle_export(), "Back to editor"
             }
             WorkspaceTabs {}
-        }
-    }
-}
-
-#[component]
-pub(super) fn LibraryPanelChrome() -> Element {
-    let store = use_app_store();
-    let mut settings_open = use_signal(|| false);
-    let project_name = store
-        .document
-        .read()
-        .as_ref()
-        .map_or_else(|| "Open project".into(), |doc| doc.name.clone());
-    let undo = store.runtime();
-    let redo = undo.clone();
-    rsx! {
-        header { class: "workspace-panel-header",
-            LibraryButton {}
-            div { class: "workspace-project-selector display-font",
-                ProjectHeaderMenu {
-                    project_name,
-                    on_undo: move |_| { let _ = undo.undo(); },
-                    on_redo: move |_| { let _ = redo.redo(); },
-                    on_export: move |_| store.toggle_export(),
-                    on_settings: move |_| settings_open.set(true),
-                }
-            }
-            div { class: "workspace-theme-control", ThemePicker { open: settings_open } }
         }
     }
 }

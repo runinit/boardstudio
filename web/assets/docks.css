@@ -1907,7 +1907,8 @@ button.objects-tree-item {
   }
   .workspace-panel-switcher [data-slot="tabs-trigger"],
   .workspace-panel-footer #m1-tab-Export[data-slot="button"],
-  .library-crumb[data-slot="button"] {
+  .library-crumb[data-slot="button"],
+  .library-recent-row[data-slot="button"] {
     min-height: var(--control-touch);
   }
   .workspace-panel-expand[data-slot],
@@ -2206,56 +2207,19 @@ button.objects-tree-item {
   }
 }
 
-.library-shell {
-  display: flex;
-  flex: 1 1 0%;
-  min-height: 0;
-  width: 100%;
-  gap: 8px;
-  padding: 8px;
-  background: var(--background);
-}
-
-.library-shell .library-surface {
+.dock-desk[data-has-panel="true"] .library-surface {
   border: 1px solid var(--border);
   border-radius: 14px;
 }
 
-.library-side-panel {
-  flex: 0 0 360px;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  overflow: hidden;
+.dock-desk[data-has-panel="false"] {
+  padding: 0;
+  gap: 0;
 }
 
-.library-side-body {
-  flex: 1 1 0%;
-  overflow-y: auto;
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.library-side-section-title {
-  margin: 0 0 8px;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted-foreground);
-}
-
-.library-side-hint {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--muted-foreground);
+.dock-desk[data-has-panel="false"] .library-surface {
+  border: 0;
+  border-radius: 0;
 }
 
 .library-recent-list {
@@ -2287,17 +2251,6 @@ button.objects-tree-item {
   white-space: nowrap;
 }
 
-@media (max-width: 980px) {
-  .library-shell {
-    flex-direction: column;
-    padding: 6px;
-    gap: 6px;
-  }
-  .library-side-panel {
-    display: none;
-  }
-}
-
 .library-rename-bar {
   display: flex;
   align-items: flex-end;
@@ -2327,6 +2280,7 @@ button.objects-tree-item {
     transform: none;
   }
   .project-card,
+  .project-card-actions,
   .workspace-panel-track,
   .workspace-seg-indicator,
   .od-disclosure > summary svg,

@@ -11,7 +11,7 @@ use crate::canvas_interaction::{
 };
 use crate::matrix_relations;
 use crate::matrix_transform_operation::{
-    ArrowKey, MatrixDragAnchor, PlacementParameter as PP, SceneBasis, column_angle, handle_rail,
+    ArrowKey, MatrixDragAnchor, PlacementParameter as PP, SceneBasis, column_angle,
     matrix_drag_anchor_pose, matrix_drag_transport,
 };
 use crate::outline_snapping::Origin;
@@ -75,14 +75,7 @@ pub enum RailTarget {
 }
 
 #[derive(Clone)]
-struct Token(T, &'static str, String, f64, Option<(f64, f64)>, bool);
-
-#[derive(Clone, Default)]
-struct RailChrome {
-    popup_at: Option<(f64, f64)>,
-    guide: Option<Vec2>,
-    hovered: Option<usize>,
-}
+struct Token(T, &'static str, String, f64, bool);
 
 fn glyph(tool: T, quick: bool, deg: f64, stroke: &str) -> Element {
     let s = format!(
@@ -101,68 +94,6 @@ fn glyph(tool: T, quick: bool, deg: f64, stroke: &str) -> Element {
         (T::Anchor, _) => rsx! { path { d: "{GLYPH_ANCHOR}", style: "{s}" } },
         (T::Origin, _) => rsx! {},
     }
-}
-
-pub(super) fn token_paint(active: bool, lit: bool) -> (&'static str, &'static str) {
-    match (active, lit) {
-        (true, _) => ("var(--selected-foreground)", "var(--card)"),
-        (false, true) => ("var(--selected)", "var(--selected-foreground)"),
-        _ => ("transparent", "var(--muted-foreground)"),
-    }
-}
-
-pub(super) fn token_face(fill: &str, glyph: Element, title: Option<&str>) -> Element {
-    rsx! {
-        rect { x: "-9", y: "-9", width: "18", height: "18", rx: "4", style: "fill:{fill};stroke:none" }
-        rect { x: "-10", y: "-12", width: "20", height: "24", style: "fill:transparent;stroke:none;pointer-events:all" }
-        {glyph}
-        if let Some(title) = title { title { "{title}" } }
-    }
-}
-
-pub(super) fn world_per_screen(surface: &SurfaceRef, width: f64, height: f64) -> f64 {
-    surface.borrow().as_ref().map_or(1.0, |svg| {
-        let rect =
-            dom::client_rect(&dom::Element::from(svg.clone())).unwrap_or((0.0, 0.0, 0.0, 0.0));
-        if rect.2 > 0.0 {
-            (width / rect.2).max(height / rect.3.max(1.0))
-        } else {
-            1.0
-        }
-    })
-}
-
-pub(super) fn rail_over_points(
-    points: &[Vec2],
-    count: usize,
-    px: f64,
-) -> Option<handle_rail::WorldRailLayout> {
-    if points.is_empty() {
-        return None;
-    }
-    let min = points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
-    let max = points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
-    let top = points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
-    handle_rail::rail_world((min + max) / 2.0, top, count, px)
-}
-
-pub(super) fn rail_backdrop(
-    layout: &handle_rail::WorldRailLayout,
-    count: usize,
-    px: f64,
-    dragging: bool,
-) -> Element {
-    let (w, cx, cy) = (
-        handle_rail::rail_width(count),
-        layout.rail.x + layout.rail.w / 2.0,
-        layout.rail.y + layout.rail.h / 2.0,
-    );
-    let st = if dragging {
-        "fill:var(--card);stroke:var(--ring);stroke-width:1.5px;vector-effect:non-scaling-stroke;filter:drop-shadow(0 2px 4px rgb(24 35 49 / 14%))"
-    } else {
-        "fill:var(--card);stroke:var(--border-strong);stroke-width:1px;vector-effect:non-scaling-stroke;filter:drop-shadow(0 2px 4px rgb(24 35 49 / 12%))"
-    };
-    rsx! { g { "aria-hidden": "true", transform: "translate({cx} {cy}) scale({px} {-px})", style: "pointer-events:none", rect { x: "{-w / 2.0}", y: "-11", width: "{w}", height: "22", rx: "5", style: "{st}" } } }
 }
 
 type StagePlane = Callback<(f64, f64), Option<(Vec2, f64)>>;
@@ -191,10 +122,8 @@ struct RailView {
     interaction: LayoutInteraction,
     target: RailTarget,
     feedback: Signal<FeedbackState>,
-    chrome: Signal<RailChrome>,
     toast_gen: Signal<u64>,
     view: (f64, f64, f64, f64),
-    px: f64,
     snap: GestureSnapInputs,
     origins: Rc<Vec<Origin>>,
     preview: Option<FieldPreview>,
@@ -204,6 +133,7 @@ struct RailView {
     front_tool: Signal<Option<T>>,
     shelf: Signal<RailShelfState>,
     pending_promote: Rc<std::cell::Cell<Option<T>>>,
+    frozen_placement: Rc<std::cell::Cell<Option<RailPlacement>>>,
 }
 
 impl RailView {
@@ -226,22 +156,12 @@ impl RailView {
             h,
         )
     }
-    fn set_popup(&self, pt: Vec2) {
-        let mut ch = self.chrome;
-        if let Ok(mut c) = ch.try_write() {
-            c.popup_at = Some((pt.x + 18.0 * self.px, pt.y - 18.0 * self.px));
-        }
-    }
     fn end_drag(&self, capture: &dom::Element, id: i32) {
         // Drag leaves CanvasInteraction state before release_capture dispatches lostpointercapture.
         if dom::has_pointer_capture(capture, id) {
             dom::release_pointer(capture, id);
         }
-        let mut ch = self.chrome;
-        if let Ok(mut c) = ch.try_write() {
-            c.popup_at = None;
-            c.guide = None;
-        }
+        self.frozen_placement.set(None);
     }
     /// Client movement on the perspective canvas is measured by two plane intersections.
     fn projected_delta(&self, start: (f64, f64), point: Vec2) -> Option<Vec2> {
@@ -290,15 +210,7 @@ impl RailView {
             .runtime
             .preview_edit(tx.to_owned(), vec![target.to_owned()], operation);
     }
-    fn choose_token(&self, hovered: Option<usize>, tool: T, name: &str, val: &str) {
-        let mut ch = self.chrome;
-        {
-            let mut c = ch.write();
-            if hovered.is_some() {
-                c.hovered = hovered;
-            }
-            c.popup_at = None;
-        }
+    fn choose_token(&self, tool: T, name: &str, val: &str) {
         if let (Some(t), Some(s), RailTarget::Matrix { context, .. }) =
             (self.preview, self.preview_source.as_ref(), &self.target)
             && let Some(field) = tool.preview_field(context)
@@ -323,11 +235,7 @@ impl RailView {
             },
         );
     }
-    fn blur_token(&self, unhover: bool) {
-        let mut ch = self.chrome;
-        if unhover {
-            ch.write().hovered = None;
-        }
+    fn blur_token(&self) {
         if let Some(t) = self.preview {
             t.clear();
         }
@@ -398,7 +306,12 @@ fn cancel_active_rail_drag(view: &RailView, capture: &dom::Element, active: &Act
     }
 }
 
-fn abandon_rail_drag(interaction: LayoutInteraction, expected: CanvasMode) {
+fn abandon_rail_drag(
+    interaction: LayoutInteraction,
+    expected: CanvasMode,
+    frozen: Rc<std::cell::Cell<Option<RailPlacement>>>,
+) {
+    frozen.set(None);
     if interaction.current() == Some(expected)
         && let Some(active) = interaction.rail_drag()
     {
@@ -406,7 +319,7 @@ fn abandon_rail_drag(interaction: LayoutInteraction, expected: CanvasMode) {
     }
 }
 
-fn start_rail_drag(view: &RailView, event: &PointerEvent, tool: T) {
+fn start_rail_drag(view: &RailView, event: &PointerEvent, tool: T, freeze: Option<RailPlacement>) {
     let ptr = PointerSample::from_event(event);
     if ptr.button() != 0 || view.interaction.current().is_some() {
         return;
@@ -479,7 +392,7 @@ fn start_rail_drag(view: &RailView, event: &PointerEvent, tool: T) {
         });
         view.interaction
             .on_pointer(move |p, rel| handle_rail_pointer(&pv, &capture, p, rel));
-        view.set_popup(pt);
+        view.frozen_placement.set(freeze);
     }
 }
 
@@ -519,12 +432,9 @@ fn handle_rail_pointer(
         active.tool_label,
     );
     if !released {
-        if let Some((pt, p)) = smp {
+        if let Some((_, p)) = smp {
             view.interaction
                 .note_rail_preview(Some((p.value.clone(), p.delta.clone())));
-            let mut ch = view.chrome;
-            ch.write().guide = p.guide;
-            view.set_popup(pt);
             for eff in view.interaction.handle(CanvasEvent::PointerMove {
                 id,
                 client: client_point(&ptr),
@@ -639,9 +549,8 @@ fn body_rail_moved(
         );
         if finishing {
             drag_feedback(view, active.tool_label, val, delta, true);
-        } else if let Some((pt, _)) = world {
+        } else if world.is_some() {
             drag_feedback(view, active.tool_label, val, delta, false);
-            view.set_popup(pt);
         }
     }
 }
@@ -859,13 +768,12 @@ fn matrix_tokens(
         .iter()
         .find(|b| b.column == context_column(ctx).unwrap_or(0));
     let axis = basis.map_or(Vec2 { x: 0.0, y: 1.0 }, |b| b.stagger_axis);
-    let (ax, deg) = ((axis.x, axis.y), (-axis.y).atan2(axis.x).to_degrees());
+    let deg = (-axis.y).atan2(axis.x).to_degrees();
     let mut out = Vec::new();
     for &tool in tools {
-        // Column 0 follows the pitch, so it has no Spread step; Origin stays on the canvas (`origin_handle`).
-        let (mut dis, mut g) = (false, None);
-        let (lbl, val) = if let Some((p, l, _, gk)) = matrix_placement(tool, ctx, ctrl) {
-            g = gk.map(|a| if a { ax } else { (1.0, 0.0) });
+        // Column 0 follows the pitch, so it has no Spread step.
+        let mut dis = false;
+        let (lbl, val) = if let Some((p, l, _, _)) = matrix_placement(tool, ctx, ctrl) {
             (l, format_placement_value(placement_current(m, p)))
         } else if let (T::Splay, Some(b)) = (tool, basis) {
             let ang = column_angle(b.splay_angle, b.rotation, aff);
@@ -884,7 +792,7 @@ fn matrix_tokens(
         } else {
             continue;
         };
-        out.push(Token(tool, lbl, val, deg, g, dis));
+        out.push(Token(tool, lbl, val, deg, dis));
     }
     out
 }
@@ -911,29 +819,18 @@ fn part_tokens(tools: &[T], part_id: &str, accepted: &AcceptedSnapshot) -> (Vec<
     let (d_sp, d_st) = ((-sin).atan2(cos).to_degrees(), cos.atan2(-sin).to_degrees());
     let mut out = Vec::new();
     for &tool in tools {
-        let (l, v, d, g) = match tool {
+        let (l, v, d) = match tool {
             T::Move => (
                 "Drag to move part",
                 format!("X {:.2}, Y {:.2} mm", pos.x, pos.y),
                 0.0,
-                None,
             ),
-            T::Rotate => ("Drag to rotate part", format!("{rot:.1}°"), 0.0, None),
-            T::Spread => (
-                "Drag to spread",
-                format!("{sp:.2} mm"),
-                d_sp,
-                Some((cos, sin)),
-            ),
-            T::Stagger => (
-                "Drag to stagger",
-                format!("{st:.2} mm"),
-                d_st,
-                Some((-sin, cos)),
-            ),
+            T::Rotate => ("Drag to rotate part", format!("{rot:.1}°"), 0.0),
+            T::Spread => ("Drag to spread", format!("{sp:.2} mm"), d_sp),
+            T::Stagger => ("Drag to stagger", format!("{st:.2} mm"), d_st),
             _ => continue,
         };
-        out.push(Token(tool, l, v, d, g, false));
+        out.push(Token(tool, l, v, d, false));
     }
     (out, ev.at, part_courtyard_top(doc, &part.definition_id))
 }
@@ -974,81 +871,6 @@ pub fn part_world_top_offset(doc: &ProjectDoc, part: &boardstudio_model::model::
     }
 }
 
-fn matrix_target_points(m: &Matrix, p: &MatrixScene, ctx: &TreeContext) -> Vec<Vec2> {
-    let cell_ok = |c: &&boardstudio_model::model::MatrixSceneCell| {
-        c.enabled
-            && match ctx {
-                TreeContext::Column { column, .. } => c.column == *column,
-                TreeContext::Row { row, .. } => c.row == *row,
-                TreeContext::Key { row, column, .. } => c.row == *row && c.column == *column,
-                _ => true,
-            }
-    };
-    let mut pts: Vec<_> = p.cells.iter().filter(cell_ok).map(|c| c.pose.at).collect();
-    if pts.is_empty() && matches!(ctx, TreeContext::Matrix { .. }) {
-        pts.push(focus_pt(m, p));
-    }
-    pts
-}
-
-fn render_rail_token(
-    view: &RailView,
-    active: Option<&'static str>,
-    hovered: Option<usize>,
-    control: bool,
-    idx: usize,
-    tok: Token,
-    (tx, ty): (f64, f64),
-) -> Element {
-    let Token(tool, lbl, val_f, deg, guide, dis) = tok;
-    let (drag, lit) = (
-        active == Some(tool.label()),
-        hovered == Some(idx) || idx == 0,
-    );
-    let (fill, stroke) = token_paint(drag, lit);
-    let quick = control && matches!(tool, T::Stagger | T::Offset);
-    let titled = match &view.target {
-        RailTarget::Matrix { .. } => matches!(tool, T::Spread | T::Splay),
-        RailTarget::Part { .. } => tool != T::Stagger,
-    };
-    let title = titled.then(|| format!("{lbl} · {val_f}"));
-    let face = token_face(fill, glyph(tool, quick, deg, stroke), title.as_deref());
-    let desc = if tool == T::Stagger {
-        format!("{val_f}. Hold Ctrl while dragging to offset the column.")
-    } else {
-        val_f.clone()
-    };
-    let op = if active.is_some() && !drag { 0.35 } else { 1.0 };
-    let cursor = if drag { "grabbing" } else { "grab" };
-    let (v1, v2, v3, v4, v5, v6) = (
-        view.clone(),
-        view.clone(),
-        view.clone(),
-        view.clone(),
-        view.clone(),
-        view.clone(),
-    );
-    let (val, px) = (val_f.clone(), view.px);
-    rsx! {
-        if let Some(dir) = guide.filter(|_| lit || drag) { {axis_guide((tx, ty), dir, px, if drag { "0.8" } else { "0.35" })} }
-        g { "data-transform-handle": "true", class: "outline-none focus-visible:stroke-foreground",
-            transform: "translate({tx} {ty}) scale({px} {-px})", role: "button", tabindex: "0",
-            "aria-label": "{lbl}", "aria-description": "{desc}", "aria-disabled": "{dis}",
-            "data-quick-offset": "{quick}", style: "cursor:{cursor};touch-action:none;opacity:{op}",
-            onpointerdown: move |e: PointerEvent| {
-                if let RailTarget::Part { on_focus_half, .. } = &v1.target { on_focus_half.call(()); }
-                if !dis { start_rail_drag(&v1, &e, tool); }
-            },
-            onkeydown: move |e: KeyboardEvent| handle_token_keydown(&v2, tool, &e),
-            onpointerenter: move |_| v3.choose_token(Some(idx), tool, tool.label(), &val),
-            onpointerleave: move |_| v4.blur_token(true),
-            onfocus: move |_| v5.choose_token(None, tool, tool.label(), &val_f),
-            onblur: move |_| v6.blur_token(false),
-            {face}
-        }
-    }
-}
-
 #[component]
 pub fn LayoutRailOverlay(
     runtime: LayoutTransformRuntime,
@@ -1069,8 +891,11 @@ pub fn LayoutRailOverlay(
     #[props(default)] stage_plane: Option<StagePlane>,
     #[props(default)] anchor_button: Option<Element>,
     #[props(default)] active_tool: Option<T>,
+    #[props(default)] anchor_points_2d: Option<Vec<Vec2>>,
+    #[props(default)] anchor_bounds_2d: Option<(f64, f64, f64, f64)>,
 ) -> Element {
     let _ = surface_size.map(|s| s());
+    let store_opt = boardstudio_web_ui_model::try_use_app_store();
     let runtime = runtime.0;
     let interaction = use_context::<LayoutInteraction>();
     let _ = interaction.version();
@@ -1079,15 +904,8 @@ pub fn LayoutRailOverlay(
     let mut front_tool = use_signal(|| None::<T>);
     let pending_promote = use_hook(|| Rc::new(std::cell::Cell::new(None::<T>)));
     let frozen_placement = use_hook(|| Rc::new(std::cell::Cell::new(None::<RailPlacement>)));
-    let (feedback, toast_gen, chrome) = (
-        use_signal(FeedbackState::default),
-        use_signal(|| 0_u64),
-        use_signal(RailChrome::default),
-    );
-    let (px, accepted) = (
-        world_per_screen(&surface, width, height),
-        runtime.model().accepted,
-    );
+    let (feedback, toast_gen) = (use_signal(FeedbackState::default), use_signal(|| 0_u64));
+    let accepted = runtime.model().accepted;
     let (snap_fraction, geometry_snap) = (snap_settings.snap_fraction, snap_settings.geometry_snap);
     let (mode, snap) = match &target {
         RailTarget::Matrix { matrix, .. } => (
@@ -1103,16 +921,25 @@ pub fn LayoutRailOverlay(
     };
     let preview_source =
         try_use_context::<FieldPreviewSourceSlot>().and_then(|slot| slot.current());
+    // Narrow 2D camera tracking: compute the live camera view rect here so both
+    // the 2D drag math (`rv.view`) and the 2D screen anchor follow pan/zoom
+    // without re-rendering the workspace body.
+    let live_view = if stage_plane.is_none()
+        && let (Some(bounds), Some(store)) = (anchor_bounds_2d, store_opt.as_ref())
+    {
+        let camera = store.camera.read();
+        boardstudio_web_ui_shared::canvas_surface::camera_view_rect(bounds, &camera)
+    } else {
+        (view_x, view_y, width, height)
+    };
     let rv = RailView {
         runtime: runtime.clone(),
         surface,
         interaction,
         target: target.clone(),
         feedback,
-        chrome,
         toast_gen,
-        view: (view_x, view_y, width, height),
-        px,
+        view: live_view,
         snap,
         origins: snap_origins,
         preview: try_use_context::<FieldPreview>(),
@@ -1122,14 +949,17 @@ pub fn LayoutRailOverlay(
         front_tool,
         shelf,
         pending_promote,
+        frozen_placement: frozen_placement.clone(),
     };
-    use_drop(move || abandon_rail_drag(interaction, mode));
+    let frozen_for_drop = frozen_placement.clone();
+    use_drop(move || abandon_rail_drag(interaction, mode, frozen_for_drop));
     let ctx_key = match &target {
         RailTarget::Matrix { context, .. } => format!("{context:?}"),
         RailTarget::Part { part_id, .. } => format!("part:{part_id}"),
     };
+    let frozen_for_reset = frozen_placement.clone();
     use_effect(use_reactive((&ctx_key, &tools), move |_| {
-        abandon_rail_drag(interaction, mode);
+        abandon_rail_drag(interaction, mode, frozen_for_reset.clone());
         if *shelf.peek() != RailShelfState::Closed {
             shelf.set(RailShelfState::Closed);
         }
@@ -1140,7 +970,7 @@ pub fn LayoutRailOverlay(
     let Some(accepted) = accepted else {
         return rsx! {};
     };
-    let (mut tokens, points, origin_pt) = match &target {
+    let (mut tokens, origin_pt) = match &target {
         RailTarget::Matrix {
             matrix,
             projection,
@@ -1160,30 +990,21 @@ pub fn LayoutRailOverlay(
                 .flatten();
             (
                 matrix_tokens(&tools, matrix, projection, context, &rv.affect, control),
-                matrix_target_points(matrix, projection, context),
                 orig,
             )
         }
         RailTarget::Part { part_id, .. } => {
-            let (t, at, top) = part_tokens(&tools, part_id, &accepted);
-            (
-                t,
-                vec![Vec2 {
-                    x: at.x,
-                    y: at.y + top,
-                }],
-                None,
-            )
+            let (t, _, _) = part_tokens(&tools, part_id, &accepted);
+            (t, None)
         }
     };
-    if let Some(size) = stage_size {
+    if let Some(prop_size) = stage_size {
         if origin_pt.is_some() && tools.contains(&T::Origin) {
             tokens.push(Token(
                 T::Origin,
                 "Drag to move splay origin",
                 String::new(),
                 0.0,
-                None,
                 false,
             ));
         }
@@ -1195,38 +1016,33 @@ pub fn LayoutRailOverlay(
             let promoted = tokens.remove(pos);
             tokens.insert(0, promoted);
         }
+        let live_anchor_2d = if stage_plane.is_none()
+            && let Some(points) = anchor_points_2d.as_ref()
+        {
+            let mut projected = points.iter().filter_map(|pt| {
+                boardstudio_web_ui_model::svg_coordinates::project_2d_world_point(
+                    *pt, live_view, prop_size,
+                )
+            });
+            projected.next().map(|(x, y)| {
+                let (left, right, top) = projected.fold((x, x, y), |(l, r, t), (x, y)| {
+                    (l.min(x), r.max(x), t.min(y))
+                });
+                ((left + right) / 2.0, top)
+            })
+        } else {
+            None
+        };
         return projected_handle_rail(
             &rv,
             tokens,
             control,
-            (stage_anchor, size, dock_clearance),
+            (live_anchor_2d.or(stage_anchor), prop_size, dock_clearance),
             anchor_button,
             shelf,
-            &frozen_placement,
         );
     }
-    let slots = tokens.len() + usize::from(tools.contains(&T::Anchor));
-    let Some(layout) =
-        rail_over_points(&points, slots.max(1), px).filter(|_| !tokens.is_empty() || slots > 0)
-    else {
-        return rsx! {};
-    };
-    let (fb_st, ch_st, active) = (
-        feedback(),
-        chrome(),
-        interaction.rail_drag().map(|a| a.tool_label),
-    );
-    rsx! {
-        if slots > 0 { {rail_backdrop(&layout, slots, px, active.is_some())} }
-        if let Some(pt) = ch_st.guide {
-            g { class: "pointer-events-none fill-none stroke-primary stroke-[0.45] [&_circle]:fill-card", "aria-hidden": "true", circle { cx: "{pt.x}", cy: "{pt.y}", r: "{width / 170.0}" } }
-        }
-        for (idx, tok) in tokens.into_iter().enumerate() {
-            {render_rail_token(&rv, active, ch_st.hovered, control, idx, tok, layout.token_centers.get(idx).copied().unwrap_or((0.0, 0.0)))}
-        }
-        if let Some(origin) = origin_pt { {origin_handle(&rv, origin, px)} }
-        {super::layout_rail_chrome::feedback_chrome(&fb_st, true, ch_st.popup_at, Some(&layout), px, (view_x, view_y, width))}
-    }
+    rsx! {}
 }
 
 /// Flip the live drag value readout below the rail when the clamped rail top
@@ -1243,7 +1059,6 @@ fn projected_handle_rail(
     (anchor, stage_size, dock_clearance): (Option<(f64, f64)>, (f64, f64), f64),
     anchor_button: Option<Element>,
     mut shelf: Signal<RailShelfState>,
-    frozen_placement: &std::cell::Cell<Option<RailPlacement>>,
 ) -> Element {
     let interaction = view.interaction;
     let target_px = if dom::match_media("(pointer: coarse)") {
@@ -1271,10 +1086,10 @@ fn projected_handle_rail(
         shelf_width,
     );
     // Keep the rail anchored in place while actively dragging (matches OpenDesign placeRail).
+    // Pure render: the drag start captures the freeze and the drag end clears it.
     let placement = if is_dragging {
-        frozen_placement.get().or(computed_placement)
+        view.frozen_placement.get().or(computed_placement)
     } else {
-        frozen_placement.set(computed_placement);
         computed_placement
     };
     let offscreen = placement.is_none();
@@ -1288,7 +1103,7 @@ fn projected_handle_rail(
     let mut buttons = tokens
         .into_iter()
         .enumerate()
-        .map(|(idx, token)| projected_rail_token(view, token, control, idx));
+        .map(|(idx, token)| projected_rail_token(view, token, control, idx, placement));
     let primary = buttons.next();
     let has_shelf = shelf_width > 0.0;
     let expanded = shelf() != RailShelfState::Closed && has_shelf;
@@ -1397,8 +1212,14 @@ fn projected_handle_rail(
     }
 }
 
-fn projected_rail_token(view: &RailView, token: Token, control: bool, idx: usize) -> Element {
-    let Token(tool, label, value, angle, _, disabled) = token;
+fn projected_rail_token(
+    view: &RailView,
+    token: Token,
+    control: bool,
+    idx: usize,
+    freeze: Option<RailPlacement>,
+) -> Element {
+    let Token(tool, label, value, angle, disabled) = token;
     let is_front = idx == 0;
     let quick = control && matches!(tool, T::Stagger | T::Offset);
     let active = view
@@ -1443,13 +1264,13 @@ fn projected_rail_token(view: &RailView, token: Token, control: bool, idx: usize
             onpointerdown: move |event: PointerEvent| {
                 if let RailTarget::Part { on_focus_half, .. } = &drag.target { on_focus_half.call(()); }
                 drag.pending_promote.set((!is_front).then_some(tool));
-                start_rail_drag(&drag, &event, tool);
+                start_rail_drag(&drag, &event, tool, freeze);
             },
             onkeydown: move |event: KeyboardEvent| handle_token_keydown(&nudge, tool, &event),
-            onpointerenter: move |_| hover.choose_token(Some(idx), tool, tool.label(), &hover_value),
-            onpointerleave: move |_| leave.blur_token(true),
-            onfocus: move |_| focus.choose_token(None, tool, tool.label(), &value),
-            onblur: move |_| blur.blur_token(false),
+            onpointerenter: move |_| hover.choose_token(tool, tool.label(), &hover_value),
+            onpointerleave: move |_| leave.blur_token(),
+            onfocus: move |_| focus.choose_token(tool, tool.label(), &value),
+            onblur: move |_| blur.blur_token(),
             if tool == T::Origin { "⊙" }
             else {
                 svg { view_box: "-8 -8 16 16", "aria-hidden": "true",
@@ -1553,34 +1374,6 @@ fn handle_token_keydown(rv: &RailView, tool: T, event: &KeyboardEvent) {
     }
 }
 
-fn axis_guide((x, y): (f64, f64), (ax, ay): (f64, f64), px: f64, opacity: &str) -> Element {
-    let len = ax.hypot(ay).max(1e-9);
-    let (dx, dy) = (ax / len * 17.0 * px, ay / len * 17.0 * px);
-    let st = format!(
-        "fill:none;stroke:var(--primary);stroke-width:1px;stroke-dasharray:3 3;opacity:{opacity};pointer-events:none;vector-effect:non-scaling-stroke"
-    );
-    rsx! { line { x1: "{x - dx}", y1: "{y - dy}", x2: "{x + dx}", y2: "{y + dy}", class: "pointer-events-none", style: "{st}" } }
-}
-
-fn origin_handle(rail_view: &RailView, origin: Vec2, px: f64) -> Element {
-    let rv = rail_view.clone();
-    let desc = "Hold Ctrl while dragging to swing the origin without moving the keys.";
-    let stroke =
-        "fill:none;stroke:var(--primary);stroke-width:1px;vector-effect:non-scaling-stroke";
-    let circ = "fill:var(--card);stroke:var(--primary);stroke-width:1.5px;vector-effect:non-scaling-stroke";
-    rsx! {
-        g { "data-transform-handle": "true", class: "outline-none focus-visible:stroke-foreground",
-            transform: "translate({origin.x} {origin.y}) scale({px} {-px})", role: "button", tabindex: "0",
-            "aria-label": "Move splay origin", "aria-description": "{desc}", style: "cursor:grab;touch-action:none",
-            onpointerdown: move |e: PointerEvent| start_rail_drag(&rv, &e, T::Origin),
-            rect { x: "-12", y: "-12", width: "24", height: "24", style: "fill:transparent;stroke:none;pointer-events:all" }
-            circle { r: "3", style: "{circ}" }
-            path { d: "M-6 0h12M0 -6v12", style: "{stroke}" }
-            title { "Move splay origin" }
-        }
-    }
-}
-
 #[cfg(test)]
 mod rail_value_tests {
     use super::rail_value_below;
@@ -1591,5 +1384,50 @@ mod rail_value_tests {
         assert!(rail_value_below(35.9));
         assert!(!rail_value_below(36.0));
         assert!(!rail_value_below(120.0));
+    }
+}
+
+#[cfg(test)]
+mod key_shift_tests {
+    use super::{LayoutTransformTool as T, matrix_placement};
+    use crate::layout_rail_tool::transform_tools;
+    use crate::matrix_transform_operation::{
+        PlacementParameter as PP, PlacementValue, SceneBasis, gesture_value,
+    };
+    use crate::objects::TreeContext;
+    use boardstudio_model::model::Vec2;
+
+    #[test]
+    fn key_selection_front_handle_shifts_in_2d() {
+        let key = TreeContext::Key {
+            matrix_id: "m".into(),
+            row: 1,
+            column: 2,
+        };
+        let tools = transform_tools(&key, None, true, None);
+        assert_eq!(tools, vec![T::Shift, T::Bend]);
+        let (parameter, _, _, _) =
+            matrix_placement(T::Shift, &key, false).expect("Shift maps Key to a placement");
+        assert_eq!(parameter, PP::KeyShift { row: 1, column: 2 });
+        let basis = SceneBasis {
+            stagger_axis: Vec2 { x: 0.0, y: 1.0 },
+            axis_x: Vec2 { x: 1.0, y: 0.0 },
+            axis_y: Vec2 { x: 0.0, y: 1.0 },
+            shift_axis_x: Vec2 { x: 1.0, y: 0.0 },
+            shift_axis_y: Vec2 { x: 0.0, y: 1.0 },
+            spread_axis: None,
+        };
+        let moved = gesture_value(
+            &basis,
+            parameter,
+            PlacementValue::Shift(Vec2 { x: 0.0, y: 0.0 }),
+            Vec2 { x: 2.0, y: 3.0 },
+            None,
+        );
+        assert_eq!(
+            moved,
+            PlacementValue::Shift(Vec2 { x: 2.0, y: 3.0 }),
+            "Key Shift drags both axes (XY canvas move)"
+        );
     }
 }

@@ -366,26 +366,7 @@ struct ProjectedRail {
     plane: Option<LayoutStagePlane>,
 }
 
-fn project_2d_world_point(
-    pt: Vec2,
-    (vx, vy, vw, vh): (f64, f64, f64, f64),
-    (sw, sh): (f64, f64),
-) -> Option<(f64, f64)> {
-    if ![pt.x, pt.y, vx, vy, vw, vh, sw, sh]
-        .into_iter()
-        .all(f64::is_finite)
-        || vw <= 0.0
-        || vh <= 0.0
-        || sw <= 0.0
-        || sh <= 0.0
-    {
-        return None;
-    }
-    let scale = (sw / vw).min(sh / vh);
-    let pad_x = (sw - vw * scale) * 0.5;
-    let pad_y = (sh - vh * scale) * 0.5;
-    Some((pad_x + (pt.x - vx) * scale, pad_y + (-pt.y - vy) * scale))
-}
+use boardstudio_web_ui_model::svg_coordinates::project_2d_world_point;
 
 fn use_projected_rail(
     input: &LayoutCanvasInputs<'_>,
@@ -411,12 +392,8 @@ fn use_projected_rail(
     } else {
         None
     };
-    let cam_2d = (
-        input.camera.view_x,
-        input.camera.view_y,
-        input.camera.width,
-        input.camera.height,
-    );
+    let bounds_2d = input.camera.bounds;
+    let store = input.store;
     let live_projection = use_hook(|| {
         Rc::new(RefCell::new((
             None::<(ProjectStagePoints, PartTop)>,
@@ -427,14 +404,19 @@ fn use_projected_rail(
     *live_projection.borrow_mut() = (
         bridge.map(|bridge| (bridge.project_points.clone(), bridge.part_top_z.clone())),
         size,
-        cam_2d,
+        bounds_2d,
     );
     let project = use_callback(move |parts: Vec<(String, Vec2)>| {
         let borrowed = live_projection.borrow();
         if let (Some((project, height)), Some(size)) = (&borrowed.0, borrowed.1) {
             project_layout_parts(parts, height.as_ref(), project.as_ref(), size)
         } else if let Some(size) = borrowed.1 {
-            let cam = borrowed.2;
+            // Use `peek` so calling `project` inside `use_projected_rail` does not
+            // subscribe `LayoutWorkspaceBody` to `store.camera`; overlays that need
+            // live pan/zoom updates (`LayoutAnchorPickOverlay`) subscribe narrowly.
+            let camera = store.camera.peek();
+            let cam =
+                boardstudio_web_ui_shared::canvas_surface::camera_view_rect(borrowed.2, &camera);
             parts
                 .into_iter()
                 .map(|(_, pt)| project_2d_world_point(pt, cam, size))
@@ -876,7 +858,7 @@ pub(crate) fn render_layout_canvas(
         morph.view(),
         || {
             rsx! {
-                {render_layout_svg(&input, focused_keycaps_finding.clone(), rsx! {}, input.handlers)}
+                {render_layout_svg(&input, focused_keycaps_finding.clone(), input.handlers)}
                 if stage.is_some() { {rails.clone()} }
                 {status_pills()}
             }
@@ -885,7 +867,6 @@ pub(crate) fn render_layout_canvas(
             render_layout_svg(
                 &input,
                 focused_keycaps_finding.clone(),
-                rsx! {},
                 &morph.inert_handlers,
             )
         },
@@ -896,7 +877,6 @@ pub(crate) fn render_layout_canvas(
 fn render_layout_svg(
     input: &LayoutCanvasInputs<'_>,
     focused_keycaps_finding: Option<FocusedFinding>,
-    transform_ovs: Element,
     handlers: &CanvasEventHandlers,
 ) -> Element {
     let bundle = input.bundle;
@@ -1040,7 +1020,6 @@ fn render_layout_svg(
                     on_matrix_pointer_down: input.pointer.matrix_pointer_down,
                     on_part_pointer_down: input.pointer.part_pointer_down,
                 }
-                {transform_ovs}
                 {place_preview}
                 {markers_draft}
             }
@@ -1311,7 +1290,7 @@ fn use_layout_rails(input: &LayoutCanvasInputs<'_>, stage: Option<ProjectedRail>
     }
     let pick = tools
         .contains(&objects::LayoutTransformTool::Anchor)
-        .then_some((pick_owner, tools.len()));
+        .then_some(pick_owner);
     let runtime = objects::LayoutTransformRuntime(input.store.runtime());
     let surface = input.svg.clone();
     let (view_x, view_y, width, height) = (
@@ -1322,6 +1301,27 @@ fn use_layout_rails(input: &LayoutCanvasInputs<'_>, stage: Option<ProjectedRail>
     );
     let surface_size = Some(input.zoom_surface_size);
     let splay_affect = state.splay_affect();
+    let anchor_points_2d: Vec<Vec2> = input
+        .visible
+        .iter()
+        .filter(|part| input.model.selected_part_ids.contains(&part.id))
+        .map(|part| {
+            let at = input
+                .camera
+                .canvas_source
+                .scene
+                .transforms
+                .iter()
+                .find(|transform| transform.id == part.id)
+                .map_or(part.pose.at, |transform| transform.pose.at);
+            let half_h = objects::part_world_top_offset(&input.snapshot.document, part);
+            Vec2 {
+                x: at.x,
+                y: at.y + half_h,
+            }
+        })
+        .collect();
+    let anchor_bounds_2d = input.camera.bounds;
     let rail = {
         let (runtime, surface) = (runtime.clone(), surface.clone());
         move |anchor_button: Option<Element>| {
@@ -1340,23 +1340,19 @@ fn use_layout_rails(input: &LayoutCanvasInputs<'_>, stage: Option<ProjectedRail>
                     stage_plane: stage.as_ref().and_then(|stage| stage.plane),
                     anchor_button,
                     active_tool,
+                    anchor_points_2d: Some(anchor_points_2d.clone()),
+                    anchor_bounds_2d: Some(anchor_bounds_2d),
                 }
             }
         }
     };
-    if let Some((pick_owner, slots)) = pick {
-        let svg_rail = stage.is_none().then(|| rail(None));
-        let projected_rail = stage.map(|_| rail.into());
+    if let Some(pick_owner) = pick {
         rsx! {
-            {svg_rail}
             objects::LayoutAnchorPickOverlay {
                 runtime,
-                surface,
                 pick_owner,
-                rail_slots: slots,
-                surface_size, view_x, view_y, width, height,
                 project: stage.map(|stage| stage.project),
-                projected_rail,
+                projected_rail: stage.map(|_| rail.into()),
             }
         }
     } else {

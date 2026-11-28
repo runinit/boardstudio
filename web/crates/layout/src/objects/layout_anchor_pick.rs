@@ -1,27 +1,21 @@
 //! Canvas Anchor pick mode for an anchored matrix or an independent part. The Anchor token arms
-//! it; every committable key then draws a violet ring, hovering previews the Core-evaluated
-//! post-commit poses in amber, and a click commits one `SetMatrixAnchor` / `SetPartAnchor` Undo
+//! it; every committable key then draws a pick button, hovering previews the Core-evaluated
+//! post-commit poses, and a click commits one `SetMatrixAnchor` / `SetPartAnchor` Undo
 //! entry. Esc, a second token press or a selection change leaves pick mode without a revision.
 use super::TreeContext;
-use super::layout_rail::{
-    GLYPH_ANCHOR, LayoutTransformRuntime, feedback_event, rail_over_points, raise_toast,
-    token_face, token_paint, world_per_screen,
-};
-use super::layout_rail_chrome::{feedback_chrome, feedback_line_width, feedback_panel_contents};
+use super::layout_rail::{GLYPH_ANCHOR, LayoutTransformRuntime, raise_toast};
 use crate::anchor_pick::{
-    AnchorMajorKind, AnchorPickCandidates, CANDIDATE_HIT_PX, CANDIDATE_RING_HOVER_PX,
-    CANDIDATE_RING_PX, MAJOR_RING_PX, PickTarget, anchor_is_target, anchor_key_label,
-    anchor_pick_candidates, display_name, matrix_display_name, pick_commit, preview_anchor_poses,
+    AnchorPickCandidates, PickTarget, anchor_is_target, anchor_key_label, anchor_pick_candidates,
+    pick_commit, preview_anchor_poses,
 };
 use crate::canvas_interaction::{CanvasMode, LayoutInteraction};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
-use boardstudio_core_kernel::matrix::layout::{evaluated_part_pose, layout_half_offset};
+use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
 use boardstudio_model::model::{Matrix, MatrixScene, Pose2, ProjectDoc, Vec2};
 use boardstudio_web_ui_model::state::FieldPreviewSourceSlot;
 use boardstudio_web_ui_model::transform_feedback::{FeedbackDelta, FeedbackEvent, FeedbackState};
-use boardstudio_web_ui_shared::dom::{self, SvgElement};
 use dioxus::prelude::*;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc};
 
 /// Which selection a canvas Anchor pick retargets.
 #[derive(Clone, PartialEq)]
@@ -51,36 +45,6 @@ impl AnchorPickOwner {
     }
 }
 
-/// The owner's Layout id behind the half-origin major target.
-fn owner_layout(document: &ProjectDoc, context: &TreeContext) -> Option<String> {
-    let layout = match context {
-        TreeContext::Matrix { matrix_id } => document
-            .layouts
-            .iter()
-            .find(|layout| layout.matrix_ids.contains(matrix_id)),
-        TreeContext::Component {
-            part_id: Some(part_id),
-            matrix_id: None,
-            ..
-        } => document
-            .layouts
-            .iter()
-            .find(|layout| layout.part_ids.contains(part_id)),
-        _ => None,
-    };
-    layout.map(|layout| layout.id.clone())
-}
-
-fn candidate_pose(scenes: &[MatrixScene], target: &PickTarget) -> Option<Vec2> {
-    scenes
-        .iter()
-        .find(|scene| scene.matrix_id == target.matrix_id)?
-        .cells
-        .iter()
-        .find(|cell| cell.row == target.row && cell.column == target.column)
-        .map(|cell| cell.pose.at)
-}
-
 fn pick_resolver(context: TreeContext, target: PickTarget) -> EditResolver {
     EditResolver::new("layout-anchor-pick", move |accepted: &AcceptedSnapshot| {
         let Some(commit) = pick_commit(&accepted.document, &context, &target) else {
@@ -96,42 +60,6 @@ fn pick_resolver(context: TreeContext, target: PickTarget) -> EditResolver {
         };
         Resolution::submit(vec![owner], commit.operation)
     })
-}
-
-/// The armed Anchor popup, pinned to the canvas's top-right corner so it never covers a candidate.
-fn pinned_popup(
-    rows: Vec<(String, f64, &'static str, bool)>,
-    (view_x, view_y, view_width): (f64, f64, f64),
-    px: f64,
-) -> Element {
-    let panel_w = rows
-        .iter()
-        .map(|(text, size, _, _)| feedback_line_width(text, *size))
-        .fold(0.0_f64, f64::max)
-        + 16.0;
-    let (panel_x, panel_y) = (
-        view_x + view_width - panel_w * px - 12.0 * px,
-        -view_y - 12.0 * px,
-    );
-    rsx! {
-        g { "data-feedback-popup": "true", class: "fill-foreground", transform: "translate({panel_x} {panel_y}) scale({px} {-px})", style: "pointer-events:none", "aria-hidden": "true",
-            {feedback_panel_contents(panel_w, rows)}
-        }
-    }
-}
-
-fn item_label(document: &ProjectDoc, owner: &AnchorPickOwner) -> String {
-    match owner {
-        AnchorPickOwner::Matrix { matrix, .. } => matrix_display_name(document, &matrix.id),
-        AnchorPickOwner::Part { part_id } => display_name(
-            document
-                .parts
-                .iter()
-                .find(|part| part.id == *part_id)
-                .map(|part| part.reference.as_str()),
-            part_id,
-        ),
-    }
 }
 
 fn toggle_rail_anchor_pick(
@@ -170,36 +98,25 @@ impl PartialEq for ProjectedRailRenderer {
 #[component]
 pub fn LayoutAnchorPickOverlay(
     runtime: LayoutTransformRuntime,
-    surface: Rc<RefCell<Option<SvgElement>>>,
     pick_owner: AnchorPickOwner,
-    /// How many tokens the rail holds, the Anchor token last.
-    rail_slots: usize,
-    #[props(default)] surface_size: Option<Signal<(f64, f64)>>,
-    view_x: f64,
-    view_y: f64,
-    width: f64,
-    height: f64,
     #[props(default)] project: Option<AnchorProjection>,
     #[props(default)] projected_rail: Option<ProjectedRailRenderer>,
 ) -> Element {
-    let _ = surface_size.map(|size| size());
     let runtime = runtime.0;
     let interaction = use_context::<LayoutInteraction>();
     let mode = CanvasMode::PickingRailAnchor;
     let armed = use_signal(|| false);
-    let hovered_target = use_signal(|| None::<PickTarget>);
     let preview = use_signal(Vec::<(String, Pose2)>::new);
     let feedback = use_signal(FeedbackState::default);
     let toast_gen = use_signal(|| 0_u64);
     let context = pick_owner.context();
     let disarm = move || {
-        let (mut armed, mut hovered_target, mut preview) = (armed, hovered_target, preview);
+        let (mut armed, mut preview) = (armed, preview);
         if !*armed.peek() {
             return;
         }
         interaction.end(mode);
         armed.set(false);
-        hovered_target.set(None);
         preview.set(Vec::new());
         // peek: the stale-arm effect calls this and must not subscribe to the feedback it writes.
         let mut feedback = feedback;
@@ -218,6 +135,13 @@ pub fn LayoutAnchorPickOverlay(
     });
 
     let source = try_use_context::<FieldPreviewSourceSlot>().and_then(|slot| slot.current());
+    // Subscribe narrowly to live camera updates while pick mode is armed so 2D
+    // anchor-pick targets follow pan/zoom without re-rendering the workspace body.
+    if let Some(store) = try_use_context::<boardstudio_web_ui_model::AppStore>()
+        && armed()
+    {
+        let _ = store.camera.read();
+    }
     let Some(accepted) = runtime.model().accepted else {
         return rsx! {};
     };
@@ -228,33 +152,6 @@ pub fn LayoutAnchorPickOverlay(
     let Some(projected) = anchor_pick_candidates(&document, &context) else {
         return projected_rail.map_or_else(|| rsx! {}, |rail| (rail.0)(None));
     };
-    let current = projected
-        .keys
-        .iter()
-        .find(|key| key.current)
-        .map(|key| anchor_key_label(&document, &key.matrix_id, key.row, key.column))
-        .unwrap_or_else(|| "half origin".to_owned());
-    let item = item_label(&document, &pick_owner);
-    let ring_text = |target: &PickTarget| {
-        format!(
-            "{item} → {}",
-            anchor_key_label(&document, &target.matrix_id, target.row, target.column)
-        )
-    };
-    let popup_value = hovered_target().map_or_else(
-        || format!("{item} · {current}"),
-        |target| ring_text(&target),
-    );
-    let popup_rows = vec![
-        ("Anchor".to_owned(), 11.0, "var(--muted-foreground)", false),
-        (popup_value, 15.0, "inherit", true),
-        (
-            "Click to anchor · Esc: cancel".to_owned(),
-            10.5,
-            "var(--muted-foreground)",
-            false,
-        ),
-    ];
     let current_poses: HashMap<String, Pose2> = match &pick_owner {
         AnchorPickOwner::Matrix { projection, .. } => projection
             .cells
@@ -269,36 +166,16 @@ pub fn LayoutAnchorPickOverlay(
             .into_iter()
             .collect(),
     };
-    let choose = move |value: String| {
-        feedback_event(
-            feedback,
-            FeedbackEvent::Choose {
-                name: "Anchor".to_owned(),
-                value,
-            },
-        )
-    };
     let hover_ring = {
-        let (document, context, current, item) = (
-            document.clone(),
-            context.clone(),
-            current.clone(),
-            item.clone(),
-        );
+        let (document, context) = (document.clone(), context.clone());
         Rc::new(move |target: Option<PickTarget>| {
-            let (mut hovered_target, mut preview) = (hovered_target, preview);
-            hovered_target.set(target.clone());
+            let mut preview = preview;
             match target {
                 Some(target) => {
                     preview.set(preview_anchor_poses(&document, &context, &target));
-                    choose(format!(
-                        "{item} → {}",
-                        anchor_key_label(&document, &target.matrix_id, target.row, target.column)
-                    ));
                 }
                 None => {
                     preview.set(Vec::new());
-                    choose(current.clone());
                 }
             }
         })
@@ -338,184 +215,62 @@ pub fn LayoutAnchorPickOverlay(
             disarm();
         })
     };
-    let toggle = {
-        let current = current.clone();
-        Rc::new(move || {
-            if toggle_rail_anchor_pick(interaction, armed, disarm) {
-                choose(current.clone());
-            }
-        })
-    };
-    if let (Some(project), Some(rail)) = (project, projected_rail) {
-        let is_armed = armed();
-        let button = rsx! {
-            button {
-                r#type: "button",
-                "data-pick": "anchor",
-                aria_label: "Pick anchor",
-                aria_pressed: is_armed,
-                aria_controls: "anchorPoints",
-                onclick: move |_| toggle(),
-                svg { view_box: "-8 -8 16 16", "aria-hidden": "true",
-                    path { d: "{GLYPH_ANCHOR}", fill: "none", stroke: "currentColor", stroke_width: "1.5" }
-                }
-            }
-        };
-        let anchors = is_armed.then(|| {
-            projected_anchor_points(
-                &document,
-                scenes,
-                &projected,
-                project,
-                hover_ring,
-                commit_pick,
-            )
-        });
-        let moved = if is_armed {
-            preview()
-                .into_iter()
-                .filter(|(id, pose)| current_poses.get(id).is_some_and(|current| current != pose))
-                .map(|(id, pose)| (id, pose.at))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let preview_points = project.call(moved);
-        return rsx! {
-            {(rail.0)(Some(button))}
-            div {
-                id: "anchorPoints",
-                class: "anchor-points",
-                hidden: !is_armed,
-                inert: (!is_armed).then_some(""),
-                {anchors}
-                for (x, y) in preview_points.into_iter().flatten() {
-                    span { class: "anchor-point-preview", "data-anchor-pick-preview": "true",
-                        aria_hidden: "true", style: "left:{x}px;top:{y}px" }
-                }
-            }
-            if let Some(toast) = feedback().toast {
-                div { class: "layout-stage-toast", role: "status", "{toast.text()} · 1 Undo step" }
-            }
-        };
-    }
-    let px = world_per_screen(&surface, width, height);
-    let rail_points: Vec<Vec2> = match &pick_owner {
-        AnchorPickOwner::Matrix { projection, .. } => {
-            let points: Vec<Vec2> = projection
-                .cells
-                .iter()
-                .filter(|cell| cell.enabled)
-                .map(|cell| cell.pose.at)
-                .collect();
-            if points.is_empty() {
-                projection
-                    .cells
-                    .first()
-                    .map(|cell| vec![cell.pose.at])
-                    .unwrap_or_default()
-            } else {
-                points
-            }
-        }
-        AnchorPickOwner::Part { part_id } => {
-            let Some(part) = document.parts.iter().find(|part| part.id == *part_id) else {
-                return rsx! {};
-            };
-            let top = super::layout_rail::part_courtyard_top(&document, &part.definition_id);
-            let at = evaluated_part_pose(&document, part).at;
-            vec![Vec2 {
-                x: at.x,
-                y: at.y + top,
-            }]
-        }
-    };
-    let Some(layout) = rail_over_points(&rail_points, rail_slots, px) else {
+    let toggle = Rc::new(move || {
+        toggle_rail_anchor_pick(interaction, armed, disarm);
+    });
+    let (Some(project), Some(rail)) = (project, projected_rail) else {
         return rsx! {};
     };
-    let (token_x, token_y) = layout
-        .token_centers
-        .last()
-        .copied()
-        .unwrap_or((layout.rail.x, layout.rail.y));
-    let (fill, stroke) = token_paint(armed(), false);
-    let layout_id = owner_layout(&document, &context);
-    let face = token_face(
-        fill,
-        rsx! { path { d: "{GLYPH_ANCHOR}", style: "fill:none;stroke:{stroke};stroke-width:1.5px;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke" } },
-        Some("Pick anchor"),
-    );
-    let feedback_state = feedback();
+    let is_armed = armed();
+    let button = rsx! {
+        button {
+            r#type: "button",
+            "data-pick": "anchor",
+            aria_label: "Pick anchor",
+            aria_pressed: is_armed,
+            aria_controls: "anchorPoints",
+            onclick: move |_| toggle(),
+            svg { view_box: "-8 -8 16 16", "aria-hidden": "true",
+                path { d: "{GLYPH_ANCHOR}", fill: "none", stroke: "currentColor", stroke_width: "1.5" }
+            }
+        }
+    };
+    let anchors = is_armed.then(|| {
+        projected_anchor_points(
+            &document,
+            scenes,
+            &projected,
+            project,
+            hover_ring,
+            commit_pick,
+        )
+    });
+    let moved = if is_armed {
+        preview()
+            .into_iter()
+            .filter(|(id, pose)| current_poses.get(id).is_some_and(|current| current != pose))
+            .map(|(id, pose)| (id, pose.at))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let preview_points = project.call(moved);
     rsx! {
-        g {
-            "data-transform-handle": "true", class: "outline-none focus-visible:stroke-foreground",
-            transform: "translate({token_x} {token_y}) scale({px} {-px})", role: "button", tabindex: "0", "aria-label": "Pick anchor", "data-pick": "anchor",
-            style: "cursor:pointer;touch-action:none",
-            onpointerdown: { let toggle = toggle.clone(); move |event: PointerEvent| {
-                event.prevent_default();
-                if let Some(surface) = dom::event_target(&event).and_then(|target| dom::closest(&target, "[data-transform-handle]")) { dom::focus_prevent_scroll(&surface); }
-                toggle();
-            } },
-            onkeydown: { let toggle = toggle.clone(); move |event: KeyboardEvent| {
-                if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) { event.prevent_default(); toggle(); }
-            } },
-            onpointerenter: { let current = current.clone(); move |_| if !armed() { choose(current.clone()) } },
-            onpointerleave: move |_| if !armed() { feedback_event(feedback, FeedbackEvent::Dismiss) },
-            onfocus: { let current = current.clone(); move |_| if !armed() { choose(current.clone()) } },
-            onblur: move |_| if !armed() { feedback_event(feedback, FeedbackEvent::Dismiss) },
-            {face}
+        {(rail.0)(Some(button))}
+        div {
+            id: "anchorPoints",
+            class: "anchor-points",
+            hidden: !is_armed,
+            inert: (!is_armed).then_some(""),
+            {anchors}
+            for (x, y) in preview_points.into_iter().flatten() {
+                span { class: "anchor-point-preview", "data-anchor-pick-preview": "true",
+                    aria_hidden: "true", style: "left:{x}px;top:{y}px" }
+            }
         }
-        if armed() {
-            for (key, target, pose) in projected.keys.iter().filter_map(|key| {
-                let target = PickTarget { matrix_id: key.matrix_id.clone(), row: key.row, column: key.column };
-                candidate_pose(scenes, &target).map(|pose| (key, target, pose))
-            }) {
-                {
-                    let hovered = hovered_target().is_some_and(|hover| hover == target);
-                    let ring_r = if hovered { CANDIDATE_RING_HOVER_PX } else { CANDIDATE_RING_PX } / 2.0;
-                    let label = anchor_key_label(&document, &target.matrix_id, target.row, target.column);
-                    let (hover_ring, commit_pick, enter, down, press) = (hover_ring.clone(), commit_pick.clone(), target.clone(), target.clone(), target.clone());
-                    rsx! {
-                        g { "data-anchor-pick-candidate": "true", class: "outline-none focus-visible:stroke-foreground",
-                            transform: "translate({pose.x} {pose.y}) scale({px} {-px})", "data-anchor": "{target.matrix_id}:{target.row}:{target.column}",
-                            role: "button", tabindex: "0", "aria-label": "Anchor to {label}",
-                            onpointerenter: { let hover = hover_ring.clone(); move |_| hover(Some(enter.clone())) },
-                            onpointerleave: move |_| hover_ring(None),
-                            onpointerdown: { let commit = commit_pick.clone(); move |event: PointerEvent| {
-                                event.prevent_default();
-                                commit(down.clone());
-                            } },
-                            onkeydown: move |event: KeyboardEvent| { if event.key() == Key::Enter { event.prevent_default(); commit_pick(press.clone()); } },
-                            circle { r: "{CANDIDATE_HIT_PX / 2.0}", style: "fill:transparent;stroke:none;pointer-events:all" }
-                            circle { r: "{ring_r}", style: "fill:var(--card);stroke:var(--geometry-part);stroke-width:1.5px;vector-effect:non-scaling-stroke" }
-                            if key.current { circle { r: "1.6", style: "fill:#fff;stroke:none;pointer-events:none" } }
-                        }
-                    }
-                }
-            }
-            for (major, pose, label) in major_rings(&projected, &document, layout_id.as_deref()) {
-                {
-                    let ring_r = MAJOR_RING_PX / 2.0;
-                    rsx! {
-                        g { "data-anchor-pick-major": "true", transform: "translate({pose.x} {pose.y}) scale({px} {-px})", opacity: "0.55", style: "pointer-events:none", "aria-hidden": "true",
-                            circle { r: "{ring_r}", style: "fill:var(--card);stroke:var(--geometry-part);stroke-width:1.5px;vector-effect:non-scaling-stroke" }
-                            path { d: "M{-ring_r - 4.0} 0h{ring_r * 2.0 + 8.0}M0 {-ring_r - 4.0}v{ring_r * 2.0 + 8.0}", style: "fill:none;stroke:var(--geometry-part);stroke-width:1px;vector-effect:non-scaling-stroke" }
-                            text { x: "{ring_r + 6.0}", y: "{0.0 - ring_r - 2.0}", style: "font-size:11px;fill:var(--muted-foreground)", "{label}" }
-                            if major { circle { r: "2.2", style: "fill:#fff;stroke:none;pointer-events:none" } }
-                        }
-                    }
-                }
-            }
-            // Amber marks the Core-evaluated post-commit poses that move.
-            for (current_pose, pose) in preview().into_iter().filter_map(|(id, pose)| current_poses.get(&id).copied().filter(|current| *current != pose).map(|current| (current, pose))) {
-                circle { "data-anchor-pick-preview": "true", cx: "{pose.at.x}", cy: "{pose.at.y}", r: "{CANDIDATE_RING_PX / 2.0 * px}",
-                    style: "fill:none;stroke:var(--warning-dark);stroke-width:{1.5 * px};pointer-events:none", "aria-hidden": "true" }
-                line { "data-anchor-pick-preview": "true", x1: "{current_pose.at.x}", y1: "{current_pose.at.y}", x2: "{pose.at.x}", y2: "{pose.at.y}",
-                    style: "stroke:var(--warning-dark);stroke-width:{1.0 * px};stroke-dasharray:{3.0 * px} {2.0 * px};pointer-events:none", "aria-hidden": "true" }
-            }
-            {pinned_popup(popup_rows, (view_x, view_y, width), px)}
+        if let Some(toast) = feedback().toast {
+            div { class: "layout-stage-toast", role: "status", "{toast.text()} · 1 Undo step" }
         }
-        {feedback_chrome(&feedback_state, !armed(), None, Some(&layout), px, (view_x, view_y, width))}
     }
 }
 
@@ -595,35 +350,6 @@ fn projected_anchor_points(
             }
         }
     }
-}
-
-/// The display-only major targets (parts and the half origin): dimmed rings that never commit.
-fn major_rings(
-    projected: &AnchorPickCandidates,
-    document: &ProjectDoc,
-    layout_id: Option<&str>,
-) -> Vec<(bool, Vec2, String)> {
-    projected
-        .majors
-        .iter()
-        .filter_map(|major| {
-            let (pose, label) = match &major.kind {
-                AnchorMajorKind::Part(id) => {
-                    let part = document.parts.iter().find(|part| part.id == *id)?;
-                    (
-                        evaluated_part_pose(document, part).at,
-                        display_name(Some(part.reference.as_str()), &part.id),
-                    )
-                }
-                // An unsplit layout has no half offset: its half frame sits at the board origin.
-                AnchorMajorKind::HalfOrigin => (
-                    layout_half_offset(document, layout_id?).unwrap_or(Vec2 { x: 0.0, y: 0.0 }),
-                    "Half origin".to_owned(),
-                ),
-            };
-            Some((major.current, pose, label))
-        })
-        .collect()
 }
 
 #[cfg(test)]

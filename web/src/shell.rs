@@ -7,15 +7,18 @@ mod runtime;
 mod shortcuts;
 
 use boardstudio_application::Durability;
+use boardstudio_core::model::ProjectDoc;
 use boardstudio_web_layout::canvas_interaction::{CanvasEvent, CanvasMode, LayoutInteraction};
 use boardstudio_web_layout::workspace::use_layout_input;
 use boardstudio_web_runtime::runtime::Runtime;
-use boardstudio_web_ui_model::Workspace;
+use boardstudio_web_ui_model::{Workspace, state::CompactPanelState};
 use boardstudio_web_ui_shared::{dom, panels};
-use boardstudio_web_workspaces::library::{Library, use_project_tools};
+use boardstudio_web_workspaces::library::{
+    Library, LibrarySavedProjects, LibrarySidePanel, use_project_tools,
+};
 use boardstudio_web_workspaces::setup::use_keyboard_creation;
 use dioxus::prelude::*;
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 #[allow(non_snake_case)]
 pub fn App() -> Element {
@@ -165,34 +168,50 @@ fn WorkbenchApp() -> Element {
 }
 
 #[component]
+fn LibrarySurface(has_project: bool) -> Element {
+    rsx! {
+        div { class: "library-surface",
+            div { class: "library-inner",
+                header::LibraryNavigation { has_project }
+                Library { project_menu: false }
+            }
+        }
+    }
+}
+
+#[component]
 fn LibraryLanding(visible: bool, has_project: bool) -> Element {
     header::use_guide_request_relay();
+    let saved = use_signal(Vec::<Arc<ProjectDoc>>::new);
+    let library_panel_active = use_signal(|| Some(panels::PanelSide::Inspector));
+    use_context_provider(|| LibrarySavedProjects(saved));
+    use_context_provider(|| CompactPanelState {
+        active: library_panel_active,
+    });
+    use_context_provider(|| panels::RightPanelChrome {
+        header: header::library_panel_header,
+        tabs: rsx! {},
+        footer: rsx! {},
+    });
     if !visible {
         return rsx! {};
     }
-    if has_project {
+    let inspector = has_project.then(|| {
         rsx! {
-            div { class: "library-shell",
-                div { class: "library-surface",
-                    div { class: "library-inner",
-                        header::LibraryNavigation { has_project }
-                        Library { project_menu: false }
-                    }
-                }
-                aside { class: "library-side-panel", "aria-label": "Library panel",
-                    header::LibraryPanelChrome {}
-                    boardstudio_web_workspaces::library::LibrarySidePanel {}
-                }
+            panels::InspectorPanel {
+                heading: Some("Library"),
+                aria_label: Some("Library panel"),
+                LibrarySidePanel {}
             }
         }
-    } else {
-        rsx! {
-            div { class: "library-surface",
-                div { class: "library-inner",
-                    header::LibraryNavigation { has_project }
-                    Library { project_menu: false }
-                }
-            }
+    });
+    rsx! {
+        panels::DockLayout {
+            objects: None,
+            inspector,
+            id_prefix: Some("library"),
+            panel_label: Some("Library panel"),
+            LibrarySurface { has_project }
         }
     }
 }

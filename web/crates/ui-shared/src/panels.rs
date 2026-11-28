@@ -106,8 +106,15 @@ pub fn DockLayout(
     inspector: Option<Element>,
     #[props(default)] guide: Option<Element>,
     #[props(default)] panel_tabs: WorkspacePanelTabs,
+    #[props(default)] id_prefix: Option<&'static str>,
+    #[props(default)] panel_label: Option<&'static str>,
     children: Element,
 ) -> Element {
+    let prefix = id_prefix.unwrap_or("workspace");
+    let panel_aria_label = panel_label.unwrap_or("Workspace panel");
+    let expand_id = format!("{prefix}-panel-expand");
+    let collapse_id = format!("{prefix}-panel-collapse");
+    let sheet_id = format!("{prefix}-panel-sheet");
     let state = use_context::<CompactPanelState>();
     let chrome = try_use_context::<RightPanelChrome>();
     let dimensions = try_use_context::<RightPanelDimensions>();
@@ -176,20 +183,26 @@ pub fn DockLayout(
         )
     };
     let size = visible_preview.unwrap_or(preferred).clamp(min, max);
+    let has_panel = objects.is_some() || inspector.is_some();
+    let expand_id_for_collapse = expand_id.clone();
     let collapse = use_callback(move |()| {
         select_panel(state, None);
-        dom::request_frame(|| focus_element("workspace-panel-expand"));
+        let id = expand_id_for_collapse.clone();
+        dom::request_frame(move || focus_element(&id));
     });
     let mut escape_guard = use_signal(|| None::<crate::DomEventListener>);
-    use_effect(use_reactive((&narrow, &open), move |(narrow, open)| {
-        // Bubble-phase listener respects child popovers, comboboxes, and draft reverts
-        // that already consumed Escape via preventDefault().
-        escape_guard.set(if narrow && open {
-            dom::on_escape_key(move || collapse.call(()))
-        } else {
-            None
-        });
-    }));
+    use_effect(use_reactive(
+        (&has_panel, &narrow, &open),
+        move |(has_panel, narrow, open)| {
+            // Bubble-phase listener respects child popovers, comboboxes, and draft reverts
+            // that already consumed Escape via preventDefault().
+            escape_guard.set(if has_panel && narrow && open {
+                dom::on_escape_key(move || collapse.call(()))
+            } else {
+                None
+            });
+        },
+    ));
     let guide_active = guide.is_some();
     let shown = match active.unwrap_or(*last.peek()) {
         PanelSide::Objects if objects.is_none() => PanelSide::Inspector,
@@ -225,8 +238,10 @@ pub fn DockLayout(
             slot_content(second_tab.side, &mut objects_slot, &mut inspector_slot),
         ),
     ];
+    let single_panel = first_disabled || second_disabled;
+    let collapse_id_for_expand = collapse_id.clone();
     rsx! {
-        div { class: "dock-desk", "data-narrow": narrow,
+        div { class: "dock-desk", "data-narrow": narrow, "data-has-panel": has_panel,
             style: "--workspace-panel-size: {size}px",
             onmounted: move |event| {
                 if let Some(element) = dom::mounted_element(&event.data()) {
@@ -239,75 +254,77 @@ pub fn DockLayout(
                 }
             },
             {children}
-            if !open {
-                Button {
-                    id: "workspace-panel-expand", class: "workspace-panel-expand", variant: ButtonVariant::Secondary,
-                    aria_label: "Expand workspace panel", aria_controls: "workspace-panel-sheet", aria_expanded: false,
-                    onclick: move |_| {
-                        select_panel(state, Some(last()));
-                        dom::request_frame(|| focus_element("workspace-panel-collapse"));
-                    },
-                    ChevronDown { class: if narrow { "rotate-180" } else { "rotate-90" } }
-                }
-            }
-            div { class: "workspace-panel-track", "data-open": open,
-                if open {
-                    PanelResizeHandle {
-                        key: "{narrow}", edge: if narrow { ResizeEdge::Top } else { ResizeEdge::Left },
-                        controls: "workspace-panel-sheet", label: "Resize workspace panel", size, min, max,
-                        on_preview: move |next: Option<f64>| preview.set(next.map(|size| (narrow, size))),
-                        on_commit: move |next| {
-                            if narrow {
-                                dimensions.sheet_height.set(Some(next));
-                                write_sheet_height(next, preference_warning);
-                            } else {
-                                dimensions.desktop.with_mut(|settings| settings.width = Some(next));
-                            }
+            if has_panel {
+                if !open {
+                    Button {
+                        id: "{expand_id}", class: "workspace-panel-expand", variant: ButtonVariant::Secondary,
+                        aria_label: "Expand {panel_aria_label}", aria_controls: "{sheet_id}", aria_expanded: false,
+                        onclick: move |_| {
+                            select_panel(state, Some(last()));
+                            let id = collapse_id_for_expand.clone();
+                            dom::request_frame(move || focus_element(&id));
                         },
+                        ChevronDown { class: if narrow { "rotate-180" } else { "rotate-90" } }
                     }
                 }
-                aside {
-                    class: "workspace-right-panel", id: "workspace-panel-sheet",
-                    "data-state": if open { "open" } else { "closed" },
-                    role: if narrow { "dialog" } else { "complementary" },
-                    aria_label: "Workspace panel", aria_modal: narrow.then_some("false"),
-                    hidden: !open, inert: (!open).then_some(""),
-                    if let Some(chrome) = &chrome {
-                        {(chrome.header)(collapse)}
-                        {chrome.tabs.clone()}
-                    } else {
-                        header { class: "workspace-panel-header",
-                            Button { id: "workspace-panel-collapse", variant: ButtonVariant::Ghost,
-                                aria_label: "Collapse workspace panel", onclick: move |_| collapse.call(()), ChevronDown { class: if narrow { "" } else { "-rotate-90" } } }
+                div { class: "workspace-panel-track", "data-open": open,
+                    if open {
+                        PanelResizeHandle {
+                            key: "{narrow}", edge: if narrow { ResizeEdge::Top } else { ResizeEdge::Left },
+                            controls: "{sheet_id}", label: "Resize {panel_aria_label}", size, min, max,
+                            on_preview: move |next: Option<f64>| preview.set(next.map(|size| (narrow, size))),
+                            on_commit: move |next| {
+                                if narrow {
+                                    dimensions.sheet_height.set(Some(next));
+                                    write_sheet_height(next, preference_warning);
+                                } else {
+                                    dimensions.desktop.with_mut(|settings| settings.width = Some(next));
+                                }
+                            },
                         }
                     }
-                    Tabs { value: Some(shown.tab_value().to_owned()), horizontal: true, class: "workspace-panel-body",
-                        on_value_change: move |value: String| {
-                            select_panel(state, Some(if value == "objects" { PanelSide::Objects } else { PanelSide::Inspector }));
-                        },
-                        div {
-                            class: "workspace-panel-switcher",
-                            "data-active-index": "{active_slot_index}",
-                            hidden: split || guide_active,
-                            TabsList { aria_label: "Panel section",
-                                span { class: "workspace-seg-indicator", "aria-hidden": "true" }
-                                for (index, slot, disabled) in [
-                                    (0usize, first_tab, first_disabled),
-                                    (1usize, second_tab, second_disabled),
-                                ] {
-                                    TabsTrigger { id: "workspace-{slot.side.tab_value()}-tab", value: slot.side.tab_value(), index, disabled,
-                                        aria_controls: "workspace-{slot.side.tab_value()}-content", "{slot.label}" }
+                    aside {
+                        class: "workspace-right-panel", id: "{sheet_id}",
+                        "data-state": if open { "open" } else { "closed" },
+                        role: if narrow { "dialog" } else { "complementary" },
+                        aria_label: "{panel_aria_label}", aria_modal: narrow.then_some("false"),
+                        hidden: !open, inert: (!open).then_some(""),
+                        if let Some(chrome) = &chrome {
+                            {(chrome.header)(collapse)}
+                            {chrome.tabs.clone()}
+                        } else {
+                            header { class: "workspace-panel-header",
+                                Button { id: "{collapse_id}", variant: ButtonVariant::Ghost,
+                                    aria_label: "Collapse {panel_aria_label}", onclick: move |_| collapse.call(()), ChevronDown { class: if narrow { "" } else { "-rotate-90" } } }
+                            }
+                        }
+                        Tabs { value: Some(shown.tab_value().to_owned()), horizontal: true, class: "workspace-panel-body",
+                            on_value_change: move |value: String| {
+                                select_panel(state, Some(if value == "objects" { PanelSide::Objects } else { PanelSide::Inspector }));
+                            },
+                            div {
+                                class: "workspace-panel-switcher",
+                                "data-active-index": "{active_slot_index}",
+                                hidden: split || guide_active || single_panel,
+                                TabsList { aria_label: "Panel section",
+                                    span { class: "workspace-seg-indicator", "aria-hidden": "true" }
+                                    for (index, slot, disabled) in [
+                                        (0usize, first_tab, first_disabled),
+                                        (1usize, second_tab, second_disabled),
+                                    ] {
+                                        TabsTrigger { id: "{prefix}-{slot.side.tab_value()}-tab", value: slot.side.tab_value(), index, disabled,
+                                            aria_controls: "{prefix}-{slot.side.tab_value()}-content", "{slot.label}" }
+                                    }
                                 }
                             }
-                        }
-                        div { class: "workspace-panel-columns", "data-split": split, hidden: guide_active, inert: guide_active.then_some(""),
-                            // TabContent unmounts its child. These wrappers retain local workspace drafts.
-                            for (side, content) in ordered_columns {
-                                div { key: "{side.tab_value()}", class: "workspace-panel-column",
-                                    id: "workspace-{side.tab_value()}-content",
-                                    role: (!split).then_some("tabpanel"),
-                                    aria_labelledby: (!split).then_some(format!("workspace-{}-tab", side.tab_value())),
-                                    tabindex: (!split).then_some(0),
+                            div { class: "workspace-panel-columns", "data-split": split, hidden: guide_active, inert: guide_active.then_some(""),
+                                // TabContent unmounts its child. These wrappers retain local workspace drafts.
+                                for (side, content) in ordered_columns {
+                                    div { key: "{side.tab_value()}", class: "workspace-panel-column",
+                                        id: "{prefix}-{side.tab_value()}-content",
+                                        role: (!split).then_some("tabpanel"),
+                                        aria_labelledby: (!split).then_some(format!("{prefix}-{}-tab", side.tab_value())),
+                                        tabindex: (!split).then_some(0),
                                     hidden: !split && shown != side,
                                     inert: (!split && shown != side).then_some(""),
                                     {content}
@@ -322,6 +339,7 @@ pub fn DockLayout(
                         {chrome.footer.clone()}
                     }
                 }
+            }
             }
         }
     }

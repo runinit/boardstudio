@@ -120,13 +120,12 @@ fn LayoutWorkspaceBody(
 
     let bundle = use_context::<LayoutRuntimeHandle>().current();
     // Subscribe to camera only when a camera-dependent interactive overlay
-    // (outline editor, part placement, or matrix/part rail) is mounted;
-    // otherwise LayoutSvgViewport handles zoom/pan directly with zero
-    // workspace or scene re-renders.
+    // (outline editor, part placement, or matrix transform) is mounted;
+    // otherwise LayoutSvgViewport and the projected rail overlay track
+    // zoom/pan in narrow child scopes with zero workspace re-renders.
     let needs_overlay_camera = bundle.outline_inspector.is_some()
         || bundle.part_placement.projection.is_some()
-        || bundle.matrix_transform_inspector.is_active()
-        || !store.selection.read().part_ids.is_empty();
+        || bundle.matrix_transform_inspector.is_active();
     if needs_overlay_camera {
         let _ = store.camera.read();
     }

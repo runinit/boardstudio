@@ -41,6 +41,12 @@ struct ProjectToolRequest(Signal<Option<ProjectTool>>);
 #[derive(Clone, Copy)]
 pub struct ProjectBrowserState(pub Signal<bool>);
 
+/// Live saved-project list shared between `Library` and `LibrarySidePanel`.
+/// The shell provides this above both so the side panel derives its Recent
+/// list directly without a duplicate `list_projects()` fetch.
+#[derive(Clone, Copy)]
+pub struct LibrarySavedProjects(pub Signal<Vec<Arc<ProjectDoc>>>);
+
 #[derive(Clone, Copy, PartialEq)]
 enum ListStatus {
     Loading,
@@ -90,6 +96,18 @@ fn focus_element_by_selector(selector: &'static str) {
             dom::focus(&el);
         }
     });
+}
+
+fn count_switch_keys(doc: &ProjectDoc) -> usize {
+    doc.parts
+        .iter()
+        .filter(|part| {
+            doc.definitions
+                .iter()
+                .find(|d| d.id == part.definition_id)
+                .is_some_and(|d| d.kind == PartKind::Switch)
+        })
+        .count()
 }
 
 fn preview(doc: &ProjectDoc) -> Option<Preview> {
@@ -204,8 +222,8 @@ fn LibraryPreview(preview: Option<Preview>, fallback: String) -> Element {
 fn KeyboardCard(
     document: KeyboardCardSource,
     current: bool,
-    on_open: EventHandler<Arc<ProjectDoc>>,
-    on_rename: EventHandler<Arc<ProjectDoc>>,
+    on_open: Callback<Arc<ProjectDoc>>,
+    on_rename: Callback<Arc<ProjectDoc>>,
 ) -> Element {
     let doc = document.0;
     let runtime = boardstudio_web_ui_model::use_app_store().runtime();
@@ -387,7 +405,9 @@ pub fn Library(
     let mut demo_open = use_signal(|| false);
     let auto_opened_demos = use_hook(|| Rc::new(Cell::new(false)));
     let mut name_failure = use_signal(|| None::<String>);
-    let mut saved = use_signal(Vec::<Arc<ProjectDoc>>::new);
+    let shared_saved = try_use_context::<LibrarySavedProjects>();
+    let saved_local = use_signal(Vec::<Arc<ProjectDoc>>::new);
+    let mut saved = shared_saved.map(|s| s.0).unwrap_or(saved_local);
     let mut unreadable = use_signal(Vec::<UnreadableProject>::new);
     let mut search_query = use_signal(String::new);
     let mut pending_delete = use_signal(|| None::<Arc<ProjectDoc>>);
@@ -511,6 +531,16 @@ pub fn Library(
     let (del_m, unr_m, rename_m) = (mounted.clone(), mounted.clone(), mounted.clone());
     let (retry_gen, del_gen) = (generation.clone(), generation.clone());
     let current_id_for_open = current_id.clone();
+    let on_open = use_callback(move |doc: Arc<ProjectDoc>| {
+        if current_id_for_open.as_deref() != Some(doc.id.as_str()) {
+            open_rt.open_saved(doc.id.clone());
+        }
+        dismiss_browser(browser);
+    });
+    let on_rename = use_callback(move |_doc: Arc<ProjectDoc>| {
+        rename_open.set(true);
+        focus_element_by_selector("[aria-label='Project name']");
+    });
     rsx! {
         section { id: "m1-library-landing-content", "aria-label": "Your keyboards",
             if let Err(err) = &storage_readiness { p { role: "alert", class: "mb-3 text-sm text-destructive", "{err}" } }
@@ -642,19 +672,8 @@ pub fn Library(
                             key: "{doc.id}",
                             document: KeyboardCardSource(doc),
                             current: is_cur,
-                            on_open: {
-                                let (rt, cur_id) = (open_rt.clone(), current_id_for_open.clone());
-                                move |doc: Arc<ProjectDoc>| {
-                                    if cur_id.as_deref() != Some(doc.id.as_str()) {
-                                        rt.open_saved(doc.id.clone());
-                                    }
-                                    dismiss_browser(browser);
-                                }
-                            },
-                            on_rename: move |_doc: Arc<ProjectDoc>| {
-                                rename_open.set(true);
-                                focus_element_by_selector("[aria-label='Project name']");
-                            },
+                            on_open,
+                            on_rename,
                         }
                     }
                 }
@@ -742,6 +761,7 @@ pub fn LibrarySidePanel() -> Element {
     let store = boardstudio_web_ui_model::use_app_store();
     let runtime = store.runtime();
     let browser = try_use_context::<ProjectBrowserState>();
+    let shared = try_use_context::<LibrarySavedProjects>();
     let mut recent = use_signal(Vec::<Arc<ProjectDoc>>::new);
     let mounted = use_hook(|| Rc::new(Cell::new(true)));
     use_drop({
@@ -754,6 +774,9 @@ pub fn LibrarySidePanel() -> Element {
     let (list_rt, list_m) = (runtime.clone(), mounted.clone());
     use_effect(use_reactive!(|list_id| {
         let _ = &list_id;
+        if shared.is_some() {
+            return;
+        }
         let (rt, m) = (list_rt.clone(), list_m.clone());
         spawn(async move {
             if let Ok(listing) = rt.store.list_projects().await
@@ -765,31 +788,35 @@ pub fn LibrarySidePanel() -> Element {
             }
         });
     }));
+    let source: Vec<Arc<ProjectDoc>> = if let Some(s) = shared {
+        s.0()
+    } else {
+        recent()
+    };
     let mut items: Vec<Arc<ProjectDoc>> = Vec::new();
     if let Some(cur) = current {
         items.push(cur.clone());
-        for doc in recent.read().iter() {
+        for doc in source.iter() {
             if doc.id != cur.id {
                 items.push(Arc::clone(doc));
             }
         }
     } else {
-        items.extend(recent.read().iter().cloned());
+        items.extend(source.iter().cloned());
     }
     rsx! {
-        div { class: "library-side-body",
-            section {
-                h2 { class: "library-side-section-title", "Library" }
-                p { class: "library-side-hint", "Choose a project card on the canvas to open it. Search there filters the grid." }
+        div { class: "od-panel-stack",
+            section { class: "od-panel-section",
+                p { class: "od-hint", "Choose a project card on the canvas to open it. Search there filters the grid." }
             }
             if !items.is_empty() {
-                section {
-                    h2 { class: "library-side-section-title", "Recent" }
+                section { class: "od-panel-section",
+                    h2 { class: "od-section-title", "Recent" }
                     div { class: "library-recent-list",
                         for doc in items.into_iter().take(5) {
                             {
                                 let name = project_display_name(&doc);
-                                let keys = preview(&doc).map_or(0, |p| p.keys.len());
+                                let keys = count_switch_keys(&doc);
                                 let is_cur = current_id.as_deref() == Some(doc.id.as_str());
                                 let rt = runtime.clone();
                                 let id = doc.id.clone();
