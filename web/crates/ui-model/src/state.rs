@@ -181,10 +181,57 @@ impl RelationHighlight {
 
 #[derive(Clone, Copy)]
 pub struct WorkspaceState(pub Signal<Workspace>);
+
+/// The two semantic tabs sharing the single workspace right panel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PanelSide {
+    Objects,
+    Inspector,
+}
+
+impl PanelSide {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Objects => "Objects",
+            Self::Inspector => "Inspect",
+        }
+    }
+
+    pub const fn tab_value(self) -> &'static str {
+        match self {
+            Self::Objects => "objects",
+            Self::Inspector => "inspector",
+        }
+    }
+
+    pub const fn storage_side(self) -> &'static str {
+        match self {
+            Self::Objects => "left",
+            Self::Inspector => "right",
+        }
+    }
+}
+
+/// Single source of truth for the workspace right panel: the selected tab, or
+/// `None` while collapsed. Replaces the former mutually-exclusive booleans, so
+/// no reconciliation effect is needed to keep two signals in agreement.
 #[derive(Clone, Copy)]
 pub struct CompactPanelState {
-    pub objects_open: Signal<bool>,
-    pub inspector_open: Signal<bool>,
+    pub active: Signal<Option<PanelSide>>,
+}
+
+impl CompactPanelState {
+    /// Select `side` (`None` collapses), notifying subscribers only on change.
+    pub fn select(mut self, side: Option<PanelSide>) {
+        if *self.active.peek() != side {
+            self.active.set(side);
+        }
+    }
+
+    /// The selected tab without subscribing.
+    pub fn peek(self) -> Option<PanelSide> {
+        *self.active.peek()
+    }
 }
 /// The explicit UI preference is separate from Session's effective instance.
 #[derive(Clone, Copy)]

@@ -5,7 +5,7 @@ use boardstudio_web_ui_model::{
     state::{CompactPanelState, WorkspaceState},
 };
 use boardstudio_web_ui_shared::{
-    panels::{self, InspectorPanel, ObjectsPanel, PanelSide, use_panel_settings},
+    panels::{self, InspectorPanel, ObjectsPanel, PanelSide},
     ui::{
         button::Button,
         popover::{Popover, PopoverContent, PopoverTrigger},
@@ -16,15 +16,10 @@ use dioxus::prelude::*;
 fn fixture() -> Element {
     let mut workspace = use_signal(|| Workspace::Layout);
     use_context_provider(|| WorkspaceState(workspace));
-    let mut objects_open = use_signal(|| false);
-    let mut inspector_open = use_signal(|| false);
-    use_context_provider(|| CompactPanelState {
-        objects_open,
-        inspector_open,
-    });
-    let warning = use_signal(|| false);
-    let objects = use_panel_settings(PanelSide::Objects, warning);
-    let inspector = use_panel_settings(PanelSide::Inspector, warning);
+    let panels = CompactPanelState {
+        active: use_signal(|| None::<PanelSide>),
+    };
+    use_context_provider(|| panels);
     let mut clicks = use_signal(|| 0);
     let mut draft = use_signal(String::new);
     rsx! {
@@ -33,20 +28,19 @@ fn fixture() -> Element {
                 for name in Workspace::TABS {
                     Button { onclick: move |_| workspace.set(name), "{name}" }
                 }
-                panels::CompactPanelControls {}
-                Button { onclick: move |_| { objects_open.set(false); inspector_open.set(false); }, "External close panels" }
+                Button { onclick: move |_| panels::select_panel(panels, None), "External close panels" }
             }
             section { class: "flex flex-1 flex-col min-h-0",
                 div { class: "dock-desk relative flex flex-1 flex-row gap-2 p-2 min-h-0 overflow-hidden bg-background",
                     panels::DockLayout {
                         objects: Some(rsx! {
-                    ObjectsPanel { compact_open: objects_open, settings: objects,
+                    ObjectsPanel {
                         header_action: Some(rsx! { Button { "Add object" } }),
                         p { "Objects content" }
                     }
                         }),
                         inspector: Some(rsx! {
-                    InspectorPanel { compact_open: inspector_open, settings: inspector,
+                    InspectorPanel {
                         LocalDraft {}
                         label { "Draft"
                             input { aria_label: "Dock draft", value: draft(), oninput: move |e| draft.set(e.value()) }

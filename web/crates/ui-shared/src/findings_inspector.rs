@@ -1,6 +1,6 @@
 //! Shared Layout findings inspector, project-scoped `FindingNavigator`, and bridge-fit helper.
 use crate::layout_camera;
-use crate::panels::{PanelSettings, WorkspacePanelSettings, pin_inspector_on_desktop};
+use crate::panels::{PanelSide, select_panel};
 use crate::runtime::Runtime;
 use crate::ui::{
     badge::{Badge, BadgeVariant},
@@ -24,7 +24,7 @@ use boardstudio_web_ui_model::{
         source_matches_layout_owner, target_has_live_layout_destination,
     },
     selection::{self, SelectionAdapter, active_board_scope_matches, current_layout_owner},
-    state::{ActiveSvgSurface, LayoutOwnerIdentity},
+    state::{ActiveSvgSurface, CompactPanelState, LayoutOwnerIdentity},
     tree::TreeSelectRequest,
     use_app_store,
 };
@@ -65,9 +65,7 @@ pub struct FindingNavigator {
     pending: Signal<Option<LayoutFindingRequest>>,
     workspace: Signal<Workspace>,
     pub routing: WorkbenchActions,
-    objects_open: Signal<bool>,
-    inspect_open: Signal<bool>,
-    pub inspector_settings: Signal<PanelSettings>,
+    pub panels: CompactPanelState,
     pub case_selection: CaseTargetSelection,
     pub svg: Rc<std::cell::RefCell<Option<crate::dom::SvgElement>>>,
     alive: Rc<Cell<bool>>,
@@ -83,7 +81,6 @@ pub fn use_finding_navigator(
     case_selection: CaseTargetSelection,
 ) -> FindingNavigator {
     let store = use_app_store();
-    let panels = use_context::<WorkspacePanelSettings>();
     let svg = use_context::<ActiveSvgSurface>().0;
     let navigator = FindingNavigator {
         runtime: store.runtime(),
@@ -94,9 +91,7 @@ pub fn use_finding_navigator(
         pending: use_signal(|| None),
         workspace: store.workspace,
         routing,
-        objects_open: store.panels.objects_open,
-        inspect_open: store.panels.inspector_open,
-        inspector_settings: panels.inspector,
+        panels: store.panels,
         case_selection,
         svg,
         alive: finding_navigation::use_navigation_lifetime(),
@@ -208,11 +203,7 @@ impl FindingNavigator {
         }
         let mut findings_open = self.findings_open;
         findings_open.set(!findings_open());
-        let mut inspect_open = self.inspect_open;
-        inspect_open.set(true);
-        let mut objects_open = self.objects_open;
-        objects_open.set(false);
-        pin_inspector_on_desktop(self.inspector_settings);
+        select_panel(self.panels, Some(PanelSide::Inspector));
     }
 
     pub fn close_layout_findings(&self) {
@@ -419,12 +410,8 @@ impl FindingNavigator {
             req.finding.id.clone(),
         );
         let mut findings_open = self.findings_open;
-        let mut objects_open = self.objects_open;
-        let mut inspect_open = self.inspect_open;
         findings_open.set(false);
-        objects_open.set(false);
-        inspect_open.set(true);
-        pin_inspector_on_desktop(self.inspector_settings);
+        select_panel(self.panels, Some(PanelSide::Inspector));
         self.focus_inspector_for_owner(nav_owner);
     }
 

@@ -28,10 +28,8 @@ use boardstudio_web_ui_model::{
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
-    canvas_navigation::use_canvas_navigation_state,
-    findings_inspector::use_finding_navigator,
-    panels::{RequestedWorkspacePanel, use_workspace_panel_settings},
-    pcb_wiring::use_pcb_wiring_shared,
+    canvas_navigation::use_canvas_navigation_state, findings_inspector::use_finding_navigator,
+    panels::RequestedWorkspacePanel, pcb_wiring::use_pcb_wiring_shared,
     workspace_chrome::ChromeGuideSlots,
 };
 use boardstudio_web_workspaces::{
@@ -61,9 +59,6 @@ fn WorkspaceRouter() -> Element {
     let adapter = use_context::<SelectionAdapter>();
     let created_request = use_context::<Signal<Option<SetupGuideRequest>>>();
     let requested_workspace_panel = use_context::<RequestedWorkspacePanel>().0;
-
-    let panel_settings = use_workspace_panel_settings(store.panels);
-    use_context_provider(|| panel_settings);
 
     let active_svg = use_hook(|| ActiveSvgSurface(Rc::new(RefCell::new(None))));
     use_context_provider(|| active_svg.clone());
@@ -105,13 +100,7 @@ fn WorkspaceRouter() -> Element {
     use_context_provider(|| shared_wiring);
 
     let layout_bundle = use_layout_runtime_providers();
-    let actions = use_workbench_actions(
-        store,
-        adapter.clone(),
-        panel_settings,
-        &layout_bundle,
-        parts_state,
-    );
+    let actions = use_workbench_actions(store, adapter.clone(), &layout_bundle, parts_state);
     let physical_setup = use_physical_setup_provider();
     let _navigator = use_finding_navigator(adapter, actions, case_state.target_selection());
 

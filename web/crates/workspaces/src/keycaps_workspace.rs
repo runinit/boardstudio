@@ -36,7 +36,7 @@ use boardstudio_web_ui_shared::{
     dom,
     findings_inspector::{FindingNavigator, current_case_layer_ids},
     inspector_primitives::{DisclosureCard, KeyValueRow, SectionHeading},
-    panels::{WorkspacePanelSettings, WorkspacePanelTabs, pin_inspector_on_desktop},
+    panels::{PanelSide, WorkspacePanelTabs, select_panel},
     stage_toolbar::{
         StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
         stage_view_shelf, use_stage_toolbar_state,
@@ -121,12 +121,10 @@ fn KeycapsWorkspaceBody(
     let _ = store.layers.hidden.read();
     let _ = store.instance_selection.0.read();
     let _ = store.workspace.read();
-    let _ = store.panels.objects_open.read();
-    let _ = store.panels.inspector_open.read();
+    let _ = store.panels.active.read();
 
     let adapter = use_context::<SelectionAdapter>();
     let gesture_host = use_context::<CanvasGestureHost>();
-    let panel_settings = use_context::<WorkspacePanelSettings>();
     let fallback_assembly_3d = use_signal(|| false);
     let assembly_3d = try_use_context::<Assembly3dMode>().map_or(fallback_assembly_3d, |m| m.0);
     let navigation = try_use_context::<FindingNavigator>();
@@ -228,8 +226,6 @@ fn KeycapsWorkspaceBody(
         (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
     let toolbar_state = use_stage_toolbar_state(!guide.active);
     let active_group = toolbar_state.active();
-    let inspect_open = store.panels.inspector_open;
-    let inspector_settings = panel_settings.inspector;
     let selection_empty = selected_part_ids.is_empty();
     let selected_key_id = selected_part_ids.first().cloned();
     let matrix_count = keycaps_view.as_deref().map_or(0, |v| v.matrices.len());
@@ -288,7 +284,7 @@ fn KeycapsWorkspaceBody(
                         aria_label: name,
                         disabled: selection_empty,
                         onclick: move |_| {
-                            jump_to_inspector_selector(store, workspace, inspect_open, inspector_settings, selector, false);
+                            jump_to_inspector_selector(store, workspace, PanelSide::Inspector, selector, false);
                         },
                         "{name}"
                     }
@@ -612,9 +608,7 @@ fn navigate_keycaps_finding(
     let mut workspace = store.workspace;
     let select_tree = navigator.routing.select_tree;
     let case_selection = navigator.case_selection;
-    let mut objects_open = store.panels.objects_open;
-    let mut inspect_open = store.panels.inspector_open;
-    let inspector_settings = navigator.inspector_settings;
+    let panels = navigator.panels;
     dispatch_route_with_camera_basis(effects, &request, source_basis, |effect| match effect {
         RouteAction::SetWorkspace(name) => {
             workspace.set(name);
@@ -635,14 +629,8 @@ fn navigate_keycaps_finding(
             let mut body_selection = case_selection.body;
             body_selection.set(Some(BodySelection { scope, body_id }));
         }
-        RouteAction::CloseObjects => {
-            objects_open.set(false);
-        }
-        RouteAction::OpenInspector => {
-            inspect_open.set(true);
-        }
-        RouteAction::PinInspector => {
-            pin_inspector_on_desktop(inspector_settings);
+        RouteAction::CloseObjects | RouteAction::OpenInspector | RouteAction::PinInspector => {
+            select_panel(panels, Some(PanelSide::Inspector));
         }
         RouteAction::QueueLayoutFit(pending) => {
             pending_fit_sig.set(Some(*pending));

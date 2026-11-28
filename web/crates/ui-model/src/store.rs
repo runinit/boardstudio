@@ -68,6 +68,8 @@ impl<T> From<Rc<T>> for PtrRc<T> {
 
 mod reactive {
     use super::{PtrArc, PtrRc};
+    #[cfg(any(test, feature = "test-support"))]
+    use crate::state::PanelSide;
     use crate::{
         Workspace,
         state::{CompactPanelState, InstanceSelection, LayerVisibility},
@@ -650,8 +652,7 @@ mod reactive {
         let workspace = use_signal(|| Workspace::Layout);
         let return_workspace = use_signal(|| Workspace::Layout);
         let panels = CompactPanelState {
-            objects_open: use_signal(|| true),
-            inspector_open: use_signal(|| true),
+            active: use_signal(|| Some(PanelSide::Inspector)),
         };
         let layers = LayerVisibility {
             hidden: use_signal(BTreeSet::new),
@@ -1002,8 +1003,7 @@ mod reactive {
                 let workspace = use_signal(|| Workspace::Layout);
                 let return_workspace = use_signal(|| Workspace::Layout);
                 let panels = CompactPanelState {
-                    objects_open: use_signal(|| true),
-                    inspector_open: use_signal(|| true),
+                    active: use_signal(|| Some(PanelSide::Inspector)),
                 };
                 let layers = LayerVisibility {
                     hidden: use_signal(BTreeSet::new),

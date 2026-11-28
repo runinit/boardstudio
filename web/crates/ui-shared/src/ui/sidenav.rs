@@ -3,7 +3,9 @@
 //! `web/assets/licenses/rust-ui-MIT.txt`). The caller owns layout and preferences.
 
 use crate::dom;
-use crate::panels::{DEFAULT_PANEL_WIDTH, PanelSettings, PanelSide};
+use crate::panels::{
+    DEFAULT_PANEL_WIDTH, PanelSettings, PanelSide, clamp_panel_width, minimum_panel_width,
+};
 use crate::ui::class_merge::merge_classes;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
@@ -64,7 +66,7 @@ pub fn Sidenav(
     children: Element,
 ) -> Element {
     let mut preview = use_signal(|| None::<f64>);
-    let width = side.resize_width(
+    let width = clamp_panel_width(
         preview()
             .or(settings().width)
             .unwrap_or(DEFAULT_PANEL_WIDTH),
@@ -87,7 +89,7 @@ pub fn Sidenav(
             div { "data-slot": "sidenav-content", class: "flex flex-col min-h-0 flex-1 overflow-auto p-4", {children} }
             PanelResizeHandle {
                 edge, label: format!("Resize {aria_label}"), size: width,
-                min: side.minimum_width(), max: side.resize_width(f64::MAX, available_width()),
+                min: minimum_panel_width(), max: clamp_panel_width(f64::MAX, available_width()),
                 on_preview: move |value| preview.set(value),
                 on_commit: move |width| settings.with_mut(|next| next.width = Some(width)),
             }

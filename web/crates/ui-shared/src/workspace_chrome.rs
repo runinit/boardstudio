@@ -5,9 +5,7 @@
 //! `canvas`, `layers`, `status`, plus optional header/overlay slots).
 use crate::findings_inspector::{FindingNavigator, LayoutFindingsInspector};
 use crate::layer_dock::{LayerDockOutlet, has_docked_layers};
-use crate::panels::{
-    DockLayout, InspectorPanel, ObjectsPanel, PanelSide, WorkspacePanelSettings, WorkspacePanelTabs,
-};
+use crate::panels::{DockLayout, InspectorPanel, ObjectsPanel, PanelSide, WorkspacePanelTabs};
 use boardstudio_web_ui_model::{
     Workspace,
     finding_navigation::{LayoutFindingSource, layout_findings_for_display},
@@ -90,7 +88,6 @@ pub fn WorkspaceChrome(
     #[props(default)] panel_tabs: WorkspacePanelTabs,
 ) -> Element {
     let store = use_app_store();
-    let panel_settings = use_context::<WorkspacePanelSettings>();
     let navigator = try_use_context::<FindingNavigator>();
     let runtime = store.runtime();
     let is_export = workspace == Workspace::Export;
@@ -104,8 +101,6 @@ pub fn WorkspaceChrome(
     let objects_panel = if !is_export {
         Some(rsx! {
             ObjectsPanel {
-                compact_open: store.panels.objects_open,
-                settings: panel_settings.objects,
                 header_action: objects_header_action,
                 heading: Some(objects_slot_meta.label),
                 aria_label: Some(objects_slot_meta.aria_label),
@@ -173,8 +168,6 @@ pub fn WorkspaceChrome(
     let inspector_panel = if !is_export {
         Some(rsx! {
             InspectorPanel {
-                compact_open: store.panels.inspector_open,
-                settings: panel_settings.inspector,
                 heading: Some(inspector_slot_meta.label),
                 aria_label: Some(inspector_slot_meta.aria_label),
                 {inspector_content}
@@ -218,7 +211,7 @@ pub fn WorkspaceChrome(
     } else {
         guide.project_preview
     };
-    let panel_open = (store.panels.objects_open)() || (store.panels.inspector_open)();
+    let panel_open = (store.panels.active)().is_some();
     let workspace_slug = workspace.as_str().to_ascii_lowercase();
     let show_stage_toolbar = stage_toolbar_visible(workspace, guide.active);
     let has_shelf = toolbar_shelf.is_some();

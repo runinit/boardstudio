@@ -1,10 +1,12 @@
 //! Public vertical-slice Layout workspace module.
 
+mod board_panel;
 mod canvas;
 mod canvas_adapter;
 mod cross_workspace;
 mod empty_board;
 mod input;
+mod inspector_panel;
 mod pending_picks;
 mod runtime_providers;
 mod scene;
@@ -17,7 +19,7 @@ pub mod test_support;
 pub use crate::part_placement::ComponentPlacementAction;
 pub use boardstudio_web_parts::parts::MatrixPlacementSource;
 pub use cross_workspace::{
-    ExportObjects, GuideControllerPickerPanel, GuideMatrixSetupPanel, use_pcb_toolbar_parts,
+    GuideControllerPickerPanel, GuideMatrixSetupPanel, use_pcb_toolbar_parts,
 };
 pub use empty_board::EmptyBoardCanvas;
 pub use input::{LayoutInput, focus_workbench_if_body, use_layout_input};

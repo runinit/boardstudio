@@ -54,8 +54,7 @@ fn InspectorHost() -> Element {
             workspace,
             return_workspace: workspace,
             panels: CompactPanelState {
-                objects_open: use_signal(|| true),
-                inspector_open: use_signal(|| true),
+                active: use_signal(|| Some(boardstudio_web_ui_model::state::PanelSide::Inspector)),
             },
             layers: LayerVisibility {
                 hidden: use_signal(std::collections::BTreeSet::new),

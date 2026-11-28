@@ -31,7 +31,7 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     canvas_navigation::{CanvasNavigationState, use_canvas_navigation_state},
     dom,
-    panels::{WorkspacePanelSettings, pin_inspector_on_desktop},
+    panels::{PanelSide, select_panel},
 };
 use dioxus::prelude::*;
 use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
@@ -82,13 +82,10 @@ pub(crate) use boardstudio_web_ui_model::tree::{board_visible_parts, visible_pos
 pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
     let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
-    let panels = use_context::<WorkspacePanelSettings>();
     let runtime = store.runtime();
     let workspace = store.workspace;
     let active_workspace = workspace();
-    let objects_open = store.panels.objects_open;
-    let inspect_open = store.panels.inspector_open;
-    let inspector_panel_settings = panels.inspector;
+    let panels = store.panels;
 
     let input = use_context::<LayoutInput>();
     let interaction = input.interaction();
@@ -155,8 +152,6 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         let runtime = runtime.clone();
         let mut adapter = adapter.clone();
         let mut pair_created_selection = pair_created_selection;
-        let mut objects_open = objects_open;
-        let mut inspect_open = inspect_open;
         move |created: objects::MirroredPairCreated| {
             let current_scope = runtime.scope();
             if workspace() != Workspace::Layout
@@ -221,9 +216,7 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
             adapter.anchor_scope.set(None);
             let _ = runtime.select_parts(part_ids, Vec::new(), SelectionMode::Replace);
             pair_created_selection.set(Some(created));
-            pin_inspector_on_desktop(inspector_panel_settings);
-            objects_open.set(false);
-            inspect_open.set(true);
+            select_panel(panels, Some(PanelSide::Inspector));
         }
     });
     let mut mirrored_pair =
@@ -316,8 +309,7 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         snap_settings: layout_state.snap_settings(),
         layout_target,
         canvas_center,
-        objects_open,
-        inspect_open,
+        panels,
     });
 
     let gesture_host = make_canvas_gesture_host(
@@ -345,8 +337,6 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
         let mut selected_context = adapter.selected_context;
         let mut anchor_scope = adapter.anchor_scope;
         let mut layout_assembly_3d = layout_state.assembly_3d();
-        let mut objects_open = objects_open;
-        let mut inspect_open = inspect_open;
         use_callback(move |source: MatrixPlacementSource| {
             if *workspace.peek() != Workspace::Parts || interaction.current().is_some() {
                 return;
@@ -359,8 +349,7 @@ pub fn use_layout_runtime_providers() -> LayoutRuntimeBundle {
             if boardstudio_web_ui_shared::panels::should_close_panels_on_matrix_place(
                 boardstudio_web_ui_shared::panels::is_compact_viewport(),
             ) {
-                objects_open.set(false);
-                inspect_open.set(false);
+                select_panel(panels, None);
             }
             let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
         })

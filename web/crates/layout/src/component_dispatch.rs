@@ -7,7 +7,8 @@ use crate::runtime::Runtime;
 use crate::selection::{self, SelectionAdapter};
 use boardstudio_application::ReadModel;
 use boardstudio_model::model::{CompanionPlacementTarget, PartAnchorValueChange};
-use boardstudio_web_ui_model::{ScopedOwner, Workspace};
+use boardstudio_web_ui_model::{ScopedOwner, Workspace, state::CompactPanelState};
+use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
 use dioxus::prelude::*;
 use std::rc::Rc;
 
@@ -172,7 +173,7 @@ pub fn dispatch_layout_component_inspector_action(
     runtime: &Rc<Runtime>,
     adapter: &SelectionAdapter,
     lifetime: &inspector::LayoutComponentInspectorLifetime,
-    (mut workspace, mut inspect_open): (Signal<Workspace>, Signal<bool>),
+    (mut workspace, panels): (Signal<Workspace>, CompactPanelState),
     drafts: ComponentInspectorDrafts,
     action: LayoutComponentInspectorAction,
 ) {
@@ -312,7 +313,7 @@ pub fn dispatch_layout_component_inspector_action(
         )),
         A::NavigateElectrical { .. } => {
             workspace.set(Workspace::Pcb);
-            inspect_open.set(true);
+            select_panel(panels, Some(PanelSide::Inspector));
             None
         }
         A::SetMirroredHalfState {

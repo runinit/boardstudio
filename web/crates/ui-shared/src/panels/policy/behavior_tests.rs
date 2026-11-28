@@ -2,17 +2,15 @@ use super::*;
 
 #[test]
 fn panel_width_clamps_to_shared_bounds_and_available_room() {
-    for side in [PanelSide::Objects, PanelSide::Inspector] {
-        for (requested, available, expected) in [
-            (100.0, 1000.0, 328.0),
-            (360.0, 1000.0, 360.0),
-            (900.0, 1000.0, 640.0),
-            (450.0, 350.0, 350.0),
-            (450.0, 100.0, 328.0),
-            (f64::NAN, 1000.0, 328.0),
-        ] {
-            assert_eq!(side.resize_width(requested, available), expected);
-        }
+    for (requested, available, expected) in [
+        (100.0, 1000.0, 328.0),
+        (360.0, 1000.0, 360.0),
+        (900.0, 1000.0, 640.0),
+        (450.0, 350.0, 350.0),
+        (450.0, 100.0, 328.0),
+        (f64::NAN, 1000.0, 328.0),
+    ] {
+        assert_eq!(clamp_panel_width(requested, available), expected);
     }
 }
 
@@ -28,13 +26,11 @@ fn legacy_panel_storage_decodes_modes_and_clamps_widths() {
         ("pinned", 420.0, PanelMode::Pinned, Some(420.0)),
         ("junk", f64::NAN, PanelMode::Pinned, None),
     ] {
-        for side in [PanelSide::Objects, PanelSide::Inspector] {
-            let decoded = decode_settings(side, Some(mode), Some(width));
-            assert_eq!(
-                (decoded.mode, decoded.width),
-                (expected_mode, expected_width)
-            );
-        }
+        let decoded = decode_settings(Some(mode), Some(width));
+        assert_eq!(
+            (decoded.mode, decoded.width),
+            (expected_mode, expected_width)
+        );
     }
 }
 
@@ -111,15 +107,18 @@ fn tree_selection_never_collapses_desktop_panel_or_steals_tree_focus() {
         assembly_id: None,
     };
     // Desktop: never closes Objects or collapses the unified right panel.
-    assert_eq!(tree_selection_panel_update(&board, false), (false, false));
-    assert_eq!(tree_selection_panel_update(&group, false), (false, false));
-    assert_eq!(tree_selection_panel_update(&part, false), (false, false));
+    assert_eq!(tree_selection_panel_update(&board, false), None);
+    assert_eq!(tree_selection_panel_update(&group, false), None);
+    assert_eq!(tree_selection_panel_update(&part, false), None);
     assert!(!should_close_panels_on_matrix_place(false));
 
     // Compact sheet: groups/boards stay open without collapsing; leaf items open Inspect.
-    assert_eq!(tree_selection_panel_update(&board, true), (false, false));
-    assert_eq!(tree_selection_panel_update(&group, true), (false, false));
-    assert_eq!(tree_selection_panel_update(&part, true), (true, true));
+    assert_eq!(tree_selection_panel_update(&board, true), None);
+    assert_eq!(tree_selection_panel_update(&group, true), None);
+    assert_eq!(
+        tree_selection_panel_update(&part, true),
+        Some(PanelSide::Inspector)
+    );
     assert!(should_close_panels_on_matrix_place(true));
 }
 

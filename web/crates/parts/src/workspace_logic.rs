@@ -1,8 +1,11 @@
 //! Host-compatible admission and panel-transition helpers for the Parts workspace.
 use boardstudio_application::{ReadModel, Scope, SnapshotToken};
 use boardstudio_web_ui_model::{
-    Workspace, state::InstanceSelection, tree::active_board_scope_matches,
+    Workspace,
+    state::{CompactPanelState, InstanceSelection},
+    tree::active_board_scope_matches,
 };
+use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
 use dioxus::prelude::{Signal, WritableExt};
 
 /// Verify whether a mounted module may be admitted into the PCB workspace.
@@ -32,15 +35,10 @@ pub fn can_admit_mounted_module_to_pcb(
     })
 }
 
-/// Switch from Parts to PCB with Objects collapsed and Inspector revealed.
-pub fn open_pcb_inspector(
-    mut workspace: Signal<Workspace>,
-    mut objects_open: Signal<bool>,
-    mut inspect_open: Signal<bool>,
-) {
+/// Switch from Parts to PCB with the Inspector revealed.
+pub fn open_pcb_inspector(mut workspace: Signal<Workspace>, panels: CompactPanelState) {
     workspace.set(Workspace::Pcb);
-    objects_open.set(false);
-    inspect_open.set(true);
+    select_panel(panels, Some(PanelSide::Inspector));
 }
 
 #[cfg(test)]
@@ -59,29 +57,16 @@ mod tests {
         task::{Context, Waker},
     };
 
-    type Probe = Rc<
-        Cell<
-            Option<(
-                InstanceSelection,
-                Signal<Workspace>,
-                Signal<bool>,
-                Signal<bool>,
-            )>,
-        >,
-    >;
+    type Probe = Rc<Cell<Option<(InstanceSelection, Signal<Workspace>, CompactPanelState)>>>;
 
     fn host() -> Element {
         let probe = use_context::<Probe>();
         let instance_selection = InstanceSelection(use_signal(|| None));
         let workspace = use_signal(|| Workspace::Parts);
-        let objects_open = use_signal(|| true);
-        let inspect_open = use_signal(|| false);
-        probe.set(Some((
-            instance_selection,
-            workspace,
-            objects_open,
-            inspect_open,
-        )));
+        let panels = CompactPanelState {
+            active: use_signal(|| Some(PanelSide::Objects)),
+        };
+        probe.set(Some((instance_selection, workspace, panels)));
         rsx! {}
     }
 
@@ -177,7 +162,7 @@ mod tests {
         dom.provide_root_context(probe.clone());
         dom.rebuild_in_place();
         flush(&mut dom);
-        let (mut instance_selection, workspace, objects_open, inspect_open) = probe.get().unwrap();
+        let (mut instance_selection, workspace, panels) = probe.get().unwrap();
         let (mut model, scope, token, revision) = sample_model();
 
         assert!(can_admit_mounted_module_to_pcb(
@@ -256,9 +241,8 @@ mod tests {
             revision,
         ));
 
-        open_pcb_inspector(workspace, objects_open, inspect_open);
+        open_pcb_inspector(workspace, panels);
         assert_eq!(*workspace.peek(), Workspace::Pcb);
-        assert!(!*objects_open.peek());
-        assert!(*inspect_open.peek());
+        assert_eq!(panels.peek(), Some(PanelSide::Inspector));
     }
 }

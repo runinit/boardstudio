@@ -1,5 +1,8 @@
-use boardstudio_web_ui_model::{Workspace, state::CompactPanelState};
-use dioxus::prelude::{ReadableExt, Signal, WritableExt, try_consume_context};
+use boardstudio_web_ui_model::{
+    Workspace,
+    state::{CompactPanelState, PanelSide},
+};
+use dioxus::prelude::{ReadableExt, Signal, WritableExt};
 
 pub const DEFAULT_PANEL_WIDTH: f64 = 360.0;
 pub const MAX_PANEL_WIDTH: f64 = 640.0;
@@ -41,46 +44,17 @@ pub fn resolve_sheet_height(stored: Option<f64>, available: f64, viewport_height
         .clamp(minimum, maximum)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PanelSide {
-    Objects,
-    Inspector,
+pub const fn minimum_panel_width() -> f64 {
+    MIN_PANEL_WIDTH
 }
 
-impl PanelSide {
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Objects => "Objects",
-            Self::Inspector => "Inspect",
-        }
-    }
-
-    pub(crate) const fn tab_value(self) -> &'static str {
-        match self {
-            Self::Objects => "objects",
-            Self::Inspector => "inspector",
-        }
-    }
-
-    pub const fn storage_side(self) -> &'static str {
-        match self {
-            Self::Objects => "left",
-            Self::Inspector => "right",
-        }
-    }
-
-    pub fn resize_width(self, requested: f64, available: f64) -> f64 {
-        let minimum = self.minimum_width();
-        let maximum = MAX_PANEL_WIDTH.min(available.max(minimum));
-        if requested.is_finite() {
-            requested.clamp(minimum, maximum)
-        } else {
-            minimum
-        }
-    }
-
-    pub fn minimum_width(self) -> f64 {
-        MIN_PANEL_WIDTH
+pub fn clamp_panel_width(requested: f64, available: f64) -> f64 {
+    let minimum = minimum_panel_width();
+    let maximum = MAX_PANEL_WIDTH.min(available.max(minimum));
+    if requested.is_finite() {
+        requested.clamp(minimum, maximum)
+    } else {
+        minimum
     }
 }
 
@@ -305,12 +279,12 @@ impl PanelSettings {
     }
 }
 
-pub fn decode_settings(side: PanelSide, mode: Option<&str>, width: Option<f64>) -> PanelSettings {
+pub fn decode_settings(mode: Option<&str>, width: Option<f64>) -> PanelSettings {
     PanelSettings {
         mode: mode.and_then(PanelMode::parse).unwrap_or(PanelMode::Pinned),
         width: width
             .filter(|value| value.is_finite())
-            .map(|value| side.resize_width(value, MAX_PANEL_WIDTH)),
+            .map(|value| clamp_panel_width(value, MAX_PANEL_WIDTH)),
     }
 }
 
@@ -318,51 +292,33 @@ pub fn decode_settings(side: PanelSide, mode: Option<&str>, width: Option<f64>) 
 ///
 /// Hook-free by design: event handlers call this from `use_callback`, where
 /// taking a hook (`try_use_app_store`) would corrupt Dioxus hook indices.
-/// The `WorkbenchApp` shell effect owns the resulting transition side effects.
-pub fn browse_parts_workspace(
-    mut workspace: Signal<Workspace>,
-    compact_open: Signal<bool>,
-    mut settings: Signal<PanelSettings>,
-    compact: bool,
-) {
+pub fn browse_parts_workspace(mut workspace: Signal<Workspace>, panels: CompactPanelState) {
     if *workspace.peek() != Workspace::Parts {
         workspace.set(Workspace::Parts);
     }
-    if let Some(state) = try_consume_context::<CompactPanelState>()
-        && state.objects_open == compact_open
-    {
-        super::select_panel(state, Some(PanelSide::Objects));
-    } else if compact {
-        set_bool(compact_open, true);
-    } else {
-        let mut current = *settings.peek();
-        if current.mode != PanelMode::Pinned {
-            current.mode = PanelMode::Pinned;
-            settings.set(current);
-        }
-    }
+    super::select_panel(panels, Some(PanelSide::Objects));
 }
 
 /// Decide whether selecting `context` in the Objects tree should change the
-/// active panel tab `(close_objects, open_inspect)`.
+/// active panel tab.
 ///
 /// On desktop (where Objects and Inspect share the single right panel), clicking
 /// inside the Objects tree keeps Objects visible so selecting groups or keys
 /// never collapses the panel or drops keyboard tree focus; explicit routes
-/// (like Outline/Bridge) pin Inspector separately. On narrow compact viewports,
+/// (like Outline/Bridge) reveal Inspector separately. On narrow compact viewports,
 /// non-group/non-board selections open Inspect in the bottom sheet.
 #[must_use]
 pub fn tree_selection_panel_update(
     context: &boardstudio_web_ui_model::tree::TreeContext,
     compact: bool,
-) -> (bool, bool) {
+) -> Option<PanelSide> {
     use boardstudio_web_ui_model::tree::TreeContext;
     if !compact {
-        return (false, false);
+        return None;
     }
     match context {
-        TreeContext::Board { .. } | TreeContext::LayoutGroup { .. } => (false, false),
-        _ => (true, true),
+        TreeContext::Board { .. } | TreeContext::LayoutGroup { .. } => None,
+        _ => Some(PanelSide::Inspector),
     }
 }
 
@@ -371,12 +327,6 @@ pub fn tree_selection_panel_update(
 #[must_use]
 pub const fn should_close_panels_on_matrix_place(compact: bool) -> bool {
     compact
-}
-
-pub(crate) fn set_bool(mut signal: Signal<bool>, value: bool) {
-    if *signal.peek() != value {
-        signal.set(value);
-    }
 }
 
 #[cfg(test)]

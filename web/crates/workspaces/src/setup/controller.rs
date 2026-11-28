@@ -21,7 +21,6 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     dom,
-    panels::WorkspacePanelSettings,
     pcb_wiring::SharedPcbWiring,
     ui::{
         button::{Button, ButtonVariant},
@@ -73,12 +72,8 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
     let store = use_app_store();
     let runtime = store.runtime();
     let adapter = use_context::<SelectionAdapter>();
-    let panel_settings = use_context::<WorkspacePanelSettings>();
     let shared_wiring = try_use_context::<SharedPcbWiring>();
-    let objects_open = store.panels.objects_open;
-    let inspect_open = store.panels.inspector_open;
-    let objects_panel_settings = panel_settings.objects;
-    let inspector_panel_settings = panel_settings.inspector;
+    let panels = store.panels;
 
     let fallback_prefs = use_signal(|| None::<SetupGuidePreferences>);
     let mut guide_preferences = try_use_context::<SetupGuidePreferencesSignal>()
@@ -144,13 +139,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
                 } else if stage == SetupGuideStage::Case {
                     workspace.set(Workspace::Case);
                 }
-                reveal_panels(
-                    GuideReveal::Guide,
-                    objects_open,
-                    inspect_open,
-                    objects_panel_settings,
-                    inspector_panel_settings,
-                );
+                reveal_panels(GuideReveal::Guide, panels);
                 created_req.set(None);
             }
         } else if guide_preferences()
@@ -162,13 +151,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
                 if prefs.current_stage == SetupGuideStage::Case {
                     workspace.set(Workspace::Case);
                 }
-                reveal_panels(
-                    GuideReveal::Guide,
-                    objects_open,
-                    inspect_open,
-                    objects_panel_settings,
-                    inspector_panel_settings,
-                );
+                reveal_panels(GuideReveal::Guide, panels);
             }
             write_preferences(&prefs);
             guide_preferences.set(Some(prefs));
@@ -303,15 +286,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
             if stage != SetupGuideStage::Case {
                 full_case_settings.set(false);
             }
-            activate_stage(
-                stage,
-                workspace,
-                requested_workspace_panel,
-                objects_open,
-                inspect_open,
-                objects_panel_settings,
-                inspector_panel_settings,
-            );
+            activate_stage(stage, workspace, requested_workspace_panel, panels);
             adapter.selected_context.set(None);
             adapter.anchor_scope.set(None);
             let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
@@ -330,13 +305,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
                 return;
             }
             workspace_sig.set(target);
-            reveal_panels(
-                GuideReveal::Settings,
-                objects_open,
-                inspect_open,
-                objects_panel_settings,
-                inspector_panel_settings,
-            );
+            reveal_panels(GuideReveal::Settings, panels);
             let focus_runtime = runtime.clone();
             let focus_project_id = project_id.clone();
             spawn(async move {

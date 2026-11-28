@@ -6,8 +6,8 @@ pub mod project_name;
 
 pub use boardstudio_web_ui_model::setup_guide::SetupGuidePreferencesSignal;
 pub use boardstudio_web_ui_model::setup_guide::{
-    CreationSettlement, GuideReveal, PanelReveal, SetupGuidePreferences, SetupGuideStage,
-    creation_settlement, panel_reveal, stage_readiness,
+    CreationSettlement, GuideReveal, SetupGuidePreferences, SetupGuideStage, creation_settlement,
+    panel_reveal, stage_readiness,
 };
 pub use boardstudio_web_ui_model::state::{PendingNewKeyboard, SetupGuideRequest};
 

@@ -61,12 +61,28 @@ fn WorkbenchApp() -> Element {
     let layout_input = use_layout_input();
     let current_view = (workspace(), project_browser());
     let previous_view = use_hook(|| Rc::new(Cell::new(current_view)));
+    let previous_panel_view = use_hook(|| Rc::new(Cell::new(current_view)));
     let interaction = use_context::<LayoutInteraction>();
     let requested_workspace_panel = use_context::<panels::RequestedWorkspacePanel>().0;
     let panel_tab_memory = use_hook(|| CopyValue::new(panels::PanelTabMemory::default()));
     let mut ret_ws = return_workspace;
-    let obj_open = store.panels.objects_open;
-    let insp_open = store.panels.inspector_open;
+    // Synchronous panel transition: record the previous tab and apply the
+    // remembered/default tab in the same commit as the workspace change, so
+    // the first paint already shows the right tab (no post-render flash).
+    // Loop-free: the guard below runs once per workspace change, and the panel
+    // writes mark only panel subscribers (never this component) dirty.
+    {
+        let previous = previous_panel_view.replace(current_view);
+        if previous.0 != current_view.0 {
+            panels::apply_workspace_panel_defaults(
+                previous.0,
+                current_view.0,
+                requested_workspace_panel,
+                panel_tab_memory,
+                store.panels,
+            );
+        }
+    }
     use_effect(use_reactive((&current_view,), {
         let runtime = runtime.clone();
         move |(current,)| {
@@ -78,20 +94,8 @@ fn WorkbenchApp() -> Element {
             {
                 interaction.cancel_scoped(&scope);
             }
-            if active != Workspace::Export {
-                if *ret_ws.peek() != active {
-                    ret_ws.set(active);
-                }
-                if previous.0 != active {
-                    panels::apply_workspace_panel_defaults(
-                        previous.0,
-                        active,
-                        requested_workspace_panel,
-                        panel_tab_memory,
-                        obj_open,
-                        insp_open,
-                    );
-                }
+            if active != Workspace::Export && *ret_ws.peek() != active {
+                ret_ws.set(active);
             }
             // Catalogue and PCB placement can hand an already armed tool into Layout.
             if previous != current

@@ -24,7 +24,7 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     canvas_status_footer::StatusFooter,
     inspector_fields::{SelectField, TextField, ToggleField},
-    panels::{WorkspacePanelSettings, WorkspacePanelTabs},
+    panels::{PanelSide, WorkspacePanelTabs, select_panel},
     ui::{
         button::{Button, ButtonVariant},
         callout::Callout,
@@ -132,13 +132,11 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let _cad_scene = store.previews.cad_scene.read();
     let _instance_selection = store.instance_selection.0.read();
     let _workspace = (store.workspace)();
-    let _objects_open = (store.panels.objects_open)();
-    let _inspector_open = (store.panels.inspector_open)();
+    let _panel_active = (store.panels.active)();
     let _lifecycle = (store.lifecycle)();
 
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<WorkbenchActions>();
-    let panel_settings = use_context::<WorkspacePanelSettings>();
     let physical_setup = try_use_context::<PhysicalSetupHandle>();
 
     let existing_case_state = try_use_context::<CaseWorkspaceState>();
@@ -152,11 +150,9 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let scope = scope_slice.or_else(|| runtime.scope());
     let mut case_transient =
         use_signal(boardstudio_web_ui_shared::viewport_3d::TransientView::default);
-    let last_transient_scope = use_hook(|| std::cell::RefCell::new(scope.clone()));
-    if *last_transient_scope.borrow() != scope {
-        *last_transient_scope.borrow_mut() = scope.clone();
+    use_effect(use_reactive((&scope,), move |_| {
         case_transient.set(boardstudio_web_ui_shared::viewport_3d::TransientView::default());
-    }
+    }));
     use_context_provider(|| crate::cad_presentation::CaseTransientView(case_transient));
     let viewport_bridge = boardstudio_web_ui_shared::viewport_3d::use_viewport_3d_bridge();
     use_context_provider(|| viewport_bridge);
@@ -229,8 +225,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         jump_to_inspector_selector(
             store,
             store.workspace,
-            store.panels.inspector_open,
-            panel_settings.inspector,
+            PanelSide::Inspector,
             "[aria-label='Build readiness'] [data-slot='button'], [aria-label='Build readiness']",
             false,
         );
@@ -386,14 +381,19 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let has_generated_bodies = scene
         .as_ref()
         .is_some_and(|s| s.result.bodies.iter().any(|body| body.id != "pcb"));
-    if !has_generated_bodies
-        && case_transient.peek().assembly
-            != boardstudio_web_ui_shared::viewport_3d::AssemblyView::Assembled
-    {
-        case_transient.with_mut(|view| {
-            view.assembly = boardstudio_web_ui_shared::viewport_3d::AssemblyView::Assembled;
-        });
-    }
+    use_effect(use_reactive(
+        (&has_generated_bodies,),
+        move |(has_generated_bodies,)| {
+            if !has_generated_bodies
+                && case_transient.peek().assembly
+                    != boardstudio_web_ui_shared::viewport_3d::AssemblyView::Assembled
+            {
+                case_transient.with_mut(|view| {
+                    view.assembly = boardstudio_web_ui_shared::viewport_3d::AssemblyView::Assembled;
+                });
+            }
+        },
+    ));
     let presented = snapshot
         .as_ref()
         .map(|snap| presented_findings(&snap.scene.findings, &snap.document))
@@ -439,7 +439,7 @@ pub fn on_show_mechanical_finding_handler(
         .map(|snapshot| snapshot.document.revision);
     let runtime = store.runtime();
     let mut workspace = store.workspace;
-    let mut inspect_open = store.panels.inspector_open;
+    let panels = store.panels;
     let instance_selection = store.instance_selection;
     let mut case_selection = case_selection;
     use_callback(move |finding_id: String| {
@@ -528,7 +528,7 @@ pub fn on_show_mechanical_finding_handler(
                 workspace.set(Workspace::Layout);
             }
         }
-        inspect_open.set(true);
+        select_panel(panels, Some(PanelSide::Inspector));
         runtime.report(finding.message.clone());
     })
 }

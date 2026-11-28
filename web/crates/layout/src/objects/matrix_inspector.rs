@@ -54,26 +54,6 @@ impl MatrixInspectorHandle {
         (self.runtime.0.scope().as_ref() == Some(&selected.scope)).then(|| matrix_id.clone())
     }
 
-    pub(super) fn selected_matrix_id(&self) -> Option<String> {
-        self.matrix_id()
-    }
-
-    /// Add one row (`rows`) or column to the named matrix, as the Objects panel's add actions do.
-    pub(super) fn grow(&self, matrix_id: &str, rows: bool) -> Result<(), String> {
-        let id = matrix_id.to_owned();
-        self.commit_on(id, "layout-matrix-inspector", move |_, matrix| {
-            let next = if rows {
-                resize(matrix, matrix.rows.saturating_add(1), matrix.columns)?
-            } else {
-                resize(matrix, matrix.rows, matrix.columns.saturating_add(1))?
-            };
-            Ok(EditOperation::SetMatrix {
-                matrix: next,
-                definitions: None,
-            })
-        })
-    }
-
     pub fn is_active(&self) -> bool {
         self.matrix_id().is_some_and(|id| {
             self.runtime.0.model().accepted.is_some_and(|snapshot| {

@@ -57,28 +57,12 @@ pub enum GuideReveal {
     Settings,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct PanelReveal {
-    pub objects_open: bool,
-    pub inspector_open: bool,
-    pub pin_objects: bool,
-    pub pin_inspector: bool,
-}
-
-pub fn panel_reveal(intent: GuideReveal, compact: bool) -> PanelReveal {
+/// The panel tab a guide reveal targets. Compact and desktop viewports share
+/// the single panel signal, so pin-vs-set differences collapsed away.
+pub fn panel_reveal(intent: GuideReveal) -> crate::state::PanelSide {
     match intent {
-        GuideReveal::Guide => PanelReveal {
-            objects_open: true,
-            inspector_open: false,
-            pin_objects: !compact,
-            pin_inspector: false,
-        },
-        GuideReveal::Settings => PanelReveal {
-            objects_open: !compact,
-            inspector_open: true,
-            pin_objects: false,
-            pin_inspector: !compact,
-        },
+        GuideReveal::Guide => crate::state::PanelSide::Objects,
+        GuideReveal::Settings => crate::state::PanelSide::Inspector,
     }
 }
 
@@ -289,25 +273,10 @@ mod tests {
     }
 
     #[test]
-    fn setup_reveal_keeps_only_one_panel_open_on_compact_surfaces() {
-        for (intent, compact, expected) in [
-            (GuideReveal::Guide, false, (true, false, true, false)),
-            (GuideReveal::Settings, false, (true, true, false, true)),
-            (GuideReveal::Guide, true, (true, false, false, false)),
-            (GuideReveal::Settings, true, (false, true, false, false)),
-        ] {
-            let reveal = panel_reveal(intent, compact);
-            assert_eq!(
-                (
-                    reveal.objects_open,
-                    reveal.inspector_open,
-                    reveal.pin_objects,
-                    reveal.pin_inspector
-                ),
-                expected,
-                "{intent:?}, compact={compact}"
-            );
-        }
+    fn setup_reveal_targets_one_panel_tab() {
+        use crate::state::PanelSide;
+        assert_eq!(panel_reveal(GuideReveal::Guide), PanelSide::Objects);
+        assert_eq!(panel_reveal(GuideReveal::Settings), PanelSide::Inspector);
     }
 
     #[test]

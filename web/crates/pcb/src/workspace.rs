@@ -87,8 +87,7 @@ fn PcbWorkspaceBody(
     let _ = store.layers.footprints.read();
     let _ = store.instance_selection.0.read();
     let _ = store.workspace.read();
-    let _ = store.panels.objects_open.read();
-    let _ = store.panels.inspector_open.read();
+    let _ = store.panels.active.read();
 
     let adapter = use_context::<SelectionAdapter>();
     let actions = use_context::<WorkbenchActions>();

@@ -15,7 +15,7 @@ use boardstudio_web_ui_model::{
         tree_cell_anchor_for_owner, update_tree_cell_anchor,
     },
 };
-use boardstudio_web_ui_shared::panels::{WorkspacePanelSettings, pin_inspector_on_desktop};
+use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 
@@ -32,7 +32,6 @@ pub(crate) struct CommandToolbarSetup {
 pub(crate) fn use_selection_kind_handler(
     store: AppStore,
     adapter: &SelectionAdapter,
-    panels: &WorkspacePanelSettings,
     layout_state: LayoutWorkspaceState,
     tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
     owner: &LayoutOwnerIdentity,
@@ -42,10 +41,8 @@ pub(crate) fn use_selection_kind_handler(
     let workspace = store.workspace;
     let adapter = adapter.clone();
     let owner = owner.clone();
-    let mut objects_open = store.panels.objects_open;
-    let mut inspect_open = store.panels.inspector_open;
+    let panels = store.panels;
     let mut selection_kind = layout_state.selection_kind();
-    let inspector_settings = panels.inspector;
     use_callback(move |kind: LayoutSelectionKind| {
         if !selection::workspace_owner_is_current(&runtime, workspace, &owner, expected_workspace) {
             return;
@@ -91,9 +88,7 @@ pub(crate) fn use_selection_kind_handler(
             .into(),
         );
         if selection::workspace_owner_is_current(&runtime, workspace, &owner, expected_workspace) {
-            pin_inspector_on_desktop(inspector_settings);
-            objects_open.set(false);
-            inspect_open.set(true);
+            select_panel(panels, Some(PanelSide::Inspector));
         }
     })
 }
@@ -102,7 +97,6 @@ pub(crate) fn use_selection_kind_handler(
 pub(crate) fn use_command_toolbar_setup(
     store: AppStore,
     adapter: &SelectionAdapter,
-    panels: &WorkspacePanelSettings,
     layout_state: LayoutWorkspaceState,
     tree_cell_anchor: Rc<RefCell<Option<OwnedTreeCellAnchor>>>,
     owner: &LayoutOwnerIdentity,
@@ -124,7 +118,6 @@ pub(crate) fn use_command_toolbar_setup(
     let on_selection_kind = use_selection_kind_handler(
         store,
         adapter,
-        panels,
         layout_state,
         tree_cell_anchor.clone(),
         owner,
@@ -194,9 +187,7 @@ pub(crate) fn use_command_toolbar_setup(
     ))();
     let on_show_properties = {
         let owner = owner.clone();
-        let mut objects_open = store.panels.objects_open;
-        let mut inspect_open = store.panels.inspector_open;
-        let inspector_settings = panels.inspector;
+        let panels = store.panels;
         use_callback(move |()| {
             if !selection::workspace_owner_is_current(
                 &runtime,
@@ -207,9 +198,7 @@ pub(crate) fn use_command_toolbar_setup(
             {
                 return;
             }
-            pin_inspector_on_desktop(inspector_settings);
-            objects_open.set(false);
-            inspect_open.set(true);
+            select_panel(panels, Some(PanelSide::Inspector));
         })
     };
     CommandToolbarSetup {

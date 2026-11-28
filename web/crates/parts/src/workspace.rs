@@ -20,7 +20,7 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     canvas_status_footer::StatusFooter,
-    panels::WorkspacePanelTabs,
+    panels::{PanelSide, WorkspacePanelTabs, select_panel},
     ui::button::{Button, ButtonVariant},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
@@ -166,11 +166,7 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
                 token,
                 revision,
             ) {
-                open_pcb_inspector(
-                    store.workspace,
-                    store.panels.objects_open,
-                    store.panels.inspector_open,
-                );
+                open_pcb_inspector(store.workspace, store.panels);
             }
         })
     };
@@ -214,11 +210,7 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             }));
             adapter.anchor_scope.set(None);
             let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
-            open_pcb_inspector(
-                store.workspace,
-                store.panels.objects_open,
-                store.panels.inspector_open,
-            );
+            open_pcb_inspector(store.workspace, store.panels);
         })
     };
     let on_board_placed = use_callback(move |()| {
@@ -229,7 +221,6 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let assembly_selection = state.assembly_selection();
     let selected = state.selected();
     let selection_key = (current_scope.clone(), selected(), assembly_selection());
-    let last_selection_key = use_hook(|| std::cell::RefCell::new(selection_key.clone()));
     let mut preview_3d_for_handler = preview_3d;
     let view_mode_handler = use_callback(move |show_3d: bool| preview_3d_for_handler.set(show_3d));
     let toolbar_visible = !guide.active
@@ -239,15 +230,14 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let toolbar_state =
         boardstudio_web_ui_shared::stage_toolbar::use_stage_toolbar_state(toolbar_visible);
 
+    let panels = store.panels;
+    let on_open_customize = use_callback(move |()| {
+        select_panel(panels, Some(PanelSide::Inspector));
+    });
+
     let (Some(scope), Some(snapshot)) = (current_scope, snapshot) else {
         return rsx! {};
     };
-
-    let mut panels = store.panels;
-    let on_open_customize = EventHandler::new(move |()| {
-        panels.objects_open.set(false);
-        panels.inspector_open.set(true);
-    });
     let objects = rsx! {
         PartsLibraryPanel {
             snapshot: snapshot.clone(),
@@ -302,12 +292,11 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     // selected module source preview has no 2D/3D toggle. Reset to 2D whenever
     // the selected item or assembly preset changes (including across module
     // previews that unmount `PartsPreviewPanel`).
-    if *last_selection_key.borrow() != selection_key {
-        *last_selection_key.borrow_mut() = selection_key;
+    use_effect(use_reactive((&selection_key,), move |_| {
         if *preview_3d.peek() {
             preview_3d.set(false);
         }
-    }
+    }));
     let offers_view_switch = parts_stage_offers_view_switch(selected(), &scope);
     let view_mode = offers_view_switch.then_some(preview_3d());
     let on_view_mode = offers_view_switch.then_some(view_mode_handler);

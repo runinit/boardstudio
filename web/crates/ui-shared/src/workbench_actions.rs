@@ -1,6 +1,6 @@
 //! Shared project-scoped navigation actions, design-canvas key selection,
 //! inspector quick-jump toolbar, and DOM focus helpers.
-use crate::panels::{PanelSettings, PanelSide, pin_inspector_on_desktop, select_panel};
+use crate::panels::{PanelSide, select_panel};
 use crate::runtime::Runtime;
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_web_ui_model::{
@@ -8,7 +8,7 @@ use boardstudio_web_ui_model::{
     selection::{
         self, SelectionAdapter, active_board_scope_matches, clear_selection, current_layout_owner,
     },
-    state::{CompactPanelState, LayerVisibility, LayoutOwnerIdentity},
+    state::{LayerVisibility, LayoutOwnerIdentity},
     tree::{self, TreeNudgeRequest, TreeSelectRequest},
 };
 use dioxus::prelude::*;
@@ -41,12 +41,8 @@ pub fn design_key_select_handler(
 ) -> EventHandler<String> {
     let runtime = store.runtime();
     let workspace = store.workspace;
-    let CompactPanelState {
-        objects_open,
-        inspector_open: inspect_open,
-    } = store.panels;
+    let panels = store.panels;
     use_callback(move |key_id: String| {
-        let (mut objects_open, mut inspect_open) = (objects_open, inspect_open);
         if workspace() != expected_workspace || runtime.scope().as_ref() != Some(&scope) {
             return;
         }
@@ -89,8 +85,7 @@ pub fn design_key_select_handler(
         {
             return;
         }
-        objects_open.set(false);
-        inspect_open.set(true);
+        select_panel(panels, Some(PanelSide::Inspector));
     })
 }
 
@@ -179,18 +174,11 @@ pub fn focus_layout_finding_return_destination() -> bool {
 pub fn jump_to_inspector_selector(
     store: AppStore,
     workspace: Signal<Workspace>,
-    inspect_open: Signal<bool>,
-    inspector_settings: Signal<PanelSettings>,
+    side: PanelSide,
     selector: &'static str,
     activate: bool,
 ) {
     let (ws, sc) = (workspace(), store.scope.peek().clone());
-    pin_inspector_on_desktop(inspector_settings);
-    let side = if inspect_open == store.panels.objects_open {
-        PanelSide::Objects
-    } else {
-        PanelSide::Inspector
-    };
     select_panel(store.panels, Some(side));
     spawn(async move {
         boardstudio_web_runtime::platform::sleep(0).await;

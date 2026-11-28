@@ -25,7 +25,7 @@ use boardstudio_web_ui_shared::{
     canvas_surface::{
         CanvasGestureHost, WorkspaceCanvasInput, svg_canvas_viewport, use_workspace_canvas,
     },
-    panels::{WorkspacePanelSettings, WorkspacePanelTabs},
+    panels::{PanelSide, WorkspacePanelTabs},
     pcb_wiring::SharedPcbWiring,
     stage_toolbar::{
         StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_view_shelf,
@@ -89,13 +89,11 @@ fn KeymapWorkspaceBody(
     let _ = store.layers.hidden.read();
     let _ = store.instance_selection.0.read();
     let _ = store.workspace.read();
-    let _ = store.panels.objects_open.read();
-    let _ = store.panels.inspector_open.read();
+    let _ = store.panels.active.read();
 
     let adapter = use_context::<SelectionAdapter>();
     let gesture_host = use_context::<CanvasGestureHost>();
     let wiring = use_context::<SharedPcbWiring>();
-    let panel_settings = use_context::<WorkspacePanelSettings>();
     let fallback_layer = use_signal(|| "base".to_owned());
     let ActiveLayer(layer_id) =
         try_use_context::<ActiveLayer>().unwrap_or(ActiveLayer(fallback_layer));
@@ -224,10 +222,6 @@ fn KeymapWorkspaceBody(
     let toolbar_state = use_stage_toolbar_state(!guide.active);
     let active_group = toolbar_state.active();
     let active_layer_id = layer_id();
-    let inspect_open = store.panels.inspector_open;
-    let objects_open = store.panels.objects_open;
-    let inspector_settings = panel_settings.inspector;
-    let objects_settings = panel_settings.objects;
     let toolbar_shelf_content = match active_group {
         Some("layer") => {
             if let Some(view) = view.as_ref() {
@@ -270,9 +264,9 @@ fn KeymapWorkspaceBody(
                         aria_label: name,
                         onclick: move |_| {
                             if is_layers {
-                                jump_to_inspector_selector(store, workspace, objects_open, objects_settings, selector, false);
+                                jump_to_inspector_selector(store, workspace, PanelSide::Objects, selector, false);
                             } else {
-                                jump_to_inspector_selector(store, workspace, inspect_open, inspector_settings, selector, false);
+                                jump_to_inspector_selector(store, workspace, PanelSide::Inspector, selector, false);
                             }
                         },
                         "{name}"

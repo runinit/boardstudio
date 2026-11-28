@@ -4,16 +4,17 @@ use crate::ui::{
     sidenav::{PanelResizeHandle, ResizeEdge},
     tabs::{Tabs, TabsList, TabsTrigger},
 };
+pub use boardstudio_web_ui_model::state::PanelSide;
 use boardstudio_web_ui_model::{Workspace, state::CompactPanelState};
 use dioxus::prelude::*;
 pub use policy::{
-    DEFAULT_PANEL_WIDTH, PanelMode, PanelSettings, PanelSide, PanelTabSlot, WorkspacePanelTabs,
-    browse_parts_workspace, default_panel_side, should_close_panels_on_matrix_place,
-    tree_selection_panel_update,
+    DEFAULT_PANEL_WIDTH, PanelMode, PanelSettings, PanelTabSlot, WorkspacePanelTabs,
+    browse_parts_workspace, clamp_panel_width, default_panel_side, minimum_panel_width,
+    should_close_panels_on_matrix_place, tree_selection_panel_update,
 };
 use policy::{
     MAX_PANEL_WIDTH, decode_settings, decode_sheet_height, encode_sheet_height,
-    resolve_sheet_height, set_bool, sheet_height_bounds,
+    resolve_sheet_height, sheet_height_bounds,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -24,23 +25,8 @@ mod policy;
 #[derive(Clone, Copy)]
 pub struct RequestedWorkspacePanel(pub Signal<Option<Workspace>>);
 
-/// Compatibility settings accepted by workspace panel reveal actions.
-#[derive(Clone, Copy)]
-pub struct WorkspacePanelSettings {
-    pub objects: Signal<PanelSettings>,
-    pub inspector: Signal<PanelSettings>,
-}
-
 pub fn is_compact_viewport() -> bool {
     dom::match_media("(width < 980px)")
-}
-
-pub fn pin_inspector_on_desktop(mut settings: Signal<PanelSettings>) {
-    if !is_compact_viewport() {
-        let mut current = *settings.peek();
-        current.mode = PanelMode::Pinned;
-        settings.set(current);
-    }
 }
 
 /// Per-workspace remembered panel tab choice so switching workspaces restores
@@ -61,23 +47,27 @@ impl PanelTabMemory {
     }
 }
 
-/// Apply workspace panel defaults (or remembered tab) without overriding an explicit reveal.
+/// Record the tab being left behind and apply the remembered/default tab for
+/// the entered workspace, without overriding an explicit reveal.
+///
+/// The shell runs this synchronously during the workspace render (never in a
+/// post-render effect) so the first paint already shows the right tab. Callers
+/// must invoke it only on an actual workspace change: the writes below are
+/// loop-free because nothing here re-triggers the caller's change guard.
 pub fn apply_workspace_panel_defaults(
     previous: Workspace,
     workspace: Workspace,
     mut requested_workspace: Signal<Option<Workspace>>,
     mut memory: CopyValue<PanelTabMemory>,
-    objects_open: Signal<bool>,
-    inspector_open: Signal<bool>,
+    panels: CompactPanelState,
 ) {
-    let was_objects = *objects_open.peek();
-    let was_inspector = *inspector_open.peek();
-    if previous != Workspace::Export {
-        if was_objects && !was_inspector {
-            memory.write().record(previous, PanelSide::Objects);
-        } else if was_inspector && !was_objects {
-            memory.write().record(previous, PanelSide::Inspector);
-        }
+    // Record the tab being left — including when entering Export, so returning
+    // restores it instead of the workspace default. A collapsed panel records
+    // nothing, preserving the last meaningful tab.
+    if previous != Workspace::Export
+        && let Some(side) = panels.peek()
+    {
+        memory.write().record(previous, side);
     }
     let requested = *requested_workspace.peek();
     if requested.is_some() {
@@ -86,11 +76,8 @@ pub fn apply_workspace_panel_defaults(
     if requested == Some(workspace) {
         return;
     }
-    let panel_open = was_objects || was_inspector;
-    if panel_open || workspace == Workspace::Keymap || workspace == Workspace::Case {
-        let target = memory.read().resolve(workspace);
-        set_bool(objects_open, target == PanelSide::Objects);
-        set_bool(inspector_open, target == PanelSide::Inspector);
+    if panels.peek().is_some() || workspace == Workspace::Keymap || workspace == Workspace::Case {
+        panels.select(Some(memory.read().resolve(workspace)));
     }
 }
 
@@ -109,73 +96,8 @@ pub struct RightPanelDimensions {
     pub sheet_height: Signal<Option<f64>>,
 }
 
-/// Adapt legacy pin requests to the same reveal signals used by workspace actions.
-pub fn use_workspace_panel_settings(state: CompactPanelState) -> WorkspacePanelSettings {
-    WorkspacePanelSettings {
-        objects: use_panel_reveal(state, PanelSide::Objects),
-        inspector: use_panel_reveal(state, PanelSide::Inspector),
-    }
-}
-
-fn use_panel_reveal(state: CompactPanelState, side: PanelSide) -> Signal<PanelSettings> {
-    let mut request = use_signal(|| PanelSettings {
-        mode: PanelMode::Collapsed,
-        width: None,
-    });
-    use_effect(move || {
-        if request().mode == PanelMode::Pinned {
-            select_panel(state, Some(side));
-            request.with_mut(|value| value.mode = PanelMode::Collapsed);
-        }
-    });
-    request
-}
-
 pub fn select_panel(state: CompactPanelState, side: Option<PanelSide>) {
-    set_bool(state.objects_open, side == Some(PanelSide::Objects));
-    set_bool(state.inspector_open, side == Some(PanelSide::Inspector));
-}
-
-fn requested_side(objects: bool, inspector: bool, last: PanelSide) -> Option<PanelSide> {
-    match (objects, inspector) {
-        (false, false) => None,
-        (true, false) => Some(PanelSide::Objects),
-        (false, true) => Some(PanelSide::Inspector),
-        // A workspace can reveal its pane by setting only its own signal.
-        (true, true) => Some(match last {
-            PanelSide::Objects => PanelSide::Inspector,
-            PanelSide::Inspector => PanelSide::Objects,
-        }),
-    }
-}
-
-/// Compatibility entry point for callers that provide their own panel shortcuts.
-#[component]
-pub fn CompactPanelControls() -> Element {
-    let state = use_context::<CompactPanelState>();
-    let viewport = use_viewport_size();
-    rsx! {
-        if viewport().0 < 980.0 {
-            nav { class: "dock-controls", aria_label: "Panel visibility",
-                for side in [PanelSide::Objects, PanelSide::Inspector] {
-                    Button {
-                        id: if side == PanelSide::Objects { "objects-sheet-toggle" } else { "inspector-sheet-toggle" },
-                        variant: ButtonVariant::Ghost, aria_label: side.label(),
-                        aria_expanded: match side { PanelSide::Objects => (state.objects_open)(), PanelSide::Inspector => (state.inspector_open)() },
-                        aria_controls: "workspace-panel-sheet",
-                        onclick: move |_| {
-                            let already_open = match side {
-                                PanelSide::Objects => *state.objects_open.peek(),
-                                PanelSide::Inspector => *state.inspector_open.peek(),
-                            };
-                            select_panel(state, (!already_open).then_some(side));
-                        },
-                        "{side.label()}"
-                    }
-                }
-            }
-        }
-    }
+    state.select(side);
 }
 
 #[component]
@@ -216,22 +138,15 @@ pub fn DockLayout(
     // The sheet spans the measured desk minus its two 8px insets.
     let split = narrow && desk_width >= 616.0 && objects.is_some() && inspector.is_some();
     let mut last = use_signal(|| panel_tabs.default_side);
-    let active = requested_side(
-        (state.objects_open)(),
-        (state.inspector_open)(),
-        *last.peek(),
-    );
+    let active = (state.active)();
+    // Remember the last open tab for the expand button; the collapsed panel
+    // keeps showing it so drafts stay mounted. `last` only feeds the hidden
+    // panel and the expand target, so this post-render sync never flashes.
     use_effect(move || {
-        let objects = (state.objects_open)();
-        let inspector = (state.inspector_open)();
-        let previous = *last.peek();
-        if let Some(side) = requested_side(objects, inspector, previous) {
-            if objects && inspector {
-                select_panel(state, Some(side));
-            }
-            if side != previous {
-                last.set(side);
-            }
+        if let Some(side) = (state.active)()
+            && side != *last.peek()
+        {
+            last.set(side);
         }
     });
     let open = active.is_some();
@@ -240,7 +155,6 @@ pub fn DockLayout(
     let visible_preview = preview()
         .filter(|(axis, _)| *axis == narrow)
         .map(|(_, size)| size);
-    let side = PanelSide::Inspector;
     let (min, max, preferred) = if narrow {
         let (min, max) = sheet_height_bounds(desk_height - 24.0, viewport_height);
         (
@@ -253,7 +167,7 @@ pub fn DockLayout(
             ),
         )
     } else {
-        let min = side.minimum_width();
+        let min = minimum_panel_width();
         let max = MAX_PANEL_WIDTH.min((desk_width - 360.0).max(min));
         (
             min,
@@ -451,7 +365,7 @@ fn read_settings(side: PanelSide, mut storage_warning: Signal<bool>) -> PanelSet
     };
     let mode = value.get("mode").and_then(serde_json::Value::as_str);
     let width = value.get("width").and_then(serde_json::Value::as_f64);
-    decode_settings(side, mode, width)
+    decode_settings(mode, width)
 }
 
 fn write_settings(side: PanelSide, value: PanelSettings, mut storage_warning: Signal<bool>) {
@@ -535,14 +449,11 @@ pub fn write_workbench_theme_preference(storage_warning: Signal<bool>, preferenc
 
 #[component]
 pub fn ObjectsPanel(
-    compact_open: Signal<bool>,
-    settings: Signal<PanelSettings>,
     header_action: Option<Element>,
     #[props(default)] heading: Option<&'static str>,
     #[props(default)] aria_label: Option<&'static str>,
     children: Element,
 ) -> Element {
-    let _ = (compact_open, settings);
     let title = heading.unwrap_or("Objects");
     let aria = aria_label.unwrap_or(title);
     rsx! {
@@ -558,13 +469,10 @@ pub fn ObjectsPanel(
 
 #[component]
 pub fn InspectorPanel(
-    compact_open: Signal<bool>,
-    settings: Signal<PanelSettings>,
     #[props(default)] heading: Option<&'static str>,
     #[props(default)] aria_label: Option<&'static str>,
     children: Element,
 ) -> Element {
-    let _ = (compact_open, settings);
     let title = heading.unwrap_or("Inspect");
     let aria = aria_label.unwrap_or("Inspector");
     rsx! {
@@ -600,8 +508,7 @@ mod tests {
 
     fn panel_fixture((signals, dropped): Fixture) -> Element {
         let state = CompactPanelState {
-            objects_open: use_signal(|| true),
-            inspector_open: use_signal(|| false),
+            active: use_signal(|| Some(PanelSide::Objects)),
         };
         signals.set(Some(state));
         use_context_provider(|| state);
@@ -637,14 +544,6 @@ mod tests {
     }
 
     #[test]
-    fn reveal_from_either_workspace_signal_replaces_the_active_pane() {
-        use PanelSide::{Inspector, Objects};
-        assert_eq!(requested_side(true, true, Inspector), Some(Objects));
-        assert_eq!(requested_side(true, true, Objects), Some(Inspector));
-        assert_eq!(requested_side(false, false, Inspector), None);
-    }
-
-    #[test]
     fn switcher_renders_tabs_in_workspace_order_and_tracks_active_index() {
         use dioxus::core::{AttributeValue, Mutation};
 
@@ -652,8 +551,7 @@ mod tests {
             (signals, tabs): (Rc<Cell<Option<CompactPanelState>>>, WorkspacePanelTabs),
         ) -> Element {
             let state = CompactPanelState {
-                objects_open: use_signal(|| tabs.default_side == PanelSide::Objects),
-                inspector_open: use_signal(|| tabs.default_side == PanelSide::Inspector),
+                active: use_signal(|| Some(tabs.default_side)),
             };
             signals.set(Some(state));
             use_context_provider(|| state);
@@ -721,5 +619,102 @@ mod tests {
         assert_eq!(memory.resolve(Workspace::Pcb), PanelSide::Inspector);
         memory.record(Workspace::Pcb, PanelSide::Inspector);
         assert_eq!(memory.resolve(Workspace::Layout), PanelSide::Objects);
+    }
+
+    type TransitionStash = Rc<
+        Cell<
+            Option<(
+                CompactPanelState,
+                Signal<Option<Workspace>>,
+                CopyValue<PanelTabMemory>,
+            )>,
+        >,
+    >;
+
+    fn transition_fixture(stash: TransitionStash) -> Element {
+        stash.set(Some((
+            CompactPanelState {
+                active: use_signal(|| Some(PanelSide::Objects)),
+            },
+            use_signal(|| None::<Workspace>),
+            use_hook(|| CopyValue::new(PanelTabMemory::default())),
+        )));
+        rsx! {}
+    }
+
+    fn transition_signals() -> (
+        VirtualDom,
+        CompactPanelState,
+        Signal<Option<Workspace>>,
+        CopyValue<PanelTabMemory>,
+    ) {
+        let stash: TransitionStash = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(transition_fixture, stash.clone());
+        dom.rebuild_in_place();
+        let (panels, requested, memory) = stash.take().expect("transition signals");
+        (dom, panels, requested, memory)
+    }
+
+    #[test]
+    fn export_round_trip_restores_the_previous_tab() {
+        let (_dom, panels, requested, memory) = transition_signals();
+        // Layout showing Board (Objects) -> Export records Layout's tab ...
+        apply_workspace_panel_defaults(
+            Workspace::Layout,
+            Workspace::Export,
+            requested,
+            memory,
+            panels,
+        );
+        assert_eq!(memory.read().resolve(Workspace::Layout), PanelSide::Objects);
+        // ... and returning restores Board instead of the Inspect default.
+        apply_workspace_panel_defaults(
+            Workspace::Export,
+            Workspace::Layout,
+            requested,
+            memory,
+            panels,
+        );
+        assert_eq!(panels.peek(), Some(PanelSide::Objects));
+    }
+
+    #[test]
+    fn workspace_switch_applies_remembered_or_default_tabs() {
+        let (_dom, panels, requested, memory) = transition_signals();
+        // A collapsed panel stays collapsed on a plain switch and records nothing.
+        panels.select(None);
+        apply_workspace_panel_defaults(
+            Workspace::Layout,
+            Workspace::Pcb,
+            requested,
+            memory,
+            panels,
+        );
+        assert_eq!(panels.peek(), None);
+        assert_eq!(
+            memory.read().resolve(Workspace::Layout),
+            PanelSide::Inspector
+        );
+        // An open panel records the previous tab and takes the remembered/default tab.
+        panels.select(Some(PanelSide::Objects));
+        apply_workspace_panel_defaults(
+            Workspace::Layout,
+            Workspace::Pcb,
+            requested,
+            memory,
+            panels,
+        );
+        assert_eq!(memory.read().resolve(Workspace::Layout), PanelSide::Objects);
+        assert_eq!(panels.peek(), Some(PanelSide::Inspector));
+        // Keymap and Case force the panel open even from collapsed.
+        panels.select(None);
+        apply_workspace_panel_defaults(
+            Workspace::Pcb,
+            Workspace::Keymap,
+            requested,
+            memory,
+            panels,
+        );
+        assert_eq!(panels.peek(), Some(PanelSide::Inspector));
     }
 }

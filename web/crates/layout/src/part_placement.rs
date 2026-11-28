@@ -328,7 +328,9 @@ mod browser {
     use boardstudio_web_runtime::platform;
     use boardstudio_web_ui_model::Workspace;
     use boardstudio_web_ui_model::setup_guide::{SetupGuidePreferences, SetupGuideStage};
+    use boardstudio_web_ui_model::state::CompactPanelState;
     use boardstudio_web_ui_model::tree::{ScopedTreeContext, TreeContext};
+    use boardstudio_web_ui_shared::panels::{PanelSide, select_panel};
     use dioxus::prelude::*;
     use std::{
         cell::{Cell, RefCell},
@@ -362,8 +364,7 @@ mod browser {
         pub snap_settings: Signal<LayoutSnapSettings>,
         pub layout_target: Signal<Option<String>>,
         pub canvas_center: Vec2,
-        pub objects_open: Signal<bool>,
-        pub inspect_open: Signal<bool>,
+        pub panels: CompactPanelState,
     }
 
     pub type DefinitionLoader = Rc<
@@ -741,16 +742,12 @@ mod browser {
         }
         let mut ui = c.ui;
         ui.write().chooser = (!guided).then(|| (snap.clone(), scope.clone(), *generation));
-        let (mut q, mut p_sel, mut obj, mut insp) = (
-            c.host.parts_query,
-            c.host.parts_selection,
-            c.host.objects_open,
-            c.host.inspect_open,
-        );
+        let (mut q, mut p_sel) = (c.host.parts_query, c.host.parts_selection);
         q.set("controller".into());
         p_sel.set(None);
-        obj.set(true);
-        insp.set(!guided);
+        // The controller chooser lives on the Objects/Catalog side on both
+        // guided (Layout) and standalone (Parts) paths.
+        select_panel(c.host.panels, Some(PanelSide::Objects));
         c.reset_selection(
             if guided {
                 Workspace::Layout

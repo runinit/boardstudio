@@ -2,12 +2,13 @@
 use boardstudio_web_ui_model::{
     Workspace,
     setup_guide::{GuideReveal, SetupGuidePreferences, SetupGuideStage, panel_reveal},
+    state::CompactPanelState,
 };
 use boardstudio_web_ui_shared::{
     dom,
     inspector_fields::TextField,
     keyboard::stop_space_pan,
-    panels::{PanelMode, PanelSettings, is_compact_viewport},
+    panels::select_panel,
     ui::{
         accordion::{Accordion, AccordionItem, AccordionTrigger},
         button::{Button, ButtonVariant},
@@ -302,10 +303,7 @@ pub fn activate_stage(
     stage: SetupGuideStage,
     mut workspace: Signal<Workspace>,
     mut requested_workspace: Signal<Option<Workspace>>,
-    objects_open: Signal<bool>,
-    inspector_open: Signal<bool>,
-    objects_settings: Signal<PanelSettings>,
-    inspector_settings: Signal<PanelSettings>,
+    panels: CompactPanelState,
 ) {
     let target = match stage {
         SetupGuideStage::Project | SetupGuideStage::Layout | SetupGuideStage::Wiring => {
@@ -318,37 +316,12 @@ pub fn activate_stage(
         requested_workspace.set(Some(target));
     }
     workspace.set(target);
-    reveal_panels(
-        GuideReveal::Guide,
-        objects_open,
-        inspector_open,
-        objects_settings,
-        inspector_settings,
-    );
+    reveal_panels(GuideReveal::Guide, panels);
 }
 
-/// Reveal the requested panel without changing compact-mode stored preferences.
-pub fn reveal_panels(
-    intent: GuideReveal,
-    mut objects_open: Signal<bool>,
-    mut inspector_open: Signal<bool>,
-    mut objects_settings: Signal<PanelSettings>,
-    mut inspector_settings: Signal<PanelSettings>,
-) {
-    let compact = is_compact_viewport();
-    let reveal = panel_reveal(intent, compact);
-    if *objects_open.peek() != reveal.objects_open {
-        objects_open.set(reveal.objects_open);
-    }
-    if compact && *inspector_open.peek() != reveal.inspector_open {
-        inspector_open.set(reveal.inspector_open);
-    }
-    if reveal.pin_objects && objects_settings.peek().mode != PanelMode::Pinned {
-        objects_settings.with_mut(|settings| settings.mode = PanelMode::Pinned);
-    }
-    if reveal.pin_inspector && inspector_settings.peek().mode != PanelMode::Pinned {
-        inspector_settings.with_mut(|settings| settings.mode = PanelMode::Pinned);
-    }
+/// Reveal the requested panel tab.
+pub fn reveal_panels(intent: GuideReveal, panels: CompactPanelState) {
+    select_panel(panels, Some(panel_reveal(intent)));
 }
 
 pub fn focus_settings(workspace: Workspace) {

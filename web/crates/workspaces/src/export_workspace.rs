@@ -14,7 +14,7 @@ use boardstudio_web_ui_shared::{
     dom,
     inspector_fields::ToggleField,
     notifications::RuntimeReportBanner,
-    panels::{WorkspacePanelSettings, pin_inspector_on_desktop},
+    panels::{PanelSide, select_panel},
     pcb_wiring::SharedPcbWiring,
     project_menu::durability_label,
     ui::{
@@ -70,7 +70,6 @@ pub fn ExportWorkspace(
 ) -> Element {
     let store = use_app_store();
     let selection = use_context::<SelectionAdapter>();
-    let panel_settings = use_context::<WorkspacePanelSettings>();
     let wiring = use_context::<SharedPcbWiring>();
     let runtime = store.runtime();
     let snap = store.accepted_snapshot();
@@ -155,8 +154,7 @@ pub fn ExportWorkspace(
     let has_accepted = snap.is_some();
     let mut workspace = store.workspace;
     let return_workspace = store.return_workspace;
-    let mut inspect_open = store.panels.inspector_open;
-    let inspector_settings = panel_settings.inspector;
+    let panels = store.panels;
     let back = return_workspace();
     let _escape_listener = use_hook(|| {
         let mut ws = workspace;
@@ -224,8 +222,7 @@ pub fn ExportWorkspace(
                         if has_sel {
                             let _ = rt.select_parts(vec![], vec![], SelectionMode::Replace);
                         }
-                        pin_inspector_on_desktop(inspector_settings);
-                        inspect_open.set(true);
+                        select_panel(panels, Some(PanelSide::Inspector));
                         workspace.set(Workspace::Pcb);
                     },
                     "Review wiring"
@@ -233,8 +230,7 @@ pub fn ExportWorkspace(
                 Button {
                     variant: ButtonVariant::Secondary,
                     onclick: move |_| {
-                        pin_inspector_on_desktop(inspector_settings);
-                        inspect_open.set(true);
+                        select_panel(panels, Some(PanelSide::Inspector));
                         workspace.set(Workspace::Case);
                     },
                     "Review case"

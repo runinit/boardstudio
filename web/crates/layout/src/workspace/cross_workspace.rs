@@ -1,12 +1,12 @@
 //! Cross-workspace components exported by Layout for PCB, Export, and Setup Guide.
 
-use crate::objects::{self, LayoutToolbarParts, Objects, TreeSelectRequest, layout_scope_choices};
+use crate::objects::{self, LayoutToolbarParts, layout_scope_choices};
 use crate::workspace::runtime_providers::LayoutRuntimeHandle;
-use crate::workspace::selection_handlers::{tree_select_to_ui, use_selection_kind_handler};
+use crate::workspace::selection_handlers::use_selection_kind_handler;
 use boardstudio_application::{EditResolver, Resolution};
 use boardstudio_core_mechanical::electrical::ElectricalMode;
 use boardstudio_model::model::{EditOperation, PartKind};
-use boardstudio_web_parts::parts::{ControllerSetupPicker, PartsQuery};
+use boardstudio_web_parts::parts::ControllerSetupPicker;
 use boardstudio_web_parts::workspace::PartsWorkspaceState;
 use boardstudio_web_ui_model::{
     Workspace,
@@ -16,78 +16,14 @@ use boardstudio_web_ui_model::{
     wiring::PcbWiringResolution,
 };
 use boardstudio_web_ui_shared::{
-    panels::WorkspacePanelSettings,
     pcb_wiring::SharedPcbWiring,
     stage_toolbar::{
         StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_separator,
         stage_view_shelf, use_stage_toolbar_state,
     },
-    workbench_actions::{WorkbenchActions, design_consumer_view_mode_handler},
+    workbench_actions::design_consumer_view_mode_handler,
 };
 use dioxus::prelude::*;
-
-struct DockObjectsInputs {
-    query: PartsQuery,
-    browse: Option<EventHandler<()>>,
-    on_select: EventHandler<TreeSelectRequest>,
-    on_navigate: EventHandler<(boardstudio_application::Scope, String, Option<String>)>,
-    on_nudge: EventHandler<boardstudio_web_ui_model::tree::TreeNudgeRequest>,
-}
-
-fn use_dock_objects_inputs(
-    parts_query: Option<PartsQuery>,
-    on_browse_parts: Option<EventHandler<()>>,
-) -> DockObjectsInputs {
-    let actions = try_use_context::<WorkbenchActions>();
-    let parts_state = try_use_context::<PartsWorkspaceState>();
-    let fallback_query = use_signal(String::new);
-    let query = parts_query
-        .or_else(|| parts_state.map(PartsWorkspaceState::query))
-        .unwrap_or(fallback_query);
-    let browse = on_browse_parts.or_else(|| actions.map(|a| a.browse_parts));
-    let on_select = use_callback(move |req: TreeSelectRequest| {
-        if let Some(a) = actions {
-            a.select_tree.call(tree_select_to_ui(req));
-        }
-    });
-    DockObjectsInputs {
-        query,
-        browse,
-        on_select,
-        on_navigate: actions.map(|a| a.navigate).unwrap_or_default(),
-        on_nudge: actions.map(|a| a.nudge_tree).unwrap_or_default(),
-    }
-}
-
-/// Objects tree mounted in the Layout and Export workspace docks.
-#[component]
-pub fn ExportObjects(
-    #[props(default)] parts_query: Option<PartsQuery>,
-    #[props(default)] on_browse_parts: Option<EventHandler<()>>,
-) -> Element {
-    let adapter = use_context::<SelectionAdapter>();
-    let bundle = use_context::<LayoutRuntimeHandle>().current();
-    let dock = use_dock_objects_inputs(parts_query, on_browse_parts);
-    rsx! {
-        div { class: "block h-auto overflow-visible",
-            Objects {
-                selected_context: adapter.selected_context,
-                on_select: dock.on_select,
-                on_navigate: dock.on_navigate,
-                on_nudge: dock.on_nudge,
-                matrix_setup: Some(bundle.matrix_setup.clone()),
-                matrix_inspector: Some(bundle.matrix_inspector.clone()),
-                pair_created: Some(bundle.pair_created_selection),
-                on_place_component: Some(bundle.part_placement.on_place_component),
-                layout_target: Some(bundle.layout_target),
-                parts_query: Some(dock.query),
-                on_browse_parts: dock.browse,
-                placement_error: bundle.placement_error(),
-                add_object_menu_open: None,
-            }
-        }
-    }
-}
 
 /// Unified trigger-row + second-row shelf toolbar for the PCB workspace
 /// (`Select > | Wiring > | Layers > | View >`). Align/Transform/Snap remain
@@ -95,7 +31,6 @@ pub fn ExportObjects(
 pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
     let store = use_app_store();
     let adapter = use_context::<SelectionAdapter>();
-    let panels = use_context::<WorkspacePanelSettings>();
     let wiring = try_use_context::<SharedPcbWiring>();
     let assembly_3d = use_context::<Assembly3dMode>().0;
     let bundle = use_context::<LayoutRuntimeHandle>().current();
@@ -121,7 +56,6 @@ pub fn use_pcb_toolbar_parts(visible: bool) -> LayoutToolbarParts {
     let on_selection_kind = use_selection_kind_handler(
         store,
         &adapter,
-        &panels,
         layout_state,
         bundle.tree_cell_anchor.clone(),
         &layout_owner,

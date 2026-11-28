@@ -22,8 +22,8 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     findings_inspector::fit_selected_bridge,
     panels::{
-        WorkspacePanelSettings, browse_parts_workspace, is_compact_viewport,
-        pin_inspector_on_desktop, tree_selection_panel_update,
+        PanelSide, browse_parts_workspace, is_compact_viewport, select_panel,
+        tree_selection_panel_update,
     },
     workbench_actions::WorkbenchActions,
 };
@@ -33,17 +33,16 @@ use std::rc::Rc;
 pub(super) fn use_workbench_actions(
     store: AppStore,
     adapter: SelectionAdapter,
-    panels: WorkspacePanelSettings,
     layout_bundle: &LayoutRuntimeBundle,
     parts_state: PartsWorkspaceState,
 ) -> WorkbenchActions {
     let runtime = store.runtime();
     let workspace = store.workspace;
-    let objects_open = store.panels.objects_open;
+    let panels = store.panels;
     let instance_selection = store.instance_selection;
     let interaction = layout_bundle.input.interaction();
 
-    let select_tree = use_select_tree_handler(store, adapter.clone(), panels, layout_bundle);
+    let select_tree = use_select_tree_handler(store, adapter.clone(), layout_bundle);
     let navigate = use_navigate_handler(
         runtime.clone(),
         adapter.clone(),
@@ -51,15 +50,8 @@ pub(super) fn use_workbench_actions(
         instance_selection,
     );
     let nudge_tree = use_nudge_tree_handler(runtime.clone(), adapter.clone());
-    let browse_parts = use_callback(move |()| {
-        browse_parts_workspace(
-            workspace,
-            objects_open,
-            panels.objects,
-            is_compact_viewport(),
-        );
-    });
-    let select_module = use_select_module_handler(store, adapter, panels, parts_state);
+    let browse_parts = use_callback(move |()| browse_parts_workspace(workspace, panels));
+    let select_module = use_select_module_handler(store, adapter, parts_state);
 
     let actions = WorkbenchActions {
         select_tree,
@@ -75,13 +67,11 @@ pub(super) fn use_workbench_actions(
 fn use_select_tree_handler(
     store: AppStore,
     adapter: SelectionAdapter,
-    panels: WorkspacePanelSettings,
     layout_bundle: &LayoutRuntimeBundle,
 ) -> EventHandler<TreeSelectRequest> {
     let runtime = store.runtime();
     let mut workspace = store.workspace;
-    let mut objects_open = store.panels.objects_open;
-    let mut inspect_open = store.panels.inspector_open;
+    let panels = store.panels;
     let layout_state = layout_bundle.layout_state;
     let outline_ui = layout_bundle.outline_ui;
     let layout_target = layout_bundle.layout_target;
@@ -116,8 +106,7 @@ fn use_select_tree_handler(
         }) {
             return;
         }
-        let (close_objects, open_inspect) =
-            tree_selection_panel_update(&request.context, is_compact_viewport());
+        let panel_update = tree_selection_panel_update(&request.context, is_compact_viewport());
         let outline_route = matches!(
             &request.context,
             TreeContext::Outline { .. }
@@ -151,13 +140,12 @@ fn use_select_tree_handler(
         if outline_route {
             workspace.set(Workspace::Layout);
             fit_selected_bridge(&runtime, bridge_id.as_deref());
-            pin_inspector_on_desktop(panels.inspector);
+            if !is_compact_viewport() {
+                select_panel(panels, Some(PanelSide::Inspector));
+            }
         }
-        if close_objects {
-            objects_open.set(false);
-        }
-        if open_inspect {
-            inspect_open.set(true);
+        if let Some(side) = panel_update {
+            select_panel(panels, Some(side));
         }
     })
 }
@@ -343,13 +331,11 @@ fn use_nudge_tree_handler(
 fn use_select_module_handler(
     store: AppStore,
     mut adapter: SelectionAdapter,
-    panels: WorkspacePanelSettings,
     parts_state: PartsWorkspaceState,
 ) -> EventHandler<String> {
     let runtime = store.runtime();
     let workspace = store.workspace;
-    let objects_open = store.panels.objects_open;
-    let mut inspect_open = store.panels.inspector_open;
+    let panels = store.panels;
     let instance_selection = store.instance_selection;
     use_callback(move |module_id: String| {
         if !matches!(workspace(), Workspace::Pcb | Workspace::Layout) {
@@ -396,12 +382,7 @@ fn use_select_module_handler(
         adapter.anchor_scope.set(None);
         let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
         parts_state.select_mounted_module(scope, &module_definition_id);
-        browse_parts_workspace(
-            workspace,
-            objects_open,
-            panels.objects,
-            is_compact_viewport(),
-        );
-        inspect_open.set(true);
+        browse_parts_workspace(workspace, panels);
+        select_panel(panels, Some(PanelSide::Inspector));
     })
 }

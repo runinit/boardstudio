@@ -43,8 +43,7 @@ pub(super) fn use_workbench_runtime(
     let return_workspace = use_signal(|| Workspace::Layout);
     let default_side = panels::default_panel_side(Workspace::Layout);
     let panels = CompactPanelState {
-        objects_open: use_signal(move || default_side == panels::PanelSide::Objects),
-        inspector_open: use_signal(move || default_side == panels::PanelSide::Inspector),
+        active: use_signal(move || Some(default_side)),
     };
     let instance_selection = InstanceSelection(use_signal(|| {
         runtime.scope().and_then(|s| {
