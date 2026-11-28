@@ -12,7 +12,20 @@ pub(crate) fn emit_courtyard_rect(
     reversible: bool,
     bounds: [f64; 4],
 ) {
-    for face in ["F", "B"] {
+    emit_courtyard_rect_faces(w, side, reversible, bounds, bounds);
+}
+
+/// One courtyard rectangle per emitted face, for reversible parts whose front
+/// and back pads sit on opposite sides. Each face covers only its own
+/// housing and pads so adjacent parts do not overlap on either face.
+pub(crate) fn emit_courtyard_rect_faces(
+    w: &mut SexprWriter,
+    side: &str,
+    reversible: bool,
+    front: [f64; 4],
+    back: [f64; 4],
+) {
+    for (face, bounds) in [("F", front), ("B", back)] {
         if reversible || side == face {
             w.rect(bounds, side_layer(face, "CrtYd"), 0.05, Some("none"));
         }

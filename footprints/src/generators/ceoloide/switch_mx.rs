@@ -92,11 +92,18 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     w.fp_head("ceoloide:switch_mx", side_layer(side, "Cu"), p)
         .ref_prop(p, [0.0, -7.5], Some(180.0), side_layer(side, "SilkS"));
 
-    let mut courtyard = [-7.0_f64, -7.0, 7.0_f64, 7.0];
+    // The stabilizer and center holes are always present: stabilizers at ±5.08 mm
+    // with `stabilizers_diameter` (+ 0.3 mm annular ring when plated) and the
+    // 4.1 mm center hole. Solder pads (2.286 mm at ±5.08/±3.81 extremes) reach
+    // 6.223 mm and stay inside this base.
+    let base = 7.0_f64
+        .max(5.08 + stab_sz / 2.0 + 0.25)
+        .max(center_sz / 2.0 + 0.25);
+    let mut courtyard = [-base, -base, base, base];
     if hotswap {
         let outer_half_height = p.number("outer_pad_height") / 2.0 + 0.25;
-        courtyard[1] = (-7.0_f64).min(-2.54 - outer_half_height);
-        courtyard[3] = 7.0_f64.max(-2.54 + outer_half_height);
+        courtyard[1] = courtyard[1].min(-2.54 - outer_half_height);
+        courtyard[3] = courtyard[3].max(-2.54 + outer_half_height);
         let inner = 5.842 + 1.275 + 0.25;
         if reversible || !back {
             courtyard[0] = courtyard[0].min(-inner);

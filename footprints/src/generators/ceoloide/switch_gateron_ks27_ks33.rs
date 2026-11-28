@@ -118,7 +118,9 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
         };
         // Outer pad center shifts outward from ±8.05 when width differs from 2.6 mm,
         // placing its outer edge at 6.75 + ow; inner pad reaches ±7.55 (+0.25 = ±7.80).
-        let hx = (6.75 + ow + 0.25).max(7.0);
+        // The fixed socket body outline (FAB_F/FAB_B) reaches ±8.45 regardless of
+        // pad width, so the hotswap side keeps an 8.70 mm floor.
+        let hx = (6.75 + ow + 0.25).max(8.45 + 0.25);
         if side == "F" {
             courtyard[0] = -7.80;
             courtyard[2] = hx;

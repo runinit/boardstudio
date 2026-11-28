@@ -676,7 +676,19 @@ fn applying_synthetic_matrix_wiring_writes_the_declared_column_terminal_net() {
         .generator_parameters
         .as_ref()
         .expect("declared terminal values");
-    let (terminal, pad) = ("to", "2");
+    let terminal = "to";
+    // Open normalizes generator definitions to the current generator, so the
+    // declared terminal pad comes from the opened definition, not the saved stub.
+    let pad = document
+        .definitions
+        .iter()
+        .find(|definition| definition.id == "synthetic/switch")
+        .expect("synthetic switch definition")
+        .terminals
+        .get(terminal)
+        .and_then(|pads| pads.first())
+        .expect("declared column terminal pad")
+        .clone();
     let net = document
         .nets
         .iter()

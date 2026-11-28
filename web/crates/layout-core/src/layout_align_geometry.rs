@@ -1,5 +1,5 @@
 //! Pure accepted-envelope and axis-alignment policy for Layout Align.
-use boardstudio_model::model::{Part, PartDefinition, PartKind, Vec2};
+use boardstudio_model::model::{Part, PartDefinition, PartKind, Side, Vec2};
 
 pub fn reference_choice(
     current: Option<&str>,
@@ -231,11 +231,16 @@ pub fn transformed_envelope(part: &Part, definition: &PartDefinition) -> Result<
     }
     let angle = part.pose.rotation.to_radians();
     let (sin, cos) = angle.sin_cos();
+    // Back-side parts mirror local X before rotation, matching Core's `part_to_world`.
+    let back = part.side == Side::Back;
     Ok(local
         .into_iter()
-        .map(|point| Vec2 {
-            x: part.pose.at.x + point.x * cos - point.y * sin,
-            y: part.pose.at.y + point.x * sin + point.y * cos,
+        .map(|point| {
+            let x = if back { -point.x } else { point.x };
+            Vec2 {
+                x: part.pose.at.x + x * cos - point.y * sin,
+                y: part.pose.at.y + x * sin + point.y * cos,
+            }
         })
         .collect())
 }

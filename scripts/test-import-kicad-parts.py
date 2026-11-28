@@ -95,6 +95,22 @@ class ImportKicadPartsTests(unittest.TestCase):
                 self.assertIn("Invalid courtyard for invalid", rejected.stderr)
                 self.assertEqual(self.output.read_bytes(), accepted)
 
+    def test_reviewed_courtyard_rejects_self_intersection_and_overflow_atomically(self):
+        valid = self.run_import([self.entry])
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        accepted = self.output.read_bytes()
+        crossing = [{"x": 0, "y": 0}, {"x": 2, "y": 1}, {"x": 0, "y": 2}, {"x": 2, "y": 2}, {"x": 2, "y": 0}]
+        overflow = [{"x": 0, "y": 0}, {"x": 1e308, "y": 0}, {"x": 0, "y": 1e308}]
+        for courtyard, message in [
+            (crossing, "polygon must not self-intersect"),
+            (overflow, "polygon area is not finite"),
+        ]:
+            with self.subTest(courtyard=courtyard):
+                rejected = self.run_import([self.entry, {**self.entry, "id": "invalid", "courtyard": courtyard}])
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn(f"Invalid courtyard for invalid: {message}", rejected.stderr)
+                self.assertEqual(self.output.read_bytes(), accepted)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -254,9 +254,9 @@ fn compile_job(job: &FootprintCompileJob) -> Result<CompiledFootprint, ArtifactE
             && job.definition.courtyard.len() >= 3
         {
             compiled.geometry.courtyard = job.definition.courtyard.clone();
-            compiled
-                .diagnostics
-                .retain(|diagnostic| !footprint_geometry::is_courtyard_fallback_diagnostic(diagnostic));
+            compiled.diagnostics.retain(|diagnostic| {
+                !footprint_geometry::is_courtyard_fallback_diagnostic(diagnostic)
+            });
         }
         return Ok(compiled);
     }

@@ -9,7 +9,7 @@ pub fn compile_authored(
     definition: &PartDefinition,
     side: Side,
 ) -> Result<CompiledFootprint, String> {
-    let geometry = authored_geometry(definition, side)?;
+    let geometry = authored_geometry(definition, side, None)?;
     let preview_svg = Some(preview_svg(&geometry)?);
     Ok(CompiledFootprint {
         definition: definition.clone(),
@@ -45,9 +45,13 @@ pub(super) fn courtyard_warning(
     boardstudio_model::courtyard::courtyard_warning(definition, source)
 }
 
+/// `part_keycap` overrides the definition keycap when inferring the courtyard
+/// for a placed part, matching `outline_validation`, `spacing` and `foam`.
+/// Standalone exports pass `None`.
 pub(super) fn authored_geometry(
     definition: &PartDefinition,
     side: Side,
+    part_keycap: Option<Vec2>,
 ) -> Result<FootprintGeometry, String> {
     if definition.kicad_source.is_some() {
         return Err(format!(
@@ -75,7 +79,7 @@ pub(super) fn authored_geometry(
     // Authored definitions without a closed courtyard polygon use the shared
     // inferred rectangle so 3D previews, Parts samples, and KiCad exports
     // never hard-fail on bare footprints.
-    let effective = definition.effective_courtyard(None);
+    let effective = definition.effective_courtyard(part_keycap);
     if effective.source != CourtyardSource::Authored {
         geometry.courtyard = effective.points.into_owned();
     }

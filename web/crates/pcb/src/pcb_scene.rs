@@ -1,6 +1,6 @@
 //! Read-only host scene projection for the currently accepted PCB board.
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
-use boardstudio_model::model::{ProjectDoc, Side};
+use boardstudio_model::model::{ProjectDoc, Side, Vec2};
 use boardstudio_web_ui_model::PtrArc;
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::footprint_graphics::{
@@ -222,7 +222,8 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
                     let click_id = part_id.clone();
                     let definition_name = definition.map(|definition| definition.name.as_str()).unwrap_or("Part definition unavailable");
                     let label = format!("{reference}, {definition_name}, X {:.2} Y {:.2}", pose.at.x, pose.at.y);
-                    let courtyard_points = definition.map(|definition| definition.courtyard.as_slice()).unwrap_or_default();
+                    let resolved = definition.map(|definition| definition.effective_courtyard(part.keycap));
+                    let courtyard_points: &[Vec2] = resolved.as_ref().map(|resolved| &*resolved.points).unwrap_or(&[]);
                     let courtyard = polygon_points(courtyard_points);
                     // Preserve the missing-definition hit affordance without drawing a courtyard.
                     let hit_bounds = points_rect(courtyard_points).unwrap_or((-4.0, -4.0, 8.0, 8.0));

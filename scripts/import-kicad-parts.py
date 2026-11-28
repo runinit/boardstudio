@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -32,6 +33,26 @@ def artifact(payload: dict) -> dict:
     return reply["result"]
 
 
+def _orientation(a: dict, b: dict, c: dict):
+    return (b["x"] - a["x"]) * (c["y"] - a["y"]) - (b["y"] - a["y"]) * (c["x"] - a["x"])
+
+
+def _segments_intersect(p1: dict, p2: dict, p3: dict, p4: dict) -> bool:
+    """Whether two segments cross or touch, matching the kernel simplicity check."""
+    d1 = _orientation(p3, p4, p1)
+    d2 = _orientation(p3, p4, p2)
+    d3 = _orientation(p1, p2, p3)
+    d4 = _orientation(p1, p2, p4)
+    if (d1 > 0) != (d2 > 0) and (d1 < 0) != (d2 < 0) and (d3 > 0) != (d4 > 0) and (d3 < 0) != (d4 < 0):
+        return True
+    for zero, a, b, point in ((d1, p3, p4, p1), (d2, p3, p4, p2), (d3, p1, p2, p3), (d4, p1, p2, p4)):
+        if zero != 0:
+            continue
+        if min(a["x"], b["x"]) <= point["x"] <= max(a["x"], b["x"]) and min(a["y"], b["y"]) <= point["y"] <= max(a["y"], b["y"]):
+            return True
+    return False
+
+
 def reviewed_courtyard(entry: dict) -> list[dict]:
     courtyard = entry["courtyard"]
     if not isinstance(courtyard, list) or len(courtyard) < 3:
@@ -48,8 +69,19 @@ def reviewed_courtyard(entry: dict) -> list[dict]:
         - courtyard[(i + 1) % len(courtyard)]["x"] * courtyard[i]["y"]
         for i in range(len(courtyard))
     )
+    if not math.isfinite(twice_area):
+        raise ValueError(f"Invalid courtyard for {entry['id']}: polygon area is not finite")
     if abs(twice_area) <= 1e-9:
         raise ValueError(f"Invalid courtyard for {entry['id']}: polygon must have non-zero area")
+    count = len(courtyard)
+    for i in range(count):
+        for j in range(i + 1, count):
+            if j == i + 1 or (i == 0 and j == count - 1):
+                continue
+            edge = (courtyard[i], courtyard[(i + 1) % count])
+            other = (courtyard[j], courtyard[(j + 1) % count])
+            if _segments_intersect(*edge, *other):
+                raise ValueError(f"Invalid courtyard for {entry['id']}: polygon must not self-intersect")
     return courtyard
 
 

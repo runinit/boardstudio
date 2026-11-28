@@ -10,6 +10,26 @@ use super::*;
 #[path = "scene_reuse/tests.rs"]
 mod scene_reuse_tests;
 
+/// Regenerate saved generator projections whose courtyard is not explicitly
+/// authored, so the opened document agrees with what export renders from the
+/// current generators (ADR-0003). The normalizer preserves authored
+/// courtyard/keycap overrides and saved pad IDs and nets. A definition the
+/// current generators cannot render keeps its saved projection: open stays
+/// compatible with legacy data and export reports the render failure.
+fn normalize_stale_generator_definitions(document: &mut ProjectDoc) {
+    for definition in &mut document.definitions {
+        let stale = definition.generator.is_some()
+            && definition
+                .envelope_source
+                .as_ref()
+                .and_then(|source| source.courtyard)
+                != Some(EnvelopeOrigin::Authored);
+        if stale && let Ok(normalized) = generators::normalize_definition(definition.clone()) {
+            *definition = normalized;
+        }
+    }
+}
+
 impl CoreEngine {
     /// Validate a typed Open candidate before retiring editor work, without changing Core.
     pub fn validate_open(document: &ProjectDoc) -> Result<(), String> {
@@ -40,6 +60,7 @@ impl CoreEngine {
         layout::resolve(&mut canonical)?;
         constraints::resolve(&mut canonical)?;
         generators::document_error(&canonical)?;
+        normalize_stale_generator_definitions(&mut canonical);
         if let Some(map) = &canonical.keymap {
             keymap::validate(map)?;
         }

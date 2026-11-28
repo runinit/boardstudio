@@ -78,25 +78,10 @@ pub async fn build_zip(
         "fp-lib-table".into(),
         b"(fp_lib_table (lib (name \"BoardStudio\") (type \"KiCad\") (uri \"${KIPRJMOD}/BoardStudio.pretty\") (options \"\") (descr \"\")))\n".to_vec(),
     )?;
-    let mut utility_notice = vec![
-        "Standalone footprint libraries contain footprints only.".to_owned(),
-        "Generated board routing and graphics are included by placed board export.".to_owned(),
-    ];
-    if !exported.skipped_utilities.is_empty() {
-        utility_notice.push(String::new());
-        utility_notice.push("Generators skipped from this standalone footprint library:".into());
-        utility_notice.extend(
-            exported
-                .skipped_utilities
-                .iter()
-                .map(|name| format!("- {name}")),
-        );
-    }
-    utility_notice.push(String::new());
     push_file(
         &mut files,
         "BOARD-UTILITIES.txt".into(),
-        utility_notice.join("\n").into_bytes(),
+        utility_notice(&exported.skipped_utilities, &exported.diagnostics).into_bytes(),
     )?;
 
     is_current()?;
@@ -173,4 +158,45 @@ fn push_file(
     }
     files.push((path, bytes));
     Ok(())
+}
+
+/// The library report: skipped generators plus Core's non-blocking export
+/// notices, which never fail the download.
+fn utility_notice(skipped_utilities: &[String], diagnostics: &[String]) -> String {
+    let mut notice = vec![
+        "Standalone footprint libraries contain footprints only.".to_owned(),
+        "Generated board routing and graphics are included by placed board export.".to_owned(),
+    ];
+    if !skipped_utilities.is_empty() {
+        notice.push(String::new());
+        notice.push("Generators skipped from this standalone footprint library:".into());
+        notice.extend(skipped_utilities.iter().map(|name| format!("- {name}")));
+    }
+    if !diagnostics.is_empty() {
+        notice.push(String::new());
+        notice.push("Core export notices:".into());
+        notice.extend(diagnostics.iter().map(|message| format!("- {message}")));
+    }
+    notice.push(String::new());
+    notice.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_report_carries_core_diagnostics_without_changing_quiet_exports() {
+        assert_eq!(
+            utility_notice(&[], &[]),
+            "Standalone footprint libraries contain footprints only.\n\
+             Generated board routing and graphics are included by placed board export.\n"
+        );
+        let report = utility_notice(
+            &["skipped-gen".to_owned()],
+            &["first notice".to_owned(), "second notice".to_owned()],
+        );
+        assert!(report.contains("- skipped-gen"));
+        assert!(report.contains("Core export notices:\n- first notice\n- second notice\n"));
+    }
 }

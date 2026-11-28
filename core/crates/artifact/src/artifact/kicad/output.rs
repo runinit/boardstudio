@@ -63,7 +63,12 @@ fn courtyard_warning(definition: &PartDefinition, part: Option<&Part>) -> Option
     if part.is_some_and(Part::is_visual_only) {
         return None;
     }
-    compile::courtyard_warning(definition, definition.effective_courtyard(None).source)
+    compile::courtyard_warning(
+        definition,
+        definition
+            .effective_courtyard(part.and_then(|part| part.keycap))
+            .source,
+    )
 }
 
 fn finish(
@@ -511,7 +516,7 @@ fn finish_standalone(
             )?
         } else {
             let geometry =
-                compile::authored_geometry(definition, Side::Front).map_err(validation)?;
+                compile::authored_geometry(definition, Side::Front, None).map_err(validation)?;
             diagnostics.extend(courtyard_warning(definition, None));
             format!(
                 "{}\n",
@@ -658,8 +663,8 @@ fn finish_board(
             )?);
             continue;
         }
-        let geometry =
-            compile::authored_geometry(definition, part.side.clone()).map_err(validation)?;
+        let geometry = compile::authored_geometry(definition, part.side.clone(), part.keycap)
+            .map_err(validation)?;
         diagnostics.extend(courtyard_warning(definition, Some(part)));
         let mut pad_net_map = BTreeMap::new();
         for pad in &geometry.pads {

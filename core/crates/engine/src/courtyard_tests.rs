@@ -108,6 +108,87 @@ fn validation_outline_and_markers_agree_on_an_inferred_courtyard() {
 }
 
 #[test]
+fn open_regenerates_stale_generator_courtyards_but_keeps_authored_ones() {
+    let catalogue = generators::catalogue().unwrap();
+    let template = |id: &str| {
+        let mut definition = catalogue
+            .iter()
+            .find(|definition| {
+                definition
+                    .generator
+                    .as_ref()
+                    .is_some_and(|generator| generator.source == "ceoloide/mounting_hole_npth")
+            })
+            .expect("bundled mounting hole")
+            .clone();
+        definition.id = id.into();
+        // A saved pre-stack projection: fallback triangle, stale notice and
+        // saved pad identity.
+        definition.courtyard = vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 1.0, y: 0.0 },
+            Vec2 { x: 0.0, y: 1.0 },
+        ];
+        definition.envelope_notice = Some("stale fallback".into());
+        for (index, pad) in definition.pads.iter_mut().enumerate() {
+            pad.id = format!("saved-{index}");
+            pad.net_id = Some(format!("net-{index}"));
+        }
+        definition
+    };
+    let stale = template("stale-hole");
+    let mut unknown = template("unknown-hole");
+    unknown.envelope_source = None;
+    let mut authored = template("authored-hole");
+    authored.courtyard = vec![
+        Vec2 { x: -5.0, y: -5.0 },
+        Vec2 { x: 5.0, y: -5.0 },
+        Vec2 { x: 5.0, y: 5.0 },
+        Vec2 { x: -5.0, y: 5.0 },
+    ];
+    authored.envelope_source = Some(EnvelopeSource {
+        courtyard: Some(EnvelopeOrigin::Authored),
+        keycap: None,
+    });
+    let mut doc = ProjectDoc::empty("stale", "Stale");
+    doc.definitions = vec![stale.clone(), unknown.clone(), authored.clone()];
+
+    let opened = CoreEngine::new().open(doc).unwrap().document;
+    for (id, input) in [("stale-hole", stale), ("unknown-hole", unknown)] {
+        let actual = opened
+            .definitions
+            .iter()
+            .find(|definition| definition.id == id)
+            .expect("opened definition");
+        let expected = generators::normalize_definition(input).unwrap();
+        assert_eq!(actual.courtyard, expected.courtyard, "{id} courtyard");
+        assert_eq!(actual.pads, expected.pads, "{id} pads");
+        assert_eq!(
+            actual.envelope_source, expected.envelope_source,
+            "{id} envelope source"
+        );
+        assert_eq!(
+            actual.envelope_notice, expected.envelope_notice,
+            "{id} envelope notice"
+        );
+        assert!(
+            actual
+                .pads
+                .iter()
+                .all(|pad| pad.id.starts_with("saved-") && pad.net_id.is_some()),
+            "{id} keeps saved pad IDs and nets"
+        );
+    }
+    let kept = opened
+        .definitions
+        .iter()
+        .find(|definition| definition.id == "authored-hole")
+        .expect("authored definition");
+    assert_eq!(kept.courtyard, authored.courtyard);
+    assert_eq!(kept.pads, authored.pads);
+}
+
+#[test]
 fn visual_only_parts_do_not_warn_about_courtyards() {
     let scene = CoreEngine::new()
         .open(document(json!({"visualOnly": true})))

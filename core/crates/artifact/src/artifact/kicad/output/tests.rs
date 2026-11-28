@@ -180,7 +180,7 @@ fn rotated_oblong_uses_absolute_angle_and_back_side_canonical_mirror() {
     };
     let front = native_footprint(
         &definition,
-        &compile::authored_geometry(&definition, part.side.clone()).unwrap(),
+        &compile::authored_geometry(&definition, part.side.clone(), part.keycap).unwrap(),
         "board:part:placed",
         Some(&part),
         &BTreeMap::new(),
@@ -194,7 +194,7 @@ fn rotated_oblong_uses_absolute_angle_and_back_side_canonical_mirror() {
     back_part.side = Side::Back;
     let back = native_footprint(
         &definition,
-        &compile::authored_geometry(&definition, back_part.side.clone()).unwrap(),
+        &compile::authored_geometry(&definition, back_part.side.clone(), back_part.keycap).unwrap(),
         "board:part:placed",
         Some(&back_part),
         &BTreeMap::new(),
@@ -211,7 +211,7 @@ fn footprint_without_any_courtyard_exports_no_courtyard_lines() {
     definition.courtyard.clear();
     definition.pads.clear();
     definition.keycap = None;
-    let geometry = compile::authored_geometry(&definition, Side::Front).unwrap();
+    let geometry = compile::authored_geometry(&definition, Side::Front, None).unwrap();
     assert!(geometry.courtyard.is_empty());
     let footprint = native_footprint(
         &definition,
@@ -248,7 +248,7 @@ fn native_models_use_safe_project_paths_and_kicad_axis_transforms() {
         },
     }]);
     let paths = BTreeMap::from([("mesh".into(), "models/body.step".into())]);
-    let geometry = compile::authored_geometry(&definition, Side::Front).unwrap();
+    let geometry = compile::authored_geometry(&definition, Side::Front, None).unwrap();
     let footprint = native_footprint(
         &definition,
         &geometry,
@@ -677,4 +677,36 @@ fn standalone_export_surfaces_unauthored_courtyard_warnings() {
     };
     assert_eq!(export(&["asym", "bare"]).diagnostics, vec![BARE_WARNING]);
     assert!(export(&["asym"]).diagnostics.is_empty());
+}
+
+#[test]
+fn placed_keycap_override_exports_its_inferred_courtyard() {
+    let mut document = courtyard_document();
+    document
+        .parts
+        .iter_mut()
+        .find(|part| part.id == "bare-part")
+        .expect("bare part")
+        .keycap = Some(Vec2 { x: 20.0, y: 20.0 });
+    let board = ExportTarget::Board {
+        board_id: "board".into(),
+    };
+    let plan = prepare(document, board);
+    let artifact = finish_export(FinishExportRequest {
+        plan: plan.clone(),
+        results: vec![],
+    })
+    .unwrap();
+    // The inferred ±10 mm rect, in footprint-local KiCad coordinates. The
+    // definition-level fallback would only cover the pads.
+    let content = &artifact.files[0].content;
+    assert!(content.contains("(fp_line (start -10 10) (end 10 10)"));
+    assert!(content.contains("(fp_line (start 10 -10) (end -10 -10)"));
+    assert_eq!(artifact.diagnostics, vec![BARE_WARNING]);
+    let preview = finish_preview(FinishExportRequest {
+        plan,
+        results: vec![],
+    })
+    .unwrap();
+    assert!(preview.diagnostics.contains(&BARE_WARNING.to_owned()));
 }
