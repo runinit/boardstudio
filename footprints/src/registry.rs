@@ -1,6 +1,7 @@
 //! The generator registry and the provider operations over it.
 use std::collections::BTreeMap;
 
+use boardstudio_contracts::PortInterface;
 use serde_json::Value;
 
 use crate::context::{NetRef, RenderContext, Resolved};
@@ -257,6 +258,37 @@ impl Registry {
                 row: row.to_owned(),
                 column: column.to_owned(),
             }))
+    }
+}
+
+/// Declarative exterior-access port interfaces for one generator.
+///
+/// Each edge-access generator declares its `port_interfaces` function alongside
+/// its `SPEC`; every other generator has none, so the other specs stay
+/// untouched. `parameters` are the definition's saved generator parameters
+/// (empty for catalogue defaults), which matter for param-shifted anchors such
+/// as the staggered reversible TRRS barrel.
+pub fn port_interfaces(source: &str, parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
+    match source {
+        "ceoloide/mcu_nice_nano" => {
+            crate::generators::ceoloide::mcu_nice_nano::port_interfaces(parameters)
+        }
+        "ceoloide/mcu_supermini_nrf52840" => {
+            crate::generators::ceoloide::mcu_supermini_nrf52840::port_interfaces(parameters)
+        }
+        "ceoloide/mcu_promicro" => {
+            crate::generators::ceoloide::mcu_promicro::port_interfaces(parameters)
+        }
+        "ceoloide/trrs_pj320a" => {
+            crate::generators::ceoloide::trrs_pj320a::port_interfaces(parameters)
+        }
+        "ceoloide/power_switch_smd_side" => {
+            crate::generators::ceoloide::power_switch_smd_side::port_interfaces(parameters)
+        }
+        "ceoloide/reset_switch_smd_side" => {
+            crate::generators::ceoloide::reset_switch_smd_side::port_interfaces(parameters)
+        }
+        _ => Vec::new(),
     }
 }
 

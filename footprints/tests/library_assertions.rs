@@ -8,6 +8,8 @@
 //! retired with that code.
 mod common;
 
+use std::collections::BTreeMap;
+
 use crate::common::qualification::generator;
 use boardstudio_footprints::nets::NetAllocator;
 use boardstudio_footprints::sexpr::{Expr, child, children, serialize};
@@ -890,4 +892,157 @@ fn gateron_courtyard_contains_the_socket_outline_at_narrow_pad_widths() {
         "courtyard edge {} must cover the socket outline at {fab_max_x} + 0.25 mm",
         rect[2]
     );
+}
+
+/// The six edge-access generators declare their exterior port interfaces: the
+/// five registered ones through the catalogue, the shared ProMicro source
+/// through the registry dispatch (it declares no standalone `SPEC`).
+#[test]
+fn edge_access_generators_declare_their_port_interfaces() {
+    let entries = bundled().catalogue().unwrap();
+    let interfaces = |source: &str| {
+        entries
+            .iter()
+            .find(|entry| entry.generator.source == source)
+            .unwrap_or_else(|| panic!("{source} is not catalogued"))
+            .port_interfaces
+            .clone()
+    };
+    for (source, id, label, at, out, width, z_bottom, height, corner_radius) in [
+        (
+            "ceoloide/mcu_nice_nano",
+            "usb-c",
+            "USB-C",
+            (-0.127, 18.034),
+            (0.0, 1.0),
+            10.0,
+            1.5,
+            4.5,
+            1.5,
+        ),
+        (
+            "ceoloide/mcu_supermini_nrf52840",
+            "usb-c",
+            "USB-C",
+            (-0.127, 17.20),
+            (0.0, 1.0),
+            10.0,
+            1.5,
+            4.5,
+            1.5,
+        ),
+        (
+            "ceoloide/trrs_pj320a",
+            "trrs",
+            "TRRS",
+            (0.0, 2.0),
+            (0.0, 1.0),
+            6.5,
+            0.0,
+            6.5,
+            3.25,
+        ),
+        (
+            "ceoloide/power_switch_smd_side",
+            "power-switch",
+            "Power switch",
+            (2.845, 0.0),
+            (1.0, 0.0),
+            7.0,
+            0.0,
+            2.5,
+            0.5,
+        ),
+        (
+            "ceoloide/reset_switch_smd_side",
+            "reset-switch",
+            "Reset switch",
+            (0.0, 2.75),
+            (0.0, 1.0),
+            4.0,
+            0.0,
+            2.2,
+            0.5,
+        ),
+    ] {
+        let found = interfaces(source);
+        assert_eq!(found.len(), 1, "{source} declares one port interface");
+        let interface = &found[0];
+        assert_eq!(interface.id, id);
+        assert_eq!(interface.label, label);
+        assert_eq!(interface.at, Vec2 { x: at.0, y: at.1 });
+        assert_eq!(interface.out, Vec2 { x: out.0, y: out.1 });
+        assert_eq!(interface.width, width);
+        assert_eq!(interface.z_bottom, z_bottom);
+        assert_eq!(interface.height, height);
+        assert_eq!(interface.corner_radius, corner_radius);
+        assert_eq!(interface.max_reach, None);
+    }
+    let promicro = boardstudio_footprints::registry::port_interfaces(
+        "ceoloide/mcu_promicro",
+        &BTreeMap::new(),
+    );
+    assert_eq!(promicro.len(), 1);
+    assert_eq!(promicro[0].id, "usb");
+    assert_eq!(promicro[0].label, "USB");
+    assert_eq!(promicro[0].at, Vec2 { x: 0.0, y: 16.51 });
+    assert_eq!(promicro[0].width, 9.0);
+    assert_eq!(promicro[0].corner_radius, 1.2);
+    // The staggered reversible TRRS layout shifts the barrel by half a pin pitch.
+    let staggered = boardstudio_footprints::registry::port_interfaces(
+        "ceoloide/trrs_pj320a",
+        &BTreeMap::from([("reversible".to_owned(), json!(true))]),
+    );
+    assert_eq!(staggered[0].at.x, 1.15);
+    let symmetric = boardstudio_footprints::registry::port_interfaces(
+        "ceoloide/trrs_pj320a",
+        &BTreeMap::from([
+            ("reversible".to_owned(), json!(true)),
+            ("symmetric".to_owned(), json!(true)),
+        ]),
+    );
+    assert_eq!(symmetric[0].at.x, 0.0);
+    // Every other generator has no interfaces, so the key stays absent.
+    for entry in &entries {
+        if !entry.generator.source.contains("mcu_nice_nano")
+            && !entry.generator.source.contains("mcu_supermini_nrf52840")
+            && !entry.generator.source.contains("trrs_pj320a")
+            && !entry.generator.source.contains("power_switch_smd_side")
+            && !entry.generator.source.contains("reset_switch_smd_side")
+        {
+            assert!(
+                entry.port_interfaces.is_empty(),
+                "{} declares no port interface",
+                entry.id
+            );
+        }
+    }
+    let nano = serde_json::to_value(
+        entries
+            .iter()
+            .find(|entry| entry.generator.source == "ceoloide/mcu_nice_nano")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        nano["portInterfaces"],
+        json!([{
+            "id": "usb-c",
+            "label": "USB-C",
+            "at": {"x": -0.127, "y": 18.034},
+            "out": {"x": 0.0, "y": 1.0},
+            "width": 10.0,
+            "zBottom": 1.5,
+            "height": 4.5,
+            "cornerRadius": 1.5,
+        }])
+    );
+    let mx = serde_json::to_value(
+        entries
+            .iter()
+            .find(|entry| entry.generator.source == "ceoloide/switch_mx")
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(mx.get("portInterfaces").is_none());
 }

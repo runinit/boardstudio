@@ -4,13 +4,17 @@
 //! Copyright (c) 2023 Marco Massarelli
 //! SPDX-License-Identifier: MIT
 //! Authors: @ergogen + @ceoloide improvements
+use std::collections::BTreeMap;
+
 use crate::Result;
 use crate::context::RenderContext;
 use crate::generators::util::{emit_courtyard_rect, join_numbers};
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter, side_layer};
-use crate::types::PartKind;
+use crate::types::{PartKind, Vec2};
+use boardstudio_contracts::PortInterface;
+use serde_json::Value;
 
 static PARAMS: &[ParamSpec] = param_specs!(
     side, str("designator", "TRRS"), bool("reversible", false), bool("symmetric", false),
@@ -32,6 +36,32 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     },
     body: crate::registry::Body::Text(body),
 };
+
+/// TRRS barrel access interface. The staggered reversible layout shifts the
+/// connector center by half a pin pitch, exactly as the renderer does.
+pub fn port_interfaces(parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
+    let flag = |name: &str| {
+        parameters
+            .get(name)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let stagger = flag("reversible") && !flag("symmetric");
+    vec![PortInterface {
+        id: "trrs".into(),
+        label: "TRRS".into(),
+        at: Vec2 {
+            x: if stagger { 1.15 } else { 0.0 },
+            y: 2.0,
+        },
+        out: Vec2 { x: 0.0, y: 1.0 },
+        width: 6.5,
+        z_bottom: 0.0,
+        height: 6.5,
+        corner_radius: 3.25,
+        max_reach: None,
+    }]
+}
 
 const OUTLINE: [[f64; 4]; 7] = [
     [2.8, -2.0, -2.8, -2.0],

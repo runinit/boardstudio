@@ -3,6 +3,7 @@
 //! saved pad IDs, nets and authored envelopes.
 use std::collections::BTreeMap;
 
+use boardstudio_contracts::PortInterface;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -73,6 +74,12 @@ pub struct CatalogueEntry {
     pub generator: GeneratorRef,
     #[serde(rename = "envelopeNotice", skip_serializing_if = "Option::is_none")]
     pub envelope_notice: Option<String>,
+    #[serde(
+        rename = "portInterfaces",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub port_interfaces: Vec<PortInterface>,
 }
 
 fn valid_polygon(points: &[Vec2]) -> bool {
@@ -244,6 +251,7 @@ impl Registry {
                 )
             })?
             .expect("catalogue definitions have a generator");
+        let port_interfaces = crate::registry::port_interfaces(spec.source, &generator.parameters);
         Ok(CatalogueEntry {
             id,
             name: spec.display_name.to_owned(),
@@ -259,6 +267,7 @@ impl Registry {
             terminals: normalized.terminals,
             generator,
             envelope_notice: normalized.envelope_notice,
+            port_interfaces,
         })
     }
 }
