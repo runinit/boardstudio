@@ -27,9 +27,7 @@ pub use boardstudio_core_mechanical::mechanical::change::{
     MechanicalChange as MechanicalSettingsPatch, MechanicalDimension, MechanicalMountCollection,
 };
 use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
-use boardstudio_core_mechanical::mechanical::edit::{
-    default_configuration, requires_projection,
-};
+use boardstudio_core_mechanical::mechanical::edit::{default_configuration, requires_projection};
 use boardstudio_core_mechanical::mechanical::{
     MechanicalEditDisposition, dfm_dimension_fix, evaluate_edit,
 };

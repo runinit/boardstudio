@@ -238,7 +238,7 @@ pub fn dispatch_route_with_camera_basis(
                 })));
             }
         }
-        Destination::CaseLayer(layer_id) | Destination::CaseBody(layer_id) => {
+        Destination::CaseLayer(layer_id) => {
             perform(RouteAction::SetWorkspace(Workspace::Case));
             perform(RouteAction::SelectCaseLayer {
                 scope: effects.scope.clone(),

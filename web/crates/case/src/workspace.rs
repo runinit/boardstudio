@@ -12,7 +12,7 @@ use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::{HardwareTopology, HardwareTransport};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
-    finding_navigation::{BodySelection, CaseTargetSelection, presented_findings},
+    finding_navigation::{CaseTargetSelection, presented_findings},
     physical_setup::{PhysicalSetupHandle, PhysicalSetupIntent},
     selection::{SelectionAdapter, context_is_current},
     use_app_store,
@@ -39,9 +39,6 @@ use tree::{
 #[derive(Clone, Copy)]
 pub struct CaseWorkspaceState {
     selection: CaseSelection,
-    /// Compat carrier for [`CaseTargetSelection`]: manual case bodies are retired,
-    /// so nothing in Case sets this. It stays until `ui-model` retires `BodySelection`.
-    retired_body: Signal<Option<BodySelection>>,
     tree_expanded: Signal<BTreeSet<String>>,
     request_sequence: CopyValue<u64>,
     feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
@@ -49,11 +46,10 @@ pub struct CaseWorkspaceState {
 
 fn use_case_workspace_state_signals() -> CaseWorkspaceState {
     let target = try_use_context::<CaseTargetSelection>();
-    let fallback_body = use_signal(|| None::<BodySelection>);
     let fallback_layer = use_signal(|| None::<LayerSelection>);
-    let (body, layer) = match target {
-        Some(target) => (target.body, target.layer),
-        None => (fallback_body, fallback_layer),
+    let layer = match target {
+        Some(target) => target.layer,
+        None => fallback_layer,
     };
     let selection = CaseSelection {
         layer,
@@ -61,7 +57,6 @@ fn use_case_workspace_state_signals() -> CaseWorkspaceState {
     };
     CaseWorkspaceState {
         selection,
-        retired_body: body,
         tree_expanded: use_signal(BTreeSet::new),
         request_sequence: use_hook(|| CopyValue::new(0_u64)),
         feedback: use_signal(|| Rc::<[MechanicalSettingsFeedback]>::from([])),
@@ -90,7 +85,6 @@ impl CaseWorkspaceState {
 
     pub fn target_selection(self) -> CaseTargetSelection {
         CaseTargetSelection {
-            body: self.retired_body,
             layer: self.selection.layer,
         }
     }

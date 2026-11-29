@@ -1459,7 +1459,10 @@ impl InternalGasket<'_> {
                 z: env.contact,
                 height: env.seam - env.contact,
             });
-            bottom_semantics.insert(format!("opening:{opening_idx}"), FeatureSemantic::GasketSeat);
+            bottom_semantics.insert(
+                format!("opening:{opening_idx}"),
+                FeatureSemantic::GasketSeat,
+            );
         }
         self.build_closure_features(
             &mut bottom_features,

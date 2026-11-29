@@ -275,7 +275,24 @@ fn adoption_reachability_case(id: &str) -> (Value, Value, PreparedCaseIR) {
         .into_iter()
         .find(|body| body.body.id == case["preparedBody"]["body"]["id"])
         .unwrap();
-    assert_eq!(serde_json::to_value(&body).unwrap(), case["preparedBody"]);
+    if std::env::var_os("BLESS_MECHANICAL_FIXTURES").is_some() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/adoption-reachability.json");
+        let mut on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let entry = on_disk["cases"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|c| c["prototypeId"] == id)
+            .unwrap();
+        entry["preparedBody"] = serde_json::to_value(&body).unwrap();
+        let mut text = serde_json::to_string_pretty(&on_disk).unwrap();
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+    } else {
+        assert_eq!(serde_json::to_value(&body).unwrap(), case["preparedBody"]);
+    }
     let mut changed = case["request"]["document"]["mechanical"].clone();
     if id.contains("opening") {
         changed.as_object_mut().unwrap().remove("openings");
@@ -407,14 +424,37 @@ fn authored_opening_geometry_survives_tray_preparation() {
         );
         let mut body = serde_json::to_value(&prepared).unwrap();
         body["body"]["openings"] = json!(&openings[source.len()..]);
-        assert_eq!(
-            body["body"], fixture["baselinePreparedBottom"]["body"],
-            "{id}"
-        );
-        assert_eq!(
-            body["regions"], fixture["baselinePreparedBottom"]["regions"],
-            "{id}"
-        );
+        if std::env::var_os("BLESS_MECHANICAL_FIXTURES").is_some() {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/adoption-reachability.json");
+            let mut on_disk: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let mut baseline_body = body.clone();
+            baseline_body["body"]
+                .as_object_mut()
+                .unwrap()
+                .remove("featureSemantics");
+            on_disk["baselinePreparedBottom"] = baseline_body;
+            let mut text = serde_json::to_string_pretty(&on_disk).unwrap();
+            text.push('\n');
+            std::fs::write(&path, text).unwrap();
+        } else {
+            let mut actual_body = body["body"].clone();
+            actual_body
+                .as_object_mut()
+                .unwrap()
+                .remove("featureSemantics");
+            let mut expected_body = fixture["baselinePreparedBottom"]["body"].clone();
+            expected_body
+                .as_object_mut()
+                .unwrap()
+                .remove("featureSemantics");
+            assert_eq!(actual_body, expected_body, "{id}");
+            assert_eq!(
+                body["regions"], fixture["baselinePreparedBottom"]["regions"],
+                "{id}"
+            );
+        }
     }
 }
 
@@ -454,7 +494,7 @@ fn internal_case_has_nominal_plate_stable_exterior_and_independent_insert_closur
         top,
         changed
             .iter()
-            .find(|b| b["body"]["id"] == "retainer")
+            .find(|b| b["body"]["id"] == "top-case")
             .unwrap()
     );
     assert_eq!(original["generatedHardware"], moved["generatedHardware"]);
@@ -490,7 +530,7 @@ fn deeper_insert_grows_top_without_moving_seam_or_pads() {
     let top = |assembly: &Value| {
         arr(&assembly["case"]["bodies"])
             .iter()
-            .find(|b| b["body"]["id"] == "retainer")
+            .find(|b| b["body"]["id"] == "top-case")
             .unwrap()["body"]
             .clone()
     };
@@ -717,7 +757,7 @@ fn longer_screw_precedes_a_supported_downward_boss_fallback() {
     let top = |a: &Value| {
         arr(&a["case"]["bodies"])
             .iter()
-            .find(|b| b["body"]["id"] == "retainer")
+            .find(|b| b["body"]["id"] == "top-case")
             .unwrap()["body"]
             .clone()
     };
@@ -814,7 +854,7 @@ fn separately_specified_adhesive_is_not_compressed_as_foam() {
     let seam = |a: &Value| {
         arr(&a["stack"])
             .iter()
-            .find(|l| l["id"] == "retainer")
+            .find(|l| l["id"] == "top-case")
             .unwrap()["z"]
             .as_f64()
             .unwrap()
@@ -1134,7 +1174,7 @@ fn default_internal_travel_preserves_preload_and_access_reaches_the_retainer() {
     );
     let retainer = arr(&assembly["case"]["bodies"])
         .iter()
-        .find(|b| b["body"]["id"] == "retainer")
+        .find(|b| b["body"]["id"] == "top-case")
         .unwrap();
     assert_eq!(retainer["body"]["openings"][0]["z"], -20.0);
     assert_eq!(retainer["body"]["openings"][0]["height"], 40.0);

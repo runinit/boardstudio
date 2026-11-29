@@ -361,66 +361,65 @@ pub(crate) fn CaseViewport(
             }),
         })
     };
-    let on_signal =
-        {
-            let runtime = runtime.clone();
-            let scene = scene.clone();
-            let preview = preview.clone();
-            let handles = handles.clone();
-            let settings = mechanical_settings.clone();
-            let current = current.clone();
-            move |event: ScopedViewerSignal| {
-                if !event.is_current() || !current(&event.identity) {
-                    return;
-                }
-                if let ViewerSignalKind::Picked(id) = &event.kind
-                    && let Some(preview) = preview.as_ref()
-                    && select_native_preview_model(
-                        &runtime,
-                        instance_selection,
-                        &selection_adapter,
-                        preview,
-                        &event.identity,
-                        id,
-                    )
-                {
-                    return;
-                }
-                if let ViewerSignalKind::Failed(message) = event.kind {
-                    runtime.report(message);
-                    return;
-                }
-                let Some(scene) = scene.as_ref() else { return };
-                match event.kind {
-                    ViewerSignalKind::Picked(id) | ViewerSignalKind::LayerSelected(id)
-                        if is_layer(scene, &id) =>
-                    {
-                        selection.select_layer(scene.scope.clone(), id.clone());
-                    }
-                    ViewerSignalKind::HandleGesture {
-                        phase,
-                        handle_id,
-                        point,
-                    } => handle_case_gesture(
-                        scene,
-                        &event.identity,
-                        settings.as_ref(),
-                        &handles,
-                        &gesture,
-                        &mut handle_preview,
-                        &mut gesture_field,
-                        &mut gesture_message,
-                        selection,
-                        &runtime,
-                        live_preview,
-                        phase,
-                        &handle_id,
-                        point,
-                    ),
-                    _ => {}
-                }
+    let on_signal = {
+        let runtime = runtime.clone();
+        let scene = scene.clone();
+        let preview = preview.clone();
+        let handles = handles.clone();
+        let settings = mechanical_settings.clone();
+        let current = current.clone();
+        move |event: ScopedViewerSignal| {
+            if !event.is_current() || !current(&event.identity) {
+                return;
             }
-        };
+            if let ViewerSignalKind::Picked(id) = &event.kind
+                && let Some(preview) = preview.as_ref()
+                && select_native_preview_model(
+                    &runtime,
+                    instance_selection,
+                    &selection_adapter,
+                    preview,
+                    &event.identity,
+                    id,
+                )
+            {
+                return;
+            }
+            if let ViewerSignalKind::Failed(message) = event.kind {
+                runtime.report(message);
+                return;
+            }
+            let Some(scene) = scene.as_ref() else { return };
+            match event.kind {
+                ViewerSignalKind::Picked(id) | ViewerSignalKind::LayerSelected(id)
+                    if is_layer(scene, &id) =>
+                {
+                    selection.select_layer(scene.scope.clone(), id.clone());
+                }
+                ViewerSignalKind::HandleGesture {
+                    phase,
+                    handle_id,
+                    point,
+                } => handle_case_gesture(
+                    scene,
+                    &event.identity,
+                    settings.as_ref(),
+                    &handles,
+                    &gesture,
+                    &mut handle_preview,
+                    &mut gesture_field,
+                    &mut gesture_message,
+                    selection,
+                    &runtime,
+                    live_preview,
+                    phase,
+                    &handle_id,
+                    point,
+                ),
+                _ => {}
+            }
+        }
+    };
     let on_display_change = move |event: ScopedDisplayChange| {
         if event.is_current() && current(&event.identity) {
             selection.save_display(&event.identity.scope, event.display);

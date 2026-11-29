@@ -261,10 +261,6 @@ pub(super) fn try_apply(
         EditOperation::SetWiringMode { board_id, mode } => {
             apply_set_wiring_mode(doc, board_id, *mode)
         }
-        EditOperation::SetCase { .. } => Err(
-            "Manual case bodies were retired in formatVersion 9; use mechanical configuration instead."
-                .into(),
-        ),
         EditOperation::SetConstraint { constraint } => apply_set_constraint(doc, constraint),
         EditOperation::RemoveConstraint { id } => {
             if !doc.constraints.iter().any(|item| item.id() == id) {

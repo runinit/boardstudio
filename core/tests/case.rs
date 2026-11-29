@@ -3,33 +3,18 @@ use boardstudio_core::CommittedScene;
 use boardstudio_core::CoreEngine;
 use boardstudio_core::model::*;
 
-fn commit_case(base_revision: u64, id: &str) -> EditCommand {
-    // Ticket 37: raw SetOutline is deleted; the history setup below uses the live
-    // typed case write instead.
+fn commit_edit(
+    base_revision: u64,
+    id: &str,
+    mode: boardstudio_core::electrical::ElectricalMode,
+) -> EditCommand {
     fixture::commit(
         format!("edit-{id}"),
         format!("tx-{id}"),
         base_revision,
-        EditOperation::SetCase {
-            body: CaseBody {
-                features: None,
-                openings: None,
-                id: id.into(),
-                name: id.into(),
-                board_id: "board".into(),
-                kind: CaseKind::Plate,
-                thickness: 2.0,
-                clearance: 0.0,
-                material_id: None,
-                z: None,
-                wall_height: None,
-                wall_thickness: None,
-                mounts: None,
-                cavity_corner_radius: None,
-                pcb_source: None,
-                gasket: None,
-                ..CaseBody::default()
-            },
+        EditOperation::SetWiringMode {
+            board_id: "board".into(),
+            mode,
         },
     )
 }
@@ -90,9 +75,26 @@ fn case_preparation_uses_request_revision_and_preserves_document_and_history() {
         10.0,
         Operation::Add,
     ));
+    doc.boards.push(fixture::board("board", "Board"));
     assert!(engine.open(doc).is_ok());
-    assert!(engine.commit_edit(commit_case(0, "first")).is_ok());
-    assert!(engine.commit_edit(commit_case(1, "second")).is_ok());
+    assert!(
+        engine
+            .commit_edit(commit_edit(
+                0,
+                "first",
+                boardstudio_core::electrical::ElectricalMode::Direct
+            ))
+            .is_ok()
+    );
+    assert!(
+        engine
+            .commit_edit(commit_edit(
+                1,
+                "second",
+                boardstudio_core::electrical::ElectricalMode::Matrix
+            ))
+            .is_ok()
+    );
     assert!(engine.undo().is_ok());
 
     let before = snapshot(&mut engine);

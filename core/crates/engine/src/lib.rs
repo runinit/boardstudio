@@ -128,7 +128,7 @@ pub fn companion_placement_disabled_reason(
     mirrored_half::companion_placement_disabled_reason(document, pair_id, item_id)
 }
 
-pub use boardstudio_model::case_readiness::{authored_case_geometry_ready, case_preparation_ready};
+pub use boardstudio_model::case_readiness::case_preparation_ready;
 
 impl Default for CoreEngine {
     fn default() -> Self {

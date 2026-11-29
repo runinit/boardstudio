@@ -1007,7 +1007,7 @@ fn process_overrides_admit_retainer_and_middle_frame_and_reject_electrical_parts
     let mut doc = document_with_outline();
     doc.parts.push(part_at("sw-1", "switch", 0., 0.));
 
-    for part_id in ["retainer", "middle-frame"] {
+    for part_id in ["top-case", "middle-frame"] {
         apply_change(
             &mut doc,
             MechanicalChange::SetManufacturingPreset {

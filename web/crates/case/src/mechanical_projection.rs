@@ -83,9 +83,9 @@ pub struct MechanicalSceneRows {
     pub hardware_mounts: Vec<MechanicalMountChoice>,
 }
 
-pub fn mechanical_layer_label(id: &str, internal_gasket: bool) -> String {
+pub fn mechanical_layer_label(id: &str, _internal_gasket: bool) -> String {
     match id {
-        "retainer" if internal_gasket => "Top case".into(),
+        "top-case" => "Top case".into(),
         "pcb" => "PCB".into(),
         _ => {
             let label = id.replace('-', " ");
@@ -279,8 +279,8 @@ pub fn process_targets(configuration: &MechanicalConfiguration) -> Vec<Mechanica
         .collect();
     if configuration.mount == MechanicalMount::Gasket {
         targets.push(target(
-            "retainer",
-            mechanical_layer_label("retainer", internal_gasket),
+            "top-case",
+            mechanical_layer_label("top-case", internal_gasket),
         ));
     }
     if boardstudio_core_mechanical::mechanical::rules::uses_sheet_bottom(configuration)
@@ -446,7 +446,7 @@ pub fn contextual_layer_fields(
             (D::WallThickness, "Wall thickness", c.wall_thickness),
             (D::Clearance, "Clearance", c.clearance),
         ],
-        "retainer" => vec![
+        "top-case" => vec![
             (D::WallThickness, "Wall thickness", c.wall_thickness),
             (D::Clearance, "Clearance", c.clearance),
         ],
@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(
             gasket_targets
                 .iter()
-                .find(|t| t.part_id == "retainer")
+                .find(|t| t.part_id == "top-case")
                 .map(|t| t.name.as_str()),
             Some("Top case")
         );

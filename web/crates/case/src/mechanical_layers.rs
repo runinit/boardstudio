@@ -87,7 +87,7 @@ pub(crate) fn ContextualLayerInspector(
 ) -> Element {
     let title = match layer.id.as_str() {
         "bottom" => "Bottom case",
-        "retainer" => "Top case",
+        "top-case" => "Top case",
         _ => layer.label.as_str(),
     };
     rsx! {
@@ -102,7 +102,9 @@ pub(crate) fn ContextualLayerInspector(
                 }
             }
             if let Some(thickness) = layer.resolved_body_thickness { p { class: "text-muted-foreground text-sm", "Resolved thickness {thickness:.2} mm." } }
-            if configuration.internal_gasket.is_some() && matches!(layer.id.as_str(), "retainer" | "bottom") {
+            if configuration.internal_gasket.is_some()
+                && matches!(layer.id.as_str(), "top-case" | "bottom")
+            {
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| on_select_layer.call(String::new()), "Edit shared closure hardware" }
             }
             FitIssues { findings, on_show_finding }

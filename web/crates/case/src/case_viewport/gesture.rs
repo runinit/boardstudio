@@ -11,9 +11,7 @@ use crate::mechanical_settings::{
     MechanicalSettingsState as Settings, gasket_anchor,
 };
 use crate::runtime::{CadScene, Runtime};
-use crate::shared_viewer::{
-    HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity,
-};
+use crate::shared_viewer::{HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity};
 use crate::viewport_camera::Drag;
 use boardstudio_model::model::{
     MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack, Mount, ProjectDoc, Vec2,

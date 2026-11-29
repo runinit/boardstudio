@@ -72,8 +72,6 @@ pub struct ProjectDoc {
     )]
     pub board_outlines: Vec<BoardOutline>,
     pub boards: Vec<Board>,
-    #[serde(rename = "caseBodies")]
-    pub case_bodies: Vec<CaseBody>,
     pub materials: Vec<Material>,
     pub assets: Vec<Asset>,
     #[serde(default)]
@@ -117,7 +115,6 @@ impl Clone for ProjectDoc {
             outline: self.outline.clone(),
             board_outlines: self.board_outlines.clone(),
             boards: self.boards.clone(),
-            case_bodies: self.case_bodies.clone(),
             materials: self.materials.clone(),
             assets: self.assets.clone(),
             scripts: self.scripts.clone(),
@@ -164,7 +161,6 @@ impl ProjectDoc {
             outline: vec![],
             board_outlines: vec![],
             boards: vec![],
-            case_bodies: vec![],
             materials: vec![],
             assets: vec![],
             scripts: vec![],
@@ -870,9 +866,6 @@ pub enum EditOperation {
     },
     RemoveParts {
         ids: Vec<String>,
-    },
-    SetCase {
-        body: CaseBody,
     },
     SetMatrix {
         matrix: Matrix,

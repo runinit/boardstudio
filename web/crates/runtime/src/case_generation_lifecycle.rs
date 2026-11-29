@@ -103,12 +103,8 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
             board_id: scope.board_id.clone(),
         },
     };
-    let inputs = effective_inputs(
-        &snapshot.document,
-        &snapshot.scene.board_contours,
-        &target,
-    )
-    .ok()?;
+    let inputs =
+        effective_inputs(&snapshot.document, &snapshot.scene.board_contours, &target).ok()?;
     case_fingerprint_for_inputs(snapshot, scope, &inputs)
 }
 
@@ -504,12 +500,9 @@ mod tests {
                 document: Arc::new(document.clone()),
                 scene: Arc::new(scene(revision)),
             };
-            let inputs = effective_inputs(
-                &snapshot.document,
-                &snapshot.scene.board_contours,
-                &target,
-            )
-            .unwrap();
+            let inputs =
+                effective_inputs(&snapshot.document, &snapshot.scene.board_contours, &target)
+                    .unwrap();
             case_fingerprint_for_inputs(&snapshot, &scope, &inputs).unwrap()
         };
         let original = fingerprint(&document, 4);

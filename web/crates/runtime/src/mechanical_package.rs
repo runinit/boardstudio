@@ -267,12 +267,7 @@ pub(crate) fn mechanical_fabrication_notes(
     let method = serialized_enum_label(&configuration.method);
     let mount = serialized_enum_label(&configuration.mount);
     let plate_to_pcb = plate_body
-        .and_then(|body| {
-            assembly
-                .stack
-                .iter()
-                .find(|layer| layer.id == body.body.id)
-        })
+        .and_then(|body| assembly.stack.iter().find(|layer| layer.id == body.body.id))
         .map_or(configuration.plate_to_pcb, |layer| layer.z);
     let material_note = if method == "pcb-fr4" {
         "Plate substrate: FR4, no copper or plated holes. Confirm grade, finish and thickness tolerance with the fabricator."

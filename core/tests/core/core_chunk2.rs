@@ -50,40 +50,25 @@ fn preview_does_not_commit_and_stale_edit_fails() {
 
 #[test]
 fn undo_redo_increments_revision() {
+    use boardstudio_core::electrical::ElectricalMode;
     let mut engine = CoreEngine::new();
-    // Ticket 37: raw SetOutline is deleted; the typed case write is the live
-    // op for this undo/redo accounting.
     let mut doc = ProjectDoc::empty("p", "Project");
     doc.boards.push(fixture::board("board", "Board"));
     scene(engine.open(doc));
-    let add = || EditOperation::SetCase {
-        body: CaseBody {
-            features: None,
-            openings: None,
-            id: "case".into(),
-            name: "Case".into(),
-            board_id: "board".into(),
-            kind: CaseKind::Plate,
-            thickness: 2.0,
-            clearance: 0.0,
-            material_id: None,
-            z: None,
-            wall_height: None,
-            wall_thickness: None,
-            mounts: None,
-            cavity_corner_radius: None,
-            pcb_source: None,
-            gasket: None,
-            ..CaseBody::default()
-        },
+    let op = EditOperation::SetWiringMode {
+        board_id: "board".into(),
+        mode: ElectricalMode::Direct,
     };
-    scene(engine.commit_edit(edit(0, EditPhase::Commit, add())));
+    scene(engine.commit_edit(edit(0, EditPhase::Commit, op)));
     let (undo, doc) = scene(engine.undo());
     assert_eq!(undo.revision, 2);
-    assert!(doc.case_bodies.is_empty());
+    assert!(doc.hardware.is_none());
     let (redo, doc) = scene(engine.redo());
     assert_eq!(redo.revision, 3);
-    assert_eq!(doc.case_bodies.len(), 1);
+    assert_eq!(
+        doc.hardware.as_ref().unwrap().boards[0].mode,
+        ElectricalMode::Direct
+    );
 }
 
 #[test]

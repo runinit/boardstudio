@@ -23,10 +23,10 @@ mod mech_chunk2;
 use boardstudio_core::CommittedScene;
 use boardstudio_core::mechanical::{MechanicalEditDisposition, evaluate_edit};
 use boardstudio_core::model::{
-    Board, BoardContours, CaseBody, CaseKind, Contour, HardwareConfiguration, HardwareTopology,
-    HardwareTransport, MechanicalConfiguration, MechanicalConstructionOwnership,
-    MechanicalFeatureKind, MechanicalFeatureValue, MechanicalOpening, Mount, MountKind, Operation,
-    OutlineFeature, PhysicalBoardInstance, Pose2, ProjectDoc, Vec2,
+    Board, BoardContours, Contour, HardwareConfiguration, HardwareTopology, HardwareTransport,
+    MechanicalConfiguration, MechanicalConstructionOwnership, MechanicalFeatureKind,
+    MechanicalFeatureValue, MechanicalOpening, Mount, MountKind, Operation, OutlineFeature,
+    PhysicalBoardInstance, Pose2, ProjectDoc, Vec2,
 };
 use serde_json::json;
 
@@ -328,25 +328,6 @@ fn with_board_outline(document: &mut ProjectDoc) {
         Operation::Add,
     ));
     document.boards[0].outline_ids = vec!["outline".into()];
-    document.case_bodies.push(CaseBody {
-        features: None,
-        openings: None,
-        id: "case-body".into(),
-        name: "Case body".into(),
-        board_id: "board".into(),
-        kind: CaseKind::Tray,
-        thickness: 3.0,
-        clearance: 0.3,
-        material_id: None,
-        z: None,
-        wall_height: None,
-        wall_thickness: Some(2.0),
-        mounts: None,
-        cavity_corner_radius: None,
-        pcb_source: None,
-        gasket: None,
-        ..CaseBody::default()
-    });
 }
 
 /// Two halves where the linked mount reflects onto the second half's local hardware.

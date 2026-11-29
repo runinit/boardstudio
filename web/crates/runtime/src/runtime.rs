@@ -33,10 +33,10 @@ use boardstudio_core_mechanical::electrical::{
     ElectricalMode, ElectricalPlan, ElectricalPlanRequest,
 };
 use boardstudio_model::model::{
-    ArchiveReply, Board, BoardReference, CaseAssemblyIR, CompiledFootprint,
-    HardwareTopology, KeycapSpec, Material, MechanicalAssembly, MechanicalConfiguration,
-    MechanicalExtraction, MechanicalPartProfile, MechanicalPurposeMapping, MechanicalSwitchFamily,
-    Operation, OutlineExportFormat, OutlineFeature, OutlineSettings, PcbModel, PcbPreview,
+    ArchiveReply, Board, BoardReference, CaseAssemblyIR, CompiledFootprint, HardwareTopology,
+    KeycapSpec, Material, MechanicalAssembly, MechanicalConfiguration, MechanicalExtraction,
+    MechanicalPartProfile, MechanicalPurposeMapping, MechanicalSwitchFamily, Operation,
+    OutlineExportFormat, OutlineFeature, OutlineSettings, PcbModel, PcbPreview,
     PrepareExportRequest, PreparedCaseAssemblyIR, PreparedCaseIR, ProjectDoc,
 };
 

@@ -481,7 +481,6 @@ impl<'a> Validator<'a> {
             }
         }
     }
-
 }
 
 pub(super) fn scene_diagnostics(doc: &ProjectDoc) -> SceneDiagnostics {

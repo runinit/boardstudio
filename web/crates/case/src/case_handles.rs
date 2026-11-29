@@ -24,13 +24,8 @@ pub struct ViewerHandle {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewerHandleTarget {
-    Gasket {
-        support_id: String,
-    },
-    Mount {
-        owner: Collection,
-        mount_id: String,
-    },
+    Gasket { support_id: String },
+    Mount { owner: Collection, mount_id: String },
 }
 
 pub(super) fn project_handles(
@@ -47,7 +42,7 @@ pub(super) fn project_handles(
         let z = assembly
             .stack
             .iter()
-            .find(|layer| layer.id == "retainer")
+            .find(|layer| layer.id == "top-case")
             .map(|layer| layer.z + layer.thickness + 0.7)
             .unwrap_or(9.0);
         handles.extend(
@@ -122,11 +117,7 @@ fn append_mounts(
     target: Collection,
 ) {
     if !mounts.is_empty() && mount_constraints(scene, body).is_some() {
-        handles.extend(
-            mounts
-                .iter()
-                .map(|mount| mount_handle(mount, z, target)),
-        );
+        handles.extend(mounts.iter().map(|mount| mount_handle(mount, z, target)));
     }
 }
 

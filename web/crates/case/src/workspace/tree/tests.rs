@@ -126,7 +126,7 @@ fn labels_trim_half_and_pcb_suffixes_and_name_known_layers() {
     assert_eq!(assembly_label("Main PCB"), "Main");
     assert_eq!(assembly_label("main board"), "Main board");
     assert_eq!(assembly_label(""), "");
-    assert_eq!(stack_label("retainer"), "Top case");
+    assert_eq!(stack_label("top-case"), "Top case");
     assert_eq!(stack_label("middle-frame"), "Middle frame");
     assert_eq!(stack_label("custom"), "custom");
 }

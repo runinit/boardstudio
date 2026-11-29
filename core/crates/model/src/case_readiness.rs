@@ -5,16 +5,6 @@
 
 use crate::model::{ProjectDoc, SceneDelta};
 
-/// Legacy authored Case bodies were retired in formatVersion 9.
-/// Retained for pre-Pass-XD compatibility; always returns `false`.
-pub fn authored_case_geometry_ready(
-    _document: &ProjectDoc,
-    _scene: &SceneDelta,
-    _board_id: &str,
-) -> bool {
-    false
-}
-
 fn current_outline_ready(document: &ProjectDoc, scene: &SceneDelta, board_id: &str) -> bool {
     scene.revision == document.revision
         && document.boards.iter().any(|board| board.id == board_id)

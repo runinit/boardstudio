@@ -38,7 +38,7 @@ fn layer_clicks_edit_the_dimensions_behind_that_layer() {
         ])
     );
     assert_eq!(
-        dimensions("retainer"),
+        dimensions("top-case"),
         Some(vec![(D::WallThickness, 2.0), (D::Clearance, 0.3)])
     );
     assert_eq!(dimensions("battery"), None);
@@ -46,8 +46,8 @@ fn layer_clicks_edit_the_dimensions_behind_that_layer() {
 
 #[test]
 fn layer_labels_prettify_ids_and_name_the_internal_gasket_top() {
-    assert_eq!(mechanical_layer_label("retainer", true), "Top case");
-    assert_eq!(mechanical_layer_label("retainer", false), "Retainer");
+    assert_eq!(mechanical_layer_label("top-case", true), "Top case");
+    assert_eq!(mechanical_layer_label("top-case", false), "Top case");
     assert_eq!(mechanical_layer_label("pcb", false), "PCB");
     assert_eq!(mechanical_layer_label("plate-foam", false), "Plate foam");
 }

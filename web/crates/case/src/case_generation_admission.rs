@@ -205,8 +205,20 @@ mod tests {
             )
             .is_err()
         );
-        assert!(!is_ready(&document, &scene, "main-board", false, Some("left")));
-        assert!(!is_ready(&document, &scene, "main-board", true, Some("left")));
+        assert!(!is_ready(
+            &document,
+            &scene,
+            "main-board",
+            false,
+            Some("left")
+        ));
+        assert!(!is_ready(
+            &document,
+            &scene,
+            "main-board",
+            true,
+            Some("left")
+        ));
     }
 }
 

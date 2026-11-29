@@ -92,58 +92,6 @@ fn empty_board_subset_blocks_pcb() {
 }
 
 #[test]
-fn authored_case_geometry_ignores_missing_material_metadata() {
-    let mut doc = ProjectDoc::empty("authored-case", "Authored Case");
-    doc.outline
-        .push(fixture::rect("edge", 0.0, 0.0, 30.0, 20.0, Operation::Add));
-    doc.boards.push(Board {
-        outline_ids: vec!["edge".into()],
-        ..fixture::board("left", "Left PCB")
-    });
-    doc.case_bodies.push(CaseBody {
-        features: None,
-        openings: None,
-        id: "plate".into(),
-        name: "Left plate".into(),
-        board_id: "left".into(),
-        kind: CaseKind::Plate,
-        thickness: 3.0,
-        clearance: 0.5,
-        material_id: Some("pla".into()),
-        z: Some(0.0),
-        wall_height: Some(14.0),
-        wall_thickness: Some(2.0),
-        mounts: Some(vec![]),
-        cavity_corner_radius: None,
-        pcb_source: None,
-        gasket: None,
-        ..CaseBody::default()
-    });
-    let mut engine = CoreEngine::new();
-    let (scene, document) = scene(engine.open(doc));
-    assert!(!scene.board_readiness[0].case_ready);
-    assert!(
-        scene
-            .findings
-            .iter()
-            .any(|finding| finding.id == "case:plate:material")
-    );
-    assert!(boardstudio_core::authored_case_geometry_ready(
-        &document, &scene, "left"
-    ));
-
-    let reply = CoreEngine::prepare_case(&CaseAssemblyIR {
-        revision: document.revision,
-        bodies: vec![CaseIR {
-            revision: document.revision,
-            body: document.case_bodies[0].clone(),
-            contours: scene.board_contours[0].contours.clone(),
-        }],
-    });
-    assert!(reply.is_ok());
-}
-
-#[test]
 fn matrix_targets_board_and_preview_is_scoped() {
     let mut engine = CoreEngine::new();
     let mut doc = matrix_doc();

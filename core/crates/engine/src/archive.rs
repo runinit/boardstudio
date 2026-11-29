@@ -444,17 +444,17 @@ mod tests {
         for (version, explanation) in [
             (
                 Some(json!(CURRENT_VERSION - 1)),
-                "Unsupported formatVersion: expected 8",
+                "Unsupported formatVersion: expected 9",
             ),
             (
                 Some(json!(CURRENT_VERSION + 1)),
-                "Unsupported formatVersion: expected 8",
+                "Unsupported formatVersion: expected 9",
             ),
-            (Some(json!(0)), "Unsupported formatVersion: expected 8"),
-            (Some(json!("7")), "Unsupported formatVersion: expected 8"),
-            (Some(json!(7.5)), "Unsupported formatVersion: expected 8"),
-            (Some(json!(null)), "Unsupported formatVersion: expected 8"),
-            (None, "Unsupported formatVersion: expected 8"),
+            (Some(json!(0)), "Unsupported formatVersion: expected 9"),
+            (Some(json!("7")), "Unsupported formatVersion: expected 9"),
+            (Some(json!(7.5)), "Unsupported formatVersion: expected 9"),
+            (Some(json!(null)), "Unsupported formatVersion: expected 9"),
+            (None, "Unsupported formatVersion: expected 9"),
         ] {
             let mut document = json!({"format": "boardstudio/v2", "assets": "broken"});
             if let Some(version) = version {

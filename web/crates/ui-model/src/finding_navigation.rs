@@ -181,13 +181,6 @@ pub fn layout_finding_return_is_current(
         })
 }
 
-/// Selected authored case body (shared between Case workspace and cross-route finding navigation).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BodySelection {
-    pub scope: Scope,
-    pub body_id: String,
-}
-
 /// Selected generated mechanical layer (shared between Case workspace and finding navigation).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayerSelection {
@@ -196,11 +189,10 @@ pub struct LayerSelection {
     pub focus: Option<(SnapshotToken, u64)>,
 }
 
-/// Project-scoped Case body/layer target signals shared with finding navigation
+/// Project-scoped Case layer target signal shared with finding navigation
 /// without introducing a `ui-shared -> case` dependency.
 #[derive(Clone, Copy)]
 pub struct CaseTargetSelection {
-    pub body: Signal<Option<BodySelection>>,
     pub layer: Signal<Option<LayerSelection>>,
 }
 
@@ -246,7 +238,6 @@ impl CaseTargetSelection {
 pub enum Destination {
     Layout(TreeContext),
     CaseLayer(String),
-    CaseBody(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -342,7 +333,7 @@ pub fn owner_for_request(
 ) -> NavigationOwner {
     let workspace = match &destination {
         Destination::Layout(_) => Workspace::Layout,
-        Destination::CaseLayer(_) | Destination::CaseBody(_) => Workspace::Case,
+        Destination::CaseLayer(_) => Workspace::Case,
     };
     NavigationOwner {
         workspace,
@@ -362,15 +353,8 @@ pub fn navigation_owner_is_current(expected: &NavigationOwner, live: &LiveNaviga
     ) && live.destinations.contains(&expected.destination)
 }
 
-pub fn active_case_destination(
-    selected_layer_id: &str,
-    selected_body_id: Option<&str>,
-) -> Option<Destination> {
-    if !selected_layer_id.is_empty() {
-        Some(Destination::CaseLayer(selected_layer_id.to_owned()))
-    } else {
-        selected_body_id.map(|id| Destination::CaseBody(id.to_owned()))
-    }
+pub fn active_case_destination(selected_layer_id: &str) -> Option<Destination> {
+    (!selected_layer_id.is_empty()).then(|| Destination::CaseLayer(selected_layer_id.to_owned()))
 }
 
 pub fn use_navigation_lifetime() -> Rc<Cell<bool>> {
@@ -732,12 +716,6 @@ pub fn finding_target_label(finding: &Finding, doc: &ProjectDoc) -> Option<Strin
         .iter()
         .find(|m| finding.target_ids.iter().any(|id| id == &m.id))
         .and_then(|m| m.name.clone())
-        .or_else(|| {
-            doc.case_bodies
-                .iter()
-                .find(|b| finding.target_ids.iter().any(|id| id == &b.id))
-                .map(|b| b.name.clone())
-        })
         .or_else(|| board.map(|b| b.name.clone()))
 }
 
@@ -775,16 +753,6 @@ pub fn finding_navigation_target(
         return Some(FindingNavigationTarget::Matrix {
             board_id: bid.clone(),
             matrix_id: m.id.clone(),
-        });
-    }
-    if let Some(body) = doc
-        .case_bodies
-        .iter()
-        .find(|b| finding.target_ids.iter().any(|id| id == &b.id))
-    {
-        return Some(FindingNavigationTarget::Body {
-            board_id: body.board_id.clone(),
-            body_id: body.id.clone(),
         });
     }
     doc.boards

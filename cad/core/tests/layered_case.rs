@@ -16,7 +16,7 @@ fn core_mechanical_matrix_builds_meshes_and_exports_in_cad() {
     // Captured from CoreEngine::prepare_case in
     // the_mechanical_configuration_matrix_prepares_all_valid_split_cases.
     // These valid rows span the structural variants and both physical orientations.
-    let cases: [(serde_json::Value, PreparedCaseAssemblyIR); 8] = serde_json::from_str(
+    let cases: [(serde_json::Value, PreparedCaseAssemblyIR); 6] = serde_json::from_str(
         include_str!("fixtures/layered/mechanical-matrix.prepared.json"),
     )
     .unwrap();

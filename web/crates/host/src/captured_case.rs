@@ -320,34 +320,9 @@ pub fn prepare_captured_case(
 ) -> Result<PreparedCadSnapshot, CadJobError> {
     let (identity, document, contours, configured) = preparation_inputs(snapshot, scope)?;
     if !configured {
-        if let Ok(inputs) = target_case_inputs(snapshot, scope)
-            && !inputs.case_findings_are_clear()
-        {
-            let errors = error_messages(
-                inputs
-                    .findings
-                    .iter()
-                    .filter(|finding| finding.scope == boardstudio_model::model::Scope::Case),
-            );
-            return Err(CadJobError::Blocked(errors));
-        }
-        let bodies = document
-            .case_bodies
-            .iter()
-            .filter(|body| body.board_id == scope.board_id)
-            .cloned()
-            .map(|body| CaseIR {
-                revision: identity.revision,
-                body,
-                contours: contours.clone(),
-            })
-            .collect();
-        let prepared = CoreEngine::prepare_case(&CaseAssemblyIR {
-            revision: identity.revision,
-            bodies,
-        })
-        .map_err(CadJobError::Blocked)?;
-        return validate_prepared(identity, prepared, None);
+        return Err(CadJobError::Blocked(
+            "mechanical case generation is disabled for this board".into(),
+        ));
     }
 
     let (assembly, _) = resolved_mechanical_cached(snapshot, scope)?;

@@ -156,14 +156,7 @@ impl FindingNavigator {
                 .unwrap_or_default(),
             (Workspace::Case, Some(sc)) => {
                 let lid = self.case_selection.layer_id(sc);
-                let bid = self
-                    .case_selection
-                    .body
-                    .read()
-                    .as_ref()
-                    .filter(|s| &s.scope == sc)
-                    .map(|b| b.body_id.clone());
-                finding_navigation::active_case_destination(&lid, bid.as_deref())
+                finding_navigation::active_case_destination(&lid)
                     .into_iter()
                     .collect()
             }

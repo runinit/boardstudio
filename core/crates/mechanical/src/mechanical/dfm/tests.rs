@@ -122,9 +122,13 @@ fn body_checks_enforce_each_profiles_error_and_warning_boundaries() {
                 boss_diameter: Some(diameter + 2.0 * boss.map_or(0.1, |wall| wall + step)),
                 height: Some(1.0),
             }]);
-            body.body.feature_semantics.insert("insert:test".into(), FeatureSemantic::HeatSetInsert);
-        body.body.feature_semantics.insert("tap:test".into(), FeatureSemantic::TappedHole);
-        body.body.features = Some(vec![CaseFeature::RoundSeat {
+            body.body
+                .feature_semantics
+                .insert("insert:test".into(), FeatureSemantic::HeatSetInsert);
+            body.body
+                .feature_semantics
+                .insert("tap:test".into(), FeatureSemantic::TappedHole);
+            body.body.features = Some(vec![CaseFeature::RoundSeat {
                 id: "pocket".into(),
                 at: Vec2 { x: 25.0, y: 25.0 },
                 z: value(floor),
@@ -172,8 +176,12 @@ fn process_rules_cover_heat_set_taps_powder_and_side_access() {
             z: 2.0,
             height: 4.0,
         }]);
-        body.body.feature_semantics.insert("insert:test".into(), FeatureSemantic::HeatSetInsert);
-        body.body.feature_semantics.insert("tap:test".into(), FeatureSemantic::TappedHole);
+        body.body
+            .feature_semantics
+            .insert("insert:test".into(), FeatureSemantic::HeatSetInsert);
+        body.body
+            .feature_semantics
+            .insert("tap:test".into(), FeatureSemantic::TappedHole);
         body.body.features = Some(vec![
             CaseFeature::RoundSeat {
                 id: "insert:test".into(),
@@ -270,7 +278,7 @@ fn screens_every_manufactured_body_and_uses_its_own_profile() {
         [
             ("plate", Jlc3dpFdm),
             ("bottom", Jlc3dpFdm),
-            ("retainer", JlcCncPlastic),
+            ("top-case", JlcCncPlastic),
             ("middle-frame", Jlc3dpSla),
         ]
         .into_iter()
@@ -283,7 +291,7 @@ fn screens_every_manufactured_body_and_uses_its_own_profile() {
     let ids = [
         "plate",
         "bottom",
-        "retainer",
+        "top-case",
         "middle-frame",
         "spacer:mount",
         "bottom-foam",

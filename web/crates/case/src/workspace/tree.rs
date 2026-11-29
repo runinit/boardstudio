@@ -602,7 +602,7 @@ fn stack_label(id: &str) -> String {
     match id {
         "plate" => "Plate",
         "bottom" => "Bottom case",
-        "retainer" => "Top case",
+        "top-case" => "Top case",
         "plate-foam" => "Plate foam",
         "bottom-foam" => "Bottom foam",
         "middle-frame" => "Middle frame",

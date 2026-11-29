@@ -58,7 +58,7 @@ pub(super) fn normalize_processes(
             | MechanicalChange::SetProcessMethod { part_id, .. }
             | MechanicalChange::SetProcessMaterial { part_id, .. }
             | MechanicalChange::RemoveProcessOverride { part_id }
-                if matches!(part_id.as_str(), "plate" | "top-case" | "retainer")
+                if matches!(part_id.as_str(), "plate" | "top-case")
         )
     {
         crate::mechanical::gasket::reconcile_installation(configuration);

@@ -2,7 +2,7 @@
   "archive": [
     {
       "buffers": [
-        "1107:aa3f0cdef1fff839"
+        "1098:e034ed44ad99bf56"
       ],
       "kind": "pack-project",
       "reply": {
@@ -23,12 +23,12 @@
           }
         ],
         "kind": "unpacked",
-        "projectJson": "{\"assets\":[{\"id\":\"asset-id\",\"mediaType\":\"model/step\",\"name\":\"component.step\",\"sha256\":\"900b068e090cf03c8263fe9f2d1e3aa9c5a7d91ecf8530e60a8257c0aa03a048\"}],\"boards\":[{\"id\":\"board\",\"name\":\"Boundary board\",\"netIds\":[],\"outlineIds\":[],\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"thickness\":1.6}],\"caseBodies\":[],\"constraints\":[],\"definitions\":[{\"courtyard\":[],\"id\":\"switch\",\"kind\":\"switch\",\"name\":\"Switch\",\"pads\":[]}],\"format\":\"boardstudio/v2\",\"formatVersion\":8,\"futureField\":{\"preserve\":true},\"id\":\"boundary-fixture\",\"materials\":[],\"matrices\":[{\"cells\":[{\"column\":0,\"enabled\":false,\"row\":1},{\"column\":1,\"enabled\":false,\"row\":1},{\"column\":2,\"enabled\":false,\"row\":1}],\"columnLayout\":[{\"splay\":0,\"stagger\":0},{\"splay\":15,\"splayOrigin\":{\"x\":-15,\"y\":-22},\"stagger\":2},{\"splay\":-8,\"stagger\":-1}],\"columns\":3,\"definitionId\":\"switch\",\"id\":\"matrix\",\"origin\":{\"x\":7,\"y\":-3},\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"pitch\":{\"x\":19,\"y\":19},\"rows\":3}],\"name\":\"Boundary fixture\",\"nets\":[],\"outline\":[],\"parameters\":{},\"parts\":[{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c0\",\"pose\":{\"at\":{\"x\":0,\"y\":0},\"rotation\":0},\"reference\":\"S1\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c1\",\"pose\":{\"at\":{\"x\":19,\"y\":0},\"rotation\":3},\"reference\":\"S2\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c2\",\"pose\":{\"at\":{\"x\":38,\"y\":0},\"rotation\":6},\"reference\":\"S3\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c0\",\"pose\":{\"at\":{\"x\":0,\"y\":-38},\"rotation\":9},\"reference\":\"S4\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c1\",\"pose\":{\"at\":{\"x\":19,\"y\":-38},\"rotation\":12},\"reference\":\"S5\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c2\",\"pose\":{\"at\":{\"x\":38,\"y\":-38},\"rotation\":15},\"reference\":\"S6\",\"side\":\"front\"}],\"revision\":0,\"scripts\":[]}"
+        "projectJson": "{\"assets\":[{\"id\":\"asset-id\",\"mediaType\":\"model/step\",\"name\":\"component.step\",\"sha256\":\"900b068e090cf03c8263fe9f2d1e3aa9c5a7d91ecf8530e60a8257c0aa03a048\"}],\"boards\":[{\"id\":\"board\",\"name\":\"Boundary board\",\"netIds\":[],\"outlineIds\":[],\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"thickness\":1.6}],\"constraints\":[],\"definitions\":[{\"courtyard\":[],\"id\":\"switch\",\"kind\":\"switch\",\"name\":\"Switch\",\"pads\":[]}],\"format\":\"boardstudio/v2\",\"formatVersion\":9,\"futureField\":{\"preserve\":true},\"id\":\"boundary-fixture\",\"materials\":[],\"matrices\":[{\"cells\":[{\"column\":0,\"enabled\":false,\"row\":1},{\"column\":1,\"enabled\":false,\"row\":1},{\"column\":2,\"enabled\":false,\"row\":1}],\"columnLayout\":[{\"splay\":0,\"stagger\":0},{\"splay\":15,\"splayOrigin\":{\"x\":-15,\"y\":-22},\"stagger\":2},{\"splay\":-8,\"stagger\":-1}],\"columns\":3,\"definitionId\":\"switch\",\"id\":\"matrix\",\"origin\":{\"x\":7,\"y\":-3},\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"pitch\":{\"x\":19,\"y\":19},\"rows\":3}],\"name\":\"Boundary fixture\",\"nets\":[],\"outline\":[],\"parameters\":{},\"parts\":[{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c0\",\"pose\":{\"at\":{\"x\":0,\"y\":0},\"rotation\":0},\"reference\":\"S1\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c1\",\"pose\":{\"at\":{\"x\":19,\"y\":0},\"rotation\":3},\"reference\":\"S2\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c2\",\"pose\":{\"at\":{\"x\":38,\"y\":0},\"rotation\":6},\"reference\":\"S3\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c0\",\"pose\":{\"at\":{\"x\":0,\"y\":-38},\"rotation\":9},\"reference\":\"S4\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c1\",\"pose\":{\"at\":{\"x\":19,\"y\":-38},\"rotation\":12},\"reference\":\"S5\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c2\",\"pose\":{\"at\":{\"x\":38,\"y\":-38},\"rotation\":15},\"reference\":\"S6\",\"side\":\"front\"}],\"revision\":0,\"scripts\":[]}"
       }
     },
     {
       "buffers": [
-        "981:3288d3a6f2e7e096"
+        "972:77c141b989b7eb48"
       ],
       "kind": "pack-files",
       "reply": {
@@ -42,13 +42,13 @@
       ],
       "kind": "unpack-project",
       "reply": {
-        "bodyDigest": "2471:35867d100d995833",
+        "bodyDigest": "2453:3666705602bd060e",
         "kind": "unpacked"
       }
     },
     {
       "buffers": [
-        "967:4f06be515ea8e566"
+        "958:a7d8688aa6187127"
       ],
       "kind": "pack-files",
       "reply": {
@@ -95,7 +95,7 @@
     },
     {
       "buffers": [
-        "4196508:9f44dfa07556dc72"
+        "4196499:b521e7715d3548d1"
       ],
       "kind": "pack-project",
       "reply": {
@@ -109,7 +109,7 @@
       ],
       "kind": "unpack-project",
       "reply": {
-        "bodyDigest": "2384:a28d08d82dd994a7",
+        "bodyDigest": "2366:6d08f76323b196ba",
         "kind": "unpacked"
       }
     }
@@ -135,7 +135,6 @@
             "thickness": 1.6
           }
         ],
-        "caseBodies": [],
         "constraints": [],
         "definitions": [
           {
@@ -147,7 +146,7 @@
           }
         ],
         "format": "boardstudio/v2",
-        "formatVersion": 8,
+        "formatVersion": 9,
         "id": "boundary-fixture",
         "materials": [],
         "matrices": [
@@ -1053,11 +1052,10 @@
       }
     },
     {
-      "bodyDigest": "10017:e2d34335bf94d894",
+      "bodyDigest": "10001:48dec9177baf24fb",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -4021,11 +4019,10 @@
       ]
     },
     {
-      "bodyDigest": "10018:25e450c85a7b7881",
+      "bodyDigest": "10002:8cc4a7a5abfe4ca8",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -4078,7 +4075,6 @@
             "thickness": 1.6
           }
         ],
-        "caseBodies": [],
         "constraints": [],
         "definitions": [
           {
@@ -4090,7 +4086,7 @@
           }
         ],
         "format": "boardstudio/v2",
-        "formatVersion": 8,
+        "formatVersion": 9,
         "id": "boundary-fixture",
         "materials": [],
         "matrices": [
@@ -5020,11 +5016,10 @@
       "revision": 1
     },
     {
-      "bodyDigest": "10134:5837f176457da438",
+      "bodyDigest": "10118:54c4586ec53a8219",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5058,11 +5053,10 @@
       ]
     },
     {
-      "bodyDigest": "10245:f43342cfd96b191e",
+      "bodyDigest": "10229:28810b09f05b86bd",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5121,11 +5115,10 @@
       ]
     },
     {
-      "bodyDigest": "10389:e1e1f94d8ca346aa",
+      "bodyDigest": "10373:6e324616bb4167f1",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5159,11 +5152,10 @@
       ]
     },
     {
-      "bodyDigest": "10562:3470e3aa7ef58f58",
+      "bodyDigest": "10546:30474089cb066635",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5198,11 +5190,10 @@
       ]
     },
     {
-      "bodyDigest": "11876:3d223a1c7a1476cd",
+      "bodyDigest": "11860:0990c7fa7ad64080",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5238,11 +5229,10 @@
       ]
     },
     {
-      "bodyDigest": "11816:63dd9ed5af727e28",
+      "bodyDigest": "11800:05725e0b9774aaa9",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5278,11 +5268,10 @@
       ]
     },
     {
-      "bodyDigest": "11928:9f765d6cb89a7ed8",
+      "bodyDigest": "11912:276c1e4974925bd9",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5337,11 +5326,10 @@
       ]
     },
     {
-      "bodyDigest": "11972:e243a2c4c2453b48",
+      "bodyDigest": "11956:afe04ff3f1a6d759",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5396,11 +5384,10 @@
       ]
     },
     {
-      "bodyDigest": "12014:a5c7e7c6a9523a30",
+      "bodyDigest": "11998:ffd45a666958c449",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5455,11 +5442,10 @@
       ]
     },
     {
-      "bodyDigest": "12071:287a72f8133735bc",
+      "bodyDigest": "12055:f14daeccfac9a337",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5495,11 +5481,10 @@
       ]
     },
     {
-      "bodyDigest": "17092:cfb22aa86a9d671e",
+      "bodyDigest": "17076:fa39cd19d2a789fd",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5535,11 +5520,10 @@
       ]
     },
     {
-      "bodyDigest": "17048:dbd98a546eb372b9",
+      "bodyDigest": "17032:947052e0a808d494",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5575,11 +5559,10 @@
       ]
     },
     {
-      "bodyDigest": "17091:af77b26044fe126e",
+      "bodyDigest": "17075:db13415d73051c89",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5615,11 +5598,10 @@
       ]
     },
     {
-      "bodyDigest": "17061:4c3094cc8047859a",
+      "bodyDigest": "17045:614f14f10ae83b09",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5655,11 +5637,10 @@
       ]
     },
     {
-      "bodyDigest": "17970:1fa986a948dff7c6",
+      "bodyDigest": "17954:f954ee1d482368f3",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5715,11 +5696,10 @@
       ]
     },
     {
-      "bodyDigest": "22885:cbdad3dbb0fb818f",
+      "bodyDigest": "22869:2504ce89bd3a390c",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5756,11 +5736,10 @@
       ]
     },
     {
-      "bodyDigest": "22639:2f84e69fc7eaa609",
+      "bodyDigest": "22623:6d5fe563c3a9dcba",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5797,11 +5776,10 @@
       ]
     },
     {
-      "bodyDigest": "18295:4ddb035d3014fc93",
+      "bodyDigest": "18279:d4a0f23afbb6e430",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5838,11 +5816,10 @@
       ]
     },
     {
-      "bodyDigest": "18510:f752d14bb868bab7",
+      "bodyDigest": "18494:e0f604d6a3ba7cd0",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5879,11 +5856,10 @@
       ]
     },
     {
-      "bodyDigest": "18447:fe1e0ca29ea59d02",
+      "bodyDigest": "18431:41fe836aca7dd3fd",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5920,11 +5896,10 @@
       ]
     },
     {
-      "bodyDigest": "5644:0c55dc327431cea7",
+      "bodyDigest": "5628:40352706ce020856",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -5960,11 +5935,10 @@
       ]
     },
     {
-      "bodyDigest": "6909:1544bd3fdb6d547a",
+      "bodyDigest": "6893:c0235e667c89d73b",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6000,11 +5974,10 @@
       ]
     },
     {
-      "bodyDigest": "6170:5b5db9f1613e0c96",
+      "bodyDigest": "6154:9ac3fbb6aab8c3d5",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6040,11 +6013,10 @@
       ]
     },
     {
-      "bodyDigest": "6143:4e5064bbb542c1aa",
+      "bodyDigest": "6127:c451ccc3d783098b",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6080,11 +6052,10 @@
       ]
     },
     {
-      "bodyDigest": "6168:31c86046e98d3dfa",
+      "bodyDigest": "6152:4fa59b664ab1c0ad",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6120,11 +6091,10 @@
       ]
     },
     {
-      "bodyDigest": "6167:08534d27dbb851b8",
+      "bodyDigest": "6151:75569a40ceb27e45",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6160,11 +6130,10 @@
       ]
     },
     {
-      "bodyDigest": "6509:6a2465ad5cd1aaad",
+      "bodyDigest": "6493:4d640b48a5912b48",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6200,11 +6169,10 @@
       ]
     },
     {
-      "bodyDigest": "6198:cb1aa73bd738dab6",
+      "bodyDigest": "6182:7546372fe85287d5",
       "documentKeys": [
         "assets",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6240,12 +6208,11 @@
       ]
     },
     {
-      "bodyDigest": "8393:c521530ea04ac9fd",
+      "bodyDigest": "8377:c8d51061a4d73ee2",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6282,12 +6249,11 @@
       ]
     },
     {
-      "bodyDigest": "7128:097c35582e3e6ad4",
+      "bodyDigest": "7112:6e704a0721cc6f01",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6323,12 +6289,11 @@
       ]
     },
     {
-      "bodyDigest": "7179:32e66d74beb53773",
+      "bodyDigest": "7163:46b09457d06465ca",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6364,12 +6329,11 @@
       ]
     },
     {
-      "bodyDigest": "7189:b7a65cc0a411ccc0",
+      "bodyDigest": "7173:781b49b68eac43f5",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6405,12 +6369,11 @@
       ]
     },
     {
-      "bodyDigest": "8476:711d79d96cc5d3e2",
+      "bodyDigest": "8460:d5be239c6a1dc165",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6447,12 +6410,11 @@
       ]
     },
     {
-      "bodyDigest": "7213:1540f6899b32b212",
+      "bodyDigest": "7197:952c9dad9e616327",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6488,12 +6450,11 @@
       ]
     },
     {
-      "bodyDigest": "7180:f4dccdd0b486084a",
+      "bodyDigest": "7164:07d711da13d3a31f",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6529,12 +6490,11 @@
       ]
     },
     {
-      "bodyDigest": "7599:0c0c4b6c6d0d7270",
+      "bodyDigest": "7583:d4165c3c7c9e8c95",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6570,12 +6530,11 @@
       ]
     },
     {
-      "bodyDigest": "8295:1a23679c497e4404",
+      "bodyDigest": "8279:e3dedcd02067cbc1",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6611,12 +6570,11 @@
       ]
     },
     {
-      "bodyDigest": "8309:608848ab668da3d5",
+      "bodyDigest": "8293:468d3f3c050adf00",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6652,12 +6610,11 @@
       ]
     },
     {
-      "bodyDigest": "9289:89f3cb463f2d8366",
+      "bodyDigest": "9273:70dc4f8fe5fcef01",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6693,12 +6650,11 @@
       ]
     },
     {
-      "bodyDigest": "8981:ff149b53825f0f97",
+      "bodyDigest": "8965:bcd9affad205f65e",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6734,12 +6690,11 @@
       ]
     },
     {
-      "bodyDigest": "9027:e5eb33b18daee83d",
+      "bodyDigest": "9011:ffe90ed19aa74234",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6775,12 +6730,11 @@
       ]
     },
     {
-      "bodyDigest": "9483:2b49a8fc00073c39",
+      "bodyDigest": "9467:c19e13985ae24bf4",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6816,12 +6770,11 @@
       ]
     },
     {
-      "bodyDigest": "9458:0635050fcca96c66",
+      "bodyDigest": "9442:18c78c245d983c35",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6857,12 +6810,11 @@
       ]
     },
     {
-      "bodyDigest": "9507:9579fc98c1a1c1e0",
+      "bodyDigest": "9491:35005edafc8ebf2d",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6898,12 +6850,11 @@
       ]
     },
     {
-      "bodyDigest": "9485:22cf3a243e6da3ff",
+      "bodyDigest": "9469:58bc199f82c8fc92",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6939,12 +6890,11 @@
       ]
     },
     {
-      "bodyDigest": "9467:203904bfef0ce346",
+      "bodyDigest": "9451:045fcbe3f53bf98f",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -6980,12 +6930,11 @@
       ]
     },
     {
-      "bodyDigest": "9509:8005d1e351898cfd",
+      "bodyDigest": "9493:e067059f95c593a0",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -7039,12 +6988,11 @@
       ]
     },
     {
-      "bodyDigest": "9491:51520b96908bc792",
+      "bodyDigest": "9475:17713eb3c73413ab",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -7080,12 +7028,11 @@
       ]
     },
     {
-      "bodyDigest": "9522:65f5970908f1df3b",
+      "bodyDigest": "9506:2f7b715b0f86fca0",
       "documentKeys": [
         "assets",
         "boardOutlines",
         "boards",
-        "caseBodies",
         "constraints",
         "definitions",
         "format",
@@ -7143,7 +7090,7 @@
     }
   ],
   "derivedMirror": {
-    "formatVersion": 8,
+    "formatVersion": 9,
     "previewX": 6.0,
     "redoX": 6.0,
     "reopenedX": 6.0,

@@ -520,23 +520,15 @@ fn generated_gasket_geometry_uses_the_reflected_author_placement() {
     use boardstudio_core::mechanical::effective_inputs;
     use boardstudio_core::mechanical::inputs::effective_document;
 
-    // Exercise both directions of the pair map for both gasket constructions.
-    for (source, mirror, internal) in [
-        ("left", "right", false),
-        ("right", "left", false),
-        ("left", "right", true),
-        ("right", "left", true),
-    ] {
+    // Exercise both directions of the pair map for the unified internal gasket construction.
+    for (source, mirror) in [("left", "right"), ("right", "left")] {
         let (mut document, accepted) = same_board_gasket_pair_document();
-        if internal {
-            for instance in &mut document.hardware.as_mut().unwrap().instances {
-                let config = instance.mechanical.as_mut().unwrap();
-                config.internal_gasket =
-                    Some(boardstudio_core::mechanical::default_internal_gasket());
-                let layout = config.gasket_layout.as_mut().unwrap();
-                layout.auto_size = Some(false);
-                layout.length = 20.0;
-            }
+        for instance in &mut document.hardware.as_mut().unwrap().instances {
+            let config = instance.mechanical.as_mut().unwrap();
+            config.internal_gasket = Some(boardstudio_core::mechanical::default_internal_gasket());
+            let layout = config.gasket_layout.as_mut().unwrap();
+            layout.auto_size = Some(false);
+            layout.length = 20.0;
         }
         let author = link_gasket_support(&mut document, &accepted, source, "board");
         let target = instance_target(mirror);
@@ -742,16 +734,14 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
     let target = instance_target("right");
     // The CAD workspace qualifies these representative Core outputs through the
     // public adapter. Keep its serialized inputs tied to this full Core matrix.
+    let bless = std::env::var_os("BLESS_MECHANICAL_FIXTURES").is_some();
+    let mut blessed: Vec<(serde_json::Value, serde_json::Value)> = Vec::new();
     let mut cad_cases: Vec<(serde_json::Value, serde_json::Value)> = serde_json::from_str(
         include_str!("../../../cad/core/tests/fixtures/layered/mechanical-matrix.prepared.json"),
     )
     .unwrap();
-    for (mount_style, internal) in [
-        (Tray, false),
-        (Rigid, false),
-        (Gasket, false),
-        (Gasket, true),
-    ] {
+    cad_cases.retain(|(key, _)| !(key["mount"] == "gasket" && key["internalGasket"] == false));
+    for (mount_style, internal) in [(Tray, false), (Rigid, false), (Gasket, true)] {
         for (bottom_style, middle_frame, integrated) in [
             (Shell, false, false),
             (Shell, false, true),
@@ -865,13 +855,17 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     "flipped": flipped,
                 });
                 if let Some(index) = cad_cases.iter().position(|(key, _)| key == &configuration) {
-                    let (_, expected) = cad_cases.swap_remove(index);
+                    let (key, expected) = cad_cases.swap_remove(index);
                     let actual: serde_json::Value =
                         serde_json::from_str(&serde_json::to_string(&prepared).unwrap()).unwrap();
-                    assert!(
-                        actual == expected,
-                        "{label}: CAD fixture differs from Core output"
-                    );
+                    if bless {
+                        blessed.push((key, actual));
+                    } else {
+                        assert!(
+                            actual == expected,
+                            "{label}: CAD fixture differs from Core output"
+                        );
+                    }
                 }
                 for body in &prepared.bodies {
                     assert!(!body.regions.is_empty(), "{label}: {}", body.body.id);
@@ -899,6 +893,13 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                 );
             }
         }
+    }
+    if bless {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../cad/core/tests/fixtures/layered/mechanical-matrix.prepared.json");
+        let mut text = serde_json::to_string_pretty(&blessed).unwrap();
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
     }
     assert!(
         cad_cases.is_empty(),

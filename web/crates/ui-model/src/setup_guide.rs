@@ -219,27 +219,18 @@ pub fn stage_readiness(
                 .all(|net| current_nets.contains(&net) && board.net_ids.contains(&net.id))
     });
     let wiring_stage_ready = wiring_current && wiring_ready && wiring_applied;
-    let authored_bodies = document
-        .case_bodies
-        .iter()
-        .any(|body| body.board_id == board_id);
     let stored_stack = document
         .mechanical
         .as_ref()
         .is_some_and(|config| config.board_id == board_id);
-    let configured = stored_stack || (!document.mechanical_disabled && !authored_bodies);
-    let case_ready = if configured {
-        scene
+    let configured = stored_stack || !document.mechanical_disabled;
+    let case_ready = configured
+        && scene
             .board_readiness
             .iter()
-            .any(|readiness| readiness.board_id == board_id && readiness.case_ready)
-    } else {
-        boardstudio_model::case_readiness::authored_case_geometry_ready(document, scene, board_id)
-    };
-    let review_ready = board.is_some()
-        && layout_ready
-        && wiring_stage_ready
-        && (!(configured || authored_bodies) || case_ready);
+            .any(|readiness| readiness.board_id == board_id && readiness.case_ready);
+    let review_ready =
+        board.is_some() && layout_ready && wiring_stage_ready && (!configured || case_ready);
 
     [
         project_ready,
@@ -399,7 +390,6 @@ mod tests {
                 });
             })
             .build();
-        assert!(document.case_bodies.is_empty());
         assert!(document.mechanical.is_none());
         let mut scene = (*empty_scene(0)).clone();
         scene.board_readiness = vec![BoardReadiness {

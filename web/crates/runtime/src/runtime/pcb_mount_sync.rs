@@ -114,12 +114,8 @@ fn required_hole_positions(
             .map(|requirement| hole_key(requirement.at))
             .collect());
     }
-    let inputs = effective_inputs(
-        &accepted.document,
-        &accepted.scene.board_contours,
-        target,
-    )
-    .map_err(|error| format!("No effective mechanical configuration: {error}"))?;
+    let inputs = effective_inputs(&accepted.document, &accepted.scene.board_contours, target)
+        .map_err(|error| format!("No effective mechanical configuration: {error}"))?;
     let mounts = inputs
         .configuration
         .closure_mounts
@@ -145,10 +141,7 @@ fn required_hole_positions(
 }
 
 /// Positions of the generated mounting-hole parts on `board_id`, in board frame.
-fn generated_hole_positions(
-    accepted: &AcceptedSnapshot,
-    board_id: &str,
-) -> BTreeSet<HoleKey> {
+fn generated_hole_positions(accepted: &AcceptedSnapshot, board_id: &str) -> BTreeSet<HoleKey> {
     let document = &accepted.document;
     let board_parts = document
         .boards
@@ -163,9 +156,10 @@ fn generated_hole_positions(
         .filter(|part| {
             document.definitions.iter().any(|definition| {
                 definition.id == part.definition_id
-                    && definition.generator.as_ref().is_some_and(|generator| {
-                        generator.source == "ceoloide/mounting_hole_npth"
-                    })
+                    && definition
+                        .generator
+                        .as_ref()
+                        .is_some_and(|generator| generator.source == "ceoloide/mounting_hole_npth")
             })
         })
         .map(|part| hole_key(part.pose.at))

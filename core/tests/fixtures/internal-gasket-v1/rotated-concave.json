@@ -3,7 +3,7 @@
   "id": "internal-gasket-v1-rotated-concave",
   "document": {
     "format": "boardstudio/v2",
-    "formatVersion": 8,
+    "formatVersion": 9,
     "id": "untitled",
     "name": "Untitled",
     "revision": 0,
@@ -25,7 +25,6 @@
         "vias": []
       }
     ],
-    "caseBodies": [],
     "materials": [],
     "assets": [],
     "scripts": [],

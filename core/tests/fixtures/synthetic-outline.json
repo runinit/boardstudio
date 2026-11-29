@@ -226,10 +226,9 @@
       "thickness": 1.6
     }
   ],
-  "caseBodies": [],
   "materials": [],
   "assets": [],
   "scripts": [],
   "constraints": [],
-  "formatVersion": 8
+  "formatVersion": 9
 }

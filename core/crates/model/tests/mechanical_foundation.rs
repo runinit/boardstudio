@@ -2,12 +2,12 @@ use boardstudio_model::model::{ManufacturingProcessProfile, PlateMethod, Project
 use serde_json::{json, to_value};
 
 #[test]
-fn legacy_v8_mechanical_fields_default_and_keep_their_wire_shape() {
+fn v9_mechanical_fields_default_and_keep_their_wire_shape() {
     let legacy = json!({
-        "format": "boardstudio/v2", "formatVersion": 8,
+        "format": "boardstudio/v2", "formatVersion": 9,
         "id": "legacy", "name": "Legacy", "revision": 7,
         "parameters": {}, "definitions": [], "parts": [], "matrices": [],
-        "nets": [], "outline": [], "boards": [], "caseBodies": [],
+        "nets": [], "outline": [], "boards": [],
         "materials": [], "assets": [],
         "hardware": {
             "instances": [{"id": "left", "name": "Left", "boardId": "main",
@@ -23,7 +23,7 @@ fn legacy_v8_mechanical_fields_default_and_keep_their_wire_shape() {
         }
     });
     let mut doc: ProjectDoc = serde_json::from_value(legacy.clone()).unwrap();
-    assert_eq!(doc.format_version, 8);
+    assert_eq!(doc.format_version, 9);
     let configuration = doc.mechanical.as_ref().unwrap();
     let instance = &doc.hardware.as_ref().unwrap().instances[0];
     let process = &configuration.part_processes.as_ref().unwrap()[0];

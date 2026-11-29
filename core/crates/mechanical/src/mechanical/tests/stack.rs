@@ -277,7 +277,12 @@ fn gasket_support_reaches_plate_without_rigid_contact() {
         .find(|b| b.body.id == "top-case")
         .unwrap();
     assert_eq!(top_case.body.role, Some(BodyRole::TopCase));
-    assert!((bottom.z.unwrap() + bottom.thickness + bottom.wall_height.unwrap() - top_case.body.z.unwrap()).abs() < 1e-9);
+    assert!(
+        (bottom.z.unwrap() + bottom.thickness + bottom.wall_height.unwrap()
+            - top_case.body.z.unwrap())
+        .abs()
+            < 1e-9
+    );
     assert!(
         bottom
             .feature_semantics

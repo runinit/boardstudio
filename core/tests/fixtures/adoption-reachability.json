@@ -1,12 +1,13 @@
 {
-  "baselineSource": "core/tests/fixtures/internal-gasket-v1/rectangle.json",
   "baselinePreparedBottom": {
-    "revision": 0,
     "body": {
+      "boardId": "board",
+      "clearance": 0.0,
       "features": [
         {
-          "kind": "support-prism",
+          "height": 5.05,
           "id": "tower:outline-0:0",
+          "kind": "support-prism",
           "points": [
             {
               "x": 43.5,
@@ -25,12 +26,12 @@
               "y": -7.452
             }
           ],
-          "z": -1.7500000000000002,
-          "height": 5.05
+          "z": -1.7500000000000002
         },
         {
-          "kind": "support-prism",
+          "height": 5.05,
           "id": "tower:outline-0:1",
+          "kind": "support-prism",
           "points": [
             {
               "x": 56.500000000000014,
@@ -49,12 +50,12 @@
               "y": 77.452
             }
           ],
-          "z": -1.7500000000000002,
-          "height": 5.05
+          "z": -1.7500000000000002
         },
         {
-          "kind": "support-prism",
+          "height": 5.05,
           "id": "tower:outline-0:2",
+          "kind": "support-prism",
           "points": [
             {
               "x": 100.25,
@@ -73,12 +74,12 @@
               "y": 28.500000000000007
             }
           ],
-          "z": -1.7500000000000002,
-          "height": 5.05
+          "z": -1.7500000000000002
         },
         {
-          "kind": "support-prism",
+          "height": 5.05,
           "id": "tower:outline-0:3",
+          "kind": "support-prism",
           "points": [
             {
               "x": -0.25,
@@ -97,12 +98,12 @@
               "y": 41.50000000000002
             }
           ],
-          "z": -1.7500000000000002,
-          "height": 5.05
+          "z": -1.7500000000000002
         },
         {
-          "kind": "support-prism",
+          "height": 9.95,
           "id": "land:closure:outline-0:0",
+          "kind": "support-prism",
           "points": [
             {
               "x": -0.25,
@@ -121,34 +122,34 @@
               "y": 8.0
             }
           ],
-          "z": -1.7500000000000002,
-          "height": 9.95
+          "z": -1.7500000000000002
         },
         {
-          "kind": "round-seat",
+          "at": {
+            "x": -3.75,
+            "y": 4.5
+          },
+          "diameter": 2.2,
+          "height": 12.45,
           "id": "bore:closure:outline-0:0",
+          "kind": "round-seat",
+          "z": -4.25
+        },
+        {
           "at": {
             "x": -3.75,
             "y": 4.5
           },
-          "z": -4.25,
-          "height": 12.45,
-          "diameter": 2.2
-        },
-        {
-          "kind": "round-seat",
+          "diameter": 4.0,
+          "height": 1.0,
           "id": "head:closure:outline-0:0",
-          "at": {
-            "x": -3.75,
-            "y": 4.5
-          },
-          "z": -4.25,
-          "height": 1.0,
-          "diameter": 4.0
+          "kind": "round-seat",
+          "z": -4.25
         },
         {
-          "kind": "support-prism",
+          "height": 9.95,
           "id": "land:closure:outline-0:1",
+          "kind": "support-prism",
           "points": [
             {
               "x": 100.25,
@@ -167,245 +168,224 @@
               "y": 1.0
             }
           ],
-          "z": -1.7500000000000002,
-          "height": 9.95
+          "z": -1.7500000000000002
         },
         {
-          "kind": "round-seat",
+          "at": {
+            "x": 103.75,
+            "y": 4.5
+          },
+          "diameter": 2.2,
+          "height": 12.45,
           "id": "bore:closure:outline-0:1",
+          "kind": "round-seat",
+          "z": -4.25
+        },
+        {
           "at": {
             "x": 103.75,
             "y": 4.5
           },
-          "z": -4.25,
-          "height": 12.45,
-          "diameter": 2.2
-        },
-        {
-          "kind": "round-seat",
+          "diameter": 4.0,
+          "height": 1.0,
           "id": "head:closure:outline-0:1",
-          "at": {
-            "x": 103.75,
-            "y": 4.5
-          },
-          "z": -4.25,
-          "height": 1.0,
-          "diameter": 4.0
+          "kind": "round-seat",
+          "z": -4.25
         },
         {
-          "kind": "support-prism",
+          "height": 9.95,
           "id": "land:closure:outline-0:2",
-          "points": [
-            {
-              "x": 100.25,
-              "y": 62.0
-            },
-            {
-              "x": 100.25,
-              "y": 69.0
-            },
-            {
-              "x": 107.452,
-              "y": 69.0
-            },
-            {
-              "x": 107.452,
-              "y": 62.0
-            }
-          ],
-          "z": -1.7500000000000002,
-          "height": 9.95
-        },
-        {
-          "kind": "round-seat",
-          "id": "bore:closure:outline-0:2",
-          "at": {
-            "x": 103.75,
-            "y": 65.5
-          },
-          "z": -4.25,
-          "height": 12.45,
-          "diameter": 2.2
-        },
-        {
-          "kind": "round-seat",
-          "id": "head:closure:outline-0:2",
-          "at": {
-            "x": 103.75,
-            "y": 65.5
-          },
-          "z": -4.25,
-          "height": 1.0,
-          "diameter": 4.0
-        },
-        {
           "kind": "support-prism",
-          "id": "land:closure:outline-0:3",
           "points": [
             {
-              "x": -0.25,
-              "y": 69.0
-            },
-            {
-              "x": -0.25,
+              "x": 100.25,
               "y": 62.0
             },
             {
-              "x": -7.452,
-              "y": 62.0
+              "x": 100.25,
+              "y": 69.0
             },
             {
-              "x": -7.452,
+              "x": 107.452,
               "y": 69.0
+            },
+            {
+              "x": 107.452,
+              "y": 62.0
             }
           ],
-          "z": -1.7500000000000002,
-          "height": 9.95
+          "z": -1.7500000000000002
         },
         {
-          "kind": "round-seat",
-          "id": "bore:closure:outline-0:3",
           "at": {
-            "x": -3.75,
+            "x": 103.75,
             "y": 65.5
           },
-          "z": -4.25,
+          "diameter": 2.2,
           "height": 12.45,
-          "diameter": 2.2
+          "id": "bore:closure:outline-0:2",
+          "kind": "round-seat",
+          "z": -4.25
         },
         {
+          "at": {
+            "x": 103.75,
+            "y": 65.5
+          },
+          "diameter": 4.0,
+          "height": 1.0,
+          "id": "head:closure:outline-0:2",
           "kind": "round-seat",
-          "id": "head:closure:outline-0:3",
+          "z": -4.25
+        },
+        {
+          "height": 9.95,
+          "id": "land:closure:outline-0:3",
+          "kind": "support-prism",
+          "points": [
+            {
+              "x": -0.25,
+              "y": 69.0
+            },
+            {
+              "x": -0.25,
+              "y": 62.0
+            },
+            {
+              "x": -7.452,
+              "y": 62.0
+            },
+            {
+              "x": -7.452,
+              "y": 69.0
+            }
+          ],
+          "z": -1.7500000000000002
+        },
+        {
           "at": {
             "x": -3.75,
             "y": 65.5
           },
-          "z": -4.25,
+          "diameter": 2.2,
+          "height": 12.45,
+          "id": "bore:closure:outline-0:3",
+          "kind": "round-seat",
+          "z": -4.25
+        },
+        {
+          "at": {
+            "x": -3.75,
+            "y": 65.5
+          },
+          "diameter": 4.0,
           "height": 1.0,
-          "diameter": 4.0
-        }
-      ],
-      "openings": [
-        {
-          "points": [
-            {
-              "x": 43.3,
-              "y": 0.6
-            },
-            {
-              "x": 56.7,
-              "y": 0.6
-            },
-            {
-              "x": 56.7,
-              "y": -5.45
-            },
-            {
-              "x": 43.3,
-              "y": -5.45
-            }
-          ],
-          "z": 3.3,
-          "height": 4.8999999999999995
-        },
-        {
-          "points": [
-            {
-              "x": 56.70000000000002,
-              "y": 69.4
-            },
-            {
-              "x": 43.30000000000001,
-              "y": 69.4
-            },
-            {
-              "x": 43.30000000000001,
-              "y": 75.45
-            },
-            {
-              "x": 56.70000000000002,
-              "y": 75.45
-            }
-          ],
-          "z": 3.3,
-          "height": 4.8999999999999995
-        },
-        {
-          "points": [
-            {
-              "x": 99.4,
-              "y": 28.300000000000008
-            },
-            {
-              "x": 99.4,
-              "y": 41.70000000000001
-            },
-            {
-              "x": 105.45,
-              "y": 41.70000000000001
-            },
-            {
-              "x": 105.45,
-              "y": 28.300000000000008
-            }
-          ],
-          "z": 3.3,
-          "height": 4.8999999999999995
-        },
-        {
-          "points": [
-            {
-              "x": 0.6,
-              "y": 41.700000000000024
-            },
-            {
-              "x": 0.6,
-              "y": 28.300000000000022
-            },
-            {
-              "x": -5.45,
-              "y": 28.300000000000022
-            },
-            {
-              "x": -5.45,
-              "y": 41.700000000000024
-            }
-          ],
-          "z": 3.3,
-          "height": 4.8999999999999995
+          "id": "head:closure:outline-0:3",
+          "kind": "round-seat",
+          "z": -4.25
         }
       ],
       "id": "bottom",
-      "name": "bottom",
-      "boardId": "board",
       "kind": "tray",
+      "name": "bottom",
+      "openings": [
+        {
+          "height": 4.8999999999999995,
+          "points": [
+            {
+              "x": 43.3,
+              "y": 0.6
+            },
+            {
+              "x": 56.7,
+              "y": 0.6
+            },
+            {
+              "x": 56.7,
+              "y": -5.45
+            },
+            {
+              "x": 43.3,
+              "y": -5.45
+            }
+          ],
+          "z": 3.3
+        },
+        {
+          "height": 4.8999999999999995,
+          "points": [
+            {
+              "x": 56.70000000000002,
+              "y": 69.4
+            },
+            {
+              "x": 43.30000000000001,
+              "y": 69.4
+            },
+            {
+              "x": 43.30000000000001,
+              "y": 75.45
+            },
+            {
+              "x": 56.70000000000002,
+              "y": 75.45
+            }
+          ],
+          "z": 3.3
+        },
+        {
+          "height": 4.8999999999999995,
+          "points": [
+            {
+              "x": 99.4,
+              "y": 28.300000000000008
+            },
+            {
+              "x": 99.4,
+              "y": 41.70000000000001
+            },
+            {
+              "x": 105.45,
+              "y": 41.70000000000001
+            },
+            {
+              "x": 105.45,
+              "y": 28.300000000000008
+            }
+          ],
+          "z": 3.3
+        },
+        {
+          "height": 4.8999999999999995,
+          "points": [
+            {
+              "x": 0.6,
+              "y": 41.700000000000024
+            },
+            {
+              "x": 0.6,
+              "y": 28.300000000000022
+            },
+            {
+              "x": -5.45,
+              "y": 28.300000000000022
+            },
+            {
+              "x": -5.45,
+              "y": 41.700000000000024
+            }
+          ],
+          "z": 3.3
+        }
+      ],
+      "role": "bottom-case",
       "thickness": 2.5,
-      "clearance": 0.0,
-      "z": -4.25,
       "wallHeight": 9.95,
-      "wallThickness": 4.0
+      "wallThickness": 4.0,
+      "z": -4.25
     },
     "regions": [
       {
-        "outer": [
-          {
-            "x": -7.502,
-            "y": 77.502
-          },
-          {
-            "x": -7.502,
-            "y": -7.502
-          },
-          {
-            "x": 107.502,
-            "y": -7.502
-          },
-          {
-            "x": 107.502,
-            "y": 77.502
-          }
-        ],
-        "holes": [],
         "cavities": [
           [
             {
@@ -427,720 +407,36 @@
           ]
         ],
         "gaskets": [],
-        "mounts": []
+        "holes": [],
+        "mounts": [],
+        "outer": [
+          {
+            "x": -7.502,
+            "y": 77.502
+          },
+          {
+            "x": -7.502,
+            "y": -7.502
+          },
+          {
+            "x": 107.502,
+            "y": -7.502
+          },
+          {
+            "x": 107.502,
+            "y": 77.502
+          }
+        ]
       }
-    ]
+    ],
+    "revision": 1
   },
+  "baselineSource": "core/tests/fixtures/internal-gasket-v1/rectangle.json",
   "cases": [
     {
-      "prototypeId": "cone-wall",
-      "request": {
-        "kind": "resolve-mechanical",
-        "id": "reachability-cone-wall",
-        "document": {
-          "mechanical": {
-            "internalGasket": {
-              "version": "internal-v1",
-              "minimumWall": 2.0,
-              "supportClearance": 0.2,
-              "tolerance": 0.05,
-              "supportCount": 4,
-              "autoCount": false,
-              "hardware": {
-                "drive": "hex",
-                "installation": "heat-set",
-                "threadDiameter": 2.0,
-                "pitch": 0.4,
-                "insertLength": 4.0,
-                "threadStart": 0.2,
-                "tipAllowance": 0.1,
-                "seatLeadDepth": 0.25,
-                "seatLeadDiameter": 3.4,
-                "bearingThickness": 1.5,
-                "lengthDatum": "overall",
-                "headProfile": "countersunk",
-                "id": "custom-test",
-                "thread": "M2 × 0.4",
-                "screwLengths": [
-                  8.0,
-                  10.0,
-                  12.0,
-                  14.0,
-                  15.0,
-                  16.0
-                ],
-                "headDiameter": 4.0,
-                "headHeight": 1.0,
-                "holeDiameter": 2.2,
-                "insertDiameter": 3.6,
-                "seatDiameter": 3.2,
-                "seatDepth": 4.5,
-                "engagement": 3.0,
-                "bottomingClearance": 0.5,
-                "roof": 1.5,
-                "surround": 1.5
-              }
-            },
-            "gasketLayout": {
-              "autoSize": false,
-              "length": 12.0,
-              "width": 4.0,
-              "thickness": 2.0,
-              "compression": 0.15,
-              "supports": []
-            },
-            "gasketTravel": 0.1,
-            "boardId": "board",
-            "integratedPlateFrame": false,
-            "mounts": [],
-            "method": "printed",
-            "mount": "gasket",
-            "plateThickness": 1.5,
-            "plateFoamThickness": 0.0,
-            "pcbThickness": 1.6,
-            "bottomFoamThickness": 0.0,
-            "batteryHeight": 0.0,
-            "bottomThickness": 2.0,
-            "plateToPcb": 5.0,
-            "wallThickness": 4.0,
-            "clearance": 0.2,
-            "profiles": []
-          },
-          "format": "boardstudio/v2",
-          "formatVersion": 8,
-          "id": "untitled",
-          "name": "Untitled",
-          "revision": 1,
-          "parameters": {},
-          "definitions": [],
-          "parts": [],
-          "matrices": [],
-          "nets": [],
-          "outline": [],
-          "boards": [
-            {
-              "id": "board",
-              "name": "Board",
-              "outlineIds": [],
-              "partIds": [],
-              "netIds": [],
-              "thickness": 1.6
-            }
-          ],
-          "caseBodies": [],
-          "materials": [],
-          "assets": [],
-          "scripts": [],
-          "constraints": []
-        },
-        "contours": [
-          {
-            "hole": false,
-            "points": [
-              {
-                "x": 0,
-                "y": 0
-              },
-              {
-                "x": 100,
-                "y": 0
-              },
-              {
-                "x": 100,
-                "y": 70
-              },
-              {
-                "x": 0,
-                "y": 70
-              }
-            ]
-          }
-        ]
-      },
-      "preparedBody": {
-        "revision": 1,
-        "body": {
-          "features": [
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:0",
-              "points": [
-                {
-                  "x": 43.5,
-                  "y": -0.25
-                },
-                {
-                  "x": 56.5,
-                  "y": -0.25
-                },
-                {
-                  "x": 56.5,
-                  "y": -7.452
-                },
-                {
-                  "x": 43.5,
-                  "y": -7.452
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:1",
-              "points": [
-                {
-                  "x": 56.500000000000014,
-                  "y": 70.25
-                },
-                {
-                  "x": 43.500000000000014,
-                  "y": 70.25
-                },
-                {
-                  "x": 43.500000000000014,
-                  "y": 77.452
-                },
-                {
-                  "x": 56.500000000000014,
-                  "y": 77.452
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:2",
-              "points": [
-                {
-                  "x": 100.25,
-                  "y": 28.500000000000007
-                },
-                {
-                  "x": 100.25,
-                  "y": 41.50000000000001
-                },
-                {
-                  "x": 107.452,
-                  "y": 41.50000000000001
-                },
-                {
-                  "x": 107.452,
-                  "y": 28.500000000000007
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:3",
-              "points": [
-                {
-                  "x": -0.25,
-                  "y": 41.50000000000002
-                },
-                {
-                  "x": -0.25,
-                  "y": 28.50000000000002
-                },
-                {
-                  "x": -7.452,
-                  "y": 28.50000000000002
-                },
-                {
-                  "x": -7.452,
-                  "y": 41.50000000000002
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:0",
-              "points": [
-                {
-                  "x": -0.25,
-                  "y": 8.0
-                },
-                {
-                  "x": -0.25,
-                  "y": 1.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 1.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 8.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:0",
-              "at": {
-                "x": -3.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "conical-seat",
-              "id": "head:closure:outline-0:0",
-              "at": {
-                "x": -3.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0,
-              "endDiameter": 2.2
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:1",
-              "points": [
-                {
-                  "x": 100.25,
-                  "y": 1.0
-                },
-                {
-                  "x": 100.25,
-                  "y": 8.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 8.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 1.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:1",
-              "at": {
-                "x": 103.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "conical-seat",
-              "id": "head:closure:outline-0:1",
-              "at": {
-                "x": 103.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0,
-              "endDiameter": 2.2
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:2",
-              "points": [
-                {
-                  "x": 100.25,
-                  "y": 62.0
-                },
-                {
-                  "x": 100.25,
-                  "y": 69.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 69.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 62.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:2",
-              "at": {
-                "x": 103.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "conical-seat",
-              "id": "head:closure:outline-0:2",
-              "at": {
-                "x": 103.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0,
-              "endDiameter": 2.2
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:3",
-              "points": [
-                {
-                  "x": -0.25,
-                  "y": 69.0
-                },
-                {
-                  "x": -0.25,
-                  "y": 62.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 62.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 69.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:3",
-              "at": {
-                "x": -3.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "conical-seat",
-              "id": "head:closure:outline-0:3",
-              "at": {
-                "x": -3.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0,
-              "endDiameter": 2.2
-            }
-          ],
-          "openings": [
-            {
-              "points": [
-                {
-                  "x": 43.3,
-                  "y": 0.6
-                },
-                {
-                  "x": 56.7,
-                  "y": 0.6
-                },
-                {
-                  "x": 56.7,
-                  "y": -5.45
-                },
-                {
-                  "x": 43.3,
-                  "y": -5.45
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            },
-            {
-              "points": [
-                {
-                  "x": 56.70000000000002,
-                  "y": 69.4
-                },
-                {
-                  "x": 43.30000000000001,
-                  "y": 69.4
-                },
-                {
-                  "x": 43.30000000000001,
-                  "y": 75.45
-                },
-                {
-                  "x": 56.70000000000002,
-                  "y": 75.45
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            },
-            {
-              "points": [
-                {
-                  "x": 99.4,
-                  "y": 28.300000000000008
-                },
-                {
-                  "x": 99.4,
-                  "y": 41.70000000000001
-                },
-                {
-                  "x": 105.45,
-                  "y": 41.70000000000001
-                },
-                {
-                  "x": 105.45,
-                  "y": 28.300000000000008
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            },
-            {
-              "points": [
-                {
-                  "x": 0.6,
-                  "y": 41.700000000000024
-                },
-                {
-                  "x": 0.6,
-                  "y": 28.300000000000022
-                },
-                {
-                  "x": -5.45,
-                  "y": 28.300000000000022
-                },
-                {
-                  "x": -5.45,
-                  "y": 41.700000000000024
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            }
-          ],
-          "id": "bottom",
-          "name": "bottom",
-          "boardId": "board",
-          "kind": "tray",
-          "thickness": 2.5,
-          "clearance": 0.0,
-          "z": -4.25,
-          "wallHeight": 9.95,
-          "wallThickness": 4.0
-        },
-        "regions": [
-          {
-            "outer": [
-              {
-                "x": -7.502,
-                "y": 77.502
-              },
-              {
-                "x": -7.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": 77.502
-              }
-            ],
-            "holes": [],
-            "cavities": [
-              [
-                {
-                  "x": -3.502,
-                  "y": 73.502
-                },
-                {
-                  "x": -3.502,
-                  "y": -3.502
-                },
-                {
-                  "x": 103.502,
-                  "y": -3.502
-                },
-                {
-                  "x": 103.502,
-                  "y": 73.502
-                }
-              ]
-            ],
-            "gaskets": [],
-            "mounts": []
-          }
-        ]
-      },
-      "expectedBackend": {
-        "state": "supported",
-        "solidCount": 1,
-        "shellCount": 1,
-        "cylindricalFaces": 4,
-        "conicalFaces": 4
-      },
       "blockedWallAxisAttempt": {
+        "expectedReason": "no longer fits its fixed position",
         "request": {
-          "kind": "resolve-mechanical",
-          "id": "reachability-cone-axis-on-wall",
-          "document": {
-            "mechanical": {
-              "internalGasket": {
-                "version": "internal-v1",
-                "minimumWall": 2.0,
-                "supportClearance": 0.2,
-                "tolerance": 0.05,
-                "supportCount": 4,
-                "autoCount": false,
-                "hardware": {
-                  "drive": "hex",
-                  "installation": "heat-set",
-                  "threadDiameter": 2.0,
-                  "pitch": 0.4,
-                  "insertLength": 4.0,
-                  "threadStart": 0.2,
-                  "tipAllowance": 0.1,
-                  "seatLeadDepth": 0.25,
-                  "seatLeadDiameter": 3.4,
-                  "bearingThickness": 1.5,
-                  "lengthDatum": "overall",
-                  "headProfile": "countersunk",
-                  "id": "custom-test",
-                  "thread": "M2 × 0.4",
-                  "screwLengths": [
-                    8.0,
-                    10.0,
-                    12.0,
-                    14.0,
-                    15.0,
-                    16.0
-                  ],
-                  "headDiameter": 4.0,
-                  "headHeight": 1.0,
-                  "holeDiameter": 2.2,
-                  "insertDiameter": 3.6,
-                  "seatDiameter": 3.2,
-                  "seatDepth": 4.5,
-                  "engagement": 3.0,
-                  "bottomingClearance": 0.5,
-                  "roof": 1.5,
-                  "surround": 1.5
-                }
-              },
-              "gasketLayout": {
-                "autoSize": false,
-                "length": 12.0,
-                "width": 4.0,
-                "thickness": 2.0,
-                "compression": 0.15,
-                "supports": []
-              },
-              "gasketTravel": 0.1,
-              "boardId": "board",
-              "integratedPlateFrame": false,
-              "mounts": [],
-              "method": "printed",
-              "mount": "gasket",
-              "plateThickness": 1.5,
-              "plateFoamThickness": 0.0,
-              "pcbThickness": 1.6,
-              "bottomFoamThickness": 0.0,
-              "batteryHeight": 0.0,
-              "bottomThickness": 2.0,
-              "plateToPcb": 5.0,
-              "wallThickness": 4.0,
-              "clearance": 0.2,
-              "profiles": [],
-              "closureMounts": [
-                {
-                  "id": "closure:outline-0:0",
-                  "at": {
-                    "x": -7.502,
-                    "y": 4.5
-                  },
-                  "kind": "hole",
-                  "holeDiameter": 2.2,
-                  "bossDiameter": 7.0
-                },
-                {
-                  "id": "closure:outline-0:1",
-                  "at": {
-                    "x": 103.75,
-                    "y": 4.5
-                  },
-                  "kind": "hole",
-                  "holeDiameter": 2.2,
-                  "bossDiameter": 7.0
-                },
-                {
-                  "id": "closure:outline-0:2",
-                  "at": {
-                    "x": 103.75,
-                    "y": 65.5
-                  },
-                  "kind": "hole",
-                  "holeDiameter": 2.2,
-                  "bossDiameter": 7.0
-                },
-                {
-                  "id": "closure:outline-0:3",
-                  "at": {
-                    "x": -3.75,
-                    "y": 65.5
-                  },
-                  "kind": "hole",
-                  "holeDiameter": 2.2,
-                  "bossDiameter": 7.0
-                }
-              ]
-            },
-            "format": "boardstudio/v2",
-            "formatVersion": 8,
-            "id": "untitled",
-            "name": "Untitled",
-            "revision": 1,
-            "parameters": {},
-            "definitions": [],
-            "parts": [],
-            "matrices": [],
-            "nets": [],
-            "outline": [],
-            "boards": [
-              {
-                "id": "board",
-                "name": "Board",
-                "outlineIds": [],
-                "partIds": [],
-                "netIds": [],
-                "thickness": 1.6
-              }
-            ],
-            "caseBodies": [],
-            "materials": [],
-            "assets": [],
-            "scripts": [],
-            "constraints": []
-          },
           "contours": [
             {
               "hole": false,
@@ -1163,112 +459,603 @@
                 }
               ]
             }
-          ]
-        },
-        "expectedReason": "no longer fits its fixed position"
-      }
-    },
-    {
-      "prototypeId": "sealed-round-seat",
-      "request": {
-        "kind": "resolve-mechanical",
-        "id": "reachability-sealed-round-seat",
-        "document": {
-          "mechanical": {
-            "internalGasket": {
-              "version": "internal-v1",
-              "minimumWall": 2.0,
-              "supportClearance": 0.2,
-              "tolerance": 0.05,
-              "supportCount": 4,
-              "autoCount": false,
-              "hardware": {
-                "drive": "hex",
-                "installation": "heat-set",
-                "threadDiameter": 2.0,
-                "pitch": 0.4,
-                "insertLength": 4.0,
-                "threadStart": 0.2,
-                "tipAllowance": 0.1,
-                "seatLeadDepth": 0.25,
-                "seatLeadDiameter": 3.4,
-                "bearingThickness": 1.5,
-                "lengthDatum": "under-head",
-                "headProfile": "flat",
-                "id": "custom-test",
-                "thread": "M2 × 0.4",
-                "screwLengths": [
-                  8.0,
-                  10.0,
-                  12.0,
-                  14.0,
-                  15.0,
-                  16.0
-                ],
-                "headDiameter": 4.0,
-                "headHeight": 1.0,
-                "holeDiameter": 2.2,
-                "insertDiameter": 3.6,
-                "seatDiameter": 3.2,
-                "seatDepth": 5.0,
-                "engagement": 3.0,
-                "bottomingClearance": 0.5,
-                "roof": 1.5,
-                "surround": 1.5
+          ],
+          "document": {
+            "assets": [],
+            "boards": [
+              {
+                "id": "board",
+                "name": "Board",
+                "netIds": [],
+                "outlineIds": [],
+                "partIds": [],
+                "thickness": 1.6
               }
+            ],
+            "constraints": [],
+            "definitions": [],
+            "format": "boardstudio/v2",
+            "formatVersion": 9,
+            "id": "untitled",
+            "materials": [],
+            "matrices": [],
+            "mechanical": {
+              "batteryHeight": 0.0,
+              "boardId": "board",
+              "bottomFoamThickness": 0.0,
+              "bottomThickness": 2.0,
+              "clearance": 0.2,
+              "closureMounts": [
+                {
+                  "at": {
+                    "x": -7.502,
+                    "y": 4.5
+                  },
+                  "bossDiameter": 7.0,
+                  "holeDiameter": 2.2,
+                  "id": "closure:outline-0:0",
+                  "kind": "hole"
+                },
+                {
+                  "at": {
+                    "x": 103.75,
+                    "y": 4.5
+                  },
+                  "bossDiameter": 7.0,
+                  "holeDiameter": 2.2,
+                  "id": "closure:outline-0:1",
+                  "kind": "hole"
+                },
+                {
+                  "at": {
+                    "x": 103.75,
+                    "y": 65.5
+                  },
+                  "bossDiameter": 7.0,
+                  "holeDiameter": 2.2,
+                  "id": "closure:outline-0:2",
+                  "kind": "hole"
+                },
+                {
+                  "at": {
+                    "x": -3.75,
+                    "y": 65.5
+                  },
+                  "bossDiameter": 7.0,
+                  "holeDiameter": 2.2,
+                  "id": "closure:outline-0:3",
+                  "kind": "hole"
+                }
+              ],
+              "gasketLayout": {
+                "autoSize": false,
+                "compression": 0.15,
+                "length": 12.0,
+                "supports": [],
+                "thickness": 2.0,
+                "width": 4.0
+              },
+              "gasketTravel": 0.1,
+              "integratedPlateFrame": false,
+              "internalGasket": {
+                "autoCount": false,
+                "hardware": {
+                  "bearingThickness": 1.5,
+                  "bottomingClearance": 0.5,
+                  "drive": "hex",
+                  "engagement": 3.0,
+                  "headDiameter": 4.0,
+                  "headHeight": 1.0,
+                  "headProfile": "countersunk",
+                  "holeDiameter": 2.2,
+                  "id": "custom-test",
+                  "insertDiameter": 3.6,
+                  "insertLength": 4.0,
+                  "installation": "heat-set",
+                  "lengthDatum": "overall",
+                  "pitch": 0.4,
+                  "roof": 1.5,
+                  "screwLengths": [
+                    8.0,
+                    10.0,
+                    12.0,
+                    14.0,
+                    15.0,
+                    16.0
+                  ],
+                  "seatDepth": 4.5,
+                  "seatDiameter": 3.2,
+                  "seatLeadDepth": 0.25,
+                  "seatLeadDiameter": 3.4,
+                  "surround": 1.5,
+                  "thread": "M2 × 0.4",
+                  "threadDiameter": 2.0,
+                  "threadStart": 0.2,
+                  "tipAllowance": 0.1
+                },
+                "minimumWall": 2.0,
+                "supportClearance": 0.2,
+                "supportCount": 4,
+                "tolerance": 0.05,
+                "version": "internal-v1"
+              },
+              "method": "printed",
+              "mount": "gasket",
+              "mounts": [],
+              "pcbThickness": 1.6,
+              "plateFoamThickness": 0.0,
+              "plateThickness": 1.5,
+              "plateToPcb": 5.0,
+              "profiles": [],
+              "wallThickness": 4.0
             },
-            "gasketLayout": {
-              "autoSize": false,
-              "length": 12.0,
-              "width": 4.0,
-              "thickness": 2.0,
-              "compression": 0.15,
-              "supports": []
-            },
-            "gasketTravel": 0.1,
-            "boardId": "board",
-            "integratedPlateFrame": false,
-            "mounts": [],
-            "method": "printed",
-            "mount": "gasket",
-            "plateThickness": 1.5,
-            "plateFoamThickness": 0.0,
-            "pcbThickness": 1.6,
-            "bottomFoamThickness": 0.0,
-            "batteryHeight": 0.0,
-            "bottomThickness": 2.0,
-            "plateToPcb": 5.0,
-            "wallThickness": 4.0,
-            "clearance": 0.2,
-            "profiles": []
+            "name": "Untitled",
+            "nets": [],
+            "outline": [],
+            "parameters": {},
+            "parts": [],
+            "revision": 1,
+            "scripts": []
           },
-          "format": "boardstudio/v2",
-          "formatVersion": 8,
-          "id": "untitled",
-          "name": "Untitled",
-          "revision": 1,
-          "parameters": {},
-          "definitions": [],
-          "parts": [],
-          "matrices": [],
-          "nets": [],
-          "outline": [],
-          "boards": [
+          "id": "reachability-cone-axis-on-wall",
+          "kind": "resolve-mechanical"
+        }
+      },
+      "expectedBackend": {
+        "conicalFaces": 4,
+        "cylindricalFaces": 4,
+        "shellCount": 1,
+        "solidCount": 1,
+        "state": "supported"
+      },
+      "preparedBody": {
+        "body": {
+          "boardId": "board",
+          "clearance": 0.0,
+          "featureSemantics": {
+            "head:closure:outline-0:0": "countersink",
+            "head:closure:outline-0:1": "countersink",
+            "head:closure:outline-0:2": "countersink",
+            "head:closure:outline-0:3": "countersink",
+            "opening:0": "gasket-seat",
+            "opening:1": "gasket-seat",
+            "opening:2": "gasket-seat",
+            "opening:3": "gasket-seat"
+          },
+          "features": [
             {
-              "id": "board",
-              "name": "Board",
-              "outlineIds": [],
-              "partIds": [],
-              "netIds": [],
-              "thickness": 1.6
+              "height": 5.05,
+              "id": "tower:outline-0:0",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 43.5,
+                  "y": -0.25
+                },
+                {
+                  "x": 56.5,
+                  "y": -0.25
+                },
+                {
+                  "x": 56.5,
+                  "y": -7.452
+                },
+                {
+                  "x": 43.5,
+                  "y": -7.452
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 5.05,
+              "id": "tower:outline-0:1",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 56.500000000000014,
+                  "y": 70.25
+                },
+                {
+                  "x": 43.500000000000014,
+                  "y": 70.25
+                },
+                {
+                  "x": 43.500000000000014,
+                  "y": 77.452
+                },
+                {
+                  "x": 56.500000000000014,
+                  "y": 77.452
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 5.05,
+              "id": "tower:outline-0:2",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 100.25,
+                  "y": 28.500000000000007
+                },
+                {
+                  "x": 100.25,
+                  "y": 41.50000000000001
+                },
+                {
+                  "x": 107.452,
+                  "y": 41.50000000000001
+                },
+                {
+                  "x": 107.452,
+                  "y": 28.500000000000007
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 5.05,
+              "id": "tower:outline-0:3",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": -0.25,
+                  "y": 41.50000000000002
+                },
+                {
+                  "x": -0.25,
+                  "y": 28.50000000000002
+                },
+                {
+                  "x": -7.452,
+                  "y": 28.50000000000002
+                },
+                {
+                  "x": -7.452,
+                  "y": 41.50000000000002
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:0",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": -0.25,
+                  "y": 8.0
+                },
+                {
+                  "x": -0.25,
+                  "y": 1.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 1.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 8.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 4.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:0",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 4.5
+              },
+              "diameter": 4.0,
+              "endDiameter": 2.2,
+              "height": 1.0,
+              "id": "head:closure:outline-0:0",
+              "kind": "conical-seat",
+              "z": -4.25
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:1",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 100.25,
+                  "y": 1.0
+                },
+                {
+                  "x": 100.25,
+                  "y": 8.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 8.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 1.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 4.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:1",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 4.5
+              },
+              "diameter": 4.0,
+              "endDiameter": 2.2,
+              "height": 1.0,
+              "id": "head:closure:outline-0:1",
+              "kind": "conical-seat",
+              "z": -4.25
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:2",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 100.25,
+                  "y": 62.0
+                },
+                {
+                  "x": 100.25,
+                  "y": 69.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 69.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 62.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 65.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:2",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 65.5
+              },
+              "diameter": 4.0,
+              "endDiameter": 2.2,
+              "height": 1.0,
+              "id": "head:closure:outline-0:2",
+              "kind": "conical-seat",
+              "z": -4.25
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:3",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": -0.25,
+                  "y": 69.0
+                },
+                {
+                  "x": -0.25,
+                  "y": 62.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 62.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 69.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 65.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:3",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 65.5
+              },
+              "diameter": 4.0,
+              "endDiameter": 2.2,
+              "height": 1.0,
+              "id": "head:closure:outline-0:3",
+              "kind": "conical-seat",
+              "z": -4.25
             }
           ],
-          "caseBodies": [],
-          "materials": [],
-          "assets": [],
-          "scripts": [],
-          "constraints": []
+          "id": "bottom",
+          "kind": "tray",
+          "name": "bottom",
+          "openings": [
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 43.3,
+                  "y": 0.6
+                },
+                {
+                  "x": 56.7,
+                  "y": 0.6
+                },
+                {
+                  "x": 56.7,
+                  "y": -5.45
+                },
+                {
+                  "x": 43.3,
+                  "y": -5.45
+                }
+              ],
+              "z": 3.3
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 56.70000000000002,
+                  "y": 69.4
+                },
+                {
+                  "x": 43.30000000000001,
+                  "y": 69.4
+                },
+                {
+                  "x": 43.30000000000001,
+                  "y": 75.45
+                },
+                {
+                  "x": 56.70000000000002,
+                  "y": 75.45
+                }
+              ],
+              "z": 3.3
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 99.4,
+                  "y": 28.300000000000008
+                },
+                {
+                  "x": 99.4,
+                  "y": 41.70000000000001
+                },
+                {
+                  "x": 105.45,
+                  "y": 41.70000000000001
+                },
+                {
+                  "x": 105.45,
+                  "y": 28.300000000000008
+                }
+              ],
+              "z": 3.3
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 0.6,
+                  "y": 41.700000000000024
+                },
+                {
+                  "x": 0.6,
+                  "y": 28.300000000000022
+                },
+                {
+                  "x": -5.45,
+                  "y": 28.300000000000022
+                },
+                {
+                  "x": -5.45,
+                  "y": 41.700000000000024
+                }
+              ],
+              "z": 3.3
+            }
+          ],
+          "role": "bottom-case",
+          "thickness": 2.5,
+          "wallHeight": 9.95,
+          "wallThickness": 4.0,
+          "z": -4.25
         },
+        "regions": [
+          {
+            "cavities": [
+              [
+                {
+                  "x": -3.502,
+                  "y": 73.502
+                },
+                {
+                  "x": -3.502,
+                  "y": -3.502
+                },
+                {
+                  "x": 103.502,
+                  "y": -3.502
+                },
+                {
+                  "x": 103.502,
+                  "y": 73.502
+                }
+              ]
+            ],
+            "gaskets": [],
+            "holes": [],
+            "mounts": [],
+            "outer": [
+              {
+                "x": -7.502,
+                "y": 77.502
+              },
+              {
+                "x": -7.502,
+                "y": -7.502
+              },
+              {
+                "x": 107.502,
+                "y": -7.502
+              },
+              {
+                "x": 107.502,
+                "y": 77.502
+              }
+            ]
+          }
+        ],
+        "revision": 1
+      },
+      "prototypeId": "cone-wall",
+      "request": {
         "contours": [
           {
             "hole": false,
@@ -1291,133 +1078,233 @@
               }
             ]
           }
-        ]
-      },
-      "preparedBody": {
-        "revision": 1,
-        "body": {
-          "features": [
+        ],
+        "document": {
+          "assets": [],
+          "boards": [
             {
-              "kind": "round-seat",
-              "id": "insert:closure:outline-0:0",
-              "at": {
-                "x": -3.75,
-                "y": 4.5
-              },
-              "z": 8.2,
-              "height": 5.0,
-              "diameter": 3.2
-            },
-            {
-              "kind": "conical-seat",
-              "id": "insert-lead:closure:outline-0:0",
-              "at": {
-                "x": -3.75,
-                "y": 4.5
-              },
-              "z": 8.2,
-              "height": 0.25,
-              "diameter": 3.4,
-              "endDiameter": 3.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "insert:closure:outline-0:1",
-              "at": {
-                "x": 103.75,
-                "y": 4.5
-              },
-              "z": 8.2,
-              "height": 5.0,
-              "diameter": 3.2
-            },
-            {
-              "kind": "conical-seat",
-              "id": "insert-lead:closure:outline-0:1",
-              "at": {
-                "x": 103.75,
-                "y": 4.5
-              },
-              "z": 8.2,
-              "height": 0.25,
-              "diameter": 3.4,
-              "endDiameter": 3.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "insert:closure:outline-0:2",
-              "at": {
-                "x": 103.75,
-                "y": 65.5
-              },
-              "z": 8.2,
-              "height": 5.0,
-              "diameter": 3.2
-            },
-            {
-              "kind": "conical-seat",
-              "id": "insert-lead:closure:outline-0:2",
-              "at": {
-                "x": 103.75,
-                "y": 65.5
-              },
-              "z": 8.2,
-              "height": 0.25,
-              "diameter": 3.4,
-              "endDiameter": 3.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "insert:closure:outline-0:3",
-              "at": {
-                "x": -3.75,
-                "y": 65.5
-              },
-              "z": 8.2,
-              "height": 5.0,
-              "diameter": 3.2
-            },
-            {
-              "kind": "conical-seat",
-              "id": "insert-lead:closure:outline-0:3",
-              "at": {
-                "x": -3.75,
-                "y": 65.5
-              },
-              "z": 8.2,
-              "height": 0.25,
-              "diameter": 3.4,
-              "endDiameter": 3.2
+              "id": "board",
+              "name": "Board",
+              "netIds": [],
+              "outlineIds": [],
+              "partIds": [],
+              "thickness": 1.6
             }
           ],
-          "id": "retainer",
-          "name": "Top case",
+          "constraints": [],
+          "definitions": [],
+          "format": "boardstudio/v2",
+          "formatVersion": 9,
+          "id": "untitled",
+          "materials": [],
+          "matrices": [],
+          "mechanical": {
+            "batteryHeight": 0.0,
+            "boardId": "board",
+            "bottomFoamThickness": 0.0,
+            "bottomThickness": 2.0,
+            "clearance": 0.2,
+            "gasketLayout": {
+              "autoSize": false,
+              "compression": 0.15,
+              "length": 12.0,
+              "supports": [],
+              "thickness": 2.0,
+              "width": 4.0
+            },
+            "gasketTravel": 0.1,
+            "integratedPlateFrame": false,
+            "internalGasket": {
+              "autoCount": false,
+              "hardware": {
+                "bearingThickness": 1.5,
+                "bottomingClearance": 0.5,
+                "drive": "hex",
+                "engagement": 3.0,
+                "headDiameter": 4.0,
+                "headHeight": 1.0,
+                "headProfile": "countersunk",
+                "holeDiameter": 2.2,
+                "id": "custom-test",
+                "insertDiameter": 3.6,
+                "insertLength": 4.0,
+                "installation": "heat-set",
+                "lengthDatum": "overall",
+                "pitch": 0.4,
+                "roof": 1.5,
+                "screwLengths": [
+                  8.0,
+                  10.0,
+                  12.0,
+                  14.0,
+                  15.0,
+                  16.0
+                ],
+                "seatDepth": 4.5,
+                "seatDiameter": 3.2,
+                "seatLeadDepth": 0.25,
+                "seatLeadDiameter": 3.4,
+                "surround": 1.5,
+                "thread": "M2 × 0.4",
+                "threadDiameter": 2.0,
+                "threadStart": 0.2,
+                "tipAllowance": 0.1
+              },
+              "minimumWall": 2.0,
+              "supportClearance": 0.2,
+              "supportCount": 4,
+              "tolerance": 0.05,
+              "version": "internal-v1"
+            },
+            "method": "printed",
+            "mount": "gasket",
+            "mounts": [],
+            "pcbThickness": 1.6,
+            "plateFoamThickness": 0.0,
+            "plateThickness": 1.5,
+            "plateToPcb": 5.0,
+            "profiles": [],
+            "wallThickness": 4.0
+          },
+          "name": "Untitled",
+          "nets": [],
+          "outline": [],
+          "parameters": {},
+          "parts": [],
+          "revision": 1,
+          "scripts": []
+        },
+        "id": "reachability-cone-wall",
+        "kind": "resolve-mechanical"
+      }
+    },
+    {
+      "expectedBackend": {
+        "conicalFaces": 4,
+        "cylindricalFaces": 4,
+        "shellCount": 1,
+        "solidCount": 1,
+        "state": "supported"
+      },
+      "preparedBody": {
+        "body": {
           "boardId": "board",
-          "kind": "plate",
-          "thickness": 6.5,
           "clearance": 0.0,
+          "featureSemantics": {
+            "insert-lead:closure:outline-0:0": "heat-set-insert-lead",
+            "insert-lead:closure:outline-0:1": "heat-set-insert-lead",
+            "insert-lead:closure:outline-0:2": "heat-set-insert-lead",
+            "insert-lead:closure:outline-0:3": "heat-set-insert-lead",
+            "insert:closure:outline-0:0": "heat-set-insert",
+            "insert:closure:outline-0:1": "heat-set-insert",
+            "insert:closure:outline-0:2": "heat-set-insert",
+            "insert:closure:outline-0:3": "heat-set-insert"
+          },
+          "features": [
+            {
+              "at": {
+                "x": -3.75,
+                "y": 4.5
+              },
+              "diameter": 3.2,
+              "height": 5.0,
+              "id": "insert:closure:outline-0:0",
+              "kind": "round-seat",
+              "z": 8.2
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 4.5
+              },
+              "diameter": 3.4,
+              "endDiameter": 3.2,
+              "height": 0.25,
+              "id": "insert-lead:closure:outline-0:0",
+              "kind": "conical-seat",
+              "z": 8.2
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 4.5
+              },
+              "diameter": 3.2,
+              "height": 5.0,
+              "id": "insert:closure:outline-0:1",
+              "kind": "round-seat",
+              "z": 8.2
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 4.5
+              },
+              "diameter": 3.4,
+              "endDiameter": 3.2,
+              "height": 0.25,
+              "id": "insert-lead:closure:outline-0:1",
+              "kind": "conical-seat",
+              "z": 8.2
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 65.5
+              },
+              "diameter": 3.2,
+              "height": 5.0,
+              "id": "insert:closure:outline-0:2",
+              "kind": "round-seat",
+              "z": 8.2
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 65.5
+              },
+              "diameter": 3.4,
+              "endDiameter": 3.2,
+              "height": 0.25,
+              "id": "insert-lead:closure:outline-0:2",
+              "kind": "conical-seat",
+              "z": 8.2
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 65.5
+              },
+              "diameter": 3.2,
+              "height": 5.0,
+              "id": "insert:closure:outline-0:3",
+              "kind": "round-seat",
+              "z": 8.2
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 65.5
+              },
+              "diameter": 3.4,
+              "endDiameter": 3.2,
+              "height": 0.25,
+              "id": "insert-lead:closure:outline-0:3",
+              "kind": "conical-seat",
+              "z": 8.2
+            }
+          ],
+          "id": "top-case",
+          "kind": "plate",
+          "name": "Top case",
+          "role": "top-case",
+          "thickness": 6.5,
           "z": 8.2
         },
         "regions": [
           {
-            "outer": [
-              {
-                "x": -7.502,
-                "y": 77.502
-              },
-              {
-                "x": -7.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": 77.502
-              }
-            ],
+            "cavities": [],
+            "gaskets": [],
             "holes": [
               [
                 {
@@ -1438,49 +1325,107 @@
                 }
               ]
             ],
-            "cavities": [],
-            "gaskets": [],
-            "mounts": []
+            "mounts": [],
+            "outer": [
+              {
+                "x": -7.502,
+                "y": 77.502
+              },
+              {
+                "x": -7.502,
+                "y": -7.502
+              },
+              {
+                "x": 107.502,
+                "y": -7.502
+              },
+              {
+                "x": 107.502,
+                "y": 77.502
+              }
+            ]
           }
-        ]
+        ],
+        "revision": 1
       },
-      "expectedBackend": {
-        "state": "supported",
-        "solidCount": 1,
-        "shellCount": 1,
-        "cylindricalFaces": 4,
-        "conicalFaces": 4
-      }
-    },
-    {
-      "prototypeId": "sealed-opening",
+      "prototypeId": "sealed-round-seat",
       "request": {
-        "kind": "resolve-mechanical",
-        "id": "reachability-sealed-opening",
+        "contours": [
+          {
+            "hole": false,
+            "points": [
+              {
+                "x": 0,
+                "y": 0
+              },
+              {
+                "x": 100,
+                "y": 0
+              },
+              {
+                "x": 100,
+                "y": 70
+              },
+              {
+                "x": 0,
+                "y": 70
+              }
+            ]
+          }
+        ],
         "document": {
+          "assets": [],
+          "boards": [
+            {
+              "id": "board",
+              "name": "Board",
+              "netIds": [],
+              "outlineIds": [],
+              "partIds": [],
+              "thickness": 1.6
+            }
+          ],
+          "constraints": [],
+          "definitions": [],
+          "format": "boardstudio/v2",
+          "formatVersion": 9,
+          "id": "untitled",
+          "materials": [],
+          "matrices": [],
           "mechanical": {
+            "batteryHeight": 0.0,
+            "boardId": "board",
+            "bottomFoamThickness": 0.0,
+            "bottomThickness": 2.0,
+            "clearance": 0.2,
+            "gasketLayout": {
+              "autoSize": false,
+              "compression": 0.15,
+              "length": 12.0,
+              "supports": [],
+              "thickness": 2.0,
+              "width": 4.0
+            },
+            "gasketTravel": 0.1,
+            "integratedPlateFrame": false,
             "internalGasket": {
-              "version": "internal-v1",
-              "minimumWall": 2.0,
-              "supportClearance": 0.2,
-              "tolerance": 0.05,
-              "supportCount": 4,
               "autoCount": false,
               "hardware": {
-                "drive": "hex",
-                "installation": "heat-set",
-                "threadDiameter": 2.0,
-                "pitch": 0.4,
-                "insertLength": 4.0,
-                "threadStart": 0.2,
-                "tipAllowance": 0.1,
-                "seatLeadDepth": 0.25,
-                "seatLeadDiameter": 3.4,
                 "bearingThickness": 1.5,
-                "lengthDatum": "under-head",
+                "bottomingClearance": 0.5,
+                "drive": "hex",
+                "engagement": 3.0,
+                "headDiameter": 4.0,
+                "headHeight": 1.0,
                 "headProfile": "flat",
+                "holeDiameter": 2.2,
                 "id": "custom-test",
-                "thread": "M2 × 0.4",
+                "insertDiameter": 3.6,
+                "insertLength": 4.0,
+                "installation": "heat-set",
+                "lengthDatum": "under-head",
+                "pitch": 0.4,
+                "roof": 1.5,
                 "screwLengths": [
                   8.0,
                   10.0,
@@ -1489,29 +1434,623 @@
                   15.0,
                   16.0
                 ],
-                "headDiameter": 4.0,
-                "headHeight": 1.0,
-                "holeDiameter": 2.2,
-                "insertDiameter": 3.6,
+                "seatDepth": 5.0,
                 "seatDiameter": 3.2,
-                "seatDepth": 4.5,
-                "engagement": 3.0,
-                "bottomingClearance": 0.5,
-                "roof": 1.5,
-                "surround": 1.5
-              }
+                "seatLeadDepth": 0.25,
+                "seatLeadDiameter": 3.4,
+                "surround": 1.5,
+                "thread": "M2 × 0.4",
+                "threadDiameter": 2.0,
+                "threadStart": 0.2,
+                "tipAllowance": 0.1
+              },
+              "minimumWall": 2.0,
+              "supportClearance": 0.2,
+              "supportCount": 4,
+              "tolerance": 0.05,
+              "version": "internal-v1"
             },
+            "method": "printed",
+            "mount": "gasket",
+            "mounts": [],
+            "pcbThickness": 1.6,
+            "plateFoamThickness": 0.0,
+            "plateThickness": 1.5,
+            "plateToPcb": 5.0,
+            "profiles": [],
+            "wallThickness": 4.0
+          },
+          "name": "Untitled",
+          "nets": [],
+          "outline": [],
+          "parameters": {},
+          "parts": [],
+          "revision": 1,
+          "scripts": []
+        },
+        "id": "reachability-sealed-round-seat",
+        "kind": "resolve-mechanical"
+      }
+    },
+    {
+      "expectedBackend": {
+        "featureId": "opening-0",
+        "reason": "disconnected sealed void shell has unsupported ownership",
+        "removedVolumeMm3": 16,
+        "state": "named-refusal"
+      },
+      "preparedBody": {
+        "body": {
+          "boardId": "board",
+          "clearance": 0.0,
+          "featureSemantics": {
+            "head:closure:outline-0:0": "counterbore",
+            "head:closure:outline-0:1": "counterbore",
+            "head:closure:outline-0:2": "counterbore",
+            "head:closure:outline-0:3": "counterbore",
+            "opening:1": "gasket-seat",
+            "opening:2": "gasket-seat",
+            "opening:3": "gasket-seat",
+            "opening:4": "gasket-seat"
+          },
+          "features": [
+            {
+              "height": 5.05,
+              "id": "tower:outline-0:0",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 43.5,
+                  "y": -0.25
+                },
+                {
+                  "x": 56.5,
+                  "y": -0.25
+                },
+                {
+                  "x": 56.5,
+                  "y": -7.452
+                },
+                {
+                  "x": 43.5,
+                  "y": -7.452
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 5.05,
+              "id": "tower:outline-0:1",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 56.500000000000014,
+                  "y": 70.25
+                },
+                {
+                  "x": 43.500000000000014,
+                  "y": 70.25
+                },
+                {
+                  "x": 43.500000000000014,
+                  "y": 77.452
+                },
+                {
+                  "x": 56.500000000000014,
+                  "y": 77.452
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 5.05,
+              "id": "tower:outline-0:2",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 100.25,
+                  "y": 28.500000000000007
+                },
+                {
+                  "x": 100.25,
+                  "y": 41.50000000000001
+                },
+                {
+                  "x": 107.452,
+                  "y": 41.50000000000001
+                },
+                {
+                  "x": 107.452,
+                  "y": 28.500000000000007
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 5.05,
+              "id": "tower:outline-0:3",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": -0.25,
+                  "y": 41.50000000000002
+                },
+                {
+                  "x": -0.25,
+                  "y": 28.50000000000002
+                },
+                {
+                  "x": -7.452,
+                  "y": 28.50000000000002
+                },
+                {
+                  "x": -7.452,
+                  "y": 41.50000000000002
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:0",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": -0.25,
+                  "y": 8.0
+                },
+                {
+                  "x": -0.25,
+                  "y": 1.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 1.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 8.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 4.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:0",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 4.5
+              },
+              "diameter": 4.0,
+              "height": 1.0,
+              "id": "head:closure:outline-0:0",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:1",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 100.25,
+                  "y": 1.0
+                },
+                {
+                  "x": 100.25,
+                  "y": 8.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 8.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 1.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 4.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:1",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 4.5
+              },
+              "diameter": 4.0,
+              "height": 1.0,
+              "id": "head:closure:outline-0:1",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:2",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 100.25,
+                  "y": 62.0
+                },
+                {
+                  "x": 100.25,
+                  "y": 69.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 69.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 62.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 65.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:2",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 65.5
+              },
+              "diameter": 4.0,
+              "height": 1.0,
+              "id": "head:closure:outline-0:2",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:3",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": -0.25,
+                  "y": 69.0
+                },
+                {
+                  "x": -0.25,
+                  "y": 62.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 62.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 69.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 65.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:3",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 65.5
+              },
+              "diameter": 4.0,
+              "height": 1.0,
+              "id": "head:closure:outline-0:3",
+              "kind": "round-seat",
+              "z": -4.25
+            }
+          ],
+          "id": "bottom",
+          "kind": "tray",
+          "name": "bottom",
+          "openings": [
+            {
+              "height": 1.0,
+              "points": [
+                {
+                  "x": 8.0,
+                  "y": 6.0
+                },
+                {
+                  "x": 12.0,
+                  "y": 6.0
+                },
+                {
+                  "x": 12.0,
+                  "y": 10.0
+                },
+                {
+                  "x": 8.0,
+                  "y": 10.0
+                }
+              ],
+              "z": -3.5
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 43.3,
+                  "y": 0.6
+                },
+                {
+                  "x": 56.7,
+                  "y": 0.6
+                },
+                {
+                  "x": 56.7,
+                  "y": -5.45
+                },
+                {
+                  "x": 43.3,
+                  "y": -5.45
+                }
+              ],
+              "z": 3.3
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 56.70000000000002,
+                  "y": 69.4
+                },
+                {
+                  "x": 43.30000000000001,
+                  "y": 69.4
+                },
+                {
+                  "x": 43.30000000000001,
+                  "y": 75.45
+                },
+                {
+                  "x": 56.70000000000002,
+                  "y": 75.45
+                }
+              ],
+              "z": 3.3
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 99.4,
+                  "y": 28.300000000000008
+                },
+                {
+                  "x": 99.4,
+                  "y": 41.70000000000001
+                },
+                {
+                  "x": 105.45,
+                  "y": 41.70000000000001
+                },
+                {
+                  "x": 105.45,
+                  "y": 28.300000000000008
+                }
+              ],
+              "z": 3.3
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 0.6,
+                  "y": 41.700000000000024
+                },
+                {
+                  "x": 0.6,
+                  "y": 28.300000000000022
+                },
+                {
+                  "x": -5.45,
+                  "y": 28.300000000000022
+                },
+                {
+                  "x": -5.45,
+                  "y": 41.700000000000024
+                }
+              ],
+              "z": 3.3
+            }
+          ],
+          "role": "bottom-case",
+          "thickness": 2.5,
+          "wallHeight": 9.95,
+          "wallThickness": 4.0,
+          "z": -4.25
+        },
+        "regions": [
+          {
+            "cavities": [
+              [
+                {
+                  "x": -3.502,
+                  "y": 73.502
+                },
+                {
+                  "x": -3.502,
+                  "y": -3.502
+                },
+                {
+                  "x": 103.502,
+                  "y": -3.502
+                },
+                {
+                  "x": 103.502,
+                  "y": 73.502
+                }
+              ]
+            ],
+            "gaskets": [],
+            "holes": [],
+            "mounts": [],
+            "outer": [
+              {
+                "x": -7.502,
+                "y": 77.502
+              },
+              {
+                "x": -7.502,
+                "y": -7.502
+              },
+              {
+                "x": 107.502,
+                "y": -7.502
+              },
+              {
+                "x": 107.502,
+                "y": 77.502
+              }
+            ]
+          }
+        ],
+        "revision": 1
+      },
+      "prototypeId": "sealed-opening",
+      "request": {
+        "contours": [
+          {
+            "hole": false,
+            "points": [
+              {
+                "x": 0,
+                "y": 0
+              },
+              {
+                "x": 100,
+                "y": 0
+              },
+              {
+                "x": 100,
+                "y": 70
+              },
+              {
+                "x": 0,
+                "y": 70
+              }
+            ]
+          }
+        ],
+        "document": {
+          "assets": [],
+          "boards": [
+            {
+              "id": "board",
+              "name": "Board",
+              "netIds": [],
+              "outlineIds": [],
+              "partIds": [],
+              "thickness": 1.6
+            }
+          ],
+          "constraints": [],
+          "definitions": [],
+          "format": "boardstudio/v2",
+          "formatVersion": 9,
+          "id": "untitled",
+          "materials": [],
+          "matrices": [],
+          "mechanical": {
+            "batteryHeight": 0.0,
+            "boardId": "board",
+            "bottomFoamThickness": 0.0,
+            "bottomThickness": 2.0,
+            "clearance": 0.2,
             "gasketLayout": {
               "autoSize": false,
-              "length": 12.0,
-              "width": 4.0,
-              "thickness": 2.0,
               "compression": 0.15,
-              "supports": []
+              "length": 12.0,
+              "supports": [],
+              "thickness": 2.0,
+              "width": 4.0
             },
             "gasketTravel": 0.1,
+            "integratedPlateFrame": false,
+            "internalGasket": {
+              "autoCount": false,
+              "hardware": {
+                "bearingThickness": 1.5,
+                "bottomingClearance": 0.5,
+                "drive": "hex",
+                "engagement": 3.0,
+                "headDiameter": 4.0,
+                "headHeight": 1.0,
+                "headProfile": "flat",
+                "holeDiameter": 2.2,
+                "id": "custom-test",
+                "insertDiameter": 3.6,
+                "insertLength": 4.0,
+                "installation": "heat-set",
+                "lengthDatum": "under-head",
+                "pitch": 0.4,
+                "roof": 1.5,
+                "screwLengths": [
+                  8.0,
+                  10.0,
+                  12.0,
+                  14.0,
+                  15.0,
+                  16.0
+                ],
+                "seatDepth": 4.5,
+                "seatDiameter": 3.2,
+                "seatLeadDepth": 0.25,
+                "seatLeadDiameter": 3.4,
+                "surround": 1.5,
+                "thread": "M2 × 0.4",
+                "threadDiameter": 2.0,
+                "threadStart": 0.2,
+                "tipAllowance": 0.1
+              },
+              "minimumWall": 2.0,
+              "supportClearance": 0.2,
+              "supportCount": 4,
+              "tolerance": 0.05,
+              "version": "internal-v1"
+            },
+            "method": "printed",
+            "mount": "gasket",
+            "mounts": [],
             "openings": [
               {
+                "height": 1.0,
                 "id": "access-0",
                 "vertices": [
                   {
@@ -1543,53 +2082,579 @@
                     }
                   }
                 ],
-                "z": -3.5,
-                "height": 1.0
+                "z": -3.5
               }
             ],
-            "boardId": "board",
-            "integratedPlateFrame": false,
-            "mounts": [],
-            "method": "printed",
-            "mount": "gasket",
-            "plateThickness": 1.5,
-            "plateFoamThickness": 0.0,
             "pcbThickness": 1.6,
-            "bottomFoamThickness": 0.0,
-            "batteryHeight": 0.0,
-            "bottomThickness": 2.0,
+            "plateFoamThickness": 0.0,
+            "plateThickness": 1.5,
             "plateToPcb": 5.0,
-            "wallThickness": 4.0,
-            "clearance": 0.2,
-            "profiles": []
+            "profiles": [],
+            "wallThickness": 4.0
           },
-          "format": "boardstudio/v2",
-          "formatVersion": 8,
-          "id": "untitled",
           "name": "Untitled",
-          "revision": 1,
-          "parameters": {},
-          "definitions": [],
-          "parts": [],
-          "matrices": [],
           "nets": [],
           "outline": [],
-          "boards": [
+          "parameters": {},
+          "parts": [],
+          "revision": 1,
+          "scripts": []
+        },
+        "id": "reachability-sealed-opening",
+        "kind": "resolve-mechanical"
+      }
+    },
+    {
+      "expectedBackend": {
+        "boundsMm": [
+          [
+            -7.502,
+            -7.502,
+            -4.25
+          ],
+          [
+            107.502,
+            77.502,
+            8.2
+          ]
+        ],
+        "conicalFaces": 0,
+        "cylindricalFaces": 8,
+        "materialProbes": [
+          {
+            "inside": true,
+            "pointMm": [
+              10,
+              8,
+              -2.75
+            ]
+          },
+          {
+            "inside": false,
+            "pointMm": [
+              5,
+              8,
+              -2.75
+            ]
+          },
+          {
+            "inside": true,
+            "pointMm": [
+              5,
+              8,
+              -4
+            ]
+          }
+        ],
+        "removedVolumeMm3": 164,
+        "shellCount": 1,
+        "solidCount": 1,
+        "state": "supported"
+      },
+      "preparedBody": {
+        "body": {
+          "boardId": "board",
+          "clearance": 0.0,
+          "featureSemantics": {
+            "head:closure:outline-0:0": "counterbore",
+            "head:closure:outline-0:1": "counterbore",
+            "head:closure:outline-0:2": "counterbore",
+            "head:closure:outline-0:3": "counterbore",
+            "opening:2": "gasket-seat",
+            "opening:3": "gasket-seat",
+            "opening:4": "gasket-seat",
+            "opening:5": "gasket-seat"
+          },
+          "features": [
             {
-              "id": "board",
-              "name": "Board",
-              "outlineIds": [],
-              "partIds": [],
-              "netIds": [],
-              "thickness": 1.6
+              "height": 5.05,
+              "id": "tower:outline-0:0",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 43.5,
+                  "y": -0.25
+                },
+                {
+                  "x": 56.5,
+                  "y": -0.25
+                },
+                {
+                  "x": 56.5,
+                  "y": -7.452
+                },
+                {
+                  "x": 43.5,
+                  "y": -7.452
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 5.05,
+              "id": "tower:outline-0:1",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 56.500000000000014,
+                  "y": 70.25
+                },
+                {
+                  "x": 43.500000000000014,
+                  "y": 70.25
+                },
+                {
+                  "x": 43.500000000000014,
+                  "y": 77.452
+                },
+                {
+                  "x": 56.500000000000014,
+                  "y": 77.452
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 5.05,
+              "id": "tower:outline-0:2",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 100.25,
+                  "y": 28.500000000000007
+                },
+                {
+                  "x": 100.25,
+                  "y": 41.50000000000001
+                },
+                {
+                  "x": 107.452,
+                  "y": 41.50000000000001
+                },
+                {
+                  "x": 107.452,
+                  "y": 28.500000000000007
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 5.05,
+              "id": "tower:outline-0:3",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": -0.25,
+                  "y": 41.50000000000002
+                },
+                {
+                  "x": -0.25,
+                  "y": 28.50000000000002
+                },
+                {
+                  "x": -7.452,
+                  "y": 28.50000000000002
+                },
+                {
+                  "x": -7.452,
+                  "y": 41.50000000000002
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:0",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": -0.25,
+                  "y": 8.0
+                },
+                {
+                  "x": -0.25,
+                  "y": 1.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 1.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 8.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 4.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:0",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 4.5
+              },
+              "diameter": 4.0,
+              "height": 1.0,
+              "id": "head:closure:outline-0:0",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:1",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 100.25,
+                  "y": 1.0
+                },
+                {
+                  "x": 100.25,
+                  "y": 8.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 8.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 1.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 4.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:1",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 4.5
+              },
+              "diameter": 4.0,
+              "height": 1.0,
+              "id": "head:closure:outline-0:1",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:2",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": 100.25,
+                  "y": 62.0
+                },
+                {
+                  "x": 100.25,
+                  "y": 69.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 69.0
+                },
+                {
+                  "x": 107.452,
+                  "y": 62.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 65.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:2",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": 103.75,
+                "y": 65.5
+              },
+              "diameter": 4.0,
+              "height": 1.0,
+              "id": "head:closure:outline-0:2",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "height": 9.95,
+              "id": "land:closure:outline-0:3",
+              "kind": "support-prism",
+              "points": [
+                {
+                  "x": -0.25,
+                  "y": 69.0
+                },
+                {
+                  "x": -0.25,
+                  "y": 62.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 62.0
+                },
+                {
+                  "x": -7.452,
+                  "y": 69.0
+                }
+              ],
+              "z": -1.7500000000000002
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 65.5
+              },
+              "diameter": 2.2,
+              "height": 12.45,
+              "id": "bore:closure:outline-0:3",
+              "kind": "round-seat",
+              "z": -4.25
+            },
+            {
+              "at": {
+                "x": -3.75,
+                "y": 65.5
+              },
+              "diameter": 4.0,
+              "height": 1.0,
+              "id": "head:closure:outline-0:3",
+              "kind": "round-seat",
+              "z": -4.25
             }
           ],
-          "caseBodies": [],
-          "materials": [],
-          "assets": [],
-          "scripts": [],
-          "constraints": []
+          "id": "bottom",
+          "kind": "tray",
+          "name": "bottom",
+          "openings": [
+            {
+              "height": 2.0,
+              "points": [
+                {
+                  "x": 4.0,
+                  "y": 4.0
+                },
+                {
+                  "x": 16.0,
+                  "y": 4.0
+                },
+                {
+                  "x": 16.0,
+                  "y": 12.0
+                },
+                {
+                  "x": 14.0,
+                  "y": 12.0
+                },
+                {
+                  "x": 14.0,
+                  "y": 6.0
+                },
+                {
+                  "x": 6.0,
+                  "y": 6.0
+                },
+                {
+                  "x": 6.0,
+                  "y": 12.0
+                },
+                {
+                  "x": 4.0,
+                  "y": 12.0
+                }
+              ],
+              "z": -3.75
+            },
+            {
+              "height": 2.0,
+              "points": [
+                {
+                  "x": 3.0,
+                  "y": 10.0
+                },
+                {
+                  "x": 17.0,
+                  "y": 10.0
+                },
+                {
+                  "x": 17.0,
+                  "y": 13.0
+                },
+                {
+                  "x": 3.0,
+                  "y": 13.0
+                }
+              ],
+              "z": -3.75
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 43.3,
+                  "y": 0.6
+                },
+                {
+                  "x": 56.7,
+                  "y": 0.6
+                },
+                {
+                  "x": 56.7,
+                  "y": -5.45
+                },
+                {
+                  "x": 43.3,
+                  "y": -5.45
+                }
+              ],
+              "z": 3.3
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 56.70000000000002,
+                  "y": 69.4
+                },
+                {
+                  "x": 43.30000000000001,
+                  "y": 69.4
+                },
+                {
+                  "x": 43.30000000000001,
+                  "y": 75.45
+                },
+                {
+                  "x": 56.70000000000002,
+                  "y": 75.45
+                }
+              ],
+              "z": 3.3
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 99.4,
+                  "y": 28.300000000000008
+                },
+                {
+                  "x": 99.4,
+                  "y": 41.70000000000001
+                },
+                {
+                  "x": 105.45,
+                  "y": 41.70000000000001
+                },
+                {
+                  "x": 105.45,
+                  "y": 28.300000000000008
+                }
+              ],
+              "z": 3.3
+            },
+            {
+              "height": 4.8999999999999995,
+              "points": [
+                {
+                  "x": 0.6,
+                  "y": 41.700000000000024
+                },
+                {
+                  "x": 0.6,
+                  "y": 28.300000000000022
+                },
+                {
+                  "x": -5.45,
+                  "y": 28.300000000000022
+                },
+                {
+                  "x": -5.45,
+                  "y": 41.700000000000024
+                }
+              ],
+              "z": 3.3
+            }
+          ],
+          "role": "bottom-case",
+          "thickness": 2.5,
+          "wallHeight": 9.95,
+          "wallThickness": 4.0,
+          "z": -4.25
         },
+        "regions": [
+          {
+            "cavities": [
+              [
+                {
+                  "x": -3.502,
+                  "y": 73.502
+                },
+                {
+                  "x": -3.502,
+                  "y": -3.502
+                },
+                {
+                  "x": 103.502,
+                  "y": -3.502
+                },
+                {
+                  "x": 103.502,
+                  "y": 73.502
+                }
+              ]
+            ],
+            "gaskets": [],
+            "holes": [],
+            "mounts": [],
+            "outer": [
+              {
+                "x": -7.502,
+                "y": 77.502
+              },
+              {
+                "x": -7.502,
+                "y": -7.502
+              },
+              {
+                "x": 107.502,
+                "y": -7.502
+              },
+              {
+                "x": 107.502,
+                "y": 77.502
+              }
+            ]
+          }
+        ],
+        "revision": 1
+      },
+      "prototypeId": "opening-ring-island",
+      "request": {
         "contours": [
           {
             "hole": false,
@@ -1612,497 +2677,60 @@
               }
             ]
           }
-        ]
-      },
-      "preparedBody": {
-        "revision": 1,
-        "body": {
-          "features": [
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:0",
-              "points": [
-                {
-                  "x": 43.5,
-                  "y": -0.25
-                },
-                {
-                  "x": 56.5,
-                  "y": -0.25
-                },
-                {
-                  "x": 56.5,
-                  "y": -7.452
-                },
-                {
-                  "x": 43.5,
-                  "y": -7.452
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:1",
-              "points": [
-                {
-                  "x": 56.500000000000014,
-                  "y": 70.25
-                },
-                {
-                  "x": 43.500000000000014,
-                  "y": 70.25
-                },
-                {
-                  "x": 43.500000000000014,
-                  "y": 77.452
-                },
-                {
-                  "x": 56.500000000000014,
-                  "y": 77.452
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:2",
-              "points": [
-                {
-                  "x": 100.25,
-                  "y": 28.500000000000007
-                },
-                {
-                  "x": 100.25,
-                  "y": 41.50000000000001
-                },
-                {
-                  "x": 107.452,
-                  "y": 41.50000000000001
-                },
-                {
-                  "x": 107.452,
-                  "y": 28.500000000000007
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:3",
-              "points": [
-                {
-                  "x": -0.25,
-                  "y": 41.50000000000002
-                },
-                {
-                  "x": -0.25,
-                  "y": 28.50000000000002
-                },
-                {
-                  "x": -7.452,
-                  "y": 28.50000000000002
-                },
-                {
-                  "x": -7.452,
-                  "y": 41.50000000000002
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:0",
-              "points": [
-                {
-                  "x": -0.25,
-                  "y": 8.0
-                },
-                {
-                  "x": -0.25,
-                  "y": 1.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 1.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 8.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:0",
-              "at": {
-                "x": -3.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "head:closure:outline-0:0",
-              "at": {
-                "x": -3.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:1",
-              "points": [
-                {
-                  "x": 100.25,
-                  "y": 1.0
-                },
-                {
-                  "x": 100.25,
-                  "y": 8.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 8.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 1.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:1",
-              "at": {
-                "x": 103.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "head:closure:outline-0:1",
-              "at": {
-                "x": 103.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:2",
-              "points": [
-                {
-                  "x": 100.25,
-                  "y": 62.0
-                },
-                {
-                  "x": 100.25,
-                  "y": 69.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 69.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 62.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:2",
-              "at": {
-                "x": 103.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "head:closure:outline-0:2",
-              "at": {
-                "x": 103.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:3",
-              "points": [
-                {
-                  "x": -0.25,
-                  "y": 69.0
-                },
-                {
-                  "x": -0.25,
-                  "y": 62.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 62.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 69.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:3",
-              "at": {
-                "x": -3.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "head:closure:outline-0:3",
-              "at": {
-                "x": -3.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0
-            }
-          ],
-          "openings": [
-            {
-              "points": [
-                {
-                  "x": 8.0,
-                  "y": 6.0
-                },
-                {
-                  "x": 12.0,
-                  "y": 6.0
-                },
-                {
-                  "x": 12.0,
-                  "y": 10.0
-                },
-                {
-                  "x": 8.0,
-                  "y": 10.0
-                }
-              ],
-              "z": -3.5,
-              "height": 1.0
-            },
-            {
-              "points": [
-                {
-                  "x": 43.3,
-                  "y": 0.6
-                },
-                {
-                  "x": 56.7,
-                  "y": 0.6
-                },
-                {
-                  "x": 56.7,
-                  "y": -5.45
-                },
-                {
-                  "x": 43.3,
-                  "y": -5.45
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            },
-            {
-              "points": [
-                {
-                  "x": 56.70000000000002,
-                  "y": 69.4
-                },
-                {
-                  "x": 43.30000000000001,
-                  "y": 69.4
-                },
-                {
-                  "x": 43.30000000000001,
-                  "y": 75.45
-                },
-                {
-                  "x": 56.70000000000002,
-                  "y": 75.45
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            },
-            {
-              "points": [
-                {
-                  "x": 99.4,
-                  "y": 28.300000000000008
-                },
-                {
-                  "x": 99.4,
-                  "y": 41.70000000000001
-                },
-                {
-                  "x": 105.45,
-                  "y": 41.70000000000001
-                },
-                {
-                  "x": 105.45,
-                  "y": 28.300000000000008
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            },
-            {
-              "points": [
-                {
-                  "x": 0.6,
-                  "y": 41.700000000000024
-                },
-                {
-                  "x": 0.6,
-                  "y": 28.300000000000022
-                },
-                {
-                  "x": -5.45,
-                  "y": 28.300000000000022
-                },
-                {
-                  "x": -5.45,
-                  "y": 41.700000000000024
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            }
-          ],
-          "id": "bottom",
-          "name": "bottom",
-          "boardId": "board",
-          "kind": "tray",
-          "thickness": 2.5,
-          "clearance": 0.0,
-          "z": -4.25,
-          "wallHeight": 9.95,
-          "wallThickness": 4.0
-        },
-        "regions": [
-          {
-            "outer": [
-              {
-                "x": -7.502,
-                "y": 77.502
-              },
-              {
-                "x": -7.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": 77.502
-              }
-            ],
-            "holes": [],
-            "cavities": [
-              [
-                {
-                  "x": -3.502,
-                  "y": 73.502
-                },
-                {
-                  "x": -3.502,
-                  "y": -3.502
-                },
-                {
-                  "x": 103.502,
-                  "y": -3.502
-                },
-                {
-                  "x": 103.502,
-                  "y": 73.502
-                }
-              ]
-            ],
-            "gaskets": [],
-            "mounts": []
-          }
-        ]
-      },
-      "expectedBackend": {
-        "state": "named-refusal",
-        "reason": "disconnected sealed void shell has unsupported ownership",
-        "featureId": "opening-0",
-        "removedVolumeMm3": 16
-      }
-    },
-    {
-      "prototypeId": "opening-ring-island",
-      "request": {
-        "kind": "resolve-mechanical",
-        "id": "reachability-opening-ring-island",
+        ],
         "document": {
+          "assets": [],
+          "boards": [
+            {
+              "id": "board",
+              "name": "Board",
+              "netIds": [],
+              "outlineIds": [],
+              "partIds": [],
+              "thickness": 1.6
+            }
+          ],
+          "constraints": [],
+          "definitions": [],
+          "format": "boardstudio/v2",
+          "formatVersion": 9,
+          "id": "untitled",
+          "materials": [],
+          "matrices": [],
           "mechanical": {
+            "batteryHeight": 0.0,
+            "boardId": "board",
+            "bottomFoamThickness": 0.0,
+            "bottomThickness": 2.0,
+            "clearance": 0.2,
+            "gasketLayout": {
+              "autoSize": false,
+              "compression": 0.15,
+              "length": 12.0,
+              "supports": [],
+              "thickness": 2.0,
+              "width": 4.0
+            },
+            "gasketTravel": 0.1,
+            "integratedPlateFrame": false,
             "internalGasket": {
-              "version": "internal-v1",
-              "minimumWall": 2.0,
-              "supportClearance": 0.2,
-              "tolerance": 0.05,
-              "supportCount": 4,
               "autoCount": false,
               "hardware": {
-                "drive": "hex",
-                "installation": "heat-set",
-                "threadDiameter": 2.0,
-                "pitch": 0.4,
-                "insertLength": 4.0,
-                "threadStart": 0.2,
-                "tipAllowance": 0.1,
-                "seatLeadDepth": 0.25,
-                "seatLeadDiameter": 3.4,
                 "bearingThickness": 1.5,
-                "lengthDatum": "under-head",
+                "bottomingClearance": 0.5,
+                "drive": "hex",
+                "engagement": 3.0,
+                "headDiameter": 4.0,
+                "headHeight": 1.0,
                 "headProfile": "flat",
+                "holeDiameter": 2.2,
                 "id": "custom-test",
-                "thread": "M2 × 0.4",
+                "insertDiameter": 3.6,
+                "insertLength": 4.0,
+                "installation": "heat-set",
+                "lengthDatum": "under-head",
+                "pitch": 0.4,
+                "roof": 1.5,
                 "screwLengths": [
                   8.0,
                   10.0,
@@ -2111,29 +2739,28 @@
                   15.0,
                   16.0
                 ],
-                "headDiameter": 4.0,
-                "headHeight": 1.0,
-                "holeDiameter": 2.2,
-                "insertDiameter": 3.6,
-                "seatDiameter": 3.2,
                 "seatDepth": 4.5,
-                "engagement": 3.0,
-                "bottomingClearance": 0.5,
-                "roof": 1.5,
-                "surround": 1.5
-              }
+                "seatDiameter": 3.2,
+                "seatLeadDepth": 0.25,
+                "seatLeadDiameter": 3.4,
+                "surround": 1.5,
+                "thread": "M2 × 0.4",
+                "threadDiameter": 2.0,
+                "threadStart": 0.2,
+                "tipAllowance": 0.1
+              },
+              "minimumWall": 2.0,
+              "supportClearance": 0.2,
+              "supportCount": 4,
+              "tolerance": 0.05,
+              "version": "internal-v1"
             },
-            "gasketLayout": {
-              "autoSize": false,
-              "length": 12.0,
-              "width": 4.0,
-              "thickness": 2.0,
-              "compression": 0.15,
-              "supports": []
-            },
-            "gasketTravel": 0.1,
+            "method": "printed",
+            "mount": "gasket",
+            "mounts": [],
             "openings": [
               {
+                "height": 2.0,
                 "id": "access-0",
                 "vertices": [
                   {
@@ -2193,10 +2820,10 @@
                     }
                   }
                 ],
-                "z": -3.75,
-                "height": 2.0
+                "z": -3.75
               },
               {
+                "height": 2.0,
                 "id": "access-1",
                 "vertices": [
                   {
@@ -2228,613 +2855,26 @@
                     }
                   }
                 ],
-                "z": -3.75,
-                "height": 2.0
+                "z": -3.75
               }
             ],
-            "boardId": "board",
-            "integratedPlateFrame": false,
-            "mounts": [],
-            "method": "printed",
-            "mount": "gasket",
-            "plateThickness": 1.5,
-            "plateFoamThickness": 0.0,
             "pcbThickness": 1.6,
-            "bottomFoamThickness": 0.0,
-            "batteryHeight": 0.0,
-            "bottomThickness": 2.0,
+            "plateFoamThickness": 0.0,
+            "plateThickness": 1.5,
             "plateToPcb": 5.0,
-            "wallThickness": 4.0,
-            "clearance": 0.2,
-            "profiles": []
+            "profiles": [],
+            "wallThickness": 4.0
           },
-          "format": "boardstudio/v2",
-          "formatVersion": 8,
-          "id": "untitled",
           "name": "Untitled",
-          "revision": 1,
-          "parameters": {},
-          "definitions": [],
-          "parts": [],
-          "matrices": [],
           "nets": [],
           "outline": [],
-          "boards": [
-            {
-              "id": "board",
-              "name": "Board",
-              "outlineIds": [],
-              "partIds": [],
-              "netIds": [],
-              "thickness": 1.6
-            }
-          ],
-          "caseBodies": [],
-          "materials": [],
-          "assets": [],
-          "scripts": [],
-          "constraints": []
+          "parameters": {},
+          "parts": [],
+          "revision": 1,
+          "scripts": []
         },
-        "contours": [
-          {
-            "hole": false,
-            "points": [
-              {
-                "x": 0,
-                "y": 0
-              },
-              {
-                "x": 100,
-                "y": 0
-              },
-              {
-                "x": 100,
-                "y": 70
-              },
-              {
-                "x": 0,
-                "y": 70
-              }
-            ]
-          }
-        ]
-      },
-      "preparedBody": {
-        "revision": 1,
-        "body": {
-          "features": [
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:0",
-              "points": [
-                {
-                  "x": 43.5,
-                  "y": -0.25
-                },
-                {
-                  "x": 56.5,
-                  "y": -0.25
-                },
-                {
-                  "x": 56.5,
-                  "y": -7.452
-                },
-                {
-                  "x": 43.5,
-                  "y": -7.452
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:1",
-              "points": [
-                {
-                  "x": 56.500000000000014,
-                  "y": 70.25
-                },
-                {
-                  "x": 43.500000000000014,
-                  "y": 70.25
-                },
-                {
-                  "x": 43.500000000000014,
-                  "y": 77.452
-                },
-                {
-                  "x": 56.500000000000014,
-                  "y": 77.452
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:2",
-              "points": [
-                {
-                  "x": 100.25,
-                  "y": 28.500000000000007
-                },
-                {
-                  "x": 100.25,
-                  "y": 41.50000000000001
-                },
-                {
-                  "x": 107.452,
-                  "y": 41.50000000000001
-                },
-                {
-                  "x": 107.452,
-                  "y": 28.500000000000007
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "tower:outline-0:3",
-              "points": [
-                {
-                  "x": -0.25,
-                  "y": 41.50000000000002
-                },
-                {
-                  "x": -0.25,
-                  "y": 28.50000000000002
-                },
-                {
-                  "x": -7.452,
-                  "y": 28.50000000000002
-                },
-                {
-                  "x": -7.452,
-                  "y": 41.50000000000002
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 5.05
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:0",
-              "points": [
-                {
-                  "x": -0.25,
-                  "y": 8.0
-                },
-                {
-                  "x": -0.25,
-                  "y": 1.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 1.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 8.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:0",
-              "at": {
-                "x": -3.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "head:closure:outline-0:0",
-              "at": {
-                "x": -3.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:1",
-              "points": [
-                {
-                  "x": 100.25,
-                  "y": 1.0
-                },
-                {
-                  "x": 100.25,
-                  "y": 8.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 8.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 1.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:1",
-              "at": {
-                "x": 103.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "head:closure:outline-0:1",
-              "at": {
-                "x": 103.75,
-                "y": 4.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:2",
-              "points": [
-                {
-                  "x": 100.25,
-                  "y": 62.0
-                },
-                {
-                  "x": 100.25,
-                  "y": 69.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 69.0
-                },
-                {
-                  "x": 107.452,
-                  "y": 62.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:2",
-              "at": {
-                "x": 103.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "head:closure:outline-0:2",
-              "at": {
-                "x": 103.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0
-            },
-            {
-              "kind": "support-prism",
-              "id": "land:closure:outline-0:3",
-              "points": [
-                {
-                  "x": -0.25,
-                  "y": 69.0
-                },
-                {
-                  "x": -0.25,
-                  "y": 62.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 62.0
-                },
-                {
-                  "x": -7.452,
-                  "y": 69.0
-                }
-              ],
-              "z": -1.7500000000000002,
-              "height": 9.95
-            },
-            {
-              "kind": "round-seat",
-              "id": "bore:closure:outline-0:3",
-              "at": {
-                "x": -3.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 12.45,
-              "diameter": 2.2
-            },
-            {
-              "kind": "round-seat",
-              "id": "head:closure:outline-0:3",
-              "at": {
-                "x": -3.75,
-                "y": 65.5
-              },
-              "z": -4.25,
-              "height": 1.0,
-              "diameter": 4.0
-            }
-          ],
-          "openings": [
-            {
-              "points": [
-                {
-                  "x": 4.0,
-                  "y": 4.0
-                },
-                {
-                  "x": 16.0,
-                  "y": 4.0
-                },
-                {
-                  "x": 16.0,
-                  "y": 12.0
-                },
-                {
-                  "x": 14.0,
-                  "y": 12.0
-                },
-                {
-                  "x": 14.0,
-                  "y": 6.0
-                },
-                {
-                  "x": 6.0,
-                  "y": 6.0
-                },
-                {
-                  "x": 6.0,
-                  "y": 12.0
-                },
-                {
-                  "x": 4.0,
-                  "y": 12.0
-                }
-              ],
-              "z": -3.75,
-              "height": 2.0
-            },
-            {
-              "points": [
-                {
-                  "x": 3.0,
-                  "y": 10.0
-                },
-                {
-                  "x": 17.0,
-                  "y": 10.0
-                },
-                {
-                  "x": 17.0,
-                  "y": 13.0
-                },
-                {
-                  "x": 3.0,
-                  "y": 13.0
-                }
-              ],
-              "z": -3.75,
-              "height": 2.0
-            },
-            {
-              "points": [
-                {
-                  "x": 43.3,
-                  "y": 0.6
-                },
-                {
-                  "x": 56.7,
-                  "y": 0.6
-                },
-                {
-                  "x": 56.7,
-                  "y": -5.45
-                },
-                {
-                  "x": 43.3,
-                  "y": -5.45
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            },
-            {
-              "points": [
-                {
-                  "x": 56.70000000000002,
-                  "y": 69.4
-                },
-                {
-                  "x": 43.30000000000001,
-                  "y": 69.4
-                },
-                {
-                  "x": 43.30000000000001,
-                  "y": 75.45
-                },
-                {
-                  "x": 56.70000000000002,
-                  "y": 75.45
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            },
-            {
-              "points": [
-                {
-                  "x": 99.4,
-                  "y": 28.300000000000008
-                },
-                {
-                  "x": 99.4,
-                  "y": 41.70000000000001
-                },
-                {
-                  "x": 105.45,
-                  "y": 41.70000000000001
-                },
-                {
-                  "x": 105.45,
-                  "y": 28.300000000000008
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            },
-            {
-              "points": [
-                {
-                  "x": 0.6,
-                  "y": 41.700000000000024
-                },
-                {
-                  "x": 0.6,
-                  "y": 28.300000000000022
-                },
-                {
-                  "x": -5.45,
-                  "y": 28.300000000000022
-                },
-                {
-                  "x": -5.45,
-                  "y": 41.700000000000024
-                }
-              ],
-              "z": 3.3,
-              "height": 4.8999999999999995
-            }
-          ],
-          "id": "bottom",
-          "name": "bottom",
-          "boardId": "board",
-          "kind": "tray",
-          "thickness": 2.5,
-          "clearance": 0.0,
-          "z": -4.25,
-          "wallHeight": 9.95,
-          "wallThickness": 4.0
-        },
-        "regions": [
-          {
-            "outer": [
-              {
-                "x": -7.502,
-                "y": 77.502
-              },
-              {
-                "x": -7.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": 77.502
-              }
-            ],
-            "holes": [],
-            "cavities": [
-              [
-                {
-                  "x": -3.502,
-                  "y": 73.502
-                },
-                {
-                  "x": -3.502,
-                  "y": -3.502
-                },
-                {
-                  "x": 103.502,
-                  "y": -3.502
-                },
-                {
-                  "x": 103.502,
-                  "y": 73.502
-                }
-              ]
-            ],
-            "gaskets": [],
-            "mounts": []
-          }
-        ]
-      },
-      "expectedBackend": {
-        "state": "supported",
-        "removedVolumeMm3": 164,
-        "solidCount": 1,
-        "shellCount": 1,
-        "cylindricalFaces": 8,
-        "conicalFaces": 0,
-        "boundsMm": [
-          [
-            -7.502,
-            -7.502,
-            -4.25
-          ],
-          [
-            107.502,
-            77.502,
-            8.2
-          ]
-        ],
-        "materialProbes": [
-          {
-            "pointMm": [
-              10,
-              8,
-              -2.75
-            ],
-            "inside": true
-          },
-          {
-            "pointMm": [
-              5,
-              8,
-              -2.75
-            ],
-            "inside": false
-          },
-          {
-            "pointMm": [
-              5,
-              8,
-              -4
-            ],
-            "inside": true
-          }
-        ]
+        "id": "reachability-opening-ring-island",
+        "kind": "resolve-mechanical"
       }
     }
   ]

@@ -115,12 +115,12 @@ fn version_and_linked_target_errors_preserve_the_accepted_snapshot() {
 
     let mut engine = CoreEngine::new();
     let (accepted_doc, accepted_pose) = accepted(engine.open(document()));
-    for version in [0, 7, 9, u32::MAX] {
+    for version in [0, 7, 8, 10, u32::MAX] {
         let mut rejected = accepted_doc.clone();
         rejected.format_version = version;
         assert!(matches!(
             engine.open(rejected),
-            Err(message) if message == "Unsupported formatVersion: expected 8"
+            Err(message) if message == "Unsupported formatVersion: expected 9"
         ));
     }
     let target_id = "4/pair/part/switch".to_owned();

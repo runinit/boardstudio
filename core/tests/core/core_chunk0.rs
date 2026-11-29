@@ -70,25 +70,6 @@ fn duplicate_pad_nets_and_invalid_case_block_readiness() {
         traces: vec![],
         vias: vec![],
     });
-    doc.case_bodies.push(CaseBody {
-        features: None,
-        openings: None,
-        id: "case".into(),
-        name: "Case".into(),
-        board_id: "board".into(),
-        kind: CaseKind::Tray,
-        thickness: -1.0,
-        clearance: 0.0,
-        material_id: None,
-        z: None,
-        wall_height: Some(5.0),
-        wall_thickness: Some(2.0),
-        mounts: None,
-        cavity_corner_radius: None,
-        pcb_source: None,
-        gasket: None,
-        ..CaseBody::default()
-    });
     let (bad, _) = scene(engine.open(doc.clone()));
     assert!(!bad.readiness.pcb);
     assert!(
@@ -98,15 +79,9 @@ fn duplicate_pad_nets_and_invalid_case_block_readiness() {
     );
     doc.nets.pop();
     doc.boards[0].net_ids.pop();
-    let (case_bad, _) = scene(engine.open(doc));
-    assert!(case_bad.readiness.pcb);
-    assert!(!case_bad.readiness.case_ready);
-    assert!(
-        case_bad
-            .findings
-            .iter()
-            .any(|f| f.id == "case:case:dimensions")
-    );
+    let (clean, _) = scene(engine.open(doc));
+    assert!(clean.readiness.pcb);
+    assert!(clean.readiness.case_ready);
 }
 
 #[test]

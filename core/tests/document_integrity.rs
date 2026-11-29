@@ -70,7 +70,7 @@ fn assert_refused(reply: &Value, reason: &str) {
 #[test]
 fn grouped_v7_records_and_layout_membership_round_trip_through_core() {
     let mut document = baseline();
-    document["formatVersion"] = json!(8);
+    document["formatVersion"] = json!(9);
     document["constraints"] = json!([]);
     document["matrices"][0]["columnLayout"] = json!([
         {"rotation": 90.0}, {"spread": 30.0, "stagger": 4.0, "offset": {"x": 2.0, "y": 0.0}}
@@ -83,7 +83,7 @@ fn grouped_v7_records_and_layout_membership_round_trip_through_core() {
     let reply = open(&mut engine, "grouped", &document);
     assert_eq!(reply["kind"], "scene", "{reply}");
     let saved = wire_snapshot_doc(&mut engine);
-    assert_eq!(saved["formatVersion"], 8);
+    assert_eq!(saved["formatVersion"], 9);
     assert_eq!(
         saved["matrices"][0]["columnLayout"],
         document["matrices"][0]["columnLayout"]
