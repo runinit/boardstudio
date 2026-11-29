@@ -2146,3 +2146,86 @@ fn brep3d_clip_and_cross_bore_validation_and_hollowed_cavity_cut() {
     let imported = crate::import_step(step.into_bytes()).unwrap();
     assert_eq!(imported.solid_count(), 1);
 }
+
+#[test]
+fn blind_insert_seat_bounds_mount_drill_and_keeps_roof_solid() {
+    let mut input = plate();
+    input.body.features = Some(vec![round_seat("seat:insert", 10., 8., 0., 2., 3.2)]);
+    input
+        .body
+        .feature_semantics
+        .insert("seat:insert".into(), FeatureSemantic::HeatSetInsert);
+    verify(
+        &input,
+        1280. - 5.12 * std::f64::consts::PI,
+        [[0., 0., 0.], [20., 16., 4.]],
+        &[
+            ([10., 8., 1.], false),
+            ([10., 8., 3.], true),
+            ([11.7, 8., 1.], true),
+            ([1., 1., 1.], true),
+        ],
+        1,
+        0,
+    );
+}
+
+#[test]
+fn blind_tray_post_keeps_boss_and_floor_solid_below_seat() {
+    let mut input = tray_input();
+    set_boss(&mut input, 4.);
+    input.body.features = Some(vec![round_seat("seat:post", 10., 8., 3.5, 1.5, 2.5)]);
+    input
+        .body
+        .feature_semantics
+        .insert("seat:post".into(), FeatureSemantic::TappedHole);
+    verify(
+        &input,
+        1152. + 9.65625 * std::f64::consts::PI,
+        [[0., 0., 0.], [20., 16., 6.]],
+        &[
+            ([10., 8., 1.], true),
+            ([10., 8., 2.5], true),
+            ([10., 8., 4.5], false),
+            ([11.5, 8., 4.5], true),
+            ([1., 8., 4.], true),
+        ],
+        2,
+        0,
+    );
+}
+
+#[test]
+fn blind_seat_without_roof_stock_is_rejected() {
+    let mut input = plate();
+    input.body.features = Some(vec![round_seat("seat:deep", 10., 8., 0., 3.5, 3.2)]);
+    input
+        .body
+        .feature_semantics
+        .insert("seat:deep".into(), FeatureSemantic::HeatSetInsert);
+    assert_rejected_all(
+        build_layered_case(&input),
+        &["Blind seat 'seat:deep'", "solid roof"],
+        "blind bore must keep 1.5 mm roof",
+    );
+}
+
+#[test]
+fn non_blind_seat_keeps_full_mount_drill() {
+    let mut input = plate();
+    // No blind semantic: a plain pocket keeps its through clearance.
+    input.body.features = Some(vec![round_seat("pocket", 10., 8., 2., 2., 4.)]);
+    verify(
+        &input,
+        1280. - 10. * std::f64::consts::PI,
+        [[0., 0., 0.], [20., 16., 4.]],
+        &[
+            ([10., 8., 1.], false),
+            ([10., 8., 3.], false),
+            ([13., 8., 3.], true),
+            ([1., 1., 1.], true),
+        ],
+        2,
+        0,
+    );
+}
