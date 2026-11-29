@@ -434,6 +434,18 @@ fn construction_definition_with_support(
     generator
         .parameters
         .insert("reversible".into(), serde_json::Value::Bool(reversible));
+    if matches!(
+        source.as_str(),
+        "ceoloide/switch_mx" | "ceoloide/switch_choc_v1_v2"
+    ) && !generator.parameters.contains_key("side")
+    {
+        // In Ergogen's switch_mx / switch_choc_v1_v2, `side` names the hotswap
+        // socket side; defaulting to `"B"` places the switch on the front (top)
+        // of the PCB and the hotswap socket underneath.
+        generator
+            .parameters
+            .insert("side".into(), serde_json::Value::String("B".into()));
+    }
     if reversible && source == "ceoloide/switch_gateron_ks27_ks33" {
         generator
             .parameters
@@ -590,6 +602,15 @@ mod generator_tests {
         );
         assert!(!normalized.pads.is_empty());
         assert!(!normalized.courtyard.is_empty());
+    }
+
+    #[test]
+    fn hotswap_switch_generators_default_socket_to_back_side() {
+        for source in ["ceoloide/switch_mx", "ceoloide/switch_choc_v1_v2"] {
+            let def = load_generator_definition(source, false).expect("switch generator loads");
+            let params = &def.generator.as_ref().unwrap().parameters;
+            assert_eq!(params.get("side"), Some(&json!("B")), "{source}");
+        }
     }
 
     /// The async wrappers do no asynchronous work, so one poll completes them.
