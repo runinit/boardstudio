@@ -136,9 +136,14 @@ fn line_circle(line: [[f64; 2]; 2], circle: &CircleSource, old: [f64; 2]) -> Opt
     let u = d.map(|value| value / length);
     let offset = sub(circle.center, a);
     let distance = cross(u, offset).abs();
-    let half = chord_half_length(circle.radius, distance)?;
     let t = dot(offset, u);
-    let point = closest(old, along(a, u, t - half), along(a, u, t + half));
+    // At tangency, `sqrt((r-d)(r+d))` turns ~1e-15 roundoff into ~1e-7 mm; use the perpendicular foot.
+    let point = if (circle.radius - distance).abs() <= POSITION_EPS {
+        along(a, u, t)
+    } else {
+        let half = chord_half_length(circle.radius, distance)?;
+        closest(old, along(a, u, t - half), along(a, u, t + half))
+    };
     // Preserve an authored corner when the solved root is the endpoint to roundoff.
     let budget = 8.
         * f64::EPSILON
@@ -175,8 +180,12 @@ fn circle_intersection(a: &CircleSource, b: &CircleSource, old: [f64; 2]) -> Opt
     }
     let u = d.map(|value| value / distance);
     let t = 0.5 * (distance + (a.radius - b.radius) * (a.radius + b.radius) / distance);
-    let half = chord_half_length(a.radius, t.abs())?;
     let midpoint = along(a.center, u, t);
+    // At circle-circle tangency, avoid sqrt amplification near |t| == a.radius.
+    if (a.radius - t.abs()).abs() <= POSITION_EPS {
+        return Some(midpoint);
+    }
+    let half = chord_half_length(a.radius, t.abs())?;
     let normal = [-u[1], u[0]];
     Some(closest(
         old,
@@ -795,10 +804,16 @@ pub(super) fn check_cone_opening(
             opening.id, cone.id
         )
     };
-    let (overlap, _, _) = pair(&cone.at(low), &opening.ring, BooleanOp::And)
+    let (center, _, _) = cone.cone.ok_or("missing conical support")?;
+    let max_circle = circle(
+        center,
+        cone.radius_at(low).max(cone.radius_at(high)),
+        &cone.id,
+    );
+    let (overlap, _, _) = pair(&max_circle, &opening.ring, BooleanOp::And)
         .map_err(|error| format!("{}: {error}", context()))?;
     if !overlap.is_empty()
-        && !contained(&cone.at(high), &opening.ring)
+        && !contained(&max_circle, &opening.ring)
             .map_err(|error| format!("{}: {error}", context()))?
     {
         return Err(format!(

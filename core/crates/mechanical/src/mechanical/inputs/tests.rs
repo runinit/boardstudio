@@ -493,7 +493,7 @@ fn a_flipped_instance_mirrors_parts_references_and_contours() {
 }
 
 #[test]
-fn stabilizer_defaults_only_propose_supported_units_and_preserve_authored_geometry() {
+fn stabilizer_defaults_propose_wide_keys_and_preserve_authored_geometry() {
     let definition = generator_definition("mx", "ceoloide/switch_mx", serde_json::json!({}));
     let mut document = ProjectDoc::empty("defaults", "Defaults");
     document.definitions.push(definition);
@@ -528,16 +528,20 @@ fn stabilizer_defaults_only_propose_supported_units_and_preserve_authored_geomet
     config.stabilizers = Some(vec![explicit.clone()]);
     let result = apply_mechanical_defaults(&document, config, "board", false);
     let stabilizers = result.stabilizers.unwrap();
-    assert_eq!(stabilizers.len(), 3);
+    assert_eq!(stabilizers.len(), 6);
     assert!(stabilizers.contains(&explicit));
-    assert!(
-        stabilizers
-            .iter()
-            .any(|s| s.part_id == "2u" && s.units == 2.)
-    );
-    assert!(
-        stabilizers
-            .iter()
-            .any(|s| s.part_id == "6.25u" && s.units == 6.25)
-    );
+    for (part_id, expected_units) in [
+        ("2u", 2.),
+        ("3u", 3.),
+        ("6u", 6.),
+        ("6.25u", 6.25),
+        ("7u", 7.),
+    ] {
+        assert!(
+            stabilizers
+                .iter()
+                .any(|s| s.part_id == part_id && s.units == expected_units),
+            "expected {part_id} -> {expected_units}u"
+        );
+    }
 }

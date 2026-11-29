@@ -2,7 +2,7 @@
 //!
 //! Coordinates are quantized to the native i_overlay grid at 1000 units/mm.
 
-use crate::geometry2d::{point_segment_distance, polygon_path};
+use crate::geometry2d::polygon_path;
 use crate::model::{
     CaseAssemblyIR, CaseBody, CaseIR, CaseKind, Contour, PreparedCaseAssemblyIR, PreparedCaseIR,
     PreparedCaseRegion, PreparedGasketRegion, Vec2,
@@ -135,18 +135,17 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
             .as_deref()
             .unwrap_or_default()
             .iter()
-            .filter(|mount| {
-                let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
-                polygon_contains(&outer, mount.at)
-                    && holes.iter().all(|hole| !polygon_contains(hole, mount.at))
-                    && std::iter::once(&outer).chain(&holes).all(|ring| {
-                        ring.iter()
-                            .zip(ring.iter().cycle().skip(1))
-                            .all(|(&a, &b)| point_segment_distance(mount.at, a, b) >= radius)
-                    })
+            .filter(|mount| polygon_contains(&outer, mount.at))
+            .map(|mount| {
+                if holes.iter().any(|hole| polygon_contains(hole, mount.at)) {
+                    return Err(format!(
+                        "Case body '{}' mount '{}' lies inside a cutout hole",
+                        ir.body.id, mount.id
+                    ));
+                }
+                Ok(mount.clone())
             })
-            .cloned()
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, String>>()?;
         prepared.push(PreparedCaseRegion {
             outer,
             holes,
@@ -924,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_crossed_openings_and_excludes_mounts_without_material() {
+    fn rejects_crossed_openings_and_mounts_inside_holes_while_keeping_edge_merges() {
         let mut body = input(
             CaseKind::Plate,
             vec![
@@ -933,22 +932,32 @@ mod tests {
             ],
         );
         body.body.mounts = Some(
-            [("solid", 4., 4.), ("hole", 9., 9.), ("breakout", 7.5, 9.)]
+            [("solid", 4., 4.), ("edge-merge", 7.5, 9.)]
                 .map(|(id, x, y)| Mount {
                     id: id.into(),
                     at: Vec2 { x, y },
-                    kind: MountKind::Hole,
+                    kind: MountKind::Boss,
                     hole_diameter: 2.,
-                    boss_diameter: None,
-                    height: None,
+                    boss_diameter: Some(4.),
+                    height: Some(3.),
                 })
                 .to_vec(),
         );
         let prepared = prepare(&assembly(body.clone())).unwrap();
         let mounts = &prepared.bodies[0].regions[0].mounts;
-        assert_eq!(mounts.len(), 1);
-        assert_eq!(mounts[0].id, "solid");
+        assert_eq!(mounts.len(), 2);
 
+        body.body.mounts.as_mut().unwrap().push(Mount {
+            id: "hole".into(),
+            at: Vec2 { x: 9., y: 9. },
+            kind: MountKind::Hole,
+            hole_diameter: 2.,
+            boss_diameter: None,
+            height: None,
+        });
+        assert!(prepare(&assembly(body.clone())).unwrap_err().contains("hole"));
+
+        body.body.mounts.as_mut().unwrap().pop();
         body.body.openings = Some(vec![crate::model::CaseOpening {
             points: [[0., 0.], [8., 8.], [0., 8.], [6., 0.]]
                 .map(|[x, y]| Vec2 { x, y })

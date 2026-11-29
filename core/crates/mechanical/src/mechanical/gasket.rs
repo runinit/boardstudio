@@ -493,7 +493,39 @@ impl OuterGasket<'_> {
             let mut supports = Vec::new();
             for slot in 0..SUPPORT_COUNT {
                 let id = format!("{}:{slot}", region.id);
-                if let Some(index) = projected.iter().position(|support| support.id == id) {
+                let matched_index = projected
+                    .iter()
+                    .position(|support| support.id == id)
+                    .or_else(|| {
+                        projected
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, support)| {
+                                support
+                                    .id
+                                    .rsplit_once(':')
+                                    .and_then(|(_, value)| value.parse::<usize>().ok())
+                                    == Some(slot)
+                            })
+                            .min_by(|(_, a), (_, b)| {
+                                let dist = |support: &MechanicalGasketSupport| {
+                                    region
+                                        .tracks
+                                        .iter()
+                                        .map(|track| {
+                                            crate::geometry2d::point_segment_distance(
+                                                support.at,
+                                                track.start,
+                                                track.end,
+                                            )
+                                        })
+                                        .fold(f64::INFINITY, f64::min)
+                                };
+                                dist(a).total_cmp(&dist(b))
+                            })
+                            .map(|(index, _)| index)
+                    });
+                if let Some(index) = matched_index {
                     let mut support = projected.remove(index);
                     support.region_id.clone_from(&region.id);
                     support.outline_key.clone_from(&region.key);
@@ -569,9 +601,14 @@ impl OuterGasket<'_> {
             result.gasket_supports.extend(supports);
             result.gasket_tracks.extend(region.tracks.clone());
         }
-        if !projected.is_empty() {
-            result.gasket_supports.extend(projected);
-            return Err("Pair-linked gasket support has no destination slot.".into());
+        for mut support in projected {
+            if support.fit_error.is_none() {
+                support.fit_error = Some(
+                    "Pair-linked gasket support has no matching destination slot on this half."
+                        .into(),
+                );
+            }
+            result.gasket_supports.push(support);
         }
         Ok(chosen)
     }

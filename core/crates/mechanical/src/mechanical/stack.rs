@@ -203,28 +203,8 @@ pub(super) fn union_plate_cutouts(
     use crate::geometry2d::{overlaps, points_bounds, ring_distance};
     const CONTACT: f64 = 1e-9;
 
-    let holes: Vec<_> = contours
-        .iter()
-        .filter(|contour| contour.hole)
-        .map(|hole| (hole, points_bounds(&hole.points)))
-        .collect();
-    if !holes
-        .iter()
-        .enumerate()
-        .any(|(index, (a, (min_a, max_a)))| {
-            holes[..index].iter().any(|(b, (min_b, max_b))| {
-                max_a.x + CONTACT >= min_b.x
-                    && max_b.x + CONTACT >= min_a.x
-                    && max_a.y + CONTACT >= min_b.y
-                    && max_b.y + CONTACT >= min_a.y
-                    && (overlaps(&a.points, &b.points)
-                        || ring_distance(&a.points, &b.points) <= CONTACT)
-            })
-        })
-    {
-        return contours;
-    }
-    // A clipped result alone would hide a functional cutout that crosses the edge.
+    // Always report cutouts that cross or lie outside the plate boundary, even when
+    // no two cutouts overlap each other.
     for (index, hole) in contours
         .iter()
         .enumerate()
@@ -247,6 +227,27 @@ pub(super) fn union_plate_cutouts(
                 vec!["plate".into()],
             );
         }
+    }
+    let holes: Vec<_> = contours
+        .iter()
+        .filter(|contour| contour.hole)
+        .map(|hole| (hole, points_bounds(&hole.points)))
+        .collect();
+    if !holes
+        .iter()
+        .enumerate()
+        .any(|(index, (a, (min_a, max_a)))| {
+            holes[..index].iter().any(|(b, (min_b, max_b))| {
+                max_a.x + CONTACT >= min_b.x
+                    && max_b.x + CONTACT >= min_a.x
+                    && max_a.y + CONTACT >= min_b.y
+                    && max_b.y + CONTACT >= min_a.y
+                    && (overlaps(&a.points, &b.points)
+                        || ring_distance(&a.points, &b.points) <= CONTACT)
+            })
+        })
+    {
+        return contours;
     }
     match subtract_foam_exclusions(&contours, &[]) {
         Ok(contours) => contours,

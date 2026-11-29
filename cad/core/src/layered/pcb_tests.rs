@@ -908,3 +908,121 @@ fn pcb_line_arc_loop_allows_only_one_ulp_of_endpoint_roundoff() {
         "two-ULP arc join",
     );
 }
+
+#[test]
+fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
+    use boardstudio_contracts::{
+        CaseBody, CaseKind, CasePcbCircularSupport, CasePcbSource, CasePcbSourceContour,
+        CasePcbSourcePrimitive, MechanicalShape, Mount, MountKind, PreparedCaseIR,
+        PreparedCaseRegion, Vec2,
+    };
+
+    let rotate = |p: [f64; 2], s: f64, c: f64| Vec2 {
+        x: p[0] * c - p[1] * s,
+        y: p[0] * s + p[1] * c,
+    };
+    let (w, h, r) = (60.0, 40.0, 3.0);
+    let corners = [
+        ([r, 0.0], [w - r, 0.0], [w - r, r], [w, r], [w - r, r]),
+        ([w, r], [w, h - r], [w - r, h - r], [w - r, h], [w - r, h - r]),
+        ([w - r, h], [r, h], [r, h - r], [0.0, h - r], [r, h - r]),
+        ([0.0, h - r], [0.0, r], [r, r], [r, 0.0], [r, r]),
+    ];
+
+    for step in 0..36 {
+        let angle = (step as f64) * 2.5_f64.to_radians();
+        let (s, c) = angle.sin_cos();
+        let mut primitives = Vec::new();
+        let mut outer = Vec::new();
+        for (idx, (ls, le, center, ae, _)) in corners.iter().enumerate() {
+            let line_start = rotate(*ls, s, c);
+            let line_end = rotate(*le, s, c);
+            let arc_center = rotate(*center, s, c);
+            let arc_end = rotate(*ae, s, c);
+            let start_dir = Vec2 {
+                x: (line_end.x - arc_center.x) / r,
+                y: (line_end.y - arc_center.y) / r,
+            };
+            let mid_angle = angle + (idx as f64 - 0.5) * std::f64::consts::FRAC_PI_2;
+            let mid = Vec2 {
+                x: arc_center.x + r * mid_angle.cos(),
+                y: arc_center.y + r * mid_angle.sin(),
+            };
+            primitives.push(CasePcbSourcePrimitive {
+                source_id: format!("edge-{idx}"),
+                segment_index: (idx * 2) as u32,
+                geometry: MechanicalShape::Line {
+                    start: line_start,
+                    end: line_end,
+                    width: None,
+                },
+                curve_support: None,
+            });
+            primitives.push(CasePcbSourcePrimitive {
+                source_id: format!("corner-{idx}"),
+                segment_index: (idx * 2 + 1) as u32,
+                geometry: MechanicalShape::Arc {
+                    start: line_end,
+                    mid: Some(mid),
+                    end: arc_end,
+                    angle_degrees: None,
+                    width: None,
+                },
+                curve_support: Some(CasePcbCircularSupport {
+                    center: arc_center,
+                    radius_mm: r,
+                    start_direction: start_dir,
+                    sweep_radians: std::f64::consts::FRAC_PI_2,
+                }),
+            });
+            outer.push(line_start);
+            outer.push(line_end);
+        }
+        let drill = rotate([w / 2.0, 0.0], s, c);
+        let input = PreparedCaseIR {
+            revision: 1,
+            body: CaseBody {
+                features: None,
+                openings: None,
+                id: format!("rounded-{step}"),
+                name: "Rounded".into(),
+                board_id: "board".into(),
+                kind: CaseKind::Plate,
+                thickness: 1.6,
+                clearance: 0.0,
+                material_id: None,
+                z: None,
+                wall_height: None,
+                wall_thickness: None,
+                mounts: Some(vec![Mount {
+                    id: "edge-drill".into(),
+                    at: drill,
+                    kind: MountKind::Hole,
+                    hole_diameter: 2.0,
+                    boss_diameter: None,
+                    height: None,
+                }]),
+                pcb_source: Some(CasePcbSource {
+                    contours: vec![CasePcbSourceContour {
+                        id: "outer".into(),
+                        outer_id: None,
+                        primitives,
+                    }],
+                    slots: vec![],
+                }),
+                gasket: None,
+            },
+            regions: vec![PreparedCaseRegion {
+                outer,
+                holes: vec![],
+                cavities: vec![],
+                gaskets: vec![],
+                mounts: vec![],
+            }],
+        };
+        let model = crate::build_case(&input)
+            .unwrap_or_else(|e| panic!("rotation step {step} ({angle} rad) failed: {e}"));
+        crate::mesh_profile(&model)
+            .unwrap_or_else(|e| panic!("mesh step {step} failed: {e}"));
+    }
+}

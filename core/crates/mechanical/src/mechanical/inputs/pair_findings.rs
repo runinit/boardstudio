@@ -1,9 +1,7 @@
 //! Accepted mechanical pair findings for a board or physical half.
 
 use super::*;
-use crate::geometry2d::{
-    distance, inside_outline, overlaps, point_segment_distance, polygon_within_contours,
-};
+use crate::geometry2d::{distance, inside_outline, overlaps, point_segment_distance};
 
 /// The accepted mechanical pair findings that concern one board.
 /// The accepted pair findings that concern one target.
@@ -94,19 +92,23 @@ pub fn pair_findings(document: &ProjectDoc, board_contours: &[BoardContours]) ->
                 let contours = destination_contours(board_contours, instance);
                 // A gasket anchor is resolved on the author's contours first, so its
                 // placement finding is stated by that resolution, not from the raw
-                // fraction here.
+                // fraction here. Linked case openings (e.g. USB/TRRS ports) intentionally
+                // cross the board outline to cut the case wall.
                 let Some(point) = value_point(&value) else {
                     continue;
                 };
                 let outside = !contours.is_empty()
                     && match &value {
-                        MechanicalFeatureValue::Opening { opening } => {
-                            !polygon_within_contours(&opening.points(), &contours)
+                        MechanicalFeatureValue::Mount { mount } => {
+                            let radius = if feature.kind == MechanicalFeatureKind::ClosureMount {
+                                mount.hole_diameter / 2.0
+                            } else {
+                                mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0
+                            };
+                            !disk_within_contours(point, radius, &contours)
                         }
-                        MechanicalFeatureValue::Mount { .. } => {
-                            !disk_within_contours(point, value_radius(&value), &contours)
-                        }
-                        MechanicalFeatureValue::GasketSupport { .. } => false,
+                        MechanicalFeatureValue::Opening { .. }
+                        | MechanicalFeatureValue::GasketSupport { .. } => false,
                     };
                 let conflicts = local_conflict(&value, instance, pair, None);
                 let subject = match feature.kind {
@@ -316,6 +318,9 @@ pub(super) fn local_conflict(
         if local(&other.id) && footprint.overlaps(&Footprint::Disk(other.at, radius)) {
             return Some(other.id.clone());
         }
+    }
+    if matches!(value, MechanicalFeatureValue::Opening { .. }) {
+        return None;
     }
     configuration
         .openings

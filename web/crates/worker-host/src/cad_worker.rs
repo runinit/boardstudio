@@ -37,7 +37,7 @@ use web_sys::{
     DedicatedWorkerGlobalScope, ErrorEvent, Event, MessageEvent, Worker, WorkerOptions, WorkerType,
 };
 
-const READY_TIMEOUT_MS: i32 = 15_000;
+const READY_TIMEOUT_MS: i32 = 60_000;
 const REQUEST_TIMEOUT_MS: i32 = 45_000;
 const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
 const KEYCAPS_PREVIEW_BATCH_SIZE: usize = 8;
@@ -127,6 +127,7 @@ pub struct KeycapsInput {
 
 struct Pending {
     sender: oneshot::Sender<Result<CadReply, CadWorkerError>>,
+    deadline: Option<WorkerDeadline>,
 }
 struct ClientState {
     worker: Worker,
@@ -206,39 +207,14 @@ impl CadWorker {
             }
             state.ready_waiters.push(sender);
         }
-        let _deadline = self.deadline(READY_TIMEOUT_MS, "CAD worker initialization timed out")?;
+        let _deadline = arm_deadline(
+            &self.state,
+            READY_TIMEOUT_MS,
+            "CAD worker initialization timed out",
+        )?;
         receiver
             .await
             .map_err(|_| CadWorkerError("CAD worker readiness was abandoned".into()))?
-    }
-
-    fn deadline(&self, ms: i32, reason: &'static str) -> Result<WorkerDeadline, CadWorkerError> {
-        let state = Rc::downgrade(&self.state);
-        let callback = Closure::<dyn FnMut()>::new(move || {
-            if let Some(state) = state.upgrade() {
-                fail_all(&state, CadWorkerError(reason.into()));
-            }
-        });
-        let result: Result<_, CadWorkerError> = (|| {
-            let window = web_sys::window().ok_or_else(|| {
-                CadWorkerError("CAD worker client requires a browser window".into())
-            })?;
-            let handle = window
-                .set_timeout_with_callback_and_timeout_and_arguments_0(
-                    callback.as_ref().unchecked_ref(),
-                    ms,
-                )
-                .map_err(js_error)?;
-            Ok(WorkerDeadline {
-                window,
-                handle,
-                _callback: callback,
-            })
-        })();
-        if let Err(error) = &result {
-            fail_all(&self.state, error.clone());
-        }
-        result
     }
 
     pub async fn request(
@@ -446,9 +422,13 @@ impl CadWorker {
             if state.pending.contains_key(request_id) {
                 return Err(CadWorkerError("duplicate in-flight CAD request id".into()));
             }
-            state
-                .pending
-                .insert(request_id.to_owned(), Pending { sender });
+            state.pending.insert(
+                request_id.to_owned(),
+                Pending {
+                    sender,
+                    deadline: None,
+                },
+            );
         }
         let posted = if transfers.length() == 0 {
             self.worker.post_message(&object)
@@ -460,7 +440,6 @@ impl CadWorker {
             fail_all(&self.state, error.clone());
             return Err(error);
         }
-        let _deadline = self.deadline(REQUEST_TIMEOUT_MS, "CAD worker request timed out")?;
         receiver
             .await
             .map_err(|_| CadWorkerError("CAD worker reply caller was abandoned".into()))?
@@ -635,6 +614,23 @@ fn receive(state: &Rc<RefCell<ClientState>>, data: JsValue) {
                 let _ = waiter.send(Ok(()));
             }
         }
+        Some("started" | "progress") => {
+            let Some(request_id) = Reflect::get(&data, &"frame".into())
+                .ok()
+                .and_then(|value| value.as_string())
+            else {
+                return;
+            };
+            if state.borrow().closed || !state.borrow().pending.contains_key(&request_id) {
+                return;
+            }
+            if let Ok(deadline) =
+                arm_deadline(state, REQUEST_TIMEOUT_MS, "CAD worker request timed out")
+                && let Some(pending) = state.borrow_mut().pending.get_mut(&request_id)
+            {
+                pending.deadline = Some(deadline);
+            }
+        }
         Some("init-failed" | "fatal") => {
             let reason = Reflect::get(&data, &"frame".into())
                 .ok()
@@ -697,6 +693,38 @@ fn receive(state: &Rc<RefCell<ClientState>>, data: JsValue) {
     }
 }
 
+fn arm_deadline(
+    state: &Rc<RefCell<ClientState>>,
+    ms: i32,
+    reason: &'static str,
+) -> Result<WorkerDeadline, CadWorkerError> {
+    let weak = Rc::downgrade(state);
+    let callback = Closure::<dyn FnMut()>::new(move || {
+        if let Some(state) = weak.upgrade() {
+            fail_all(&state, CadWorkerError(reason.into()));
+        }
+    });
+    let result: Result<_, CadWorkerError> = (|| {
+        let window = web_sys::window()
+            .ok_or_else(|| CadWorkerError("CAD worker client requires a browser window".into()))?;
+        let handle = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                callback.as_ref().unchecked_ref(),
+                ms,
+            )
+            .map_err(js_error)?;
+        Ok(WorkerDeadline {
+            window,
+            handle,
+            _callback: callback,
+        })
+    })();
+    if let Err(error) = &result {
+        fail_all(state, error.clone());
+    }
+    result
+}
+
 fn fail_all(state: &Rc<RefCell<ClientState>>, error: CadWorkerError) {
     let mut state = state.borrow_mut();
     if state.closed {
@@ -750,6 +778,7 @@ pub fn start_cad_worker(
             }
         };
         let queue = Rc::new(RefCell::new(WorkerQueue {
+            worker_scope: Some(target.clone()),
             load_baked_step,
             ..Default::default()
         }));
@@ -791,6 +820,7 @@ async fn initialize_cad_module(url: &str) -> Result<JsValue, String> {
 
 pub struct WorkerQueue {
     fatal: Option<String>,
+    worker_scope: Option<DedicatedWorkerGlobalScope>,
     load_baked_step: Option<Function>,
     pub pending: VecDeque<(WireRequest, Vec<u8>)>,
     pub cancelled: BTreeSet<String>,
@@ -813,6 +843,7 @@ impl Default for WorkerQueue {
             .expect("worker UUID");
         Self {
             fatal: None,
+            worker_scope: None,
             load_baked_step: None,
             pending: VecDeque::new(),
             cancelled: BTreeSet::new(),
@@ -861,6 +892,12 @@ fn same_scope(a: &CadSnapshotIdentity, b: &CadSnapshotIdentity) -> bool {
 }
 
 impl WorkerQueue {
+    pub(super) fn notify_progress(&self, request_id: &str) {
+        if let Some(scope) = &self.worker_scope {
+            let _ = scope.post_message(&worker_message("progress", request_id));
+        }
+    }
+
     pub fn cancel_job(&mut self, job: &str) {
         if self.active_job.as_deref() == Some(job)
             || self
@@ -1158,6 +1195,7 @@ fn pump_worker(
         let (request, bytes) = request;
         let completed_job_id = request.job_id.clone();
         let completed_request_id = request.request_id.clone();
+        let _ = scope.post_message(&worker_message("started", &completed_request_id));
         let reply = run_request(&queue, &module, request, bytes).await;
         let fatal = {
             let mut queue = queue.borrow_mut();

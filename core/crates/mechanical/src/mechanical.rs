@@ -706,29 +706,45 @@ impl<'a> MechanicalResolver<'a> {
             config.plate_to_pcb - floor_z
         };
         let mut suspension_bosses = Vec::new();
-        if config.mount != MechanicalMount::Gasket && support_height > 0.0 {
-            for mount in &config.mounts {
-                if mount.boss_diameter.is_none() {
-                    self.issue(
-                        &format!("support-diameter:{}", mount.id),
-                        Severity::Error,
-                        "Suspension mounting requires an explicit boss diameter for the mating support.",
-                        vec![mount.id.clone()],
-                    );
-                } else {
-                    let mut support = mount.clone();
-                    support.kind = MountKind::Boss;
-                    support.height = Some(support_height);
-                    suspension_bosses.push(support);
-                }
-            }
-            if config.mount == MechanicalMount::Tray && !config.mounts.is_empty() {
+        if config.mount != MechanicalMount::Gasket && !config.mounts.is_empty() {
+            if support_height < 0.0 {
                 self.issue(
-                    "pcb-mount-review",
-                    Severity::Warning,
-                    "Tray support positions require matching PCB mounting holes; mechanical configuration does not modify the electrical board.",
+                    "support-height",
+                    Severity::Error,
+                    "Suspension mounting requires non-negative standoff height above the case floor; increase bottom foam, battery height, or plate-to-PCB spacing.",
                     config.mounts.iter().map(|m| m.id.clone()).collect(),
                 );
+            } else {
+                for mount in &config.mounts {
+                    if support_height == 0.0 {
+                        // Zero standoff needs no raised boss or spacer, but keeps the mount hole on bottom.
+                        let mut hole = mount.clone();
+                        hole.kind = MountKind::Hole;
+                        hole.boss_diameter = None;
+                        hole.height = None;
+                        suspension_bosses.push(hole);
+                    } else if mount.boss_diameter.is_none() {
+                        self.issue(
+                            &format!("support-diameter:{}", mount.id),
+                            Severity::Error,
+                            "Suspension mounting requires an explicit boss diameter for the mating support.",
+                            vec![mount.id.clone()],
+                        );
+                    } else {
+                        let mut support = mount.clone();
+                        support.kind = MountKind::Boss;
+                        support.height = Some(support_height);
+                        suspension_bosses.push(support);
+                    }
+                }
+                if config.mount == MechanicalMount::Tray {
+                    self.issue(
+                        "pcb-mount-review",
+                        Severity::Warning,
+                        "Tray support positions require matching PCB mounting holes; mechanical configuration does not modify the electrical board.",
+                        config.mounts.iter().map(|m| m.id.clone()).collect(),
+                    );
+                }
             }
         }
         (support_height, suspension_bosses)

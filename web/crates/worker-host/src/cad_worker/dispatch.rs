@@ -188,6 +188,7 @@ async fn execute_operation(
                         bodies.push(&body);
                     }
                     yield_to_worker().await;
+                    queue.borrow().notify_progress(&request.request_id);
                 }
                 check_cancelled()?;
                 identity.revision
@@ -213,6 +214,7 @@ async fn execute_operation(
                     }
                     bodies.push(&object);
                     yield_to_worker().await;
+                    queue.borrow().notify_progress(&request.request_id);
                 }
                 prepared.revision
             };
@@ -240,6 +242,7 @@ async fn execute_operation(
                         ],
                     )?;
                     yield_to_worker().await;
+                    queue.borrow().notify_progress(&request.request_id);
                 }
                 check_cancelled()?;
             }

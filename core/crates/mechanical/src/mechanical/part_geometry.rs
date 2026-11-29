@@ -422,7 +422,7 @@ pub(super) fn collect_part_geometry(
                 component_volumes.push((part.id.clone(), transformed));
             }
         }
-        for opening in profile.openings.iter().flatten() {
+        for (opening_index, opening) in profile.openings.iter().flatten().enumerate() {
             let transformed = CaseOpening {
                 z: if part.side == Side::Back {
                     -config.pcb_thickness - opening.z - opening.height
@@ -438,7 +438,7 @@ pub(super) fn collect_part_geometry(
                 || !crate::case::valid_opening_polygon(&transformed.points)
             {
                 reporter.report(
-                    "profile-opening",
+                    &format!("profile-opening:{opening_index}"),
                     Severity::Error,
                     "Profile openings need simple in-range polygons, finite Z and positive height.",
                 );

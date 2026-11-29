@@ -200,11 +200,20 @@ pub(super) fn construct_bodies(
         frame.body.kind = CaseKind::Tray;
         frame.body.wall_height = Some(config.plate_to_pcb - bottom_z - config.bottom_thickness);
         frame.contours = frame_outer;
-        for mount in frame.body.mounts.iter_mut().flatten() {
-            mount.kind = MountKind::Hole;
-            mount.boss_diameter = None;
-            mount.height = None;
-        }
+        frame.body.mounts = Some(
+            config
+                .closure_mounts
+                .iter()
+                .flatten()
+                .map(|mount| {
+                    let mut hole = mount.clone();
+                    hole.kind = MountKind::Hole;
+                    hole.boss_diameter = None;
+                    hole.height = None;
+                    hole
+                })
+                .collect(),
+        );
         match crate::case::prepare(&CaseAssemblyIR {
             revision,
             bodies: vec![frame.clone()],

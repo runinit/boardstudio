@@ -270,11 +270,25 @@ fn profile_openings_use_component_side_and_reject_invalid_extrusions() {
         .as_mut()
         .unwrap()[0]
         .height = 0.;
+    doc.mechanical.as_mut().unwrap().profiles[0]
+        .openings
+        .as_mut()
+        .unwrap()
+        .push(CaseOpening {
+            points: rectangle(-1., -1., 1., 1.).points,
+            z: 0.0,
+            height: -1.0,
+        });
     let assembly = resolve(&doc, &outline);
     assert!(assembly.generation_blocked);
     assert!(has(
         &assembly,
-        "mechanical:profile-opening:connector",
+        "mechanical:profile-opening:0:connector",
+        Severity::Error
+    ));
+    assert!(has(
+        &assembly,
+        "mechanical:profile-opening:1:connector",
         Severity::Error
     ));
 }

@@ -850,16 +850,32 @@ impl InternalGasket<'_> {
             tracks: placement::tracks(ring, &id),
         };
         let prefix = format!("{id}:");
-        let linked: Vec<_> = chosen
+        let linked: Vec<_> = result
+            .gasket_supports
             .iter()
-            .filter(|(id, ..)| id.starts_with(&prefix))
-            .map(|(id, candidate, _, _)| (id.as_str(), candidate.clone()))
+            .filter(|support| support.region_id == id && support.pair_id.is_some())
+            .filter_map(|support| {
+                chosen
+                    .iter()
+                    .find(|(chosen_id, ..)| chosen_id == &support.id)
+                    .map(|(chosen_id, candidate, _, _)| (chosen_id.as_str(), candidate.clone()))
+            })
             .collect();
         let local: Vec<_> = foam
             .supports
             .iter()
             .filter(|s| s.region_id == id && s.placement != Some(GasketPlacement::Generated))
-            .filter(|s| !linked.iter().any(|(id, _)| *id == s.id))
+            .filter(|s| {
+                let s_slot = s.id.rsplit_once(':').and_then(|(_, n)| n.parse::<usize>().ok());
+                !linked.iter().any(|(id, _)| {
+                    *id == s.id
+                        || s_slot.is_some()
+                            && id
+                                .rsplit_once(':')
+                                .and_then(|(_, n)| n.parse::<usize>().ok())
+                                == s_slot
+                })
+            })
             .filter_map(|s| on_track(&region, s.anchor).map(|c| (s, c)))
             .collect();
         let pinned: Vec<_> = local
@@ -964,27 +980,59 @@ impl InternalGasket<'_> {
         for mut support in projected {
             // Pinned pair placements participate in planning from the start,
             // so generated neighbors and local anchors see their actual footprint.
-            let region = self.rings.iter().enumerate().find_map(|(index, ring)| {
-                let id = region_id(self.document, &self.config.board_id, ring, index);
-                let slot = support
-                    .id
-                    .strip_prefix(&format!("{id}:"))?
-                    .parse::<usize>()
-                    .ok()?;
-                let limit = if self
-                    .settings
-                    .auto_count
-                    .unwrap_or(self.settings.support_count == 4)
-                {
-                    MAX_SUPPORTS
-                } else {
-                    self.settings.support_count.max(4)
-                };
-                (slot < limit).then(|| (id, outline_key(ring)))
-            });
+            let limit = if self
+                .settings
+                .auto_count
+                .unwrap_or(self.settings.support_count == 4)
+            {
+                MAX_SUPPORTS
+            } else {
+                self.settings.support_count.max(4)
+            };
+            let region = self
+                .rings
+                .iter()
+                .enumerate()
+                .find_map(|(index, ring)| {
+                    let id = region_id(self.document, &self.config.board_id, ring, index);
+                    let slot = support
+                        .id
+                        .strip_prefix(&format!("{id}:"))?
+                        .parse::<usize>()
+                        .ok()?;
+                    (slot < limit).then(|| (id, outline_key(ring)))
+                })
+                .or_else(|| {
+                    let slot = support
+                        .id
+                        .rsplit_once(':')
+                        .and_then(|(_, value)| value.parse::<usize>().ok())?;
+                    (slot < limit).then_some(())?;
+                    self.rings
+                        .iter()
+                        .enumerate()
+                        .map(|(index, ring)| {
+                            let id = region_id(self.document, &self.config.board_id, ring, index);
+                            let dist = ring
+                                .points
+                                .iter()
+                                .zip(ring.points.iter().cycle().skip(1))
+                                .map(|(&a, &b)| point_segment_distance(support.at, a, b))
+                                .fold(f64::INFINITY, f64::min);
+                            (dist, id, outline_key(ring))
+                        })
+                        .min_by(|(a, ..), (b, ..)| a.total_cmp(b))
+                        .map(|(_, id, key)| (id, key))
+                });
             let Some((id, key)) = region else {
+                if support.fit_error.is_none() {
+                    support.fit_error = Some(
+                        "Pair-linked gasket support has no matching destination slot on this half."
+                            .into(),
+                    );
+                }
                 result.gasket_supports.push(support);
-                return Err("Pair-linked gasket support has no destination slot.".into());
+                continue;
             };
             support.region_id = id;
             support.outline_key = key;

@@ -772,13 +772,7 @@ pub fn apply_mechanical_defaults(
             continue;
         }
         let key_units = (((size.x.max(size.y) + 1.0) / 19.05) * 4.0).round() / 4.0;
-        let units = if key_units <= 2.75 {
-            2.0
-        } else if key_units == 6.25 {
-            key_units
-        } else {
-            continue;
-        };
+        let units = if key_units <= 2.75 { 2.0 } else { key_units };
         stabilizers.push(MechanicalStabilizerOverride {
             profile: None,
             part_id: part.id.clone(),

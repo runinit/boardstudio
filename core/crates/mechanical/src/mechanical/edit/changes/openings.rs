@@ -131,7 +131,7 @@ pub(super) fn try_apply(
                 }
                 changed.push(opening_id.clone());
             }
-            validate_openings(configuration.openings.as_deref().unwrap_or_default())?;
+            validate_openings(std::slice::from_ref(opening))?;
         }
         _ => return Ok(None),
     };

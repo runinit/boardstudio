@@ -320,17 +320,16 @@ impl CaseBodyEdit {
 fn check_gasket(
     gasket: Option<&Gasket>,
     kind: &CaseKind,
-    thickness: f64,
+    _thickness: f64,
     wall_height: Option<f64>,
     wall_thickness: Option<f64>,
 ) -> Result<(), String> {
     if let Some(gasket) = gasket
-        && (gasket.depth >= thickness
-            || (*kind != CaseKind::Plate
-                && (wall_height.is_none_or(|height| gasket.depth >= height)
-                    || wall_thickness.is_none_or(|rim| gasket.inset + gasket.width >= rim))))
+        && (*kind == CaseKind::Plate
+            || wall_height.is_none_or(|height| gasket.depth >= height)
+            || wall_thickness.is_none_or(|rim| gasket.inset + gasket.width >= rim))
     {
-        return Err("The gasket groove must fit within the body thickness and wall rim.".into());
+        return Err("The gasket groove must fit within the wall rim.".into());
     }
     Ok(())
 }

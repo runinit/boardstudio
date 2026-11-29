@@ -410,6 +410,20 @@ fn tray_supports_follow_the_floor_and_sheet_frames_have_no_bosses() {
             .find(|b| b.body.id == "spacer:suspension");
         if foam == 0.0 {
             assert!(spacer.is_none());
+            let bottom = result
+                .case
+                .bodies
+                .iter()
+                .find(|b| b.body.id == "bottom")
+                .unwrap();
+            assert!(
+                bottom
+                    .body
+                    .mounts
+                    .iter()
+                    .flatten()
+                    .any(|m| m.id == "suspension" && m.kind == MountKind::Hole)
+            );
         } else {
             let spacer = &spacer.unwrap().body;
             assert!((spacer.z.unwrap() + 1.6 + foam).abs() < 1e-9);
