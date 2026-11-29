@@ -114,8 +114,8 @@ End-to-end reliability remediation across Core (`model`, `kernel`, `mechanical`,
 2. Run full `python3 scripts/check.py` (including `build`, `lint`, `test`, `browser`, `release`), run a final read-only **Claude Opus 5.5** (`effort: "high"`, `isolation: "shared"`) review, fix any findings, update this plan's status, and commit.
 
 ## Progress Tracker
-- [ ] Wave 1 Lane 1 (`core`)
-- [ ] Wave 1 Lane 2 (`contracts` + `cad`)
-- [ ] Wave 1 Lane 3 (`application` + `web`)
-- [ ] Wave 1 Pass XD merge + `scripts/check.py` + Opus Review
+- [x] Wave 1 Lane 1 (`core`)
+- [x] Wave 1 Lane 2 (`contracts` + `cad`)
+- [x] Wave 1 Lane 3 (`application` + `web`)
+- [x] Wave 1 Pass XD merge + `scripts/check.py` + Opus Review + Coordinator fixes (`f8580e21`)
 - [ ] Wave 2 Adversarial test matrix + Final `scripts/check.py` + Final Opus Review
