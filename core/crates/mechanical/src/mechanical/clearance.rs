@@ -131,7 +131,8 @@ fn project_with_optional_template(
             let target = MechanicalTarget::Instance {
                 instance_id: instance.id.clone(),
             };
-            if let Ok(inputs) = super::inputs::effective_inputs_inner(&document, &[], &target, false)
+            if let Ok(inputs) =
+                super::inputs::effective_inputs_inner(&document, &[], &target, false)
             {
                 add_configuration(&inputs.configuration, instance.flipped);
             } else if let Some(configuration) = instance.mechanical.as_ref() {

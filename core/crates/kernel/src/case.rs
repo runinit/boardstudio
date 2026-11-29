@@ -955,7 +955,11 @@ mod tests {
             boss_diameter: None,
             height: None,
         });
-        assert!(prepare(&assembly(body.clone())).unwrap_err().contains("hole"));
+        assert!(
+            prepare(&assembly(body.clone()))
+                .unwrap_err()
+                .contains("hole")
+        );
 
         body.body.mounts.as_mut().unwrap().pop();
         body.body.openings = Some(vec![crate::model::CaseOpening {
