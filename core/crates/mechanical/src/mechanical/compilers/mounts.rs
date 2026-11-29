@@ -1,9 +1,10 @@
 //! Plate-to-case fastening for the two-piece mount architectures.
-use super::two_piece::{PlateMount, build_two_piece};
+use super::two_piece::{PlateMount, build_two_piece, difference};
 use super::{ArchitectureCompiler, CompileContext, CompiledEnclosure};
 use crate::mechanical::{
-    joints::{JointKind, JointSpec},
-    placement,
+    clearance::overlaps_pcb,
+    joints::{JointHardwareSpec, JointKind, JointSpec},
+    placement, rules,
 };
 use crate::model::*;
 
@@ -49,123 +50,186 @@ impl ArchitectureCompiler for IntegratedPlateCompiler {
     }
 }
 
-/// Use authored plate mount anchors when present, otherwise choose clear perimeter locations.
-/// Closure anchors reserve their own footprint because they fasten the two shells together.
-pub(super) fn emit_plate_mounts(
+pub(super) const M2_CLEARANCE: f64 = 2.2;
+pub(super) const INSERT_SEAT_DEPTH: f64 = 3.5;
+const HEAD_CLEARANCE: f64 = 0.4;
+const HEAD_HEIGHT: f64 = 1.5;
+const HEAD_DIAMETER_FACTOR: f64 = 1.8;
+
+pub(super) fn boss_diameter(config: &MechanicalConfiguration, mount: &Mount) -> f64 {
+    mount
+        .boss_diameter
+        .unwrap_or(mount.hole_diameter + 2.0 * placement::radial_wall(config))
+}
+
+pub(super) fn outboard_mounts(
     ctx: &CompileContext<'_>,
-    mode: PlateMount,
-    closures: &[Mount],
-    plate_material: &[Contour],
-    top_z: f64,
-    out: &mut CompiledEnclosure,
+    stock: &[Contour],
+    exclude: &[Contour],
+    prefix: &str,
+    z_range: (f64, f64),
 ) -> Vec<Mount> {
-    let d = ctx.datums;
-    let (kind, direction, z_from, z_to, receiver) = match mode {
-        PlateMount::Top => (
-            JointKind::TopMountScrew,
-            1.0,
-            d.plate_top,
-            top_z,
-            "top-case",
-        ),
-        PlateMount::Bottom => (
-            JointKind::BottomMountScrew,
-            -1.0,
-            d.plate_bottom,
-            d.floor_z,
-            "bottom",
-        ),
-        PlateMount::Separate | PlateMount::Integrated => return Vec::new(),
-    };
-    if (z_to - z_from).abs() <= 0.0 {
-        // Only Top/Bottom reach here; Separate/Integrated returned above.
-        let message = if mode == PlateMount::Top {
-            format!(
-                "Top Mount has a zero-depth receiver: the bezel top (+{top_z:.2} mm) must sit \
-                 above the plate top (+{:.2} mm) to leave room for blind upper-shell \
-                 receivers. Raise bezel_top_height above +{:.2} mm.",
-                d.plate_top, d.plate_top
-            )
-        } else {
-            format!(
-                "Bottom Mount has a zero-depth receiver: the case floor (+{:.2} mm) must sit \
-                 below the plate underside (+{:.2} mm) to leave room for blind lower-shell \
-                 receivers.",
-                d.floor_z, d.plate_bottom
-            )
-        };
-        super::push_issue(
-            out,
-            "plate-mount-receiver",
-            Severity::Error,
-            &message,
-            vec![receiver.into(), "plate".into()],
-        );
-        return Vec::new();
-    }
-    let config = ctx.config;
-    let mounts = if config.mounts.is_empty() {
-        let mut material = plate_material.to_vec();
-        for closure in closures {
-            let radius = closure.boss_diameter.unwrap_or(closure.hole_diameter) / 2.0;
-            let pad = crate::geometry2d::regular_polygon(closure.at, radius, radius, 16, true);
-            material = crate::geometry2d::subtract_polygon(&material, &pad);
-        }
+    let material = difference(stock, exclude);
+    let radius = M2_CLEARANCE / 2.0 + placement::radial_wall(ctx.config);
+    let mut mounts = Vec::new();
+    // Solve independently for each shell so a disconnected half is never skipped.
+    for ring in stock.iter().filter(|ring| !ring.hole) {
+        let region = std::slice::from_ref(ring);
+        let material = crate::geometry2d::intersect_contours(&material, region);
         let search = placement::MountSearch {
             material: &material,
             pcb: None,
             keepouts: ctx.keepouts,
-            clearance: config.clearance,
-            rim_margin: config.clearance,
+            clearance: ctx.config.clearance,
+            rim_margin: ctx.config.clearance,
             upper_clearance: None,
         };
-        let hole = 2.2;
-        search.mounts_in_z_range(
-            hole,
-            hole / 2.0 + placement::radial_wall(config),
-            placement::target_count(ctx.contours),
-            "plate-mount-",
-            (z_to.min(d.plate_bottom), z_to.max(z_from)),
-        )
-    } else {
-        config.mounts.clone()
-    };
-    for mount in &mounts {
-        let boss_diameter = (mode == PlateMount::Bottom).then(|| {
-            mount
-                .boss_diameter
-                .unwrap_or(mount.hole_diameter + 2.0 * placement::radial_wall(config))
-        });
-        let pcb_keepout_diameter = boss_diameter.map(|d| d + 2.0 * config.clearance);
-        // Bottom-mount bosses rise from the case floor through the PCB plane up to the plate,
-        // so any anchor intersecting the PCB requires a boss-clearance PCB hole (B3).
-        let needs_pcb_hole = mode == PlateMount::Bottom
-            && crate::mechanical::clearance::overlaps_pcb(
-                mount.at,
-                pcb_keepout_diameter.unwrap_or(mount.hole_diameter),
-                ctx.contours,
-            );
-        out.joints.push(JointSpec {
-            id: mount.id.clone(),
-            kind,
-            at: mount.at,
-            axis: Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: direction,
-            },
-            z_from,
-            z_to,
-            hole_diameter: mount.hole_diameter,
-            boss_diameter,
-            receiver_body_id: receiver.into(),
-            pass_through_body_ids: vec!["plate".into()],
-            needs_pcb_hole,
-            pcb_keepout_diameter,
-            hardware: None,
-        });
+        let placed = search.mounts_in_z_range(
+            M2_CLEARANCE,
+            radius,
+            placement::target_count(region),
+            prefix,
+            z_range,
+        );
+        for mut mount in placed {
+            mount.id = format!("{prefix}{}", mounts.len() + 1);
+            mounts.push(mount);
+        }
     }
     mounts
+}
+
+pub(super) fn receiver_hardware(
+    config: &MechanicalConfiguration,
+    body: &str,
+    hole: f64,
+    pass_thickness: f64,
+    seat_depth: f64,
+) -> (FeatureSemantic, JointHardwareSpec) {
+    let insert = &rules::CLOSURE_INSERT_PRESETS[if hole <= 2.4 {
+        0
+    } else if hole <= 2.8 {
+        2
+    } else {
+        5
+    }];
+    let thread = format!("M{} × {}", insert.thread_diameter, insert.pitch);
+    let heat_set = seat_depth >= INSERT_SEAT_DEPTH
+        && *rules::body_process_method(config, body) == PlateMethod::Printed
+        && crate::mechanical::dfm::process_profile(config, body)
+            != Some(ManufacturingProcessProfile::Jlc3dpSla);
+    let (semantic, pilot_diameter) = if heat_set {
+        (FeatureSemantic::HeatSetInsert, insert.insert_diameter)
+    } else {
+        (FeatureSemantic::TappedHole, insert.thread_diameter * 0.85)
+    };
+    (
+        semantic,
+        JointHardwareSpec {
+            designation: format!("{thread} socket head screw"),
+            thread,
+            thread_diameter: insert.thread_diameter,
+            pilot_diameter,
+            seat_depth,
+            head_diameter: hole * HEAD_DIAMETER_FACTOR,
+            head_height: HEAD_HEIGHT,
+            head_profile: ScrewHeadProfile::Flat,
+            screw_length: (pass_thickness + seat_depth - 0.5).floor(),
+        },
+    )
+}
+
+pub(super) fn head_pocket_ceiling(plate_top: f64) -> f64 {
+    plate_top + HEAD_HEIGHT + HEAD_CLEARANCE
+}
+
+pub(super) fn head_pocket_diameter(hole: f64) -> f64 {
+    hole * HEAD_DIAMETER_FACTOR + 2.0 * HEAD_CLEARANCE
+}
+
+pub(super) fn can_receive_blind_screw(config: &MechanicalConfiguration, body: &str) -> bool {
+    matches!(
+        rules::body_process_method(config, body),
+        PlateMethod::Printed | PlateMethod::Cnc
+    )
+}
+
+pub(super) fn emit_plate_mount(
+    ctx: &CompileContext<'_>,
+    mode: PlateMount,
+    mount: &Mount,
+    stock_top: f64,
+    pcb_relief: Option<f64>,
+    (top_ops, out): (&mut Vec<BodyOp>, &mut CompiledEnclosure),
+) {
+    let d = ctx.datums;
+    let config = ctx.config;
+    let bottom = mode == PlateMount::Bottom;
+    let (kind, receiver, entry, end, axis) = if bottom {
+        (
+            JointKind::BottomMountScrew,
+            "bottom",
+            d.plate_bottom,
+            d.floor_z,
+            -1.0,
+        )
+    } else {
+        (
+            JointKind::TopMountScrew,
+            "top-case",
+            d.plate_top,
+            stock_top,
+            1.0,
+        )
+    };
+    let (_, hardware) = receiver_hardware(
+        config,
+        receiver,
+        mount.hole_diameter,
+        config.plate_thickness,
+        INSERT_SEAT_DEPTH,
+    );
+    if bottom {
+        top_ops.push(BodyOp::SubtractCylinder {
+            id: format!("head-clearance:{}", mount.id),
+            at: mount.at,
+            radius: head_pocket_diameter(mount.hole_diameter) / 2.0,
+            z_min: d.plate_top,
+            z_max: head_pocket_ceiling(d.plate_top),
+            semantic: Some(FeatureSemantic::Counterbore),
+        });
+    }
+    out.joints.push(JointSpec {
+        id: mount.id.clone(),
+        kind,
+        at: mount.at,
+        axis: Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: axis,
+        },
+        z_from: entry,
+        z_to: end,
+        hole_diameter: mount.hole_diameter,
+        boss_diameter: pcb_relief.and(mount.boss_diameter),
+        receiver_body_id: receiver.into(),
+        pass_through_body_ids: vec!["plate".into()],
+        needs_pcb_hole: pcb_relief.is_some(),
+        pcb_keepout_diameter: pcb_relief,
+        hardware: Some(hardware),
+    });
+}
+
+pub(super) fn pcb_relief(
+    ctx: &CompileContext<'_>,
+    mode: PlateMount,
+    mount: &Mount,
+    authored: bool,
+) -> Option<f64> {
+    // Automatic sites are outboard. Only authored, PCB-overlapping towers need a drill.
+    let diameter = boss_diameter(ctx.config, mount);
+    (mode == PlateMount::Bottom && authored && overlaps_pcb(mount.at, diameter, ctx.contours))
+        .then_some(diameter + 2.0 * ctx.config.clearance)
 }
 
 #[cfg(test)]
@@ -175,107 +239,214 @@ mod tests {
     use crate::mechanical::resolve;
     use crate::test_support::{definition, part_at, rectangle};
 
-    #[test]
-    fn separated_plates_fastened_to_opposite_shells_use_opposite_screw_axes() {
-        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
-        let two_piece = spec();
-        for (architecture, kind, axis, from, to, receiver) in [
-            (
-                EnclosureArchitecture::TopMount {
-                    two_piece: two_piece.clone(),
-                },
-                JointKind::TopMountScrew,
-                1.0,
-                5.0,
-                8.0,
-                "top-case",
-            ),
-            (
-                EnclosureArchitecture::BottomMount {
-                    two_piece: two_piece.clone(),
-                },
-                JointKind::BottomMountScrew,
-                -1.0,
-                3.5,
-                -2.1,
-                "bottom",
-            ),
-        ] {
-            let mut doc = document(architecture);
-            doc.mechanical.as_mut().unwrap().mounts = vec![fastener("plate-screw", 2.5, 20.0)];
-            let compiled = if axis > 0.0 {
-                compile(
-                    &doc,
-                    &pcb,
-                    TopMountCompiler {
-                        two_piece: two_piece.clone(),
-                    },
-                )
-            } else {
-                compile(
-                    &doc,
-                    &pcb,
-                    BottomMountCompiler {
-                        two_piece: two_piece.clone(),
-                    },
-                )
-            };
-            let joint = compiled
-                .joints
-                .iter()
-                .find(|joint| joint.id == "plate-screw")
-                .unwrap();
-            assert_eq!(joint.kind, kind);
-            assert_eq!(
-                joint.axis,
-                Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: axis
-                }
-            );
-            assert_eq!((joint.z_from, joint.z_to), (from, to));
-            assert_eq!(joint.receiver_body_id, receiver);
-            assert_eq!(joint.pass_through_body_ids, ["plate"]);
-            // BottomMount bosses cross the PCB at (2.5, 20) inside the 60x40 board,
-            // so they MUST emit a boss-clearance PCB hole requirement (B3).
-            let expects_pcb_hole = kind == JointKind::BottomMountScrew;
-            assert_eq!(joint.needs_pcb_hole, expects_pcb_hole);
-            let closure = compiled
-                .joints
-                .iter()
-                .find(|joint| joint.kind == JointKind::ClosureScrew)
-                .unwrap();
-            assert_eq!(closure.receiver_body_id, "top-case");
-            assert_eq!(closure.pass_through_body_ids, ["bottom"]);
-            assert_eq!(closure.z_to, 8.0);
+    use crate::geometry2d::inside_outline;
+    use crate::mechanical::{clearance::overlaps_pcb, joints::MIN_BLIND_ROOF_MM};
 
-            let assembly = resolve(&doc, &pcb);
-            assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-            assert!(crate::case::prepare(&assembly.case).is_ok());
-            let plate = body(&assembly, "plate");
-            assert_eq!(plate.body.role, Some(BodyRole::Plate));
-            assert_eq!(plate.body.z, Some(3.5));
-            assert_eq!(plate.body.thickness, 1.5);
-            assert!(
-                plate
-                    .body
-                    .mounts
-                    .iter()
-                    .flatten()
-                    .any(|mount| mount.id == "plate-screw")
-            );
-            assert!(body(&assembly, receiver).body.features.iter().flatten().any(|feature| {
-                matches!(feature, CaseFeature::RoundSeat { id, .. } if id == "seat:plate-screw")
-            }));
-            assert_eq!(
-                assembly
-                    .pcb_mount_requirements
-                    .iter()
-                    .any(|req| req.id == "plate-screw"),
-                expects_pcb_hole
-            );
+    fn automatic_document(architecture: EnclosureArchitecture) -> ProjectDoc {
+        let mut doc = document(architecture);
+        doc.mechanical.as_mut().unwrap().closure_mounts = None;
+        doc
+    }
+
+    fn cylinder(ops: &[BodyOp], prefix: &str, at: Vec2) -> (f64, f64, f64) {
+        ops.iter()
+            .find_map(|op| match op {
+                BodyOp::SubtractCylinder {
+                    id,
+                    at: center,
+                    radius,
+                    z_min,
+                    z_max,
+                    ..
+                } if id.starts_with(prefix) && *center == at => Some((*radius, *z_min, *z_max)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {prefix} at {at:?}"))
+    }
+
+    fn extrusion_covers(op: &BodyOp, point: Vec2, low: f64, high: f64) -> bool {
+        let BodyOp::Extrude {
+            outer,
+            holes,
+            z_min,
+            z_max,
+            ..
+        } = op
+        else {
+            return false;
+        };
+        let contains = |ring: &ExactRing| {
+            let points = ring
+                .segments
+                .iter()
+                .map(|segment| match segment {
+                    RingSegment::Line { end } => *end,
+                    _ => panic!("Expected polygonal stock"),
+                })
+                .collect::<Vec<_>>();
+            boardstudio_contracts::polygon_contains(&points, point)
+        };
+        (*z_min - low).abs() < 1e-9
+            && (*z_max - high).abs() < 1e-9
+            && contains(outer)
+            && !holes.iter().any(contains)
+    }
+
+    fn assert_outboard_closures(assembly: &MechanicalAssembly, pcb: &[Contour]) {
+        let bottom = body(assembly, "bottom");
+        let top = body(assembly, "top-case");
+        let seam = top.body.z.unwrap();
+        let closures = bottom
+            .body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::SubtractCylinder {
+                    id,
+                    at,
+                    radius,
+                    z_min,
+                    z_max,
+                    ..
+                } if id.starts_with("hole:mount-proposal-") => Some((*at, *radius, *z_min, *z_max)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(closures.len() >= 2, "{:?}", assembly.diagnostics);
+        for (at, radius, z_min, z_max) in &closures {
+            assert_eq!((*z_min, *z_max), (bottom.body.z.unwrap(), seam));
+            assert!(!overlaps_pcb(*at, 2.0 * radius, pcb));
+            let (_, entry, end) = cylinder(&top.body.ops, "seat:mount-proposal-", *at);
+            assert_eq!(entry, seam);
+            assert!(end > entry && 8.0 - end >= MIN_BLIND_ROOF_MM);
+            assert!(!top.body.ops.iter().any(|op| matches!(
+                op, BodyOp::SubtractCylinder { id, at: center, .. } if *center == *at && id.starts_with("hole:")
+            )));
+            if let Some(plate) = assembly.case.bodies.iter().find(|b| b.body.id == "plate") {
+                assert!(!overlaps_pcb(*at, 2.0 * radius, &plate.contours));
+            }
         }
+    }
+
+    #[test]
+    fn top_mount_uses_discrete_upper_bearings_and_local_blind_stock() {
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let doc = automatic_document(EnclosureArchitecture::TopMount { two_piece: spec() });
+        let assembly = resolve(&doc, &pcb);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert_outboard_closures(&assembly, &pcb);
+
+        let plate = body(&assembly, "plate");
+        let top = body(&assembly, "top-case");
+        let bottom = body(&assembly, "bottom");
+        assert_eq!(plate.body.z.unwrap() + plate.body.thickness, 5.0);
+        let tabs = plate.body.mounts.as_ref().unwrap();
+        assert!(tabs.len() >= 2);
+        assert!((5..55).any(|x| !inside_outline(
+            Vec2 {
+                x: f64::from(x),
+                y: -1.0
+            },
+            &plate.contours
+        )));
+        for tab in tabs {
+            assert!(inside_outline(tab.at, &plate.contours));
+            assert!(!inside_outline(tab.at, &pcb));
+            let (_, entry, end) = cylinder(&top.body.ops, "seat:plate-mount-", tab.at);
+            assert_eq!((entry, end), (5.0, 8.5));
+            assert!(top.body.ops.iter().any(|op| matches!(
+                op, BodyOp::UnionCylinder { at, z_min, z_max, .. }
+                    if *at == tab.at && *z_min == entry && *z_max - end >= MIN_BLIND_ROOF_MM
+            )));
+            assert!(
+                top.body
+                    .ops
+                    .iter()
+                    .any(|op| extrusion_covers(op, tab.at, 5.0, 8.0))
+            );
+            assert!(bottom.body.ops.iter().all(|op| match op {
+                BodyOp::SubtractCylinder { at, .. } | BodyOp::UnionCylinder { at, .. } =>
+                    *at != tab.at,
+                BodyOp::Extrude { id, .. } => !id.starts_with("perimeter-land:"),
+                _ => true,
+            }));
+        }
+        assert!(assembly.pcb_mount_requirements.is_empty());
+    }
+
+    #[test]
+    fn bottom_mount_uses_perimeter_lands_and_clears_every_head() {
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let doc = automatic_document(EnclosureArchitecture::BottomMount { two_piece: spec() });
+        let assembly = resolve(&doc, &pcb);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert_outboard_closures(&assembly, &pcb);
+
+        let plate = body(&assembly, "plate");
+        let top = body(&assembly, "top-case");
+        let bottom = body(&assembly, "bottom");
+        assert_eq!(plate.body.z, Some(3.5));
+        let tabs = plate.body.mounts.as_ref().unwrap();
+        assert!(tabs.len() >= 2);
+        let floor = bottom.body.z.unwrap() + bottom.body.thickness;
+        for tab in tabs {
+            assert!(inside_outline(tab.at, &plate.contours));
+            assert!(!overlaps_pcb(tab.at, 6.4, &pcb));
+            let (_, _, entry) = cylinder(&bottom.body.ops, "seat:plate-mount-", tab.at);
+            assert_eq!(entry, 3.5);
+            assert!(
+                bottom
+                    .body
+                    .ops
+                    .iter()
+                    .any(|op| extrusion_covers(op, tab.at, floor, 3.5))
+            );
+            assert!(
+                top.body
+                    .ops
+                    .iter()
+                    .any(|op| extrusion_covers(op, tab.at, 5.0, 8.0))
+            );
+            let (radius, start, end) = cylinder(&top.body.ops, "head-clearance:", tab.at);
+            assert_eq!(start, 5.0);
+            assert!(end + 1e-9 >= 5.0 + 1.5 + 0.4 && end < 8.0);
+            assert!(radius + 1e-9 >= tab.hole_diameter * 0.9 + 0.4);
+        }
+        assert!(assembly.pcb_mount_requirements.is_empty());
+    }
+
+    #[test]
+    fn authored_inboard_bottom_tower_requests_a_pcb_relief_and_keepout() {
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let mut doc = automatic_document(EnclosureArchitecture::BottomMount { two_piece: spec() });
+        let mount = fastener("inboard", 8.0, 20.0);
+        doc.mechanical.as_mut().unwrap().mounts = vec![mount.clone()];
+        let assembly = resolve(&doc, &pcb);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let [requirement] = &assembly.pcb_mount_requirements[..] else {
+            panic!("{:?}", assembly.pcb_mount_requirements)
+        };
+        assert_eq!(requirement.id, mount.id);
+        assert_eq!(requirement.at, mount.at);
+        assert_eq!(requirement.drill_diameter, 5.4);
+        assert_eq!(requirement.keepout_diameter, 5.4);
+        let bottom = body(&assembly, "bottom");
+        assert!(bottom.body.ops.iter().any(|op| matches!(
+            op, BodyOp::UnionCylinder { at, radius, z_max, .. }
+                if *at == mount.at && *radius == 2.5 && *z_max == 3.5
+        )));
+    }
+
+    #[test]
+    fn authored_closures_cannot_cross_the_pcb_and_switch_plate() {
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let doc = document(EnclosureArchitecture::TopMount { two_piece: spec() });
+        let assembly = resolve(&doc, &pcb);
+        assert!(assembly.generation_blocked);
+        assert!(assembly.diagnostics.iter().any(|finding| {
+            finding.id == "mechanical:closure-land" && finding.severity == Severity::Error
+        }));
+        assert!(assembly.pcb_mount_requirements.is_empty());
     }
 
     #[test]
@@ -323,11 +494,21 @@ mod tests {
 
     #[test]
     fn integrated_plate_keeps_switch_holes_and_raised_bezel_in_the_same_body() {
-        let mut doc = document(EnclosureArchitecture::IntegratedPlate { two_piece: spec() });
+        let mut doc =
+            automatic_document(EnclosureArchitecture::IntegratedPlate { two_piece: spec() });
         doc.boards[0].part_ids.push("sw1".into());
         doc.parts.push(part_at("sw1", "switch", 25.0, 20.0));
         doc.definitions.push(definition("switch", "switch", None));
-        doc.mechanical.as_mut().unwrap().profiles.push(
+        let config = doc.mechanical.as_mut().unwrap();
+        config.mounts = vec![fastener("legacy-plate-mount", 8.0, 30.0)];
+        config.stabilizers = Some(vec![MechanicalStabilizerOverride {
+            part_id: "sw1".into(),
+            kind: MechanicalStabilizerKind::PcbMount,
+            units: 2.0,
+            rotation: None,
+            profile: None,
+        }]);
+        config.profiles.push(
             crate::mechanical::builtin_profile(
                 "switch".into(),
                 MechanicalBuiltinProfile::MxSwitch,
@@ -335,8 +516,10 @@ mod tests {
             )
             .unwrap(),
         );
-        let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 60.0, 40.0)]);
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let assembly = resolve(&doc, &pcb);
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert_outboard_closures(&assembly, &pcb);
         assert!(crate::case::prepare(&assembly.case).is_ok());
         assert!(
             assembly
@@ -348,12 +531,47 @@ mod tests {
         assert!(assembly.stack.iter().all(|layer| layer.id != "plate"));
         let top = body(&assembly, "top-case");
         assert_eq!(top.body.role, Some(BodyRole::TopCase));
-        assert!(top.body.ops.iter().any(|op| matches!(op, BodyOp::Extrude { holes, z_min, z_max, .. } if holes.len() == 1 && (*z_min, *z_max) == (3.5, 5.0))));
+        assert!(top.body.ops.iter().any(|op| matches!(op, BodyOp::Extrude { holes, z_min, z_max, .. } if holes.len() >= 3 && (*z_min, *z_max) == (3.5, 5.0))));
         assert!(top.body.ops.iter().any(|op| matches!(op, BodyOp::Extrude { holes, z_min, z_max, .. } if holes.len() == 1 && (*z_min, *z_max) == (5.0, 8.0))));
-        for id in ["bottom", "top-case"] {
-            assert!(body(&assembly, id).body.ops.iter().any(
-                |op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id == "hole:case-screw")
-            ));
-        }
+        assert!(top.body.z.unwrap() <= 3.5);
+        let reliefs: Vec<_> = top
+            .body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::SubtractPrism {
+                    z_min,
+                    z_max,
+                    semantic: Some(FeatureSemantic::ReliefSlot),
+                    ..
+                } => Some((*z_min, *z_max)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            reliefs.len() >= 3,
+            "Expected relief for the switch and both stabilizer housings"
+        );
+        assert!(
+            reliefs
+                .iter()
+                .all(|(low, high)| *low < *high && *high <= 3.5)
+        );
+        assert!(top.body.ops.iter().all(|op| match op {
+            BodyOp::SubtractCylinder { id, .. } => id.starts_with("seat:mount-proposal-"),
+            _ => true,
+        }));
+        assert!(
+            body(&assembly, "bottom")
+                .body
+                .ops
+                .iter()
+                .all(|op| match op {
+                    BodyOp::UnionCylinder { .. } => false,
+                    BodyOp::SubtractCylinder { id, .. } => id.starts_with("hole:mount-proposal-"),
+                    _ => true,
+                })
+        );
+        assert!(assembly.pcb_mount_requirements.is_empty());
     }
 }
