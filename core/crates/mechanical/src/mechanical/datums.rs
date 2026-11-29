@@ -35,6 +35,17 @@ pub(super) fn gasket_seam_z(plate_top: f64, foam: &MechanicalGasketLayout) -> f6
     plate_top + gasket_compressed_thickness(foam)
 }
 
+/// The plate stock starts above the skirt when the legacy plate is also the lid.
+pub(super) fn plate_stock_range(body: &CaseBody) -> (f64, f64) {
+    let base = body.z.unwrap_or(0.0);
+    let bottom = if body.kind == CaseKind::Lid {
+        base + body.wall_height.unwrap_or(0.0)
+    } else {
+        base
+    };
+    (bottom, bottom + body.thickness)
+}
+
 /// Shared gasket cavity floor and bottom-shell base Z solver used by both
 /// `EnclosureDatums` and `gasket::internal::envelope`.
 pub(super) fn gasket_floor_and_bottom(
