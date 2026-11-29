@@ -85,13 +85,13 @@ Add `ManufacturingProcessProfile` (`Jlc3dpFdm`, `Jlc3dpSla`, `Jlc3dpMjfSls`, `Jl
 - **Wave 4 — JLCPCB DFM & Verified STL/STEP Export (2 parallel lanes):**
   - Lane 4A (`core/crates/mechanical`): `dfm.rs` multi-body checker, CNC tapped-hole `OuterGasket` substitution, `mechanical_checks.rs` + process presets.
   - Lane 4B (`cad/core`, `cad/wasm`): export-grade tessellation (`mesh_profile_for_export`), `cad/core/src/export/stl.rs` watertight binary STL verifier/writer, `export_stl_body` WASM binding.
-- **Wave 5 — Runtime, Case & Export Workspaces (2 parallel lanes):**
-  - Lane 5A (`web/crates/host`, `web/crates/runtime`): auto-case consumption in `captured_case.rs`, verified CAD STL routing in `mechanical_export.rs` / `mechanical_package.rs`, `dfm-report.json`, process-grouped ZIP export independent of prior Case preview.
+- **Wave 5 — Runtime, Case & Export Workspaces (Sequential `5A -> 5B`):**
+  - Lane 5A (`web/crates/worker-host`, `web/crates/host`, `web/crates/runtime`): verified `export_stl_body` transport in `cad_worker`, auto-case consumption in `captured_case.rs`, verified CAD STL routing in `mechanical_export.rs` / `mechanical_package.rs`, `dfm-report.json`, process-grouped ZIP + standalone JLC3DP/JLCCNC export methods independent of prior Case preview.
   - Lane 5B (`web/crates/case`, `web/crates/ui-model`, `web/crates/workspaces`): immediate auto-case landing UX, JLCPCB Manufacturing Preset selector, grouped DFM diagnostics with 1-click fixes, per-port auto-opening toggles, and direct JLC3DP/JLCCNC quick exports in `ExportWorkspace`.
 
 ## Progress Tracker
 - [x] Wave 1 — Foundation (`contracts/rust`, `core/crates/model`, `docs/adr`) (`319d7f4b0`)
 - [x] Wave 2 — Incomplete-Board Synthesis & Defaults (`bd4ee8f14` + `204012722` + Pass XD `e60f4514`)
 - [x] Wave 3 — Unified Keepouts, Placement & Auto Ports (`1ac9f50d3`)
-- [ ] Wave 4 — JLCPCB DFM Engine (`Lane 4A` pending) & Verified STL/STEP Export (`Lane 4B`: `d4d311330` merged)
+- [x] Wave 4 — JLCPCB DFM Engine (`e8e0d0e60`) & Verified STL/STEP Export (`d4d311330`)
 - [ ] Wave 5 — Runtime, Case & Export Workspaces + Final Gate
