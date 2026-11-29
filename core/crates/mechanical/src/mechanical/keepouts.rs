@@ -1,7 +1,8 @@
 //! Board-space occupancy shared by the automatic case placement stages.
 
 use super::{
-    effective_family, is_switch_position, part_geometry::battery_keepout, transform_part_points,
+    datums::EnclosureDatums, effective_family, is_switch_position, part_geometry::battery_keepout,
+    transform_part_points,
 };
 use crate::geometry2d::{centered_rect, overlaps, points_bounds, rect_corners};
 use crate::model::*;
@@ -34,15 +35,19 @@ pub(super) struct Keepout {
     pub(super) kind: KeepoutKind,
     pub(super) band: Band,
     pub(super) points: Vec<Vec2>,
+    pub(super) z_range: (f64, f64),
+    // Compatibility for the legacy port resolver during the port-interface migration.
     pub(super) z: Option<(f64, f64)>,
     bounds: (Vec2, Vec2),
     circle: Option<(Vec2, f64)>,
 }
 
-#[derive(Default)]
 pub(super) struct KeepoutMap {
     entries: Vec<Keepout>,
     controllers: Vec<Vec2>,
+    datums: EnclosureDatums,
+    stack_range: (f64, f64),
+    suspension_top: f64,
 }
 
 impl KeepoutMap {
@@ -58,32 +63,112 @@ impl KeepoutMap {
             .min_by(|a, b| distance(*a, at).total_cmp(&distance(*b, at)))
     }
 
+    /// The Z span used by legacy through-stack fasteners.
+    pub(super) fn occupied_range(&self) -> (f64, f64) {
+        self.entries
+            .iter()
+            .fold(self.stack_range, |(lo, hi), entry| {
+                (lo.min(entry.z_range.0), hi.max(entry.z_range.1))
+            })
+    }
+
+    pub(super) fn pcb_bottom(&self) -> f64 {
+        self.datums.pcb_bottom
+    }
+
+    pub(super) fn clear_circle_in_z_range(
+        &self,
+        at: Vec2,
+        radius: f64,
+        z_min: f64,
+        z_max: f64,
+        ignore_kinds: &[KeepoutKind],
+    ) -> bool {
+        self.entries.iter().all(|entry| {
+            !entry.intersects_z_range(z_min, z_max)
+                || ignore_kinds.contains(&entry.kind)
+                || entry.clears_circle(at, radius)
+        })
+    }
+
+    #[allow(dead_code)] // Used by slice-specific enclosure compilers.
+    pub(super) fn clear_polygon_in_z_range(
+        &self,
+        points: &[Vec2],
+        z_min: f64,
+        z_max: f64,
+        ignore_kinds: &[KeepoutKind],
+    ) -> bool {
+        let bounds = points_bounds(points);
+        self.entries.iter().all(|entry| {
+            !entry.intersects_z_range(z_min, z_max)
+                || ignore_kinds.contains(&entry.kind)
+                || !entry.overlaps(points, bounds)
+        })
+    }
+
+    pub(super) fn overlaps_in_z_range(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        z_min: f64,
+        z_max: f64,
+    ) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.intersects_z_range(z_min, z_max) && entry.overlaps(points, bounds))
+    }
+
+    /// Reserves a legacy port corridor whose caller supplies only its XY sweep.
     pub(super) fn add(&mut self, owner: &str, kind: KeepoutKind, band: Band, points: Vec<Vec2>) {
-        if crate::geometry2d::is_finite_polygon(&points) {
-            self.entries.push(Keepout {
-                owner: owner.into(),
-                kind,
-                band,
-                bounds: points_bounds(&points),
-                points,
-                z: None,
-                circle: None,
-            });
-        }
+        let z_range = match band {
+            Band::Plate => self.datums.plate_range(),
+            Band::PcbTop => (self.datums.pcb_top, self.datums.plate_bottom),
+            Band::PcbBottom => (
+                self.datums
+                    .floor_z
+                    .min(self.datums.pcb_bottom - UNSPECIFIED_UNDER_PCB_DEPTH),
+                self.datums.pcb_bottom,
+            ),
+            Band::FullStack => self.stack_range,
+        };
+        self.add_with_z(owner, kind, points, z_range);
     }
 
     pub(super) fn add_with_z(
         &mut self,
         owner: &str,
         kind: KeepoutKind,
-        band: Band,
         points: Vec<Vec2>,
-        z: (f64, f64),
+        z_range: (f64, f64),
     ) {
-        let previous = self.entries.len();
-        self.add(owner, kind, band, points);
-        if let Some(entry) = self.entries.get_mut(previous) {
-            entry.z = Some(z);
+        self.insert(owner, kind, points, z_range, None);
+    }
+
+    fn insert(
+        &mut self,
+        owner: &str,
+        kind: KeepoutKind,
+        points: Vec<Vec2>,
+        z_range: (f64, f64),
+        circle: Option<(Vec2, f64)>,
+    ) {
+        let (lo, hi) = z_range;
+        if lo.is_finite()
+            && hi.is_finite()
+            && lo < hi
+            && crate::geometry2d::is_finite_polygon(&points)
+        {
+            self.entries.push(Keepout {
+                owner: owner.into(),
+                kind,
+                band: band_for_z_range(z_range, &self.datums),
+                bounds: points_bounds(&points),
+                points,
+                z_range,
+                z: Some(z_range),
+                circle,
+            });
         }
     }
 
@@ -92,55 +177,88 @@ impl KeepoutMap {
         owner: &str,
         kind: KeepoutKind,
         volume: &CaseOpening,
-        config: &MechanicalConfiguration,
+        _config: &MechanicalConfiguration,
     ) {
-        let top = volume.z + volume.height;
-        let band = if top <= -config.pcb_thickness {
-            Band::PcbBottom
-        } else if volume.z >= config.plate_to_pcb {
-            Band::Plate
-        } else if volume.z >= 0.0 && top <= config.plate_to_pcb {
-            Band::PcbTop
-        } else {
-            Band::FullStack
-        };
-        self.add_with_z(owner, kind, band, volume.points.clone(), (volume.z, top));
+        self.add_with_z(
+            owner,
+            kind,
+            volume.points.clone(),
+            (volume.z, volume.z + volume.height),
+        );
     }
 
     pub(super) fn add_mount(&mut self, mount: &Mount) {
+        let top = if mount
+            .id
+            .starts_with(super::placement::MOUNT_PROPOSAL_PREFIX)
+        {
+            self.datums.plate_bottom
+        } else {
+            self.suspension_top
+        };
+        self.add_mount_below(mount, top);
+    }
+
+    fn add_mount_below(&mut self, mount: &Mount, top: f64) {
         let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
         if !radius.is_finite() || radius <= 0.0 {
             return;
         }
-        let previous = self.entries.len();
-        self.add(
+        let z_range = match (&mount.kind, mount.height) {
+            (MountKind::Boss, Some(height)) if height.is_finite() && height > 0.0 => {
+                (top - height, top)
+            }
+            _ => self.stack_range,
+        };
+        self.insert(
             &mount.id,
             KeepoutKind::ExistingHardware,
-            Band::FullStack,
             crate::geometry2d::regular_polygon(mount.at, radius, radius, 32, true),
+            z_range,
+            Some((mount.at, radius)),
         );
-        if let Some(entry) = self.entries.get_mut(previous) {
-            entry.circle = Some((mount.at, radius));
-        }
     }
 
     pub(super) fn add_battery(&mut self, battery: &MechanicalBattery, clearance: f64) {
-        self.add(
+        let top = self.datums.pcb_bottom;
+        self.add_with_z(
             "battery",
             KeepoutKind::BatteryAndCable,
-            Band::PcbBottom,
             battery_keepout(battery, clearance),
+            (top - battery.size.z, top),
         );
     }
 
     pub(super) fn from_configuration(config: &MechanicalConfiguration) -> Self {
-        let mut map = Self::default();
-        for mount in config
-            .mounts
-            .iter()
-            .chain(config.closure_mounts.iter().flatten())
-        {
-            map.add_mount(mount);
+        let battery_height = config
+            .battery
+            .as_ref()
+            .map_or(config.battery_height, |battery| battery.size.z);
+        let datums = EnclosureDatums::solve(config, -config.pcb_thickness, battery_height);
+        let stack_range = (
+            datums.bottom_z,
+            datums.enclosure_top(config.architecture.as_ref()),
+        );
+        let suspension_top = if match &config.architecture {
+            Some(architecture) => matches!(architecture, EnclosureArchitecture::Tray),
+            None => config.mount == MechanicalMount::Tray,
+        } {
+            datums.pcb_bottom
+        } else {
+            datums.plate_bottom
+        };
+        let mut map = Self {
+            entries: Vec::new(),
+            controllers: Vec::new(),
+            datums,
+            stack_range,
+            suspension_top,
+        };
+        for mount in &config.mounts {
+            map.add_mount_below(mount, suspension_top);
+        }
+        for mount in config.closure_mounts.iter().flatten() {
+            map.add_mount_below(mount, map.datums.plate_bottom);
         }
         for opening in config.openings.iter().flatten() {
             map.add_volume(
@@ -168,7 +286,23 @@ impl KeepoutMap {
     }
 }
 
+fn band_for_z_range((lo, hi): (f64, f64), datums: &EnclosureDatums) -> Band {
+    if hi <= datums.pcb_bottom {
+        Band::PcbBottom
+    } else if lo >= datums.plate_bottom {
+        Band::Plate
+    } else if lo >= datums.pcb_top && hi <= datums.plate_bottom {
+        Band::PcbTop
+    } else {
+        Band::FullStack
+    }
+}
+
 impl Keepout {
+    fn intersects_z_range(&self, z_min: f64, z_max: f64) -> bool {
+        self.z_range.0 < z_max - 1e-6 && self.z_range.1 > z_min + 1e-6
+    }
+
     pub(super) fn overlaps(&self, points: &[Vec2], (min, max): (Vec2, Vec2)) -> bool {
         let (lo, hi) = self.bounds;
         if lo.x > max.x || hi.x < min.x || lo.y > max.y || hi.y < min.y {
@@ -221,9 +355,24 @@ pub(super) fn add_part(
     part: &Part,
     definition: &PartDefinition,
 ) {
+    let (pcb_bottom, pcb_top) = map.datums.pcb_range();
+    let (plate_bottom, plate_top) = map.datums.plate_range();
+    let (under_pcb_floor, _) = map.datums.under_pcb_range();
+    let stack_range = map.stack_range;
+    // Front-side ranges reflect through the board when the part is on the back.
+    let on_part_side = |(lo, hi)| {
+        if part.side == Side::Front {
+            (lo, hi)
+        } else {
+            (pcb_bottom - hi, pcb_bottom - lo)
+        }
+    };
     if super::ports::is_controller(definition) {
         map.controllers.push(part.pose.at);
     }
+    let mut add = |kind, z_range, points: &[Vec2]| {
+        map.add_with_z(&part.id, kind, transform_part_points(part, points), z_range);
+    };
     if is_switch_position(part, definition) {
         let family = effective_family(config, part, definition);
         let choc = matches!(
@@ -231,40 +380,23 @@ pub(super) fn add_part(
             Some(MechanicalSwitchFamily::ChocV1 | MechanicalSwitchFamily::ChocV2)
         );
         let size = if choc { 15.0 } else { 15.6 };
-        let (housing_band, housing_z) = if part.side == Side::Front {
-            (Band::Plate, (0.0, config.plate_to_pcb + 6.0))
-        } else {
-            (
-                Band::PcbBottom,
-                (
-                    -config.pcb_thickness - config.plate_to_pcb - 6.0,
-                    -config.pcb_thickness,
-                ),
-            )
-        };
-        map.add_with_z(
-            &part.id,
+        // The housing spans the plate and PCB. Below the board the socket or
+        // pin span reserves its own smaller footprint.
+        add(
             KeepoutKind::SwitchHousing,
-            housing_band,
-            transform_part_points(part, &centered_rect(Vec2 { x: size, y: size })),
-            housing_z,
+            on_part_side((pcb_bottom, plate_top)),
+            &centered_rect(Vec2 { x: size, y: size }),
         );
-        let mut add = |kind, band, points: &[Vec2]| {
-            map.add(&part.id, kind, band, transform_part_points(part, points));
-        };
         if let Some(size) = part.keycap.or(definition.keycap) {
+            // Use a family envelope when the keycap supplies only planar dimensions.
+            let keycap_clearance = if choc { 6.0 } else { 12.0 };
             add(
                 KeepoutKind::KeycapEnvelope,
-                Band::Plate,
+                on_part_side((plate_top, plate_top + keycap_clearance)),
                 &centered_rect(size),
             );
         }
         let mx = family == Some(MechanicalSwitchFamily::Mx);
-        let underside = if part.side == Side::Front {
-            Band::PcbBottom
-        } else {
-            Band::PcbTop
-        };
         if (choc || mx)
             && definition.generator.is_some()
             && part.generator_flag(definition, "hotswap", true)
@@ -286,9 +418,10 @@ pub(super) fn add_part(
             } else {
                 (-7.42, 5.81 + pad("outer_pad_width_front") + 0.25, 7.)
             };
+            let socket_height = 2.0;
             add(
                 KeepoutKind::HotswapSocket,
-                underside,
+                on_part_side((pcb_bottom - socket_height, pcb_bottom)),
                 &rect_corners(Vec2 { x: left, y: 0.25 }, Vec2 { x: right, y: tip }),
             );
             if part.generator_flag(definition, "reversible", false) {
@@ -299,11 +432,7 @@ pub(super) fn add_part(
                 };
                 add(
                     KeepoutKind::HotswapSocket,
-                    if part.side == Side::Front {
-                        Band::PcbTop
-                    } else {
-                        Band::PcbBottom
-                    },
+                    on_part_side((pcb_top, pcb_top + socket_height)),
                     &rect_corners(
                         Vec2 {
                             x: -right.abs().max(other_edge),
@@ -318,27 +447,57 @@ pub(super) fn add_part(
             // opposite PCB face, so battery routing must clear their pin span.
             add(
                 KeepoutKind::ComponentBody,
-                underside,
+                on_part_side((pcb_bottom - UNSPECIFIED_UNDER_PCB_DEPTH, pcb_bottom)),
                 &centered_rect(Vec2 { x: 11.0, y: 11.0 }),
             );
         }
     } else {
-        let mut add = |kind, band, points: &[Vec2]| {
-            map.add(&part.id, kind, band, transform_part_points(part, points));
-        };
         let courtyard = definition.effective_courtyard(part.keycap);
-        let kind = if super::rules::is_imported_mx_stabilizer(definition) {
-            KeepoutKind::Stabilizer
+        if super::rules::is_imported_mx_stabilizer(definition) {
+            add(
+                KeepoutKind::Stabilizer,
+                on_part_side((pcb_top, plate_top)),
+                &courtyard.points,
+            );
         } else if definition.kind == PartKind::Utility {
-            KeepoutKind::ExistingHardware
-        } else {
-            KeepoutKind::ComponentBody
-        };
-        let band = if kind == KeepoutKind::ComponentBody {
-            component_band(part, definition)
-        } else {
-            Band::FullStack
-        };
-        add(kind, band, &courtyard.points);
+            add(
+                KeepoutKind::ExistingHardware,
+                stack_range,
+                &courtyard.points,
+            );
+        } else if !has_body_volume(config, definition) {
+            // Volumes supplied by the profile are added after part geometry
+            // collection. A courtyard supplies only XY, so reserve the cavity
+            // on its mounted face for parts without authored height data.
+            let z_range = if component_band(part, definition) == Band::PcbBottom {
+                (
+                    under_pcb_floor.min(pcb_bottom - UNSPECIFIED_UNDER_PCB_DEPTH),
+                    pcb_bottom,
+                )
+            } else {
+                (pcb_top, plate_bottom)
+            };
+            add(KeepoutKind::ComponentBody, z_range, &courtyard.points);
+        }
     }
+}
+
+// Matches the resolver's allowance for sockets and trimmed leads without volumes.
+const UNSPECIFIED_UNDER_PCB_DEPTH: f64 = 2.5;
+
+fn has_body_volume(config: &MechanicalConfiguration, definition: &PartDefinition) -> bool {
+    config
+        .profiles
+        .iter()
+        .find(|profile| profile.definition_id == definition.id)
+        .or(definition.mechanical_profile.as_ref())
+        .and_then(|profile| profile.clearance_volumes.as_ref())
+        .is_some_and(|volumes| {
+            volumes.iter().any(|volume| {
+                volume.z.is_finite()
+                    && volume.height.is_finite()
+                    && volume.height > 0.0
+                    && crate::geometry2d::is_finite_polygon(&volume.points)
+            })
+        })
 }

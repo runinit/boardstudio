@@ -1,7 +1,7 @@
 //! Deterministic placement in the material left after reserving fixed interfaces.
 
 use super::gasket::ring_edges;
-use super::keepouts::{Band, KeepoutKind, KeepoutMap, edge_distance};
+use super::keepouts::{KeepoutKind, KeepoutMap, edge_distance};
 use super::part_geometry::battery_keepout;
 use crate::geometry2d::{
     contour_bounds, distance, inside_outline, points_bounds, polygon_within_contours,
@@ -40,20 +40,11 @@ pub(super) fn battery(
         y: (min.y + max.y) / 2.,
     };
     let margin = config.clearance.max(0.5);
-    let obstacles: Vec<_> = map
-        .entries()
-        .iter()
-        .filter(|entry| {
-            matches!(entry.band, Band::PcbBottom | Band::FullStack)
-                || entry.kind == KeepoutKind::PortAccessCorridor
-        })
-        .collect();
+    let pcb_bottom = map.pcb_bottom();
     let fits = |battery: &MechanicalBattery| {
         let points = battery_keepout(battery, margin);
         let bounds = points_bounds(&points);
-        !obstacles
-            .iter()
-            .any(|entry| entry.overlaps(&points, bounds))
+        !map.overlaps_in_z_range(&points, bounds, pcb_bottom - battery.size.z, pcb_bottom)
             && polygon_within_contours(&points, contours)
     };
     for (long, short, z) in [(30., 20., 6.), (25., 15., 5.)] {
@@ -211,6 +202,42 @@ impl MountSearch<'_> {
         count: usize,
         prefix: &str,
     ) -> Vec<Mount> {
+        self.search_mounts(
+            hole_diameter,
+            radius,
+            count,
+            prefix,
+            self.keepouts.occupied_range(),
+            self.upper_clearance,
+        )
+    }
+
+    /// Searches the specified Z span at the full boss radius.
+    #[allow(dead_code)] // Used by slice-specific enclosure compilers.
+    pub(super) fn mounts_in_z_range(
+        &self,
+        hole_diameter: f64,
+        radius: f64,
+        count: usize,
+        prefix: &str,
+        z_range: (f64, f64),
+    ) -> Vec<Mount> {
+        let (lo, hi) = z_range;
+        if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+            return Vec::new();
+        }
+        self.search_mounts(hole_diameter, radius, count, prefix, z_range, None)
+    }
+
+    fn search_mounts(
+        &self,
+        hole_diameter: f64,
+        radius: f64,
+        count: usize,
+        prefix: &str,
+        (z_min, z_max): (f64, f64),
+        upper_clearance: Option<f64>,
+    ) -> Vec<Mount> {
         let setback = self.clearance.max(0.2);
         let (min, max) = contour_bounds(self.material);
         let center = Vec2 {
@@ -229,19 +256,25 @@ impl MountSearch<'_> {
                     .map(|ring| edge_distance(&ring.points, at))
                     .fold(f64::INFINITY, f64::min)
                     - radius;
-                let clears_keepouts = self.keepouts.entries().iter().all(|entry| {
-                    let required = match self.upper_clearance {
-                        Some(_) if entry.kind == KeepoutKind::KeycapEnvelope => return true,
-                        Some(upper)
-                            if !matches!(entry.band, Band::PcbBottom | Band::FullStack)
-                                && entry.kind != KeepoutKind::PortAccessCorridor =>
-                        {
-                            upper
-                        }
-                        _ => radius + setback,
-                    };
-                    entry.clears_circle(at, required)
-                });
+                let clears_keepouts = if let Some(upper) = upper_clearance {
+                    let pcb_bottom = self.keepouts.pcb_bottom();
+                    self.keepouts.clear_circle_in_z_range(
+                        at,
+                        radius + setback,
+                        z_min,
+                        pcb_bottom,
+                        &[KeepoutKind::KeycapEnvelope],
+                    ) && self.keepouts.clear_circle_in_z_range(
+                        at,
+                        upper,
+                        pcb_bottom,
+                        z_max,
+                        &[KeepoutKind::KeycapEnvelope],
+                    )
+                } else {
+                    self.keepouts
+                        .clear_circle_in_z_range(at, radius + setback, z_min, z_max, &[])
+                };
                 if margin + 1e-7 < setback || !clears_keepouts {
                     return None;
                 }
@@ -266,13 +299,11 @@ impl MountSearch<'_> {
                 {
                     return None;
                 }
-                let clean_upper = match self.upper_clearance {
+                let clean_upper = match upper_clearance {
                     Some(_) => {
                         let screw_head = (hole_diameter * 0.5 + 0.9 + setback).max(radius);
                         self.keepouts
-                            .entries()
-                            .iter()
-                            .all(|entry| entry.clears_circle(at, screw_head))
+                            .clear_circle_in_z_range(at, screw_head, z_min, z_max, &[])
                     }
                     None => true,
                 };
