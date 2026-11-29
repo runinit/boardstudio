@@ -1,6 +1,7 @@
 //! Tessellate the validated layer boundaries in model coordinates.
 use super::brep::{EdgeUse, Face, Point3, Strip, Support, Topology};
 use crate::profile::closed_oriented_shell_triangle_iter;
+use boardstudio_contracts::ExportMeshOptions;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 use std::{
     borrow::Cow,
@@ -21,6 +22,18 @@ impl FaceMesh {
             .iter()
             .map(|triangle| triangle.map(|i| self.positions[i]))
     }
+}
+
+pub(crate) fn validate_options(options: ExportMeshOptions) -> Result<()> {
+    for (name, value) in [
+        ("deflection_mm", options.deflection_mm),
+        ("angular_rad", options.angular_rad),
+    ] {
+        if !value.is_finite() || value <= 0. {
+            return Err(format!("{name} must be finite and positive"));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn tessellate(

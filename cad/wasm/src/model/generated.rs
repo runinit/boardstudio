@@ -1,5 +1,7 @@
 use super::*;
-use boardstudio_contracts::{PreparedCaseAssemblyIR, PreparedCaseIR};
+use boardstudio_contracts::{
+    ExportMeshOptions, PreparedCaseAssemblyIR, PreparedCaseIR, StlVerificationReport,
+};
 use serde::Serialize;
 
 const MAX_REVISION: u64 = 9_007_199_254_740_991;
@@ -33,6 +35,39 @@ fn build_case_data(ir: PreparedCaseIR) -> Result<CaseResultData, String> {
 
 #[path = "generated/cache.rs"]
 mod cache;
+
+/// Returns the verified STL bytes as `stl: Uint8Array` and their `report`.
+#[wasm_bindgen]
+pub fn export_stl_body(input: JsValue, options: JsValue) -> Result<JsValue, JsValue> {
+    let ir: PreparedCaseIR = deserialize(input)?;
+    let options = if options.is_undefined() || options.is_null() {
+        ExportMeshOptions::default()
+    } else {
+        deserialize(options)?
+    };
+    let (stl, report) = export_stl_body_data(&ir, options).map_err(js_error)?;
+    let result = Object::new();
+    set(&result, "stl", &Uint8Array::from(stl.as_slice()))?;
+    set(
+        &result,
+        "report",
+        &serde_wasm_bindgen::to_value(&report).map_err(js_error)?,
+    )?;
+    Ok(result.into())
+}
+
+fn export_stl_body_data(
+    ir: &PreparedCaseIR,
+    options: ExportMeshOptions,
+) -> Result<(Vec<u8>, StlVerificationReport), String> {
+    if ir.revision > MAX_REVISION {
+        return Err("Invalid CAD revision".into());
+    }
+    // A cold manufacturing export leaves the preview cache and its eviction order intact.
+    let model = boardstudio_cad::build_case(ir)?;
+    boardstudio_cad::export_stl_with_report(&model, options)
+        .map_err(|error| format!("Case body '{}': {error}", ir.body.id))
+}
 
 #[wasm_bindgen]
 pub fn preview_body(

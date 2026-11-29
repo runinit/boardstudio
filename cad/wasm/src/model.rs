@@ -1,6 +1,6 @@
 mod collision;
 mod qualified;
-pub use qualified::{query_qualified_collision_mesh_pair, AnalysisHandle};
+pub use qualified::{AnalysisHandle, query_qualified_collision_mesh_pair};
 mod generated;
 mod keycaps;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -9,7 +9,8 @@ mod vendor_step;
 
 pub use collision::query_collision_mesh_pair;
 pub use generated::{
-    analyze_generated_body, build_assembly, build_case, export_cached_assembly, preview_body,
+    analyze_generated_body, build_assembly, build_case, export_cached_assembly, export_stl_body,
+    preview_body,
 };
 pub use keycaps::build_keycaps;
 pub use vendor_step::{bake_bundled_step_model, read_baked_step_model, read_step_model};

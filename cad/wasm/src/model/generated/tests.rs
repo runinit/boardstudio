@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn stl_export_uses_requested_tolerances_and_keeps_warm_preview() {
+    use boardstudio_contracts::ExportMeshQuality;
+    use std::rc::Rc;
+
+    let ir: PreparedCaseIR = serde_json::from_str(include_str!(
+        "../../../../core/tests/fixtures/layered/pcb-simple.json"
+    ))
+    .unwrap();
+    let (stl, standard) = export_stl_body_data(&ir, ExportMeshOptions::default()).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(stl[80..84].try_into().unwrap()),
+        standard.triangles
+    );
+    let warm = preview_body_data(&ir, "stl-control", |_| Ok(())).unwrap();
+    let (_, fine) = export_stl_body_data(&ir, ExportMeshQuality::Fine.options()).unwrap();
+    assert!(fine.triangles > standard.triangles);
+    assert_eq!(fine.deflection_mm, 0.005);
+    let again =
+        preview_body_data(&ir, "stl-control", |phase| panic!("unexpected {phase}")).unwrap();
+    assert!(Rc::ptr_eq(&warm, &again));
+}
+
+#[test]
 fn generated_analysis_keeps_body_geometry_and_face_tags_without_certification() {
     let ir = holed_plate();
     let display = preview_body_data(&ir, "", |_| Ok(())).unwrap();

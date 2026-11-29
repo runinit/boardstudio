@@ -1,12 +1,15 @@
 use boardstudio_cad::{
-    ExactModel, GeneratedAnalysisMesh, build_case, export_step, import_step, mesh_profile,
-    mesh_profile_for_analysis, qualification::prepare_vendor_analysis,
+    ExactModel, GeneratedAnalysisMesh, build_case, export_step, export_stl, export_stl_with_report,
+    import_step, mesh_profile, mesh_profile_for_analysis, mesh_profile_for_export,
+    qualification::prepare_vendor_analysis,
 };
 use boardstudio_contracts::{
-    CaseFeature, CaseKind, CaseOpening, Mount, MountKind, PreparedCaseAssemblyIR, PreparedCaseIR,
-    Vec2, polygon_signed_area,
+    CaseFeature, CaseKind, CaseOpening, ExportMeshOptions, ExportMeshQuality, Gasket, Mount,
+    MountKind, PreparedCaseAssemblyIR, PreparedCaseIR, StlVerificationReport, Vec2,
+    polygon_signed_area,
 };
 use cgmath::{InnerSpace, Point3};
+use std::collections::HashMap;
 
 #[test]
 fn core_mechanical_matrix_builds_meshes_and_exports_in_cad() {
@@ -36,6 +39,9 @@ fn core_mechanical_matrix_builds_meshes_and_exports_in_cad() {
                 step.contains("MANIFOLD_SOLID_BREP(") && step.ends_with("END-ISO-10303-21;\n"),
                 "{context}: incomplete STEP solid"
             );
+            let (bytes, report) = export_stl_with_report(&model, ExportMeshOptions::default())
+                .unwrap_or_else(|error| panic!("{context}: STL: {error}"));
+            verify_binary_stl(&bytes, &report);
         }
     }
 }
@@ -128,6 +134,203 @@ fn signed_volume(triangles: impl Iterator<Item = [[f64; 3]; 3]>) -> f64 {
             a.dot(b.cross(c)) / 6.
         })
         .sum()
+}
+
+type StlVertex = [u32; 3];
+type StlEdge = [StlVertex; 2];
+
+fn read_stl_vertex(bytes: &[u8]) -> StlVertex {
+    std::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..(i + 1) * 4].try_into().unwrap()))
+}
+
+fn verify_binary_stl(bytes: &[u8], report: &StlVerificationReport) -> Vec<StlEdge> {
+    let (header, contents) = bytes.split_at(80);
+    assert!(!header.starts_with(b"solid "));
+    assert!(header.starts_with(b"BoardStudio binary STL; units=mm; watertight=true"));
+    let count = u32::from_le_bytes(contents[..4].try_into().unwrap());
+    assert_eq!(bytes.len(), 84 + 50 * count as usize);
+    assert!(count > 0);
+    assert_eq!(count, report.triangles);
+    let mut edges = HashMap::<StlEdge, [usize; 2]>::new();
+    let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    let mut triangles = Vec::new();
+    for record in contents[4..].as_chunks::<50>().0 {
+        assert_eq!(&record[48..50], &[0, 0]);
+        let bits = [12, 24, 36].map(|offset| read_stl_vertex(&record[offset..]));
+        let triangle = bits.map(|p| p.map(|v| f64::from(f32::from_bits(v))));
+        let [a, b, c] = triangle.map(Point3::from);
+        let cross = (b - a).cross(c - a);
+        assert!(cross.magnitude2() > 0.);
+        let normal = cgmath::Vector3::from(read_stl_vertex(record).map(f32::from_bits));
+        let expected = cross.normalize();
+        for (actual, expected) in [normal.x, normal.y, normal.z]
+            .into_iter()
+            .zip([expected.x, expected.y, expected.z])
+        {
+            assert!((f64::from(actual) - expected).abs() <= f64::from(f32::EPSILON));
+        }
+        for p in bits {
+            for (axis, component) in p.into_iter().enumerate() {
+                let value = f64::from(f32::from_bits(component));
+                assert!(value.is_finite());
+                assert_ne!(component, (-0_f32).to_bits());
+                bounds[0][axis] = bounds[0][axis].min(value);
+                bounds[1][axis] = bounds[1][axis].max(value);
+            }
+        }
+        for [a, b] in [[bits[0], bits[1]], [bits[1], bits[2]], [bits[2], bits[0]]] {
+            assert_ne!(a, b);
+            let (key, direction) = if a < b { ([a, b], 0) } else { ([b, a], 1) };
+            edges.entry(key).or_default()[direction] += 1;
+        }
+        triangles.push(triangle);
+    }
+    assert!(edges.values().all(|&uses| uses == [1, 1]));
+    let volume_mm3 = signed_volume(triangles.into_iter());
+    assert!(volume_mm3 > 0.);
+    assert!((volume_mm3 / 1000. - report.volume_cm3).abs() < 1e-9);
+    assert!((0..3).all(|axis| bounds[0][axis] < bounds[1][axis]));
+    assert_eq!(bounds, report.bounds_mm);
+    assert!(report.watertight_f32 && report.manifold_f32);
+    edges.into_keys().collect()
+}
+
+fn check_circular_chords(edges: &[StlEdge], center: [f64; 2], radius: f64, z: f64, minimum: usize) {
+    let radial = |[x, y, _]: [f64; 3]| (x - center[0]).hypot(y - center[1]);
+    let mut chords = 0;
+    for edge in edges {
+        let [a, b] = edge.map(|v| v.map(|component| f64::from(f32::from_bits(component))));
+        if a[2] == z
+            && b[2] == z
+            && (radial(a) - radius).abs() < 1e-5
+            && (radial(b) - radius).abs() < 1e-5
+        {
+            // Cap triangulation can also connect two distant points on an arc.
+            // Only boundary chords have endpoints joined by a wall triangle.
+            let [a_bits, b_bits] = *edge;
+            let on_wall = edges.iter().any(|[p, q]| {
+                (p[..2] == a_bits[..2] && p[2] != a_bits[2] && *q == b_bits)
+                    || (p[..2] == b_bits[..2] && p[2] != b_bits[2] && *q == a_bits)
+                    || (q[..2] == a_bits[..2] && q[2] != a_bits[2] && *p == b_bits)
+                    || (q[..2] == b_bits[..2] && q[2] != b_bits[2] && *p == a_bits)
+            });
+            if on_wall {
+                let midpoint = std::array::from_fn(|i| (a[i] + b[i]) / 2.);
+                assert!((radial(midpoint) - radius).abs() <= 0.01);
+                chords += 1;
+            }
+        }
+    }
+    assert!(
+        chords >= minimum,
+        "found {chords} wall chords, expected ≥ {minimum}"
+    );
+}
+
+#[test]
+fn standard_print_resolves_holes_bosses_and_cavity_fillets() {
+    let standard = ExportMeshQuality::StandardPrint.options();
+    let mut plate: PreparedCaseIR =
+        serde_json::from_str(include_str!("fixtures/layered/pcb-simple.json")).unwrap();
+    plate.body.thickness = 2.;
+    plate.body.z = Some(-0.);
+    // This radius is large enough for deflection to require more segments than
+    // the angular tolerance alone.
+    plate.regions[0].outer = rectangle(0., 0., 80., 70.);
+    plate.regions[0].mounts[0].at = Vec2 { x: 40., y: 35. };
+    plate.regions[0].mounts[0].hole_diameter = 50.;
+    let mut tray = tray();
+    tray.body.cavity_corner_radius = Some(1.5);
+    tray.body.gasket = Some(Gasket {
+        inset: 0.125,
+        width: 4.,
+        depth: 1.,
+    });
+    tray.regions[0].outer = rectangle(0., 0., 30., 26.);
+    // Prepared cavity arrives as 0.005 mm chord samples between tangent lines.
+    let rounded = |[[left, bottom], [right, top]]: [[f64; 2]; 2]| {
+        let r = 1.5;
+        [
+            [right - r, top - r],
+            [left + r, top - r],
+            [left + r, bottom + r],
+            [right - r, bottom + r],
+        ]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(corner, [cx, cy])| {
+            (0..=10).map(move |i| {
+                let angle = (corner as f64 + f64::from(i) / 10.) * std::f64::consts::FRAC_PI_2;
+                Vec2 {
+                    x: cx + r * angle.cos(),
+                    y: cy + r * angle.sin(),
+                }
+            })
+        })
+        .collect()
+    };
+    tray.regions[0].cavities = vec![rounded([[6., 6.], [24., 20.]])];
+    tray.regions[0].gaskets = vec![boardstudio_contracts::PreparedGasketRegion {
+        outer: rounded([[0.125, 0.125], [29.875, 25.875]]),
+        holes: vec![rounded([[4.125, 4.125], [25.875, 21.875]])],
+    }];
+    tray.regions[0].mounts = vec![Mount {
+        kind: MountKind::Boss,
+        boss_diameter: Some(4.),
+        height: Some(2.),
+        ..hole("boss", 14., 12.)
+    }];
+
+    for (input, expected_bounds) in [
+        (plate, [[0., 0., 0.], [80., 70., 2.]]),
+        (tray, [[0., 0., 0.], [30., 26., 6.]]),
+    ] {
+        let model = build_case(&input).unwrap();
+        let (bytes, report) = export_stl_with_report(&model, standard).unwrap();
+        let edges = verify_binary_stl(&bytes, &report);
+        assert_eq!(report.deflection_mm, 0.01);
+        assert_eq!(report.bounds_mm, expected_bounds);
+        assert_eq!(export_stl(&model, standard).unwrap(), bytes);
+        let preview = mesh_profile(&model).unwrap();
+        let print = mesh_profile_for_export(&model, standard).unwrap();
+        assert_eq!(print.positions.len() / 9, report.triangles as usize);
+        assert!(print.positions.len() > preview.positions.len());
+        if input.body.kind == CaseKind::Plate {
+            check_circular_chords(&edges, [40., 35.], 25., 2., 72);
+        } else {
+            check_circular_chords(&edges, [14., 12.], 2., 4., 72);
+            check_circular_chords(&edges, [14., 12.], 0.5, 4., 72);
+            check_circular_chords(&edges, [7.5, 7.5], 1.5, 6., 18);
+            let step = String::from_utf8(export_step(&model).unwrap()).unwrap();
+            assert!(step.matches("CYLINDRICAL_SURFACE(").count() >= 14);
+        }
+    }
+}
+
+#[test]
+fn manufacturing_tessellation_rejects_invalid_options_and_collapsed_stl_facets() {
+    let mut input = plate();
+    input.body.z = Some(900_000.);
+    input.body.thickness = 0.01;
+    let model = build_case(&input).unwrap();
+    let defaults = ExportMeshOptions::default();
+    for value in [0., -0.01, f64::INFINITY, f64::NAN] {
+        for options in [
+            ExportMeshOptions {
+                deflection_mm: value,
+                ..defaults
+            },
+            ExportMeshOptions {
+                angular_rad: value,
+                ..defaults
+            },
+        ] {
+            assert!(mesh_profile_for_export(&model, options).is_err());
+            assert!(export_stl(&model, options).is_err());
+        }
+    }
+    let error = export_stl(&model, defaults).unwrap_err();
+    assert!(error.contains("shell 0") && error.contains("triangle") && error.contains("zero area"));
 }
 
 fn checked_meshes(model: &ExactModel, context: &str) -> GeneratedAnalysisMesh {

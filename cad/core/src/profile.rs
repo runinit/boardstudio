@@ -3,10 +3,15 @@ use crate::layered::{
     tessellation,
 };
 use crate::{MeshBuffers, mesh::push_generated_triangle};
+use boardstudio_contracts::ExportMeshOptions;
 use cgmath::InnerSpace;
 
 const PROFILE_MESH_TOLERANCE_MM: f64 = 0.1;
 pub(crate) const PROFILE_EDGE_ANGULAR_TOLERANCE_RAD: f64 = 0.5;
+const PREVIEW_MESH_OPTIONS: ExportMeshOptions = ExportMeshOptions {
+    deflection_mm: PROFILE_MESH_TOLERANCE_MM,
+    angular_rad: PROFILE_EDGE_ANGULAR_TOLERANCE_RAD,
+};
 
 /// Opaque exact solids created from a prepared case profile.
 pub struct ExactModel {
@@ -85,15 +90,27 @@ pub struct GeneratedAnalysisMesh {
 
 /// Tessellates exact profile solids into complete, oriented triangle buffers.
 pub fn mesh_profile(model: &ExactModel) -> Result<MeshBuffers, String> {
+    mesh_with_options(model, PREVIEW_MESH_OPTIONS)
+}
+
+/// Tessellates profile solids at the requested manufacturing tolerances.
+pub fn mesh_profile_for_export(
+    model: &ExactModel,
+    options: ExportMeshOptions,
+) -> Result<MeshBuffers, String> {
+    tessellation::validate_options(options)?;
+    mesh_with_options(model, options)
+}
+
+fn mesh_with_options(
+    model: &ExactModel,
+    options: ExportMeshOptions,
+) -> Result<MeshBuffers, String> {
     let mut result = MeshBuffers::default();
     for (shell, (topology, faces)) in model.shells().enumerate() {
-        let meshes = tessellation::tessellate(
-            topology,
-            faces,
-            PROFILE_MESH_TOLERANCE_MM,
-            PROFILE_EDGE_ANGULAR_TOLERANCE_RAD,
-        )
-        .map_err(|error| format!("Generated shell {shell}: {error}"))?;
+        let meshes =
+            tessellation::tessellate(topology, faces, options.deflection_mm, options.angular_rad)
+                .map_err(|error| format!("Generated shell {shell}: {error}"))?;
         let tri_count: usize = meshes.iter().map(|m| m.triangles.len()).sum();
         result.positions.reserve(tri_count * 9);
         result.normals.reserve(tri_count * 9);
@@ -192,14 +209,7 @@ fn emit_analysis(
             }
         }
         let closed = closed_oriented_shell_triangles(&shell_triangles);
-        let mut signed_volume = 0.;
-        if let Some(first) = shell_triangles.first() {
-            let reference = first[0];
-            for [a, b, c] in shell_triangles {
-                signed_volume += (a - reference).dot((b - reference).cross(c - reference)) / 6.;
-            }
-        }
-        Ok((closed, signed_volume))
+        Ok((closed, shell_signed_volume(shell_triangles.into_iter())))
     };
 
     for (solid_index, (topology, shell)) in model.shells().enumerate() {
@@ -245,6 +255,16 @@ fn emit_analysis(
         deflection_mm,
         angular_rad: PROFILE_EDGE_ANGULAR_TOLERANCE_RAD,
     })
+}
+
+pub(crate) fn shell_signed_volume(mut triangles: impl Iterator<Item = [Point3; 3]>) -> f64 {
+    let Some([reference, _, _]) = triangles.next() else {
+        return 0.;
+    };
+    // The first triangle is incident to the reference, so its contribution is zero.
+    triangles
+        .map(|[a, b, c]| (a - reference).dot((b - reference).cross(c - reference)) / 6.)
+        .sum()
 }
 
 pub(crate) fn closed_oriented_shell_triangles(triangles: &[[Point3; 3]]) -> bool {

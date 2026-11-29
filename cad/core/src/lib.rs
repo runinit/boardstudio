@@ -2,14 +2,15 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod export;
-pub use export::{StepBody, export_step, export_step_bodies};
+pub use export::{StepBody, export_step, export_step_bodies, export_stl, export_stl_with_report};
 
 pub mod mesh;
 mod profile;
 
 pub use mesh::MeshBuffers;
 pub use profile::{
-    ExactModel, GeneratedAnalysisMesh, GeneratedSourceFace, mesh_profile, mesh_profile_for_analysis,
+    ExactModel, GeneratedAnalysisMesh, GeneratedSourceFace, mesh_profile,
+    mesh_profile_for_analysis, mesh_profile_for_export,
 };
 
 #[cfg(test)]

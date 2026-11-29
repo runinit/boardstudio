@@ -192,6 +192,12 @@ fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
             context,
             [base + (body.thickness + body.wall_height.unwrap_or(0.))],
         )?;
+        if body
+            .cavity_corner_radius
+            .is_some_and(|radius| !radius.is_finite() || radius <= 0.)
+        {
+            return Err("cavity corner radius must be finite and positive".into());
+        }
     }
     if let Some(gasket) = &body.gasket {
         check_values(
@@ -392,7 +398,7 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             for (i, c) in region.cavities.iter().enumerate() {
                 features.push(feature(
                     format!("cavity-{i}"),
-                    polygon(c)?,
+                    contours::cavity_polygon(c, body.cavity_corner_radius)?,
                     cavity_z,
                     wall,
                     false,
@@ -409,11 +415,20 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 } else {
                     base
                 };
-                let mut gasket =
-                    feature(format!("gasket-{i}"), polygon(&g.outer)?, z, depth, false)?;
+                let fillet = body.gasket.as_ref().and_then(|gasket| {
+                    body.cavity_corner_radius
+                        .filter(|radius| gasket.width > 2. * radius)
+                });
+                let mut gasket = feature(
+                    format!("gasket-{i}"),
+                    contours::cavity_polygon(&g.outer, fillet)?,
+                    z,
+                    depth,
+                    false,
+                )?;
                 let mut cutter = from_rings(vec![(gasket.ring.clone(), true)])?;
                 for hole in &g.holes {
-                    cutter = difference(&cutter, &polygon(hole)?)
+                    cutter = difference(&cutter, &contours::cavity_polygon(hole, fillet)?)
                         .map_err(|error| format!("Gasket 'gasket-{i}': {error}"))?;
                 }
                 gasket.cutter = Some(cutter);

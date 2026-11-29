@@ -3,6 +3,9 @@ use std::fmt::{self, Display, Write};
 
 mod generated;
 mod geometry;
+mod stl;
+
+pub use stl::{export_stl, export_stl_with_report};
 
 /// One prepared body's identity and exact geometry, already in world coordinates.
 pub struct StepBody<'a> {
@@ -87,7 +90,7 @@ impl Writer {
         Ref(id)
     }
 
-    fn body(&mut self, body: &StepBody<'_>) -> StepResult<()> {
+    fn body(&mut self, body: &StepBody<'_>) -> Result<(), String> {
         let id = step_string(body.id);
         let name = step_string(body.name);
         let product = self.entity(format_args!("PRODUCT('{id}', '{name}', '', (#8))"));
@@ -102,8 +105,11 @@ impl Writer {
         ));
         // Generated vertices are already in world coordinates.
         let mut items = Vec::new();
-        for (topology, shell) in body.model.shells() {
-            items.push(self.generated_solid(topology, shell)?);
+        for (index, (topology, shell)) in body.model.shells().enumerate() {
+            let solid = self
+                .generated_solid(topology, shell)
+                .map_err(|error| format!("shell {index}: {error}"))?;
+            items.push(solid);
         }
         let representation = self.entity(format_args!(
             "ADVANCED_BREP_SHAPE_REPRESENTATION('', {}, #2)",

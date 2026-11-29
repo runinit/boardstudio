@@ -387,6 +387,101 @@ pub(super) fn polygon(points: &[Vec2]) -> Result<Ring, String> {
     line_ring(points.iter().map(|p| [p.x, p.y]))
 }
 
+/// Case preparation sends unrounded coordinates for the chord samples of each
+/// fillet. Recover tangent circular runs for the exact layered boundary.
+pub(super) fn cavity_polygon(points: &[Vec2], radius: Option<f64>) -> Result<Ring, String> {
+    let Some(radius) = radius else {
+        return polygon(points);
+    };
+    let points: Vec<_> = points.iter().map(|p| [p.x, p.y]).collect();
+    let arc_at = |start| fillet_at(&points, start, radius);
+    let Some(first) = (0..points.len()).find(|&i| arc_at(i).is_some()) else {
+        return line_ring(points);
+    };
+    let mut ring = Ring::new_closed();
+    let mut consumed = 0;
+    while consumed < points.len() {
+        let start = (first + consumed) % points.len();
+        let [x, y] = points[start];
+        if let Some((length, circle, bulge)) =
+            arc_at(start).filter(|(length, _, _)| consumed + length <= points.len())
+        {
+            ring.add_sourced(PlineVertex::new(x, y, bulge), Source::Circle(circle));
+            consumed += length;
+        } else {
+            let end = points[(start + 1) % points.len()];
+            ring.add_sourced(PlineVertex::new(x, y, 0.), Source::Line([x, y], end));
+            consumed += 1;
+        }
+    }
+    validate(&ring)?;
+    Ok(ccw(ring))
+}
+
+fn fillet_at(
+    points: &[[f64; 2]],
+    start: usize,
+    max_radius: f64,
+) -> Option<(usize, CircleSource, f64)> {
+    let count = points.len();
+    if count < 3 {
+        return None;
+    }
+    let point = |offset| points[(start + offset) % count];
+    let a = point(0);
+    let incoming = sub(a, point(count - 1));
+    let incoming_length = incoming[0].hypot(incoming[1]);
+    let normal = [
+        -incoming[1] / incoming_length,
+        incoming[0] / incoming_length,
+    ];
+    let chord = sub(point(1), a);
+    // The center is on the incoming line's normal and the chord's bisector.
+    let distance = dot(chord, chord) / (2. * dot(chord, normal));
+    let radius = distance.abs();
+    let eps = POSITION_EPS.max(16. * f64::EPSILON * a[0].abs().max(a[1].abs()));
+    if !radius.is_finite() || radius <= eps || radius > max_radius + eps {
+        return None;
+    }
+    let center = along(a, normal, distance);
+    let radial_start = sub(a, center);
+    let mut sweep = 0.;
+    let mut previous_radial = radial_start;
+    for length in 1..count - 1 {
+        let b = point(length);
+        let radial = sub(b, center);
+        let step = cross(previous_radial, radial).atan2(dot(previous_radial, radial));
+        sweep += step;
+        // Match the prepared fillet's chord budget and require a monotone minor arc.
+        let sagitta = 2. * radius * (step / 4.).sin().powi(2);
+        if (radial[0].hypot(radial[1]) - radius).abs() > eps
+            || step.signum() != distance.signum()
+            || sweep.abs() > std::f64::consts::PI
+            || sagitta > 0.005 + eps
+        {
+            break;
+        }
+        let outgoing = sub(point(length + 1), b);
+        let outgoing_length = outgoing[0].hypot(outgoing[1]);
+        if outgoing_length > eps
+            && dot(radial, outgoing).abs() <= eps * outgoing_length
+            && cross(radial, outgoing).signum() == distance.signum()
+        {
+            return Some((
+                length,
+                CircleSource {
+                    id: format!("cavity-fillet-{start}"),
+                    center,
+                    radius,
+                },
+                (sweep / 4.).tan(),
+            ));
+        }
+        previous_radial = radial;
+    }
+    None
+}
+
 /// Builds a `Profile` from an outer ring and holes already proven simple,
 /// finite, non-overlapping, and strictly contained by `normalize_case_profile_region`.
 pub(super) fn from_normalized_region(

@@ -17,10 +17,10 @@ pub(crate) fn closed_oriented_edges<K: Copy + Ord + std::hash::Hash>(
     closed_oriented_edges_iter(triangles.iter().copied(), triangles.len(), point_key)
 }
 
-pub(crate) fn closed_oriented_edges_iter<K: Copy + Ord + std::hash::Hash>(
-    triangles: impl Iterator<Item = [Point3; 3]>,
+pub(crate) fn closed_oriented_edges_iter<P: Copy, K: Copy + Ord + std::hash::Hash>(
+    triangles: impl Iterator<Item = [P; 3]>,
     triangle_hint: usize,
-    point_key: impl Fn(Point3) -> Option<K>,
+    point_key: impl Fn(P) -> Option<K>,
 ) -> bool {
     let mut counts =
         std::collections::HashMap::with_capacity(triangle_hint.saturating_mul(3) / 2 + 1);

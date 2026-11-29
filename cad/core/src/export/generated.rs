@@ -7,9 +7,14 @@ impl Writer {
         &mut self,
         topology: &Topology,
         faces: &[Face],
-    ) -> StepResult<Ref> {
+    ) -> Result<Ref, String> {
+        let volume = exact_shell_signed_volume(topology, faces)?;
+        if !volume.is_finite() || volume <= 0. {
+            return Err("nonpositive signed shell volume".into());
+        }
         let mut vertices: Vec<Option<Ref>> = vec![None; topology.vertices.len()];
         let mut supports: Vec<Vec<Ref>> = vec![Vec::new(); topology.edges.len()];
+        let mut balance = vec![0i64; topology.edges.len()];
         let surfaces: Vec<_> = faces
             .iter()
             .map(|face| self.generated_support(face.support))
@@ -20,12 +25,18 @@ impl Writer {
         for (face, &(surface, _)) in faces.iter().zip(&surfaces) {
             for edge in face.rings.iter().flatten() {
                 supports[edge.index].push(surface);
+                balance[edge.index] += if edge.forward == face.forward { 1 } else { -1 };
             }
         }
         let mut edges: Vec<Option<Ref>> = vec![None; topology.edges.len()];
         for (index, edge_supports) in supports.iter().enumerate() {
             if edge_supports.is_empty() {
                 continue;
+            }
+            if edge_supports.len() != 2 || balance[index] != 0 {
+                return Err(format!(
+                    "open or inconsistently oriented exact shell at edge {index}"
+                ));
             }
             let edge = topology.edges[index];
             let mut ends = [Ref(0); 2];
@@ -139,6 +150,66 @@ impl Writer {
     }
 }
 
+fn exact_shell_signed_volume(topology: &Topology, faces: &[Face]) -> StepResult<f64> {
+    let z_ref = faces
+        .iter()
+        .flat_map(|face| face.rings.iter().flatten())
+        .map(|edge| topology.vertices[edge.vertices(topology)[0]].z)
+        .reduce(f64::min)
+        .ok_or("empty exact shell")?;
+    // Divergence of (0, 0, z - z_ref) is one. Vertical faces contribute zero.
+    let mut volume = 0.;
+    for face in faces {
+        match face.support {
+            Support::Plane { origin, u, v } if u.z == 0. && v.z == 0. => {
+                for ring in &face.rings {
+                    let start = ring.first().ok_or("empty exact cap wire")?;
+                    let reference = topology.vertices[start.vertices(topology)[0]];
+                    let area2: f64 = ring
+                        .iter()
+                        .map(|edge| {
+                            let [a, b] = edge.vertices(topology).map(|i| topology.vertices[i]);
+                            let segment = topology.edges[edge.index].circle.map_or(0., |arc| {
+                                let sweep = if edge.forward { arc.sweep } else { -arc.sweep };
+                                arc.radius.powi(2) * (sweep - sweep.sin())
+                            });
+                            (a - reference).cross(b - reference).z + segment
+                        })
+                        .sum();
+                    let orientation = if face.forward { 1. } else { -1. };
+                    volume += (origin.z - z_ref) * area2 * orientation / 2.;
+                }
+            }
+            Support::Round {
+                outward,
+                lower,
+                upper,
+                ..
+            } if lower[1] != upper[1] => {
+                for strip in &face.strips {
+                    let low = topology.edges[strip.lower.index]
+                        .circle
+                        .ok_or("missing lower cone trim")?;
+                    let high = topology.edges[strip.upper.index]
+                        .circle
+                        .ok_or("missing upper cone trim")?;
+                    let z0 = low.center.z - z_ref;
+                    let z1 = high.center.z - z_ref;
+                    let r0 = low.radius;
+                    let r1 = high.radius;
+                    // Simpson's rule is exact for (z - z_ref) times the linearly
+                    // varying radius. The remaining factors are dr and angular span.
+                    let integral = (z0 * r0 + (z0 + z1) * (r0 + r1) + z1 * r1) / 6.;
+                    let orientation = if face.forward == outward { 1. } else { -1. };
+                    volume += orientation * (r0 - r1) * low.sweep.abs() * integral;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(volume)
+}
+
 // Cap assembly puts the exterior first. Wall assembly discovers rings by
 // incidence, so identify its outer boundary in the support's oriented domain.
 fn outer_bound(topology: &Topology, face: &Face) -> Option<usize> {
@@ -178,4 +249,42 @@ fn outer_bound(topology: &Topology, face: &Face) -> Option<usize> {
         };
         (area > 0.).then_some(index)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_requires_closed_outward_shells_and_integrates_conical_volume() {
+        let input = serde_json::from_str(include_str!(
+            "../../tests/fixtures/adoption/cone-clipped-height.json"
+        ))
+        .unwrap();
+        let mut model = crate::build_case(&input).unwrap();
+        let (topology, faces) = model.shells().next().unwrap();
+        let expected = 1280. - 112. * std::f64::consts::PI / 3.;
+        assert!((exact_shell_signed_volume(topology, faces).unwrap() - expected).abs() < 1e-10);
+        for face in &mut model.regions[0].shells[0] {
+            face.forward = !face.forward;
+        }
+        assert!(
+            crate::export_step(&model)
+                .unwrap_err()
+                .contains("nonpositive signed shell volume")
+        );
+        let faces = &mut model.regions[0].shells[0];
+        for face in faces.iter_mut() {
+            face.forward = !face.forward;
+        }
+        faces.retain(|face| {
+            !matches!(face.support, Support::Plane { origin, u, v }
+            if origin.z == 0. && u.z == 0. && v.z == 0.)
+        });
+        assert!(
+            crate::export_step(&model)
+                .unwrap_err()
+                .contains("open or inconsistently oriented exact shell")
+        );
+    }
 }
