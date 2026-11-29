@@ -192,14 +192,75 @@ fn prepare_qualified_emission(
     target: Option<f64>,
 ) -> Result<(GeneratedAnalysisMesh, LocalMeshBound), String> {
     let mesh = crate::mesh_profile_for_analysis(model, target)?;
-    let result = final_trace::qualified_bound(model, &mesh);
+    let (result, pose_margin_mm) = if model.pose().is_identity() {
+        (final_trace::qualified_bound(model, &mesh), 0.0)
+    } else {
+        let pose = model.pose();
+        pose.validate()?;
+        let local_mesh = crate::profile::mesh_profile_for_analysis_local(model, target)?;
+        let binding_ok = local_mesh.positions_mm_f64.len() == mesh.positions_mm_f64.len()
+            && local_mesh.triangle_face_occurrence_indices == mesh.triangle_face_occurrence_indices
+            && local_mesh.source_faces == mesh.source_faces
+            && mesh.mesh_closed_oriented;
+        if !binding_ok {
+            (
+                generated_qualification::GeneratedQualification::Unknown {
+                    reasons: vec!["posed analysis mesh binding mismatch".into()],
+                },
+                0.0,
+            )
+        } else {
+            let mut max_vertex_err = 0.0_f64;
+            let mut max_local_radius = 0.0_f64;
+            for (local_chunk, world_chunk) in local_mesh
+                .positions_mm_f64
+                .chunks_exact(3)
+                .zip(mesh.positions_mm_f64.chunks_exact(3))
+            {
+                let lp = boardstudio_contracts::Vec3 {
+                    x: local_chunk[0],
+                    y: local_chunk[1],
+                    z: local_chunk[2],
+                };
+                max_local_radius =
+                    max_local_radius.max((lp.x * lp.x + lp.y * lp.y + lp.z * lp.z).sqrt());
+                let mapped = pose.transform_point(lp);
+                let err = ((mapped.x - world_chunk[0]).powi(2)
+                    + (mapped.y - world_chunk[1]).powi(2)
+                    + (mapped.z - world_chunk[2]).powi(2))
+                .sqrt();
+                max_vertex_err = max_vertex_err.max(err);
+            }
+            // Bound non-isometry from Pose3's 1e-6 orthonormal basis tolerance across local radius.
+            let basis_margin = 3e-6 * max_local_radius;
+            if max_vertex_err.is_finite() && basis_margin.is_finite() && max_vertex_err <= 1e-9 {
+                (
+                    final_trace::qualified_bound(model, &local_mesh),
+                    max_vertex_err + basis_margin,
+                )
+            } else {
+                (
+                    generated_qualification::GeneratedQualification::Unknown {
+                        reasons: vec![
+                            "posed analysis vertices diverge from local pose transform".into(),
+                        ],
+                    },
+                    0.0,
+                )
+            }
+        }
+    };
     let bound = match result {
         generated_qualification::GeneratedQualification::Bounded {
             direct_bound_mm,
             source_precision_mm,
             total_bound_mm,
             ..
-        } => Ok([direct_bound_mm, source_precision_mm, total_bound_mm]),
+        } => Ok([
+            direct_bound_mm + pose_margin_mm,
+            source_precision_mm,
+            total_bound_mm + pose_margin_mm,
+        ]),
         generated_qualification::GeneratedQualification::Unknown { reasons } => Err(reasons),
     };
     Ok((mesh, bound))

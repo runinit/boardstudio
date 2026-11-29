@@ -157,7 +157,14 @@ pub fn mesh_profile_for_analysis(
     model: &ExactModel,
     target_deflection_mm: Option<f64>,
 ) -> Result<GeneratedAnalysisMesh, String> {
-    emit_analysis(model, target_deflection_mm)
+    emit_analysis(model, target_deflection_mm, model.tessellation_pose()?)
+}
+
+pub(crate) fn mesh_profile_for_analysis_local(
+    model: &ExactModel,
+    target_deflection_mm: Option<f64>,
+) -> Result<GeneratedAnalysisMesh, String> {
+    emit_analysis(model, target_deflection_mm, None)
 }
 
 struct EmittedFace<T> {
@@ -168,8 +175,8 @@ struct EmittedFace<T> {
 fn emit_analysis(
     model: &ExactModel,
     target_deflection_mm: Option<f64>,
+    pose: Option<Pose3>,
 ) -> Result<GeneratedAnalysisMesh, String> {
-    let pose = model.tessellation_pose()?;
     let deflection_mm = match target_deflection_mm {
         Some(target) => {
             if !target.is_finite() || target <= 0.0 {

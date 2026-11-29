@@ -9,9 +9,13 @@ use super::stack::build_stack;
 use crate::model::*;
 use std::collections::BTreeMap;
 
+pub(super) mod attachments;
 mod gasket;
+mod mounts;
 mod rigid;
+mod sandwich;
 mod tray;
+mod two_piece;
 
 pub(super) struct CompileContext<'a> {
     pub(super) document: &'a ProjectDoc,
@@ -43,6 +47,7 @@ pub(super) struct CompiledEnclosure {
     pub(super) suggested_mounts: Option<Vec<Mount>>,
     pub(super) plate_contours: Option<Vec<Contour>>,
     pub(super) nominal_plate_contours: Option<Vec<Contour>>,
+    pub(super) extra_ports: Vec<AutoPort>,
     pub(super) generation_blocked: bool,
 }
 
@@ -61,21 +66,25 @@ pub(super) fn select_compiler(config: &MechanicalConfiguration) -> Box<dyn Archi
         Some(EnclosureArchitecture::Gasket { style, .. }) => {
             Box::new(gasket::GasketCompiler { style: *style })
         }
-        Some(EnclosureArchitecture::TopMount { .. }) => Box::new(rigid::RigidCompiler {
-            pending_architecture: Some("top-mount"),
+        Some(EnclosureArchitecture::TopMount { two_piece }) => Box::new(mounts::TopMountCompiler {
+            two_piece: two_piece.clone(),
         }),
-        Some(EnclosureArchitecture::BottomMount { .. }) => Box::new(rigid::RigidCompiler {
-            pending_architecture: Some("bottom-mount"),
+        Some(EnclosureArchitecture::BottomMount { two_piece }) => {
+            Box::new(mounts::BottomMountCompiler {
+                two_piece: two_piece.clone(),
+            })
+        }
+        Some(EnclosureArchitecture::IntegratedPlate { two_piece }) => {
+            Box::new(mounts::IntegratedPlateCompiler {
+                two_piece: two_piece.clone(),
+            })
+        }
+        Some(EnclosureArchitecture::Sandwich { layers }) => Box::new(sandwich::SandwichCompiler {
+            layers: layers.clone(),
         }),
-        Some(EnclosureArchitecture::IntegratedPlate { .. }) => Box::new(rigid::RigidCompiler {
-            pending_architecture: Some("integrated-plate"),
-        }),
-        Some(EnclosureArchitecture::Sandwich { .. }) => Box::new(rigid::RigidCompiler {
-            pending_architecture: Some("sandwich"),
-        }),
-        Some(EnclosureArchitecture::TwoPiece { .. }) => Box::new(rigid::RigidCompiler {
-            pending_architecture: Some("two-piece"),
-        }),
+        Some(EnclosureArchitecture::TwoPiece { spec }) => {
+            Box::new(two_piece::TwoPieceCompiler { spec: spec.clone() })
+        }
         None => match config.mount {
             MechanicalMount::Tray => Box::new(tray::TrayCompiler),
             MechanicalMount::Rigid => Box::new(rigid::RigidCompiler {
@@ -135,7 +144,7 @@ pub(super) fn effective_rigid_flags(config: &MechanicalConfiguration) -> (bool, 
     }
 }
 
-fn push_issue(
+pub(super) fn push_issue(
     out: &mut CompiledEnclosure,
     id: &str,
     severity: Severity,
@@ -154,7 +163,7 @@ fn push_issue(
     });
 }
 
-fn cnc_body_contours(
+pub(super) fn cnc_body_contours(
     config: &MechanicalConfiguration,
     revision: u64,
     contours: Vec<Contour>,
@@ -191,7 +200,7 @@ fn cnc_body_contours(
     }
 }
 
-fn enclosure_openings(
+pub(super) fn enclosure_openings(
     ctx: &CompileContext<'_>,
     include_auto_openings: bool,
 ) -> (Vec<CaseOpening>, BTreeMap<String, FeatureSemantic>) {
@@ -240,7 +249,7 @@ fn validate_sheet_and_middle_frame(
     }
 }
 
-fn build_base_enclosure(
+pub(super) fn build_base_enclosure(
     ctx: &CompileContext<'_>,
     is_gasket: bool,
     integrated: bool,
@@ -570,7 +579,7 @@ fn suspension_joint(
     }
 }
 
-fn emit_suspension_and_closure_joints(
+pub(super) fn emit_suspension_and_closure_joints(
     ctx: &CompileContext<'_>,
     suspension_kind: JointKind,
     integrated: bool,
@@ -633,7 +642,7 @@ fn emit_suspension_and_closure_joints(
     }
 }
 
-fn apply_opening_allowance(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
+pub(super) fn apply_opening_allowance(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
     let mut staging = super::empty_assembly(ctx.document.revision, ctx.plate_contours);
     staging.case.bodies = std::mem::take(&mut out.bodies);
     crate::mechanical_checks::apply_allowance(ctx.config, &mut staging);
@@ -690,6 +699,6 @@ mod tests {
                 blocker: None,
             },
         });
-        assert_eq!(select_compiler(&cfg).name(), "rigid-pending");
+        assert_eq!(select_compiler(&cfg).name(), "top-mount");
     }
 }

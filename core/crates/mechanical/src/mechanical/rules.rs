@@ -93,7 +93,12 @@ pub fn is_mechanical_process_target(part_id: &str) -> bool {
     matches!(
         part_id,
         "plate" | "plate-foam" | "bottom-foam" | "bottom" | "top-case" | "middle-frame"
-    )
+    ) || part_id.starts_with("layer:")
+        || part_id.starts_with("sandwich:")
+        || part_id.starts_with("weight:")
+        || part_id.starts_with("badge:")
+        || part_id.starts_with("side-panel:")
+        || part_id.starts_with("port-insert:")
 }
 
 /// Whether `part_id` owns an independently configurable finished thickness scalar.

@@ -118,6 +118,19 @@ impl Pose3 {
         }
     }
 
+    /// Transform a point from world coordinates back into local body coordinates
+    /// (exact rigid inverse for a valid orthonormal basis).
+    pub fn inverse_transform_point(&self, world: Vec3) -> Vec3 {
+        let dx = world.x - self.origin.x;
+        let dy = world.y - self.origin.y;
+        let dz = world.z - self.origin.z;
+        Vec3 {
+            x: self.x_axis.x * dx + self.x_axis.y * dy + self.x_axis.z * dz,
+            y: self.y_axis.x * dx + self.y_axis.y * dy + self.y_axis.z * dz,
+            z: self.z_axis.x * dx + self.z_axis.y * dy + self.z_axis.z * dz,
+        }
+    }
+
     /// Transform a direction/normal vector from local body coordinates into world coordinates.
     pub fn transform_vector(&self, v: Vec3) -> Vec3 {
         Vec3 {

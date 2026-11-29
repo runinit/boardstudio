@@ -244,6 +244,17 @@ fn posed_mesh_and_stl_share_world_geometry_and_keep_stl_watertight() {
         })
     });
     assert_eq!(bounds(vertices), quantized);
+
+    // Posed generated analysis meshes qualify cleanly as Bounded in body-local space.
+    let qualified = crate::qualification::prepare_generated_analysis(&model, None).unwrap();
+    assert!(
+        matches!(
+            qualified.source_qualification(),
+            boardstudio_contracts::qualification::SourceQualification::Bounded { .. }
+        ),
+        "expected Bounded qualification for posed body, got {:?}",
+        qualified.source_qualification()
+    );
 }
 
 #[test]

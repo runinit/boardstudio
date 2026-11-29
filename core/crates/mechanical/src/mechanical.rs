@@ -1296,7 +1296,10 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         suspension_bosses: &suspension_bosses,
         prior_blocked,
     };
-    let compiled = compilers::select_compiler(resolver.config).compile(&ctx);
+    let mut compiled = compilers::select_compiler(resolver.config).compile(&ctx);
+    compilers::attachments::compile_attachments(&ctx, &mut compiled);
+    let mut all_auto_ports = auto_openings;
+    all_auto_ports.extend(compiled.extra_ports);
     resolver.result.case.bodies = compiled.bodies;
     resolver.result.stack.extend(compiled.stack);
     resolver.result.diagnostics.extend(compiled.diagnostics);
@@ -1335,7 +1338,8 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     if !resolver.result.generation_blocked {
         ports::fit_openings(
             &mut resolver.result.case.bodies,
-            &auto_openings,
+            &all_auto_ports,
+            &resolver.config.attachments.port_inserts,
             gasket,
             &mut resolver.result.diagnostics,
         );

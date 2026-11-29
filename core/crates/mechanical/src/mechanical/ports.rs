@@ -241,9 +241,10 @@ fn wall_reach(anchors: [Vec2; 3], out: Vec2, wall: &[Contour], max_reach: f64) -
     })
 }
 
+#[derive(Clone, Debug)]
 pub(super) struct AutoPort {
-    part_id: String,
-    max_reach: f64,
+    pub(super) part_id: String,
+    pub(super) max_reach: f64,
     pub(super) opening: CaseOpening,
 }
 
@@ -699,6 +700,7 @@ fn emit_port_insert(
 pub(super) fn fit_openings(
     bodies: &mut [CaseIR],
     automatic: &[AutoPort],
+    port_inserts: &[PortInsertSpec],
     gasket: bool,
     findings: &mut Vec<Finding>,
 ) {
@@ -732,7 +734,10 @@ pub(super) fn fit_openings(
     }
     if !gasket {
         for (port, current) in automatic.iter().zip(&fitted) {
-            split_port_across_bodies(bodies, current, port.max_reach, None, findings);
+            let insert = port_inserts
+                .iter()
+                .find(|spec| spec.port_id == port.part_id);
+            split_port_across_bodies(bodies, current, port.max_reach, insert, findings);
         }
     }
 }
@@ -1215,7 +1220,7 @@ mod tests {
             opening: seam_port(),
         }];
         let mut findings = Vec::new();
-        fit_openings(&mut bodies, &automatic, false, &mut findings);
+        fit_openings(&mut bodies, &automatic, &[], false, &mut findings);
         assert!(findings.is_empty(), "{findings:?}");
         assert_eq!(clips(&bodies[0])[0].z, 1.5);
         assert_eq!(clips(&bodies[0])[0].height, 2.0);
@@ -1238,7 +1243,7 @@ mod tests {
             opening: seam_port(),
         }];
         let mut findings = Vec::new();
-        fit_openings(&mut bodies, &automatic, true, &mut findings);
+        fit_openings(&mut bodies, &automatic, &[], true, &mut findings);
         assert!(findings.is_empty(), "{findings:?}");
         for body in &bodies {
             assert_eq!(body.body.openings.as_ref().unwrap().len(), 1);
