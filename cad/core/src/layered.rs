@@ -497,7 +497,13 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         })
         .collect();
     for (id, _, _, lo, hi) in &blind_seats {
-        let roof = (*lo - base).max(base + total - *hi);
+        let bottom_roof = *lo - base;
+        let top_roof = base + total - *hi;
+        let roof = match body.effective_role() {
+            boardstudio_contracts::BodyRole::TopCase => top_roof,
+            boardstudio_contracts::BodyRole::BottomCase => bottom_roof,
+            _ => bottom_roof.max(top_roof),
+        };
         if !roof.is_finite() || roof < MIN_BLIND_ROOF_MM {
             return Err(format!(
                 "Blind seat '{id}' leaves only {roof:.2} mm of solid roof; blind receivers \

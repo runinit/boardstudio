@@ -808,13 +808,42 @@ impl<'a> MechanicalResolver<'a> {
     }
 
     fn finalize_plate(&mut self, component_volumes: &[(String, CaseOpening)]) {
-        let Some(plate) = self.result.case.bodies.iter().find(|entry| {
-            entry.body.id == "plate" && entry.body.effective_role() == BodyRole::Plate
-        }) else {
-            return;
-        };
-        self.result.plate_contours.clone_from(&plate.contours);
-        let (plate_bottom, plate_top) = datums::plate_stock_range(&plate.body);
+        let (plate_bottom, plate_top, target_body_id) =
+            if let Some(plate) = self.result.case.bodies.iter().find(|entry| {
+                entry.body.id == "plate" && entry.body.effective_role() == BodyRole::Plate
+            }) {
+                let mut resolved = plate.contours.clone();
+                let (plate_bottom, plate_top) = datums::plate_stock_range(&plate.body);
+                // Subtract through-openings clipped into the plate (e.g. Sandwich manual/profile
+                // openings) so FR4 export and component interference stay in parity with CAD.
+                if let Some(openings) = &plate.body.openings {
+                    for opening in openings.iter().filter(|o| {
+                        o.z <= plate_bottom + 1e-6 && o.z + o.height >= plate_top - 1e-6
+                    }) {
+                        resolved = crate::geometry2d::subtract_polygon(&resolved, &opening.points);
+                    }
+                }
+                self.result.plate_contours = resolved;
+                (plate_bottom, plate_top, "plate")
+            } else if (matches!(
+                self.config.architecture,
+                Some(EnclosureArchitecture::IntegratedPlate { .. })
+            ) || self.config.integrated_plate_frame)
+                && self
+                    .result
+                    .case
+                    .bodies
+                    .iter()
+                    .any(|entry| entry.body.id == "top-case")
+            {
+                (
+                    self.config.plate_to_pcb,
+                    self.config.plate_to_pcb + self.config.plate_thickness,
+                    "top-case",
+                )
+            } else {
+                return;
+            };
         // Even-odd fill preserves the apertures in the compiled plate profile.
         let material = crate::geometry2d::paths(&self.result.plate_contours);
         for (part_id, volume) in component_volumes {
@@ -831,7 +860,7 @@ impl<'a> MechanicalResolver<'a> {
                     &format!("component-plate:{part_id}"),
                     Severity::Warning,
                     "Component clearance envelope intersects switch plate material. Review the profile aperture and connector access.",
-                    vec![part_id.clone(), "plate".into()],
+                    vec![part_id.clone(), target_body_id.into()],
                 );
             }
         }
@@ -1656,5 +1685,44 @@ mod plate_clearance_tests {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(warnings[0].severity, Severity::Warning);
         assert_eq!(warnings[0].target_ids, ["across-cutout-edge", "plate"]);
+    }
+
+    #[test]
+    fn integrated_plate_preserves_component_plate_interference_warning() {
+        let mut document = switch_document(
+            vec![part_at("tall-part", "tall", 20.0, 20.0)],
+            vec![definition("tall", "connector", None)],
+        );
+        let mut config = configuration("board");
+        config.mount = MechanicalMount::Rigid;
+        config.architecture = Some(EnclosureArchitecture::IntegratedPlate {
+            two_piece: TwoPieceSpec {
+                bezel_top_height: 8.0,
+                bezel_margin: 1.5,
+                parting_seam_z: Some(3.0),
+                lip: None,
+                blocker: None,
+            },
+        });
+        let mut tall_profile = profile("tall");
+        tall_profile.clearance_volumes = Some(vec![CaseOpening {
+            points: rectangle(-1.0, -1.0, 1.0, 1.0).points,
+            z: 0.0,
+            height: 5.0,
+        }]);
+        config.profiles = vec![tall_profile];
+        document.mechanical = Some(config);
+
+        let assembly = resolve(&document, &[rectangle(0.0, 0.0, 40.0, 40.0)]);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert!(
+            assembly
+                .diagnostics
+                .iter()
+                .any(|f| f.id == "mechanical:component-plate:tall-part"
+                    && f.severity == Severity::Warning),
+            "integrated plate must warn on tall component intersecting switch web: {:?}",
+            assembly.diagnostics
+        );
     }
 }

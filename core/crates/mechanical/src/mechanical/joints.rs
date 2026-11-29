@@ -138,11 +138,14 @@ fn receiver_stock(body: &CaseIR) -> (f64, f64) {
     (base, base + body.body.thickness + wall)
 }
 
-/// Top-entry screws (downward axis, tray standoffs) seat at the top of the
-/// receiver span; upward screws seat at the bottom. Tray standoffs keep the
-/// legacy upward axis but physically enter from above through the PCB.
+/// Top-entry screws (downward axis, tray standoffs, daughterboard standoffs)
+/// seat at the top of the receiver span; upward screws seat at the bottom.
 fn seat_enters_from_top(joint: &JointSpec) -> bool {
-    joint.axis.z < 0.0 || joint.kind == JointKind::TrayStandoff
+    joint.axis.z < 0.0
+        || matches!(
+            joint.kind,
+            JointKind::TrayStandoff | JointKind::DaughterboardMount
+        )
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1110,5 +1113,46 @@ mod tests {
             Some(&FeatureSemantic::Counterbore)
         );
         assert_eq!(compiled.pcb_requirements.len(), 1);
+    }
+
+    #[test]
+    fn daughterboard_mount_enters_from_standoff_top_not_sealed_inside() {
+        let cfg = config();
+        let bodies = vec![body_with_role(
+            "bottom",
+            BodyRole::BottomCase,
+            CaseKind::Tray,
+            -4.6,
+            3.0,
+        )];
+        let mut joint = base_joint(JointKind::DaughterboardMount, "db-0", "bottom", vec![]);
+        joint.z_from = -1.6;
+        joint.z_to = 3.4; // 5.0 mm standoff above floor
+        let compiled = compile_joints(&[joint], &bodies, &cfg);
+        assert!(
+            compiled
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != Severity::Error),
+            "{:?}",
+            compiled.diagnostics
+        );
+        let seat = compiled
+            .features_by_body
+            .get("bottom")
+            .into_iter()
+            .flatten()
+            .find_map(|f| match f {
+                CaseFeature::RoundSeat { id, z, height, .. } if id == "seat:db-0" => {
+                    Some((*z, *z + *height))
+                }
+                _ => None,
+            })
+            .expect("daughterboard blind seat");
+        assert!(
+            (seat.1 - 3.4).abs() < 1e-6,
+            "daughterboard seat must open at standoff top 3.4, got {seat:?}"
+        );
+        assert!(seat.0 > -4.6 + MIN_BLIND_ROOF_MM - 1e-6);
     }
 }

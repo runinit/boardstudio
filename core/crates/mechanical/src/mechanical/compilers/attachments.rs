@@ -299,6 +299,20 @@ fn compile_weights(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure, frame:
         } else {
             (-1.0, z, ctx.datums.bottom_z)
         };
+        let remaining_stock = (z_to - z_from).abs();
+        if !spec.exposed && remaining_stock <= 1.50 + 1e-6 {
+            push_issue(
+                out,
+                "weight-fastener-adhesive",
+                Severity::Warning,
+                &format!(
+                    "Remaining bottom floor ({remaining_stock:.2} mm) under recessed weight '{}' cannot host a blind receiver with 1.50 mm roof; omit bottom screws and retain with adhesive or thicken the floor.",
+                    spec.id
+                ),
+                vec![body_id],
+            );
+            continue;
+        }
         let inset_x = WEIGHT_FASTENER_INSET.min(spec.width / 4.0);
         let inset_y = WEIGHT_FASTENER_INSET.min(spec.depth / 4.0);
         for (corner, (sx, sy)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]

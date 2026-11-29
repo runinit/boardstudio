@@ -65,12 +65,18 @@ impl ArchitectureCompiler for SandwichCompiler {
 
         let low = elevations[0];
         let high = elevations[self.layers.len()];
-        let occupied_bottom = ctx
-            .component_volumes
-            .iter()
-            .filter(|(_, volume)| volume.z < ctx.datums.pcb_top)
-            .fold(ctx.datums.pcb_bottom, |acc, (_, volume)| acc.min(volume.z));
-        let occupied_top = ctx.datums.pcb_top;
+        let mut occupied_bands = vec![(ctx.datums.pcb_bottom, ctx.datums.pcb_top)];
+        if ctx.datums.battery_height > 0.0 {
+            occupied_bands.push((
+                ctx.datums.battery_z,
+                ctx.datums.battery_z + ctx.datums.battery_height,
+            ));
+        }
+        for (_, volume) in ctx.component_volumes {
+            if volume.height > 0.0 {
+                occupied_bands.push((volume.z, volume.z + volume.height));
+            }
+        }
         let outer = outer_rings(ctx.frame_contours);
         let config = ctx.config;
         let bolts = config.closure_mounts.clone().unwrap_or_else(|| {
@@ -111,20 +117,22 @@ impl ArchitectureCompiler for SandwichCompiler {
                 StackLayerKind::ClosedPlate | StackLayerKind::Diffuser
             ) && inset.is_none();
             if is_solid_plate
-                && z < occupied_top - 1e-6
-                && z + spec.thickness > occupied_bottom + 1e-6
+                && let Some(&(band_lo, band_hi)) =
+                    occupied_bands.iter().find(|&&(band_lo, band_hi)| {
+                        z < band_hi - 1e-6 && z + spec.thickness > band_lo + 1e-6
+                    })
             {
                 push_issue(
                     &mut out,
                     "sandwich-occupied-z",
                     Severity::Error,
                     &format!(
-                        "Solid sandwich layer '{}' ({:.2}..{:.2} mm) overlaps the occupied PCB/component band ({:.2}..{:.2} mm).",
+                        "Solid sandwich layer '{}' ({:.2}..{:.2} mm) overlaps an occupied PCB/component/battery band ({:.2}..{:.2} mm).",
                         spec.name,
                         z,
                         z + spec.thickness,
-                        occupied_bottom,
-                        occupied_top
+                        band_lo,
+                        band_hi
                     ),
                     vec![id.clone()],
                 );
@@ -251,8 +259,12 @@ impl ArchitectureCompiler for SandwichCompiler {
 
         let pass_through: Vec<_> = out.bodies.iter().map(|body| body.body.id.clone()).collect();
         for bolt in &bolts {
-            let bolt_radius = (bolt.hole_diameter + config.clearance).max(0.0) * 0.5;
-            let intersects_pcb = circle_intersects_contours(bolt.at, bolt_radius, ctx.contours);
+            let clearance_diameter = (bolt.hole_diameter + 2.0 * config.clearance).max(0.0);
+            let intersects_pcb = crate::mechanical::clearance::overlaps_pcb(
+                bolt.at,
+                clearance_diameter,
+                ctx.contours,
+            );
             let mut joint = closure_joint(
                 bolt,
                 ctx.datums,
@@ -279,53 +291,6 @@ impl ArchitectureCompiler for SandwichCompiler {
         }
         out
     }
-}
-
-fn circle_intersects_contours(center: Vec2, radius: f64, contours: &[Contour]) -> bool {
-    let radius_sq = radius * radius;
-    contours.iter().filter(|c| !c.hole).any(|contour| {
-        if contour.points.len() < 3 {
-            return false;
-        }
-        if point_in_polygon(center, &contour.points) {
-            return true;
-        }
-        contour.points.iter().enumerate().any(|(i, &a)| {
-            let b = contour.points[(i + 1) % contour.points.len()];
-            point_segment_distance_sq(center, a, b) <= radius_sq
-        })
-    })
-}
-
-fn point_in_polygon(point: Vec2, polygon: &[Vec2]) -> bool {
-    let mut inside = false;
-    let mut prev = polygon[polygon.len() - 1];
-    for &curr in polygon {
-        let intersects = ((curr.y > point.y) != (prev.y > point.y))
-            && (point.x < (prev.x - curr.x) * (point.y - curr.y) / (prev.y - curr.y) + curr.x);
-        if intersects {
-            inside = !inside;
-        }
-        prev = curr;
-    }
-    inside
-}
-
-fn point_segment_distance_sq(point: Vec2, a: Vec2, b: Vec2) -> f64 {
-    let abx = b.x - a.x;
-    let aby = b.y - a.y;
-    let len_sq = abx * abx + aby * aby;
-    if len_sq <= 1e-12 {
-        let dx = point.x - a.x;
-        let dy = point.y - a.y;
-        return dx * dx + dy * dy;
-    }
-    let t = (((point.x - a.x) * abx + (point.y - a.y) * aby) / len_sq).clamp(0.0, 1.0);
-    let px = a.x + t * abx;
-    let py = a.y + t * aby;
-    let dx = point.x - px;
-    let dy = point.y - py;
-    dx * dx + dy * dy
 }
 
 #[cfg(test)]

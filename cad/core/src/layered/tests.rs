@@ -2211,6 +2211,25 @@ fn blind_seat_without_roof_stock_is_rejected() {
 }
 
 #[test]
+fn top_case_blind_seat_breaking_top_exterior_face_is_rejected() {
+    let mut input = plate();
+    input.body.role = Some(boardstudio_contracts::BodyRole::TopCase);
+    input.body.z = Some(3.5);
+    input.body.thickness = 4.5; // 3.5..8.0 mm
+    // Seat at 6.5..8.0 breaks the visible top exterior face despite 3.0 mm below.
+    input.body.features = Some(vec![round_seat("seat:top-break", 10., 8., 6.5, 1.5, 3.2)]);
+    input
+        .body
+        .feature_semantics
+        .insert("seat:top-break".into(), FeatureSemantic::HeatSetInsert);
+    assert_rejected_all(
+        build_layered_case(&input),
+        &["Blind seat 'seat:top-break'", "solid roof"],
+        "top-case blind seat must not punch through the top exterior bezel",
+    );
+}
+
+#[test]
 fn non_blind_seat_keeps_full_mount_drill() {
     let mut input = plate();
     // No blind semantic: a plain pocket keeps its through clearance.
