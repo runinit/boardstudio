@@ -1310,6 +1310,7 @@ mod tests {
             hardware_profile: None,
             input_profile: None,
             mechanical_profile: None,
+            port_interfaces: vec![],
             id: "switch".into(),
             name: "Switch".into(),
             kind: PartKind::Switch,

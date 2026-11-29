@@ -45,6 +45,7 @@ fn fixture(
                 parameters: BTreeMap::new(),
             }),
             mechanical_profile: None,
+            port_interfaces: vec![],
         },
     )
 }

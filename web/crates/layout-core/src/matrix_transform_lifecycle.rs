@@ -232,6 +232,7 @@ mod selection_retention_tests {
             models: None,
             generator: None,
             mechanical_profile: None,
+            port_interfaces: vec![],
         });
         document
     }

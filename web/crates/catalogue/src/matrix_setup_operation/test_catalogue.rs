@@ -6,6 +6,7 @@ pub fn definition(id: &str, source: &str, kind: PartKind) -> PartDefinition {
         hardware_profile: None,
         input_profile: None,
         mechanical_profile: None,
+        port_interfaces: vec![],
         id: id.into(),
         name: id.into(),
         kind,

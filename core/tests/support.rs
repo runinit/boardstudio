@@ -99,6 +99,7 @@ pub(crate) mod fixture {
             hardware_profile: None,
             input_profile: None,
             mechanical_profile: None,
+            port_interfaces: vec![],
             keycap: None,
             envelope_source: None,
             kicad_source: None,

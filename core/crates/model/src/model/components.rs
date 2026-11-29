@@ -156,6 +156,12 @@ pub struct PartDefinition {
         skip_serializing_if = "Option::is_none"
     )]
     pub mechanical_profile: Option<MechanicalPartProfile>,
+    #[serde(
+        rename = "portInterfaces",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub port_interfaces: Vec<PortInterface>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]

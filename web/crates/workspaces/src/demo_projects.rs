@@ -101,6 +101,7 @@ fn demo_shell(name: &str) -> ProjectDoc {
         models: None,
         generator: None,
         mechanical_profile: None,
+        port_interfaces: vec![],
     });
     doc.outline.push(OutlineFeature::PartEnvelope {
         connections: vec![],

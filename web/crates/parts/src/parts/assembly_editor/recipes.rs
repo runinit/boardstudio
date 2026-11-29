@@ -604,6 +604,7 @@ fn model_only_definition(member: &AssemblyMember) -> PartDefinition {
         models: Some(member.models.clone()),
         generator: None,
         mechanical_profile: None,
+        port_interfaces: vec![],
     }
 }
 

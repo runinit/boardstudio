@@ -280,6 +280,30 @@ pub enum BodyOp {
     },
 }
 
+/// Declarative exterior-access port/actuator interface carried by a component definition.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortInterface {
+    pub id: String,
+    pub label: String,
+    /// Anchor point on the part's local XY footprint plane (mm).
+    pub at: Vec2,
+    /// Outward exit direction unit vector in the part's local XY frame.
+    pub out: Vec2,
+    /// Required opening width perpendicular to `out` (mm, including plug/access clearance).
+    pub width: f64,
+    /// Bottom elevation relative to the PCB mounting surface (mm).
+    pub z_bottom: f64,
+    /// Vertical height of the required opening (mm).
+    pub height: f64,
+    /// Corner fillet radius for stadium/rounded-rect cutouts (0.0 for sharp corners).
+    #[serde(default)]
+    pub corner_radius: f64,
+    /// Optional max reach from anchor to exterior wall (defaults to 18.0 mm when None).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_reach: Option<f64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CaseBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]

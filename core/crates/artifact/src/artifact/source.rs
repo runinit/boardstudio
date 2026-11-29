@@ -94,6 +94,7 @@ pub(super) fn import_footprint(source: &str, id: &str) -> Result<CompiledFootpri
         models: None,
         generator: None,
         mechanical_profile: None,
+        port_interfaces: vec![],
         kicad_source: Some(crate::model::KicadSource {
             format_version: 1,
             source: source.to_owned(),

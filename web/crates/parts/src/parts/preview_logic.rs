@@ -603,6 +603,7 @@ pub(crate) mod test_fixtures {
                 parameters: Default::default(),
             }),
             mechanical_profile: None,
+            port_interfaces: vec![],
         }
     }
 

@@ -13,9 +13,12 @@ pub use change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 pub use edit::{MechanicalEditDisposition, evaluate_edit};
 pub use inputs::{MechanicalInputs, effective_inputs};
 
+mod compilers;
 mod construction;
+mod datums;
 pub(crate) mod dfm;
 mod foam;
+mod joints;
 mod keepouts;
 mod part_geometry;
 mod placement;
