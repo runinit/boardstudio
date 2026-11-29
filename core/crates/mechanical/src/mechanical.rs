@@ -384,12 +384,16 @@ impl<'a> MechanicalResolver<'a> {
         });
     }
 
-    fn resolve_frame_contours(&mut self, contours: &[Contour]) -> Vec<Contour> {
+    fn resolve_frame_contours_with_offset(
+        &mut self,
+        contours: &[Contour],
+        extra_offset: f64,
+    ) -> Vec<Contour> {
         let mut frame_contours = contours.to_vec();
         if frame_dimensions_are_valid(self.config) {
             match expanded_outline(
                 contours,
-                self.config.wall_thickness + self.config.clearance,
+                self.config.wall_thickness + self.config.clearance + extra_offset,
                 self.document.revision,
             ) {
                 Ok(expanded) => {
@@ -406,6 +410,10 @@ impl<'a> MechanicalResolver<'a> {
             }
         }
         frame_contours
+    }
+
+    fn resolve_frame_contours(&mut self, contours: &[Contour]) -> Vec<Contour> {
+        self.resolve_frame_contours_with_offset(contours, 0.0)
     }
 
     fn validate_base_inputs(
@@ -1022,12 +1030,67 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         config: &effective_config,
         result,
     };
-    let frame_contours = resolver.resolve_frame_contours(contours);
+    let mut frame_contours = resolver.resolve_frame_contours(contours);
     let Some(board) = resolver.validate_base_inputs(contours, incompatible_switches) else {
         return resolver.result;
     };
+    let base_diagnostics = resolver.result.diagnostics.clone();
     let pcb_bottom = -resolver.config.pcb_thickness;
     let bottom_foam_z = pcb_bottom - resolver.config.bottom_foam_thickness;
+    let mut placement = resolver.prepare_placement(board, contours, &frame_contours);
+    let gasket = resolver.config.mount == MechanicalMount::Gasket;
+    let sheet = construction::uses_sheet_bottom(resolver.config);
+    let mut floor_z = placement.floor_z;
+    // Note: keep auto bezel expansion before finalizing battery/closures if closure bezel needs space.
+    if !gasket && !sheet && resolver.config.closure_mounts.is_none() {
+        let switches = placement
+            .keepouts
+            .entries()
+            .iter()
+            .filter(|entry| entry.kind == KeepoutKind::SwitchHousing)
+            .count();
+        let initial = placement::closures(
+            resolver.config,
+            contours,
+            &resolver.result.plate_contours,
+            &placement.keepouts,
+            resolver.config.plate_to_pcb - floor_z,
+        );
+        if switches >= 1
+            && initial.len() < placement::target_count(contours)
+            && frame_dimensions_are_valid(resolver.config)
+        {
+            // Expand only the case bezel outward so closure bosses can sit outside a snug PCB
+            // without slicing into PCB corners.
+            let closure_boss_r = 2.7 / 2.0 + placement::radial_wall(resolver.config);
+            let extra = 2.0 * closure_boss_r + resolver.config.clearance.max(0.2) + 0.6;
+            let expanded_frame = resolver.resolve_frame_contours_with_offset(contours, extra);
+            let mut expanded_resolver = MechanicalResolver {
+                document,
+                config: resolver.config,
+                result: MechanicalAssembly {
+                    diagnostics: base_diagnostics,
+                    plate_contours: expanded_frame.clone(),
+                    ..empty_assembly(document.revision, contours)
+                },
+            };
+            let expanded_placement =
+                expanded_resolver.prepare_placement(board, contours, &expanded_frame);
+            let expanded_closures = placement::closures(
+                expanded_resolver.config,
+                contours,
+                &expanded_resolver.result.plate_contours,
+                &expanded_placement.keepouts,
+                expanded_resolver.config.plate_to_pcb - expanded_placement.floor_z,
+            );
+            if expanded_closures.len() > initial.len() {
+                frame_contours = expanded_frame;
+                placement = expanded_placement;
+                floor_z = placement.floor_z;
+                resolver.result = expanded_resolver.result;
+            }
+        }
+    }
     let PlacementGeometry {
         mut keepouts,
         part_geometry:
@@ -1040,8 +1103,8 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             },
         modules,
         auto_openings,
-        mut floor_z,
-    } = resolver.prepare_placement(board, contours, &frame_contours);
+        floor_z: _,
+    } = placement;
 
     let mut result = resolver.result;
     if effective_config.battery.is_none() && inputs::wants_wireless_battery(document) {

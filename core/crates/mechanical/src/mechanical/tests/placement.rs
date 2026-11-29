@@ -704,15 +704,23 @@ fn auto_tray_finds_inter_switch_standoffs_on_standard_ortho_mx_hotswap_matrix() 
         assembly.suggested_mounts
     );
     for closure in &assembly.suggested_mounts {
-        let hole_r = closure.boss_diameter.unwrap() / 2.0 + 0.4;
+        let boss_r = closure.boss_diameter.unwrap() / 2.0;
         let edge_dist = contours
             .iter()
             .map(|ring| crate::mechanical::keepouts::edge_distance(&ring.points, closure.at))
             .fold(f64::INFINITY, f64::min);
-        assert!(
-            edge_dist >= hole_r + 0.79,
-            "closure {:?} lacks 0.8 mm PCB FR-4 edge web: edge_dist={edge_dist}, hole_r={hole_r}",
-            closure.at
-        );
+        if inside_outline(closure.at, &contours) {
+            assert!(
+                edge_dist >= boss_r + 0.4 + 0.79,
+                "inside closure {:?} lacks 0.8 mm PCB FR-4 edge web: edge_dist={edge_dist}, boss_r={boss_r}",
+                closure.at
+            );
+        } else {
+            assert!(
+                edge_dist >= boss_r + 0.4 - 1e-6,
+                "rim closure {:?} intersects PCB edge: edge_dist={edge_dist}, boss_r={boss_r}",
+                closure.at
+            );
+        }
     }
 }

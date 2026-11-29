@@ -375,7 +375,7 @@ pub fn fallback_case_contours(doc: &ProjectDoc, board_id: &str) -> Result<Vec<Co
         bridge_width: 6.0,
         ..Default::default()
     };
-    let margin = if board.part_ids.len() > 1 { 10.0 } else { 8.5 };
+    let margin = if board.part_ids.len() > 1 { 7.0 } else { 4.0 };
     let FeatureShape { shapes, .. } =
         envelope(doc, None, &board.part_ids, margin, &settings, &[], None)?;
     let shapes = match finish(shapes.clone(), &settings) {

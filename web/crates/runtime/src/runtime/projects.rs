@@ -15,7 +15,7 @@ fn new_keyboard() -> Result<ProjectDoc, String> {
         settings: OutlineSettings::default(),
         id: outline_id.clone(),
         part_ids: Vec::new(),
-        margin: 4.0,
+        margin: 7.0,
         operation: Operation::Add,
     });
     document.boards.push(Board {
