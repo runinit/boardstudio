@@ -358,7 +358,7 @@ fn apply_typing_wedge(
         .front_chin_height_mm
         .filter(|chin| chin.is_finite() && *chin > 0.0)
     {
-        let enclosure_top = ctx.datums.enclosure_top(ctx.config.architecture.as_ref());
+        let enclosure_top = ctx.datums.enclosure_top_for_config(ctx.config);
         let requested = enclosure_top - chin;
         let max_front = floor_top - 1.0;
         z_front = requested.min(max_front);

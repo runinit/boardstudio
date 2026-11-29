@@ -223,6 +223,23 @@ impl EnclosureDatums {
         self.plate_top.max(self.parting_seam_z)
     }
 
+    pub(super) fn enclosure_top_for_config(&self, config: &MechanicalConfiguration) -> f64 {
+        if crate::mechanical::compilers::is_tray_architecture(config)
+            && !matches!(config.bottom_style, Some(MechanicalBottomStyle::Sheet))
+        {
+            let rim = match config.tray_profile.unwrap_or_default() {
+                TrayProfile::Recessed => config.tray_rim_height.unwrap_or(8.0),
+                TrayProfile::LowProfile => config
+                    .tray_rim_height
+                    .unwrap_or((self.plate_top - 0.5).max(self.plate_bottom)),
+            };
+            if rim.is_finite() && rim >= self.plate_bottom {
+                return self.plate_top.max(rim);
+            }
+        }
+        self.enclosure_top(config.architecture.as_ref())
+    }
+
     /// Checks the solved stack before a compiler consumes it.
     pub(super) fn is_valid(&self) -> bool {
         [

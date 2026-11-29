@@ -92,7 +92,7 @@ pub fn default_configuration(
         critical_fits: None,
         bottom_style: Some(MechanicalBottomStyle::Shell),
         middle_frame: Some(false),
-        tray_profile: None,
+        tray_profile: Some(TrayProfile::Recessed),
         tray_rim_height: None,
         gasket_travel: None,
         openings: None,

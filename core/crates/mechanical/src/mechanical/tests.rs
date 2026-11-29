@@ -1,3 +1,5 @@
+#[path = "tests/cross_section.rs"]
+mod cross_section;
 #[path = "tests/cutouts.rs"]
 mod cutouts;
 #[path = "tests/part_geometry.rs"]
