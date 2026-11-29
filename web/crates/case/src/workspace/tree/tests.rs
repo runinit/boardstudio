@@ -90,11 +90,11 @@ fn selecting_an_inactive_assembly_navigates_to_it() {
             if board_id == "main" && instance_id.as_deref() == Some("right")
     ));
     assert!(inactive_assembly_navigation(&None).is_none());
-    let body = Some(TreeAction::SelectBody {
+    let layer = Some(TreeAction::SelectLayer {
         scope: scope("main", None),
-        body_id: "b".into(),
+        layer_id: "plate".into(),
     });
-    assert!(inactive_assembly_navigation(&body).is_none());
+    assert!(inactive_assembly_navigation(&layer).is_none());
 }
 
 #[test]
@@ -129,11 +129,6 @@ fn labels_trim_half_and_pcb_suffixes_and_name_known_layers() {
     assert_eq!(stack_label("retainer"), "Top case");
     assert_eq!(stack_label("middle-frame"), "Middle frame");
     assert_eq!(stack_label("custom"), "custom");
-    use boardstudio_model::model::CaseKind;
-    assert_eq!(
-        [CaseKind::Plate, CaseKind::Tray, CaseKind::Lid].map(|kind| case_kind_label(&kind)),
-        ["Plate", "Tray", "Lid"]
-    );
 }
 
 #[test]

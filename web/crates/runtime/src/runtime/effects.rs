@@ -409,11 +409,6 @@ impl Runtime {
                             crate::archive_export::archive_filename(name),
                             None,
                         ),
-                        ExportKind::Step => (
-                            self.step_bytes(operation_id, &snapshot, &scope).await?,
-                            authored_case_filename(&snapshot.document, &scope),
-                            Some("model/step"),
-                        ),
                         ExportKind::Mechanical {
                             filename,
                             package_scope,

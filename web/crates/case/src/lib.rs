@@ -1,4 +1,4 @@
-//! The Case workspace: workspace container (`workspace`), case viewer and bodies,
+//! The Case workspace: workspace container (`workspace`), case viewer,
 //! mechanical settings, closure clearance, and CAD presentation. The shared 3D viewer
 //! (`<Viewport3D />`), case display preferences, and assembly layers live in
 //! `boardstudio-web-ui-shared` below every workspace; this crate re-exports them
@@ -25,7 +25,6 @@ pub(crate) mod parts {
     pub use boardstudio_web_catalogue::bundled::load_mounting_hole_definition;
 }
 
-pub mod case_body_edit;
 pub use boardstudio_web_ui_shared::case_display;
 pub mod case_generation_admission;
 pub mod case_gesture_math;
@@ -37,9 +36,7 @@ pub mod mechanical_rules;
 
 pub mod cad_presentation;
 pub use boardstudio_web_ui_shared::viewport_3d::assembly_layers as case_assembly_layers;
-pub mod case_bodies;
 mod case_collision;
-pub mod case_controller;
 pub mod case_preview_lifecycle;
 pub mod case_selection;
 mod case_viewport;
@@ -55,10 +52,8 @@ pub mod workspace;
 pub mod shared_viewer {
     pub use boardstudio_web_ui_shared::viewport_3d::*;
 
-    pub use crate::case_handles::{CaseMountTarget, ViewerHandle, ViewerHandleTarget};
-    pub use crate::case_viewport::{
-        BodySelection, CaseBodyEditDispatch, CaseBodyEditPortal, CaseSelection, LayerSelection,
-    };
+    pub use crate::case_handles::{ViewerHandle, ViewerHandleTarget};
+    pub use crate::case_viewport::{CaseSelection, LayerSelection};
     pub(crate) use crate::case_viewport::{CaseViewport, CaseViewportSource};
 }
 pub(crate) use boardstudio_web_ui_shared::viewport_3d::camera as viewport_camera;

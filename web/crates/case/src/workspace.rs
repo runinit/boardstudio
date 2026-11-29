@@ -1,24 +1,20 @@
 //! Case workspace root, state hooks, guide panels, and mechanical finding navigation.
 mod tree;
 
-use crate::case_controller::CaseBodyInspector;
 use crate::case_display::is_inspector_visible;
 use crate::case_selection::selected_part_summary;
 use crate::mechanical_settings::{
     MechanicalSettings, MechanicalSettingsFeedback, use_mechanical_settings,
 };
 use crate::runtime::CadScene;
-use crate::shared_viewer::{
-    BodySelection, CaseBodyEditDispatch, CaseBodyEditPortal, CaseSelection, LayerSelection,
-};
+use crate::shared_viewer::{CaseSelection, LayerSelection};
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::{HardwareTopology, HardwareTransport};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
-    finding_navigation::{CaseTargetSelection, presented_findings},
+    finding_navigation::{BodySelection, CaseTargetSelection, presented_findings},
     physical_setup::{PhysicalSetupHandle, PhysicalSetupIntent},
     selection::{SelectionAdapter, context_is_current},
-    tree::TreeContext,
     use_app_store,
 };
 use boardstudio_web_ui_shared::{
@@ -43,6 +39,9 @@ use tree::{
 #[derive(Clone, Copy)]
 pub struct CaseWorkspaceState {
     selection: CaseSelection,
+    /// Compat carrier for [`CaseTargetSelection`]: manual case bodies are retired,
+    /// so nothing in Case sets this. It stays until `ui-model` retires `BodySelection`.
+    retired_body: Signal<Option<BodySelection>>,
     tree_expanded: Signal<BTreeSet<String>>,
     request_sequence: CopyValue<u64>,
     feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
@@ -57,16 +56,12 @@ fn use_case_workspace_state_signals() -> CaseWorkspaceState {
         None => (fallback_body, fallback_layer),
     };
     let selection = CaseSelection {
-        body,
         layer,
         display: use_signal(std::collections::BTreeMap::new),
-        body_edit_portal: CaseBodyEditPortal {
-            dispatch: use_signal(|| None::<CaseBodyEditDispatch>),
-            editable: use_signal(|| false),
-        },
     };
     CaseWorkspaceState {
         selection,
+        retired_body: body,
         tree_expanded: use_signal(BTreeSet::new),
         request_sequence: use_hook(|| CopyValue::new(0_u64)),
         feedback: use_signal(|| Rc::<[MechanicalSettingsFeedback]>::from([])),
@@ -74,7 +69,7 @@ fn use_case_workspace_state_signals() -> CaseWorkspaceState {
 }
 
 /// Project-scoped Case workspace state (selection, tree disclosure, request ids & feedback).
-/// Shares `CaseSelection.body` / `CaseSelection.layer` directly with [`CaseTargetSelection`]
+/// Shares `CaseSelection.layer` directly with [`CaseTargetSelection`]
 /// when present in context so [`FindingNavigator`] and Case stay in sync with zero effects.
 pub fn use_case_workspace_state() -> CaseWorkspaceState {
     let state = use_case_workspace_state_signals();
@@ -95,7 +90,7 @@ impl CaseWorkspaceState {
 
     pub fn target_selection(self) -> CaseTargetSelection {
         CaseTargetSelection {
-            body: self.selection.body,
+            body: self.retired_body,
             layer: self.selection.layer,
         }
     }
@@ -169,14 +164,6 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let scene = scope
         .as_ref()
         .and_then(|s| workspace_display_scene(runtime.cad_scene(), s));
-    let body = scope.as_ref().and_then(|view_scope| {
-        selection
-            .body
-            .read()
-            .as_ref()
-            .filter(|selection| selection.scope == *view_scope)
-            .map(|selection| selection.body_id.clone())
-    });
     let layer = scope
         .as_ref()
         .map(|view_scope| selection.layer_id(view_scope))
@@ -192,16 +179,6 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         .as_ref()
         .filter(|selected| context_is_current(&model, &selected.scope, &selected.context))
         .and_then(|selected| selected_part_summary(&model, Some(selected)));
-
-    let show_configured_board = {
-        let navigate = actions.navigate;
-        let current_scope = scope.clone();
-        use_callback(move |board_id: String| {
-            if let Some(scope) = current_scope.clone() {
-                navigate.call((scope, board_id, None));
-            }
-        })
-    };
 
     let navigate = actions.navigate;
     let action_runtime = runtime.clone();
@@ -236,7 +213,6 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         instance_scope_pending,
         scene: scene.clone(),
         selected_context: adapter.selected_context,
-        selected_body_id: body,
         selected_layer_id: layer.clone(),
         case_selection: selection,
         expanded: case_state.tree_expanded(),
@@ -247,12 +223,6 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         generation_ready: mechanical_settings.generation_ready,
     });
     let generated = mechanical_settings.is_generated();
-    let pcb_sel = context.as_ref().is_some_and(|s| {
-        matches!(
-            &s.context,
-            TreeContext::Key { .. } | TreeContext::Component { .. }
-        )
-    });
     let active_display_layer = scope.as_ref().and_then(|scope| {
         let id = layer.as_str();
         let valid = id == "pcb"
@@ -267,7 +237,6 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             });
         (generated && !id.is_empty() && valid).then(|| (scope.clone(), id.to_owned()))
     });
-    let show_generated_note = active_display_layer.is_none() && !pcb_sel;
     let display = scope
         .as_ref()
         .map(|s| selection.display_value(s))
@@ -361,9 +330,6 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
                     }
                 }
             }
-            div { hidden: instance_scope_pending || (generated && !show_generated_note),
-                CaseBodyInspector { on_show_configured_board: show_configured_board }
-            }
         }
     };
     let canvas_view = if instance_scope_pending {
@@ -441,7 +407,6 @@ pub fn on_show_mechanical_finding_handler(
     let mut workspace = store.workspace;
     let panels = store.panels;
     let instance_selection = store.instance_selection;
-    let mut case_selection = case_selection;
     use_callback(move |finding_id: String| {
         let Some(scope) = captured_scope.as_ref() else {
             return;
@@ -547,17 +512,6 @@ pub fn on_show_mechanical_finding_handler(
                 })
         }) {
             case_selection.focus_layer(scope.clone(), token, revision, layer.id.clone());
-            workspace.set(Workspace::Case);
-        } else if let Some(body) = captured_document
-            .case_bodies
-            .iter()
-            .find(|body| body.board_id == scope.board_id && finding.target_ids.contains(&body.id))
-        {
-            case_selection.focus_layer(scope.clone(), token, revision, body.id.clone());
-            case_selection.body.set(Some(BodySelection {
-                scope: scope.clone(),
-                body_id: body.id.clone(),
-            }));
             workspace.set(Workspace::Case);
         } else {
             let Some(board) = captured_document

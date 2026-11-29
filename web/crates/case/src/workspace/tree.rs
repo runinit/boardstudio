@@ -2,7 +2,7 @@
 use super::CaseWorkspaceState;
 use crate::case_display::{is_visible, preference_ids};
 use crate::runtime::{CadScene, Runtime};
-use crate::shared_viewer::{BodySelection, CaseDisplay, CaseSelection};
+use crate::shared_viewer::{CaseDisplay, CaseSelection};
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
 use boardstudio_model::model::{MechanicalGasketSupport, ProjectDoc};
 use boardstudio_web_ui_model::{
@@ -28,10 +28,6 @@ pub(super) enum TreeAction {
         scope: Scope,
         board_id: String,
         instance_id: Option<String>,
-    },
-    SelectBody {
-        scope: Scope,
-        body_id: String,
     },
     SelectLayer {
         scope: Scope,
@@ -59,7 +55,6 @@ pub(super) struct ObjectsInput<'a> {
     pub(super) instance_scope_pending: bool,
     pub(super) scene: Option<Rc<CadScene>>,
     pub(super) selected_context: Signal<Option<boardstudio_web_ui_model::tree::ScopedTreeContext>>,
-    pub(super) selected_body_id: Option<String>,
     pub(super) selected_layer_id: String,
     pub(super) case_selection: CaseSelection,
     pub(super) expanded: Signal<BTreeSet<String>>,
@@ -114,11 +109,6 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
     });
     let prev_geom = live_scene.is_some_and(|s| s.token != snap.token);
     let mechanical = live_scene.and_then(|s| s.mechanical.as_ref());
-    let active_body = input.selected_body_id.as_deref().filter(|id| {
-        doc.case_bodies
-            .iter()
-            .any(|b| b.id == *id && b.board_id == scope.board_id)
-    });
     let active_layer = if input.selected_layer_id == "pcb" {
         "pcb"
     } else if let Some(a) = mechanical {
@@ -245,29 +235,6 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
                         });
                     }
                 }
-            }
-        } else {
-            for b in doc
-                .case_bodies
-                .iter()
-                .filter(|b| b.board_id == scope.board_id)
-            {
-                rows.push(Row {
-                    id: format!("case:{}", b.id),
-                    label: b.name.clone(),
-                    detail: Some(case_kind_label(&b.kind).into()),
-                    level: 1,
-                    expanded: None,
-                    selectable: true,
-                    selected: active_body == Some(b.id.as_str()),
-                    action: Some(TreeAction::SelectBody {
-                        scope: scope.clone(),
-                        body_id: b.id.clone(),
-                    }),
-                    part_context: None,
-                    visibility_id: Some(b.id.clone()),
-                    visible: is_visible(&display, &b.id),
-                });
             }
         }
         let pcb_key = format!("case-pcb:{}", inst.id);
@@ -460,7 +427,6 @@ pub(super) fn apply_tree_action(
     let action_scope = match &action {
         TreeAction::SelectAssembly { scope, .. }
         | TreeAction::NavigateAssembly { scope, .. }
-        | TreeAction::SelectBody { scope, .. }
         | TreeAction::SelectLayer { scope, .. } => scope,
     };
     if action_scope != &live_scope {
@@ -483,15 +449,6 @@ pub(super) fn apply_tree_action(
             instance_id,
         } if root_exists(&snap.document, &board_id, instance_id.as_deref()) => {
             on_navigate.call((scope, board_id, instance_id));
-        }
-        TreeAction::SelectBody { scope, body_id }
-            if snap
-                .document
-                .case_bodies
-                .iter()
-                .any(|b| b.id == body_id && b.board_id == scope.board_id) =>
-        {
-            cs.body.set(Some(BodySelection { scope, body_id }));
         }
         TreeAction::SelectLayer { scope, layer_id } => {
             let ok = layer_id == "pcb"
@@ -653,14 +610,6 @@ fn stack_label(id: &str) -> String {
         other => other,
     }
     .to_owned()
-}
-
-fn case_kind_label(kind: &boardstudio_model::model::CaseKind) -> &'static str {
-    match kind {
-        boardstudio_model::model::CaseKind::Plate => "Plate",
-        boardstudio_model::model::CaseKind::Tray => "Tray",
-        boardstudio_model::model::CaseKind::Lid => "Lid",
-    }
 }
 
 fn gasket_side(g: &MechanicalGasketSupport) -> &'static str {

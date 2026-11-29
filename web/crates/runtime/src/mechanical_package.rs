@@ -1,7 +1,8 @@
 //! Native-testable formatting for mechanical export package files.
 
 use boardstudio_model::model::{
-    Finding, MechanicalAssembly, MechanicalConfiguration, PlateMethod, ProjectDoc, Severity,
+    BodyRole, CaseIR, Finding, MechanicalAssembly, MechanicalConfiguration, PlateMethod,
+    ProjectDoc, Severity,
 };
 use boardstudio_web_host::cad_jobs::StlVerificationReport;
 use std::collections::BTreeSet;
@@ -110,6 +111,18 @@ fn is_dfm(finding: &Finding) -> bool {
 }
 
 pub(crate) use boardstudio_core_mechanical::mechanical::rules::body_process_method;
+
+/// Typed role for one generated case body: the Core-emitted part descriptor
+/// wins when the assembly carries descriptors, otherwise the body's own
+/// effective role. Body classification must use this instead of string-ID checks.
+pub(crate) fn case_body_role(assembly: &MechanicalAssembly, body: &CaseIR) -> BodyRole {
+    assembly
+        .part_descriptors
+        .iter()
+        .find(|descriptor| descriptor.id == body.body.id)
+        .map(|descriptor| descriptor.role)
+        .unwrap_or_else(|| body.body.effective_role())
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -242,20 +255,24 @@ pub(crate) fn mechanical_fabrication_notes(
     };
     let mut hardware = configuration.hardware.clone().unwrap_or_default();
     hardware.extend(assembly.generated_hardware.iter().cloned());
-    let mounts = assembly
+    let plate_body = assembly
         .case
         .bodies
         .iter()
-        .find(|body| body.body.id == "plate")
+        .find(|body| case_body_role(assembly, body) == BodyRole::Plate);
+    let mounts = plate_body
         .and_then(|body| body.body.mounts.as_ref())
         .cloned()
         .unwrap_or_default();
     let method = serialized_enum_label(&configuration.method);
     let mount = serialized_enum_label(&configuration.mount);
-    let plate_to_pcb = assembly
-        .stack
-        .iter()
-        .find(|layer| layer.id == "plate")
+    let plate_to_pcb = plate_body
+        .and_then(|body| {
+            assembly
+                .stack
+                .iter()
+                .find(|layer| layer.id == body.body.id)
+        })
         .map_or(configuration.plate_to_pcb, |layer| layer.z);
     let material_note = if method == "pcb-fr4" {
         "Plate substrate: FR4, no copper or plated holes. Confirm grade, finish and thickness tolerance with the fabricator."
@@ -495,7 +512,8 @@ pub(crate) fn critical_fit_drawing(
         .bodies
         .iter()
         .filter(|entry| {
-            entry.body.id != "plate" && referenced_parts.contains(entry.body.id.as_str())
+            case_body_role(assembly, entry) != BodyRole::Plate
+                && referenced_parts.contains(entry.body.id.as_str())
         })
         .collect::<Vec<_>>();
     let points = contours
@@ -573,7 +591,7 @@ pub(crate) fn critical_fit_drawing(
         .case
         .bodies
         .iter()
-        .find(|body| body.body.id == "plate")
+        .find(|body| case_body_role(assembly, body) == BodyRole::Plate)
         .and_then(|body| body.body.mounts.as_ref())
         .into_iter()
         .flatten()

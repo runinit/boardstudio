@@ -68,7 +68,6 @@ pub enum RouteAction {
     SetWorkspace(Workspace),
     SelectTree { scope: Scope, context: TreeContext },
     SelectCaseLayer { scope: Scope, layer_id: String },
-    SelectCaseBody { scope: Scope, body_id: String },
     CloseObjects,
     OpenInspector,
     PinInspector,
@@ -99,7 +98,9 @@ pub fn route_effects(
         T::MechanicalLayer { layer_id, .. } => {
             (Destination::CaseLayer(layer_id.clone()), false, false)
         }
-        T::Body { body_id, .. } => (Destination::CaseBody(body_id.clone()), false, true),
+        // Manual case bodies are retired: a body finding target lands on the
+        // generated layer with the same id.
+        T::Body { body_id, .. } => (Destination::CaseLayer(body_id.clone()), false, true),
         T::Part { .. } => (Destination::Layout(part_context?), true, true),
         T::Matrix { matrix_id, .. } => (
             Destination::Layout(TreeContext::Matrix {
@@ -192,10 +193,7 @@ fn target_exists(
     use finding_navigation::FindingNavigationTarget as T;
     match target {
         T::MechanicalLayer { layer_id, .. } => layers.contains(layer_id),
-        T::Body { board_id, body_id } => doc
-            .case_bodies
-            .iter()
-            .any(|b| b.id == *body_id && b.board_id == *board_id),
+        T::Body { body_id, .. } => layers.contains(body_id),
         T::Part { board_id, part_id } => {
             doc.boards
                 .iter()
@@ -240,18 +238,11 @@ pub fn dispatch_route_with_camera_basis(
                 })));
             }
         }
-        Destination::CaseLayer(layer_id) => {
+        Destination::CaseLayer(layer_id) | Destination::CaseBody(layer_id) => {
             perform(RouteAction::SetWorkspace(Workspace::Case));
             perform(RouteAction::SelectCaseLayer {
                 scope: effects.scope.clone(),
                 layer_id,
-            });
-        }
-        Destination::CaseBody(body_id) => {
-            perform(RouteAction::SetWorkspace(Workspace::Case));
-            perform(RouteAction::SelectCaseBody {
-                scope: effects.scope.clone(),
-                body_id,
             });
         }
     }
@@ -355,7 +346,7 @@ mod tests {
             None,
         )
         .expect("body target");
-        assert_eq!(body.destination, Destination::CaseBody("body".into()));
+        assert_eq!(body.destination, Destination::CaseLayer("body".into()));
         assert!(!body.fit_after_layout && body.focus_inspector_now);
 
         assert!(

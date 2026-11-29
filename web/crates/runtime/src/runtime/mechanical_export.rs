@@ -1,7 +1,7 @@
 //! PCB handoff, physical STEP assembly and mechanical package exports.
 use super::*;
-use crate::mechanical_package::body_process_method;
-use boardstudio_model::model::{PlateMethod, Severity};
+use crate::mechanical_package::{body_process_method, case_body_role};
+use boardstudio_model::model::{BodyRole, PlateMethod, Severity};
 use boardstudio_web_host::cad_jobs::{captured_case_inputs_cached, resolved_mechanical_cached};
 
 fn reject_plan_errors(plan: &ElectricalPlan, draft: bool) -> Result<(), String> {
@@ -245,7 +245,16 @@ impl Runtime {
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         let mut paths = BTreeSet::new();
         let mut verified_stls = Vec::new();
-        if full && *body_process_method(&configuration, "plate") == PlateMethod::PcbFr4 {
+        let plate_id = assembly
+            .case
+            .bodies
+            .iter()
+            .find(|body| case_body_role(&assembly, body) == BodyRole::Plate)
+            .map(|body| body.body.id.as_str());
+        if full
+            && plate_id
+                .is_some_and(|id| *body_process_method(&configuration, id) == PlateMethod::PcbFr4)
+        {
             let contours = scene
                 .board_contours
                 .iter()
@@ -602,23 +611,4 @@ async fn request_mechanical_cad(
         .map_err(|error| format!("CAD mechanical geometry failed: {error}"))?;
     validate_reply(&request, reply, identity)
         .map_err(|error| format!("CAD mechanical geometry failed: {error:?}"))
-}
-
-pub(super) fn authored_case_filename(document: &ProjectDoc, scope: &Scope) -> String {
-    let suffix = if document.boards.len() == 1 {
-        String::new()
-    } else {
-        document
-            .boards
-            .iter()
-            .find(|board| board.id == scope.board_id)
-            .map(|board| {
-                format!(
-                    "-{}",
-                    crate::mechanical_package::filename_component(&board.name, "_.-", '_')
-                )
-            })
-            .unwrap_or_default()
-    };
-    format!("{}{suffix}-case.step", document.name)
 }
