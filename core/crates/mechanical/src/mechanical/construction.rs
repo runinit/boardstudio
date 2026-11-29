@@ -428,7 +428,7 @@ pub(super) fn finalize_assembly(
         .case
         .bodies
         .iter()
-        .map(part_descriptor_for_body)
+        .map(|case_ir| part_descriptor_for_body(case_ir, config))
         .collect();
     result.pcb_mount_requirements =
         super::clearance::pcb_mount_requirements(document, contours, config);
@@ -448,8 +448,8 @@ pub(super) fn finalize_assembly(
         .any(|d| d.severity == Severity::Error);
 }
 
-fn part_descriptor_for_body(case_ir: &CaseIR) -> PartDescriptor {
-    use crate::mechanical::change::MechanicalDimension;
+fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) -> PartDescriptor {
+    use crate::mechanical::change::MechanicalDimension as D;
     let body = &case_ir.body;
     let role = body.effective_role();
     let label = match body.id.as_str() {
@@ -472,26 +472,89 @@ fn part_descriptor_for_body(case_ir: &CaseIR) -> PartDescriptor {
     let process_configurable = super::rules::is_mechanical_process_target(&body.id);
     let preset_configurable = process_configurable && !role.is_soft_element();
     let thickness_configurable = super::rules::has_configurable_process_thickness(&body.id);
+    let push_field = |fields: &mut Vec<PartFieldDescriptor>,
+                      field: D,
+                      field_label: &str,
+                      value: f64,
+                      min: f64| {
+        fields.push(PartFieldDescriptor {
+            field,
+            label: field_label.to_string(),
+            value,
+            min,
+            max: None,
+            step: 0.1,
+            unit: "mm".to_string(),
+        });
+    };
     let mut editable_fields = Vec::new();
-    if thickness_configurable {
-        let field = match body.id.as_str() {
-            "plate" => Some(MechanicalDimension::PlateThickness),
-            "plate-foam" => Some(MechanicalDimension::PlateFoamThickness),
-            "bottom-foam" => Some(MechanicalDimension::BottomFoamThickness),
-            "bottom" => Some(MechanicalDimension::BottomThickness),
-            _ => None,
-        };
-        if let Some(field) = field {
-            editable_fields.push(PartFieldDescriptor {
-                field,
-                label: "Thickness".to_string(),
-                value: body.thickness,
-                min: 0.1,
-                max: None,
-                step: 0.1,
-                unit: "mm".to_string(),
-            });
+    match role {
+        BodyRole::Plate => {
+            push_field(
+                &mut editable_fields,
+                D::PlateThickness,
+                "Plate thickness",
+                config.plate_thickness,
+                0.1,
+            );
         }
+        BodyRole::Foam => match body.id.as_str() {
+            "plate-foam" => push_field(
+                &mut editable_fields,
+                D::PlateFoamThickness,
+                "Plate foam",
+                config.plate_foam_thickness,
+                0.0,
+            ),
+            "bottom-foam" => push_field(
+                &mut editable_fields,
+                D::BottomFoamThickness,
+                "Bottom foam",
+                config.bottom_foam_thickness,
+                0.0,
+            ),
+            _ => {}
+        },
+        BodyRole::BottomCase => {
+            push_field(
+                &mut editable_fields,
+                D::BottomThickness,
+                "Bottom thickness",
+                config.bottom_thickness,
+                0.1,
+            );
+            push_field(
+                &mut editable_fields,
+                D::WallThickness,
+                "Wall thickness",
+                config.wall_thickness,
+                0.1,
+            );
+            push_field(
+                &mut editable_fields,
+                D::Clearance,
+                "Clearance",
+                config.clearance,
+                0.0,
+            );
+        }
+        BodyRole::TopCase => {
+            push_field(
+                &mut editable_fields,
+                D::WallThickness,
+                "Wall thickness",
+                config.wall_thickness,
+                0.1,
+            );
+            push_field(
+                &mut editable_fields,
+                D::Clearance,
+                "Clearance",
+                config.clearance,
+                0.0,
+            );
+        }
+        _ => {}
     }
     PartDescriptor {
         id: body.id.clone(),
