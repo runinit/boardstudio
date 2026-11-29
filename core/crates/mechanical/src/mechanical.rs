@@ -1371,6 +1371,12 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         .result
         .generated_hardware
         .extend(compiled_joints.hardware);
+    for finding in compiled_joints.diagnostics {
+        if finding.severity == Severity::Error {
+            resolver.result.generation_blocked = true;
+        }
+        resolver.result.diagnostics.push(finding);
+    }
     if !resolver.result.generation_blocked {
         ports::fit_openings(
             &mut resolver.result.case.bodies,
@@ -1388,10 +1394,16 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         );
     }
     resolver.attach_module_case_geometry(modules.modules);
-    compilers::two_piece::lower_pending_exact_shells(
+    let lowering_findings = compilers::two_piece::lower_pending_exact_shells(
         &mut resolver.result.case.bodies,
         pending_exact_shells,
     );
+    for finding in lowering_findings {
+        if finding.severity == Severity::Error {
+            resolver.result.generation_blocked = true;
+        }
+        resolver.result.diagnostics.push(finding);
+    }
     compilers::sculpting::compile_sculpting(
         &ctx,
         &mut resolver.result.case.bodies,
