@@ -51,8 +51,9 @@ pub(super) fn collect_part_geometry(
     let mut profile_openings = Vec::new();
     let mut plate_foam_clearances = Vec::new();
     let mut bottom_foam_clearances = Vec::new();
-    let pcb_bottom = -config.pcb_thickness;
-    let bottom_foam_z = pcb_bottom - config.bottom_foam_thickness;
+    let datums = super::datums::EnclosureDatums::solve(config, -config.pcb_thickness, 0.0);
+    let pcb_bottom = datums.pcb_bottom;
+    let bottom_foam_z = datums.bottom_foam_z;
     let board_parts: std::collections::HashSet<&str> =
         board.part_ids.iter().map(String::as_str).collect();
     let definitions_by_id: std::collections::HashMap<&str, &PartDefinition> = document
@@ -519,15 +520,15 @@ pub(super) fn collect_part_geometry(
                 hole: true,
                 points: transform_part_points(part, polygon),
             };
-            use super::keepouts::{Band, KeepoutKind};
-            let (kind, band) = if index >= profile_cutout_count {
-                (KeepoutKind::Stabilizer, Band::FullStack)
+            use super::keepouts::KeepoutKind;
+            let (kind, z_range) = if index >= profile_cutout_count {
+                (KeepoutKind::Stabilizer, (datums.pcb_top, datums.plate_top))
             } else if is_switch {
-                (KeepoutKind::SwitchCutout, Band::Plate)
+                (KeepoutKind::SwitchCutout, datums.plate_range())
             } else {
-                (KeepoutKind::ComponentBody, Band::Plate)
+                (KeepoutKind::ComponentBody, datums.plate_range())
             };
-            keepouts.add(&part.id, kind, band, cutout.points.clone());
+            keepouts.add_with_z(&part.id, kind, cutout.points.clone(), z_range);
             if !plate_contours
                 .iter()
                 .any(|existing| same_ring(existing, &cutout))

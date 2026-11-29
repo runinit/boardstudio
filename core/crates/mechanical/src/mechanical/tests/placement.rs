@@ -50,6 +50,172 @@ fn occupy(doc: &ProjectDoc) -> KeepoutMap {
     map
 }
 
+#[test]
+fn keepout_entries_have_finite_z_extents() {
+    use crate::mechanical::{
+        MechanicalResolver, empty_assembly, part_geometry::collect_part_geometry,
+    };
+
+    let mut stab = definition("stab", "passive", None);
+    stab.courtyard = rectangle(-14., -3., 14., 3.).points;
+    stab.kicad_source = Some(KicadSource {
+        source: "(footprint \"STAB_MX_2u\")".into(),
+        format_version: 1,
+    });
+    let mut doc = configured(
+        vec![
+            part_at("key", "mx", 10., 10.),
+            part_at("stab", "stab", 25., 10.),
+            part_at("controller", "nano", 40., 10.),
+        ],
+        vec![mx(), stab, nano()],
+    );
+    let config = doc.mechanical.as_mut().unwrap();
+    config.battery = Some(MechanicalBattery {
+        at: Vec2 { x: 40.0, y: 40.0 },
+        cable_exit: Vec2 { x: 57.0, y: 40.0 },
+        size: Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        },
+        cable_width: None,
+    });
+    config.mounts.push(Mount {
+        id: "boss".into(),
+        at: Vec2 { x: 40.0, y: 20.0 },
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(6.0),
+        height: Some(3.0),
+    });
+    config.mounts.push(Mount {
+        id: "hole".into(),
+        kind: MountKind::Hole,
+        height: None,
+        ..config.mounts[0].clone()
+    });
+    let config = doc.mechanical.as_ref().unwrap();
+    let contours = [rectangle(0., 0., 80., 60.)];
+    let mut map = KeepoutMap::from_configuration(config);
+    let mut resolver = MechanicalResolver {
+        document: &doc,
+        config,
+        result: empty_assembly(doc.revision, &contours),
+    };
+    collect_part_geometry(&mut resolver, &doc.boards[0], &contours, &mut map);
+    let volume = CaseOpening {
+        points: rectangle(0., 0., 10., 10.).points,
+        z: 4.0,
+        height: 4.0,
+    };
+    for (owner, kind) in [
+        ("module", KeepoutKind::ModuleVolume),
+        ("port", KeepoutKind::PortAccessCorridor),
+        ("authored-body", KeepoutKind::ComponentBody),
+    ] {
+        map.add_volume(owner, kind, &volume, config);
+    }
+    for height in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+        map.add_volume(
+            "invalid",
+            KeepoutKind::ModuleVolume,
+            &CaseOpening {
+                height,
+                ..volume.clone()
+            },
+            config,
+        );
+    }
+    for entry in map.entries() {
+        let (lo, hi) = entry.z_range;
+        assert!(
+            lo.is_finite() && hi.is_finite() && lo < hi,
+            "{}",
+            entry.owner
+        );
+        assert_ne!(entry.owner, "invalid");
+        assert_eq!(entry.z, Some(entry.z_range));
+    }
+    for (owner, kind, z_range) in [
+        ("key", KeepoutKind::SwitchCutout, (3.5, 5.0)),
+        ("key", KeepoutKind::SwitchHousing, (-1.6, 5.0)),
+        ("key", KeepoutKind::HotswapSocket, (-3.6, -1.6)),
+        ("key", KeepoutKind::KeycapEnvelope, (5.0, 17.0)),
+        ("stab", KeepoutKind::Stabilizer, (0.0, 5.0)),
+        ("controller", KeepoutKind::ComponentBody, (0.0, 3.5)),
+        ("battery", KeepoutKind::BatteryAndCable, (-7.6, -1.6)),
+        ("boss", KeepoutKind::ExistingHardware, (-4.6, -1.6)),
+        ("hole", KeepoutKind::ExistingHardware, (-9.6, 5.0)),
+        ("module", KeepoutKind::ModuleVolume, (4.0, 8.0)),
+        ("port", KeepoutKind::PortAccessCorridor, (4.0, 8.0)),
+        ("authored-body", KeepoutKind::ComponentBody, (4.0, 8.0)),
+    ] {
+        let entry = map
+            .entries()
+            .iter()
+            .find(|entry| entry.owner == owner && entry.kind == kind);
+        assert_eq!(
+            entry.map(|entry| entry.z_range),
+            Some(z_range),
+            "{owner} {kind:?}"
+        );
+    }
+}
+
+#[test]
+fn mounts_and_batteries_avoid_only_obstacles_in_their_z_slice() {
+    use crate::mechanical::placement::{MountSearch, battery};
+
+    let config = configuration("board");
+    let contours = [rectangle(0., 0., 40., 28.)];
+    let points = &contours[0].points;
+    let at = Vec2 { x: 20.0, y: 14.0 };
+    let mut map = KeepoutMap::from_configuration(&config);
+    let searches_yield_mounts = |keepouts: &KeepoutMap, z_range| {
+        !MountSearch {
+            material: &contours,
+            pcb: None,
+            keepouts,
+            clearance: config.clearance,
+            rim_margin: config.clearance,
+            upper_clearance: None,
+        }
+        .mounts_in_z_range(2.2, 3.0, 1, "boss-", z_range)
+        .is_empty()
+    };
+    for (z, height, kind, mount_range, fits) in [
+        (
+            4.0,
+            4.0,
+            KeepoutKind::PortAccessCorridor,
+            (-6.0, -1.6),
+            true,
+        ),
+        (-3.6, 2.0, KeepoutKind::HotswapSocket, (-6.0, -1.6), false),
+    ] {
+        map.add_volume(
+            "obstacle",
+            kind,
+            &CaseOpening {
+                points: points.clone(),
+                z,
+                height,
+            },
+            &config,
+        );
+        let (lo, hi) = mount_range;
+        assert_eq!(searches_yield_mounts(&map, mount_range), fits);
+        assert_eq!(battery(&config, &contours, &map).is_some(), fits);
+        assert_eq!(map.clear_polygon_in_z_range(points, lo, hi, &[]), fits);
+        assert!(map.clear_circle_in_z_range(at, 2.0, lo, hi, &[KeepoutKind::HotswapSocket]));
+    }
+    // The lower socket and a port ending at Z=8 both clear a boss starting at Z=8.
+    assert!(searches_yield_mounts(&map, (8.0, 12.0)));
+    assert!(map.clear_polygon_in_z_range(points, 8.0 - 0.5e-6, 12.0, &[]));
+    assert!(!map.clear_polygon_in_z_range(points, 8.0 - 2.0e-6, 12.0, &[]));
+}
+
 fn assert_clear_mounts(mounts: &[Mount], map: &KeepoutMap) {
     for mount in mounts {
         let radius = mount.boss_diameter.unwrap() / 2.;
@@ -115,11 +281,11 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
             .any(|&point| inside_outline(point, &shell.contours))
     );
     let mut map = occupy(&doc);
-    map.add(
+    map.add_volume(
         "usb",
         KeepoutKind::PortAccessCorridor,
-        Band::FullStack,
-        opening.points.clone(),
+        opening,
+        doc.mechanical.as_ref().unwrap(),
     );
     assert!(!assembly.suggested_mounts.is_empty());
     assert_clear_mounts(shell.body.mounts.as_deref().unwrap(), &map);
@@ -413,11 +579,11 @@ fn outer_gasket_keeps_usb_access_through_the_final_split_shell() {
         })
         .expect("USB opening crosses the final gasket wall");
     let mut map = occupy(&doc);
-    map.add(
+    map.add_volume(
         "usb",
         KeepoutKind::PortAccessCorridor,
-        Band::FullStack,
-        port.points.clone(),
+        port,
+        doc.mechanical.as_ref().unwrap(),
     );
     assert!(!assembly.gasket_supports.is_empty());
     for support in &assembly.gasket_supports {
