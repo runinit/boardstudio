@@ -8,7 +8,6 @@ use crate::mechanical_settings::{
 };
 use boardstudio_core_mechanical::mechanical::rules::{
     JLC_DFM_VERSION as JLC_CONSTRAINT_VERSION, LEGACY_DFM_VERSION as CONSTRAINT_VERSION,
-    has_configurable_process_thickness,
 };
 use boardstudio_model::model::{
     CaseOpening, ManufacturingProcessProfile, MechanicalBuiltinProfile, MechanicalExtraction,
@@ -379,7 +378,7 @@ pub(crate) fn ManufacturingSection(
             for target in targets.iter() {
                 article { key: "{target.part_id}", class: "grid gap-1.5",
                     strong { "{target.name}" }
-                    if !target.part_id.ends_with("foam") {
+                    if target.preset_configurable {
                         SelectField::<Option<ManufacturingProcessProfile>> {
                             label: "JLCPCB Manufacturing Preset",
                             aria_label: "JLCPCB Manufacturing Preset for {target.name}",
@@ -394,7 +393,7 @@ pub(crate) fn ManufacturingSection(
                         }
                     }
                     if let Some(process) = target.process.clone() {
-                        if target.part_id.ends_with("foam") {
+                        if target.role.is_soft_element() {
                             output { "Cut sheet" }
                         } else {
                             SelectField::<boardstudio_model::model::PlateMethod> { label: "Method", value: process.method.clone(), options: method_options(),
@@ -403,11 +402,11 @@ pub(crate) fn ManufacturingSection(
                         SelectField::<String> { label: "Material", value: process.material.clone(),
                             options: process_material_options(&process),
                             on_commit: { let id = target.part_id.clone(); move |material| send.send(MechanicalSettingsPatch::SetProcessMaterial { part_id: id.clone(), material }) } }
-                        if has_configurable_process_thickness(&target.part_id) {
+                        if target.thickness_configurable {
                             NumericField { label: "Finished thickness", unit: "mm", step: 0.1,
                                 value: if process.thickness >= 0.0 { process.thickness } else { target.default_thickness },
-                                // Core allows a zero-thickness process override only for foam.
-                                min: if target.part_id.ends_with("foam") { 0.0 } else { 0.1 },
+                                // Core allows a zero-thickness process override only for soft elements.
+                                min: if target.role.is_soft_element() { 0.0 } else { 0.1 },
                                 max: boardstudio_model::model::MAX_COORDINATE_MM,
                                 on_commit: { let id = target.part_id.clone(); move |thickness| send.send(MechanicalSettingsPatch::SetProcessThickness { part_id: id.clone(), thickness }) } }
                         }

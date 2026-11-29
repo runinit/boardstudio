@@ -79,7 +79,7 @@ fn only_rejoin_and_mirror_link_patches_are_reviewed_link_actions() {
 #[cfg(not(target_arch = "wasm32"))]
 mod render_tests {
     use super::*;
-    use boardstudio_model::model::{HardwareConfiguration, Vec2};
+    use boardstudio_model::model::{BodyRole, HardwareConfiguration, PartDescriptor, Pose3, Vec2};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
     use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
     use dioxus::core::{AttributeValue, DynamicNode, Mutation, TemplateNode, VNode};
@@ -147,6 +147,20 @@ mod render_tests {
             ready.get().expect("settings state was projected"),
             changes.edits,
         )
+    }
+
+    fn attribute_values(edits: &[Mutation], name: &str) -> Vec<String> {
+        edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Mutation::SetAttribute {
+                    name: actual,
+                    value: AttributeValue::Text(value),
+                    ..
+                } if actual == &name => Some(value.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn contains_rendered_text(dom: &VirtualDom, node: &VNode, expected: &str) -> bool {
@@ -393,5 +407,183 @@ mod render_tests {
             }),
             "an edit Core projects into generated holes carries the template"
         );
+    }
+
+    fn preview_host() -> Element {
+        let configuration = use_context::<Rc<MechanicalConfiguration>>();
+        let assembly = use_context::<Option<Rc<MechanicalAssembly>>>();
+        rsx! { crate::mechanical_layers::StackupPreview { configuration, assembly } }
+    }
+
+    fn preview_descriptor(
+        id: &str,
+        label: &str,
+        role: BodyRole,
+        z_min: f64,
+        z_max: f64,
+        thickness: f64,
+    ) -> PartDescriptor {
+        PartDescriptor {
+            id: id.into(),
+            label: label.into(),
+            role,
+            z_min,
+            z_max,
+            thickness,
+            pose: Pose3::IDENTITY,
+            process_configurable: true,
+            preset_configurable: !role.is_soft_element(),
+            thickness_configurable: true,
+            editable_fields: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn stackup_preview_renders_descriptor_rows_sorted_with_role_attributes() {
+        let configuration: Rc<MechanicalConfiguration> = Rc::new(default_mech_config("board"));
+        let descriptors = vec![
+            preview_descriptor(
+                "weight-1",
+                "Brass weight",
+                BodyRole::Weight,
+                -9.0,
+                -5.0,
+                3.0,
+            ),
+            preview_descriptor("layer-1", "Sandwich 1", BodyRole::MidLayer, 0.5, 1.5, 1.0),
+            preview_descriptor("plate", "Plate", BodyRole::Plate, 3.5, 5.0, 1.5),
+            preview_descriptor(
+                "bottom",
+                "Bottom case",
+                BodyRole::BottomCase,
+                -6.0,
+                -3.0,
+                3.0,
+            ),
+            preview_descriptor(
+                "side-left",
+                "Side panel",
+                BodyRole::SidePanel,
+                -3.0,
+                -1.0,
+                2.0,
+            ),
+            preview_descriptor("plate-foam", "Plate foam", BodyRole::Foam, 0.0, 3.0, 3.0),
+            preview_descriptor("layer-2", "Sandwich 2", BodyRole::MidLayer, 1.5, 2.5, 1.0),
+            preview_descriptor("top-case", "Top case", BodyRole::TopCase, 5.0, 12.0, 2.0),
+        ];
+        let mut assembly: MechanicalAssembly = serde_json::from_value(serde_json::json!({
+            "revision": 1, "case": { "revision": 1, "bodies": [] },
+            "stack": [], "suggestedMounts": [], "nominalPlateContours": [],
+            "plateContours": [], "diagnostics": []
+        }))
+        .unwrap();
+        assembly.part_descriptors = descriptors;
+        let mut dom = VirtualDom::new(preview_host);
+        dom.provide_root_context(configuration);
+        dom.provide_root_context(Some(Rc::new(assembly)));
+        let edits = dom.rebuild_to_vec().edits;
+        assert_eq!(
+            attribute_values(&edits, "data-layer"),
+            [
+                "Top case",
+                "Plate",
+                "Plate foam",
+                "Sandwich 2",
+                "Sandwich 1",
+                "PCB",
+                "Side panel",
+                "Bottom case",
+                "Brass weight",
+            ]
+        );
+        assert_eq!(
+            attribute_values(&edits, "data-role"),
+            [
+                "top-case",
+                "plate",
+                "foam",
+                "mid-layer",
+                "mid-layer",
+                "pcb",
+                "side-panel",
+                "bottom-case",
+                "weight",
+            ]
+        );
+        assert_eq!(attribute_values(&edits, "viewBox"), ["0 0 240 228"]);
+    }
+
+    #[test]
+    fn stackup_preview_falls_back_to_configuration_dimensions() {
+        let configuration: Rc<MechanicalConfiguration> = Rc::new(default_mech_config("board"));
+        let mut dom = VirtualDom::new(preview_host);
+        dom.provide_root_context(configuration);
+        dom.provide_root_context(None::<Rc<MechanicalAssembly>>);
+        let edits = dom.rebuild_to_vec().edits;
+        let layers = attribute_values(&edits, "data-layer");
+        assert!(layers.contains(&"Plate".to_owned()));
+        assert!(layers.contains(&"PCB".to_owned()));
+        assert!(attribute_values(&edits, "data-role").is_empty());
+    }
+
+    fn findings_host() -> Element {
+        let identity = use_signal(|| {
+            ScopedOwner::new(
+                Scope {
+                    session_epoch: boardstudio_application::SessionEpoch(0),
+                    scope_epoch: 0,
+                    document_id: "doc".into(),
+                    board_id: "board".into(),
+                    instance_id: None,
+                },
+                SnapshotToken(0),
+                1,
+            )
+        });
+        let sequence = use_hook(|| CopyValue::new(0_u64));
+        let on_request = use_callback(|_: MechanicalSettingsRequest| {});
+        let send = Sender {
+            identity: identity.into(),
+            sequence,
+            on_request,
+        };
+        let on_show = use_callback(|_: String| {});
+        let findings = vec![Finding {
+            id: "mechanical:dfm:wall:bottom".into(),
+            severity: Severity::Error,
+            scope: boardstudio_model::model::Scope::Case,
+            message: "Wall is too thin.".into(),
+            target_ids: Vec::new(),
+        }];
+        let quick_fixes: Rc<[DfmQuickFix]> = vec![
+            DfmQuickFix {
+                finding_id: "mechanical:dfm:wall:bottom".into(),
+                part_id: "bottom".into(),
+                field: MechanicalDimension::WallThickness,
+                value: 1.2,
+                label: "Set wall thickness to 1.20 mm".into(),
+            },
+            DfmQuickFix {
+                finding_id: "mechanical:dfm:floor:plate".into(),
+                part_id: "plate".into(),
+                field: MechanicalDimension::PlateThickness,
+                value: 2.0,
+                label: "Set thickness to 2.00 mm".into(),
+            },
+        ]
+        .into();
+        rsx! {
+            ManufacturingFindings { findings, quick_fixes, editable: true, send, on_show_finding: on_show }
+        }
+    }
+
+    #[test]
+    fn dfm_quick_fixes_render_typed_fix_buttons_only_for_their_finding() {
+        let mut dom = VirtualDom::new(findings_host);
+        dom.rebuild_to_vec();
+        let rendered = |text| contains_rendered_text(&dom, dom.base_scope().root_node(), text);
+        assert!(rendered("Set wall thickness to 1.20 mm"));
+        assert!(!rendered("Set thickness to 2.00 mm"));
     }
 }

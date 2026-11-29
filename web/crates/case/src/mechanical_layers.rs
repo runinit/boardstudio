@@ -1,10 +1,10 @@
 //! Resolved stack, per-layer measurements and gasket support measurements.
-use crate::mechanical_projection::{MechanicalLayerRow, contextual_layer_fields};
+use crate::mechanical_projection::{MechanicalLayerRow, body_role_slug, stackup_preview_rows};
 use crate::mechanical_settings::{
     Fields, MechanicalDimension, MechanicalGasketSupportRow, MechanicalSettingsPatch, Sender,
     dimension, finding_list,
 };
-use boardstudio_model::model::{Finding, MechanicalConfiguration};
+use boardstudio_model::model::{BodyRole, Finding, MechanicalAssembly, MechanicalConfiguration};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
@@ -14,9 +14,33 @@ use boardstudio_web_ui_shared::ui::{
 use dioxus::prelude::*;
 use std::{collections::HashSet, rc::Rc};
 
-/// The six stack layers drawn to scale, each labelled with its thickness.
+/// The stack layers drawn to scale, each labelled with its thickness. Resolved
+/// descriptors render as dynamic Z-sorted rows; otherwise the configured dimensions stand in.
 #[component]
-pub(crate) fn StackupPreview(configuration: Rc<MechanicalConfiguration>) -> Element {
+pub(crate) fn StackupPreview(
+    configuration: Rc<MechanicalConfiguration>,
+    assembly: Option<Rc<MechanicalAssembly>>,
+) -> Element {
+    if let Some(resolved) = assembly
+        .as_deref()
+        .filter(|assembly| !assembly.part_descriptors.is_empty())
+    {
+        let rows = stackup_preview_rows(&resolved.part_descriptors, configuration.pcb_thickness);
+        let height = 12 + rows.len() * 24;
+        return rsx! {
+            figure { class: "m-0 mb-3 [&_svg]:block [&_svg]:max-h-[180px] [&_svg]:w-full [&_rect]:fill-surface [&_rect]:stroke-primary [&_text]:fill-foreground [&_text]:text-[11px]",
+                svg { view_box: "0 0 240 {height}", role: "img", "aria-label": "Mechanical stackup preview",
+                    for (index, row) in rows.iter().enumerate() {
+                        g { key: "{row.id}", "data-layer": row.label.clone(), "data-role": body_role_slug(row.role),
+                            rect { x: "8", y: "{8 + index * 24}", width: "64", height: "{(row.thickness * 4.0).clamp(3.0, 18.0)}", rx: "2" }
+                            text { x: "84", y: "{20 + index * 24}", "{row.label} · {row.thickness:.2} mm" }
+                        }
+                    }
+                }
+                figcaption { "Stackup preview · layer thicknesses labelled" }
+            }
+        };
+    }
     let c = &configuration;
     let rows = [
         ("Plate", c.plate_thickness),
@@ -85,25 +109,23 @@ pub(crate) fn ContextualLayerInspector(
     on_select_layer: EventHandler<String>,
     on_show_finding: EventHandler<String>,
 ) -> Element {
-    let title = match layer.id.as_str() {
-        "bottom" => "Bottom case",
-        "top-case" => "Top case",
-        _ => layer.label.as_str(),
-    };
     rsx! {
         section { class: "grid gap-3 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
             Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| on_select_layer.call(String::new()), "Assembly settings" }
-            h2 { "{title}" }
+            h2 { "{layer.label}" }
             if layer.is_previous { div { role: "status", Callout { "Showing previous generated geometry. Measurements describe the prior accepted revision; settings below reflect the current configuration." } } }
             {banner}
             Fields { editable,
-                for (field, label, value) in contextual_layer_fields(&layer.id, &configuration).unwrap_or_default() {
-                    {dimension(label, field, value, move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value }))}
+                for descriptor in layer.editable_fields.iter() {
+                    {dimension(&descriptor.label, descriptor.field, descriptor.value, {
+                        let field = descriptor.field;
+                        move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value })
+                    })}
                 }
             }
             if let Some(thickness) = layer.resolved_body_thickness { p { class: "text-muted-foreground text-sm", "Resolved thickness {thickness:.2} mm." } }
             if configuration.internal_gasket.is_some()
-                && matches!(layer.id.as_str(), "top-case" | "bottom")
+                && matches!(layer.role, Some(BodyRole::TopCase | BodyRole::BottomCase))
             {
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| on_select_layer.call(String::new()), "Edit shared closure hardware" }
             }
