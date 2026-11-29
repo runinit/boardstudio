@@ -2,7 +2,7 @@ use super::*;
 use crate::mechanical::change::{
     MechanicalChange, MechanicalDimension, MechanicalFeatureCorrespondence,
 };
-use crate::mechanical::features;
+use crate::mechanical::{effective_inputs, features};
 use crate::model::{
     HardwareTransport, MechanicalConfiguration, MechanicalConstructionOwnership,
     MechanicalFeatureKind, MechanicalFeatureState, MechanicalFeatureValue, MechanicalMirrorPair,
@@ -1031,4 +1031,70 @@ fn auto_port_preferences_stay_local_on_a_mirrored_pair() {
     assert_eq!(stored_instance(&doc, "left").disabled_auto_ports, ["usb"]);
     assert_eq!(stored_instance(&doc, "right"), &right);
     assert_eq!(doc.hardware.as_ref().unwrap().pairs[0], pair);
+}
+
+#[test]
+fn initializes_pcb_holes_for_automatic_closure_and_suspension_bosses() {
+    use crate::mechanical::{inputs::effective_document, resolve};
+    let mut doc = document_with_outline();
+    doc.mechanical = None;
+    doc.parts.push(part_at("key", "mx", 0., 0.));
+    doc.boards[0].part_ids.push("key".into());
+    doc.definitions
+        .push(generator_definition("mx", "ceoloide/switch_mx", json!({})));
+    let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
+    let automatic = resolve(&effective, &contours);
+    assert!(!automatic.generation_blocked, "{:?}", automatic.diagnostics);
+    assert!(automatic.closure_holes_blocking_fabrication());
+    assert!(!automatic.suggested_mounts.is_empty());
+    assert!(!automatic.suggested_suspension_mounts.is_empty());
+
+    apply_change(&mut doc, MechanicalChange::InitializeClosures).unwrap();
+    let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
+    let accepted = resolve(&effective, &contours);
+    assert!(!accepted.generation_blocked, "{:?}", accepted.diagnostics);
+    assert!(!accepted.closure_holes_blocking_fabrication());
+    assert_eq!(stored(&doc).mounts, automatic.suggested_suspension_mounts);
+    let closures = automatic.suggested_mounts.iter().map(|boss| {
+        (
+            boss,
+            boss.boss_diameter.unwrap() + 2. * stored(&doc).clearance,
+        )
+    });
+    let tray_supports = automatic
+        .suggested_suspension_mounts
+        .iter()
+        .map(|boss| (boss, boss.hole_diameter));
+    for (boss, diameter) in closures.chain(tray_supports) {
+        let part = doc
+            .parts
+            .iter()
+            .find(|part| part.pose.at == boss.at)
+            .unwrap();
+        assert!(doc.boards[0].part_ids.contains(&part.id));
+        let definition = doc
+            .definitions
+            .iter()
+            .find(|def| def.id == part.definition_id)
+            .unwrap();
+        assert_eq!(
+            definition.generator.as_ref().unwrap().source,
+            "ceoloide/mounting_hole_npth"
+        );
+        assert!(
+            definition
+                .pads
+                .iter()
+                .any(|pad| pad.drill == Some(diameter))
+        );
+    }
+
+    // Missing persisted parts on an already-authored configuration take the same repair path.
+    doc.parts
+        .retain(|part| !part.id.starts_with("case-closure/"));
+    let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
+    assert!(resolve(&effective, &contours).closure_holes_blocking_fabrication());
+    apply_change(&mut doc, MechanicalChange::InitializeClosures).unwrap();
+    let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
+    assert!(!resolve(&effective, &contours).closure_holes_blocking_fabrication());
 }

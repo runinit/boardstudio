@@ -8,6 +8,9 @@ use crate::geometry2d::{
 };
 use crate::model::*;
 
+pub(super) const AUTO_SUSPENSION_PREFIX: &str = "auto-suspension-";
+pub(super) const MOUNT_PROPOSAL_PREFIX: &str = "mount-proposal-";
+
 fn grid(contours: &[Contour], inset: f64) -> impl Iterator<Item = Vec2> + '_ {
     contours
         .iter()
@@ -243,7 +246,7 @@ impl MountSearch<'_> {
                     break;
                 };
                 selected.push(Mount {
-                    id: format!("{prefix}-{}", selected.len() + 1),
+                    id: format!("{prefix}{}", selected.len() + 1),
                     at: best.at,
                     kind: MountKind::Hole,
                     hole_diameter,
@@ -288,7 +291,7 @@ pub(super) fn closures(
     };
     for &hole in tiers {
         let radius = hole / 2. + radial_wall(config);
-        let proposal = search.mounts(hole, radius, count, "mount-proposal");
+        let proposal = search.mounts(hole, radius, count, MOUNT_PROPOSAL_PREFIX);
         if proposal.len() > best.len() {
             best = proposal;
         }

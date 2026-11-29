@@ -793,8 +793,21 @@ impl OuterGasket<'_> {
     ) -> Result<(), String> {
         let config = self.config;
         let revision = self.document.revision;
-        let cnc_radius = dfm::cavity_corner_radius(config, "bottom");
-        let tapped = cnc_radius.is_some();
+        let tapped = *part_method(config, "bottom") == PlateMethod::Cnc;
+        let bottom_z = result
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "bottom")
+            .ok_or("Bottom case is missing")?
+            .body
+            .z
+            .unwrap_or(0.);
+        let floor_z = bottom_z + config.bottom_thickness;
+        let retainer_z = config.plate_to_pcb + config.plate_thickness + self.compressed;
+        let cnc_radius = dfm::cavity_corner_radius(config, "bottom", retainer_z - floor_z);
+        let tab_tool_radius = dfm::base_cavity_radius(config, "bottom");
+        let clearance = dfm::cavity_clearance(config.clearance, cnc_radius);
         if !tapped && config.bottom_thickness <= 1.8 {
             return Err("Bottom thickness must exceed the 1.8 mm captive-nut pocket depth.".into());
         }
@@ -803,7 +816,7 @@ impl OuterGasket<'_> {
             .map(|(_, c)| rectangle(c, self.length + 1., 0.6, self.tab_depth))
             .collect::<Vec<_>>();
         apply_plate_tabs(result, original, &tabs)?;
-        let base = expanded_outline(rings, config.clearance + config.wall_thickness, revision)?;
+        let base = expanded_outline(rings, clearance + config.wall_thickness, revision)?;
         let lobes = chosen
             .iter()
             .map(|(_, c)| rectangle(c, self.lobe_length, config.wall_thickness, self.lobe_depth))
@@ -821,7 +834,6 @@ impl OuterGasket<'_> {
             config.clearance,
             revision,
         )?;
-        let retainer_z = config.plate_to_pcb + config.plate_thickness + self.compressed;
         let mut retainer_contours = outer.clone();
         retainer_contours.extend(lower_cavity.iter().map(|c| Contour {
             hole: true,
@@ -833,8 +845,6 @@ impl OuterGasket<'_> {
             .iter_mut()
             .find(|b| b.body.id == "bottom")
             .ok_or("Bottom case is missing")?;
-        let bottom_z = bottom.body.z.unwrap_or(0.);
-        let floor_z = bottom_z + config.bottom_thickness;
         bottom.contours = outer;
         bottom.body.cavity_corner_radius = cnc_radius;
         bottom.body.gasket = None;
@@ -874,7 +884,10 @@ impl OuterGasket<'_> {
                 boss_diameter: None,
                 height: None,
             };
-            if let Some(radius) = cnc_radius {
+            if tapped {
+                // This shallow tab pocket keeps the base tool. The deeper
+                // shell cavity may need a larger radius on its own profile.
+                let radius = tab_tool_radius.ok_or("CNC closure requires a pocket tool radius.")?;
                 features.push(CaseFeature::SupportPrism {
                     id: format!("land:{}", mount.id),
                     // Inset the land from the quantized exterior and keep
@@ -947,7 +960,8 @@ impl OuterGasket<'_> {
             RETAINER_THICKNESS,
             retainer_contours,
         );
-        retainer.body.cavity_corner_radius = dfm::cavity_corner_radius(config, "retainer");
+        retainer.body.cavity_corner_radius =
+            dfm::cavity_corner_radius(config, "retainer", RETAINER_THICKNESS);
         retainer.body.mounts = Some(mating_mounts.clone());
         retainer.body.openings = (!retainer_openings.is_empty()).then_some(retainer_openings);
         result.case.bodies.push(retainer);
@@ -1005,7 +1019,10 @@ pub(super) fn generate(
     let tab_depth = settings.width + 1.;
     let bolt_distance = tab_depth + config.clearance + config.wall_thickness + 2.5;
     let lobe_margin = dfm::bottom_rules(config).map_or(2.0, |rules| {
-        (1.0 + 2.0 * (config.clearance + rules.min_web.0)).max(2.0)
+        // Both tool path and exterior are quantized. Leave stock beyond the
+        // exact minimum web so a rounded coordinate cannot undercut it.
+        const OFFSET_GRID_ALLOWANCE: f64 = 0.002;
+        (1.0 + 2.0 * (config.clearance + rules.min_web.0 + OFFSET_GRID_ALLOWANCE)).max(2.0)
     });
     let mut outer = OuterGasket {
         document,
@@ -1068,6 +1085,8 @@ pub(super) fn generate(
     };
     let original_supports = result.gasket_supports.len();
     let original_tracks = result.gasket_tracks.len();
+    let original_diagnostics = result.diagnostics.len();
+    let was_blocked = result.generation_blocked;
     let mut failure = "No clear gasket supports fit this outline.".to_string();
     for &count in counts {
         for &length in &lengths {
@@ -1077,14 +1096,22 @@ pub(super) fn generate(
             let resolved = outer
                 .collect_regions(keepouts, &rings, &original)
                 .and_then(|regions| {
-                    let chosen = outer.select_supports(&regions, projected.clone(), result)?;
-                    Ok((regions, chosen))
+                    let mut chosen = outer.select_supports(&regions, projected.clone(), result)?;
+                    outer.apply_mirrors(&regions, &mut chosen, result)?;
+                    Ok(chosen)
                 });
             match resolved {
-                Ok((regions, mut chosen)) => {
-                    outer.apply_mirrors(&regions, &mut chosen, result)?;
+                Ok(chosen) => {
                     if result.generation_blocked {
                         return Ok(());
+                    }
+                    if count < SUPPORT_COUNT {
+                        result.diagnostics.push(case_finding(
+                            "mechanical:gasket-support-count",
+                            Severity::Warning,
+                            format!("Only {count} of {SUPPORT_COUNT} automatic gasket supports fit each perimeter. Review support spacing before manufacturing."),
+                            vec!["plate".into()],
+                        ));
                     }
                     return outer.build_case((&rings, &original), &chosen, result);
                 }
@@ -1092,6 +1119,8 @@ pub(super) fn generate(
                     failure = message;
                     result.gasket_supports.truncate(original_supports);
                     result.gasket_tracks.truncate(original_tracks);
+                    result.diagnostics.truncate(original_diagnostics);
+                    result.generation_blocked = was_blocked;
                 }
             }
         }

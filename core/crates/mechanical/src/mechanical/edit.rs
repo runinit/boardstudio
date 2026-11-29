@@ -14,7 +14,7 @@
 use crate::model::*;
 
 use super::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
-use super::inputs::effective_inputs;
+use super::inputs::effective_inputs_inner;
 
 mod changes;
 mod closures;
@@ -138,14 +138,15 @@ pub fn evaluate_edit(
     if !matches!(
         edit.change,
         MechanicalChange::Enable | MechanicalChange::Disable
-    ) && effective_inputs(document, board_contours, &edit.target).is_err()
-    {
-        return Ok(MechanicalEditDisposition::Retire);
-    }
-    // An edit that addresses a durable entity which is gone retires too: a queued
-    // intent must never be redirected at whatever later addition reused its place.
-    if addressed_entity_is_gone(document, board_contours, edit) {
-        return Ok(MechanicalEditDisposition::Retire);
+    ) {
+        let Ok(inputs) = effective_inputs_inner(document, board_contours, &edit.target, false)
+        else {
+            return Ok(MechanicalEditDisposition::Retire);
+        };
+        // A queued edit must never be redirected at whatever later addition reused the identity.
+        if addressed_entity_is_gone(&inputs.configuration, &edit.change) {
+            return Ok(MechanicalEditDisposition::Retire);
+        }
     }
     let mut next = document.clone();
     match apply_staged(
@@ -162,17 +163,10 @@ pub fn evaluate_edit(
 
 /// Whether the change addresses an opening/vertex identity that no longer exists.
 ///
-/// Only durable identities are considered; a change that names none, or whose target
-/// cannot be resolved at all, is left to the operation to reject.
 fn addressed_entity_is_gone(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    edit: &MechanicalEdit,
+    configuration: &MechanicalConfiguration,
+    change: &MechanicalChange,
 ) -> bool {
-    let Ok(inputs) = effective_inputs(document, board_contours, &edit.target) else {
-        return false;
-    };
-    let configuration = inputs.configuration;
     let opening = |id: &str| {
         configuration
             .openings
@@ -186,7 +180,7 @@ fn addressed_entity_is_gone(
             .and_then(|openings| openings.iter().find(|entry| entry.id == opening_id))
             .is_some_and(|entry| entry.vertices.iter().any(|v| v.id == vertex_id))
     };
-    match &edit.change {
+    match change {
         MechanicalChange::RemoveOpening { opening_id }
         | MechanicalChange::AddOpeningVertex { opening_id } => !opening(opening_id),
         MechanicalChange::RemoveOpeningVertex {

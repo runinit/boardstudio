@@ -1122,6 +1122,8 @@ pub struct MechanicalAssembly {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcb_reference: Option<CaseIR>,
     pub suggested_mounts: Vec<Mount>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_suspension_mounts: Vec<Mount>,
     pub nominal_plate_contours: Vec<Contour>,
     pub revision: u64,
     pub plate_contours: Vec<Contour>,
@@ -1130,6 +1132,20 @@ pub struct MechanicalAssembly {
     pub diagnostics: Vec<Finding>,
     #[serde(default)]
     pub generation_blocked: bool,
+}
+
+impl MechanicalAssembly {
+    pub const UNSAVED_PCB_HOLES: &str = "mechanical:closures:unsaved-pcb-holes";
+
+    pub fn closure_holes_blocking_fabrication(&self) -> bool {
+        self.diagnostics.iter().any(|finding| {
+            finding.id == Self::UNSAVED_PCB_HOLES
+                || finding
+                    .id
+                    .strip_prefix(Self::UNSAVED_PCB_HOLES)
+                    .is_some_and(|suffix| suffix.starts_with(':'))
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

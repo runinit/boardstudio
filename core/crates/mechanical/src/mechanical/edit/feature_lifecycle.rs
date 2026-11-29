@@ -32,7 +32,7 @@ pub(super) fn apply_feature_lifecycle(
         return Ok(changed);
     }
     let mut changed = changed;
-    project_changed(doc, edit.mounting_hole.as_deref(), &mut changed)?;
+    project_changed(doc, &[], edit.mounting_hole.as_deref(), &mut changed)?;
     Ok(changed)
 }
 

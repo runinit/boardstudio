@@ -39,14 +39,25 @@ fn remaining_wall(pocket: &[Vec2], outer: &[Contour]) -> f64 {
     minimum
 }
 
-pub(in crate::mechanical) fn reconcile_installation(
-    method: &PlateMethod,
-    hardware: &mut InternalClosureHardware,
-) {
-    match method {
-        PlateMethod::Printed => hardware.installation = InsertInstallation::HeatSet,
-        PlateMethod::Cnc => hardware.installation = InsertInstallation::Tapped,
-        _ => {}
+fn retainer_installation(config: &MechanicalConfiguration) -> Option<InsertInstallation> {
+    match part_method(config, "retainer") {
+        PlateMethod::Printed
+            if dfm::process_profile(config, "retainer")
+                == Some(ManufacturingProcessProfile::Jlc3dpSla) =>
+        {
+            Some(InsertInstallation::Tapped)
+        }
+        PlateMethod::Printed => Some(InsertInstallation::HeatSet),
+        PlateMethod::Cnc => Some(InsertInstallation::Tapped),
+        _ => None,
+    }
+}
+
+pub(in crate::mechanical) fn reconcile_installation(config: &mut MechanicalConfiguration) {
+    if let Some(installation) = retainer_installation(config)
+        && let Some(settings) = &mut config.internal_gasket
+    {
+        settings.hardware.installation = installation;
     }
 }
 
@@ -120,11 +131,8 @@ fn validate(
     if !matches!(
         part_method(config, "bottom"),
         PlateMethod::Printed | PlateMethod::Cnc
-    ) || !matches!(
-        (part_method(config, "retainer"), &hardware.installation),
-        (PlateMethod::Printed, InsertInstallation::HeatSet)
-            | (PlateMethod::Cnc, InsertInstallation::Tapped)
-    ) {
+    ) || retainer_installation(config).as_ref() != Some(&hardware.installation)
+    {
         return Err("Selected insert installation is incompatible with the top-case process; supply a matching printed or machined installation specification.".into());
     }
     if config.wall_thickness < settings.minimum_wall {
@@ -464,8 +472,8 @@ fn resolve_internal_envelope(
         } else {
             0.
         });
-    let cavity_offset = config
-        .clearance
+    let cavity_radius = dfm::cavity_corner_radius(config, "bottom", seam - floor_z);
+    let cavity_offset = dfm::cavity_clearance(config.clearance, cavity_radius)
         .max(component_offset)
         .max(
             pocket_outer + settings.tolerance + OFFSET_GRID_ALLOWANCE
@@ -1447,7 +1455,8 @@ impl InternalGasket<'_> {
         bottom.body.thickness = env.floor_z - env.bottom_z;
         bottom.body.wall_height = Some(env.seam - env.floor_z);
         bottom.body.wall_thickness = Some(self.config.wall_thickness);
-        bottom.body.cavity_corner_radius = dfm::cavity_corner_radius(self.config, "bottom");
+        bottom.body.cavity_corner_radius =
+            dfm::cavity_corner_radius(self.config, "bottom", env.seam - env.floor_z);
         bottom.body.mounts = None;
         bottom.body.gasket = None;
         bottom.body.openings = Some(openings);
@@ -1467,7 +1476,8 @@ impl InternalGasket<'_> {
             env.top_height,
             top_contours,
         );
-        top.body.cavity_corner_radius = dfm::cavity_corner_radius(self.config, "retainer");
+        top.body.cavity_corner_radius =
+            dfm::cavity_corner_radius(self.config, "retainer", env.top_height);
         top.body.features = Some(top_features);
         top.body.openings = (!top_openings.is_empty()).then_some(top_openings);
         result.case.bodies.push(top);
@@ -1542,12 +1552,21 @@ pub(super) fn generate(
     default.installation = settings.hardware.installation.clone();
     let settings = if settings.hardware == default {
         reconciled = settings.clone();
-        reconcile_installation(part_method(config, "retainer"), &mut reconciled.hardware);
+        if let Some(installation) = retainer_installation(config) {
+            reconciled.hardware.installation = installation;
+        }
         &reconciled
     } else {
         settings
     };
     validate(config, settings, foam)?;
+    if dfm::process_profile(config, "retainer") == Some(ManufacturingProcessProfile::Jlc3dpSla) {
+        result.diagnostics.push(case_finding(
+            "mechanical:gasket-sla-tap", Severity::Warning,
+            "SLA resin is brittle. Hand-tap the pilot gently or choose press-fit or captive hardware.",
+            vec!["retainer".into()],
+        ));
+    }
     let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL);
     let nominal = result.plate_contours.clone();
     let rings = outer_rings(&nominal);

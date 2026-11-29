@@ -182,9 +182,9 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             if sharp_corner(&contour.points) {
                 add(
                     format!("corner:{index}"),
-                    Severity::Error,
+                    Severity::Warning,
                     format!(
-                        "Opening {index} contains a sharp routed corner. Select a reviewed rounded profile; JLC does not support sharp rectangular routed openings."
+                        "Opening {index} has a sharp corner. Review router bit radius and corner relief with the board manufacturer."
                     ),
                 );
             }

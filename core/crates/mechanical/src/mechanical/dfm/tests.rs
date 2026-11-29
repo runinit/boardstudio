@@ -7,7 +7,12 @@ fn diagnostic(findings: &[Finding], code: &str, target: &str) -> Option<Severity
     findings
         .iter()
         .find(|finding| {
-            finding.id.starts_with(&prefix) && finding.target_ids.iter().any(|id| id == target)
+            (finding.id == prefix
+                || finding
+                    .id
+                    .strip_prefix(&prefix)
+                    .is_some_and(|suffix| suffix.starts_with(':')))
+                && finding.target_ids.iter().any(|id| id == target)
         })
         .map(|finding| finding.severity.clone())
 }
@@ -17,6 +22,7 @@ fn fixture(profile: ManufacturingProcessProfile) -> (MechanicalConfiguration, Ca
     config.method = profile.method();
     let mut process = default_layer_process("bottom", profile.method(), 3.0);
     process.profile = Some(profile);
+    process.material = profile.material_options()[0].into();
     process.constraints_version = JLC_VERSION.into();
     config.part_processes = Some(vec![process]);
     let body = plate_case_ir(
@@ -88,7 +94,7 @@ fn body_checks_enforce_each_profiles_error_and_warning_boundaries() {
             (1.2, 1.5),
             Some(1.5),
         ),
-        (JlcPcbFr4, None, (1.6, 1.6), (1.0, 1.2), (0.5, 0.5), None),
+        (JlcPcbFr4, None, (0.8, 1.6), (1.0, 1.2), (0.5, 0.5), None),
     ] {
         let (config, mut body) = fixture(profile);
         for (index, step) in [-0.01, 0.0, 1.0].into_iter().enumerate() {
@@ -103,7 +109,7 @@ fn body_checks_enforce_each_profiles_error_and_warning_boundaries() {
             body.body.wall_height = Some(4.0);
             body.body.wall_thickness = Some(wall_value);
             body.body.thickness = value(floor);
-            body.body.cavity_corner_radius = cavity_corner_radius(&config, "bottom");
+            body.body.cavity_corner_radius = cavity_corner_radius(&config, "bottom", 4.0);
             let diameter = value(hole);
             body.body.mounts = Some(vec![Mount {
                 id: "boss".into(),
@@ -255,18 +261,23 @@ fn cnc_pocket_depth_and_radius_are_checked_independently() {
 #[test]
 fn outer_gasket_cnc_uses_fillet_ready_tray_and_blind_taps() {
     use ManufacturingProcessProfile::*;
-    for (profile, material, radius) in [
-        (JlcCncMetal, "Aluminium", 1.5),
-        (JlcCncPlastic, "Acrylic", 2.0),
+    for (profile, material, ratio) in [
+        (JlcCncMetal, "Aluminium", 6.0),
+        (JlcCncPlastic, "Acrylic", 4.0),
     ] {
-        let (mut config, _) = fixture(profile);
-        config.method = PlateMethod::Printed;
+        let mut doc = mx_document();
+        let mut config = crate::mechanical::edit::default_configuration(&doc, "board").unwrap();
         config.mount = MechanicalMount::Gasket;
-        config.bottom_thickness = 3.0;
-        config.plate_to_pcb = 2.5; // Keep the tray within the plastic tool's 4:1 reach.
-        config.part_processes.as_mut().unwrap()[0].material = material.into();
-        let mut doc = ProjectDoc::empty("gaskets", "Gaskets");
-        doc.boards.push(board("board", vec![], 1.6));
+        let process = config
+            .part_processes
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|process| process.part_id == "bottom")
+            .unwrap();
+        process.method = profile.method();
+        process.profile = Some(profile);
+        process.material = material.into();
         doc.mechanical = Some(config);
         let assembly = resolve(&doc, &[rectangle(0., 0., 130., 90.)]);
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
@@ -276,7 +287,15 @@ fn outer_gasket_cnc_uses_fillet_ready_tray_and_blind_taps() {
             .iter()
             .find(|body| body.body.id == "bottom")
             .unwrap();
-        assert_eq!(bottom.body.cavity_corner_radius, Some(radius));
+        let radius = bottom.body.cavity_corner_radius.unwrap();
+        assert!(bottom.body.wall_height.unwrap() / radius <= ratio);
+        if profile == JlcCncPlastic {
+            assert!(radius > 2.0);
+            assert_eq!(
+                diagnostic(&assembly.diagnostics, "cavity-radius-adapted", "bottom"),
+                Some(Severity::Info)
+            );
+        }
         let mut sharp_case = assembly.case.clone();
         sharp_case
             .bodies
@@ -429,5 +448,86 @@ fn screens_every_manufactured_body_and_uses_its_own_profile() {
                 .map(|f| f.severity.clone()),
             expected
         );
+    }
+}
+
+fn mx_document() -> ProjectDoc {
+    use crate::test_support::{generator_definition, part_at, switch_document};
+    switch_document(
+        vec![part_at("key", "mx", 60.0, 42.0)],
+        vec![generator_definition(
+            "mx",
+            "ceoloide/switch_mx",
+            serde_json::json!({}),
+        )],
+    )
+}
+
+#[test]
+fn fr4_stock_and_cam_corner_relief_advise_on_a_real_mx_plate() {
+    use crate::mechanical::{MechanicalChange, MechanicalEdit, MechanicalTarget, edit};
+    let mut doc = mx_document();
+    edit::apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: MechanicalTarget::Board {
+                board_id: "board".into(),
+            },
+            change: MechanicalChange::SetManufacturingPreset {
+                part_id: "plate".into(),
+                profile: ManufacturingProcessProfile::JlcPcbFr4,
+            },
+            mounting_hole: None,
+        },
+    )
+    .unwrap();
+    // Keep the bottom on its printed process and exercise the real switch cutout.
+    let assembly = resolve(&doc, &[rectangle(0., 0., 120., 84.)]);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(assembly.plate_contours.iter().any(|ring| ring.hole));
+    for prefix in [
+        "mechanical:dfm:floor:plate",
+        "mechanical:dfm:routed-radius:plate:",
+    ] {
+        assert!(assembly.diagnostics.iter().any(|finding| {
+            finding.id.starts_with(prefix) && finding.severity == Severity::Warning
+        }));
+    }
+}
+
+#[test]
+fn profiled_cnc_cavities_clear_sharp_pcb_corners() {
+    use ManufacturingProcessProfile::*;
+    let pcb = rectangle(0., 0., 80., 60.);
+    for (profile, radius) in [(JlcCncMetal, 1.5), (JlcCncPlastic, 2.0)] {
+        for clearance in [0.3, 0.4] {
+            let (mut config, _) = fixture(profile);
+            config.clearance = clearance;
+            config.battery_height = 0.;
+            config.plate_to_pcb = 2.5;
+            let mut doc = ProjectDoc::empty("pocket", "Pocket");
+            doc.boards.push(board("board", vec![], 1.6));
+            doc.mechanical = Some(config);
+            let assembly = resolve(&doc, std::slice::from_ref(&pcb));
+            assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+            let prepared = crate::case::prepare(&assembly.case).unwrap();
+            let bottom = prepared
+                .bodies
+                .iter()
+                .find(|body| body.body.id == "bottom")
+                .unwrap();
+            assert_eq!(bottom.body.cavity_corner_radius, Some(radius));
+            let pocket = &bottom.regions[0].cavities[0];
+            assert!(pocket.len() > pcb.points.len());
+            let pocket = Contour {
+                hole: false,
+                points: pocket.clone(),
+            };
+            assert!(
+                crate::geometry2d::polygon_within_contours(&pcb.points, &[pocket]),
+                "{profile:?} cavity intersects the PCB with {clearance} mm clearance"
+            );
+        }
     }
 }

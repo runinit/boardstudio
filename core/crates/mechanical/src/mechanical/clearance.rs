@@ -5,10 +5,7 @@
 //! relationships.
 
 use super::MechanicalTarget;
-use crate::model::{
-    MechanicalConstructionOwnership, MountKind, Part, PartDefinition, PartGenerator, PartOutline,
-    Pose2, ProjectDoc, Side, Vec2,
-};
+use crate::model::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -25,6 +22,107 @@ struct Hole {
     diameter: f64,
 }
 
+fn boss_clearance(mount: &Mount, clearance: f64) -> f64 {
+    mount.boss_diameter.unwrap_or(mount.hole_diameter) + 2.0 * clearance
+}
+
+fn pcb_mounts(configuration: &MechanicalConfiguration) -> impl Iterator<Item = (&Mount, bool)> {
+    let suspension = configuration.mounts.iter().filter(|mount| {
+        mount.kind == MountKind::Boss && configuration.mount != MechanicalMount::Gasket
+    });
+    configuration
+        .closure_mounts
+        .iter()
+        .flatten()
+        .map(|mount| (mount, false))
+        .chain(suspension.map(|mount| (mount, true)))
+}
+
+fn drill_diameter(mount: &Mount, configuration: &MechanicalConfiguration, suspension: bool) -> f64 {
+    // Tray standoffs seat against the PCB underside. Only the fastener passes
+    // through the PCB there. Closure and rigid support bosses pass through.
+    if mount.kind == MountKind::Boss
+        && !(suspension && configuration.mount == MechanicalMount::Tray)
+    {
+        boss_clearance(mount, configuration.clearance)
+    } else {
+        mount.hole_diameter
+    }
+}
+
+fn overlaps_pcb(at: Vec2, diameter: f64, contours: &[Contour]) -> bool {
+    crate::geometry2d::inside_outline(at, contours)
+        || contours
+            .iter()
+            .any(|ring| super::keepouts::edge_distance(&ring.points, at) < diameter / 2.0)
+}
+
+fn has_pcb_hole(
+    document: &ProjectDoc,
+    board: &Board,
+    at: Vec2,
+    diameter: f64,
+    exclude_generated: bool,
+) -> bool {
+    document.parts.iter().any(|part| {
+        if (exclude_generated && part.id.starts_with(PART_PREFIX))
+            || !board.part_ids.contains(&part.id)
+        {
+            return false;
+        }
+        let Some(definition) = document
+            .definitions
+            .iter()
+            .find(|def| def.id == part.definition_id)
+        else {
+            return false;
+        };
+        let override_drill = definition
+            .generator
+            .as_ref()
+            .filter(|generator| generator.source == MOUNTING_HOLE_SOURCE)
+            .and_then(|_| part.generator_parameter(definition, "hole_drill"))
+            .and_then(Value::as_f64);
+        definition.pads.iter().any(|pad| {
+            pad.plated != Some(true)
+                && override_drill
+                    .or(pad.drill)
+                    .is_some_and(|drill| drill + 0.001 >= diameter)
+                && crate::geometry2d::distance(
+                    crate::geometry::part_to_world(
+                        pad.at,
+                        &crate::matrix::layout::evaluated_part_pose(document, part),
+                        part.side.clone(),
+                    ),
+                    at,
+                ) < 0.001
+        })
+    })
+}
+
+pub(super) fn unsaved_pcb_holes(
+    document: &ProjectDoc,
+    configuration: &MechanicalConfiguration,
+    contours: &[Contour],
+) -> Option<Finding> {
+    let board_id = &configuration.board_id;
+    let board = document.boards.iter().find(|board| board.id == *board_id)?;
+    let missing = pcb_mounts(configuration).any(|(mount, suspension)| {
+        let envelope = boss_clearance(mount, configuration.clearance);
+        let drill = drill_diameter(mount, configuration, suspension);
+        mount.kind == MountKind::Boss
+            && overlaps_pcb(mount.at, envelope, contours)
+            && !has_pcb_hole(document, board, mount.at, drill, false)
+    });
+    missing.then(|| Finding {
+        id: format!("{}:{board_id}", MechanicalAssembly::UNSAVED_PCB_HOLES),
+        severity: Severity::Warning,
+        scope: Scope::Case,
+        message: "Save automatic closure locations before PCB or manufacturing export so mounting bosses receive matching PCB holes.".into(),
+        target_ids: vec![board_id.clone()],
+    })
+}
+
 /// Rebuilds only the document-owned closure clearance projection.
 ///
 /// Unsafe or exhausted MH reference ranges return an error before the caller
@@ -39,7 +137,7 @@ pub fn project_owned_closure_clearance(
     document: ProjectDoc,
     mounting_hole: &PartDefinition,
 ) -> Result<ProjectDoc, String> {
-    project_with_optional_template(document, Some(mounting_hole))
+    project_with_contours(document, &[], Some(mounting_hole))
 }
 
 /// Rebuilds the projection, optionally without a catalogue template.
@@ -52,11 +150,12 @@ pub fn project_owned_closure_clearance_with_optional_template(
     document: ProjectDoc,
     mounting_hole: Option<&PartDefinition>,
 ) -> Result<ProjectDoc, String> {
-    project_with_optional_template(document, mounting_hole)
+    project_with_contours(document, &[], mounting_hole)
 }
 
-fn project_with_optional_template(
+pub(super) fn project_with_contours(
     mut document: ProjectDoc,
+    board_contours: &[BoardContours],
     mounting_hole: Option<&PartDefinition>,
 ) -> Result<ProjectDoc, String> {
     let old_part_ids: HashSet<String> = document
@@ -68,20 +167,43 @@ fn project_with_optional_template(
 
     let mut holes = Vec::<Hole>::new();
     let mut index_by_key = HashMap::<String, usize>::new();
-    let mut add_configuration = |configuration: &crate::model::MechanicalConfiguration,
-                                 flipped: bool| {
-        for mount in configuration.closure_mounts.as_deref().unwrap_or_default() {
-            let diameter = match &mount.kind {
-                MountKind::Boss => {
-                    mount.boss_diameter.unwrap_or(mount.hole_diameter)
-                        + 2.0 * configuration.clearance
-                }
-                MountKind::Hole => mount.hole_diameter,
-            };
+    let mut pcb_contours = HashMap::<String, Vec<Contour>>::new();
+    let mut add_configuration = |configuration: &MechanicalConfiguration, flipped: bool| {
+        for (mount, suspension) in pcb_mounts(configuration) {
+            let diameter = drill_diameter(mount, configuration, suspension);
             let at = Vec2 {
                 x: if flipped { -mount.at.x } else { mount.at.x },
                 y: mount.at.y,
             };
+            if suspension {
+                let Some(board) = document
+                    .boards
+                    .iter()
+                    .find(|board| board.id == configuration.board_id)
+                else {
+                    continue;
+                };
+                if !mount
+                    .id
+                    .starts_with(super::placement::AUTO_SUSPENSION_PREFIX)
+                {
+                    let contours = pcb_contours.entry(board.id.clone()).or_insert_with(|| {
+                        super::inputs::case_contours(&document, board_contours, &board.id).0
+                    });
+                    if !overlaps_pcb(at, boss_clearance(mount, configuration.clearance), contours) {
+                        continue;
+                    }
+                }
+            }
+            if mount.kind == MountKind::Boss
+                && document
+                    .boards
+                    .iter()
+                    .find(|board| board.id == configuration.board_id)
+                    .is_some_and(|board| has_pcb_hole(&document, board, at, diameter, true))
+            {
+                continue;
+            }
             let key = format!(
                 "{}/{}/{}",
                 configuration.board_id,

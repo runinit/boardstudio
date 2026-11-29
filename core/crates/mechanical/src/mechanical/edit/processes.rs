@@ -49,11 +49,18 @@ pub(super) fn normalize_processes(
         }
         normalize_process_profile(process);
     }
-    if top_level_method_change {
-        let method = crate::mechanical::gasket::part_method(configuration, "retainer").clone();
-        if let Some(settings) = &mut configuration.internal_gasket {
-            crate::mechanical::gasket::reconcile_installation(&method, &mut settings.hardware);
-        }
+    if top_level_method_change
+        || matches!(change, MechanicalChange::SetMount(MechanicalMount::Gasket))
+        || matches!(
+            change,
+            MechanicalChange::SetManufacturingPreset { part_id, .. }
+            | MechanicalChange::SetProcessMethod { part_id, .. }
+            | MechanicalChange::SetProcessMaterial { part_id, .. }
+            | MechanicalChange::RemoveProcessOverride { part_id }
+                if matches!(part_id.as_str(), "plate" | "retainer")
+        )
+    {
+        crate::mechanical::gasket::reconcile_installation(configuration);
     }
 }
 

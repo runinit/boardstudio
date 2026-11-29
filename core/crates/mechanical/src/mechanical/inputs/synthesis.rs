@@ -2,7 +2,7 @@
 
 use crate::model::*;
 
-pub(super) fn case_contours(
+pub(in crate::mechanical) fn case_contours(
     document: &ProjectDoc,
     accepted: &[BoardContours],
     board_id: &str,
@@ -25,15 +25,6 @@ fn recompute_contours(document: &ProjectDoc, board_id: &str) -> Vec<Contour> {
     let projected = boardstudio_core_kernel::outline_edit::resolved_doc(document);
     let (cache, _, _) = crate::geometry::outlines(&projected, None, &[]);
     super::board_contours_for(&projected, &cache, board_id)
-}
-
-pub(in crate::mechanical) fn has_declared_case_contours(
-    document: &ProjectDoc,
-    board_id: &str,
-) -> bool {
-    recompute_contours(document, board_id)
-        .iter()
-        .any(|contour| !contour.hole)
 }
 
 pub(in crate::mechanical) fn fallback_case_contours(

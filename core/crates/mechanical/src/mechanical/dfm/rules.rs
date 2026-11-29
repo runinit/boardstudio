@@ -80,7 +80,7 @@ impl DfmRuleSet {
             ),
             JlcPcbFr4 => (
                 None,
-                Minimum(1.6, 1.6),
+                Minimum(0.8, 1.6),
                 Minimum(1.0, 1.2),
                 Minimum(0.5, 0.5),
                 None,

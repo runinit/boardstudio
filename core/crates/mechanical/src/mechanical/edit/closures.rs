@@ -1,8 +1,10 @@
 //! Settings staging, closure-mount initialization and generated closure projection.
 
-use super::super::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
+use super::super::change::{
+    MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
+};
 use super::super::features;
-use super::super::inputs::{effective_document_with_contours, effective_inputs};
+use super::super::inputs::{effective_document_with_contours, effective_inputs_inner};
 use super::feature_lifecycle::physical_hardware;
 use super::{
     AUTO_CLOSURE_PREFIX, GENERATED_DEFINITION_PREFIX, GENERATED_PART_PREFIX,
@@ -20,7 +22,21 @@ pub(super) fn apply_settings(
     identities: &MechanicalIdentityLedger,
 ) -> Result<Vec<String>, String> {
     validate_supplied_template(edit.mounting_hole.as_deref())?;
-    let inputs = effective_inputs(doc, board_contours, &edit.target)?;
+    let configure_battery = matches!(
+        change,
+        MechanicalChange::SetDimension {
+            field: MechanicalDimension::BatteryWidth
+                | MechanicalDimension::BatteryDepth
+                | MechanicalDimension::BatteryHeight
+                | MechanicalDimension::BatteryCableWidth
+                | MechanicalDimension::BatteryPositionX
+                | MechanicalDimension::BatteryPositionY
+                | MechanicalDimension::BatteryCableExitX
+                | MechanicalDimension::BatteryCableExitY,
+            ..
+        }
+    );
+    let inputs = effective_inputs_inner(doc, board_contours, &edit.target, configure_battery)?;
     let mut configuration = inputs.configuration;
     let before = configuration.clone();
     let mut changed = Vec::new();
@@ -69,35 +85,15 @@ pub(super) fn apply_settings(
     // construction, and the member's own configuration for everything local.
     persist_edit(doc, &edit.target, &before, configuration, &mut changed)?;
     if projection_required {
-        project_changed(doc, edit.mounting_hole.as_deref(), &mut changed)?;
+        project_changed(
+            doc,
+            board_contours,
+            edit.mounting_hole.as_deref(),
+            &mut changed,
+        )?;
     }
     dedup_changed(&mut changed);
     Ok(changed)
-}
-
-/// Runs the owned projection and records only the generated ids it changed.
-///
-/// The optional template is validated by [`validate_mounting_hole`] before use. No
-/// template is required when the projected hole set is empty (for example when the
-/// final generated hole is removed): the old generated parts, definitions and
-/// memberships are still cleaned up.
-pub(super) fn project(
-    doc: &mut ProjectDoc,
-    mounting_hole: Option<&PartDefinition>,
-    changed: &mut Vec<String>,
-) -> Result<(), String> {
-    if let Some(template) = mounting_hole {
-        validate_mounting_hole(template)?;
-    }
-    let before = doc.clone();
-    let projected =
-        crate::mechanical::clearance::project_owned_closure_clearance_with_optional_template(
-            before.clone(),
-            mounting_hole,
-        )?;
-    changed.extend(generated_change_ids(&before, &projected));
-    *doc = projected;
-    Ok(())
 }
 
 /// Validates a supplied normalized mounting-hole definition.
@@ -141,10 +137,18 @@ pub(super) fn validate_supplied_template(
 /// the reported ids stay deduplicated against the ids the edit already named.
 pub(super) fn project_changed(
     doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
     mounting_hole: Option<&PartDefinition>,
     changed: &mut Vec<String>,
 ) -> Result<(), String> {
-    project(doc, mounting_hole, changed)?;
+    validate_supplied_template(mounting_hole)?;
+    let projected = crate::mechanical::clearance::project_with_contours(
+        doc.clone(),
+        board_contours,
+        mounting_hole,
+    )?;
+    changed.extend(generated_change_ids(doc, &projected));
+    *doc = projected;
     dedup_changed(changed);
     Ok(())
 }
@@ -164,14 +168,14 @@ pub(super) fn initialize_closure_mounts(
     // Only the suggested mounts come from the resolved assembly: the caller's edited
     // configuration is what gets persisted, so initializing cannot drop the field edits
     // the same operation just made (a legacy half's shared field, for example).
-    Ok(assembly
-        .suggested_mounts
-        .into_iter()
-        .map(|mut mount| {
-            mount.id = format!("{AUTO_CLOSURE_PREFIX}{}", mount.id);
-            mount
-        })
-        .collect())
+    Ok(closure_proposals(assembly.suggested_mounts))
+}
+
+pub(super) fn closure_proposals(mut mounts: Vec<Mount>) -> Vec<Mount> {
+    for mount in &mut mounts {
+        mount.id = format!("{AUTO_CLOSURE_PREFIX}{}", mount.id);
+    }
+    mounts
 }
 
 /// The closure list an initialization stores on the target's own configuration.
@@ -228,7 +232,7 @@ pub(super) fn link_pair_closure_proposals(
     let target = MechanicalTarget::Instance {
         instance_id: source.clone(),
     };
-    let configuration = effective_inputs(doc, board_contours, &target)?.configuration;
+    let configuration = effective_inputs_inner(doc, board_contours, &target, false)?.configuration;
     if configuration.mount == MechanicalMount::Gasket {
         return Ok(false);
     }

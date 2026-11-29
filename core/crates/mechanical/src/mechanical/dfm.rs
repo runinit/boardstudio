@@ -79,10 +79,38 @@ pub fn dfm_dimension_fix(
     }
 }
 
-pub(super) fn cavity_corner_radius(config: &MechanicalConfiguration, part_id: &str) -> Option<f64> {
+pub(super) fn process_profile(
+    config: &MechanicalConfiguration,
+    part_id: &str,
+) -> Option<ManufacturingProcessProfile> {
+    process(config, part_id).map(|entry| entry.profile)
+}
+
+pub(super) fn cavity_corner_radius(
+    config: &MechanicalConfiguration,
+    part_id: &str,
+    depth: f64,
+) -> Option<f64> {
+    let process = process(config, part_id)?;
+    let tool = DfmRuleSet::for_profile(process.profile).pocket_tool?;
+    process.strict.then(|| {
+        tool.radius
+            .1
+            .max((10.0 * depth / tool.depth_to_radius).ceil() / 10.0)
+    })
+}
+
+pub(super) fn base_cavity_radius(config: &MechanicalConfiguration, part_id: &str) -> Option<f64> {
     DfmRuleSet::for_profile(process(config, part_id)?.profile)
         .pocket_tool
         .map(|tool| tool.radius.1)
+}
+
+/// A mitered 90 degree pocket needs this much offset before the cutter rounds it.
+pub(super) fn cavity_clearance(clearance: f64, radius: Option<f64>) -> f64 {
+    radius.map_or(clearance, |r| {
+        clearance.max(r * (std::f64::consts::SQRT_2 - 1.0) + 0.1)
+    })
 }
 
 struct BodyCheck<'a> {
@@ -151,6 +179,9 @@ impl BodyCheck<'_> {
         };
         let radius = self.body.cavity_corner_radius.unwrap_or(0.);
         if radius <= 0.0 {
+            if !self.process.strict {
+                return;
+            }
             self.emit(
                 "cavity-radius",
                 None,
@@ -167,6 +198,16 @@ impl BodyCheck<'_> {
             "cavity corner radius",
             "Increase the cutter radius",
         );
+        if radius > tool.radius.1 + EPSILON {
+            self.emit(
+                "cavity-radius-adapted",
+                None,
+                Severity::Info,
+                format!(
+                    "Increased the CNC cavity corner radius to {radius:.1} mm for the pocket depth."
+                ),
+            );
+        }
         if depth / radius > tool.depth_to_radius + EPSILON {
             let limit = tool.depth_to_radius;
             self.emit("cavity-depth", None, if self.process.strict { Severity::Error } else { Severity::Warning },
@@ -253,7 +294,7 @@ impl BodyCheck<'_> {
                 "routed-radius",
                 Some(id),
                 routed_radius(hole),
-                radius,
+                Minimum(0., radius.1),
                 "routed corner radius",
                 "Use a larger tool radius",
             );

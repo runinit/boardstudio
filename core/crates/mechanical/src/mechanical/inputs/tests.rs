@@ -957,3 +957,87 @@ fn wide_keys_with_no_qualified_stabilizer_keep_the_switch_cutout() {
         );
     }
 }
+
+#[test]
+fn v8_authored_case_bodies_remain_in_charge_until_mechanical_is_enabled() {
+    use crate::mechanical::{MechanicalChange, MechanicalEdit, edit};
+    let mut fixture =
+        serde_json::to_value(bare_switch_board(Some("ceoloide/switch_mx"), 2)).unwrap();
+    fixture["formatVersion"] = serde_json::json!(8);
+    fixture["caseBodies"] = serde_json::json!([{
+        "id": "legacy-plate", "name": "Authored plate", "boardId": "board",
+        "kind": "plate", "thickness": 1.5, "clearance": 0.0
+    }]);
+    let mut doc: ProjectDoc = serde_json::from_value(fixture).unwrap();
+    let target = MechanicalTarget::Board {
+        board_id: "board".into(),
+    };
+    let (effective, _) = effective_document(&doc, &target).unwrap();
+    assert_eq!(effective.case_bodies, doc.case_bodies);
+    assert!(effective.mechanical.is_none());
+    assert!(effective_inputs(&doc, &[], &target).is_err());
+    edit::apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::Enable,
+            mounting_hole: Some(Box::new(mounting_hole_template())),
+        },
+    )
+    .unwrap();
+    assert!(
+        effective_document(&doc, &target)
+            .unwrap()
+            .0
+            .mechanical
+            .is_some()
+    );
+}
+
+#[test]
+fn unrelated_edits_leave_wireless_battery_placement_derived() {
+    use crate::mechanical::{MechanicalChange, MechanicalEdit, edit};
+    use boardstudio_model::mechanical::change::MechanicalDimension;
+    let mut doc = bare_switch_board(Some("ceoloide/switch_mx"), 4);
+    for part in &mut doc.parts {
+        part.generator_parameters = Some(std::collections::BTreeMap::from([(
+            "hotswap".into(),
+            serde_json::json!(false),
+        )]));
+    }
+    doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    let target = MechanicalTarget::Board {
+        board_id: "board".into(),
+    };
+    let first = effective_inputs(&doc, &[], &target)
+        .unwrap()
+        .configuration
+        .battery
+        .unwrap();
+    edit::apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetDimension {
+                field: MechanicalDimension::WallThickness,
+                value: 2.5,
+            },
+            mounting_hole: None,
+        },
+    )
+    .unwrap();
+    let stored = doc.mechanical.as_ref().unwrap();
+    assert!(stored.battery.is_none());
+    assert_eq!(stored.battery_height, 0.0);
+    for part in &mut doc.parts {
+        part.pose.at.x += 20.;
+    }
+    let moved = effective_inputs(&doc, &[], &target)
+        .unwrap()
+        .configuration
+        .battery
+        .unwrap();
+    assert!((moved.at.x - first.at.x - 20.).abs() < 0.001);
+}

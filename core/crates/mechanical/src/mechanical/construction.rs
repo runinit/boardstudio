@@ -9,7 +9,7 @@ pub(super) struct ConstructionGeometry<'a> {
     pub(super) plate_foam_contours: Vec<Contour>,
     pub(super) bottom_foam_contours: Vec<Contour>,
     pub(super) profile_openings: Vec<CaseOpening>,
-    pub(super) auto_openings: &'a [CaseOpening],
+    pub(super) auto_openings: &'a [super::ports::AutoPort],
     pub(super) suspension_bosses: Vec<Mount>,
     pub(super) bottom_z: f64,
     pub(super) bottom_foam_z: f64,
@@ -114,9 +114,21 @@ pub(super) fn construct_bodies(
         if thickness <= 0.0 {
             continue;
         }
-        let cavity_corner_radius = (kind != CaseKind::Plate)
-            .then(|| dfm::cavity_corner_radius(config, id))
-            .flatten();
+        let wall_height = (kind != CaseKind::Plate
+            || (id == "bottom" && !config.integrated_plate_frame))
+            .then(|| {
+                config.plate_to_pcb
+                    - floor_z
+                    - if config.mount == MechanicalMount::Gasket {
+                        config.gasket_travel.unwrap_or(0.0)
+                    } else {
+                        0.0
+                    }
+            });
+        let cavity_corner_radius = wall_height
+            .filter(|_| kind != CaseKind::Plate)
+            .and_then(|height| dfm::cavity_corner_radius(config, id, height));
+        let body_contours = cnc_body_contours(resolver, body_contours, cavity_corner_radius);
         bodies.push(CaseIR {
             revision,
             contours: body_contours,
@@ -133,7 +145,7 @@ pub(super) fn construct_bodies(
                         .collect();
                     openings.extend(profile_openings.clone());
                     if !sheet_bottom || config.integrated_plate_frame {
-                        openings.extend(auto_openings.iter().cloned());
+                        openings.extend(auto_openings.iter().map(|port| port.opening.clone()));
                     }
                     Some(openings)
                 } else {
@@ -147,22 +159,7 @@ pub(super) fn construct_bodies(
                 clearance: 0.0,
                 material_id: None,
                 z: Some(z),
-                wall_height: if (id == "bottom" && !config.integrated_plate_frame)
-                    || (id == "plate" && config.integrated_plate_frame)
-                {
-                    Some(
-                        config.plate_to_pcb
-                            - bottom_z
-                            - config.bottom_thickness
-                            - if config.mount == MechanicalMount::Gasket {
-                                config.gasket_travel.unwrap_or(0.0)
-                            } else {
-                                0.0
-                            },
-                    )
-                } else {
-                    None
-                },
+                wall_height,
                 wall_thickness: Some(config.wall_thickness),
                 mounts: Some(if id == "bottom" {
                     let mut mounts = config.closure_mounts.clone().unwrap_or_default();
@@ -210,12 +207,16 @@ pub(super) fn construct_bodies(
             .body
             .openings
             .get_or_insert_with(Vec::new)
-            .extend(auto_openings.iter().cloned());
+            .extend(auto_openings.iter().map(|port| port.opening.clone()));
         frame.body.id = "middle-frame".into();
         frame.body.name = "Middle frame".into();
         frame.body.kind = CaseKind::Tray;
         frame.body.wall_height = Some(config.plate_to_pcb - bottom_z - config.bottom_thickness);
-        frame.contours = frame_outer;
+        frame.body.cavity_corner_radius = frame
+            .body
+            .wall_height
+            .and_then(|height| dfm::cavity_corner_radius(config, "middle-frame", height));
+        frame.contours = cnc_body_contours(resolver, frame_outer, frame.body.cavity_corner_radius);
         frame.body.mounts = Some(
             mating_closures
                 .map(|mount| {
@@ -335,6 +336,34 @@ pub(super) fn generate_gasket(
             message,
             target_ids: vec!["plate".into()],
         });
+    }
+}
+
+fn cnc_body_contours(
+    resolver: &mut MechanicalResolver<'_>,
+    contours: Vec<Contour>,
+    radius: Option<f64>,
+) -> Vec<Contour> {
+    let clearance = resolver.config.clearance;
+    let relief = dfm::cavity_clearance(clearance, radius) - clearance;
+    if relief <= 0.0 {
+        return contours;
+    }
+    match super::expanded_outline(&contours, relief, resolver.document.revision) {
+        Ok(expanded) if expanded.len() == contours.len() => expanded,
+        Ok(_) => {
+            resolver.issue(
+                "cnc-cavity-clearance",
+                Severity::Error,
+                "CNC corner clearance merges disconnected case regions.",
+                vec![],
+            );
+            contours
+        }
+        Err(message) => {
+            resolver.issue("cnc-cavity-clearance", Severity::Error, &message, vec![]);
+            contours
+        }
     }
 }
 

@@ -730,18 +730,23 @@ impl<'a> MechanicalResolver<'a> {
             keepouts.add_volume("", KeepoutKind::PortAccessCorridor, opening, self.config);
         }
         let mut floor_z = bottom_foam_z.min(module_floor);
-        if crate::mechanical_checks::bottom_process(self.config)
-            == Some(ManufacturingProcessProfile::Jlc3dpFdm)
-        {
-            floor_z = floor_z.min(pcb_bottom - 2.5);
+        if dfm::bottom_rules(self.config).is_some() {
+            // Reserve room for sockets and trimmed leads even when a footprint
+            // supplies no vertical envelope. Deeper authored volumes lower it further.
+            const MIN_UNDER_PCB_CLEARANCE: f64 = 2.5;
+            floor_z = floor_z.min(pcb_bottom - MIN_UNDER_PCB_CLEARANCE);
         }
+        floor_z = component_volumes
+            .iter()
+            .map(|(_, volume)| volume.z)
+            .fold(floor_z, f64::min);
         let auto_openings = ports::openings(
             self.document,
-            board,
             self.config,
             frame_contours,
             &mut floor_z,
             &mut keepouts,
+            &mut self.result.diagnostics,
         );
 
         PlacementGeometry {
@@ -757,7 +762,7 @@ impl<'a> MechanicalResolver<'a> {
         &mut self,
         component_volumes: &[(String, CaseOpening)],
         pcb_reference_contours: Vec<Contour>,
-        (pcb_bottom, battery_z): (f64, f64),
+        (pcb_bottom, battery_z, floor_z): (f64, f64, f64),
     ) {
         let config = self.config;
         let battery_envelope = config
@@ -765,6 +770,14 @@ impl<'a> MechanicalResolver<'a> {
             .as_ref()
             .map(|battery| part_geometry::battery_keepout(battery, config.clearance));
         for (part_id, volume) in component_volumes {
+            if volume.z < floor_z - 1e-7 {
+                self.issue(
+                    &format!("component-floor:{part_id}"),
+                    Severity::Error,
+                    "Component clearance envelope extends below the case floor.",
+                    vec![part_id.clone(), "bottom".into()],
+                );
+            }
             if volume.z < pcb_bottom
                 && volume.z + volume.height > battery_z
                 && battery_envelope
@@ -896,7 +909,12 @@ pub(crate) fn propose_mounts(config: &MechanicalConfiguration, contours: &[Conto
         clearance: config.clearance,
         rim_margin: config.clearance.max(0.2),
     }
-    .mounts(3., 3., placement::target_count(contours), "mount-proposal")
+    .mounts(
+        3.,
+        3.,
+        placement::target_count(contours),
+        placement::MOUNT_PROPOSAL_PREFIX,
+    )
 }
 
 fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly {
@@ -909,6 +927,7 @@ fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly {
         generated_hardware: vec![],
         pcb_reference: None,
         suggested_mounts: vec![],
+        suggested_suspension_mounts: vec![],
         nominal_plate_contours: vec![],
         revision,
         plate_contours: contours.to_vec(),
@@ -926,7 +945,7 @@ struct PlacementGeometry {
     keepouts: KeepoutMap,
     part_geometry: PartGeometry,
     modules: ModuleResolution,
-    auto_openings: Vec<CaseOpening>,
+    auto_openings: Vec<ports::AutoPort>,
     floor_z: f64,
 }
 
@@ -959,7 +978,15 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     let mut diagnostics = Vec::new();
     let fallback;
     let contours = if let Some(config) = &document.mechanical
-        && (contours.is_empty() || !inputs::has_declared_case_contours(document, &config.board_id))
+        && (contours.is_empty()
+            || (!document
+                .boards
+                .iter()
+                .any(|board| board.id == config.board_id && !board.outline_ids.is_empty())
+                && !document
+                    .board_outlines
+                    .iter()
+                    .any(|outline| outline.board_id == config.board_id)))
     {
         fallback = inputs::fallback_case_contours(document, &config.board_id);
         // `effective_document` can pass a fallback outline straight into `resolve`.
@@ -1071,14 +1098,20 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             }
         }
     }
-    let result = resolver.result;
+    let mut result = resolver.result;
     if effective_config.closure_mounts.is_none() && !gasket && !sheet {
         for mount in &result.suggested_mounts {
             keepouts.add_mount(mount);
         }
         effective_config.closure_mounts = Some(result.suggested_mounts.clone());
     }
-    if !gasket
+    if document.mechanical_auto
+        && matches!(
+            effective_config.mount,
+            MechanicalMount::Tray | MechanicalMount::Rigid
+        )
+        && !sheet
+        && !effective_config.integrated_plate_frame
         && effective_config.mounts.is_empty()
         && keepouts
             .entries()
@@ -1097,18 +1130,36 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             hole,
             hole / 2.0 + placement::radial_wall(&effective_config),
             placement::target_count(contours).min(4),
-            "auto-suspension",
+            placement::AUTO_SUSPENSION_PREFIX,
         );
-        for mount in &effective_config.mounts {
-            keepouts.add_mount(mount);
+        for mount in &mut effective_config.mounts {
+            mount.kind = MountKind::Boss;
+            mount.height = Some(if effective_config.mount == MechanicalMount::Tray {
+                pcb_bottom - floor_z
+            } else {
+                effective_config.plate_to_pcb - floor_z
+            });
         }
+        result
+            .suggested_suspension_mounts
+            .clone_from(&effective_config.mounts);
+    }
+    if let Some(finding) = clearance::unsaved_pcb_holes(document, &effective_config, contours) {
+        result.diagnostics.push(finding);
     }
     let mut resolver = MechanicalResolver {
         document,
         config: &effective_config,
         result,
     };
-    if resolver.config.mounts.is_empty() && !gasket {
+    if resolver.config.mounts.is_empty()
+        && matches!(
+            resolver.config.mount,
+            MechanicalMount::Tray | MechanicalMount::Rigid
+        )
+        && !sheet
+        && !resolver.config.integrated_plate_frame
+    {
         resolver.issue(
             "mounts",
             Severity::Warning,
@@ -1128,7 +1179,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     resolver.check_component_clearances_and_pcb(
         &component_volumes,
         pcb_reference_contours,
-        (pcb_bottom, battery_z),
+        (pcb_bottom, battery_z, floor_z),
     );
     let (support_height, suspension_bosses) =
         resolver.collect_suspension_bosses(pcb_bottom, floor_z);
@@ -1174,8 +1225,13 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         &keepouts,
         contours,
     );
-    if gasket && !resolver.result.generation_blocked {
-        ports::fit_gasket_openings(&mut resolver.result.case.bodies, &auto_openings);
+    if !resolver.result.generation_blocked {
+        ports::fit_openings(
+            &mut resolver.result.case.bodies,
+            &auto_openings,
+            gasket,
+            &mut resolver.result.diagnostics,
+        );
     }
     resolver.attach_module_case_geometry(modules.modules);
     finalize_assembly(document, resolver.config, &mut resolver.result);

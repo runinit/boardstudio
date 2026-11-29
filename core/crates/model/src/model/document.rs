@@ -16,6 +16,9 @@ pub struct ProjectDoc {
         skip_serializing_if = "Option::is_none"
     )]
     pub physical_instance_id: Option<String>,
+    /// Whether the effective Case document carries a synthesized configuration.
+    #[serde(skip)]
+    pub mechanical_auto: bool,
     #[serde(
         rename = "moduleDefinitions",
         default,
@@ -89,6 +92,7 @@ impl Clone for ProjectDoc {
         Self {
             mirrored_pairs: self.mirrored_pairs.clone(),
             physical_instance_id: self.physical_instance_id.clone(),
+            mechanical_auto: self.mechanical_auto,
             module_definitions: self.module_definitions.clone(),
             modules: self.modules.clone(),
             embedded_circuits: self.embedded_circuits.clone(),
@@ -136,6 +140,7 @@ impl ProjectDoc {
             mirrored_pairs: vec![],
             module_definitions: vec![],
             physical_instance_id: None,
+            mechanical_auto: false,
             modules: vec![],
             embedded_circuits: vec![],
             keymap: None,

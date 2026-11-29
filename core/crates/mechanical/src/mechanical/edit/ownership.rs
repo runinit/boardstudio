@@ -2,8 +2,8 @@
 
 use super::super::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 use super::super::features;
-use super::super::inputs::effective_inputs;
-use super::closures::{project_changed, validate_supplied_template};
+use super::super::inputs::{effective_document_with_contours, effective_inputs_inner};
+use super::closures::{closure_proposals, project_changed, validate_supplied_template};
 use super::feature_lifecycle::{
     feature_ids, pair_mut_at, physical_hardware, physical_hardware_mut,
 };
@@ -253,9 +253,9 @@ pub(super) fn enable(
     {
         return Ok(Vec::new());
     }
-    let inputs = effective_inputs(doc, board_contours, target);
+    let inputs = effective_inputs_inner(doc, board_contours, target, false);
     if let Ok(inputs) = &inputs
-        && matches!(target, MechanicalTarget::Instance { .. })
+        && (inputs.automatic || matches!(target, MechanicalTarget::Instance { .. }))
     {
         // A legacy second half can inherit construction while still needing
         // its own closure list (generator-parameters ticket 06, finding B).
@@ -273,14 +273,19 @@ pub(super) fn enable(
         Ok(inputs) => inputs.configuration,
         Err(_) => {
             persist(doc, target, default_configuration(doc, board_id)?)?;
-            effective_inputs(doc, board_contours, target)?.configuration
+            effective_inputs_inner(doc, board_contours, target, false)?.configuration
         }
     };
     persist(doc, target, configuration.clone())?;
     let suggested = initialize_target_closures(doc, board_contours, target, &mut changed)?;
     configuration.closure_mounts = Some(suggested);
     persist(doc, target, configuration)?;
-    project_changed(doc, edit.mounting_hole.as_deref(), &mut changed)?;
+    project_changed(
+        doc,
+        board_contours,
+        edit.mounting_hole.as_deref(),
+        &mut changed,
+    )?;
     Ok(changed)
 }
 
@@ -352,14 +357,14 @@ pub(super) fn disable(
         }
     }
     changed.push(owner_id(target, board_id));
-    project_changed(doc, edit.mounting_hole.as_deref(), &mut changed)?;
+    project_changed(doc, &[], edit.mounting_hole.as_deref(), &mut changed)?;
     Ok(changed)
 }
 
 /// Initializes absent closure mounts from the resolved assembly and projects them.
 ///
-/// An already-present collection or a gasket mount is not eligible and reports the
-/// adapter's message; explicit `Some(vec![])` therefore stays deliberate.
+/// An existing collection can be reprojected when its PCB clearance is missing.
+/// An explicitly empty closure list stays empty.
 pub(super) fn initialize_closures(
     doc: &mut ProjectDoc,
     board_contours: &[BoardContours],
@@ -367,9 +372,12 @@ pub(super) fn initialize_closures(
     board_id: &str,
     edit: &MechanicalEdit,
 ) -> Result<Vec<String>, String> {
-    let inputs = effective_inputs(doc, board_contours, target)?;
-    if inputs.configuration.closure_mounts.is_some()
-        || inputs.configuration.mount == MechanicalMount::Gasket
+    let inputs = effective_inputs_inner(doc, board_contours, target, false)?;
+    let (effective, contours) = effective_document_with_contours(doc, target, board_contours)?;
+    let assembly = crate::mechanical::resolve(&effective, &contours);
+    if (inputs.configuration.closure_mounts.is_some()
+        || inputs.configuration.mount == MechanicalMount::Gasket)
+        && !assembly.closure_holes_blocking_fabrication()
     {
         return Err("The current stack no longer needs mounting-location initialization.".into());
     }
@@ -383,11 +391,26 @@ pub(super) fn initialize_closures(
         }
         _ => inputs.configuration,
     };
-    persist(doc, target, configuration.clone())?;
-    let suggested = initialize_target_closures(doc, board_contours, target, &mut changed)?;
-    configuration.closure_mounts = Some(suggested);
+    if configuration.mounts.is_empty() {
+        configuration.mounts = assembly.suggested_suspension_mounts;
+    }
+    if configuration.closure_mounts.is_none() && configuration.mount != MechanicalMount::Gasket {
+        configuration.closure_mounts = Some(if paired_index(doc, target).is_some() {
+            persist(doc, target, configuration.clone())?;
+            initialize_target_closures(doc, board_contours, target, &mut changed)?
+        } else if super::super::construction::uses_sheet_bottom(&configuration) {
+            Vec::new()
+        } else {
+            closure_proposals(assembly.suggested_mounts)
+        });
+    }
     persist(doc, target, configuration)?;
-    project_changed(doc, edit.mounting_hole.as_deref(), &mut changed)?;
+    project_changed(
+        doc,
+        board_contours,
+        edit.mounting_hole.as_deref(),
+        &mut changed,
+    )?;
     Ok(changed)
 }
 
@@ -457,20 +480,22 @@ pub(super) fn link_mirror_pair(
     // configurations give the source's shared construction and each half's
     // local features.
     let configurations = [
-        effective_inputs(
+        effective_inputs_inner(
             doc,
             &[],
             &MechanicalTarget::Instance {
                 instance_id: members[0].clone(),
             },
+            false,
         )?
         .configuration,
-        effective_inputs(
+        effective_inputs_inner(
             doc,
             &[],
             &MechanicalTarget::Instance {
                 instance_id: members[1].clone(),
             },
+            false,
         )?
         .configuration,
     ];
@@ -593,7 +618,7 @@ pub(super) fn link_mirror_pair(
     features::validate(doc)?;
 
     let mut changed = vec![pair_id.clone(), members[0].clone(), members[1].clone()];
-    project_changed(doc, edit.mounting_hole.as_deref(), &mut changed)?;
+    project_changed(doc, &[], edit.mounting_hole.as_deref(), &mut changed)?;
     Ok(changed)
 }
 
@@ -619,12 +644,13 @@ pub(super) fn remove_physical_instance(
     let (pair_index, survivor_id) = pair_membership(doc, instance_id)?;
     // The survivor's visible model is read from the accepted state before the pair is
     // cleared, so materializing it cannot lose pair-derived geometry or construction.
-    let survivor = effective_inputs(
+    let survivor = effective_inputs_inner(
         doc,
         board_contours,
         &MechanicalTarget::Instance {
             instance_id: survivor_id.clone(),
         },
+        false,
     )?;
     let pair_id = pair_at(doc, pair_index)?.id.clone();
     {
@@ -645,7 +671,12 @@ pub(super) fn remove_physical_instance(
         doc.physical_instance_id = None;
     }
     let mut changed = vec![pair_id, survivor_id, instance_id.clone()];
-    project_changed(doc, edit.mounting_hole.as_deref(), &mut changed)?;
+    project_changed(
+        doc,
+        board_contours,
+        edit.mounting_hole.as_deref(),
+        &mut changed,
+    )?;
     Ok(changed)
 }
 
@@ -756,12 +787,13 @@ pub(super) fn materialize_survivor(
     before: &ProjectDoc,
     instance_id: &str,
 ) -> Result<(), String> {
-    let materialized = effective_inputs(
+    let materialized = effective_inputs_inner(
         before,
         &[],
         &MechanicalTarget::Instance {
             instance_id: instance_id.to_string(),
         },
+        false,
     )
     .ok()
     .map(|inputs| inputs.configuration);
@@ -809,7 +841,7 @@ pub(super) fn unlink_mirror_pair(
     let (pair_id, members) = dissolve_pair_ownership(doc, pair_index)?;
     let mut changed = vec![pair_id];
     changed.extend(members);
-    project_changed(doc, edit.mounting_hole.as_deref(), &mut changed)?;
+    project_changed(doc, &[], edit.mounting_hole.as_deref(), &mut changed)?;
     Ok(changed)
 }
 
@@ -846,7 +878,7 @@ pub(super) fn dissolve_pair_ownership(
         // The accepted effective configuration already carries this half's visible
         // linked geometry, shared construction and local hardware, so writing it
         // locally makes that model authoritative without moving anything.
-        let mut configuration = effective_inputs(doc, &[], &target)?.configuration;
+        let mut configuration = effective_inputs_inner(doc, &[], &target, false)?.configuration;
         merge_identity_floor(&mut configuration, reserved_identity_floor(doc, &target))?;
         persist(doc, &target, configuration)?;
         let hardware = physical_hardware_mut(doc)?;

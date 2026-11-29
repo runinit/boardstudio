@@ -225,7 +225,7 @@ pub(super) fn add_part(
         let size = if choc { 15.0 } else { 15.6 };
         add(
             KeepoutKind::SwitchHousing,
-            Band::FullStack,
+            Band::Plate,
             &centered_rect(Vec2 { x: size, y: size }),
         );
         if let Some(size) = part.keycap.or(definition.keycap) {

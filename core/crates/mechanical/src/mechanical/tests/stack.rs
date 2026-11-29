@@ -433,7 +433,7 @@ fn tray_supports_follow_the_floor_and_sheet_frames_have_no_bosses() {
 }
 
 #[test]
-fn error_findings_block_generation_while_web_review_remains_advisory() {
+fn legacy_web_and_fr4_corners_remain_advisory() {
     let mut doc = ProjectDoc::empty("checks", "Checks");
     doc.boards.push(board("board", vec![], 1.6));
     let mut hole = rectangle(0.5, 10., 8., 17.);
@@ -455,11 +455,13 @@ fn error_findings_block_generation_while_web_review_remains_advisory() {
     let config = doc.mechanical.as_mut().unwrap();
     config.method = PlateMethod::PcbFr4;
     let assembly = resolve(&doc, &outline);
-    assert!(assembly.generation_blocked);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     assert!(
-        assembly.diagnostics.iter().any(
-            |f| f.id.starts_with("mechanical:process:corner:") && f.severity == Severity::Error
-        )
+        assembly
+            .diagnostics
+            .iter()
+            .any(|f| f.id.starts_with("mechanical:process:corner:")
+                && f.severity == Severity::Warning)
     );
 }
 
@@ -488,4 +490,78 @@ fn a_project_profile_overrides_the_definition_profile() {
     configuration.profiles.push(project.clone());
     let effective = super::super::stack::resolve_profiles(&document, &configuration).unwrap();
     assert_eq!(effective.config.profiles, [project]);
+}
+
+#[test]
+fn profiled_tray_standoffs_clear_bottom_components_and_the_pcb() {
+    use ManufacturingProcessProfile::*;
+    let mut doc = switch_document(
+        vec![part_full("diode", "diode", "D1", 20., 20., 0., Side::Back)],
+        vec![definition("diode", "passive", None)],
+    );
+    let mut config = crate::mechanical::edit::default_configuration(&doc, "board").unwrap();
+    config.closure_mounts = Some(vec![]);
+    config.mounts = vec![Mount {
+        id: "tray-support".into(),
+        at: Vec2 { x: 10., y: 10. },
+        kind: MountKind::Hole,
+        hole_diameter: 2.2,
+        boss_diameter: Some(6.2),
+        height: None,
+    }];
+    let pcb = [rectangle(0., 0., 80., 60.)];
+    for process in [
+        Jlc3dpFdm,
+        Jlc3dpSla,
+        Jlc3dpMjfSls,
+        JlcCncMetal,
+        JlcCncPlastic,
+    ] {
+        let bottom = config
+            .part_processes
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|part| part.part_id == "bottom")
+            .unwrap();
+        bottom.profile = Some(process);
+        bottom.method = process.method();
+        bottom.material = process.material_options()[0].into();
+        for protrusion in [0., 4.] {
+            let mut diode = profile("diode");
+            diode.clearance_volumes = (protrusion > 0.).then(|| {
+                vec![CaseOpening {
+                    points: rectangle(-1., -1., 1., 1.).points,
+                    z: -config.pcb_thickness - protrusion,
+                    height: protrusion,
+                }]
+            });
+            config.profiles = if protrusion > 0. {
+                vec![diode]
+            } else {
+                Vec::new()
+            };
+            doc.mechanical = Some(config.clone());
+            let assembly = resolve(&doc, &pcb);
+            assert!(
+                !assembly.generation_blocked,
+                "{process:?} {:?}",
+                assembly.diagnostics
+            );
+            let body = &assembly
+                .case
+                .bodies
+                .iter()
+                .find(|body| body.body.id == "bottom")
+                .unwrap()
+                .body;
+            let standoff = &body.mounts.as_ref().unwrap()[0];
+            assert_eq!(standoff.kind, MountKind::Boss);
+            let expected = protrusion.max(2.5);
+            assert!((standoff.height.unwrap() - expected).abs() < 1e-7);
+            assert!(
+                (body.z.unwrap() + body.thickness + config.pcb_thickness + expected).abs() < 1e-7
+            );
+        }
+    }
 }

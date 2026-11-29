@@ -197,11 +197,11 @@ fn battery_search_uses_a_clear_void_when_the_center_is_occupied() {
     assert_eq!(
         crate::mechanical::ports::openings(
             &doc,
-            &doc.boards[0],
             config,
             &wall,
             &mut floor,
             &mut map,
+            &mut Vec::new(),
         )
         .len(),
         1
@@ -279,10 +279,11 @@ fn staggered_tray_mounts_clear_switch_housing_sockets_stabilizer_and_diode() {
         );
     }
     let mounts = bottom(&assembly).body.mounts.as_deref().unwrap();
+    assert!(assembly.suggested_suspension_mounts.is_empty());
     assert!(
         mounts
             .iter()
-            .any(|mount| mount.id.starts_with("auto-suspension-"))
+            .all(|mount| !mount.id.starts_with("auto-suspension-"))
     );
     assert!(assembly.suggested_mounts.len() >= 4);
     assert_clear_mounts(mounts, &map);
@@ -323,6 +324,9 @@ fn compact_outer_gasket_reduces_strip_length_and_count() {
         "{:?}",
         assembly.gasket_supports
     );
+    assert!(assembly.diagnostics.iter().any(|finding| {
+        finding.id == "mechanical:gasket-support-count" && finding.severity == Severity::Warning
+    }));
     let map = occupy(&doc);
     for support in &assembly.gasket_supports {
         assert!(support.length <= 20.);
@@ -370,6 +374,30 @@ fn flipped_reverse_mount_nano_reflects_the_port_and_rejects_an_obstructed_exit()
     doc.boards[0].part_ids.push("key".into());
     let blocked = crate::mechanical::resolve(&doc, &pcb);
     assert!(bottom(&blocked).body.openings.as_ref().unwrap().is_empty());
+    assert!(blocked.diagnostics.iter().any(|finding| {
+        finding.id == "mechanical:auto-port-skipped:mcu"
+            && finding.severity == Severity::Warning
+            && finding.target_ids == ["mcu"]
+            && finding.message.contains("obstructs")
+    }));
+}
+
+#[test]
+fn automatic_ports_report_wall_reach_and_open_sides() {
+    let mut doc = configured(vec![part_at("mcu", "nano", 30., 20.)], vec![nano()]);
+    let pcb = [rectangle(0., 0., 90., 80.)];
+    for (sheet, reason) in [(false, "18 mm"), (true, "no perimeter wall")] {
+        if sheet {
+            doc.mechanical.as_mut().unwrap().bottom_style = Some(MechanicalBottomStyle::Sheet);
+        }
+        let assembly = crate::mechanical::resolve(&doc, &pcb);
+        assert!(bottom(&assembly).body.openings.as_ref().unwrap().is_empty());
+        assert!(assembly.diagnostics.iter().any(|finding| {
+            finding.id == "mechanical:auto-port-skipped:mcu"
+                && finding.severity == Severity::Warning
+                && finding.message.contains(reason)
+        }));
+    }
 }
 
 #[test]
@@ -442,13 +470,52 @@ fn internal_default_hardware_follows_the_retainer_process() {
     config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
     config.internal_gasket = Some(crate::mechanical::default_internal_gasket());
     let pcb = [rectangle(0., 0., 120., 84.)];
-    for (method, seat, insert) in [
-        (PlateMethod::Printed, "insert:", true),
-        (PlateMethod::Cnc, "tap:", false),
+    for (profile, seat, insert) in [
+        (ManufacturingProcessProfile::Jlc3dpFdm, "insert:", true),
+        (ManufacturingProcessProfile::Jlc3dpSla, "tap:", false),
+        (ManufacturingProcessProfile::JlcCncMetal, "tap:", false),
     ] {
-        doc.mechanical.as_mut().unwrap().method = method;
+        use crate::mechanical::{MechanicalChange, MechanicalEdit, MechanicalTarget, edit};
+        edit::apply(
+            &mut doc,
+            &[],
+            &MechanicalEdit {
+                target: MechanicalTarget::Board {
+                    board_id: "board".into(),
+                },
+                change: MechanicalChange::SetManufacturingPreset {
+                    part_id: "plate".into(),
+                    profile,
+                },
+                mounting_hole: None,
+            },
+        )
+        .unwrap();
+        let installation = &doc
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .internal_gasket
+            .as_ref()
+            .unwrap()
+            .hardware
+            .installation;
+        assert_eq!(
+            *installation,
+            if insert {
+                InsertInstallation::HeatSet
+            } else {
+                InsertInstallation::Tapped
+            }
+        );
         let assembly = crate::mechanical::resolve(&doc, &pcb);
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert_eq!(
+            assembly.diagnostics.iter().any(|finding| {
+                finding.id == "mechanical:gasket-sla-tap" && finding.severity == Severity::Warning
+            }),
+            profile == ManufacturingProcessProfile::Jlc3dpSla
+        );
         let retainer = assembly
             .case
             .bodies
@@ -464,6 +531,51 @@ fn internal_default_hardware_follows_the_retainer_process() {
                 .iter()
                 .any(|part| part.id.starts_with("insert:")),
             insert
+        );
+    }
+}
+
+#[test]
+fn automatic_battery_uses_free_underside_between_dense_switches() {
+    let pcb = [rectangle(0., 0., 92., 92.)];
+    for hotswap in [false, true] {
+        let mut parts = Vec::new();
+        for row in 0..4 {
+            for column in 0..4 {
+                // The center two socket positions bound a clear 30 x 20 mm
+                // underside space, while their neighboring upper housings remain.
+                if hotswap && row == 2 && (1..=2).contains(&column) {
+                    continue;
+                }
+                parts.push(part_at(
+                    &format!("key-{row}-{column}"),
+                    "mx",
+                    17. + column as f64 * 19.05,
+                    17. + row as f64 * 19.05,
+                ));
+            }
+        }
+        let mut diode = part_at("diode", "diode", 22., 45.);
+        diode.side = Side::Back;
+        parts.push(diode);
+        let mut diode = definition("diode", "passive", None);
+        diode.courtyard = rectangle(-4., -2., 4., 2.).points;
+        let switch = generator_definition("mx", "ceoloide/switch_mx", json!({"hotswap": hotswap}));
+        let mut doc = configured(parts, vec![switch, diode]);
+        doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+        let config = doc.mechanical.as_ref().unwrap();
+        let map = occupy(&doc);
+        let battery = crate::mechanical::placement::battery(config, &pcb, &map).unwrap();
+        let envelope =
+            crate::mechanical::part_geometry::battery_keepout(&battery, config.clearance);
+        assert!(map.entries().iter().any(|entry| {
+            entry.kind == KeepoutKind::SwitchHousing && overlaps(&entry.points, &envelope)
+        }));
+        assert!(
+            map.entries()
+                .iter()
+                .filter(|entry| entry.band == Band::PcbBottom)
+                .all(|entry| { !overlaps(&entry.points, &envelope) })
         );
     }
 }

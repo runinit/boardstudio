@@ -129,23 +129,43 @@ fn wall_reach(anchors: [Vec2; 3], out: Vec2, wall: &[Contour]) -> Option<f64> {
     })
 }
 
+pub(super) struct AutoPort {
+    part_id: String,
+    pub(super) opening: CaseOpening,
+}
+
+fn skipped(part_id: &str, reason: &str) -> Finding {
+    super::gasket::case_finding(
+        format!("mechanical:auto-port-skipped:{part_id}"),
+        Severity::Warning,
+        format!("Automatic port opening was skipped: {reason}"),
+        vec![part_id.into()],
+    )
+}
+
 pub(super) fn openings(
     document: &ProjectDoc,
-    board: &Board,
     config: &MechanicalConfiguration,
     wall: &[Contour],
     floor: &mut f64,
     map: &mut KeepoutMap,
-) -> Vec<CaseOpening> {
+    findings: &mut Vec<Finding>,
+) -> Vec<AutoPort> {
     let mut openings = Vec::new();
-    if super::construction::uses_sheet_bottom(config)
+    let open_sides = super::construction::uses_sheet_bottom(config)
         && !config.integrated_plate_frame
-        && !config.middle_frame.unwrap_or(false)
-    {
-        return openings;
-    }
-    for (part, definition, spec) in port_parts(document, &board.id) {
+        && !config.middle_frame.unwrap_or(false);
+    let extends_wall = config.mount == MechanicalMount::Gasket
+        || ["bottom", "plate", "middle-frame"]
+            .iter()
+            .any(|id| super::dfm::cavity_corner_radius(config, id, 0.).is_some());
+    for (part, definition, spec) in port_parts(document, &config.board_id) {
         if config.disabled_auto_ports.contains(&part.id) {
+            continue;
+        }
+        let mut skip = |reason| findings.push(skipped(&part.id, reason));
+        if open_sides {
+            skip("the sheet bottom has no perimeter wall.");
             continue;
         }
         let part = crate::matrix::layout::evaluated_part(document, part);
@@ -163,6 +183,7 @@ pub(super) fn openings(
         // crosses the wall for its full width, even on a chamfered outline.
         let anchors = [-half_width, 0., half_width].map(|shift| add(at, scale(lateral, shift)));
         let Some(reach) = wall_reach(anchors, out, wall) else {
+            skip("the connector cannot reach the perimeter wall within 18 mm.");
             continue;
         };
         let rectangle = |half_width, reach| {
@@ -178,11 +199,7 @@ pub(super) fn openings(
         };
         // Gasket walls are built after the support layout. Reserve the full
         // bounded continuation so a later lobe or tower cannot close the port.
-        let reserved_reach = if config.mount == MechanicalMount::Gasket {
-            MAX_REACH
-        } else {
-            reach
-        };
+        let reserved_reach = if extends_wall { MAX_REACH } else { reach };
         let (bottom, top) = if band == Band::PcbBottom {
             let top = -config.pcb_thickness - spec.bottom + pad;
             (top - spec.height - 2.0 * pad, top)
@@ -196,6 +213,7 @@ pub(super) fn openings(
                 0.
             };
         if bottom >= wall_top {
+            skip("the access opening is above the perimeter wall.");
             continue;
         }
         let points = rectangle(half_width, reach);
@@ -203,7 +221,9 @@ pub(super) fn openings(
         let bounds = points_bounds(&swept);
         if map.entries().iter().any(|obstacle| {
             let same_layer = obstacle.z.map_or(
-                obstacle.band == band || obstacle.band == Band::FullStack,
+                obstacle.band == band
+                    || obstacle.band == Band::FullStack
+                    || (obstacle.band == Band::Plate && top > config.plate_to_pcb),
                 |(lo, hi)| lo < top && hi > bottom,
             );
             same_layer
@@ -211,22 +231,29 @@ pub(super) fn openings(
                 && obstacle.kind != KeepoutKind::KeycapEnvelope
                 && obstacle.overlaps(&swept, bounds)
         }) {
+            skip("a switch or component obstructs the access path.");
             continue;
         }
         // A connector mounted under the PCB may set the enclosure depth.
         // Keep the cut entirely above the structural bottom skin.
-        *floor = floor.min(bottom);
+        let candidate_floor = floor.min(bottom);
         let min_floor =
             super::dfm::bottom_rules(config).map_or(0.8, |rules| rules.min_pocket_floor.0);
-        let z =
-            bottom.max(*floor - config.bottom_thickness + min_floor.max(config.bottom_thickness));
+        let z = bottom.max(
+            candidate_floor - config.bottom_thickness + min_floor.max(config.bottom_thickness),
+        );
         if top <= z {
+            skip("the access opening would cut into the required floor thickness.");
             continue;
         }
-        openings.push(CaseOpening {
-            points,
-            z,
-            height: top - z,
+        *floor = candidate_floor;
+        openings.push(AutoPort {
+            part_id: part.id.clone(),
+            opening: CaseOpening {
+                points,
+                z,
+                height: top - z,
+            },
         });
         map.add(
             &part.id,
@@ -238,21 +265,25 @@ pub(super) fn openings(
     openings
 }
 
-/// Fit previously reserved gasket ports to the shell that the supports produced.
-/// The continuation was cleared in stage one, and the original anchor remains
-/// the reach datum even when the gasket adds an exterior offset.
-pub(super) fn fit_gasket_openings(bodies: &mut [CaseIR], automatic: &[CaseOpening]) {
-    for body in bodies
-        .iter_mut()
-        .filter(|body| matches!(body.body.id.as_str(), "bottom" | "retainer"))
-    {
+/// Fit reserved ports to walls extended by the gasket perimeter or CNC corner clearance.
+pub(super) fn fit_openings(
+    bodies: &mut [CaseIR],
+    automatic: &[AutoPort],
+    gasket: bool,
+    findings: &mut Vec<Finding>,
+) {
+    let mut reported = std::collections::BTreeSet::new();
+    for body in bodies.iter_mut().filter(|body| {
+        body.body.cavity_corner_radius.is_some()
+            || (gasket && matches!(body.body.id.as_str(), "bottom" | "retainer"))
+    }) {
         let Some(openings) = body.body.openings.as_mut() else {
             continue;
         };
         openings.retain_mut(|opening| {
-            if !automatic.contains(opening) {
+            let Some(port) = automatic.iter().find(|port| port.opening == *opening) else {
                 return true;
-            }
+            };
             let [start, end, other_end, other_start] = opening.points.as_mut_slice() else {
                 return false;
             };
@@ -261,6 +292,12 @@ pub(super) fn fit_gasket_openings(bodies: &mut [CaseIR], automatic: &[CaseOpenin
             let last = add(*other_start, scale(out, THROUGH_WALL));
             let mid = scale(add(first, last), 0.5);
             let Some(reach) = wall_reach([first, mid, last], out, &body.contours) else {
+                if reported.insert(&port.part_id) {
+                    findings.push(skipped(
+                        &port.part_id,
+                        "the finished perimeter wall is beyond the 18 mm access reach.",
+                    ));
+                }
                 return false;
             };
             let through = scale(out, reach + THROUGH_WALL);

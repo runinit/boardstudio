@@ -11,10 +11,10 @@ use crate::model::*;
 use super::change::MechanicalTarget;
 
 mod synthesis;
-use synthesis::case_contours;
+pub(super) use synthesis::case_contours;
 pub(super) use synthesis::{
     battery_omitted_finding, fallback_case_contours, fallback_contour_finding,
-    has_declared_case_contours, wants_wireless_battery,
+    wants_wireless_battery,
 };
 
 mod pair_findings;
@@ -53,6 +53,7 @@ const SHARED_OVERLAY_FIELDS: [&str; 20] = [
 pub struct MechanicalInputs {
     pub board_id: String,
     pub configuration: MechanicalConfiguration,
+    pub(super) automatic: bool,
     /// The target board's effective parts, mirrored in X and side-swapped for a
     /// flipped physical half, so a resolver reads the same geometry the scene carried.
     pub parts: Vec<Part>,
@@ -142,9 +143,15 @@ pub(super) fn effective_inputs_inner(
     };
     let disabled = document.mechanical_disabled
         || instance.is_some_and(|instance| instance.mechanical_disabled);
+    let automatic = stored.is_none();
+    let authored_case = document
+        .case_bodies
+        .iter()
+        .any(|body| body.board_id == board_id);
     let configuration = match stored {
         Some(configuration) => configuration,
         None if !disabled
+            && !authored_case
             && (instance.is_none() || contours.iter().any(|contour| !contour.hole)) =>
         {
             super::edit::default_configuration(document, &board_id)?
@@ -184,6 +191,7 @@ pub(super) fn effective_inputs_inner(
             Vec::new()
         },
         configuration,
+        automatic,
         parts: effective_parts(document, &board_id, flipped),
         board_contours: contours,
         findings,
@@ -850,10 +858,12 @@ pub(super) fn effective_document_with_contours(
     effective.physical_instance_id = instance.map(|instance| instance.id.clone());
     let contours = match effective_inputs_inner(document, per_board, target, false) {
         Ok(inputs) => {
+            effective.mechanical_auto = inputs.automatic;
             effective.mechanical = Some(inputs.configuration);
             inputs.board_contours
         }
         Err(_) => {
+            effective.mechanical_auto = false;
             effective.mechanical = None;
             let contours = declared_contours(per_board, &board_id);
             if flipped {
