@@ -1,6 +1,6 @@
 //! Pure projections for Case assembly layer controls.
 
-use boardstudio_model::model::PcbModel;
+use boardstudio_model::model::{BodyRole, PcbModel};
 use boardstudio_web_runtime::model_delivery::ModelDeliveryRows;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +37,7 @@ pub fn standard_assembly_layers(
     .collect::<Vec<_>>();
     for (id, label) in generated {
         if id != "pcb" && !layers.iter().any(|layer| layer.id == id) {
-            let label = assembly_layer_label(&id, &label);
+            let label = if label.is_empty() { id.clone() } else { label };
             layers.push(CaseAssemblyLayer {
                 id,
                 label,
@@ -54,13 +54,25 @@ pub fn assembly_layers_with_stack(
     generated: impl IntoIterator<Item = (String, String)>,
     configured_stack_ids: impl IntoIterator<Item = String>,
 ) -> Vec<CaseAssemblyLayer> {
+    assembly_layers_with_descriptors(
+        generated,
+        configured_stack_ids.into_iter().map(|id| (id.clone(), id)),
+    )
+}
+
+/// Keep configured mechanical parts visible even when the current CAD result
+/// has no corresponding body, preferring Core-provided descriptor labels.
+pub fn assembly_layers_with_descriptors(
+    generated: impl IntoIterator<Item = (String, String)>,
+    configured: impl IntoIterator<Item = (String, String)>,
+) -> Vec<CaseAssemblyLayer> {
     let mut layers = standard_assembly_layers(generated);
 
-    for id in configured_stack_ids {
+    for (id, label) in configured {
         if id == "pcb" || layers.iter().any(|layer| layer.id == id) {
             continue;
         }
-        let label = assembly_layer_label(&id, &id);
+        let label = if label.is_empty() { id.clone() } else { label };
         layers.push(CaseAssemblyLayer {
             id,
             label,
@@ -70,13 +82,20 @@ pub fn assembly_layers_with_stack(
     layers
 }
 
-fn assembly_layer_label(id: &str, fallback: &str) -> String {
-    match id {
-        "plate" => "Plate".to_owned(),
-        "plate-foam" => "Plate foam".to_owned(),
-        "bottom-foam" => "Bottom foam".to_owned(),
-        "bottom" => "Bottom".to_owned(),
-        _ => fallback.to_owned(),
+/// Distinct default 3D material color for each Case `BodyRole`.
+pub fn body_role_color(role: BodyRole) -> &'static str {
+    match role {
+        BodyRole::Plate => "#6b7b8c",
+        BodyRole::TopCase => "#c8cfd6",
+        BodyRole::BottomCase => "#9aa4b0",
+        BodyRole::MidLayer => "#7d8a97",
+        BodyRole::Weight => "#c9a24d",
+        BodyRole::SidePanel => "#8b96a3",
+        BodyRole::Badge => "#d4af5a",
+        BodyRole::PortInsert => "#5c6773",
+        BodyRole::Foam => "#3e444c",
+        BodyRole::GasketElement => "#d9822b",
+        BodyRole::Spacer => "#a8b2bd",
     }
 }
 
@@ -219,8 +238,45 @@ mod tests {
             LayerAvailability::Unavailable("Not generated".into())
         );
         let plate = layers.iter().find(|layer| layer.id == "plate").unwrap();
-        assert_eq!(plate.label, "Plate");
+        assert_eq!(plate.label, "Plate body");
         assert_eq!(plate.availability, LayerAvailability::Available);
+    }
+
+    #[test]
+    fn assembly_layers_with_descriptors_prefers_core_labels_and_role_colors_are_distinct() {
+        let layers = assembly_layers_with_descriptors(
+            [("plate".into(), "Plate".into())],
+            [
+                ("plate".into(), "Plate".into()),
+                ("brass-weight".into(), "Rear Brass Weight".into()),
+                ("mid".into(), "".into()),
+            ],
+        );
+        let weight = layers.iter().find(|l| l.id == "brass-weight").unwrap();
+        assert_eq!(weight.label, "Rear Brass Weight");
+        assert_eq!(
+            weight.availability,
+            LayerAvailability::Unavailable("Not generated".into())
+        );
+        let mid = layers.iter().find(|l| l.id == "mid").unwrap();
+        assert_eq!(mid.label, "mid");
+
+        let roles = [
+            BodyRole::Plate,
+            BodyRole::TopCase,
+            BodyRole::BottomCase,
+            BodyRole::MidLayer,
+            BodyRole::Weight,
+            BodyRole::SidePanel,
+            BodyRole::Badge,
+            BodyRole::PortInsert,
+            BodyRole::Foam,
+            BodyRole::GasketElement,
+            BodyRole::Spacer,
+        ];
+        let colors: std::collections::BTreeSet<&str> =
+            roles.into_iter().map(body_role_color).collect();
+        assert_eq!(colors.len(), 11);
     }
 
     #[test]

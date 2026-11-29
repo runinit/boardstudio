@@ -121,14 +121,121 @@ fn toggling_visibility_hides_then_restores_every_alias() {
 }
 
 #[test]
-fn labels_trim_half_and_pcb_suffixes_and_name_known_layers() {
+fn labels_trim_half_and_pcb_suffixes_and_resolve_part_descriptors_by_role() {
     assert_eq!(assembly_label("left half"), "Left");
     assert_eq!(assembly_label("Main PCB"), "Main");
     assert_eq!(assembly_label("main board"), "Main board");
     assert_eq!(assembly_label(""), "");
-    assert_eq!(stack_label("top-case"), "Top case");
-    assert_eq!(stack_label("middle-frame"), "Middle frame");
-    assert_eq!(stack_label("custom"), "custom");
+
+    let custom = descriptor("brass-weight", "Rear Brass Weight", BodyRole::Weight);
+    assert_eq!(descriptor_label(&custom), "Rear Brass Weight");
+
+    let empty_label = descriptor("side-accent", "", BodyRole::SidePanel);
+    assert_eq!(descriptor_label(&empty_label), "Side panel");
+    assert_eq!(
+        descriptor_label(&descriptor("badge-1", "", BodyRole::Badge)),
+        "Badge"
+    );
+    assert_eq!(
+        descriptor_label(&descriptor("usb-insert", "", BodyRole::PortInsert)),
+        "Port insert"
+    );
+    assert_eq!(
+        descriptor_label(&descriptor("standoff", "", BodyRole::Spacer)),
+        "Spacer"
+    );
+    assert_eq!(
+        descriptor_label(&descriptor("mid", "", BodyRole::MidLayer)),
+        "Middle frame"
+    );
+}
+
+#[test]
+fn mechanical_rows_group_by_body_role_and_preserve_stable_ids() {
+    let mut assembly: MechanicalAssembly = serde_json::from_value(serde_json::json!({
+        "revision": 1,
+        "case": { "revision": 1, "bodies": [] },
+        "stack": [
+            { "id": "pcb", "z": 0.0, "thickness": 1.6 },
+            { "id": "battery", "z": -3.0, "thickness": 2.5 }
+        ],
+        "suggestedMounts": [],
+        "nominalPlateContours": [],
+        "plateContours": [],
+        "diagnostics": []
+    }))
+    .expect("assembly parses");
+    assembly.part_descriptors = vec![
+        descriptor("top", "Top Case", BodyRole::TopCase),
+        descriptor("mid", "Mid Layer", BodyRole::MidLayer),
+        descriptor("plate", "Switch Plate", BodyRole::Plate),
+        descriptor("bottom", "Bottom Case", BodyRole::BottomCase),
+        descriptor("brass-weight", "Brass Weight", BodyRole::Weight),
+        descriptor("left-side", "Left Side Panel", BodyRole::SidePanel),
+        descriptor("logo-badge", "Logo Badge", BodyRole::Badge),
+        descriptor("usb-port", "USB Insert", BodyRole::PortInsert),
+        descriptor("pcb-spacer", "PCB Spacer", BodyRole::Spacer),
+        descriptor("poron-foam", "Poron Plate Foam", BodyRole::Foam),
+        descriptor("poron-strip", "Poron Strip", BodyRole::GasketElement),
+    ];
+    assembly.gasket_supports = vec![test_gasket()];
+
+    let mut rows = Vec::new();
+    let expanded = BTreeSet::new();
+    let display = CaseDisplay::default();
+    let live_bodies = BTreeSet::new();
+    append_mechanical_rows(
+        &mut rows,
+        &assembly,
+        &scope("main", None),
+        &display,
+        &expanded,
+        "brass-weight",
+        false,
+        &live_bodies,
+    );
+
+    let summary: Vec<(&str, &str, usize, bool)> = rows
+        .iter()
+        .map(|r| (r.id.as_str(), r.label.as_str(), r.level, r.selected))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("case-group:main:enclosure", "Enclosure", 1, false),
+            ("case-generated:top", "Top Case", 2, false),
+            ("case-generated:mid", "Mid Layer", 2, false),
+            ("case-generated:plate", "Switch Plate", 2, false),
+            ("case-generated:bottom", "Bottom Case", 2, false),
+            ("case-group:main:modules", "Modules & Attachments", 1, false),
+            ("case-generated:brass-weight", "Brass Weight", 2, true),
+            ("case-generated:left-side", "Left Side Panel", 2, false),
+            ("case-generated:logo-badge", "Logo Badge", 2, false),
+            ("case-generated:usb-port", "USB Insert", 2, false),
+            ("case-generated:pcb-spacer", "PCB Spacer", 2, false),
+            ("case-group:main:soft-elements", "Soft elements", 1, false),
+            ("case-generated:poron-foam", "Poron Plate Foam", 2, false),
+            ("case-generated:poron-strip", "Poron Strip", 2, false),
+            ("case-gaskets:main", "Gaskets", 2, false),
+            ("case-generated:battery", "Battery", 1, false),
+        ]
+    );
+}
+
+fn descriptor(id: &str, label: &str, role: BodyRole) -> PartDescriptor {
+    PartDescriptor {
+        id: id.into(),
+        label: label.into(),
+        role,
+        z_min: 0.0,
+        z_max: 2.0,
+        thickness: 2.0,
+        pose: Default::default(),
+        process_configurable: false,
+        preset_configurable: false,
+        thickness_configurable: false,
+        editable_fields: Vec::new(),
+    }
 }
 
 #[test]

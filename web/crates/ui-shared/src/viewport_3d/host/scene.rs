@@ -47,10 +47,38 @@ pub(super) fn project_source(
                 if let Some(assembly) = scene.mechanical.as_ref() {
                     stack = &assembly.stack;
                 }
+                let descriptors = scene
+                    .mechanical
+                    .as_ref()
+                    .map(|assembly| assembly.part_descriptors.as_slice())
+                    .unwrap_or_default();
                 for body in &scene.result.bodies {
-                    bodies.push(body_entry(body, None));
+                    let descriptor = descriptors.iter().find(|d| d.id == body.id);
+                    let role = descriptor.map(|d| d.role).or_else(|| {
+                        scene
+                            .prepared
+                            .bodies
+                            .iter()
+                            .find(|b| b.body.id == body.id)
+                            .map(|b| b.body.effective_role())
+                    });
+                    let color = role.map(crate::viewport_3d::assembly_projection::body_role_color);
+                    bodies.push(body_entry(body, color));
                     if !layers.iter().any(|(id, _)| id == &body.id) {
-                        layers.push((body.id.clone(), body.name.clone()));
+                        let label = descriptor
+                            .map(|d| d.label.clone())
+                            .filter(|l| !l.is_empty())
+                            .unwrap_or_else(|| {
+                                if !body.name.is_empty() {
+                                    body.name.clone()
+                                } else {
+                                    role.map_or_else(
+                                        || body.id.clone(),
+                                        |r| r.default_label().to_owned(),
+                                    )
+                                }
+                            });
+                        layers.push((body.id.clone(), label));
                     }
                 }
                 if let Some(preview) = preview {
