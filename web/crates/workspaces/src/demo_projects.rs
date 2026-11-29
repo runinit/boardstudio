@@ -356,6 +356,7 @@ fn split42(name: &str) -> ProjectDoc {
         })
         .expect("replace");
     doc.keymap = Some(default_split42_keymap(&doc, &transforms));
+    doc.keycaps = Some(boardstudio_model::model::KeycapConfiguration::default());
     doc.revision = 0;
     doc
 }

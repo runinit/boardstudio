@@ -25,7 +25,7 @@ fn explode_offset(index: i32) -> f32 {
     if index <= 0 {
         0.0
     } else {
-        -(index as f32) * 2.4
+        -(index as f32) * 12.0
     }
 }
 
@@ -60,7 +60,7 @@ mod tests {
             assert!(exploded > assembled);
             assert!(exploded > 0.0);
         }
-        for (offset, expected) in offsets.iter().zip([0.0, -2.4, -4.8, -7.2, -9.6, -12.0]) {
+        for (offset, expected) in offsets.iter().zip([0.0, -12.0, -24.0, -36.0, -48.0, -60.0]) {
             assert!((offset - expected).abs() < 1e-5);
         }
         assert_eq!(explode_offset(-1), 0.0);
