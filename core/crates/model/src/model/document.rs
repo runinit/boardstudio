@@ -71,6 +71,13 @@ pub struct ProjectDoc {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub board_outlines: Vec<BoardOutline>,
+    /// Authored PCB flex slots in board coordinates, keyed by board ID.
+    #[serde(
+        rename = "flexSlots",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub flex_slots: BTreeMap<String, Vec<FlexSlotSpec>>,
     pub boards: Vec<Board>,
     pub materials: Vec<Material>,
     pub assets: Vec<Asset>,
@@ -114,6 +121,7 @@ impl Clone for ProjectDoc {
             nets: self.nets.clone(),
             outline: self.outline.clone(),
             board_outlines: self.board_outlines.clone(),
+            flex_slots: self.flex_slots.clone(),
             boards: self.boards.clone(),
             materials: self.materials.clone(),
             assets: self.assets.clone(),
@@ -160,6 +168,7 @@ impl ProjectDoc {
             nets: vec![],
             outline: vec![],
             board_outlines: vec![],
+            flex_slots: BTreeMap::new(),
             boards: vec![],
             materials: vec![],
             assets: vec![],

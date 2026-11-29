@@ -887,3 +887,298 @@ fn authored_small_rounded_rectangle_exports_arcs_even_with_one_chord_per_corner(
     assert_eq!(content.matches("(gr_line ").count(), 4);
     assert!(content.contains("(mid 13.956066 -13.956066)"));
 }
+
+#[test]
+fn rotated_and_mirrored_gasket_tabs_and_flex_slot_round_trip() {
+    use crate::geometry2d::{distance, point_segment_distance, ring_distance};
+    use boardstudio_core_kernel::geometry::{
+        board_contours, outlines, resolve_board_outline, valid_polygon,
+    };
+    use boardstudio_core_kicad_source::{mechanical_extract, preview};
+
+    let mut document = generated_document();
+    let point = |x, y| Vec2 { x, y };
+    let mut body = asymmetric_definition();
+    body.courtyard =
+        crate::geometry2d::rect_corners(point(-35.0, -35.0), point(35.0, 35.0)).to_vec();
+    for (index, part) in document.parts.iter_mut().enumerate() {
+        part.definition_id = body.id.clone();
+        part.pose.at = point(index as f64 * 100.0, 0.0);
+        let id = format!("half-{index}");
+        document.layouts.push(Layout {
+            id: id.clone(),
+            name: id.clone(),
+            board_id: "board".into(),
+            matrix_ids: vec![],
+            part_ids: vec![part.id.clone()],
+            mirror_link: (index == 1).then(|| LayoutMirrorLink {
+                source_id: "half-0".into(),
+                axis_x: 50.0,
+                split_gap: None,
+                spacing: None,
+                correspondences: vec![],
+                exceptions: vec![],
+            }),
+        });
+        document.boards[0].outline_ids.push(id.clone());
+        document.outline.push(OutlineFeature::PartEnvelope {
+            id,
+            part_ids: vec![part.id.clone()],
+            margin: 0.0,
+            operation: Operation::Add,
+            connections: vec![],
+            settings: OutlineSettings {
+                corners: CornerStyle::Sharp,
+                ..Default::default()
+            },
+        });
+    }
+    document.definitions = vec![body];
+    let (cache, _, _) = outlines(&document, None, &[]);
+    let untabbed = resolve_board_outline(&document, &cache, "board").unwrap();
+    assert_eq!(untabbed.board_contours.len(), 2);
+
+    let definition = boardstudio_core_kernel::generators::catalogue()
+        .unwrap()
+        .into_iter()
+        .find(|definition| {
+            definition
+                .generator
+                .as_ref()
+                .is_some_and(|g| g.source == "boardstudio/gasket_tab")
+        })
+        .unwrap();
+    for (index, (id, at, rotation, side, profile)) in [
+        (
+            "double",
+            point(-35.0, 0.0),
+            90.0,
+            Side::Front,
+            "double-wing",
+        ),
+        (
+            "simple",
+            point(100.0, 35.0),
+            0.0,
+            Side::Back,
+            "simple-rounded",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let face = if side == Side::Back { "B" } else { "F" };
+        document.parts.push(Part {
+            id: id.into(),
+            definition_id: definition.id.clone(),
+            reference: format!("TAB{index}"),
+            pose: Pose2 { at, rotation },
+            side,
+            generator_parameters: Some(BTreeMap::from([
+                ("profile".into(), profile.into()),
+                ("side".into(), face.into()),
+            ])),
+            ..document.parts[index].clone()
+        });
+        document.boards[0].part_ids.push(id.into());
+        if let OutlineFeature::PartEnvelope { part_ids, .. } = &mut document.outline[index] {
+            part_ids.push(id.into());
+        }
+    }
+    document.definitions.push(definition);
+    document.flex_slots.insert(
+        "board".into(),
+        vec![FlexSlotSpec {
+            id: "flex".into(),
+            start: point(-8.0, -10.0),
+            end: point(3.0, -7.0),
+            width_mm: 0.762,
+            end_radius_mm: 0.381,
+        }],
+    );
+
+    let (cache, contours, findings) = outlines(&document, None, &[]);
+    assert!(findings.is_empty(), "{findings:?}");
+    let resolved = resolve_board_outline(&document, &cache, "board").unwrap();
+    assert_eq!(resolved.base_board_contours, untabbed.board_contours);
+    assert_eq!(resolved.board_contours, contours);
+    assert_eq!(board_contours(&document, &cache).0[0].contours, contours);
+    let [double, simple] = resolved.resolved_mounting_tabs.as_slice() else {
+        panic!("expected exactly two resolved tabs");
+    };
+    assert_ne!(double.region_id, simple.region_id);
+    assert!(distance(double.outward_normal, point(-1.0, 0.0)) < 1e-12);
+    assert_eq!(simple.outward_normal, point(0.0, 1.0));
+    assert_eq!(double.contact_pads.len(), 2);
+    assert_eq!(simple.contact_pads[0].points[0], point(105.0, 36.0));
+    assert_eq!(double.tab_id, "double:tab-0");
+    assert_eq!(simple.tab_id, "simple:tab-0");
+
+    let mut edited = document.clone();
+    edited.parts[2].pose = Pose2 {
+        at: point(0.0, 35.0),
+        rotation: 0.0,
+    };
+    edited.parts[3].side = Side::Front;
+    let (cache, _, _) = outlines(&edited, None, &[]);
+    let edited = resolve_board_outline(&edited, &cache, "board").unwrap();
+    assert_eq!(edited.base_board_contours, resolved.base_board_contours);
+    for (before, after) in resolved
+        .resolved_mounting_tabs
+        .iter()
+        .zip(edited.resolved_mounting_tabs)
+    {
+        assert_eq!(before.tab_id, after.tab_id);
+        assert_eq!(before.region_id, after.region_id);
+        assert_ne!(before.contact_pads, after.contact_pads);
+    }
+
+    for (part_pose, slot_end, diagnostic) in [
+        (Some(point(-50.0, 0.0)), None, "double:tab-0"),
+        (None, Some(point(37.0, -7.0)), "Flex slot flex"),
+    ] {
+        let mut invalid = document.clone();
+        if let Some(at) = part_pose {
+            invalid.parts[2].pose.at = at;
+        }
+        if let Some(end) = slot_end {
+            invalid.flex_slots.get_mut("board").unwrap()[0].end = end;
+        }
+        let (cache, fallback, findings) = outlines(&invalid, None, &[]);
+        assert_eq!(fallback, untabbed.board_contours);
+        assert!(findings.iter().any(|finding| {
+            finding.severity == Severity::Error && finding.message.contains(diagnostic)
+        }));
+        assert!(resolve_board_outline(&invalid, &cache, "board").is_err());
+    }
+
+    let artifact = export(PrepareExportRequest {
+        snapshot_token: "tab-round-trip".into(),
+        expected_revision: document.revision,
+        document,
+        target: ExportTarget::Board {
+            board_id: "board".into(),
+        },
+        contours: contours.clone(),
+        model_paths: BTreeMap::new(),
+    })
+    .unwrap();
+    let parsed = preview::parse_board(&artifact.files[0].content).unwrap();
+    let footprints: Vec<_> = sexpr::children(parsed.root(), "footprint")
+        .filter(|fp| sexpr::atom_at(fp, 1) == Some("BoardStudio:GasketTab"))
+        .collect();
+    assert_eq!(footprints.len(), 2);
+    assert_eq!(sexpr::field(footprints[1], "layer"), Some("B.Cu"));
+    for footprint in footprints {
+        let layers: BTreeSet<_> = sexpr::items(footprint)
+            .into_iter()
+            .flatten()
+            .filter_map(|node| sexpr::field(node, "layer"))
+            .collect();
+        assert!(layers.contains("F.Fab") && layers.contains("B.Fab"));
+        assert!(!layers.contains("Edge.Cuts"));
+    }
+    assert_eq!(
+        sexpr::children(parsed.root(), "zone")
+            .filter(|zone| sexpr::child(zone, "keepout").is_some())
+            .count(),
+        4
+    );
+
+    let (source, _) = mechanical_extract::extract_board_source(&parsed, Vec2::default()).unwrap();
+    assert_eq!(
+        source
+            .contours
+            .iter()
+            .filter(|ring| ring.outer_id.is_none())
+            .count(),
+        2
+    );
+    assert_eq!(
+        source
+            .contours
+            .iter()
+            .filter(|ring| ring.outer_id.is_some())
+            .count(),
+        1
+    );
+    let mut radii = Vec::new();
+    let mut edges = BTreeSet::new();
+    for ring in &source.contours {
+        let endpoints: Vec<_> = ring
+            .primitives
+            .iter()
+            .map(|primitive| {
+                let (start, end) = match primitive.geometry {
+                    MechanicalShape::Line { start, end, .. } => (start, end),
+                    MechanicalShape::Arc { start, end, .. } => {
+                        radii.push(primitive.curve_support.unwrap().radius_mm);
+                        (start, end)
+                    }
+                    _ => panic!("expected native KiCad lines and arcs"),
+                };
+                assert!(distance(start, end) > 0.001);
+                let mut edge = [xy(start).unwrap(), xy(end).unwrap()];
+                edge.sort();
+                assert!(edges.insert(edge));
+                (start, end)
+            })
+            .collect();
+        for (current, next) in endpoints.iter().zip(endpoints.iter().cycle().skip(1)) {
+            assert!(distance(current.1, next.0) <= 0.001);
+        }
+    }
+    radii.sort_by(f64::total_cmp);
+    let expected = [0.381, 0.381, 0.5, 0.5, 1.2, 1.2, 1.5, 1.5];
+    assert_eq!(radii.len(), expected.len(), "{radii:?}");
+    for (radius, expected) in radii.into_iter().zip(expected) {
+        assert!((radius - expected).abs() <= 0.001, "{radius} vs {expected}");
+    }
+
+    let (imported, _) = preview::board_parsed(&parsed, 0).unwrap();
+    // The preview reports unfilled zones, including C1's rule areas.
+    assert!(
+        imported
+            .diagnostics
+            .iter()
+            .all(|message| message.starts_with("Zone has no saved fill")),
+        "{:?}",
+        imported.diagnostics
+    );
+    assert_eq!(imported.contours.len(), contours.len());
+    assert!(
+        imported
+            .contours
+            .iter()
+            .all(|ring| valid_polygon(&ring.points))
+    );
+    for (index, ring) in imported.contours.iter().enumerate() {
+        for other in &imported.contours[index + 1..] {
+            assert!(ring_distance(&ring.points, &other.points) > 0.001);
+        }
+    }
+    for expected in &contours {
+        let gap = imported
+            .contours
+            .iter()
+            .filter(|actual| actual.hole == expected.hole)
+            .map(|actual| {
+                expected
+                    .points
+                    .iter()
+                    .map(|&point| {
+                        actual
+                            .points
+                            .iter()
+                            .zip(actual.points.iter().cycle().skip(1))
+                            .map(|(&a, &b)| point_segment_distance(point, a, b))
+                            .fold(f64::INFINITY, f64::min)
+                    })
+                    .fold(0.0, f64::max)
+            })
+            .fold(f64::INFINITY, f64::min);
+        // The exact Edge.Cuts support and 0.001 mm joints are checked above.
+        // Preview approximates the imported arcs with up to 0.0005 mm sagitta.
+        assert!(gap <= 0.0015, "Imported ring deviates by {gap} mm");
+    }
+}

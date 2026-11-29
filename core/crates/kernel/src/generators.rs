@@ -17,7 +17,42 @@ use boardstudio_footprints::types::{GeneratorRef, PartRef};
 use boardstudio_footprints::{GeneratorError, bundled};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::model::{Finding, Part, PartDefinition, PartModel, ProjectDoc, Scope, Severity};
+use crate::model::{
+    Finding, MountingTabInterface, Part, PartDefinition, PartModel, ProjectDoc, Scope, Severity,
+};
+
+const GASKET_TAB_SOURCE: &str = "boardstudio/gasket_tab";
+
+pub(crate) fn is_gasket_tab(definition: &PartDefinition) -> bool {
+    definition
+        .generator
+        .as_ref()
+        .is_some_and(|generator| generator.source == GASKET_TAB_SOURCE)
+}
+
+/// Resolve the same definition and instance parameters used for KiCad rendering.
+pub(crate) fn mounting_tabs(
+    part: &Part,
+    definition: &PartDefinition,
+) -> Result<Vec<MountingTabInterface>, String> {
+    let Some(generator) = definition
+        .generator
+        .as_ref()
+        .filter(|_| is_gasket_tab(definition))
+    else {
+        return Ok(definition.mounting_tabs.clone());
+    };
+    let mut parameters = generator.parameters.clone();
+    if let Some(overrides) = &part.generator_parameters {
+        parameters.extend(overrides.clone());
+    }
+    let tabs =
+        boardstudio_footprints::registry::mounting_tab_interfaces(&generator.source, &parameters);
+    if tabs.is_empty() {
+        return Err(format!("{}: invalid gasket tab parameters", part.reference));
+    }
+    Ok(tabs)
+}
 
 /// Move a value between this crate's document types and the footprints crate's
 /// wire types, which share their serialized form.
@@ -72,6 +107,16 @@ pub fn normalize_definition(mut definition: PartDefinition) -> Result<PartDefini
     definition.envelope_source = Some(convert(&normalized.envelope_source)?);
     definition.terminals = normalized.terminals;
     definition.envelope_notice = normalized.envelope_notice;
+    if let Some(generator) = definition
+        .generator
+        .as_ref()
+        .filter(|_| is_gasket_tab(&definition))
+    {
+        definition.mounting_tabs = boardstudio_footprints::registry::mounting_tab_interfaces(
+            &generator.source,
+            &generator.parameters,
+        );
+    }
     Ok(definition)
 }
 
