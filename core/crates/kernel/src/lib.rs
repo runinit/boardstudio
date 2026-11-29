@@ -7,6 +7,7 @@ pub mod case;
 pub mod constraints;
 pub mod generators;
 pub mod geometry;
+pub use geometry::fallback_case_contours;
 pub mod geometry2d;
 pub mod hardware;
 pub mod hash;

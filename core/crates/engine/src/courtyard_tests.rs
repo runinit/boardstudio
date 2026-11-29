@@ -63,6 +63,49 @@ fn document(properties: serde_json::Value) -> ProjectDoc {
 }
 
 #[test]
+fn board_without_routing_or_outline_is_case_ready_if_enabled_and_populated() {
+    let mut doc = document(json!({}));
+    doc.outline.clear();
+    doc.boards[0].outline_ids.clear();
+    let mut empty = doc.boards[0].clone();
+    empty.id = "empty".into();
+    empty.part_ids.clear();
+    doc.boards.push(empty);
+
+    for disabled in [false, true] {
+        doc.mechanical_disabled = disabled;
+        let scene = CoreEngine::new().open(doc.clone()).unwrap().scene;
+        assert!(!scene.readiness.pcb);
+        assert_eq!(scene.readiness.case_ready, !disabled);
+        let populated = &scene.board_readiness[0];
+        assert_eq!(populated.board_id, "pcb");
+        assert!(!populated.outline);
+        assert!(!populated.pcb);
+        assert_eq!(populated.case_ready, !disabled);
+        let empty = &scene.board_readiness[1];
+        assert_eq!(empty.board_id, "empty");
+        assert!(!empty.case_ready);
+    }
+
+    doc.mechanical_disabled = false;
+    doc.definitions[0].hardware_profile = Some(
+        from_value(json!({
+            "source": {"repository": "fixture", "revision": "1", "path": "part", "license": "MIT"},
+            "gates": [{"output": "mechanical", "code": "mount", "message": "Mount geometry missing"}]
+        }))
+        .unwrap(),
+    );
+    let scene = CoreEngine::new().open(doc).unwrap().scene;
+    assert!(scene.findings.iter().any(|finding| {
+        finding.scope == Scope::Case
+            && finding.severity == Severity::Error
+            && finding.target_ids == ["u1"]
+    }));
+    assert!(!scene.board_readiness[0].case_ready);
+    assert!(!scene.readiness.case_ready);
+}
+
+#[test]
 fn validation_outline_and_markers_agree_on_an_inferred_courtyard() {
     let doc = document(json!({}));
     let local = bounds(&doc.definitions[0].effective_courtyard(None).points);

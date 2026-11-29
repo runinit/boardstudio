@@ -5,6 +5,7 @@ use super::scene_reuse::{
     replacement_keeps_scene, settled_outline_changes,
 };
 use super::*;
+use boardstudio_model::case_readiness::case_outline_available;
 
 #[cfg(test)]
 #[path = "scene_reuse/tests.rs"]
@@ -1028,7 +1029,7 @@ impl CoreEngine {
         }
         let (readiness, board_readiness) =
             compute_readiness(doc, contours, &board_contours, &findings);
-        Ok(SceneDelta {
+        let mut scene = SceneDelta {
             module_scenes,
             revision: doc.revision,
             transaction_id: transaction.into(),
@@ -1054,7 +1055,9 @@ impl CoreEngine {
             finding_markers,
             findings,
             readiness,
-        })
+        };
+        compute_case_readiness(doc, &mut scene);
+        Ok(scene)
     }
 
     // The golden boundary fixtures pin the JSON reply variants, IDs and error revisions.
@@ -1281,46 +1284,62 @@ fn compute_readiness(
                         && relevant(finding)
                 });
             let pcb = valid_layout && outline && !invalid_pcb;
-            let bodies: Vec<_> = doc
-                .case_bodies
-                .iter()
-                .filter(|body| body.board_id == board.board_id)
-                .collect();
-            let invalid_case = findings.iter().any(|finding| {
-                matches!(finding.severity, Severity::Error)
-                    && matches!(finding.scope, Scope::Case)
-                    && (finding.target_ids.is_empty()
-                        || finding.target_ids.contains(&board.board_id)
-                        || bodies
-                            .iter()
-                            .any(|body| finding.target_ids.contains(&body.id)))
-            });
             Some(BoardReadiness {
                 board_id: board.board_id.clone(),
                 outline,
                 pcb,
-                case_ready: pcb && !bodies.is_empty() && !invalid_case,
+                case_ready: false,
             })
         })
         .collect();
-    let case_ready = !doc.case_bodies.is_empty()
-        && doc.case_bodies.iter().all(|body| {
-            board_readiness
-                .iter()
-                .any(|board: &BoardReadiness| board.board_id == body.board_id && board.pcb)
-        })
-        && !findings
-            .iter()
-            .any(|f| matches!(f.scope, Scope::Case) && matches!(f.severity, Severity::Error));
     (
         Readiness {
             layout,
             outline,
             pcb,
-            case_ready,
+            case_ready: false,
         },
         board_readiness,
     )
+}
+
+fn compute_case_readiness(doc: &ProjectDoc, scene: &mut SceneDelta) {
+    let case_error =
+        |finding: &Finding| finding.scope == Scope::Case && finding.severity == Severity::Error;
+    for index in 0..scene.board_readiness.len() {
+        let board_id = &scene.board_readiness[index].board_id;
+        let owner = doc.boards.iter().find(|board| &board.id == board_id);
+        let bodies = || {
+            doc.case_bodies
+                .iter()
+                .filter(|body| &body.board_id == board_id)
+        };
+        let case_ready = case_outline_available(doc, scene, board_id)
+            && (!doc.mechanical_disabled || bodies().next().is_some())
+            && !scene.findings.iter().any(|finding| {
+                case_error(finding)
+                    && (finding.target_ids.is_empty()
+                        || finding.target_ids.iter().any(|id| {
+                            id == board_id
+                                || owner.is_some_and(|board| board.part_ids.contains(id))
+                                || bodies().any(|body| &body.id == id)
+                                || doc.modules.iter().any(|module| {
+                                    &module.host_board_id == board_id && &module.id == id
+                                })
+                        }))
+            });
+        scene.board_readiness[index].case_ready = case_ready;
+    }
+    scene.readiness.case_ready = if doc.case_bodies.is_empty() {
+        scene.board_readiness.iter().any(|board| board.case_ready)
+    } else {
+        doc.case_bodies.iter().all(|body| {
+            scene
+                .board_readiness
+                .iter()
+                .any(|board| board.board_id == body.board_id && board.case_ready)
+        })
+    } && !scene.findings.iter().any(case_error);
 }
 
 fn settle_layout_dependents(

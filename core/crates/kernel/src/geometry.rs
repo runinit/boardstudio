@@ -13,8 +13,8 @@ use i_overlay::mesh::float::{
 };
 use std::collections::BTreeMap;
 #[path = "outline.rs"]
-mod automatic;
-pub use automatic::EnvelopeCache;
+pub(crate) mod automatic;
+pub use automatic::{EnvelopeCache, fallback_case_contours};
 #[path = "outline_cleanup.rs"]
 mod cleanup;
 
@@ -287,7 +287,7 @@ fn feature_geometry_with_reuse(
             if axes.is_empty() {
                 return automatic::envelope(
                     doc,
-                    feature.id(),
+                    Some(feature.id()),
                     part_ids,
                     *margin,
                     settings,
@@ -347,7 +347,7 @@ fn feature_geometry_with_reuse(
                     .unwrap_or_default();
                 let half = automatic::envelope(
                     doc,
-                    feature.id(),
+                    Some(feature.id()),
                     ids,
                     *margin,
                     settings,

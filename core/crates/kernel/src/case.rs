@@ -2,6 +2,7 @@
 //!
 //! Coordinates are quantized to the native i_overlay grid at 1000 units/mm.
 
+use crate::geometry::automatic::fillet_case_ring;
 use crate::geometry2d::polygon_path;
 use crate::model::{
     CaseAssemblyIR, CaseBody, CaseIR, CaseKind, Contour, PreparedCaseAssemblyIR, PreparedCaseIR,
@@ -113,16 +114,28 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
                 format!("Case body '{}' is missing its wall thickness", ir.body.id)
             })?;
             cavities = offset_single(&outer, -wall, &ir.body.id)?;
+            if let Some(radius) = ir.body.cavity_corner_radius
+                && !cavities.is_empty()
+                && let Some((_, rounded)) = fillet_profile(&outer, &cavities, &outer, radius, false)
+            {
+                cavities = rounded;
+            }
             if let Some(gasket) = &ir.body.gasket {
                 let groove_outer = offset_single(&outer, -gasket.inset, &ir.body.id)?;
                 let groove_inner =
                     offset_single(&outer, -(gasket.inset + gasket.width), &ir.body.id)?;
-                for groove in groove_outer {
-                    let holes = groove_inner
+                for mut groove in groove_outer {
+                    let mut holes: Vec<_> = groove_inner
                         .iter()
                         .filter(|inner| inner.iter().all(|&point| polygon_contains(&groove, point)))
                         .cloned()
                         .collect();
+                    if let Some(radius) = ir.body.cavity_corner_radius
+                        && gasket.width > 2.0 * radius
+                        && let Some(rounded) = fillet_profile(&groove, &holes, &outer, radius, true)
+                    {
+                        (groove, holes) = rounded;
+                    }
                     gaskets.push(PreparedGasketRegion {
                         outer: groove,
                         holes,
@@ -251,6 +264,42 @@ fn clean_unoffset_contours(
 
 type ProfileRegion = (Vec<Vec2>, Vec<Vec<Vec2>>);
 
+fn fillet_profile(
+    exterior: &[Vec2],
+    cuts: &[Vec<Vec2>],
+    owner: &[Vec2],
+    radius: f64,
+    round_exterior: bool,
+) -> Option<ProfileRegion> {
+    let exterior = polygon_path(exterior);
+    let cuts: Vec<_> = cuts.iter().map(|cut| polygon_path(cut)).collect();
+    let owner = round_exterior.then(|| polygon_path(owner));
+    // The edge clamp handles neighboring corners. Close, nonadjacent edges
+    // can still cross, so reduce the radius until the entire profile fits.
+    for attempt in 0..8 {
+        let radius = radius * 0.5_f64.powi(attempt);
+        let outer = if round_exterior {
+            fillet_case_ring(&exterior, radius)
+        } else {
+            exterior.clone()
+        };
+        let holes: Vec<_> = cuts
+            .iter()
+            .map(|cut| fillet_case_ring(cut, radius))
+            .collect();
+        if normalize_case_profile_region(&outer, &holes).is_ok()
+            && owner.as_ref().is_none_or(|owner| {
+                support_polygon_outside_area_below_owner_cutoff(&outer, owner) == Ok(true)
+            })
+        {
+            let points =
+                |path: Vec<[f64; 2]>| path.into_iter().map(|[x, y]| Vec2 { x, y }).collect();
+            return Some((points(outer), holes.into_iter().map(points).collect()));
+        }
+    }
+    None
+}
+
 fn group_contours(
     contours: Vec<(Vec<Vec2>, bool)>,
     id: &str,
@@ -356,6 +405,13 @@ fn validate_body(ir: &CaseIR) -> Result<(), String> {
 /// Validates authored body details independently of the source contours.
 pub fn validate_features_and_openings(body: &CaseBody) -> Result<(), String> {
     let id = &body.id;
+    if let Some(radius) = body.cavity_corner_radius
+        && !(radius.is_finite() && radius > 0.0)
+    {
+        return Err(format!(
+            "Case body '{id}' cavity corner radius must be finite and positive"
+        ));
+    }
     let mut feature_ids = std::collections::HashSet::new();
     for feature in body.features.iter().flatten() {
         use crate::model::CaseFeature;
@@ -832,6 +888,74 @@ mod tests {
         assert!((area(&gasket.outer) - 39.6 * 29.6).abs() < 0.1);
         assert_eq!(gasket.holes.len(), 1);
         assert!((area(&gasket.holes[0]) - 38.8 * 28.8).abs() < 0.1);
+    }
+
+    #[test]
+    fn rounds_tray_corners_and_wide_grooves_within_their_profiles() {
+        let mut body = input(CaseKind::Tray, vec![rectangle(0.0, 0.0, 40.0, 30.0, false)]);
+        body.body.wall_thickness = Some(6.0);
+        body.body.gasket = Some(Gasket {
+            inset: 0.5,
+            width: 4.0,
+            depth: 1.0,
+        });
+        let sharp = prepare_body(&body).unwrap();
+        body.body.cavity_corner_radius = Some(1.5);
+        let rounded = prepare_body(&body).unwrap();
+        let region = &rounded.regions[0];
+        let cavity = &region.cavities[0];
+        assert_eq!(region.outer, sharp.regions[0].outer);
+        normalize_case_profile_region(&polygon_path(&region.outer), &[polygon_path(cavity)])
+            .unwrap();
+        let corner = 7.5;
+        let mut chords = 0;
+        for (a, b) in cavity.iter().zip(cavity.iter().cycle().skip(1)) {
+            if [a, b]
+                .iter()
+                .all(|p| p.x <= corner + 1e-9 && p.y <= corner + 1e-9)
+            {
+                let midpoint_x = (a.x + b.x) / 2.0;
+                let midpoint_y = (a.y + b.y) / 2.0;
+                let sagitta = 1.5 - (midpoint_x - corner).hypot(midpoint_y - corner);
+                assert!((0.0..=0.005).contains(&sagitta), "{sagitta}");
+                chords += 1;
+            }
+        }
+        assert!(chords > 1);
+        let gasket = &region.gaskets[0];
+        normalize_case_profile_region(
+            &polygon_path(&gasket.outer),
+            &[polygon_path(&gasket.holes[0])],
+        )
+        .unwrap();
+        let corner_area = 1.5_f64.powi(2) * (1.0 - PI / 4.0);
+        let sharp_region = &sharp.regions[0];
+        let sharp_gasket = &sharp_region.gaskets[0];
+        for (rounded, sharp) in [
+            (cavity, &sharp_region.cavities[0]),
+            (&gasket.outer, &sharp_gasket.outer),
+            (&gasket.holes[0], &sharp_gasket.holes[0]),
+        ] {
+            assert!(rounded.len() > sharp.len());
+            assert!((area(sharp) - area(rounded) - 4.0 * corner_area).abs() < 0.04);
+        }
+        // The groove stays sharp when its width is at most twice the radius.
+        body.body.gasket.as_mut().unwrap().width = 3.0;
+        let narrow = prepare_body(&body).unwrap();
+        assert_eq!(narrow.regions[0].gaskets[0].outer.len(), 4);
+        assert_eq!(narrow.regions[0].gaskets[0].holes[0].len(), 4);
+    }
+
+    #[test]
+    fn rejects_nonpositive_or_nonfinite_cavity_radius() {
+        let mut body = input(CaseKind::Tray, vec![rectangle(0.0, 0.0, 40.0, 30.0, false)]);
+        for radius in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            body.body.cavity_corner_radius = Some(radius);
+            assert!(
+                validate_features_and_openings(&body.body).is_err(),
+                "{radius}"
+            );
+        }
     }
 
     #[test]

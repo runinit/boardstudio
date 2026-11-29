@@ -6,7 +6,7 @@ use super::{
 use crate::model::{
     CornerStyle, CourtyardSource, OutlineSettings, PartKind, Pose2, ProjectDoc, Vec2,
 };
-use boardstudio_contracts::{path_contains, path_signed_area};
+use boardstudio_contracts::{Contour, path_contains, path_signed_area};
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
     i_float::{
@@ -362,9 +362,34 @@ fn expand_envelope(path: &Path, margin: f64) -> Result<Shapes, String> {
     .map_err(|_| "Outline offset is outside supported coordinate range".into())
 }
 
+/// Derive a temporary Case perimeter from one board's physical components.
+pub fn fallback_case_contours(doc: &ProjectDoc, board_id: &str) -> Result<Vec<Contour>, String> {
+    let board = doc
+        .boards
+        .iter()
+        .find(|board| board.id == board_id)
+        .ok_or_else(|| format!("Unknown board {board_id}"))?;
+    let settings = OutlineSettings {
+        corners: CornerStyle::Fillet,
+        size: 2.0,
+        bridge_width: 6.0,
+        ..Default::default()
+    };
+    let FeatureShape { shapes, .. } =
+        envelope(doc, None, &board.part_ids, 4.0, &settings, &[], None)?;
+    let shapes = match finish(shapes.clone(), &settings) {
+        Ok((finished, _, _)) => finished,
+        Err(_) => {
+            validate_finished_shapes(&shapes)?;
+            shapes
+        }
+    };
+    Ok(crate::geometry2d::shapes_ref_to_contours(&shapes))
+}
+
 pub(super) fn envelope(
     doc: &ProjectDoc,
-    feature_id: &str,
+    feature_id: Option<&str>,
     ids: &[String],
     margin: f64,
     settings: &OutlineSettings,
@@ -394,15 +419,26 @@ pub(super) fn envelope(
                     .is_some_and(|definition| p.contributes_to_outline(definition))
         })
         .collect();
-    let boards: BTreeSet<_> = doc
-        .boards
-        .iter()
-        .filter(|b| selected.iter().any(|p| b.part_ids.contains(&p.id)))
-        .map(|b| &b.id)
-        .collect();
-    if boards.len() > 1 {
-        return Err("An automatic outline cannot bridge separate boards".into());
+    if selected.is_empty() && feature_id.is_none() {
+        return Ok(FeatureShape {
+            shapes: vec![],
+            notices: vec![],
+            bridges: vec![],
+            gaps: vec![],
+        });
     }
+    if feature_id.is_some() {
+        let boards: BTreeSet<_> = doc
+            .boards
+            .iter()
+            .filter(|b| selected.iter().any(|p| b.part_ids.contains(&p.id)))
+            .map(|b| &b.id)
+            .collect();
+        if boards.len() > 1 {
+            return Err("An automatic outline cannot bridge separate boards".into());
+        }
+    }
+    let feature = feature_id.unwrap_or("case-fallback");
     // Every union chooses its coordinate transform from its own operands.
     // Resume with the exact accumulator before the first moved envelope.
     let prefix_len = reuse
@@ -515,7 +551,10 @@ pub(super) fn envelope(
         if path_signed_area(&path) < 0.0 {
             path.reverse();
         }
-        let m = p.outline.as_ref().and_then(|o| o.margin).unwrap_or(margin);
+        let m = feature_id
+            .and(p.outline.as_ref())
+            .and_then(|o| o.margin)
+            .unwrap_or(margin);
         if !m.is_finite() || m < 0.0 {
             return Err("Component margin must be nonnegative".into());
         }
@@ -602,7 +641,7 @@ pub(super) fn envelope(
         if let Some(path) = corridors.first().and_then(|shape| shape.first()) {
             bridges.push(cleanup::bridge_metadata(
                 doc,
-                feature_id,
+                feature,
                 Some(&connection.id),
                 connection.width,
                 path,
@@ -618,22 +657,31 @@ pub(super) fn envelope(
             settings.bridge_width
         };
         let (web, ends) = bridge(&shapes, width);
+        let bridged = clipper.overlay(&shapes, &web, OverlayRule::Union, FillRule::NonZero);
+        // Case preparation accepts separate regions when the default web
+        // fails to join the islands or would introduce an invalid ring.
+        if feature_id.is_none()
+            && (bridged.is_empty()
+                || bridged.len() >= shapes.len()
+                || validate_finished_shapes(&bridged).is_err())
+        {
+            break;
+        }
+        if bridged.len() >= shapes.len() {
+            return Err(
+                "Unable to connect outline groups; adjust bridge width or placement".into(),
+            );
+        }
         bridges.push(cleanup::bridge_metadata(
             doc,
-            feature_id,
+            feature,
             None,
             width,
             &web,
             &ends.map(|p| Vec2 { x: p[0], y: p[1] }),
             &envelopes,
         ));
-        let count = shapes.len();
-        shapes = clipper.overlay(&shapes, &web, OverlayRule::Union, FillRule::NonZero);
-        if shapes.len() >= count {
-            return Err(
-                "Unable to connect outline groups; adjust bridge width or placement".into(),
-            );
-        }
+        shapes = bridged;
     }
     // Only automatic voids are filled; later authored differences remain holes.
     for shape in &mut shapes {
@@ -662,7 +710,7 @@ pub(super) fn envelope(
             }
             bridges.push(cleanup::bridge_metadata(
                 doc,
-                feature_id,
+                feature,
                 None,
                 width,
                 &web,
@@ -672,7 +720,7 @@ pub(super) fn envelope(
             shapes = widened;
         }
     }
-    let gaps = cleanup::repair(doc, feature_id, &mut shapes, &repair, &envelopes)?;
+    let gaps = cleanup::repair(doc, feature, &mut shapes, &repair, &envelopes)?;
     Ok(FeatureShape {
         shapes,
         notices,
@@ -717,64 +765,17 @@ pub(super) fn finish(
     for shape in shapes {
         let mut finished = vec![];
         for path in shape {
-            let mut out = vec![];
-            for i in 0..path.len() {
-                let p = path[i];
-                let a = sub(path[(i + path.len() - 1) % path.len()], p);
-                let b = sub(path[(i + 1) % path.len()], p);
-                let la = length(a);
-                let lb = length(b);
-                let u = [a[0] / la, a[1] / la];
-                let v = [b[0] / lb, b[1] / lb];
-                let theta = (u[0] * v[0] + u[1] * v[1]).clamp(-1.0, 1.0).acos();
-                if (std::f64::consts::PI - theta).abs() < 1e-6 {
-                    out.push(p);
-                    continue;
-                }
-                let requested = if settings.corners == CornerStyle::Fillet {
-                    settings.size / (theta / 2.0).tan()
-                } else {
-                    settings.size
-                };
-                let tangent = requested.min(la * 0.45).min(lb * 0.45);
-                if tangent + 0.001 < requested {
-                    let actual = if settings.corners == CornerStyle::Fillet {
-                        tangent * (theta / 2.0).tan()
-                    } else {
-                        tangent
-                    };
+            let mut out = finish_ring(
+                &path,
+                settings.corners,
+                settings.size,
+                MAX_CHORD_ERROR_MM,
+                MAX_ARC_SEGMENTS,
+                |actual, [x, y]| {
                     reduced = Some(reduced.map_or(actual, |old| old.min(actual)));
-                    locations.push(Vec2 { x: p[0], y: p[1] });
-                }
-                let start = [p[0] + u[0] * tangent, p[1] + u[1] * tangent];
-                let end = [p[0] + v[0] * tangent, p[1] + v[1] * tangent];
-                if settings.corners == CornerStyle::Chamfer {
-                    out.extend([start, end]);
-                    continue;
-                }
-                let r = tangent * (theta / 2.0).tan();
-                let bisector = [u[0] + v[0], u[1] + v[1]];
-                let l = length(bisector);
-                let center = [
-                    p[0] + bisector[0] / l * r / (theta / 2.0).sin(),
-                    p[1] + bisector[1] / l * r / (theta / 2.0).sin(),
-                ];
-                let a0 = (start[1] - center[1]).atan2(start[0] - center[0]);
-                let a1 = (end[1] - center[1]).atan2(end[0] - center[0]);
-                let mut sweep = a1 - a0;
-                while sweep > std::f64::consts::PI {
-                    sweep -= std::f64::consts::TAU;
-                }
-                while sweep < -std::f64::consts::PI {
-                    sweep += std::f64::consts::TAU;
-                }
-                let step = 2.0 * (1.0 - MAX_CHORD_ERROR_MM / r).clamp(-1.0, 1.0).acos();
-                let segments = ((sweep.abs() / step).ceil() as usize).clamp(1, MAX_ARC_SEGMENTS);
-                for j in 0..=segments {
-                    let angle = a0 + sweep * j as f64 / segments as f64;
-                    out.push([center[0] + r * angle.cos(), center[1] + r * angle.sin()]);
-                }
-            }
+                    locations.push(Vec2 { x, y });
+                },
+            );
             for p in &mut out {
                 p[0] = snap(p[0]);
                 p[1] = snap(p[1]);
@@ -783,14 +784,104 @@ pub(super) fn finish(
             if out.len() > 1 && out.first() == out.last() {
                 out.pop();
             }
-            if !simple(&out) {
-                return Err("Corner finishing creates invalid geometry; reduce its size".into());
-            }
             finished.push(out);
         }
         result.push(finished);
     }
-    for shape in &result {
+    validate_finished_shapes(&result)?;
+    Ok((result, reduced, locations))
+}
+
+fn finish_ring(
+    path: &[[f64; 2]],
+    corners: CornerStyle,
+    size: f64,
+    chord_error: f64,
+    max_segments: usize,
+    mut report_reduction: impl FnMut(f64, [f64; 2]),
+) -> Path {
+    let mut out = vec![];
+    for i in 0..path.len() {
+        let p = path[i];
+        let a = sub(path[(i + path.len() - 1) % path.len()], p);
+        let b = sub(path[(i + 1) % path.len()], p);
+        let la = length(a);
+        let lb = length(b);
+        let u = [a[0] / la, a[1] / la];
+        let v = [b[0] / lb, b[1] / lb];
+        let theta = (u[0] * v[0] + u[1] * v[1]).clamp(-1.0, 1.0).acos();
+        if (std::f64::consts::PI - theta).abs() < 1e-6 {
+            out.push(p);
+            continue;
+        }
+        let requested = if corners == CornerStyle::Fillet {
+            size / (theta / 2.0).tan()
+        } else {
+            size
+        };
+        let tangent = requested.min(la * 0.45).min(lb * 0.45);
+        if tangent + 0.001 < requested {
+            let actual = if corners == CornerStyle::Fillet {
+                tangent * (theta / 2.0).tan()
+            } else {
+                tangent
+            };
+            report_reduction(actual, p);
+        }
+        let start = [p[0] + u[0] * tangent, p[1] + u[1] * tangent];
+        let end = [p[0] + v[0] * tangent, p[1] + v[1] * tangent];
+        if corners == CornerStyle::Chamfer {
+            out.extend([start, end]);
+            continue;
+        }
+        let r = tangent * (theta / 2.0).tan();
+        let bisector = [u[0] + v[0], u[1] + v[1]];
+        let l = length(bisector);
+        let center = [
+            p[0] + bisector[0] / l * r / (theta / 2.0).sin(),
+            p[1] + bisector[1] / l * r / (theta / 2.0).sin(),
+        ];
+        let a0 = (start[1] - center[1]).atan2(start[0] - center[0]);
+        let a1 = (end[1] - center[1]).atan2(end[0] - center[0]);
+        let mut sweep = a1 - a0;
+        while sweep > std::f64::consts::PI {
+            sweep -= std::f64::consts::TAU;
+        }
+        while sweep < -std::f64::consts::PI {
+            sweep += std::f64::consts::TAU;
+        }
+        let step = 2.0 * (1.0 - chord_error / r).clamp(-1.0, 1.0).acos();
+        let segments = ((sweep.abs() / step).ceil() as usize).clamp(1, max_segments);
+        for j in 0..=segments {
+            let angle = a0 + sweep * j as f64 / segments as f64;
+            out.push([center[0] + r * angle.cos(), center[1] + r * angle.sin()]);
+        }
+    }
+    out
+}
+
+pub(crate) fn fillet_case_ring(path: &[[f64; 2]], radius: f64) -> Path {
+    const CASE_CHORD_ERROR_MM: f64 = 0.005;
+    let mut rounded = finish_ring(
+        path,
+        CornerStyle::Fillet,
+        radius,
+        CASE_CHORD_ERROR_MM,
+        usize::MAX,
+        |_, _| {},
+    );
+    rounded.dedup();
+    if rounded.len() > 1 && rounded.first() == rounded.last() {
+        rounded.pop();
+    }
+    rounded
+}
+
+fn validate_finished_shapes(shapes: &Shapes) -> Result<(), String> {
+    if shapes.iter().flatten().any(|path| !simple(path)) {
+        return Err("Corner finishing creates invalid geometry; reduce its size".into());
+    }
+    for shape in shapes {
         if shape
             .iter()
             .skip(1)
@@ -801,7 +892,7 @@ pub(super) fn finish(
             );
         }
     }
-    let rings: Vec<_> = result.iter().flatten().collect();
+    let rings: Vec<_> = shapes.iter().flatten().collect();
     let ring_bounds: Vec<[f64; 4]> = rings.iter().map(|ring| path_bounds(ring)).collect();
     for (i, a) in rings.iter().enumerate() {
         let ba = ring_bounds[i];
@@ -816,12 +907,111 @@ pub(super) fn finish(
             return Err("Corner finishing intersects another contour; reduce its size".into());
         }
     }
-    Ok((result, reduced, locations))
+    Ok(())
 }
 
 #[cfg(test)]
 mod validation_tests {
     use super::*;
+    use crate::model::{Board, ColumnLayout, Matrix, Part, Side};
+
+    #[test]
+    fn fallback_encloses_bare_matrix_mcu_and_splayed_islands() {
+        let switch_id = "generator:ceoloide/switch_mx";
+        let mcu_id = "generator:ceoloide/mcu_nice_nano";
+        let definitions: Vec<_> = crate::generators::catalogue()
+            .unwrap()
+            .into_iter()
+            .filter(|definition| [switch_id, mcu_id].contains(&definition.id.as_str()))
+            .collect();
+        for (rows, columns, with_mcu, split) in [
+            (3, 3, false, false),
+            (2, 2, true, false),
+            (2, 2, false, true),
+        ] {
+            let mut doc = ProjectDoc::empty("case", "Case");
+            doc.definitions.clone_from(&definitions);
+            doc.boards.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": "main", "name": "Main", "outlineIds": [], "partIds": [],
+                    "netIds": [], "thickness": 1.6
+                }))
+                .unwrap(),
+            );
+            assert!(fallback_case_contours(&doc, "main").unwrap().is_empty());
+            let mut matrix: Matrix = serde_json::from_value(serde_json::json!({
+                "id": "mx", "rows": rows, "columns": columns, "boardId": "main",
+                "pitch": {"x": 19.05, "y": 19.05}, "origin": {"x": 0.0, "y": 0.0},
+                "definitionId": switch_id, "partIds": []
+            }))
+            .unwrap();
+            if split {
+                matrix.column_layout = vec![
+                    ColumnLayout::default(),
+                    ColumnLayout {
+                        splay: 18.0,
+                        stagger: 3.0,
+                        ..Default::default()
+                    },
+                ];
+            }
+            crate::matrix::set_matrix(&mut doc, &matrix).unwrap();
+            if split {
+                matrix.id = "splayed-right".into();
+                matrix.origin = Vec2 { x: 120.0, y: 32.0 };
+                matrix.rotation = Some(-21.0);
+                crate::matrix::set_matrix(&mut doc, &matrix).unwrap();
+            }
+            if with_mcu {
+                let part: Part = serde_json::from_value(serde_json::json!({
+                    "id": "mcu", "definitionId": mcu_id, "reference": "U1", "side": "front",
+                    "pose": {"at": {"x": 43.0, "y": 8.0}, "rotation": 15.0}
+                }))
+                .unwrap();
+                doc.boards[0].part_ids.push(part.id.clone());
+                doc.parts.push(part);
+            }
+            let mut other: Board = doc.boards[0].clone();
+            other.id = "other".into();
+            let excluded = Part {
+                id: "other-part".into(),
+                side: Side::Front,
+                pose: Pose2 {
+                    at: Vec2 {
+                        x: -200.0,
+                        y: -200.0,
+                    },
+                    rotation: 0.0,
+                },
+                ..doc.parts[0].clone()
+            };
+            other.part_ids = vec![excluded.id.clone()];
+            doc.parts.push(excluded);
+            doc.boards.push(other);
+
+            let contours = fallback_case_contours(&doc, "main").unwrap();
+            assert!(doc.outline.is_empty());
+            assert!(doc.boards[0].outline_ids.is_empty());
+            assert!(!contours.is_empty());
+            for contour in &contours {
+                assert!(simple(&crate::geometry2d::polygon_path(&contour.points)));
+            }
+            let covered = |at| {
+                contours.iter().any(|contour| {
+                    !contour.hole && boardstudio_contracts::polygon_contains(&contour.points, at)
+                })
+            };
+            assert!(!covered(doc.parts.last().unwrap().pose.at));
+            for part in &doc.parts[..doc.parts.len() - 1] {
+                let pose = crate::matrix::layout::evaluated_part_pose(&doc, part);
+                assert!(covered(pose.at), "missing envelope for {}", part.id);
+            }
+            if !with_mcu && !split {
+                assert_eq!(contours.iter().filter(|contour| !contour.hole).count(), 1);
+                assert!(contours[0].points.len() > 4, "expected rounded corners");
+            }
+        }
+    }
 
     #[test]
     fn quad_offset_matches_world_offset_bits_with_distinct_adapters() {
