@@ -2,11 +2,10 @@ use boardstudio_application::CoreEngine;
 use boardstudio_core_mechanical::mechanical::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
-    Board, CaseClosureSpec, ColumnLayout, EditCommand, EditOperation, EditPhase,
-    EnclosureArchitecture, EnvelopeOrigin, EnvelopeSource, Follow, GasketCarrier,
-    GasketCompressionSpec, GasketStyle, KeymapConfiguration, Layout, Material, Matrix,
+    Board, ColumnLayout, EditCommand, EditOperation, EditPhase, EnclosureArchitecture,
+    EnvelopeOrigin, EnvelopeSource, Follow, KeymapConfiguration, Layout, Material, Matrix,
     MatrixAnchor, Mirror, Operation, OutlineFeature, OutlineSettings, Part, PartDefinition,
-    PartKind, PlateMode, Pose2, ProjectDoc, RowLayout, Side, Transform, Vec2,
+    PartKind, Pose2, ProjectDoc, RowLayout, Side, Transform, Vec2,
 };
 use boardstudio_web_catalogue::catalogue::load_generator_definition;
 mod keymaps;
@@ -202,23 +201,7 @@ fn single_matrix(
 /// Floating-PCB Gasket quick-preset; Core auto-places editable
 /// `BoardStudio:GasketTab` parts when it commits.
 fn floating_pcb_gasket() -> EnclosureArchitecture {
-    EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plated,
-        compression: Some(GasketCompressionSpec {
-            free_thickness_mm: 2.0,
-            preload_ratio: 0.15,
-            downward_travel_mm: 0.25,
-            upward_travel_mm: 0.2,
-            tolerance_mm: 0.05,
-            max_compression_ratio: 0.5,
-            lateral_clearance_mm: 0.5,
-            hard_stop_clearance_mm: 0.4,
-        }),
-        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
-        two_piece: None,
-    }
+    EnclosureArchitecture::floating_pcb_gasket_default()
 }
 
 /// Outboard shift of each Split 42 half from the pre-gasket layout: the
@@ -638,7 +621,7 @@ mod demo_rebuild_tests {
             matches!(
                 mechanical.architecture,
                 Some(EnclosureArchitecture::Gasket {
-                    carrier: GasketCarrier::Pcb,
+                    carrier: boardstudio_model::model::GasketCarrier::Pcb,
                     ..
                 })
             ),

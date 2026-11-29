@@ -354,12 +354,7 @@ fn curated_presets_resolve_to_valid_reference_architectures() {
             (StackLayerKind::OpenMidFrame, 3.0),
         ]
     );
-    for (_, label) in preset_options() {
-        let preset = preset_options()
-            .into_iter()
-            .find(|(_, candidate)| candidate == &label)
-            .map(|(preset, _)| preset)
-            .expect("preset round-trips through its label");
+    for (preset, _) in preset_options() {
         preset_architecture(preset)
             .validate()
             .expect("valid preset");
@@ -387,6 +382,76 @@ fn tray_profile_helpers_default_to_recessed_with_an_8mm_rim() {
                 "Low-profile / Floating-key".to_owned()
             ),
         ]
+    );
+}
+
+#[test]
+fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
+    use super::gasket::*;
+    use boardstudio_model::model::{EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode};
+    let pcb_styles: Vec<_> = gasket_options(GasketCarrier::Pcb)
+        .into_iter()
+        .map(|(style, _)| style)
+        .collect();
+    assert!(!pcb_styles.contains(&GasketStyle::Tadpole));
+    assert!(!pcb_styles.contains(&GasketStyle::LeafSpring));
+    assert!(pcb_styles.contains(&GasketStyle::PoronStrip));
+
+    let plate_poron_modes: Vec<_> =
+        plate_mode_options(GasketCarrier::Plate, GasketStyle::PoronStrip)
+            .into_iter()
+            .map(|(mode, _)| mode)
+            .collect();
+    assert_eq!(plate_poron_modes, vec![PlateMode::Plated]);
+
+    let plate_oring_modes: Vec<_> = plate_mode_options(GasketCarrier::Plate, GasketStyle::ORing)
+        .into_iter()
+        .map(|(mode, _)| mode)
+        .collect();
+    assert_eq!(
+        plate_oring_modes,
+        vec![PlateMode::Plated, PlateMode::Plateless]
+    );
+
+    // Switching from Plate+Tadpole to PCB coerces style to PoronStrip.
+    let plate_tadpole = EnclosureArchitecture::Gasket {
+        style: GasketStyle::Tadpole,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: None,
+        two_piece: None,
+    };
+    let EnclosureArchitecture::Gasket { style, carrier, .. } =
+        with_carrier(&plate_tadpole, GasketCarrier::Pcb)
+    else {
+        panic!("expected gasket");
+    };
+    assert_eq!(
+        (carrier, style),
+        (GasketCarrier::Pcb, GasketStyle::PoronStrip)
+    );
+
+    // Switching from PCB+Plateless to Plate coerces plate_mode to Plated.
+    let pcb_plateless = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plateless,
+        compression: None,
+        closure: None,
+        two_piece: None,
+    };
+    let EnclosureArchitecture::Gasket {
+        carrier,
+        plate_mode,
+        ..
+    } = with_carrier(&pcb_plateless, GasketCarrier::Plate)
+    else {
+        panic!("expected gasket");
+    };
+    assert_eq!(
+        (carrier, plate_mode),
+        (GasketCarrier::Plate, PlateMode::Plated)
     );
 }
 

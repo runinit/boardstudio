@@ -238,6 +238,7 @@ pub(super) fn try_apply(
             changed.push(hardware_id.clone());
         }
         MechanicalChange::SetMount(mount) => {
+            configuration.architecture = None;
             configuration.mount = mount.clone();
             if *mount == MechanicalMount::Gasket {
                 if let Some(closures) = &mut configuration.closure_mounts {

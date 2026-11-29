@@ -3,13 +3,12 @@
 //! [`MechanicalSettingsPatch::SetArchitecture`] patch; the pure helpers below
 //! keep current nested specs when the kind is unchanged and supply valid
 //! defaults when it changes.
-use super::gasket::{GasketSection, default_compression};
+use super::gasket::GasketSection;
 use super::tray::TraySection;
 use super::{MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{
-    AlignmentLipSpec, BlockerSpec, CaseClosureSpec, EnclosureArchitecture, GasketCarrier,
-    GasketStyle, MechanicalBottomStyle, PlateMode, StackLayerKind, StackLayerSpec, TrayProfile,
-    TwoPieceSpec,
+    AlignmentLipSpec, BlockerSpec, EnclosureArchitecture, GasketCarrier, GasketStyle,
+    MechanicalBottomStyle, PlateMode, StackLayerKind, StackLayerSpec, TrayProfile, TwoPieceSpec,
 };
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -281,22 +280,8 @@ pub(crate) fn preset_architecture(preset: CasePreset) -> EnclosureArchitecture {
             two_piece.parting_seam_z = Some(3.0);
             EnclosureArchitecture::TopMount { two_piece }
         }
-        CasePreset::FloatingPcbGasket => EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Pcb,
-            plate_mode: PlateMode::Plated,
-            compression: Some(default_compression()),
-            closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
-            two_piece: None,
-        },
-        CasePreset::PlateTabGasket => EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: Some(default_compression()),
-            closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
-            two_piece: None,
-        },
+        CasePreset::FloatingPcbGasket => EnclosureArchitecture::floating_pcb_gasket_default(),
+        CasePreset::PlateTabGasket => EnclosureArchitecture::plate_tab_gasket_default(),
         CasePreset::SandwichFramed => EnclosureArchitecture::Sandwich {
             layers: default_sandwich_layers(),
         },
@@ -340,7 +325,7 @@ pub(crate) fn ArchitectureSection(
     send: Sender,
 ) -> Element {
     rsx! {
-        div { class: "od-field-row", role: "group", "aria-label": "Quick presets",
+        div { class: "flex flex-wrap gap-1.5", role: "group", "aria-label": "Quick presets",
             for (preset, label) in preset_options() {
                 Button {
                     variant: ButtonVariant::Secondary,

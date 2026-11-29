@@ -1195,6 +1195,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         config: &effective_config,
         result,
     };
+    let mut frame_contours = resolver.resolve_frame_contours(contours);
     let Some(board) = resolver.validate_base_inputs(contours, incompatible_switches) else {
         return resolver.result;
     };
@@ -1217,7 +1218,9 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             (!base.is_empty()).then_some(base),
         )
     });
-    let mut frame_contours = resolver.resolve_frame_contours(contours);
+    if outline.is_some() {
+        frame_contours = resolver.resolve_frame_contours(contours);
+    }
     let gasket = compilers::is_gasket_architecture(resolver.config);
     let sheet = construction::uses_sheet_bottom(resolver.config);
     let monolithic_tray = compilers::is_monolithic_tray(resolver.config);

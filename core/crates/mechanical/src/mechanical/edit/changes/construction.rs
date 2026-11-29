@@ -57,6 +57,7 @@ pub(super) fn try_apply(
         }
         MechanicalChange::SetTrayProfile(profile) => {
             configuration.tray_profile = Some(*profile);
+            configuration.tray_rim_height = None;
         }
         MechanicalChange::SetTrayRimHeight(height) => {
             if let Some(height) = height
@@ -72,6 +73,8 @@ pub(super) fn try_apply(
                 match arch {
                     EnclosureArchitecture::Tray => {
                         configuration.mount = MechanicalMount::Tray;
+                        configuration.tray_profile = None;
+                        configuration.tray_rim_height = None;
                     }
                     EnclosureArchitecture::Rigid {
                         integrated_plate_frame,
@@ -87,6 +90,7 @@ pub(super) fn try_apply(
                     }
                     EnclosureArchitecture::Gasket { .. } => {
                         configuration.mount = MechanicalMount::Gasket;
+                        configuration.integrated_plate_frame = false;
                     }
                     EnclosureArchitecture::TopMount { .. }
                     | EnclosureArchitecture::BottomMount { .. }

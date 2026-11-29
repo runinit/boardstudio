@@ -2963,6 +2963,23 @@ impl InternalGasket<'_> {
         bottom.body.openings = Some(openings);
         bottom.body.features = Some(bottom_features);
         bottom.body.feature_semantics = bottom_semantics;
+        // Stop any sheet-bottom middle-frame ring at the lower gasket seat so it
+        // does not intrude into the suspended carrier's downward travel envelope.
+        if let Some(middle) = result
+            .case
+            .bodies
+            .iter_mut()
+            .find(|b| b.body.id == "middle-frame")
+        {
+            let middle_z = middle.body.z.unwrap_or(env.floor_z);
+            let max_thickness = (env.contact - middle_z).max(0.5);
+            if middle.body.thickness > max_thickness {
+                middle.body.thickness = max_thickness;
+                if let Some(layer) = result.stack.iter_mut().find(|l| l.id == "middle-frame") {
+                    layer.thickness = max_thickness;
+                }
+            }
+        }
         let mut top_contours = self.outer.to_vec();
         top_contours.extend(self.top_opening.iter().map(|c| Contour {
             hole: !c.hole,

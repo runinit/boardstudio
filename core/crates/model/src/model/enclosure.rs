@@ -444,7 +444,70 @@ impl TwoPieceSpec {
     }
 }
 
+impl GasketCompressionSpec {
+    /// Curated Poron default: 2.0 mm free at 15% preload (1.70 mm assembled)
+    /// with +0.20/-0.25 mm vertical travel.
+    pub fn poron_default() -> Self {
+        Self {
+            free_thickness_mm: 2.0,
+            preload_ratio: 0.15,
+            downward_travel_mm: 0.25,
+            upward_travel_mm: 0.2,
+            tolerance_mm: 0.05,
+            max_compression_ratio: 0.5,
+            lateral_clearance_mm: 0.5,
+            hard_stop_clearance_mm: 0.4,
+        }
+    }
+}
+
 impl EnclosureArchitecture {
+    /// Curated Floating-PCB Tab Gasket default (Cherish-style): PCB carrier,
+    /// Poron strip, plated, outboard screws, 2.0 mm @ 15% preload.
+    pub fn floating_pcb_gasket_default() -> Self {
+        Self::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: Some(GasketCompressionSpec::poron_default()),
+            closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+            two_piece: None,
+        }
+    }
+
+    /// Curated Plate-Tab Gasket default (Blossom-style): Plate carrier,
+    /// Poron strip, plated, outboard screws, 2.0 mm @ 15% preload.
+    pub fn plate_tab_gasket_default() -> Self {
+        Self::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: Some(GasketCompressionSpec::poron_default()),
+            closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+            two_piece: None,
+        }
+    }
+
+    /// Whether `style` is supported by the gasket compiler for `carrier`.
+    pub fn gasket_style_supported_for_carrier(style: GasketStyle, carrier: GasketCarrier) -> bool {
+        match carrier {
+            GasketCarrier::Plate => true,
+            GasketCarrier::Pcb => !matches!(style, GasketStyle::Tadpole | GasketStyle::LeafSpring),
+        }
+    }
+
+    /// Whether `plate_mode` is supported by the gasket compiler for `(carrier, style)`.
+    pub fn gasket_plate_mode_supported(
+        plate_mode: PlateMode,
+        carrier: GasketCarrier,
+        style: GasketStyle,
+    ) -> bool {
+        match plate_mode {
+            PlateMode::Plated => true,
+            PlateMode::Plateless => carrier == GasketCarrier::Pcb || style == GasketStyle::ORing,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         match self {
             Self::Tray | Self::Rigid { .. } => Ok(()),

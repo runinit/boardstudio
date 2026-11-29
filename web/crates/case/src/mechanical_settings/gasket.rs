@@ -11,18 +11,9 @@ use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, Tog
 use dioxus::prelude::*;
 
 /// Curated Poron default: 2.0 mm free at 15% preload (1.70 mm assembled) with
-/// ±0.25/0.20 mm travel. Matches the `cherish_compression` Core fixture.
+/// ±0.25/0.20 mm travel. Matches `GasketCompressionSpec::poron_default`.
 pub(crate) fn default_compression() -> GasketCompressionSpec {
-    GasketCompressionSpec {
-        free_thickness_mm: 2.0,
-        preload_ratio: 0.15,
-        downward_travel_mm: 0.25,
-        upward_travel_mm: 0.2,
-        tolerance_mm: 0.05,
-        max_compression_ratio: 0.5,
-        lateral_clearance_mm: 0.5,
-        hard_stop_clearance_mm: 0.4,
-    }
+    GasketCompressionSpec::poron_default()
 }
 
 /// Cherish-75 magnetic closure default: Ø3×2 mm magnets with a 3.0 mm
@@ -75,11 +66,18 @@ pub(crate) fn carrier_options() -> Vec<(GasketCarrier, String)> {
     ]
 }
 
-pub(crate) fn plate_mode_options() -> Vec<(PlateMode, String)> {
-    vec![
-        (PlateMode::Plated, "Plated".into()),
-        (PlateMode::Plateless, "Plateless".into()),
+pub(crate) fn plate_mode_options(
+    carrier: GasketCarrier,
+    style: GasketStyle,
+) -> Vec<(PlateMode, String)> {
+    [
+        (PlateMode::Plated, "Plated"),
+        (PlateMode::Plateless, "Plateless"),
     ]
+    .into_iter()
+    .filter(|(mode, _)| EnclosureArchitecture::gasket_plate_mode_supported(*mode, carrier, style))
+    .map(|(mode, label)| (mode, label.into()))
+    .collect()
 }
 
 pub(crate) fn closure_options() -> Vec<(ClosureKind, String)> {
@@ -89,14 +87,18 @@ pub(crate) fn closure_options() -> Vec<(ClosureKind, String)> {
     ]
 }
 
-pub(crate) fn gasket_options() -> Vec<(GasketStyle, String)> {
-    vec![
-        (GasketStyle::PoronStrip, "Poron strip".into()),
-        (GasketStyle::GasketSock, "Gasket sock".into()),
-        (GasketStyle::Tadpole, "Tadpole".into()),
-        (GasketStyle::ORing, "O-ring".into()),
-        (GasketStyle::LeafSpring, "Leaf spring".into()),
+pub(crate) fn gasket_options(carrier: GasketCarrier) -> Vec<(GasketStyle, String)> {
+    [
+        (GasketStyle::PoronStrip, "Poron strip"),
+        (GasketStyle::GasketSock, "Gasket sock"),
+        (GasketStyle::Tadpole, "Tadpole"),
+        (GasketStyle::ORing, "O-ring"),
+        (GasketStyle::LeafSpring, "Leaf spring"),
     ]
+    .into_iter()
+    .filter(|(style, _)| EnclosureArchitecture::gasket_style_supported_for_carrier(*style, carrier))
+    .map(|(style, label)| (style, label.into()))
+    .collect()
 }
 
 pub(crate) fn with_gasket_style(
@@ -111,14 +113,23 @@ pub(crate) fn with_gasket_style(
             compression,
             closure,
             ..
-        } => EnclosureArchitecture::Gasket {
-            style,
-            two_piece: two_piece.clone(),
-            carrier: *carrier,
-            plate_mode: *plate_mode,
-            compression: compression.clone(),
-            closure: closure.clone(),
-        },
+        } => {
+            let plate_mode =
+                if EnclosureArchitecture::gasket_plate_mode_supported(*plate_mode, *carrier, style)
+                {
+                    *plate_mode
+                } else {
+                    PlateMode::Plated
+                };
+            EnclosureArchitecture::Gasket {
+                style,
+                two_piece: two_piece.clone(),
+                carrier: *carrier,
+                plate_mode,
+                compression: compression.clone(),
+                closure: closure.clone(),
+            }
+        }
         other => other.clone(),
     }
 }
@@ -135,14 +146,31 @@ pub(crate) fn with_carrier(
             compression,
             closure,
             ..
-        } => EnclosureArchitecture::Gasket {
-            style: *style,
-            carrier,
-            two_piece: two_piece.clone(),
-            plate_mode: *plate_mode,
-            compression: compression.clone(),
-            closure: closure.clone(),
-        },
+        } => {
+            let style =
+                if EnclosureArchitecture::gasket_style_supported_for_carrier(*style, carrier) {
+                    *style
+                } else {
+                    GasketStyle::PoronStrip
+                };
+            let plate_mode = if EnclosureArchitecture::gasket_plate_mode_supported(
+                *plate_mode,
+                carrier,
+                style,
+            ) {
+                *plate_mode
+            } else {
+                PlateMode::Plated
+            };
+            EnclosureArchitecture::Gasket {
+                style,
+                carrier,
+                two_piece: two_piece.clone(),
+                plate_mode,
+                compression: compression.clone(),
+                closure: closure.clone(),
+            }
+        }
         other => other.clone(),
     }
 }
@@ -267,7 +295,7 @@ pub(crate) fn GasketSection(architecture: EnclosureArchitecture, send: Sender) -
         SelectField::<GasketStyle> {
             label: "Gasket style",
             value: *style,
-            options: gasket_options(),
+            options: gasket_options(*carrier),
             on_commit: {
                 let architecture = architecture.clone();
                 move |next| {
@@ -280,7 +308,7 @@ pub(crate) fn GasketSection(architecture: EnclosureArchitecture, send: Sender) -
         SelectField::<PlateMode> {
             label: "Plate mode",
             value: *plate_mode,
-            options: plate_mode_options(),
+            options: plate_mode_options(*carrier, *style),
             on_commit: {
                 let architecture = architecture.clone();
                 move |next| {

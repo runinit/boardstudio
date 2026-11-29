@@ -1374,3 +1374,85 @@ fn tray_profile_and_rim_height_commit_as_pure_settings() {
         assert!(!affects_outline(&change), "{change:?}");
     }
 }
+
+#[test]
+fn tray_preset_and_profile_reset_sticky_tray_rim_and_profile() {
+    let mut doc = document();
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetTrayProfile(TrayProfile::LowProfile),
+    )
+    .unwrap();
+    apply_change(&mut doc, MechanicalChange::SetTrayRimHeight(Some(5.2))).unwrap();
+    assert_eq!(stored(&doc).tray_profile, Some(TrayProfile::LowProfile));
+    assert_eq!(stored(&doc).tray_rim_height, Some(5.2));
+
+    // Switching profile clears any sticky custom rim height.
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetTrayProfile(TrayProfile::Recessed),
+    )
+    .unwrap();
+    assert_eq!(stored(&doc).tray_profile, Some(TrayProfile::Recessed));
+    assert_eq!(stored(&doc).tray_rim_height, None);
+
+    // Selecting EnclosureArchitecture::Tray atomically resets both tray_profile
+    // (back to default Recessed) and tray_rim_height.
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetTrayProfile(TrayProfile::LowProfile),
+    )
+    .unwrap();
+    apply_change(&mut doc, MechanicalChange::SetTrayRimHeight(Some(4.2))).unwrap();
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Tray)),
+    )
+    .unwrap();
+    assert_eq!(stored(&doc).architecture, Some(EnclosureArchitecture::Tray));
+    assert_eq!(stored(&doc).mount, MechanicalMount::Tray);
+    assert_eq!(stored(&doc).tray_profile, None);
+    assert_eq!(stored(&doc).tray_rim_height, None);
+}
+
+#[test]
+fn set_mount_clears_explicit_architecture_so_compiler_follows_selection() {
+    use crate::mechanical::{inputs::effective_document, resolve};
+    let mut doc = document_with_outline();
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetArchitecture(Some(
+            EnclosureArchitecture::floating_pcb_gasket_default(),
+        )),
+    )
+    .unwrap();
+    assert!(matches!(
+        stored(&doc).architecture,
+        Some(EnclosureArchitecture::Gasket { .. })
+    ));
+
+    apply_change(&mut doc, MechanicalChange::SetMount(MechanicalMount::Tray)).unwrap();
+    assert_eq!(stored(&doc).architecture, None);
+    assert_eq!(stored(&doc).mount, MechanicalMount::Tray);
+
+    let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
+    let resolved = resolve(&effective, &contours);
+    assert!(
+        resolved.case.bodies.iter().all(|b| b.body.id != "top-case"),
+        "switching to Tray via SetMount must resolve as a monolithic tray, not a 2-piece gasket case"
+    );
+}
+
+#[test]
+fn gasket_architecture_clears_integrated_plate_frame() {
+    let mut doc = document();
+    apply_change(&mut doc, MechanicalChange::SetIntegratedPlateFrame(true)).unwrap();
+    assert!(stored(&doc).integrated_plate_frame);
+
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::plate_tab_gasket_default())),
+    )
+    .unwrap();
+    assert!(!stored(&doc).integrated_plate_frame);
+}
