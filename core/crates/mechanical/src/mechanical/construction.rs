@@ -42,11 +42,7 @@ pub(super) fn construct_bodies(
     let mut bodies: Vec<CaseIR> = Vec::new();
     let mut stack = Vec::new();
     let board_id = config.board_id.clone();
-    let sheet_bottom = config.bottom_style == Some(MechanicalBottomStyle::Sheet)
-        || config.part_processes.iter().flatten().any(|process| {
-            process.part_id == "bottom"
-                && matches!(process.method, PlateMethod::PcbFr4 | PlateMethod::CutSheet)
-        });
+    let sheet_bottom = uses_sheet_bottom(config);
 
     if sheet_bottom && !config.middle_frame.unwrap_or(false) && !config.integrated_plate_frame {
         resolver.issue(
@@ -327,6 +323,90 @@ pub(super) fn generate_gasket(
     }
 }
 
+pub(super) fn uses_sheet_bottom(config: &MechanicalConfiguration) -> bool {
+    config.bottom_style == Some(MechanicalBottomStyle::Sheet)
+        || config.part_processes.iter().flatten().any(|process| {
+            process.part_id == "bottom"
+                && matches!(process.method, PlateMethod::PcbFr4 | PlateMethod::CutSheet)
+        })
+}
+
+pub(super) fn suggest_closures(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    plate_contours: &[Contour],
+    component_volumes: &[(String, CaseOpening)],
+    profile_openings: &[CaseOpening],
+    height: f64,
+) -> Vec<Mount> {
+    if config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some() {
+        return Vec::new();
+    }
+    let mut mounting_contours = plate_contours.to_vec();
+    let board = document
+        .boards
+        .iter()
+        .find(|board| board.id == config.board_id);
+    for part in document
+        .parts
+        .iter()
+        .filter(|part| board.is_some_and(|board| board.part_ids.contains(&part.id)))
+    {
+        // Ticket 12: mounting holes follow the evaluated board pose of
+        // half-frame parts. The borrow extends the owned shadow only
+        // while a half-frame offset applies.
+        let part: &Part = &crate::matrix::layout::evaluated_part(document, part);
+        let Some(definition) = document
+            .definitions
+            .iter()
+            .find(|definition| definition.id == part.definition_id)
+        else {
+            continue;
+        };
+        if definition.kind != PartKind::Switch {
+            let courtyard = definition.effective_courtyard(part.keycap);
+            if courtyard.points.len() >= 3 {
+                mounting_contours.push(Contour {
+                    hole: true,
+                    points: transform_part_points(part, &courtyard.points),
+                });
+            }
+        }
+        for pad in &definition.pads {
+            let (sin, cos) = pad.rotation.unwrap_or(0.0).to_radians().sin_cos();
+            let points = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| Vec2 {
+                x: pad.at.x + x * pad.size.x / 2.0 * cos - y * pad.size.y / 2.0 * sin,
+                y: pad.at.y + x * pad.size.x / 2.0 * sin + y * pad.size.y / 2.0 * cos,
+            });
+            mounting_contours.push(Contour {
+                hole: true,
+                points: transform_part_points(part, &points),
+            });
+        }
+    }
+    for opening in config.openings.iter().flatten() {
+        mounting_contours.push(Contour {
+            hole: true,
+            points: opening.points(),
+        });
+    }
+    mounting_contours.extend(component_volumes.iter().map(|(_, volume)| Contour {
+        hole: true,
+        points: volume.points.clone(),
+    }));
+    mounting_contours.extend(profile_openings.iter().map(|opening| Contour {
+        hole: true,
+        points: opening.points.clone(),
+    }));
+    if let Some(battery) = &config.battery {
+        mounting_contours.push(Contour {
+            hole: true,
+            points: super::part_geometry::battery_keepout(battery, config.clearance),
+        });
+    }
+    crate::mechanical_checks::propose_closure_bosses(config, &mounting_contours, height)
+}
+
 pub(super) fn finalize_assembly(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
@@ -354,59 +434,6 @@ pub(super) fn finalize_assembly(
                 target_ids: vec![],
             });
         }
-    }
-    if config.internal_gasket.is_none() || config.mount != MechanicalMount::Gasket {
-        let mut mounting_contours = result.plate_contours.clone();
-        let board = document
-            .boards
-            .iter()
-            .find(|board| board.id == config.board_id);
-        for part in document
-            .parts
-            .iter()
-            .filter(|part| board.is_some_and(|board| board.part_ids.contains(&part.id)))
-        {
-            // Ticket 12: mounting holes follow the evaluated board pose of
-            // half-frame parts. The borrow extends the owned shadow only
-            // while a half-frame offset applies.
-            let part: &Part = &crate::matrix::layout::evaluated_part(document, part);
-            let Some(definition) = document
-                .definitions
-                .iter()
-                .find(|definition| definition.id == part.definition_id)
-            else {
-                continue;
-            };
-            if definition.kind != PartKind::Switch {
-                let courtyard = definition.effective_courtyard(part.keycap);
-                if courtyard.points.len() >= 3 {
-                    mounting_contours.push(Contour {
-                        hole: true,
-                        points: transform_part_points(part, &courtyard.points),
-                    });
-                }
-            }
-            for pad in &definition.pads {
-                let (sin, cos) = pad.rotation.unwrap_or(0.0).to_radians().sin_cos();
-                let points =
-                    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| Vec2 {
-                        x: pad.at.x + x * pad.size.x / 2.0 * cos - y * pad.size.y / 2.0 * sin,
-                        y: pad.at.y + x * pad.size.x / 2.0 * sin + y * pad.size.y / 2.0 * cos,
-                    });
-                mounting_contours.push(Contour {
-                    hole: true,
-                    points: transform_part_points(part, &points),
-                });
-            }
-        }
-        for opening in config.openings.iter().flatten() {
-            mounting_contours.push(Contour {
-                hole: true,
-                points: opening.points(),
-            });
-        }
-        result.suggested_mounts =
-            crate::mechanical_checks::propose_mounts(config, &mounting_contours);
     }
     result.diagnostics.extend(crate::mechanical_checks::check(
         config,

@@ -28,8 +28,7 @@ use changes::apply_change;
 pub use changes::default_configuration;
 pub use closures::resolve_target;
 use closures::{
-    apply_settings, closure_list_absent, initialize_target_closures, owner_id, paired_index,
-    target_board_id,
+    apply_settings, initialize_target_closures, owner_id, paired_index, target_board_id,
 };
 use feature_lifecycle::{
     apply_feature_lifecycle, find_feature_value, instance_configuration_mut, pair_at,
@@ -134,14 +133,12 @@ pub fn evaluate_edit(
     if !target_exists(document, &edit.target) {
         return Ok(MechanicalEditDisposition::Retire);
     }
-    // A physical half that exists but has no effective configuration is ineligible:
-    // a pending geometry or settings edit retires instead of erroring, while Enable
-    // stays possible and Disable remains available for stored or pair-owned settings.
+    // Pending settings and feature edits retire when their construction is
+    // disabled or otherwise unavailable. Explicit lifecycle edits still apply.
     if !matches!(
         edit.change,
         MechanicalChange::Enable | MechanicalChange::Disable
-    ) && matches!(edit.target, MechanicalTarget::Instance { .. })
-        && effective_inputs(document, board_contours, &edit.target).is_err()
+    ) && effective_inputs(document, board_contours, &edit.target).is_err()
     {
         return Ok(MechanicalEditDisposition::Retire);
     }

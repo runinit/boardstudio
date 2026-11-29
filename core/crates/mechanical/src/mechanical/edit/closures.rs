@@ -2,7 +2,7 @@
 
 use super::super::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 use super::super::features;
-use super::super::inputs::{effective_document, effective_inputs};
+use super::super::inputs::{effective_document_with_contours, effective_inputs};
 use super::feature_lifecycle::physical_hardware;
 use super::{
     AUTO_CLOSURE_PREFIX, GENERATED_DEFINITION_PREFIX, GENERATED_PART_PREFIX,
@@ -20,7 +20,7 @@ pub(super) fn apply_settings(
     identities: &MechanicalIdentityLedger,
 ) -> Result<Vec<String>, String> {
     validate_supplied_template(edit.mounting_hole.as_deref())?;
-    let inputs = effective_inputs(doc, &[], &edit.target)?;
+    let inputs = effective_inputs(doc, board_contours, &edit.target)?;
     let mut configuration = inputs.configuration;
     let before = configuration.clone();
     let mut changed = Vec::new();
@@ -34,11 +34,20 @@ pub(super) fn apply_settings(
         identity_floor,
         &mut changed,
     )?;
-    // Closure mounts are initialized whenever the resolved stack still has none
-    // and the mount is not a gasket; explicit `Some(vec![])` is deliberate.
-    let needs_initialization =
-        configuration.closure_mounts.is_none() && configuration.mount != MechanicalMount::Gasket;
-    if configuration == before && !needs_initialization {
+    // A first edit can persist the Auto configuration without a mounting-hole
+    // template. Its absent closure list still resolves to read-time bosses.
+    let (_, instance) = resolve_target(doc, &edit.target)?;
+    let materializing = match instance {
+        Some(instance) => instance.mechanical.is_none(),
+        None => doc
+            .mechanical
+            .as_ref()
+            .is_none_or(|config| config.board_id != board_id),
+    };
+    let needs_initialization = (!materializing || edit.mounting_hole.is_some())
+        && configuration.closure_mounts.is_none()
+        && configuration.mount != MechanicalMount::Gasket;
+    if configuration == before && !needs_initialization && !materializing {
         return Ok(Vec::new());
     }
     // Whether projection needs a template is decided by the actual generated holes,
@@ -47,13 +56,8 @@ pub(super) fn apply_settings(
     changed.insert(0, owner_id(&edit.target, board_id));
     if needs_initialization {
         persist(doc, &edit.target, configuration.clone())?;
-        let suggested = initialize_target_closures(
-            doc,
-            board_contours,
-            &edit.target,
-            &configuration,
-            &mut changed,
-        )?;
+        let suggested =
+            initialize_target_closures(doc, board_contours, &edit.target, &mut changed)?;
         configuration.closure_mounts = Some(suggested);
     }
     // Route each changed value to the ownership that owns it: the pair's single
@@ -144,29 +148,15 @@ pub(super) fn project_changed(
 /// suggested closure mounts onto the proposed configuration.
 ///
 /// The caller must already have persisted the proposed configuration into the
-/// target slot so [`effective_document`] resolves the same stack the user is
-/// configuring. The result is the resolved effective configuration, matching the
-/// adapter's `prepare_document`: initialization adopts the effective value the
-/// resolver returned.
+/// target slot so [`effective_document_with_contours`] resolves the same stack the user is
+/// configuring. Persisted mounts keep the resolver's dimensions and positions.
 pub(super) fn initialize_closure_mounts(
     doc: &ProjectDoc,
     board_contours: &[BoardContours],
     target: &MechanicalTarget,
-    configuration: &MechanicalConfiguration,
 ) -> Result<Vec<Mount>, String> {
-    let (effective, recomputed) = effective_document(doc, target)?;
-    // The accepted outline projection is the geometry the user saw, so absent
-    // closure mounts are proposed from it rather than from a fresh recompute of the
-    // proposed document. Falling back to the recomputed contours keeps callers that
-    // have no accepted projection (or a board without one) working.
-    let accepted = accepted_target_contours(doc, board_contours, target);
-    let contours = accepted.unwrap_or(recomputed);
+    let (effective, contours) = effective_document_with_contours(doc, target, board_contours)?;
     let assembly = crate::mechanical::resolve(&effective, &contours);
-    let height = configuration.plate_to_pcb
-        + configuration.pcb_thickness
-        + configuration
-            .bottom_foam_thickness
-            .max(configuration.battery_height);
     // Only the suggested mounts come from the resolved assembly: the caller's edited
     // configuration is what gets persisted, so initializing cannot drop the field edits
     // the same operation just made (a legacy half's shared field, for example).
@@ -175,9 +165,6 @@ pub(super) fn initialize_closure_mounts(
         .into_iter()
         .map(|mut mount| {
             mount.id = format!("{AUTO_CLOSURE_PREFIX}{}", mount.id);
-            mount.kind = MountKind::Boss;
-            mount.hole_diameter = 2.2;
-            mount.height = Some(height);
             mount
         })
         .collect())
@@ -193,7 +180,6 @@ pub(super) fn initialize_target_closures(
     doc: &mut ProjectDoc,
     board_contours: &[BoardContours],
     target: &MechanicalTarget,
-    configuration: &MechanicalConfiguration,
     changed: &mut Vec<String>,
 ) -> Result<Vec<Mount>, String> {
     if let Some(pair_index) = paired_index(doc, target) {
@@ -202,7 +188,7 @@ pub(super) fn initialize_target_closures(
         }
         return Ok(Vec::new());
     }
-    initialize_closure_mounts(doc, board_contours, target, configuration)
+    initialize_closure_mounts(doc, board_contours, target)
 }
 
 /// Proposes a pair's closure mounts once, from its construction source, and links them.
@@ -238,13 +224,13 @@ pub(super) fn link_pair_closure_proposals(
     let target = MechanicalTarget::Instance {
         instance_id: source.clone(),
     };
-    let configuration = effective_inputs(doc, &[], &target)?.configuration;
+    let configuration = effective_inputs(doc, board_contours, &target)?.configuration;
     if configuration.mount == MechanicalMount::Gasket {
         return Ok(false);
     }
     let mounts = match configuration.closure_mounts.clone() {
         Some(mounts) => mounts,
-        None => initialize_closure_mounts(doc, board_contours, &target, &configuration)?,
+        None => initialize_closure_mounts(doc, board_contours, &target)?,
     };
     instance_configuration_mut(doc, &source)?.closure_mounts = Some(Vec::new());
     let pair = &mut doc
@@ -274,48 +260,6 @@ pub(super) fn paired_index(doc: &ProjectDoc, target: &MechanicalTarget) -> Optio
         MechanicalTarget::Instance { instance_id } => pair_index(doc, instance_id),
         MechanicalTarget::Board { .. } => None,
     }
-}
-
-/// Whether an instance's effective stack has no closure list and is not a gasket, so its
-/// closure mounts still need initialization.
-pub(super) fn closure_list_absent(doc: &ProjectDoc, target: &MechanicalTarget) -> bool {
-    effective_inputs(doc, &[], target).is_ok_and(|inputs| {
-        inputs.configuration.closure_mounts.is_none()
-            && inputs.configuration.mount != MechanicalMount::Gasket
-    })
-}
-
-/// The accepted contours of the edit target's board, mirrored for a flipped half.
-///
-/// `None` when the accepted projection has no entry for that board, so initialization
-/// falls back to the contours recomputed from the proposed document.
-pub(super) fn accepted_target_contours(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    target: &MechanicalTarget,
-) -> Option<Vec<Contour>> {
-    let (board_id, flipped) = match target {
-        MechanicalTarget::Board { board_id } => (board_id.as_str(), false),
-        MechanicalTarget::Instance { instance_id } => {
-            let instance = document
-                .hardware
-                .as_ref()?
-                .instances
-                .iter()
-                .find(|instance| instance.id == *instance_id)?;
-            (instance.board_id.as_str(), instance.flipped)
-        }
-    };
-    let declared = board_contours
-        .iter()
-        .find(|entry| entry.board_id == board_id)?
-        .contours
-        .clone();
-    Some(if flipped {
-        super::super::inputs::mirror_contours(declared)
-    } else {
-        declared
-    })
 }
 
 /// The generated ids added, removed or changed between two item lists.

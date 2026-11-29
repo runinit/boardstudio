@@ -2,8 +2,8 @@
 
 use super::{
     FoamClearanceCache, MechanicalResolver, add_foam_clearance, builtin_profile, convex_envelope,
-    fallback_foam_geometry, inferred_switch_family, inside_outline, is_switch_position, same_ring,
-    transform_part_points,
+    fallback_foam_geometry, inside_outline, is_switch_position, same_ring,
+    supports_both_choc_versions, transform_part_points,
 };
 use crate::hash::sha256_hex;
 use crate::model::*;
@@ -72,7 +72,8 @@ pub(super) fn collect_part_geometry(
         .iter()
         .filter(|part| board_parts.contains(part.id.as_str()))
     {
-        let definition = definitions_by_id.get(part.definition_id.as_str()).copied();
+        let definition_id = part.definition_id.as_str();
+        let definition = definitions_by_id.get(definition_id).copied();
         let is_switch = definition.is_some_and(|definition| is_switch_position(part, definition));
         if !part.pose.at.x.is_finite()
             || !part.pose.at.y.is_finite()
@@ -151,32 +152,48 @@ pub(super) fn collect_part_geometry(
                 );
             }
         }
-        let Some(profile) = profile else {
-            if is_switch {
-                let unresolved = definition
-                    .is_some_and(|definition| inferred_switch_family(part, definition).is_none());
-                let (code, message) = if unresolved {
-                    (
-                        "switch-family",
-                        "Choose the MX, Choc v1, or Choc v2 fit for this switch before generating its plate cutout.",
-                    )
-                } else {
-                    (
-                        "profile",
-                        "Switch has no qualified mechanical profile; no cutout was guessed.",
-                    )
-                };
-                reporter.report_raw(code, Severity::Error, message);
-            }
-            continue;
-        };
-        if is_switch && profile.switch_family.is_none() {
-            reporter.report_raw(
-                "switch-family",
-                Severity::Error,
-                "Choose the switch family before generating a plate for this imported footprint.",
+        if definition.is_some_and(|definition| supports_both_choc_versions(part, definition))
+            && profile.and_then(|profile| profile.switch_family)
+                == Some(MechanicalSwitchFamily::ChocV1)
+            && !document
+                .mechanical
+                .iter()
+                .flat_map(|config| &config.profiles)
+                .any(|profile| {
+                    profile.definition_id == part.definition_id && profile.switch_family.is_some()
+                })
+            && !definition
+                .and_then(|definition| definition.mechanical_profile.as_ref())
+                .is_some_and(|profile| profile.switch_family.is_some())
+        {
+            reporter.report(
+                "choc-v1-default",
+                Severity::Info,
+                "This footprint supports both Choc versions. The plate defaults to Choc v1.",
             );
         }
+        let provisional = if is_switch && profile.is_none() {
+            reporter.report(
+                "provisional-switch-cutout",
+                Severity::Warning,
+                "Switch has no qualified mechanical profile. Review the provisional 14 × 14 mm cutout.",
+            );
+            let Ok(mut profile) = builtin_profile(
+                part.definition_id.clone(),
+                MechanicalBuiltinProfile::MxSwitch,
+                config.plate_to_pcb,
+            ) else {
+                continue;
+            };
+            profile.source = "Provisional 14 × 14 mm switch cutout".into();
+            profile.supported_thickness = None;
+            Some(profile)
+        } else {
+            None
+        };
+        let Some(profile) = profile.or(provisional.as_ref()) else {
+            continue;
+        };
         let has_access = profile.openings.as_ref().is_some_and(|v| !v.is_empty())
             || profile.clearances.as_ref().is_some_and(|v| !v.is_empty())
             || profile
@@ -216,7 +233,7 @@ pub(super) fn collect_part_geometry(
                     "Plate thickness is outside this profile's supported range.",
                 );
             }
-        } else {
+        } else if provisional.is_none() {
             reporter.report(
                 "qualification",
                 Severity::Warning,
@@ -293,12 +310,26 @@ pub(super) fn collect_part_geometry(
                 } else {
                     reporter.report(
                         "stabilizer-size",
-                        Severity::Error,
-                        "No qualified stabilizer profile exists for this key size.",
+                        Severity::Warning,
+                        "No qualified stabilizer profile exists for this key size. Add a custom profile to include its geometry.",
                     );
                 }
             }
-        } else if part.keycap.is_some_and(|size| size.x.max(size.y) >= 37.0) {
+        } else if is_switch
+            && part
+                .keycap
+                .or_else(|| definition.and_then(|definition| definition.keycap))
+                .is_some_and(|size| {
+                    // A 2u Choc v1 key can be smaller than 37 mm on its native pitch.
+                    let wide_threshold =
+                        if profile.switch_family == Some(MechanicalSwitchFamily::ChocV1) {
+                            33.0
+                        } else {
+                            37.0
+                        };
+                    size.x.max(size.y) >= wide_threshold
+                })
+        {
             reporter.report(
                 "stabilizer-proposal",
                 Severity::Warning,
@@ -307,7 +338,7 @@ pub(super) fn collect_part_geometry(
         }
         if let Some(source) = &profile.source_geometry {
             let valid = *verified_source_hashes
-                .entry(profile.definition_id.as_str())
+                .entry(definition_id)
                 .or_insert_with(|| sha256_hex(source.text.as_bytes()) == source.sha256);
             if !valid {
                 reporter.report(
@@ -477,7 +508,7 @@ pub(super) fn collect_part_geometry(
             }
         }
         for polygon in &polygons {
-            if !crate::geometry2d::is_finite_polygon(polygon) {
+            if !crate::case::valid_opening_polygon(polygon) {
                 reporter.report(
                     "polygon",
                     Severity::Error,
@@ -535,20 +566,9 @@ pub(super) fn resolve_battery_space(
             );
             return None;
         }
-        let margin = config.clearance;
-        let hx = battery.size.x / 2.0 + margin;
-        let hy = battery.size.y / 2.0 + margin;
-        let envelope = crate::geometry2d::rect_corners(
-            Vec2 {
-                x: battery.at.x - hx,
-                y: battery.at.y - hy,
-            },
-            Vec2 {
-                x: battery.at.x + hx,
-                y: battery.at.y + hy,
-            },
-        )
-        .to_vec();
+        let envelope = battery_envelope(battery, config.clearance);
+        let hx = battery.size.x / 2.0 + config.clearance;
+        let hy = battery.size.y / 2.0 + config.clearance;
         if ![
             battery.at.x,
             battery.at.y,
@@ -593,19 +613,7 @@ pub(super) fn resolve_battery_space(
                 vec!["battery".into()],
             );
         } else {
-            let clearance = cable_width / 2.0 + config.clearance;
-            let mut access_points = envelope;
-            access_points.extend(crate::geometry2d::rect_corners(
-                Vec2 {
-                    x: battery.cable_exit.x - clearance,
-                    y: battery.cable_exit.y - clearance,
-                },
-                Vec2 {
-                    x: battery.cable_exit.x + clearance,
-                    y: battery.cable_exit.y + clearance,
-                },
-            ));
-            let access = convex_envelope(access_points);
+            let access = battery_access_envelope(battery, envelope, cable_width, config.clearance);
             if !crate::geometry2d::polygon_within_contours(&access, contours) {
                 resolver.issue(
                     "battery-cable-containment",
@@ -640,4 +648,54 @@ pub(super) fn resolve_battery_space(
         height: battery_height,
         foam_exclusions,
     })
+}
+
+fn battery_envelope(battery: &MechanicalBattery, margin: f64) -> Vec<Vec2> {
+    let hx = battery.size.x / 2.0 + margin;
+    let hy = battery.size.y / 2.0 + margin;
+    crate::geometry2d::rect_corners(
+        Vec2 {
+            x: battery.at.x - hx,
+            y: battery.at.y - hy,
+        },
+        Vec2 {
+            x: battery.at.x + hx,
+            y: battery.at.y + hy,
+        },
+    )
+    .to_vec()
+}
+
+fn battery_access_envelope(
+    battery: &MechanicalBattery,
+    mut access_points: Vec<Vec2>,
+    cable_width: f64,
+    margin: f64,
+) -> Vec<Vec2> {
+    let clearance = cable_width / 2.0 + margin;
+    access_points.extend(crate::geometry2d::rect_corners(
+        Vec2 {
+            x: battery.cable_exit.x - clearance,
+            y: battery.cable_exit.y - clearance,
+        },
+        Vec2 {
+            x: battery.cable_exit.x + clearance,
+            y: battery.cable_exit.y + clearance,
+        },
+    ));
+    convex_envelope(access_points)
+}
+
+pub(super) fn battery_keepout(battery: &MechanicalBattery, margin: f64) -> Vec<Vec2> {
+    let envelope = battery_envelope(battery, margin);
+    battery_access_envelope(
+        battery,
+        envelope,
+        battery.cable_width.unwrap_or(2.0),
+        margin,
+    )
+}
+
+pub(super) fn battery_fits(battery: &MechanicalBattery, margin: f64, contours: &[Contour]) -> bool {
+    crate::geometry2d::polygon_within_contours(&battery_keepout(battery, margin), contours)
 }

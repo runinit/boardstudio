@@ -10,6 +10,13 @@ use crate::model::*;
 
 use super::change::MechanicalTarget;
 
+mod synthesis;
+use synthesis::case_contours;
+pub(super) use synthesis::{
+    battery_omitted_finding, fallback_case_contours, fallback_contour_finding,
+    has_declared_case_contours, wireless_battery,
+};
+
 mod pair_findings;
 pub use pair_findings::pair_findings;
 use pair_findings::{destination_contours, scoped_pair_findings};
@@ -49,8 +56,8 @@ pub struct MechanicalInputs {
     /// The target board's effective parts, mirrored in X and side-swapped for a
     /// flipped physical half, so a resolver reads the same geometry the scene carried.
     pub parts: Vec<Part>,
-    /// The target's accepted board contours, mirrored in X for a flipped physical
-    /// half, so a resolver reads the same accepted geometry the scene carried.
+    /// The accepted board contours or temporary Case contours, mirrored in X for
+    /// a flipped physical half.
     pub board_contours: Vec<Contour>,
     /// Mechanical findings recomputed from accepted state that concern this target.
     /// The geometry they name is retained as placed; an affected assembly's output is
@@ -80,11 +87,8 @@ impl MechanicalInputs {
 
 /// Resolves the effective mechanical configuration for a board or physical half.
 ///
-/// This is the single read path apply, evaluation and presentation share. A board
-/// that exists but has no stored canonical configuration resolves to the Core-owned
-/// defaults, so the adapter no longer needs its own `initial_settings` builder before
-/// Enable. A missing board or physical instance is an error; the mechanical evaluator
-/// retires such queued edits before they reach here.
+/// Boards and physical instances with usable geometry can resolve in Auto mode.
+/// Disabled or empty targets without a stored construction have no effective inputs.
 ///
 /// For a member of an explicit mechanical pair the visible mounts, closure mounts and
 /// authored openings are derived from the pair's single authored values here, so a
@@ -106,68 +110,75 @@ pub(super) fn effective_inputs_inner(
     target: &MechanicalTarget,
     resolve_gaskets: bool,
 ) -> Result<MechanicalInputs, String> {
-    match target {
-        MechanicalTarget::Board { board_id } => {
-            if !document.boards.iter().any(|board| board.id == *board_id) {
-                return Err(format!("Board {board_id:?} is unavailable"));
-            }
-            let stored = document
-                .mechanical
+    let (board_id, instance) = super::edit::resolve_target(document, target)?;
+    let thickness = board_thickness(document, &board_id)?;
+    let flipped = instance.is_some_and(|instance| instance.flipped);
+    let (contours, fallback) = case_contours(document, board_contours, &board_id);
+    let stored = match instance {
+        Some(instance) => {
+            let hardware = document
+                .hardware
                 .as_ref()
-                .filter(|configuration| configuration.board_id == *board_id)
-                .cloned();
-            let configuration = match stored {
-                Some(configuration) => configuration,
-                None => super::edit::default_configuration(document, board_id)?,
-            };
-            let configuration = apply_mechanical_defaults(document, configuration, board_id, false);
-            let contours = declared_contours(board_contours, board_id);
-            Ok(MechanicalInputs {
-                board_id: board_id.clone(),
-                configuration,
-                parts: effective_parts(document, board_id, false),
-                board_contours: contours,
-                findings: scoped_pair_findings(document, board_contours, target),
-                gasket_supports: Vec::new(),
-            })
+                .ok_or("Physical hardware is unavailable")?;
+            let inherits_legacy = instance.construction_ownership
+                == MechanicalConstructionOwnership::Legacy
+                && shared_source(hardware).is_some();
+            if instance.mechanical.is_some()
+                || (inherits_legacy
+                    && !instance.mechanical_disabled
+                    && !document.mechanical_disabled)
+            {
+                let configuration = resolve_instance_configuration(hardware, instance, thickness)?;
+                Some(project_linked_features(hardware, instance, configuration)?)
+            } else {
+                None
+            }
         }
-        MechanicalTarget::Instance { instance_id } => {
-            let hardware = document.hardware.as_ref().ok_or_else(|| {
-                format!("physical instance {instance_id:?} is unavailable: no physical hardware")
-            })?;
-            let instance = hardware
-                .instances
-                .iter()
-                .find(|instance| instance.id == *instance_id)
-                .ok_or_else(|| format!("physical instance {instance_id:?} is unavailable"))?;
-            let thickness = board_thickness(document, &instance.board_id)?;
-            let configuration = resolve_instance_configuration(hardware, instance, thickness)?;
-            let configuration = project_linked_features(hardware, instance, configuration)?;
-            let configuration = apply_mechanical_defaults(
-                document,
-                configuration,
-                &instance.board_id,
-                instance.flipped,
-            );
-            let contours = declared_contours(board_contours, &instance.board_id);
-            Ok(MechanicalInputs {
-                board_id: instance.board_id.clone(),
-                gasket_supports: if resolve_gaskets {
-                    resolved_pair_gasket_supports(document, board_contours, target, &configuration)?
-                } else {
-                    Vec::new()
-                },
-                configuration,
-                parts: effective_parts(document, &instance.board_id, instance.flipped),
-                board_contours: if instance.flipped {
-                    mirror_contours(contours)
-                } else {
-                    contours
-                },
-                findings: scoped_pair_findings(document, board_contours, target),
-            })
+        None => document
+            .mechanical
+            .as_ref()
+            .filter(|configuration| configuration.board_id == board_id)
+            .cloned(),
+    };
+    let disabled = document.mechanical_disabled
+        || instance.is_some_and(|instance| instance.mechanical_disabled);
+    let configuration = match stored {
+        Some(configuration) => configuration,
+        None if !disabled && contours.iter().any(|contour| !contour.hole) => {
+            super::edit::default_configuration(document, &board_id)?
         }
+        None => {
+            return Err(format!(
+                "Board {board_id:?} has no effective mechanical configuration"
+            ));
+        }
+    };
+    let contours = if flipped {
+        mirror_contours(contours)
+    } else {
+        contours
+    };
+    let mut findings = scoped_pair_findings(document, board_contours, target);
+    if fallback {
+        findings.push(fallback_contour_finding(&board_id));
     }
+    let (configuration, battery_omitted) =
+        defaults_for_contours(document, configuration, &board_id, flipped, &contours);
+    if battery_omitted {
+        findings.push(synthesis::battery_omitted_finding(&board_id));
+    }
+    Ok(MechanicalInputs {
+        gasket_supports: if resolve_gaskets && instance.is_some() {
+            resolved_pair_gasket_supports(document, board_contours, target, &configuration)?
+        } else {
+            Vec::new()
+        },
+        configuration,
+        parts: effective_parts(document, &board_id, flipped),
+        board_contours: contours,
+        findings,
+        board_id,
+    })
 }
 
 /// Pair-linked gasket supports resolved on their author's contours and reflected here.
@@ -682,52 +693,46 @@ fn overlay_shared<S: serde::Serialize>(
 /// The host `cad_jobs::mechanical_defaults` is now a thin delegate to this function.
 pub fn apply_mechanical_defaults(
     document: &ProjectDoc,
-    mut configuration: MechanicalConfiguration,
+    configuration: MechanicalConfiguration,
     board_id: &str,
     flipped: bool,
 ) -> MechanicalConfiguration {
+    let (contours, _) = case_contours(document, &[], board_id);
+    let contours = if flipped {
+        mirror_contours(contours)
+    } else {
+        contours
+    };
+    defaults_for_contours(document, configuration, board_id, flipped, &contours).0
+}
+
+fn defaults_for_contours(
+    document: &ProjectDoc,
+    mut configuration: MechanicalConfiguration,
+    board_id: &str,
+    flipped: bool,
+    contours: &[Contour],
+) -> (MechanicalConfiguration, bool) {
     let board = document.boards.iter().find(|board| board.id == board_id);
     let parts = document
         .parts
         .iter()
         .filter(|part| board.is_some_and(|board| board.part_ids.contains(&part.id)))
         .collect::<Vec<_>>();
-    fn center(parts: &[&Part], coordinate: impl Fn(&Part) -> f64) -> f64 {
-        let values = parts
-            .iter()
-            .map(|part| coordinate(part))
-            .collect::<Vec<_>>();
-        values
-            .iter()
-            .copied()
-            .reduce(f64::min)
-            .zip(values.iter().copied().reduce(f64::max))
-            .map_or(0.0, |(min, max)| (min + max) / 2.0)
-    }
-    let at = Vec2 {
-        x: center(&parts, |part| part.pose.at.x) * if flipped { -1.0 } else { 1.0 },
-        y: center(&parts, |part| part.pose.at.y),
-    };
-    if configuration.battery.is_none()
-        && document
-            .hardware
-            .as_ref()
-            .is_some_and(|hardware| hardware.transport == HardwareTransport::Wireless)
+    let battery_omitted = if configuration.battery.is_none()
+        && let Some(battery) = synthesis::wireless_battery(document, board_id, flipped)
     {
-        configuration.battery = Some(MechanicalBattery {
-            cable_width: Some(2.0),
-            size: Vec3 {
-                x: 30.0,
-                y: 20.0,
-                z: 6.0,
-            },
-            at,
-            cable_exit: Vec2 {
-                x: at.x + 17.0,
-                y: at.y,
-            },
-        });
-    }
+        if contours.is_empty()
+            || super::part_geometry::battery_fits(&battery, configuration.clearance, contours)
+        {
+            configuration.battery = Some(battery);
+            false
+        } else {
+            true
+        }
+    } else {
+        false
+    };
     if let Some(battery) = &configuration.battery {
         configuration.battery_height = battery.size.z;
     }
@@ -749,14 +754,12 @@ pub fn apply_mechanical_defaults(
         let Some(size) = size.filter(|size| size.x.max(size.y) >= 37.0) else {
             continue;
         };
-        if definition
-            .generator
-            .as_ref()
-            .is_none_or(|generator| generator.source.to_lowercase() != "ceoloide/switch_mx")
+        if super::effective_family(&configuration, part, definition)
+            != Some(MechanicalSwitchFamily::Mx)
         {
             continue;
         }
-        let has_existing = document.parts.iter().any(|candidate| {
+        let has_existing = parts.iter().any(|candidate| {
             let is_stabilizer = document
                 .definitions
                 .iter()
@@ -782,7 +785,7 @@ pub fn apply_mechanical_defaults(
         });
     }
     configuration.stabilizers = Some(stabilizers);
-    configuration
+    (configuration, battery_omitted)
 }
 
 /// Projects the effective document a target's mechanical resolution sees.
@@ -809,60 +812,41 @@ pub fn effective_document(
     document: &ProjectDoc,
     target: &MechanicalTarget,
 ) -> Result<(ProjectDoc, Vec<Contour>), String> {
+    effective_document_with_contours(document, target, &[])
+}
+
+pub(super) fn effective_document_with_contours(
+    document: &ProjectDoc,
+    target: &MechanicalTarget,
+    accepted: &[BoardContours],
+) -> Result<(ProjectDoc, Vec<Contour>), String> {
     let projected = boardstudio_core_kernel::outline_edit::resolved_doc(document);
     let document = projected.as_ref();
-    // `geometry::board_contours` reads the outline path cache, so build it from the
-    // source document first; a default (empty) cache would resolve no contours. The
-    // accepted contours feed the effective read and are mirrored by it for a flipped
-    // instance, so the same geometry the scene carried is used here.
-    let (cache, _, _) = crate::geometry::outlines(document, None, &[]);
-    let (per_board, _, _) = board_contours(document, &cache);
+    let (board_id, instance) = super::edit::resolve_target(document, target)?;
+    let recomputed;
+    let per_board = if accepted.iter().any(|entry| entry.board_id == board_id) {
+        accepted
+    } else {
+        let (cache, _, _) = crate::geometry::outlines(document, None, &[]);
+        recomputed = board_contours(document, &cache).0;
+        &recomputed
+    };
     let mut effective = document.clone();
-    let (board_id, flipped, contours) = match target {
-        MechanicalTarget::Board { board_id } => {
-            // A canonical configuration that belongs to another board is still
-            // projected with this board's defaults, matching the host's previous
-            // unconditional `document.mechanical.clone()` behaviour.
-            let inputs = effective_inputs_inner(document, &per_board, target, false).ok();
-            effective.mechanical = document.mechanical.clone().map(|configuration| {
-                inputs
-                    .as_ref()
-                    .map(|inputs| inputs.configuration.clone())
-                    .unwrap_or_else(|| {
-                        apply_mechanical_defaults(document, configuration, board_id, false)
-                    })
-            });
-            let contours = inputs
-                .map(|inputs| inputs.board_contours)
-                .unwrap_or_else(|| declared_contours(&per_board, board_id));
-            (board_id.clone(), false, contours)
+    let flipped = instance.is_some_and(|instance| instance.flipped);
+    effective.physical_instance_id = instance.map(|instance| instance.id.clone());
+    let contours = match effective_inputs_inner(document, per_board, target, false) {
+        Ok(inputs) => {
+            effective.mechanical = Some(inputs.configuration);
+            inputs.board_contours
         }
-        MechanicalTarget::Instance { instance_id } => {
-            let instance = document
-                .hardware
-                .as_ref()
-                .and_then(|hardware| {
-                    hardware
-                        .instances
-                        .iter()
-                        .find(|instance| instance.id == *instance_id)
-                })
-                .ok_or("The selected physical instance is unavailable")?;
-            effective.physical_instance_id = Some(instance_id.clone());
-            let inputs = effective_inputs_inner(document, &per_board, target, false).ok();
-            let contours = match &inputs {
-                Some(inputs) => inputs.board_contours.clone(),
-                None => {
-                    let declared = declared_contours(&per_board, &instance.board_id);
-                    if instance.flipped {
-                        mirror_contours(declared)
-                    } else {
-                        declared
-                    }
-                }
-            };
-            effective.mechanical = inputs.map(|inputs| inputs.configuration);
-            (instance.board_id.clone(), instance.flipped, contours)
+        Err(_) => {
+            effective.mechanical = None;
+            let contours = declared_contours(per_board, &board_id);
+            if flipped {
+                mirror_contours(contours)
+            } else {
+                contours
+            }
         }
     };
 

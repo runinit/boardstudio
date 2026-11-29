@@ -1,9 +1,9 @@
 //! Layer profile resolution and the resolved layer stack.
 
 use super::{
-    MechanicalResolver, assigned_family, builtin_profile, effective_family, inferred_switch_family,
-    is_legacy_mx_stabilizer, is_switch_position, normalized_processes, subtract_foam_exclusions,
-    switch_mounting_datum,
+    MechanicalResolver, builtin_profile, inferred_switch_family, is_legacy_mx_stabilizer,
+    is_switch_position, normalized_processes, subtract_foam_exclusions,
+    supports_both_choc_versions, switch_mounting_datum,
 };
 use crate::model::*;
 
@@ -50,13 +50,27 @@ pub(super) fn resolve_profiles(
             effective_config.profiles.push(inherited);
         }
     }
+    // Inferred profiles are cached by definition for cutouts, but a part can
+    // override its definition's generator flags. Fit checks need the pre-inference
+    // assignments to preserve those per-part choices.
+    let authored_family = |part: &Part, definition: &PartDefinition| {
+        config
+            .profiles
+            .iter()
+            .find(|profile| profile.definition_id == part.definition_id)
+            .or(definition.mechanical_profile.as_ref())
+            .and_then(|profile| profile.switch_family)
+    };
+    let family_for = |part: &Part, definition: &PartDefinition| {
+        authored_family(part, definition).or_else(|| inferred_switch_family(part, definition))
+    };
     effective_config.pcb_thickness = board.thickness;
     if effective_config.battery.is_none() {
         effective_config.battery_height = 0.0;
     }
     effective_config.part_processes = Some(normalized_processes(&effective_config));
     for (part, definition) in &switch_parts {
-        let Some(family) = effective_family(&effective_config, part, definition) else {
+        let Some(family) = family_for(part, definition) else {
             continue;
         };
         if !effective_config
@@ -91,14 +105,14 @@ pub(super) fn resolve_profiles(
     }
     let resolved_family = switch_parts
         .iter()
-        .find_map(|(part, definition)| effective_family(&effective_config, part, definition));
+        .find_map(|(part, definition)| family_for(part, definition));
     let mut incompatible_switches = resolved_family
         .map(|family| {
             let datum = switch_mounting_datum(family);
             switch_parts
                 .iter()
                 .filter_map(|(part, definition)| {
-                    let other = effective_family(&effective_config, part, definition)?;
+                    let other = family_for(part, definition)?;
                     ((switch_mounting_datum(other) - datum).abs() > 0.001)
                         .then_some(part.id.clone())
                 })
@@ -106,9 +120,11 @@ pub(super) fn resolve_profiles(
         })
         .unwrap_or_default();
     for (part, definition) in &switch_parts {
-        let assigned = assigned_family(&effective_config, part);
+        let assigned = authored_family(part, definition);
         let inferred = inferred_switch_family(part, definition);
-        if assigned.is_some() && inferred.is_some() && assigned != inferred {
+        let supported_override = assigned == Some(MechanicalSwitchFamily::ChocV2)
+            && supports_both_choc_versions(part, definition);
+        if assigned.is_some() && inferred.is_some() && assigned != inferred && !supported_override {
             incompatible_switches.push(part.id.clone());
         }
     }

@@ -250,7 +250,7 @@ fn generator_switches_derive_their_fit_and_plate_gap() {
 }
 
 #[test]
-fn unknown_switch_requires_a_fit_choice_before_plate_generation() {
+fn a_provisional_cutout_can_be_replaced_with_a_qualified_fit() {
     let mut doc = ProjectDoc::empty("unknown-switch", "unknown-switch");
     doc.boards.push(board("board", vec!["switch".into()], 1.6));
     doc.parts.push(part_at("switch", "imported", 50.0, 50.0));
@@ -260,13 +260,14 @@ fn unknown_switch_requires_a_fit_choice_before_plate_generation() {
     let outline = [rectangle(0.0, 0.0, 100.0, 100.0)];
 
     let unresolved = resolve(&doc, &outline);
-    assert!(unresolved.generation_blocked);
     assert!(
-        unresolved
-            .diagnostics
-            .iter()
-            .any(|finding| finding.id == "mechanical:switch-family")
+        !unresolved.generation_blocked,
+        "{:#?}",
+        unresolved.diagnostics
     );
+    assert!(unresolved.diagnostics.iter().any(|finding| finding.id
+        == "mechanical:provisional-switch-cutout:switch"
+        && finding.severity == Severity::Warning));
 
     let family = MechanicalSwitchFamily::ChocV1;
     let mut profile = builtin_profile(
@@ -302,7 +303,7 @@ fn switch_family_inference_follows_the_generator_and_part_overrides() {
         ("ceoloide/switch_mx", json!({}), None, Some(Mx)),
         ("Ceoloide/Switch_MX", json!({}), None, Some(Mx)),
         ("someone/else", json!({}), None, None),
-        (choc, json!({}), None, None),
+        (choc, json!({}), None, Some(ChocV1)),
         (
             choc,
             json!({"choc_v1_support":true,"choc_v2_support":false}),
@@ -334,7 +335,7 @@ fn switch_family_inference_follows_the_generator_and_part_overrides() {
             choc,
             json!({"choc_v1_support":false,"choc_v2_support":true}),
             Some(json!({"choc_v1_support":"yes"})),
-            None,
+            Some(ChocV1),
         ),
     ] {
         let definition = generator_definition("def", source, definition_parameters);

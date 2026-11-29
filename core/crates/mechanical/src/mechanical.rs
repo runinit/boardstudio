@@ -58,19 +58,39 @@ pub fn generator_switch_family(
         .as_ref()
         .map(|generator| generator.source.to_ascii_lowercase())
         .unwrap_or_default();
-    if source == "ceoloide/switch_mx" {
-        return Some(MechanicalSwitchFamily::Mx);
-    }
-    if !source.ends_with("/switch_choc_v1_v2") {
-        return None;
-    }
-    let v1 = definition.generator_flag(part_parameters, "choc_v1_support", true);
-    let v2 = definition.generator_flag(part_parameters, "choc_v2_support", true);
-    match (v1, v2) {
-        (true, false) => Some(MechanicalSwitchFamily::ChocV1),
-        (false, true) => Some(MechanicalSwitchFamily::ChocV2),
+    match source.as_str() {
+        "ceoloide/switch_mx" => Some(MechanicalSwitchFamily::Mx),
+        "ceoloide/switch_gateron_ks27_ks33" => Some(MechanicalSwitchFamily::GateronLowProfile),
+        source if source.ends_with("/switch_choc_v1_v2") => {
+            let (v1, v2) = choc_support(definition, part_parameters);
+            match (v1, v2) {
+                (true, _) => Some(MechanicalSwitchFamily::ChocV1),
+                (false, true) => Some(MechanicalSwitchFamily::ChocV2),
+                _ => None,
+            }
+        }
         _ => None,
     }
+}
+
+fn choc_support(
+    definition: &PartDefinition,
+    part_parameters: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+) -> (bool, bool) {
+    (
+        definition.generator_flag(part_parameters, "choc_v1_support", true),
+        definition.generator_flag(part_parameters, "choc_v2_support", true),
+    )
+}
+
+fn supports_both_choc_versions(part: &Part, definition: &PartDefinition) -> bool {
+    definition.generator.as_ref().is_some_and(|generator| {
+        generator
+            .source
+            .to_ascii_lowercase()
+            .ends_with("/switch_choc_v1_v2")
+            && choc_support(definition, part.generator_parameters.as_ref()) == (true, true)
+    })
 }
 
 /// The family on the profile assigned to the part's definition.
@@ -382,7 +402,13 @@ impl<'a> MechanicalResolver<'a> {
                 incompatible_switches,
             );
         }
-        if !dimensions_are_valid(config) {
+        if self
+            .document
+            .mechanical
+            .as_ref()
+            .is_some_and(|stored| !dimensions_are_valid(stored))
+            || !dimensions_are_valid(config)
+        {
             self.issue(
                 "dimensions",
                 Severity::Error,
@@ -393,7 +419,7 @@ impl<'a> MechanicalResolver<'a> {
         }
         if contours
             .iter()
-            .any(|c| !crate::geometry2d::is_finite_polygon(&c.points))
+            .any(|c| !crate::case::valid_opening_polygon(&c.points))
         {
             self.issue(
                 "contours",
@@ -782,6 +808,27 @@ impl<'a> MechanicalResolver<'a> {
 }
 
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
+    let mut diagnostics = Vec::new();
+    let fallback;
+    let contours = if let Some(config) = &document.mechanical
+        && (contours.is_empty() || matches!(contours, [contour] if contour.points.len() == 4))
+    {
+        fallback = inputs::fallback_case_contours(document, &config.board_id);
+        // The document projection can already have supplied the transient
+        // rectangle. Check its provenance before reporting the same warning.
+        let projected_fallback = matches!((contours, fallback.as_slice()), ([given], [derived]) if same_ring(given, derived))
+            && !inputs::has_declared_case_contours(document, &config.board_id);
+        if !fallback.is_empty() && (contours.is_empty() || projected_fallback) {
+            diagnostics.push(inputs::fallback_contour_finding(&config.board_id));
+        }
+        if contours.is_empty() {
+            &fallback
+        } else {
+            contours
+        }
+    } else {
+        contours
+    };
     let result = MechanicalAssembly {
         finding_markers: vec![],
         modules: vec![],
@@ -799,25 +846,34 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             bodies: vec![],
         },
         stack: vec![],
-        diagnostics: vec![],
+        diagnostics,
         generation_blocked: false,
     };
     let Some(config) = &document.mechanical else {
         return result;
     };
     let profile_stage = resolve_profiles(document, config);
-    let (effective_config, incompatible_switches) = profile_stage
+    let (mut effective_config, incompatible_switches) = profile_stage
         .map(|stage| (stage.config, stage.incompatible_switches))
         .unwrap_or_else(|| (config.clone(), Vec::new()));
+    let mut result = result;
+    if effective_config.battery.is_none()
+        && let Some(battery) = inputs::wireless_battery(document, &effective_config.board_id, false)
+        && !part_geometry::battery_fits(&battery, effective_config.clearance, contours)
+    {
+        result
+            .diagnostics
+            .push(inputs::battery_omitted_finding(&effective_config.board_id));
+    }
     let mut resolver = MechanicalResolver {
         document,
         config: &effective_config,
         result,
     };
-    let frame_contours = resolver.resolve_frame_contours(contours);
     let Some(board) = resolver.validate_base_inputs(contours, incompatible_switches) else {
         return resolver.result;
     };
+    let frame_contours = resolver.resolve_frame_contours(contours);
     let pcb_bottom = -resolver.config.pcb_thickness;
     let bottom_foam_z = pcb_bottom - resolver.config.bottom_foam_thickness;
     let part_geometry = collect_part_geometry(&mut resolver, board, contours);
@@ -848,7 +904,41 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     } else {
         bottom_foam_z - battery_height
     };
-    let floor_z = bottom_foam_z.min(battery_z).min(module_floor);
+    let mut floor_z = bottom_foam_z.min(battery_z).min(module_floor);
+    if resolver
+        .config
+        .part_processes
+        .iter()
+        .flatten()
+        .any(|process| {
+            process.part_id == "bottom"
+                && process.method == PlateMethod::Printed
+                && process.profile == Some(ManufacturingProcessProfile::Jlc3dpFdm)
+        })
+    {
+        floor_z = floor_z.min(pcb_bottom - 2.5);
+    }
+    resolver.result.suggested_mounts = construction::suggest_closures(
+        document,
+        resolver.config,
+        &resolver.result.plate_contours,
+        &component_volumes,
+        &profile_openings,
+        resolver.config.plate_to_pcb - floor_z,
+    );
+    let result = resolver.result;
+    // An interior tray boss has no supporting material on a sheet frame.
+    if effective_config.closure_mounts.is_none()
+        && effective_config.mount != MechanicalMount::Gasket
+        && !construction::uses_sheet_bottom(&effective_config)
+    {
+        effective_config.closure_mounts = Some(result.suggested_mounts.clone());
+    }
+    let mut resolver = MechanicalResolver {
+        document,
+        config: &effective_config,
+        result,
+    };
     let bottom_z = floor_z - resolver.config.bottom_thickness;
     resolver.result.stack.extend(build_stack(
         resolver.config,

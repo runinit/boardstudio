@@ -125,7 +125,7 @@ fn the_initial_switch_family_follows_generator_inference_and_part_overrides() {
                 &[("a", "c", None)],
                 &[("c", "switch", Some((choc, json!({}))))],
             ),
-            None,
+            Some(ChocV1),
         ),
         (
             family_document(
@@ -351,9 +351,7 @@ fn absent_closure_mounts_initialize_from_the_resolved_assembly() {
             Some(
                 stored(&doc).plate_to_pcb
                     + stored(&doc).pcb_thickness
-                    + stored(&doc)
-                        .bottom_foam_thickness
-                        .max(stored(&doc).battery_height)
+                    + stored(&doc).bottom_foam_thickness
             )
         );
     }
