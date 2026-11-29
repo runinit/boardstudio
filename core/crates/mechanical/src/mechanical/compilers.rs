@@ -15,6 +15,7 @@ mod mounts;
 mod rigid;
 mod sandwich;
 pub(super) mod sculpting;
+pub(super) mod top_windows;
 mod tray;
 pub(super) mod two_piece;
 
