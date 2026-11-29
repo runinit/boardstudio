@@ -65,6 +65,18 @@ pub struct TwoPieceSpec {
     pub blocker: Option<BlockerSpec>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrayProfile {
+    /// High-profile tray: the perimeter rim rises above the switch plate and
+    /// frames the switches and keycap skirts.
+    #[default]
+    Recessed,
+    /// Floating-key tray: the rim stays flush with or just below the plate top
+    /// while the plate still drops inside the cavity.
+    LowProfile,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[serde(rename_all_fields = "camelCase")]
