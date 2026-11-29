@@ -376,7 +376,7 @@ pub fn fallback_case_contours(doc: &ProjectDoc, board_id: &str) -> Result<Vec<Co
         ..Default::default()
     };
     let FeatureShape { shapes, .. } =
-        envelope(doc, None, &board.part_ids, 4.0, &settings, &[], None)?;
+        envelope(doc, None, &board.part_ids, 8.5, &settings, &[], None)?;
     let shapes = match finish(shapes.clone(), &settings) {
         Ok((finished, _, _)) => finished,
         Err(_) => {

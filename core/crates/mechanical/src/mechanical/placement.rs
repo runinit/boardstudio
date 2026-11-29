@@ -146,6 +146,7 @@ fn quantized(at: Vec2) -> (i64, i64) {
 struct Candidate {
     at: Vec2,
     rim: bool,
+    clean_upper: bool,
     margin: f64,
 }
 
@@ -244,14 +245,43 @@ impl MountSearch<'_> {
                 if margin + 1e-7 < setback || !clears_keepouts {
                     return None;
                 }
+                let pcb_edge = self.pcb.map(|pcb| {
+                    pcb.iter()
+                        .map(|ring| edge_distance(&ring.points, at))
+                        .fold(f64::INFINITY, f64::min)
+                });
                 let rim = self.pcb.is_some_and(|pcb| {
                     margin >= self.rim_margin
                         && !inside_outline(at, pcb)
-                        && pcb
-                            .iter()
-                            .all(|ring| edge_distance(&ring.points, at) >= radius + setback)
+                        && pcb_edge.is_some_and(|edge| edge >= radius + setback)
                 });
-                Some(Candidate { at, rim, margin })
+                // When a closure clearance hole (radius + clearance) overlaps the PCB,
+                // leave at least 0.8 mm of solid FR-4 edge web outside the hole.
+                const MIN_PCB_EDGE_WEB: f64 = 0.8;
+                if let Some(pcb) = self.pcb
+                    && !rim
+                    && (!inside_outline(at, pcb)
+                        || pcb_edge
+                            .is_some_and(|edge| edge + 1e-7 < radius + setback + MIN_PCB_EDGE_WEB))
+                {
+                    return None;
+                }
+                let clean_upper = match self.upper_clearance {
+                    Some(_) => {
+                        let screw_head = (hole_diameter * 0.5 + 0.9 + setback).max(radius);
+                        self.keepouts
+                            .entries()
+                            .iter()
+                            .all(|entry| entry.clears_circle(at, screw_head))
+                    }
+                    None => true,
+                };
+                Some(Candidate {
+                    at,
+                    rim,
+                    clean_upper,
+                    margin,
+                })
             })
             .collect();
         let angle = |at: Vec2| (at.y - center.y).atan2(at.x - center.x);
@@ -292,6 +322,7 @@ impl MountSearch<'_> {
                     .max_by(|a, b| {
                         a.rim
                             .cmp(&b.rim)
+                            .then_with(|| a.clean_upper.cmp(&b.clean_upper))
                             .then_with(|| score(a).total_cmp(&score(b)))
                             .then_with(|| quantized(b.at).cmp(&quantized(a.at)))
                     })
