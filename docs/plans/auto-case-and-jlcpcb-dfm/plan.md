@@ -94,4 +94,4 @@ Add `ManufacturingProcessProfile` (`Jlc3dpFdm`, `Jlc3dpSla`, `Jlc3dpMjfSls`, `Jl
 - [x] Wave 2 — Incomplete-Board Synthesis & Defaults (`bd4ee8f14` + `204012722` + Pass XD `e60f4514`)
 - [x] Wave 3 — Unified Keepouts, Placement & Auto Ports (`1ac9f50d3`)
 - [x] Wave 4 — JLCPCB DFM Engine (`e8e0d0e60`) & Verified STL/STEP Export (`d4d311330`)
-- [ ] Wave 5 — Runtime, Case & Export Workspaces + Final Gate
+- [x] Wave 5 — Runtime, Case & Export Workspaces (`f88c03523` + `0c3eb4df2`) + Final Gate
