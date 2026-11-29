@@ -223,8 +223,10 @@ fn prepare_qualified_emission(
             let mut finite = true;
             for (local_chunk, world_chunk) in local_mesh
                 .positions_mm_f64
-                .chunks_exact(3)
-                .zip(mesh.positions_mm_f64.chunks_exact(3))
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(mesh.positions_mm_f64.as_chunks::<3>().0)
             {
                 let lp = boardstudio_contracts::Vec3 {
                     x: local_chunk[0],
