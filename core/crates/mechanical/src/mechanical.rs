@@ -27,7 +27,6 @@ mod ports;
 pub use ports::auto_port_candidates;
 mod stack;
 
-use construction::finalize_assembly;
 use foam::{
     FoamClearanceCache, add_foam_clearance, fallback_foam_geometry, subtract_foam_exclusions,
 };
@@ -762,6 +761,7 @@ impl<'a> MechanicalResolver<'a> {
         PlacementGeometry {
             keepouts,
             part_geometry: geometry,
+            part_volume_count,
             modules: module_resolution,
             auto_openings,
             floor_z,
@@ -1023,6 +1023,7 @@ fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly {
 struct PlacementGeometry {
     keepouts: KeepoutMap,
     part_geometry: PartGeometry,
+    part_volume_count: usize,
     modules: ModuleResolution,
     auto_openings: Vec<ports::AutoPort>,
     floor_z: f64,
@@ -1051,6 +1052,100 @@ fn preview_automatic_battery(
     let board = resolver.validate_base_inputs(contours, incompatible_switches)?;
     let geometry = resolver.prepare_placement(board, contours, &frame);
     placement::battery(config, contours, &geometry.keepouts)
+}
+
+fn gasket_board_outline(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    board: &Board,
+) -> Result<Option<crate::geometry::ResolvedBoardOutline>, String> {
+    let tabbed = document.definitions.iter().any(|definition| {
+        (!definition.mounting_tabs.is_empty()
+            || definition
+                .generator
+                .as_ref()
+                .is_some_and(|g| g.source == "boardstudio/gasket_tab"))
+            && document.parts.iter().any(|part| {
+                part.definition_id == definition.id
+                    && board.part_ids.contains(&part.id)
+                    && !part.is_visual_only()
+            })
+    });
+    let pcb_features = tabbed
+        || document
+            .flex_slots
+            .get(&board.id)
+            .is_some_and(|slots| !slots.is_empty());
+    let pcb_carrier = matches!(
+        config.architecture,
+        Some(EnclosureArchitecture::Gasket {
+            carrier: GasketCarrier::Pcb,
+            ..
+        })
+    );
+    if !pcb_features && !pcb_carrier {
+        return Ok(None);
+    }
+
+    let flipped = document.physical_instance_id.as_ref().is_some_and(|id| {
+        document
+            .hardware
+            .iter()
+            .flat_map(|hardware| &hardware.instances)
+            .any(|instance| &instance.id == id && instance.flipped)
+    });
+    // The outline sources remain canonical in effective documents while the
+    // physical half's parts have already been reflected.
+    let canonical;
+    let source = if flipped {
+        canonical = {
+            let mut copy = document.clone();
+            inputs::mirror_document_parts(&mut copy, document, &board.id);
+            copy
+        };
+        &canonical
+    } else {
+        document
+    };
+    let (cache, _, _) = crate::geometry::outlines(source, None, &[]);
+    let mut outline = match crate::geometry::resolve_board_outline(source, &cache, &board.id) {
+        Ok(outline) if !outline.board_contours.is_empty() => outline,
+        Ok(_) | Err(_) if !pcb_features => return Ok(None),
+        Ok(_) => return Err("PCB tabs and flex slots need a resolved base board outline.".into()),
+        Err(message) => return Err(message),
+    };
+    let authored_tabs =
+        boardstudio_core_kernel::outline_versions::active_version(source, &board.id)
+            .is_some_and(|version| version.ownership.is_fixed())
+            && outline.resolved_mounting_tabs.iter().any(|tab| {
+                tab.contact_pads.iter().any(|pad| {
+                    crate::geometry2d::polygon_within_contours(
+                        &pad.points,
+                        &outline.base_board_contours,
+                    )
+                })
+            });
+    if flipped {
+        outline.board_contours = inputs::mirror_contours(outline.board_contours);
+        outline.base_board_contours = inputs::mirror_contours(outline.base_board_contours);
+    }
+    if authored_tabs || (pcb_features && outline.base_board_contours == outline.board_contours) {
+        // Fixed fabrication geometry can already contain the ears and slots.
+        // Use a part envelope that excludes PCB tab providers in that case.
+        outline.base_board_contours = inputs::fallback_case_contours(document, &board.id);
+        if outline.base_board_contours.is_empty()
+            && !matches!(
+                config.architecture,
+                Some(EnclosureArchitecture::Gasket {
+                    plate_mode: PlateMode::Plateless,
+                    ..
+                })
+            )
+        {
+            return Err("The switch plate needs a base board outline or part envelope independent of PCB tabs and flex slots.".into());
+        }
+    }
+    Ok(Some(outline))
 }
 
 pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembly {
@@ -1100,10 +1195,32 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         config: &effective_config,
         result,
     };
-    let mut frame_contours = resolver.resolve_frame_contours(contours);
     let Some(board) = resolver.validate_base_inputs(contours, incompatible_switches) else {
         return resolver.result;
     };
+    let outline = match gasket_board_outline(document, resolver.config, board) {
+        Ok(outline) => outline,
+        Err(message) => {
+            resolver.issue(
+                "plate-base-outline",
+                Severity::Error,
+                &message,
+                vec![board.id.clone()],
+            );
+            return resolver.result;
+        }
+    };
+    let (contours, base_board_contours) = outline.as_ref().map_or((contours, None), |outline| {
+        let base = &outline.base_board_contours;
+        (
+            outline.board_contours.as_slice(),
+            (!base.is_empty()).then_some(base),
+        )
+    });
+    let mut frame_contours = resolver.resolve_frame_contours(contours);
+    if let Some(base) = base_board_contours {
+        resolver.result.plate_contours = base.clone();
+    }
     let base_diagnostics = resolver.result.diagnostics.clone();
     let mut placement = resolver.prepare_placement(board, contours, &frame_contours);
     let gasket = compilers::is_gasket_architecture(resolver.config);
@@ -1149,7 +1266,9 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             let expanded_frame = resolver.resolve_frame_contours_with_offset(contours, extra);
             // A recessed tray keeps its captive PCB-outline plate even when the
             // bezel grows; every other architecture plates the expanded frame.
-            let expanded_plate = if compilers::is_monolithic_tray(resolver.config) {
+            let expanded_plate = if let Some(base) = base_board_contours {
+                base.clone()
+            } else if compilers::is_monolithic_tray(resolver.config) {
                 contours.to_vec()
             } else {
                 expanded_frame.clone()
@@ -1193,6 +1312,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
                 mut bottom_foam_clearances,
             },
         modules,
+        part_volume_count,
         auto_openings,
         floor_z: _,
     } = placement;
@@ -1487,12 +1607,11 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     );
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
-    finalize_assembly(
-        document,
+    construction::finalize_assembly(
+        &mut resolver,
         contours,
-        resolver.config,
         &compiled_joints.pcb_requirements,
-        &mut resolver.result,
+        &component_volumes[..part_volume_count],
     );
     // Publish the compiled plate after the nominal mount checks, which also
     // validate shell closure sites outside the clipped switch plate.

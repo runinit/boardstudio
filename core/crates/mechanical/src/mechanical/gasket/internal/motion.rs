@@ -1,16 +1,470 @@
-//! Exact planar intersections over all stationary Z bands and vertically swept moving prisms.
+//! Clearance of vertically swept moving bodies against finalized case material.
 use super::*;
-use crate::geometry2d::polygon_path;
+use crate::geometry::BooleanOverlayRule::{self, Difference, Intersect, Union};
+use crate::geometry2d::{convex_hull, polygon_path, regular_polygon};
+use boardstudio_contracts::Vec3;
 
-fn combine(
-    a: &Vec<FloatPath>,
-    b: &Vec<FloatPath>,
-    rule: crate::geometry::BooleanOverlayRule,
-) -> Vec<FloatPath> {
-    crate::geometry::overlay(a, b, rule)
+const Z_EPSILON: f64 = 1e-8;
+
+#[derive(Clone, Copy)]
+struct ZRange {
+    low: f64,
+    high: f64,
+}
+
+impl ZRange {
+    fn new(low: f64, high: f64) -> Self {
+        Self { low, high }
+    }
+
+    fn overlap(self, other: Self) -> Self {
+        Self::new(self.low.max(other.low), self.high.min(other.high))
+    }
+
+    fn has_depth(self) -> bool {
+        self.high - self.low > Z_EPSILON
+    }
+}
+
+struct MovingBody {
+    id: String,
+    footprint: Vec<FloatPath>,
+    nominal: ZRange,
+    swept: ZRange,
+    keycap: bool,
+}
+
+struct Travel {
+    down: f64,
+    up: f64,
+    tolerance: f64,
+}
+
+impl Travel {
+    fn sweep(&self, z: ZRange) -> ZRange {
+        ZRange::new(
+            z.low - self.down - self.tolerance,
+            z.high + self.up + self.tolerance,
+        )
+    }
+
+    fn body(
+        &self,
+        id: String,
+        profile: Vec<FloatPath>,
+        nominal: ZRange,
+        keycap: bool,
+    ) -> MovingBody {
+        let shapes = crate::geometry::overlay(&profile, &Vec::<FloatPath>::new(), Union);
+        let footprint = if self.tolerance > 0.0 {
+            crate::geometry::miter_offset_shapes(&shapes, self.tolerance).unwrap_or(shapes)
+        } else {
+            shapes
+        };
+        MovingBody {
+            id,
+            footprint: footprint.into_iter().flatten().collect(),
+            nominal,
+            swept: self.sweep(nominal),
+            keycap,
+        }
+    }
+}
+
+fn combine(a: &[FloatPath], b: &[FloatPath], rule: BooleanOverlayRule) -> Vec<FloatPath> {
+    crate::geometry::overlay(&a, &b, rule)
         .into_iter()
         .flatten()
         .collect()
+}
+
+struct Section {
+    z: ZRange,
+    profile: Vec<FloatPath>,
+    rule: BooleanOverlayRule,
+    hard_stop: bool,
+}
+
+impl Section {
+    fn new(low: f64, high: f64, profile: Vec<FloatPath>, rule: BooleanOverlayRule) -> Self {
+        Self {
+            z: ZRange::new(low, high),
+            profile,
+            rule,
+            hard_stop: false,
+        }
+    }
+
+    fn support(mut self, id: &str) -> Self {
+        self.hard_stop = id.starts_with("hard-stop:") || id.starts_with("boss:hard-stop:");
+        self
+    }
+}
+
+fn circle(at: Vec2, radius: f64) -> FloatPath {
+    polygon_path(&regular_polygon(at, radius, radius, 64, true))
+}
+
+fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
+    let body = &prepared.body;
+    let base = body.z.unwrap_or(0.0);
+    let (slab_bottom, slab_top) = crate::mechanical::datums::plate_stock_range(body);
+    let wall_height = body.wall_height.unwrap_or(0.0);
+    let (wall_bottom, wall_top) = match body.kind {
+        CaseKind::Lid => (base, slab_bottom),
+        _ => (slab_top, slab_top + wall_height),
+    };
+    let mut sections = Vec::new();
+    for region in &prepared.regions {
+        let stock = std::iter::once(&region.outer)
+            .chain(&region.holes)
+            .map(|points| polygon_path(points))
+            .collect::<Vec<_>>();
+        sections.push(Section::new(slab_bottom, slab_top, stock.clone(), Union));
+        if body.kind != CaseKind::Plate && wall_top > wall_bottom {
+            let cavities = region
+                .cavities
+                .iter()
+                .map(|p| polygon_path(p))
+                .collect::<Vec<_>>();
+            sections.push(Section::new(
+                wall_bottom,
+                wall_top,
+                combine(&stock, &cavities, Difference),
+                Union,
+            ));
+        }
+    }
+    let mut mount_cuts = Vec::new();
+    for mount in prepared.regions.iter().flat_map(|region| &region.mounts) {
+        let mut low = base;
+        let mut high = slab_top.max(wall_top);
+        if let (MountKind::Boss, Some(diameter), Some(height)) =
+            (&mount.kind, mount.boss_diameter, mount.height)
+        {
+            let z = if body.kind == CaseKind::Lid {
+                wall_top - height
+            } else {
+                slab_top
+            };
+            sections.push(
+                Section::new(z, z + height, vec![circle(mount.at, diameter / 2.0)], Union)
+                    .support(&mount.id),
+            );
+            low = low.min(z);
+            high = high.max(z + height);
+        }
+        mount_cuts.push(Section::new(
+            low,
+            high,
+            vec![circle(mount.at, mount.hole_diameter / 2.0)],
+            Difference,
+        ));
+    }
+    for feature in body.features.iter().flatten() {
+        if let CaseFeature::SupportPrism {
+            id,
+            points,
+            z,
+            height,
+        } = feature
+        {
+            sections
+                .push(Section::new(*z, z + height, vec![polygon_path(points)], Union).support(id));
+        }
+    }
+    sections.extend(mount_cuts);
+    for feature in body.features.iter().flatten() {
+        let (at, z, height, radius) = match feature {
+            CaseFeature::RoundSeat {
+                at,
+                z,
+                height,
+                diameter,
+                ..
+            } => (*at, *z, *height, diameter / 2.0),
+            CaseFeature::ConicalSeat {
+                at,
+                z,
+                height,
+                diameter,
+                end_diameter,
+                ..
+            } => (*at, *z, *height, diameter.min(*end_diameter) / 2.0),
+            CaseFeature::SupportPrism { .. } => continue,
+        };
+        sections.push(Section::new(
+            z,
+            z + height,
+            vec![circle(at, radius)],
+            Difference,
+        ));
+    }
+    sections.extend(body.openings.iter().flatten().map(|opening| {
+        Section::new(
+            opening.z,
+            opening.z + opening.height,
+            vec![polygon_path(&opening.points)],
+            Difference,
+        )
+    }));
+    sections
+}
+
+fn ring_path(ring: &ExactRing) -> FloatPath {
+    use boardstudio_core_kicad_source::sexpr::{arc_subdivision_count, sample_arc};
+    use std::f64::consts::TAU;
+    let mut from = ring.start;
+    let mut points = vec![from];
+    for segment in &ring.segments {
+        let end = match *segment {
+            RingSegment::Line { end } => end,
+            RingSegment::Arc { end, center, ccw } => {
+                let start = (from.y - center.y).atan2(from.x - center.x);
+                let finish = (end.y - center.y).atan2(end.x - center.x);
+                let angle = if ccw {
+                    (finish - start).rem_euclid(TAU)
+                } else {
+                    -(start - finish).rem_euclid(TAU)
+                };
+                let radius = distance(from, center);
+                let count = arc_subdivision_count(angle, radius, 0.001, 2);
+                points.extend(
+                    sample_arc(center, start, angle, radius, count)
+                        .into_iter()
+                        .skip(1)
+                        .take(count - 1),
+                );
+                end
+            }
+        };
+        points.push(end);
+        from = end;
+    }
+    points.pop(); // ExactRing includes its start as the final endpoint.
+    polygon_path(&points)
+}
+
+fn exact_section(op: &BodyOp) -> Option<Section> {
+    let (low, high, profile, rule) = match op {
+        BodyOp::Extrude {
+            outer,
+            holes,
+            z_min,
+            z_max,
+            ..
+        } => (
+            z_min,
+            z_max,
+            std::iter::once(ring_path(outer))
+                .chain(holes.iter().map(ring_path))
+                .collect(),
+            Union,
+        ),
+        BodyOp::UnionPrism {
+            ring, z_min, z_max, ..
+        } => (z_min, z_max, vec![ring_path(ring)], Union),
+        BodyOp::SubtractPrism {
+            ring, z_min, z_max, ..
+        } => (z_min, z_max, vec![ring_path(ring)], Difference),
+        BodyOp::UnionCylinder {
+            at,
+            radius,
+            z_min,
+            z_max,
+            ..
+        } => (z_min, z_max, vec![circle(*at, *radius)], Union),
+        BodyOp::SubtractCylinder {
+            at,
+            radius,
+            z_min,
+            z_max,
+            ..
+        } => (z_min, z_max, vec![circle(*at, *radius)], Difference),
+        BodyOp::SubtractCone {
+            at,
+            r_bottom,
+            r_top,
+            z_min,
+            z_max,
+            ..
+        } => (
+            z_min,
+            z_max,
+            vec![circle(*at, r_bottom.min(*r_top))],
+            Difference,
+        ),
+        BodyOp::StepRabbet {
+            ring,
+            z_min,
+            z_max,
+            inset,
+            ..
+        } => {
+            let outer = ring_path(ring);
+            let inner = crate::geometry::miter_offset_path(&outer, -inset.abs())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect::<Vec<_>>();
+            let profile = if *inset > 0.0 {
+                combine(&[outer], &inner, Difference)
+            } else {
+                inner
+            };
+            (z_min, z_max, profile, Difference)
+        }
+        BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } => return None,
+    };
+    let section = Section::new(*low, *high, profile, rule);
+    Some(match op {
+        BodyOp::UnionPrism { id, .. } | BodyOp::UnionCylinder { id, .. } => section.support(id),
+        _ => section,
+    })
+}
+
+fn sections(body: &PreparedCaseIR) -> Vec<Section> {
+    if body.body.ops.is_empty() {
+        legacy_sections(body)
+    } else {
+        body.body.ops.iter().filter_map(exact_section).collect()
+    }
+}
+
+fn bands(sections: &[Section]) -> impl Iterator<Item = (ZRange, Vec<FloatPath>)> {
+    let mut levels = sections
+        .iter()
+        .flat_map(|s| [s.z.low, s.z.high])
+        .collect::<Vec<_>>();
+    levels.sort_unstable_by(f64::total_cmp);
+    levels.dedup();
+    (1..levels.len()).filter_map(move |index| {
+        let band = ZRange::new(levels[index - 1], levels[index]);
+        let material = section_material(sections.iter(), band);
+        (!material.is_empty()).then_some((band, material))
+    })
+}
+
+fn section_material<'a>(
+    sections: impl Iterator<Item = &'a Section>,
+    band: ZRange,
+) -> Vec<FloatPath> {
+    sections
+        .filter(|section| section.z.overlap(band).has_depth())
+        .fold(Vec::new(), |profile, section| {
+            combine(&profile, &section.profile, section.rule)
+        })
+}
+
+fn keep_half_plane(
+    profile: Vec<FloatPath>,
+    z: ZRange,
+    origin: Vec3,
+    normal: Vec3,
+) -> Vec<FloatPath> {
+    // At the Z endpoint nearest the retained half-space, its XY section
+    // encloses every retained slice throughout the band.
+    let near_z = if normal.z >= 0.0 { z.low } else { z.high };
+    let signed = |[x, y]: [f64; 2]| {
+        (x - origin.x) * normal.x + (y - origin.y) * normal.y + (near_z - origin.z) * normal.z
+    };
+    if profile.iter().flatten().all(|&p| signed(p) <= 0.0) {
+        return profile;
+    }
+    let (lo, hi) =
+        crate::geometry2d::iter_bounds(profile.iter().flatten().map(|&[x, y]| Vec2 { x, y }));
+    let rectangle = [[lo.x, lo.y], [hi.x, lo.y], [hi.x, hi.y], [lo.x, hi.y]];
+    let mut keep = Vec::new();
+    for (a, b) in rectangle
+        .into_iter()
+        .zip(rectangle.into_iter().cycle().skip(1))
+    {
+        let (da, db) = (signed(a), signed(b));
+        if da <= 0.0 {
+            keep.push(a);
+        }
+        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+            let t = da / (da - db);
+            keep.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+        }
+    }
+    combine(&profile, &[keep], Intersect)
+}
+
+fn sculpted_profile(body: &CaseBody, z: ZRange, mut profile: Vec<FloatPath>) -> Vec<FloatPath> {
+    for op in &body.ops {
+        if profile.is_empty() {
+            break;
+        }
+        match *op {
+            BodyOp::ClipPlane { origin, normal, .. } => {
+                profile = keep_half_plane(profile, z, origin, normal)
+            }
+            BodyOp::CrossBore {
+                origin,
+                axis,
+                radius,
+                depth,
+                ..
+            } if axis.z.abs() <= Z_EPSILON => {
+                // Only remove the chord guaranteed open throughout the entire
+                // band. Ports are separately represented by bounded prisms.
+                let dz = (z.low - origin.z).abs().max((z.high - origin.z).abs());
+                if dz < radius {
+                    let w = (radius * radius - dz * dz).sqrt();
+                    let bore = [[0.0, -w], [depth, -w], [depth, w], [0.0, w]].map(|[d, w]| {
+                        [
+                            origin.x + d * axis.x - w * axis.y,
+                            origin.y + d * axis.y + w * axis.x,
+                        ]
+                    });
+                    profile = combine(&profile, &[bore.to_vec()], Difference);
+                }
+            }
+            _ => {}
+        }
+    }
+    profile
+}
+
+fn world_band(body: &CaseBody, z: ZRange, profile: &[FloatPath]) -> (ZRange, Vec<FloatPath>) {
+    let pose = body.pose;
+    if pose.is_identity() {
+        return (z, profile.to_vec());
+    }
+    let transform = |[x, y]: [f64; 2], z| pose.transform_point(Vec3 { x, y, z });
+    let (bottom, top) = (
+        transform([0.0, 0.0], z.low).z,
+        transform([0.0, 0.0], z.high).z,
+    );
+    if pose.x_axis.z.abs().max(pose.y_axis.z.abs()) <= Z_EPSILON {
+        let footprint = profile
+            .iter()
+            .map(|ring| {
+                ring.iter()
+                    .map(|&p| {
+                        let p = transform(p, 0.0);
+                        [p.x, p.y]
+                    })
+                    .collect()
+            })
+            .collect();
+        return (ZRange::new(bottom.min(top), bottom.max(top)), footprint);
+    }
+    // For a tilted attachment, project every prism corner into the world frame.
+    // A convex enclosing footprint and height interval keep the check conservative.
+    let mut z_world = ZRange::new(f64::INFINITY, f64::NEG_INFINITY);
+    let points = profile
+        .iter()
+        .flatten()
+        .flat_map(|&p| [transform(p, z.low), transform(p, z.high)])
+        .map(|p| {
+            z_world.low = z_world.low.min(p.z);
+            z_world.high = z_world.high.max(p.z);
+            Vec2 { x: p.x, y: p.y }
+        })
+        .collect();
+    (z_world, vec![polygon_path(&convex_hull(points))])
 }
 
 pub(super) fn validate(
@@ -19,152 +473,261 @@ pub(super) fn validate(
     result: &MechanicalAssembly,
     components: &[(String, CaseOpening)],
 ) -> Result<(), String> {
-    if settings.support_clearance.unwrap_or(config.clearance) <= 0. {
-        return Err("PCB-to-support clearance permits rigid contact at the tolerance limit; choose a positive gap.".into());
+    // The legacy compiler passes its staging assembly, which has no PCB.
+    if result.pcb_reference.is_none() {
+        return Ok(());
     }
-    let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL) + settings.tolerance;
-    let mut moving: Vec<(String, Vec<FloatPath>, f64, f64)> = vec![];
-    for body in result
-        .case
-        .bodies
-        .iter()
-        .filter(|b| matches!(b.body.id.as_str(), "plate" | "plate-foam" | "bottom-foam"))
-        .chain(result.pcb_reference.iter())
+    validate_final(
+        config,
+        settings,
+        result,
+        components,
+        &crate::case::prepare(&result.case)?,
+        None,
+    )
+}
+
+fn validate_final(
+    config: &MechanicalConfiguration,
+    settings: &InternalGasketConfiguration,
+    result: &MechanicalAssembly,
+    components: &[(String, CaseOpening)],
+    prepared: &PreparedCaseAssemblyIR,
+    document: Option<&ProjectDoc>,
+) -> Result<(), String> {
+    let pcb = result
+        .pcb_reference
+        .as_ref()
+        .ok_or("The finalized gasket assembly is missing its PCB reference.")?;
+    let default_travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL);
+    let mut travel = Travel {
+        down: default_travel,
+        up: default_travel,
+        tolerance: settings.tolerance,
+    };
+    if let Some(EnclosureArchitecture::Gasket {
+        compression: Some(spec),
+        ..
+    }) = &config.architecture
     {
-        let mut padded = body.clone();
-        padded.body.clearance = settings.tolerance;
-        padded.body.features = None;
-        padded.body.mounts = None;
-        padded.body.openings = None;
-        let prepared = crate::case::prepare(&CaseAssemblyIR {
-            revision: result.revision,
-            bodies: vec![padded],
-        })?;
-        let contours: Vec<_> = prepared.bodies[0]
-            .regions
+        travel = Travel {
+            down: spec.downward_travel_mm,
+            up: spec.upward_travel_mm,
+            tolerance: spec.tolerance_mm,
+        };
+        if ![travel.down, travel.up, travel.tolerance]
             .iter()
-            .flat_map(|r| std::iter::once(r.outer.clone()).chain(r.holes.clone()))
-            .collect();
-        let footprints = contours.iter().map(|p| polygon_path(p)).collect();
-        let z = body.body.z.unwrap_or(0.);
-        moving.push((
-            body.body.id.clone(),
-            footprints,
-            z - travel,
-            z + body.body.thickness + travel,
-        ));
+            .all(|v| v.is_finite() && *v >= 0.0)
+            || !spec.free_thickness_mm.is_finite()
+            || spec.free_thickness_mm <= 0.0
+            || !(0.0..=1.0).contains(&spec.max_compression_ratio)
+            || !(0.0..=spec.max_compression_ratio).contains(&spec.preload_ratio)
+        {
+            return Err("Gasket travel, tolerance and pad compression limits must be finite and within their physical ranges.".into());
+        }
+        let allowable = (spec.max_compression_ratio - spec.preload_ratio) * spec.free_thickness_mm;
+        let required = travel.down.max(travel.up) + travel.tolerance;
+        if required > allowable + Z_EPSILON {
+            return Err(format!(
+                "Gasket pads exceed their {:.1}% compression limit by {:.3} mm at the travel limit. Reduce travel or preload, or increase pad thickness.",
+                100.0 * spec.max_compression_ratio,
+                required - allowable
+            ));
+        }
+    } else if settings.support_clearance.unwrap_or(config.clearance) <= 0.0 {
+        return Err("PCB-to-support clearance permits rigid contact at the tolerance limit. Choose a positive gap.".into());
     }
-    for (id, volume) in components {
-        let expanded = expanded_outline(
-            &[Contour {
-                points: volume.points.clone(),
-                hole: false,
-            }],
-            settings.tolerance,
-            result.revision,
-        )?;
-        moving.push((
-            id.clone(),
-            paths(&expanded),
-            volume.z - travel,
-            volume.z + volume.height + travel,
-        ));
-    }
-    let stationary: Vec<_> = result
-        .case
+
+    let pcb = crate::case::prepare(&CaseAssemblyIR {
+        revision: result.revision,
+        bodies: vec![pcb.clone()],
+    })?;
+    let is_moving =
+        |body: &CaseBody| matches!(body.id.as_str(), "plate" | "plate-foam" | "bottom-foam");
+    let mut moving = Vec::new();
+    for body in prepared
         .bodies
         .iter()
-        .filter(|b| matches!(b.body.id.as_str(), "bottom" | "top-case"))
-        .cloned()
-        .collect();
-    let prepared = crate::case::prepare(&CaseAssemblyIR {
-        revision: result.revision,
-        bodies: stationary,
-    })?;
-    for body in prepared.bodies {
-        let base = body.body.z.unwrap_or(0.);
-        let floor = base + body.body.thickness;
-        let top = floor + body.body.wall_height.unwrap_or(0.);
-        let mut levels = vec![base, floor, top];
-        for feature in body.body.features.iter().flatten() {
-            if let CaseFeature::SupportPrism { z, height, .. } = feature {
-                levels.extend([*z, *z + *height]);
+        .filter(|body| is_moving(&body.body))
+        .chain(&pcb.bodies)
+    {
+        for (band, profile) in bands(&sections(body)) {
+            let (z, profile) = world_band(&body.body, band, &profile);
+            moving.push(travel.body(body.body.id.clone(), profile, z, false));
+        }
+    }
+    moving.extend(components.iter().map(|(id, volume)| {
+        travel.body(
+            id.clone(),
+            vec![polygon_path(&volume.points)],
+            ZRange::new(volume.z, volume.z + volume.height),
+            false,
+        )
+    }));
+    if let Some(document) = document
+        && let Some(board) = document
+            .boards
+            .iter()
+            .find(|board| board.id == config.board_id)
+    {
+        moving.extend(keycaps(document, config, board, &travel));
+        for module in &result.modules {
+            let Some(instance) = document.modules.iter().find(|instance| {
+                instance.id == module.id && instance.attachment == ModuleAttachment::Board
+            }) else {
+                continue;
+            };
+            // Placement volumes are already swept. Start from the resolved
+            // nominal module geometry so gasket travel is applied just once.
+            for volume in &module.volumes {
+                let volume = &volume.geometry;
+                moving.push(travel.body(
+                    module.id.clone(),
+                    vec![polygon_path(&volume.points)],
+                    ZRange::new(
+                        volume.z - instance.service_clearance,
+                        volume.z + volume.height + instance.service_clearance,
+                    ),
+                    false,
+                ));
+            }
+            for volume in &module.board {
+                let outer = polygon_path(&volume.points);
+                let profile = combine(&[outer], &paths(&module.board_holes), Difference);
+                moving.push(travel.body(
+                    module.id.clone(),
+                    profile,
+                    ZRange::new(
+                        volume.z - instance.service_clearance,
+                        volume.z + volume.height + instance.service_clearance,
+                    ),
+                    false,
+                ));
             }
         }
-        for opening in body.body.openings.iter().flatten() {
-            levels.extend([opening.z, opening.z + opening.height]);
+    }
+    check_case(prepared, &moving, &travel)
+}
+
+fn keycaps(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    board: &Board,
+    travel: &Travel,
+) -> Vec<MovingBody> {
+    document
+        .parts
+        .iter()
+        .filter(|part| board.part_ids.contains(&part.id))
+        .filter_map(|part| {
+            let definition = document
+                .definitions
+                .iter()
+                .find(|d| d.id == part.definition_id);
+            let size = part.keycap.or_else(|| definition.and_then(|d| d.keycap))?;
+            let part = crate::matrix::layout::evaluated_part(document, part);
+            let outline = transform_part_points(&part, &crate::geometry2d::centered_rect(size));
+            // Use the mounting plane as the conservative fully depressed skirt
+            // datum when a footprint supplies only the plan-view cap dimensions.
+            let skirt = config.plate_to_pcb + config.plate_thickness;
+            Some(travel.body(
+                format!("keycap {}", part.id),
+                vec![polygon_path(&outline)],
+                ZRange::new(skirt, f64::INFINITY),
+                true,
+            ))
+        })
+        .collect()
+}
+
+fn check_case(
+    prepared: &PreparedCaseAssemblyIR,
+    moving: &[MovingBody],
+    travel: &Travel,
+) -> Result<(), String> {
+    for body in &prepared.bodies {
+        let role = body.body.effective_role();
+        if role.is_soft_element()
+            || matches!(
+                body.body.id.as_str(),
+                "plate" | "plate-foam" | "bottom-foam"
+            )
+        {
+            continue;
         }
-        levels.sort_unstable_by(f64::total_cmp);
-        levels.dedup();
-        for band in levels.windows(2) {
-            let middle = (band[0] + band[1]) / 2.;
-            let mut material = vec![];
-            if middle >= base && middle < top {
-                for region in &body.regions {
-                    let mut region_paths: Vec<FloatPath> = std::iter::once(&region.outer)
-                        .chain(region.holes.iter())
-                        .map(|p| polygon_path(p))
-                        .collect();
-                    if body.body.kind == CaseKind::Tray && middle >= floor {
-                        let cavities: Vec<FloatPath> =
-                            region.cavities.iter().map(|p| polygon_path(p)).collect();
-                        region_paths = combine(
-                            &region_paths,
-                            &cavities,
-                            crate::geometry::BooleanOverlayRule::Difference,
-                        );
-                    }
-                    material = combine(
-                        &material,
-                        &region_paths,
-                        crate::geometry::BooleanOverlayRule::Union,
-                    );
+        let sections = sections(body);
+        for (band, material) in bands(&sections) {
+            let (world_z, world_profile) = world_band(&body.body, band, &material);
+            for part in moving {
+                let overlap = world_z.overlap(part.swept);
+                if !overlap.has_depth() || (part.keycap && role != BodyRole::TopCase) {
+                    continue;
                 }
-            }
-            for feature in body.body.features.iter().flatten() {
-                if let CaseFeature::SupportPrism {
-                    points, z, height, ..
-                } = feature
-                    && middle >= *z
-                    && middle < z + height
-                {
-                    material = combine(
-                        &material,
-                        &vec![polygon_path(points)],
-                        crate::geometry::BooleanOverlayRule::Union,
-                    );
+                let profile = if body.body.pose.is_identity() {
+                    let permitted_stop = |section: &Section| {
+                        section.hard_stop
+                            && section.z.high <= part.nominal.low - travel.down + Z_EPSILON
+                    };
+                    // A floor stop may contact the PCB at full nominal travel.
+                    // Everything else still needs the complete tolerance reserve.
+                    let profile = if part.id == "pcb-reference"
+                        && role == BodyRole::BottomCase
+                        && sections
+                            .iter()
+                            .any(|s| permitted_stop(s) && s.z.overlap(band).has_depth())
+                    {
+                        section_material(sections.iter().filter(|s| !permitted_stop(s)), band)
+                    } else {
+                        world_profile.clone()
+                    };
+                    sculpted_profile(&body.body, overlap, profile)
+                } else {
+                    world_profile.clone()
+                };
+                if combine(&profile, &part.footprint, Intersect).is_empty() {
+                    continue;
                 }
-            }
-            for opening in body.body.openings.iter().flatten() {
-                if middle >= opening.z && middle < opening.z + opening.height {
-                    material = combine(
-                        &material,
-                        &vec![polygon_path(&opening.points)],
-                        crate::geometry::BooleanOverlayRule::Difference,
-                    );
-                }
-            }
-            // Seats remove stationary material outside the moving assembly. Ignoring them
-            // here is conservative and prevents treating a screw passage as motion clearance.
-            for (id, footprint, low, high) in &moving {
-                if *high > band[0] + 1e-8
-                    && *low < band[1] - 1e-8
-                    && !combine(
-                        &material,
-                        footprint,
-                        crate::geometry::BooleanOverlayRule::Intersect,
-                    )
-                    .is_empty()
-                {
-                    return Err(format!(
-                        "Moving {id} contacts rigid {} within its vertical travel/tolerance envelope.",
-                        body.body.id
-                    ));
-                }
+                let (direction, deficit) = if part.nominal.low >= world_z.high {
+                    ("downward travel", world_z.high - part.swept.low)
+                } else if part.nominal.high <= world_z.low {
+                    ("upward travel", part.swept.high - world_z.low)
+                } else {
+                    ("the swept range", overlap.high - overlap.low)
+                };
+                return Err(format!(
+                    "Moving {} collides with {} during {direction} (Z clearance deficit {deficit:.3} mm). Increase case clearance or reduce travel.",
+                    part.id, body.body.id
+                ));
             }
         }
     }
     Ok(())
+}
+
+impl crate::mechanical::MechanicalResolver<'_> {
+    pub(in crate::mechanical) fn validate_gasket_motion(
+        &mut self,
+        components: &[(String, CaseOpening)],
+        prepared: &PreparedCaseAssemblyIR,
+    ) {
+        if self.result.generation_blocked
+            || !crate::mechanical::compilers::is_gasket_architecture(self.config)
+        {
+            return;
+        }
+        let defaults = crate::mechanical::default_internal_gasket();
+        let settings = self.config.internal_gasket.as_ref().unwrap_or(&defaults);
+        if let Err(message) = validate_final(
+            self.config,
+            settings,
+            &self.result,
+            components,
+            prepared,
+            Some(self.document),
+        ) {
+            self.issue("gasket-motion", Severity::Error, &message, vec![]);
+        }
+    }
 }
 
 pub(super) fn clear_foam(
@@ -221,14 +784,217 @@ pub(super) fn clear_foam(
 mod tests {
     use super::*;
 
-    #[test]
-    fn foam_clears_supports_only_within_its_swept_height() {
+    fn rectangle_build() -> (ProjectDoc, Vec<Contour>) {
         let input: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../../../tests/fixtures/internal-gasket-v1/rectangle.json"
         ))
         .unwrap();
-        let mut document: ProjectDoc = serde_json::from_value(input["document"].clone()).unwrap();
-        let contours: Vec<Contour> = serde_json::from_value(input["contours"].clone()).unwrap();
+        (
+            serde_json::from_value(input["document"].clone()).unwrap(),
+            serde_json::from_value(input["contours"].clone()).unwrap(),
+        )
+    }
+
+    #[test]
+    fn resolution_blocks_a_backside_component_on_a_finalized_daughterboard_boss() {
+        use crate::test_support::{definition, part_at, rectangle};
+        let (mut document, contours) = rectangle_build();
+        document
+            .definitions
+            .push(definition("socket", "utility", None));
+        let mut part = part_at("back-socket", "socket", 39.8, 29.0);
+        part.side = Side::Back;
+        document.boards[0].part_ids.push(part.id.clone());
+        document.parts.push(part);
+        let config = document.mechanical.as_mut().unwrap();
+        config.profiles.push(
+            serde_json::from_value(serde_json::json!({
+                "definitionId": "socket",
+                "source": "test",
+                "cutouts": [],
+                "plateToPcb": 5.0,
+                "clearanceVolumes": [{
+                    "points": rectangle(-0.2, -0.2, 0.2, 0.2).points,
+                "z": -4.5,
+                "height": 1.0
+                }]
+            }))
+            .unwrap(),
+        );
+        let clear = crate::mechanical::resolve(&document, &contours);
+        assert!(!clear.generation_blocked, "{:?}", clear.diagnostics);
+
+        document
+            .mechanical
+            .as_mut()
+            .unwrap()
+            .attachments
+            .daughterboard = Some(DaughterboardSpec {
+            id: "usb-bay".into(),
+            preset: DaughterboardPreset::UnifiedC3,
+            width: 36.0,
+            depth: 20.0,
+            thickness: 0.1,
+            offset: Vec2::default(),
+        });
+        let assembly = crate::mechanical::resolve(&document, &contours);
+        assert!(assembly.generation_blocked);
+        assert!(
+            assembly
+                .diagnostics
+                .iter()
+                .any(|finding| finding.id == "mechanical:gasket-motion"
+                    && finding.severity == Severity::Error
+                    && finding
+                        .message
+                        .contains("back-socket collides with bottom during downward travel")
+                    && finding.message.contains("Z clearance deficit 0.100 mm")),
+            "{:?}; bottom: {:?}",
+            assembly.diagnostics,
+            assembly
+                .case
+                .bodies
+                .iter()
+                .find(|body| body.body.id == "bottom")
+                .map(|shell| (&shell.body.z, &shell.body.mounts))
+        );
+    }
+
+    #[test]
+    fn negative_z_component_uses_downward_travel_and_tolerance() {
+        use crate::test_support::rectangle;
+        let (document, contours) = rectangle_build();
+        let mut assembly = crate::mechanical::resolve(&document, &contours);
+        let floor = assembly
+            .case
+            .bodies
+            .iter_mut()
+            .find(|body| body.body.id == "bottom")
+            .unwrap();
+        // Hold the finalized floor fixed. Normal resolution lowers the floor to
+        // fit known components, which would conceal a regression in the sweep.
+        floor.body.z = Some(-7.1);
+        floor.body.thickness = 2.5;
+        let mut config = document.mechanical.clone().unwrap();
+        config.gasket_travel = Some(0.5);
+        let settings = config.internal_gasket.as_ref().unwrap();
+        let mut component = CaseOpening {
+            z: -4.5,
+            height: 1.0,
+            points: rectangle(49.0, 30.0, 51.0, 32.0).points,
+        };
+        let error = validate(
+            &config,
+            settings,
+            &assembly,
+            &[("rear-socket".into(), component.clone())],
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("rear-socket collides with bottom during downward travel"),
+            "{error}"
+        );
+        assert!(error.contains("Z clearance deficit 0.450 mm"), "{error}");
+        component.z = -4.04;
+        validate(
+            &config,
+            settings,
+            &assembly,
+            &[("rear-socket".into(), component)],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn pcb_hard_stop_engages_at_nominal_travel_but_blocks_early_contact() {
+        use crate::test_support::rectangle;
+        let (document, contours) = rectangle_build();
+        let config = document.mechanical.as_ref().unwrap();
+        let settings = config.internal_gasket.as_ref().unwrap();
+        let mut assembly = crate::mechanical::resolve(&document, &contours);
+        let bottom = assembly
+            .case
+            .bodies
+            .iter()
+            .position(|body| body.body.id == "bottom")
+            .unwrap();
+        let support = |top| CaseFeature::SupportPrism {
+            id: "hard-stop:0".into(),
+            points: rectangle(20.0, 20.0, 24.0, 24.0).points,
+            z: -1.8,
+            height: top + 1.8,
+        };
+        assembly.case.bodies[bottom]
+            .body
+            .features
+            .get_or_insert_with(Vec::new)
+            .push(support(-1.7));
+        validate(config, settings, &assembly, &[]).unwrap();
+        *assembly.case.bodies[bottom]
+            .body
+            .features
+            .as_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap() = support(-1.69);
+        let error = validate(config, settings, &assembly, &[]).unwrap_err();
+        assert!(
+            error.contains("pcb-reference collides with bottom during downward travel"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn switch_plate_excludes_pcb_tab_and_flex_slot() {
+        use crate::test_support::part_at;
+        let (mut document, contours) = rectangle_build();
+        document.outline.push(OutlineFeature::Polygon {
+            id: "base".into(),
+            anchor_part_id: None,
+            points: contours[0].points.clone(),
+            operation: Operation::Add,
+        });
+        let definition = crate::generators::catalogue()
+            .unwrap()
+            .into_iter()
+            .find(|d| {
+                d.generator
+                    .as_ref()
+                    .is_some_and(|g| g.source == "boardstudio/gasket_tab")
+            })
+            .unwrap();
+        document.boards[0].outline_ids.push("base".into());
+        document.boards[0].part_ids.push("pcb-tab".into());
+        document
+            .parts
+            .push(part_at("pcb-tab", &definition.id, 25.0, 70.0));
+        document.definitions.push(definition);
+        document.flex_slots.insert(
+            "board".into(),
+            vec![FlexSlotSpec {
+                id: "flex".into(),
+                start: Vec2 { x: 36.0, y: 26.0 },
+                end: Vec2 { x: 48.0, y: 26.0 },
+                width_mm: 0.8,
+                end_radius_mm: 0.4,
+            }],
+        );
+        let (cache, _, _) = crate::geometry::outlines(&document, None, &[]);
+        let outline = crate::geometry::resolve_board_outline(&document, &cache, "board").unwrap();
+        let assembly = crate::mechanical::resolve(&document, &outline.base_board_contours);
+        let pcb = assembly.pcb_reference.as_ref().unwrap();
+        // Stay outside the plate carrier's independently generated support ears.
+        let tab = Vec2 { x: 25.0, y: 72.0 };
+        let slot = Vec2 { x: 42.0, y: 26.0 };
+        assert!(inside_outline(tab, &pcb.contours));
+        assert!(!inside_outline(tab, &assembly.plate_contours));
+        assert!(!inside_outline(slot, &pcb.contours));
+        assert!(inside_outline(slot, &assembly.plate_contours));
+    }
+
+    #[test]
+    fn foam_clears_supports_only_within_its_swept_height() {
+        let (mut document, contours) = rectangle_build();
         document.mechanical.as_mut().unwrap().plate_foam_thickness = 3.0;
         document.mechanical.as_mut().unwrap().bottom_foam_thickness = 1.0;
         let config = document.mechanical.as_ref().unwrap();

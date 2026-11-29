@@ -8,15 +8,17 @@ pub(super) fn uses_sheet_bottom(config: &MechanicalConfiguration) -> bool {
 }
 
 pub(super) fn finalize_assembly(
-    document: &ProjectDoc,
+    resolver: &mut super::MechanicalResolver<'_>,
     contours: &[Contour],
-    config: &MechanicalConfiguration,
     compiled_pcb_requirements: &[super::joints::CompiledPcbRequirement],
-    result: &mut MechanicalAssembly,
+    component_volumes: &[(String, CaseOpening)],
 ) {
+    let (document, config) = (resolver.document, resolver.config);
     // Stage 4: Single preparation, DFM screening, module case findings, and mechanical checks.
-    match crate::case::prepare(&result.case) {
+    match crate::case::prepare(&resolver.result.case) {
         Ok(prepared) => {
+            resolver.validate_gasket_motion(component_volumes, &prepared);
+            let result = &mut resolver.result;
             let (dfm_findings, quick_fixes) = dfm::check_with_fixes(config, result, &prepared);
             result.diagnostics.extend(dfm_findings);
             result.dfm_quick_fixes = quick_fixes;
@@ -31,6 +33,7 @@ pub(super) fn finalize_assembly(
             result.finding_markers.extend(markers);
         }
         Err(message) => {
+            let result = &mut resolver.result;
             result.generation_blocked = true;
             result.diagnostics.push(Finding {
                 id: "mechanical:case-preparation".into(),
@@ -41,6 +44,7 @@ pub(super) fn finalize_assembly(
             });
         }
     }
+    let result = &mut resolver.result;
     result.diagnostics.extend(crate::mechanical_checks::check(
         config,
         &result.plate_contours,
