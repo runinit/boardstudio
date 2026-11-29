@@ -433,6 +433,8 @@ fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
         ));
     }
     let mut seen_ids = std::collections::BTreeSet::new();
+    let mut seen_25d = false;
+    let mut seen_3d = false;
     let check_span = |op_id: &str, z_min: f64, z_max: f64| -> Result<(), String> {
         if op_id.is_empty() {
             return Err(format!("Case body '{body_id}' op id must not be empty"));
@@ -450,6 +452,7 @@ fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
         Ok(())
     };
     for op in &body.ops {
+        let is_3d = matches!(op, BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. });
         let op_id = match op {
             BodyOp::Extrude { id, .. }
             | BodyOp::UnionPrism { id, .. }
@@ -461,6 +464,21 @@ fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
             | BodyOp::ClipPlane { id, .. }
             | BodyOp::CrossBore { id, .. } => id.as_str(),
         };
+        if is_3d {
+            if !seen_25d {
+                return Err(format!(
+                    "Case body '{body_id}' 3D op '{op_id}' requires at least one preceding 2.5D base op"
+                ));
+            }
+            seen_3d = true;
+        } else {
+            if seen_3d {
+                return Err(format!(
+                    "Case body '{body_id}' 2.5D op '{op_id}' cannot appear after a 3D op"
+                ));
+            }
+            seen_25d = true;
+        }
         if !op_id.is_empty() && !seen_ids.insert(op_id) {
             return Err(format!(
                 "Case body '{body_id}' has duplicate op id '{op_id}'"
@@ -1624,13 +1642,72 @@ mod tests {
 
         let zero_inset = vec![BodyOp::StepRabbet {
             id: "zero-inset".into(),
-            ring: rect_ring,
+            ring: rect_ring.clone(),
             z_min: 0.0,
             z_max: 2.0,
             inset: 0.0,
             semantic: None,
         }];
         assert!(prepare(&assembly(ops_body(zero_inset, Pose3::IDENTITY))).is_err());
+
+        // Reject 3D op before any 2.5D base op, and reject 2.5D op after a 3D op.
+        let clip_first = vec![BodyOp::ClipPlane {
+            id: "early-clip".into(),
+            origin: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            normal: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 1.0,
+            },
+            semantic: None,
+        }];
+        assert!(
+            prepare(&assembly(ops_body(clip_first, Pose3::IDENTITY)))
+                .unwrap_err()
+                .contains("preceding 2.5D")
+        );
+
+        let extrude_after_clip = vec![
+            BodyOp::Extrude {
+                id: "base".into(),
+                outer: rect_ring.clone(),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 4.0,
+                semantic: None,
+            },
+            BodyOp::ClipPlane {
+                id: "clip".into(),
+                origin: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 2.0,
+                },
+                normal: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 1.0,
+                },
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
+                id: "late-hole".into(),
+                at: Vec2 { x: 10.0, y: 8.0 },
+                radius: 1.5,
+                z_min: 0.0,
+                z_max: 4.0,
+                semantic: None,
+            },
+        ];
+        assert!(
+            prepare(&assembly(ops_body(extrude_after_clip, Pose3::IDENTITY)))
+                .unwrap_err()
+                .contains("cannot appear after a 3D op")
+        );
 
         let open_ring = vec![BodyOp::UnionPrism {
             id: "open".into(),

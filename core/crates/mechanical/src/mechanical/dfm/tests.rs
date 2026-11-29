@@ -413,9 +413,20 @@ fn clip_plane(id: &str, normal: Vec3) -> BodyOp {
 
 fn with_ops(
     profile: ManufacturingProcessProfile,
-    ops: Vec<BodyOp>,
+    mut ops: Vec<BodyOp>,
 ) -> (MechanicalConfiguration, CaseIR) {
     let (config, mut body) = fixture(profile);
+    if !ops.is_empty() {
+        let base = BodyOp::Extrude {
+            id: "base".into(),
+            outer: ExactRing::from_polygon(&body.contours[0].points),
+            holes: vec![],
+            z_min: body.body.z.unwrap_or(0.0),
+            z_max: body.body.z.unwrap_or(0.0) + body.body.thickness,
+            semantic: None,
+        };
+        ops.insert(0, base);
+    }
     body.body.ops = ops;
     (config, body)
 }

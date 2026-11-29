@@ -23,7 +23,7 @@ pub(in crate::mechanical) fn compile_sculpting(
     let wedge = apply_typing_wedge(ctx, bodies, diagnostics);
     apply_exterior_chamfers(ctx, bodies, wedge.as_ref(), diagnostics);
     if let Some(lip) = &ctx.config.exterior_profile.cherry_lip {
-        apply_cherry_lip(bodies, lip, diagnostics);
+        apply_cherry_lip(ctx, bodies, lip, diagnostics);
     }
     if !ctx.config.attachments.side_panels.is_empty() {
         apply_side_panel_cross_bores(ctx, bodies, diagnostics);
@@ -36,6 +36,8 @@ struct SlopedBottom {
     z_front: f64,
     y_front: f64,
     tan: f64,
+    sin: f64,
+    cos: f64,
 }
 
 impl SlopedBottom {
@@ -100,6 +102,36 @@ fn unique_op_id(body: &CaseBody, base: &str) -> String {
     }
 }
 
+/// Returns `(slab_z_min, slab_z_max, wall_z_min, wall_z_max)` for a legacy shell.
+/// Matches `cad/core/src/layered.rs`: `Tray` puts the floor slab below its walls,
+/// `Lid` puts its walls below the roof slab, and `Plate` has only the slab.
+fn shell_stock_bands(body: &CaseBody) -> Option<(f64, f64, f64, f64)> {
+    let thickness = body.thickness;
+    let base = body.z.unwrap_or(0.0);
+    if !thickness.is_finite() || thickness <= 0.0 || !base.is_finite() {
+        return None;
+    }
+    let raw_wall = match body.kind {
+        CaseKind::Plate => 0.0,
+        _ => body.wall_height.unwrap_or(0.0),
+    };
+    let wall_height = if raw_wall.is_finite() && raw_wall > 0.0 {
+        raw_wall
+    } else {
+        0.0
+    };
+    Some(match body.kind {
+        CaseKind::Lid => {
+            let wall_top = base + wall_height;
+            (wall_top, wall_top + thickness, base, wall_top)
+        }
+        CaseKind::Tray | CaseKind::Plate => {
+            let floor_top = base + thickness;
+            (base, floor_top, floor_top, floor_top + wall_height)
+        }
+    })
+}
+
 /// Lower a legacy housing shell (`BottomCase` / `TopCase`) into self-consistent
 /// `BodyOp`s so sculpting clips and bores compose without mixing legacy
 /// `mounts` / `features` / `openings` (rejected by `case::prepare`).
@@ -115,36 +147,34 @@ fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
             shell.body.id
         ));
     }
-    let thickness = shell.body.thickness;
-    let base = shell.body.z.unwrap_or(0.0);
-    if !thickness.is_finite() || thickness <= 0.0 || !base.is_finite() {
+    let Some((slab_z_min, slab_z_max, wall_z_min, wall_z_max)) = shell_stock_bands(&shell.body)
+    else {
         return Err(format!(
             "Case body '{}' has no finite positive shell stock to sculpt.",
             shell.body.id
         ));
-    }
-    let floor_top = base + thickness;
-    let wall_height = match shell.body.kind {
-        CaseKind::Plate => 0.0,
-        _ => shell.body.wall_height.unwrap_or(0.0),
     };
-    let wall_height = if wall_height.is_finite() && wall_height > 0.0 {
-        wall_height
-    } else {
-        0.0
-    };
-    let mut ops = stock_extrusions(shell, base, floor_top, floor_top + wall_height)?;
-    let drill_top = floor_top + wall_height;
+    let base = slab_z_min.min(wall_z_min);
+    let total_top = slab_z_max.max(wall_z_max);
+    let is_lid = shell.body.kind == CaseKind::Lid;
+    let mut ops = stock_extrusions(shell, slab_z_min, slab_z_max, wall_z_min, wall_z_max)?;
     for mount in shell.body.mounts.take().into_iter().flatten() {
-        let mut hole_top = drill_top;
+        let mut hole_low = base;
+        let mut hole_high = total_top;
         if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
-            hole_top = hole_top.max(floor_top + height);
+            let boss_z = if is_lid {
+                wall_z_max - height
+            } else {
+                slab_z_max
+            };
+            hole_low = hole_low.min(boss_z);
+            hole_high = hole_high.max(boss_z + height);
             ops.push(BodyOp::UnionCylinder {
                 id: format!("boss:{}", mount.id),
                 at: mount.at,
                 radius: diameter / 2.0,
-                z_min: floor_top,
-                z_max: floor_top + height,
+                z_min: boss_z,
+                z_max: boss_z + height,
                 semantic: None,
             });
         }
@@ -152,8 +182,8 @@ fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
             id: format!("hole:{}", mount.id),
             at: mount.at,
             radius: mount.hole_diameter / 2.0,
-            z_min: base,
-            z_max: hole_top,
+            z_min: hole_low,
+            z_max: hole_high,
             semantic: None,
         });
     }
@@ -240,21 +270,23 @@ fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
     Ok(())
 }
 
-/// Floor-slab + wall-band stock for a legacy shell, grouped into prepared
+/// Slab + wall-band stock for a legacy shell, grouped into prepared
 /// regions so multi-outline housings lower to one `Extrude` per region.
+/// Preserves `CaseKind::Lid` wall-below-roof orientation and CNC `cavity_corner_radius`.
 fn stock_extrusions(
     shell: &CaseIR,
-    base: f64,
-    floor_top: f64,
-    top: f64,
+    slab_z_min: f64,
+    slab_z_max: f64,
+    wall_z_min: f64,
+    wall_z_max: f64,
 ) -> Result<Vec<BodyOp>, String> {
     let template = plate_case_ir(
         shell.revision,
         format!("{}-stock", shell.body.id),
         format!("{} stock", shell.body.id),
         shell.body.board_id.clone(),
-        Some(base),
-        floor_top - base,
+        Some(slab_z_min),
+        slab_z_max - slab_z_min,
         shell.contours.clone(),
     );
     let prepared = prepare(&CaseAssemblyIR {
@@ -269,18 +301,18 @@ fn stock_extrusions(
         .enumerate()
     {
         ops.push(BodyOp::Extrude {
-            id: format!("sculpt:floor:{i}"),
+            id: format!("sculpt:slab:{i}"),
             outer: ExactRing::from_polygon(&region.outer),
             holes: region
                 .holes
                 .iter()
                 .map(|hole| ExactRing::from_polygon(hole))
                 .collect(),
-            z_min: base,
-            z_max: floor_top,
+            z_min: slab_z_min,
+            z_max: slab_z_max,
             semantic: None,
         });
-        if top > floor_top {
+        if wall_z_max > wall_z_min {
             let wall = shell.body.wall_thickness.unwrap_or(0.0);
             if !wall.is_finite() || wall <= 0.0 {
                 return Err(format!(
@@ -288,7 +320,15 @@ fn stock_extrusions(
                     shell.body.id
                 ));
             }
-            let mut inner: Vec<ExactRing> = offset_polygon(&region.outer, -wall, &shell.body.id)?
+            let raw_inner = offset_polygon(&region.outer, -wall, &shell.body.id)?;
+            let inner_polys = if let Some(radius) = shell.body.cavity_corner_radius {
+                crate::case::fillet_profile(&region.outer, &raw_inner, &region.outer, radius, false)
+                    .map(|(_, holes)| holes)
+                    .unwrap_or(raw_inner)
+            } else {
+                raw_inner
+            };
+            let mut inner: Vec<ExactRing> = inner_polys
                 .iter()
                 .map(|ring| ExactRing::from_polygon(ring))
                 .collect();
@@ -302,8 +342,8 @@ fn stock_extrusions(
                 id: format!("sculpt:wall:{i}"),
                 outer: ExactRing::from_polygon(&region.outer),
                 holes: inner,
-                z_min: floor_top,
-                z_max: top,
+                z_min: wall_z_min,
+                z_max: wall_z_max,
                 semantic: None,
             });
         }
@@ -362,13 +402,25 @@ fn apply_typing_wedge(
             );
         }
     }
+    let (sin, cos) = theta.sin_cos();
     let sloped = SlopedBottom {
         z_front,
         y_front: lo.y,
         tan: theta.tan(),
+        sin,
+        cos,
     };
     let z_rear = sloped.height_at(hi.y);
-    // Drop the base stock below the rear wedge corner so the clip keeps a solid.
+    let has_exposed_weight = ctx
+        .config
+        .attachments
+        .weights
+        .iter()
+        .any(|spec| spec.exposed);
+    // Drop the base stock and bottom-entry holes/seats below the rear wedge
+    // corner so the clip leaves a solid with unobstructed bottom-entry screws.
+    // Remove horizontal underside exposed-weight pockets so they do not turn
+    // into buried internal voids once the wedge extends below `old_base`.
     let stock_min = bodies[index]
         .body
         .ops
@@ -380,12 +432,95 @@ fn apply_typing_wedge(
         .fold(f64::INFINITY, f64::min);
     if stock_min.is_finite() {
         let extended = z_rear - 1.0;
-        for op in bodies[index].body.ops.iter_mut() {
-            if let BodyOp::Extrude { z_min, .. } = op
+        let mut removed_exposed_pocket = false;
+        let mut cone_extensions: Vec<BodyOp> = Vec::new();
+        let body_ref = &mut bodies[index].body;
+        body_ref.ops.retain(|op| {
+            if has_exposed_weight
+                && let BodyOp::SubtractPrism {
+                    z_min,
+                    semantic: Some(FeatureSemantic::WeightPocket),
+                    ..
+                } = op
                 && (*z_min - stock_min).abs() < 1e-6
             {
-                *z_min = extended;
+                removed_exposed_pocket = true;
+                return false;
             }
+            true
+        });
+        for op in body_ref.ops.iter_mut() {
+            match op {
+                BodyOp::Extrude { z_min, .. }
+                | BodyOp::UnionPrism { z_min, .. }
+                | BodyOp::UnionCylinder { z_min, .. }
+                    if (*z_min - stock_min).abs() < 1e-6 =>
+                {
+                    *z_min = extended;
+                }
+                BodyOp::SubtractCylinder {
+                    z_min, semantic, ..
+                }
+                | BodyOp::SubtractPrism {
+                    z_min, semantic, ..
+                } if *semantic != Some(FeatureSemantic::WeightPocket)
+                    && *z_min <= stock_min + 1e-6
+                    && *z_min > extended =>
+                {
+                    *z_min = extended;
+                }
+                BodyOp::SubtractCone {
+                    id,
+                    at,
+                    r_bottom,
+                    z_min,
+                    semantic,
+                    ..
+                } if *z_min <= stock_min + 1e-6 && *z_min > extended => {
+                    // Keep the countersink cone angle intact and add a straight
+                    // clearance extension underneath so the wedge cannot bury it.
+                    cone_extensions.push(BodyOp::SubtractCylinder {
+                        id: format!("{id}:wedge-ext"),
+                        at: *at,
+                        radius: *r_bottom,
+                        z_min: extended,
+                        z_max: *z_min,
+                        semantic: *semantic,
+                    });
+                }
+                _ => {}
+            }
+        }
+        for ext in cone_extensions {
+            let ext_id = unique_op_id(body_ref, op_id(&ext));
+            if let BodyOp::SubtractCylinder {
+                at,
+                radius,
+                z_min,
+                z_max,
+                semantic,
+                ..
+            } = ext
+            {
+                body_ref.ops.push(BodyOp::SubtractCylinder {
+                    id: ext_id,
+                    at,
+                    radius,
+                    z_min,
+                    z_max,
+                    semantic,
+                });
+            }
+        }
+        if removed_exposed_pocket {
+            push_warning(
+                diagnostics,
+                "typing-wedge-exposed-weight",
+                "Removed horizontal exposed-weight pocket under the typing wedge; \
+                 the weight is seated flush on the sloped underside surface."
+                    .into(),
+                vec![body_ref.id.clone()],
+            );
         }
     }
     let body = &mut bodies[index].body;
@@ -400,8 +535,8 @@ fn apply_typing_wedge(
     };
     let normal = Vec3 {
         x: 0.0,
-        y: -theta.sin(),
-        z: -theta.cos(),
+        y: -sin,
+        z: -cos,
     };
     let id = unique_op_id(body, "typing-wedge");
     body.ops.push(BodyOp::ClipPlane {
@@ -410,11 +545,10 @@ fn apply_typing_wedge(
         normal,
         semantic: Some(FeatureSemantic::TypingWedge),
     });
-    // Seat exposed underside weights flush on the sloped plane: rotate the
-    // local frame by `-theta` about X so local `+Z` aligns with the plane
-    // normal `(0, sin(theta), cos(theta))`, with the weight's bottom-face
-    // center landing on the plane at its unrotated XY.
-    let (sin, cos) = theta.sin_cos();
+    // Seat exposed underside weights flush against the sloped underside plane:
+    // rotate the local frame by `-theta` about X so local `+Z` aligns with the
+    // plane normal `(0, sin(theta), cos(theta))`, with the weight's top mating
+    // face landing cleanly on the sloped underside (zero solid overlap).
     for spec in ctx
         .config
         .attachments
@@ -434,12 +568,12 @@ fn apply_typing_wedge(
         if !center_y.is_finite() {
             continue;
         }
-        let z_local = weight.body.z.unwrap_or(0.0);
+        let z_top = weight.body.z.unwrap_or(0.0) + weight.body.thickness;
         let pose = Pose3 {
             origin: Vec3 {
                 x: 0.0,
-                y: center_y * (1.0 - cos) - z_local * sin,
-                z: sloped.height_at(center_y) + center_y * sin - z_local * cos,
+                y: center_y * (1.0 - cos) - z_top * sin,
+                z: sloped.height_at(center_y) + center_y * sin - z_top * cos,
             },
             x_axis: Vec3 {
                 x: 1.0,
@@ -624,9 +758,14 @@ fn chamfer_shell_bottom(
     let cx = (lo.x + hi.x) / 2.0;
     let cy = (lo.y + hi.y) / 2.0;
     let h = FRAC_1_SQRT_2;
-    // A typing wedge already slopes the front/rear underside, so sloped shells
-    // keep only the left/right chamfers, centered on the mid-span plane height.
-    let mid_z = wedge.map_or(base, |sloped| sloped.height_at(cy));
+    // A typing wedge already slopes the front/rear underside; on sloped shells,
+    // tilt the left/right bottom chamfer planes along the exact bisector of the
+    // vertical side wall `(±1, 0, 0)` and the sloped underside `(0, -sin, -cos)`
+    // so the chamfer width stays uniform `size` from front to rear.
+    let (mid_z, ny, nz) = match wedge {
+        Some(sloped) => (sloped.height_at(cy), -h * sloped.sin, -h * sloped.cos),
+        None => (base, 0.0, -h),
+    };
     let mut planes = vec![
         (
             "left",
@@ -637,8 +776,8 @@ fn chamfer_shell_bottom(
             },
             Vec3 {
                 x: -h,
-                y: 0.0,
-                z: -h,
+                y: ny,
+                z: nz,
             },
         ),
         (
@@ -648,11 +787,7 @@ fn chamfer_shell_bottom(
                 y: cy,
                 z: mid_z,
             },
-            Vec3 {
-                x: h,
-                y: 0.0,
-                z: -h,
-            },
+            Vec3 { x: h, y: ny, z: nz },
         ),
     ];
     if wedge.is_none() {
@@ -696,8 +831,15 @@ fn chamfer_shell_bottom(
 }
 
 /// Cut the oblique front top-bezel lip across the front edge of `TopCase`
-/// (or the single-body `BottomCase`).
-fn apply_cherry_lip(bodies: &mut [CaseIR], lip: &CherryLipSpec, diagnostics: &mut Vec<Finding>) {
+/// (or the single-body `BottomCase`), clamping both depth and height to safe
+/// wall/shell bounds so `height_mm`, `depth_mm`, and `angle_deg` all govern
+/// the cut cleanly.
+fn apply_cherry_lip(
+    ctx: &CompileContext<'_>,
+    bodies: &mut [CaseIR],
+    lip: &CherryLipSpec,
+    diagnostics: &mut Vec<Finding>,
+) {
     if !(lip.height_mm.is_finite()
         && lip.height_mm > 0.0
         && lip.depth_mm.is_finite()
@@ -722,12 +864,42 @@ fn apply_cherry_lip(bodies: &mut [CaseIR], lip: &CherryLipSpec, diagnostics: &mu
     if hi.x <= lo.x || hi.y <= lo.y {
         return;
     }
+    let wall = shell
+        .body
+        .wall_thickness
+        .unwrap_or(ctx.config.wall_thickness);
+    let shell_height = shell.body.thickness + shell.body.wall_height.unwrap_or(0.0);
+    let max_depth = (wall * 0.85).min((hi.y - lo.y) * 0.25);
+    let max_height = shell_height * 0.45;
+    if !max_depth.is_finite() || max_depth <= 0.0 || !max_height.is_finite() || max_height <= 0.0 {
+        return;
+    }
+    let depth_limit = lip.depth_mm.min(max_depth);
+    let height_limit = lip.height_mm.min(max_height);
+    if depth_limit < lip.depth_mm || height_limit < lip.height_mm {
+        push_warning(
+            diagnostics,
+            "cherry-lip-clamp",
+            format!(
+                "Cherry lip ({:.2} mm × {:.2} mm) was clamped to ({depth_limit:.2} mm × {height_limit:.2} mm) \
+                 to preserve the front bezel wall.",
+                lip.depth_mm, lip.height_mm
+            ),
+            vec![shell.body.id.clone()],
+        );
+    }
     let angle = lip.angle_deg.to_radians();
+    let tan_angle = angle.tan();
+    let eff_depth = if depth_limit * tan_angle <= height_limit {
+        depth_limit
+    } else {
+        (height_limit / tan_angle).min(depth_limit)
+    };
     let top_z =
         shell.body.z.unwrap_or(0.0) + shell.body.thickness + shell.body.wall_height.unwrap_or(0.0);
     let origin = Vec3 {
         x: (lo.x + hi.x) / 2.0,
-        y: lo.y + lip.depth_mm,
+        y: lo.y + eff_depth,
         z: top_z,
     };
     let normal = Vec3 {
@@ -745,8 +917,192 @@ fn apply_cherry_lip(bodies: &mut [CaseIR], lip: &CherryLipSpec, diagnostics: &mu
     });
 }
 
-/// Drill two horizontal fastener cross-bores per side panel into the host
-/// housing shell spanning the panel's mid-height.
+/// Find straight exterior contour segments orthogonal to `side` lying on the
+/// shell's outer face (`lo.y`/`hi.y` for Front/Rear, `lo.x`/`hi.x` for Left/Right).
+fn orthogonal_side_segments(
+    contours: &[Contour],
+    side: AttachmentSide,
+    lo: Vec2,
+    hi: Vec2,
+) -> Vec<(f64, f64)> {
+    const FACE_TOL: f64 = 1e-3;
+    let mut segs: Vec<(f64, f64)> = Vec::new();
+    for contour in contours.iter().filter(|c| !c.hole && c.points.len() >= 2) {
+        let pts = &contour.points;
+        for i in 0..pts.len() {
+            let a = pts[i];
+            let b = pts[(i + 1) % pts.len()];
+            let seg = match side {
+                AttachmentSide::Front
+                    if (a.y - lo.y).abs() <= FACE_TOL && (b.y - lo.y).abs() <= FACE_TOL =>
+                {
+                    Some((a.x.min(b.x), a.x.max(b.x)))
+                }
+                AttachmentSide::Rear
+                    if (a.y - hi.y).abs() <= FACE_TOL && (b.y - hi.y).abs() <= FACE_TOL =>
+                {
+                    Some((a.x.min(b.x), a.x.max(b.x)))
+                }
+                AttachmentSide::Left
+                    if (a.x - lo.x).abs() <= FACE_TOL && (b.x - lo.x).abs() <= FACE_TOL =>
+                {
+                    Some((a.y.min(b.y), a.y.max(b.y)))
+                }
+                AttachmentSide::Right
+                    if (a.x - hi.x).abs() <= FACE_TOL && (b.x - hi.x).abs() <= FACE_TOL =>
+                {
+                    Some((a.y.min(b.y), a.y.max(b.y)))
+                }
+                _ => None,
+            };
+            if let Some((s0, s1)) = seg
+                && s1 - s0 > 1e-4
+            {
+                segs.push((s0, s1));
+            }
+        }
+    }
+    if segs.is_empty() {
+        return segs;
+    }
+    segs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(segs.len());
+    for (s0, s1) in segs {
+        if let Some(last) = merged.last_mut()
+            && s0 <= last.1 + FACE_TOL
+        {
+            last.1 = last.1.max(s1);
+        } else {
+            merged.push((s0, s1));
+        }
+    }
+    merged
+}
+
+fn exact_ring_bounds(ring: &ExactRing) -> (Vec2, Vec2) {
+    let mut lo = ring.start;
+    let mut hi = ring.start;
+    for seg in &ring.segments {
+        let p = match seg {
+            RingSegment::Line { end } | RingSegment::Arc { end, .. } => *end,
+        };
+        lo.x = lo.x.min(p.x);
+        lo.y = lo.y.min(p.y);
+        hi.x = hi.x.max(p.x);
+        hi.y = hi.y.max(p.y);
+    }
+    (lo, hi)
+}
+
+/// Returns `true` when a candidate horizontal cross-bore stays clear of every
+/// existing `ClipPlane`, hole, opening, and cylinder on `body`.
+fn cross_bore_is_clear(body: &CaseBody, origin: Vec3, axis: Vec3, radius: f64, depth: f64) -> bool {
+    const MARGIN: f64 = 0.4;
+    let pad = radius + MARGIN;
+    let p0 = origin;
+    let p1 = Vec3 {
+        x: origin.x + axis.x * depth,
+        y: origin.y + axis.y * depth,
+        z: origin.z + axis.z * depth,
+    };
+    let bx_lo = p0.x.min(p1.x) - pad;
+    let bx_hi = p0.x.max(p1.x) + pad;
+    let by_lo = p0.y.min(p1.y) - pad;
+    let by_hi = p0.y.max(p1.y) + pad;
+    let bz_lo = origin.z - pad;
+    let bz_hi = origin.z + pad;
+
+    for op in &body.ops {
+        match op {
+            BodyOp::ClipPlane {
+                origin: co, normal, ..
+            } => {
+                let len = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+                if len <= 1e-12 {
+                    continue;
+                }
+                let sd = |p: Vec3| {
+                    ((p.x - co.x) * normal.x + (p.y - co.y) * normal.y + (p.z - co.z) * normal.z)
+                        / len
+                };
+                if sd(p0) > -pad || sd(p1) > -pad {
+                    return false;
+                }
+            }
+            BodyOp::SubtractCylinder {
+                at,
+                radius: r,
+                z_min,
+                z_max,
+                ..
+            }
+            | BodyOp::UnionCylinder {
+                at,
+                radius: r,
+                z_min,
+                z_max,
+                ..
+            } => {
+                if *z_max >= bz_lo
+                    && *z_min <= bz_hi
+                    && at.x + r >= bx_lo
+                    && at.x - r <= bx_hi
+                    && at.y + r >= by_lo
+                    && at.y - r <= by_hi
+                {
+                    return false;
+                }
+            }
+            BodyOp::SubtractCone {
+                at,
+                r_bottom,
+                r_top,
+                z_min,
+                z_max,
+                ..
+            } => {
+                let r = r_bottom.max(*r_top);
+                if *z_max >= bz_lo
+                    && *z_min <= bz_hi
+                    && at.x + r >= bx_lo
+                    && at.x - r <= bx_hi
+                    && at.y + r >= by_lo
+                    && at.y - r <= by_hi
+                {
+                    return false;
+                }
+            }
+            BodyOp::SubtractPrism {
+                ring, z_min, z_max, ..
+            } => {
+                if *z_max >= bz_lo && *z_min <= bz_hi {
+                    let (rlo, rhi) = exact_ring_bounds(ring);
+                    if rhi.x >= bx_lo && rlo.x <= bx_hi && rhi.y >= by_lo && rlo.y <= by_hi {
+                        return false;
+                    }
+                }
+            }
+            BodyOp::CrossBore {
+                origin: bo,
+                radius: br,
+                ..
+            } => {
+                let d2 = (bo.x - origin.x).powi(2)
+                    + (bo.y - origin.y).powi(2)
+                    + (bo.z - origin.z).powi(2);
+                if d2 < (radius + br + MARGIN).powi(2) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Drill up to two horizontal fastener cross-bores per side panel into the host
+/// housing shell on verified straight orthogonal wall segments clear of ports,
+/// vertical holes, corners, and exterior chamfers.
 fn apply_side_panel_cross_bores(
     ctx: &CompileContext<'_>,
     bodies: &mut [CaseIR],
@@ -830,24 +1186,42 @@ fn apply_side_panel_cross_bores(
         if hi.x <= lo.x || hi.y <= lo.y {
             continue;
         }
-        let z0 = shell.body.z.unwrap_or(0.0);
-        let floor_top = z0 + shell.body.thickness;
-        let wall_height = if shell.body.kind == CaseKind::Plate {
-            0.0
-        } else {
-            shell.body.wall_height.unwrap_or(0.0)
+        let Some((slab_z_min, slab_z_max, wall_z_min, wall_z_max)) = shell_stock_bands(&shell.body)
+        else {
+            continue;
         };
-        let zc = if wall_height > 0.0 {
-            floor_top + wall_height / 2.0
+        let (band_lo, band_hi) = if wall_z_max > wall_z_min {
+            (wall_z_min, wall_z_max)
         } else {
-            (z0 + floor_top) / 2.0
+            (slab_z_min, slab_z_max)
         };
+        let z_margin = CROSS_BORE_RADIUS + 0.4;
+        let wall = shell
+            .body
+            .wall_thickness
+            .unwrap_or(ctx.config.wall_thickness);
+        if band_hi - band_lo < 2.0 * z_margin || !wall.is_finite() || wall < 1.5 {
+            push_warning(
+                diagnostics,
+                "crossbore-skipped",
+                format!(
+                    "Side panel '{}' cross-bores skipped: host wall on '{}' is too thin or short.",
+                    spec.id, shell.body.id
+                ),
+                vec![shell.body.id.clone(), panel_id],
+            );
+            continue;
+        }
+        let zc = (band_lo + band_hi) / 2.0;
+        // Keep blind bores strictly inside the solid wall so they never hit
+        // inner cavity corner fillets or internal ribs.
+        let depth = (wall - 0.5).clamp(1.0, 4.0);
         let inset = if spec.inset.is_finite() && spec.inset >= 0.0 {
             spec.inset
         } else {
             0.0
         };
-        let (face, span_lo, span_hi) = if horizontal {
+        let (face, req_lo, req_hi) = if horizontal {
             let face = if spec.side == AttachmentSide::Front {
                 lo.y
             } else {
@@ -862,26 +1236,10 @@ fn apply_side_panel_cross_bores(
             };
             (face, lo.y + inset, hi.y - inset)
         };
-        let (span_lo, span_hi) = if span_hi > span_lo {
-            (span_lo, span_hi)
-        } else if horizontal {
-            (lo.x, hi.x)
-        } else {
-            (lo.y, hi.y)
-        };
-        let wall = shell
-            .body
-            .wall_thickness
-            .unwrap_or(ctx.config.wall_thickness);
-        let depth = if wall.is_finite() && wall > 0.0 {
-            wall.clamp(1.5, 4.0)
-        } else {
-            2.0
-        };
-        let body = &mut shell.body;
-        for (k, fraction) in [0.25, 0.75].into_iter().enumerate() {
-            let along = span_lo + (span_hi - span_lo) * fraction;
-            let origin = if horizontal {
+        let segments = orthogonal_side_segments(&shell.contours, spec.side, lo, hi);
+        let edge_pad = CROSS_BORE_RADIUS + 0.5;
+        let make_origin = |along: f64| {
+            if horizontal {
                 Vec3 {
                     x: along,
                     y: face,
@@ -893,7 +1251,81 @@ fn apply_side_panel_cross_bores(
                     y: along,
                     z: zc,
                 }
-            };
+            }
+        };
+        // Find the longest straight orthogonal exterior segment overlapping the panel span.
+        let best_seg = segments
+            .iter()
+            .copied()
+            .filter_map(|(s0, s1)| {
+                let c0 = if req_hi > req_lo { s0.max(req_lo) } else { s0 };
+                let c1 = if req_hi > req_lo { s1.min(req_hi) } else { s1 };
+                // Keep bore centers strictly inside the actual straight wall segment.
+                let valid_lo = (s0 + edge_pad).max(c0);
+                let valid_hi = (s1 - edge_pad).min(c1);
+                (valid_hi >= valid_lo).then_some((s0, s1, c0, c1, valid_hi - valid_lo))
+            })
+            .max_by(|a, b| a.4.total_cmp(&b.4));
+        let Some((seg_lo, seg_hi, span_lo, span_hi, _)) = best_seg else {
+            push_warning(
+                diagnostics,
+                "crossbore-skipped",
+                format!(
+                    "Side panel '{}' cross-bores skipped: '{}' has no straight orthogonal wall segment on that side.",
+                    spec.id, shell.body.id
+                ),
+                vec![shell.body.id.clone(), panel_id],
+            );
+            continue;
+        };
+        let valid_lo = seg_lo + edge_pad;
+        let valid_hi = seg_hi - edge_pad;
+        let candidates = |frac: f64| -> Option<f64> {
+            let along = (span_lo + (span_hi - span_lo) * frac).clamp(valid_lo, valid_hi);
+            let origin = make_origin(along);
+            cross_bore_is_clear(&shell.body, origin, axis, CROSS_BORE_RADIUS, depth)
+                .then_some(along)
+        };
+        let mut chosen: Vec<f64> = Vec::new();
+        for pair in [[0.25, 0.75], [0.20, 0.80], [0.30, 0.70]] {
+            let mut found = Vec::new();
+            for frac in pair {
+                if let Some(along) = candidates(frac)
+                    && found
+                        .iter()
+                        .all(|prev: &f64| (along - prev).abs() >= 2.0 * CROSS_BORE_RADIUS + 1.0)
+                {
+                    found.push(along);
+                }
+            }
+            if found.len() == 2 {
+                chosen = found;
+                break;
+            }
+            if found.len() > chosen.len() {
+                chosen = found;
+            }
+        }
+        if chosen.is_empty()
+            && let Some(along) = candidates(0.5)
+        {
+            chosen.push(along);
+        }
+        if chosen.is_empty() {
+            push_warning(
+                diagnostics,
+                "crossbore-skipped",
+                format!(
+                    "Side panel '{}' cross-bores skipped: no clearance from ports, holes, or chamfers on '{}'.",
+                    spec.id, shell.body.id
+                ),
+                vec![shell.body.id.clone(), panel_id],
+            );
+            continue;
+        }
+        let body = &mut shell.body;
+        for (k, along) in chosen.into_iter().enumerate() {
+            let origin = make_origin(along);
             let id = unique_op_id(body, &format!("crossbore:{}:{k}", spec.id));
             body.ops.push(BodyOp::CrossBore {
                 id,
@@ -1253,7 +1685,10 @@ mod tests {
                 assert_eq!(**semantic, Some(FeatureSemantic::CrossBore));
                 assert!((axis.z - 0.0).abs() < 1e-9, "bore must be horizontal");
                 assert!((*radius - 1.1).abs() < 1e-9);
-                assert!((*depth - 2.0).abs() < 1e-9);
+                assert!(
+                    (*depth - 1.5).abs() < 1e-9,
+                    "blind depth stays inside 2 mm wall"
+                );
                 match side {
                     AttachmentSide::Left => {
                         assert!((axis.x - 1.0).abs() < 1e-9);
@@ -1286,5 +1721,295 @@ mod tests {
             assert!((along[1] - 0.75).abs() < 1e-9, "{along:?}");
             assert!(crate::case::prepare(&assembly.case).is_ok());
         }
+    }
+
+    #[test]
+    fn lower_skirt_lid_lowering_keeps_walls_below_roof() {
+        let doc = two_piece_doc(ExteriorProfileSpec {
+            top_chamfer_mm: 1.0,
+            ..ExteriorProfileSpec::default()
+        });
+        let assembly = resolve(&doc, &pcb());
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let top = body(&assembly, "top-case");
+        assert_eq!(top.body.kind, CaseKind::Lid);
+        let slab = top
+            .body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::Extrude {
+                    id, z_min, z_max, ..
+                } if id.starts_with("sculpt:slab:") => Some((*z_min, *z_max)),
+                _ => None,
+            })
+            .expect("lowered lid must have a roof slab Extrude");
+        let wall = top
+            .body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::Extrude {
+                    id, z_min, z_max, ..
+                } if id.starts_with("sculpt:wall:") => Some((*z_min, *z_max)),
+                _ => None,
+            })
+            .expect("lowered lid must have a skirt wall Extrude");
+        assert!(
+            wall.1 <= slab.0 + 1e-9,
+            "Lid walls {wall:?} must sit below roof slab {slab:?}"
+        );
+        assert!(crate::case::prepare(&assembly.case).is_ok());
+    }
+
+    #[test]
+    fn typing_wedge_extends_bottom_entry_holes_and_removes_buried_exposed_weight_pocket() {
+        let mut doc = two_piece_doc(ExteriorProfileSpec {
+            typing_angle_deg: 6.0,
+            ..ExteriorProfileSpec::default()
+        });
+        let config = doc.mechanical.as_mut().unwrap();
+        config.closure_mounts = Some(vec![Mount {
+            id: "closure-1".into(),
+            at: Vec2 { x: 4.0, y: 20.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 2.2,
+            boss_diameter: Some(5.0),
+            height: None,
+        }]);
+        config.attachments.weights.push(WeightBaySpec {
+            id: "brass".into(),
+            name: "Brass".into(),
+            exposed: true,
+            width: 30.0,
+            depth: 16.0,
+            thickness: 3.0,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+        let assembly = resolve(&doc, &pcb());
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let bottom = body(&assembly, "bottom");
+        let z_rear = bottom.body.z.unwrap();
+        // Bottom-entry closure screw hole extends all the way through the rear wedge stock.
+        let hole_z_min = bottom
+            .body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::SubtractCylinder { id, z_min, .. } if id.contains("closure-1") => {
+                    Some(*z_min)
+                }
+                _ => None,
+            })
+            .expect("closure hole must exist");
+        assert!(
+            hole_z_min <= z_rear - 1.0 + 1e-6,
+            "hole z_min {hole_z_min} must extend below z_rear {z_rear}"
+        );
+        // Horizontal exposed weight pocket is removed with a warning rather than buried.
+        assert!(
+            !bottom.body.ops.iter().any(|op| matches!(
+                op,
+                BodyOp::SubtractPrism {
+                    semantic: Some(FeatureSemantic::WeightPocket),
+                    ..
+                }
+            )),
+            "buried horizontal exposed weight pocket must be removed"
+        );
+        assert!(
+            assembly
+                .diagnostics
+                .iter()
+                .any(|f| f.id == "mechanical:typing-wedge-exposed-weight"),
+            "{:?}",
+            assembly.diagnostics
+        );
+        // Weight top face sits flush on the sloped underside (zero overlap into BottomCase).
+        let weight = body(&assembly, "weight:brass");
+        let (wlo, whi) = contour_bounds(&weight.contours);
+        let cy = (wlo.y + whi.y) / 2.0;
+        let z_top = weight.body.z.unwrap_or(0.0) + weight.body.thickness;
+        let world_top = weight.body.pose.transform_point(Vec3 {
+            x: 0.0,
+            y: cy,
+            z: z_top,
+        });
+        let (origin, normal, _) = clip_plane(bottom, "typing-wedge");
+        let sd = (world_top.x - origin.x) * normal.x
+            + (world_top.y - origin.y) * normal.y
+            + (world_top.z - origin.z) * normal.z;
+        assert!(
+            sd.abs() < 1e-6,
+            "exposed weight top face must lie on wedge plane (sd={sd})"
+        );
+        assert!(crate::case::prepare(&assembly.case).is_ok());
+    }
+
+    #[test]
+    fn wedged_bottom_chamfers_follow_sloped_underside_plane() {
+        let doc = tray_doc(
+            ExteriorProfileSpec {
+                typing_angle_deg: 7.0,
+                bottom_chamfer_mm: 1.0,
+                ..ExteriorProfileSpec::default()
+            },
+            vec![],
+        );
+        let assembly = resolve(&doc, &pcb());
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let bottom = body(&assembly, "bottom");
+        let (w_orig, _, _) = clip_plane(bottom, "typing-wedge");
+        let (lo, hi) = contour_bounds(&bottom.contours);
+        let theta = 7.0f64.to_radians();
+        let (sin, cos) = theta.sin_cos();
+        let tan = theta.tan();
+        let sloped_z = |y: f64| w_orig.z - (y - lo.y) * tan;
+
+        for (edge, edge_x, nx) in [
+            ("left", lo.x, -FRAC_1_SQRT_2),
+            ("right", hi.x, FRAC_1_SQRT_2),
+        ] {
+            let (orig, normal, _) = clip_plane(bottom, &format!("chamfer:bottom:{edge}"));
+            assert!((normal.x - nx).abs() < 1e-9);
+            assert!((normal.y + FRAC_1_SQRT_2 * sin).abs() < 1e-9);
+            assert!((normal.z + FRAC_1_SQRT_2 * cos).abs() < 1e-9);
+            let sd = |y: f64| {
+                let p = Vec3 {
+                    x: edge_x,
+                    y,
+                    z: sloped_z(y),
+                };
+                (p.x - orig.x) * normal.x + (p.y - orig.y) * normal.y + (p.z - orig.z) * normal.z
+            };
+            assert!(
+                (sd(lo.y) - sd(hi.y)).abs() < 1e-9,
+                "chamfer depth must stay uniform from front {} to rear {}",
+                sd(lo.y),
+                sd(hi.y)
+            );
+            assert!(sd(lo.y) > 0.5, "bottom sloped edge must be clipped");
+        }
+    }
+
+    #[test]
+    fn cnc_cavity_corner_radius_preserved_when_sculpting_lowers_shell() {
+        let mut doc = tray_doc(
+            ExteriorProfileSpec {
+                top_chamfer_mm: 1.0,
+                ..ExteriorProfileSpec::default()
+            },
+            vec![],
+        );
+        let config = doc.mechanical.as_mut().unwrap();
+        config.method = PlateMethod::Cnc;
+        let mut proc = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+        proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+        proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+        config.part_processes = Some(vec![proc]);
+        let assembly = resolve(&doc, &pcb());
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let bottom = body(&assembly, "bottom");
+        assert!(bottom.body.cavity_corner_radius.is_some());
+        let wall_holes = bottom
+            .body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::Extrude { id, holes, .. } if id.starts_with("sculpt:wall:") => Some(holes),
+                _ => None,
+            })
+            .expect("CNC sculpted tray must have wall Extrude");
+        assert!(
+            wall_holes.iter().any(|ring| ring.segments.len() > 4),
+            "CNC cavity corner fillet must be preserved in lowered wall hole"
+        );
+        assert!(crate::case::prepare(&assembly.case).is_ok());
+    }
+
+    #[test]
+    fn cherry_lip_height_bounds_the_bevel_and_clamps_safely() {
+        let doc = two_piece_doc(ExteriorProfileSpec {
+            cherry_lip: Some(CherryLipSpec {
+                height_mm: 1.0,
+                depth_mm: 3.0,
+                angle_deg: 45.0,
+            }),
+            ..ExteriorProfileSpec::default()
+        });
+        let assembly = resolve(&doc, &pcb());
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let top = body(&assembly, "top-case");
+        let (origin, _, _) = clip_plane(top, "cherry-lip");
+        let (lo, _) = contour_bounds(&top.contours);
+        // At 45 deg, height_mm=1.0 caps effective depth to 1.0 mm (not 3.0 mm).
+        assert!(
+            (origin.y - (lo.y + 1.0)).abs() < 1e-6,
+            "origin.y {} should reflect height_mm cap of 1.0 mm",
+            origin.y - lo.y
+        );
+
+        let oversized = two_piece_doc(ExteriorProfileSpec {
+            cherry_lip: Some(CherryLipSpec {
+                height_mm: 20.0,
+                depth_mm: 20.0,
+                angle_deg: 45.0,
+            }),
+            ..ExteriorProfileSpec::default()
+        });
+        let assembly = resolve(&oversized, &pcb());
+        assert!(
+            assembly
+                .diagnostics
+                .iter()
+                .any(|f| f.id == "mechanical:cherry-lip-clamp"),
+            "{:?}",
+            assembly.diagnostics
+        );
+    }
+
+    #[test]
+    fn side_panel_on_non_orthogonal_outline_skips_cross_bores_with_warning() {
+        // Octagonal outline with angled left edge (no vertical segment at `lo.x`).
+        let octagon = vec![Contour {
+            points: vec![
+                Vec2 { x: 10.0, y: 0.0 },
+                Vec2 { x: 50.0, y: 0.0 },
+                Vec2 { x: 60.0, y: 20.0 },
+                Vec2 { x: 50.0, y: 40.0 },
+                Vec2 { x: 10.0, y: 40.0 },
+                Vec2 { x: 0.0, y: 20.0 },
+            ],
+            hole: false,
+        }];
+        let doc = tray_doc(
+            ExteriorProfileSpec::default(),
+            vec![SidePanelSpec {
+                id: "left-trim".into(),
+                name: "Left Trim".into(),
+                side: AttachmentSide::Left,
+                thickness: 1.5,
+                inset: 2.0,
+            }],
+        );
+        let assembly = resolve(&doc, &octagon);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let bottom = body(&assembly, "bottom");
+        assert!(
+            !bottom
+                .body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::CrossBore { .. })),
+            "non-orthogonal side must not emit failing CrossBore ops"
+        );
+        assert!(
+            assembly
+                .diagnostics
+                .iter()
+                .any(|f| f.id == "mechanical:crossbore-skipped"),
+            "{:?}",
+            assembly.diagnostics
+        );
     }
 }

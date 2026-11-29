@@ -11,7 +11,7 @@ pub(crate) struct Region {
     pub shells: Vec<Vec<Face>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Topology {
     pub vertices: Vec<Point3>,
     pub edges: Vec<Edge>,

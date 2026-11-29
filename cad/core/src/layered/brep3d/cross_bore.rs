@@ -36,7 +36,7 @@ pub(super) fn cross_bore_region(
     let mut pierced_any_shell = false;
 
     for shell in region.shells {
-        if let Some(modified) = cross_bore_shell(
+        let (faces, pierced) = cross_bore_shell(
             &mut topology,
             shell,
             id,
@@ -46,10 +46,11 @@ pub(super) fn cross_bore_region(
             v_bore,
             radius,
             depth,
-        )? {
+        )?;
+        if pierced {
             pierced_any_shell = true;
-            all_faces.extend(modified);
         }
+        all_faces.extend(faces);
     }
 
     if !pierced_any_shell {
@@ -72,7 +73,7 @@ fn cross_bore_shell(
     v_bore: Vector3,
     radius: f64,
     depth: f64,
-) -> Result<Option<Vec<Face>>, String> {
+) -> Result<(Vec<Face>, bool), String> {
     let eps = 1e-6_f64;
 
     // 1. Reject if the bore cylinder intersects any non-planar Support::Round face.
@@ -153,6 +154,40 @@ fn cross_bore_shell(
         }
 
         let t_hit = (f_origin - origin).dot(f_normal) / denom;
+        let abs_denom = denom.abs();
+        let sin_tilt = (1.0 - abs_denom * abs_denom).max(0.0).sqrt();
+        let axial_ext = radius * sin_tilt / abs_denom;
+
+        if abs_denom <= 0.999 {
+            // Finite cylinder [0, depth] intersects the infinite tilted plane iff
+            // [t_hit - axial_ext, t_hit + axial_ext] overlaps [0, depth].
+            let s_lo = (t_hit - axial_ext).max(0.0);
+            let s_hi = (t_hit + axial_ext).min(depth);
+            if s_hi < s_lo - eps {
+                continue;
+            }
+            let polys: Vec<_> = face
+                .rings
+                .iter()
+                .map(|r| sample_ring_2d(r, topology, f_origin, u_hat, v_hat))
+                .collect();
+            let span_2d = (s_hi - s_lo).max(0.0) * sin_tilt;
+            let steps = ((span_2d / radius).ceil() as usize).clamp(2, 32);
+            let half_step = 0.5 * span_2d / steps as f64;
+            for k in 0..=steps {
+                let s = s_lo + (s_hi - s_lo).max(0.0) * (k as f64 / steps as f64);
+                let p2 = project_2d(origin + unit_axis * s, f_origin, u_hat, v_hat);
+                let inside = parity_inside(p2, &polys);
+                let min_d = min_dist_to_face_2d(p2, face, topology, f_origin, u_hat, v_hat);
+                if inside || min_d <= radius + half_step + eps {
+                    return Err(format!(
+                        "CrossBore '{id}' intersects non-orthogonal planar face"
+                    ));
+                }
+            }
+            continue;
+        }
+
         if t_hit < -eps || t_hit > depth + eps {
             continue;
         }
@@ -166,17 +201,8 @@ fn cross_bore_shell(
         let inside = parity_inside(hit_2d, &polys);
         let min_d = min_dist_to_face_2d(hit_2d, face, topology, f_origin, u_hat, v_hat);
 
-        if denom.abs() <= 0.999 {
-            if inside || min_d <= radius + eps {
-                return Err(format!(
-                    "CrossBore '{id}' intersects non-orthogonal planar face"
-                ));
-            }
-            continue;
-        }
-
         // Nearly perpendicular planar wall (`|dot| > 0.999`).
-        let tilt_radial_err = radius * (1.0 - denom * denom).max(0.0).sqrt() / denom.abs();
+        let tilt_radial_err = radius * sin_tilt / abs_denom;
         if (inside || min_d <= radius + eps) && tilt_radial_err > 1e-6 {
             return Err(format!(
                 "CrossBore '{id}' planar wall is not sufficiently orthogonal to bore axis"
@@ -197,7 +223,7 @@ fn cross_bore_shell(
     }
 
     if hits.is_empty() {
-        return Ok(None);
+        return Ok((faces, false));
     }
 
     hits.sort_by(|a, b| a.t.total_cmp(&b.t));
@@ -380,7 +406,7 @@ fn cross_bore_shell(
         });
     }
 
-    Ok(Some(faces))
+    Ok((faces, true))
 }
 
 fn push_vertex(topology: &mut Topology, p: Point3) -> usize {

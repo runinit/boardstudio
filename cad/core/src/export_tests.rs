@@ -1578,3 +1578,528 @@ fn cross_bore_blind_and_through_planar_wall_round_trip() {
     assert!(step.contains("CIRCLE("));
     assert_step_round_trip(&step, [[0.0, 0.0, 0.0], [100.0, 60.0, 16.0]], 14);
 }
+
+#[test]
+fn multi_shell_clip_plane_and_cross_bore_preserve_all_shells() {
+    use boardstudio_contracts::{BodyOp, CaseBody, CaseKind, ExactRing, PreparedCaseIR};
+    let rect = |x0, y0, x1, y1| {
+        ExactRing::from_polygon(&[
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ])
+    };
+    let ir = PreparedCaseIR {
+        revision: 1,
+        body: CaseBody {
+            id: "multi-3d".into(),
+            name: "Multi 3D".into(),
+            board_id: "board".into(),
+            kind: CaseKind::Plate,
+            thickness: 14.0,
+            allow_multi_shell: true,
+            ops: vec![
+                BodyOp::Extrude {
+                    id: "left-half".into(),
+                    outer: rect(0.0, 0.0, 40.0, 50.0),
+                    holes: vec![],
+                    z_min: 0.0,
+                    z_max: 14.0,
+                    semantic: None,
+                },
+                BodyOp::Extrude {
+                    id: "right-half".into(),
+                    outer: rect(60.0, 0.0, 100.0, 50.0),
+                    holes: vec![],
+                    z_min: 0.0,
+                    z_max: 14.0,
+                    semantic: None,
+                },
+                // Oblique wedge clipping both shells cleanly.
+                BodyOp::ClipPlane {
+                    id: "wedge".into(),
+                    origin: Vec3 {
+                        x: 50.0,
+                        y: 0.0,
+                        z: 4.0,
+                    },
+                    normal: Vec3 {
+                        x: 0.0,
+                        y: -(5.0_f64.to_radians().sin()),
+                        z: -(5.0_f64.to_radians().cos()),
+                    },
+                    semantic: None,
+                },
+                // Side-wall clip affecting ONLY the right shell (left shell is untouched).
+                BodyOp::ClipPlane {
+                    id: "right-top-chamfer".into(),
+                    origin: Vec3 {
+                        x: 98.0,
+                        y: 25.0,
+                        z: 14.0,
+                    },
+                    normal: Vec3 {
+                        x: std::f64::consts::FRAC_1_SQRT_2,
+                        y: 0.0,
+                        z: std::f64::consts::FRAC_1_SQRT_2,
+                    },
+                    semantic: None,
+                },
+                // CrossBore piercing ONLY the left shell (right shell must survive untouched).
+                BodyOp::CrossBore {
+                    id: "left-only-bore".into(),
+                    origin: Vec3 {
+                        x: 0.0,
+                        y: 25.0,
+                        z: 9.0,
+                    },
+                    axis: Vec3 {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    radius: 1.5,
+                    depth: 4.0,
+                    semantic: None,
+                },
+            ],
+            ..CaseBody::default()
+        },
+        regions: vec![],
+    };
+    let model = crate::build_case(&ir).expect("multi-shell 3D ops build");
+    assert_eq!(model.shells().count(), 2, "both split shells must survive");
+    let (_, stl) = crate::export_stl_with_report(&model, ExportMeshOptions::default()).unwrap();
+    assert!(stl.watertight_f32 && stl.manifold_f32);
+    let step = step_text(&model);
+    let imported = crate::import_step(step.into_bytes()).expect("multi-shell STEP round-trip");
+    assert_eq!(imported.solid_count(), 2);
+}
+
+#[test]
+fn four_edge_top_chamfers_and_wedged_sloped_bottom_chamfers_watertight() {
+    use boardstudio_contracts::{BodyOp, ExactRing};
+    let rect = |x0, y0, x1, y1| {
+        ExactRing::from_polygon(&[
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ])
+    };
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let theta = 6.0_f64.to_radians();
+    let (sin, cos) = theta.sin_cos();
+    let tan = theta.tan();
+    let z_front = 0.0;
+    let cy = 30.0;
+    let mid_z = z_front - cy * tan;
+    let z_rear = z_front - 60.0 * tan;
+
+    // Matches the exact ClipPlane sequence Core's sculpting compiler emits:
+    // typing wedge + 4 adjacent top chamfers + 2 sloped left/right bottom chamfers.
+    let model = ops_model(vec![
+        BodyOp::Extrude {
+            id: "floor".into(),
+            outer: rect(0.0, 0.0, 100.0, 60.0),
+            holes: vec![],
+            z_min: z_rear - 1.0,
+            z_max: 4.0,
+            semantic: None,
+        },
+        BodyOp::Extrude {
+            id: "walls".into(),
+            outer: rect(0.0, 0.0, 100.0, 60.0),
+            holes: vec![rect(5.0, 5.0, 95.0, 55.0)],
+            z_min: 4.0,
+            z_max: 16.0,
+            semantic: None,
+        },
+        BodyOp::ClipPlane {
+            id: "typing-wedge".into(),
+            origin: Vec3 {
+                x: 50.0,
+                y: 0.0,
+                z: z_front,
+            },
+            normal: Vec3 {
+                x: 0.0,
+                y: -sin,
+                z: -cos,
+            },
+            semantic: None,
+        },
+        BodyOp::ClipPlane {
+            id: "chamfer:top:front".into(),
+            origin: Vec3 {
+                x: 50.0,
+                y: 1.0,
+                z: 16.0,
+            },
+            normal: Vec3 {
+                x: 0.0,
+                y: -h,
+                z: h,
+            },
+            semantic: None,
+        },
+        BodyOp::ClipPlane {
+            id: "chamfer:top:rear".into(),
+            origin: Vec3 {
+                x: 50.0,
+                y: 59.0,
+                z: 16.0,
+            },
+            normal: Vec3 { x: 0.0, y: h, z: h },
+            semantic: None,
+        },
+        BodyOp::ClipPlane {
+            id: "chamfer:top:left".into(),
+            origin: Vec3 {
+                x: 1.0,
+                y: 30.0,
+                z: 16.0,
+            },
+            normal: Vec3 {
+                x: -h,
+                y: 0.0,
+                z: h,
+            },
+            semantic: None,
+        },
+        BodyOp::ClipPlane {
+            id: "chamfer:top:right".into(),
+            origin: Vec3 {
+                x: 99.0,
+                y: 30.0,
+                z: 16.0,
+            },
+            normal: Vec3 { x: h, y: 0.0, z: h },
+            semantic: None,
+        },
+        BodyOp::ClipPlane {
+            id: "chamfer:bottom:left".into(),
+            origin: Vec3 {
+                x: 1.0,
+                y: cy,
+                z: mid_z,
+            },
+            normal: Vec3 {
+                x: -h,
+                y: -h * sin,
+                z: -h * cos,
+            },
+            semantic: None,
+        },
+        BodyOp::ClipPlane {
+            id: "chamfer:bottom:right".into(),
+            origin: Vec3 {
+                x: 99.0,
+                y: cy,
+                z: mid_z,
+            },
+            normal: Vec3 {
+                x: h,
+                y: -h * sin,
+                z: -h * cos,
+            },
+            semantic: None,
+        },
+    ]);
+    let (_, stl) = crate::export_stl_with_report(&model, ExportMeshOptions::default()).unwrap();
+    assert!(stl.watertight_f32 && stl.manifold_f32);
+    let step = step_text(&model);
+    let imported = crate::import_step(step.into_bytes()).expect("all-edge chamfer STEP round-trip");
+    assert_eq!(imported.solid_count(), 1);
+}
+
+#[test]
+fn stacked_periodic_cylinder_and_cone_split_by_oblique_clip_plane() {
+    use boardstudio_contracts::{BodyOp, ExactRing};
+    let rect = |x0, y0, x1, y1| {
+        ExactRing::from_polygon(&[
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ])
+    };
+    // Coaxial bottom-entry bore + countersink cone sharing a periodic circular seam at z=4.0,
+    // obliquely clipped across the lower cylinder while the cone stays untouched above.
+    let model = ops_model(vec![
+        BodyOp::Extrude {
+            id: "block".into(),
+            outer: rect(0.0, 0.0, 40.0, 40.0),
+            holes: vec![],
+            z_min: 0.0,
+            z_max: 12.0,
+            semantic: None,
+        },
+        BodyOp::SubtractCylinder {
+            id: "bore-lower".into(),
+            at: Vec2 { x: 20.0, y: 20.0 },
+            radius: 2.0,
+            z_min: 0.0,
+            z_max: 4.0,
+            semantic: None,
+        },
+        BodyOp::SubtractCone {
+            id: "countersink".into(),
+            at: Vec2 { x: 20.0, y: 20.0 },
+            r_bottom: 2.0,
+            r_top: 4.0,
+            z_min: 4.0,
+            z_max: 6.0,
+            semantic: None,
+        },
+        BodyOp::SubtractCylinder {
+            id: "bore-upper".into(),
+            at: Vec2 { x: 20.0, y: 20.0 },
+            radius: 4.0,
+            z_min: 6.0,
+            z_max: 12.0,
+            semantic: None,
+        },
+        BodyOp::ClipPlane {
+            id: "oblique-wedge".into(),
+            origin: Vec3 {
+                x: 20.0,
+                y: 0.0,
+                z: 3.0,
+            },
+            normal: Vec3 {
+                x: 0.0,
+                y: -(4.0_f64.to_radians().sin()),
+                z: -(4.0_f64.to_radians().cos()),
+            },
+            semantic: None,
+        },
+    ]);
+    let (_, stl) = crate::export_stl_with_report(&model, ExportMeshOptions::default()).unwrap();
+    assert!(stl.watertight_f32 && stl.manifold_f32);
+    let step = step_text(&model);
+    assert!(step.contains("ELLIPSE("));
+    assert!(step.contains("CONICAL_SURFACE("));
+    let imported =
+        crate::import_step(step.into_bytes()).expect("stacked cylinder+cone clip STEP round-trip");
+    assert_eq!(imported.solid_count(), 1);
+}
+
+#[test]
+fn cross_bore_rejects_tilted_face_at_rim_overhang() {
+    use boardstudio_contracts::{BodyOp, CaseBody, CaseKind, ExactRing, PreparedCaseIR};
+    let rect = |x0, y0, x1, y1| {
+        ExactRing::from_polygon(&[
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ])
+    };
+    // 45-degree chamfer at x=4..6 on the top edge (normal = (+h, 0, +h)), while a
+    // blind horizontal bore from x=0 along +X stops at depth=4.5: centerline hits the
+    // plane at t_hit=5.0 (> depth=4.5!), yet the top of the bore rim (z=9+2=11) hits
+    // the 45-degree chamfer at x=3.0 (< depth=4.5)!
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let ir = PreparedCaseIR {
+        revision: 1,
+        body: CaseBody {
+            id: "tilted-rim".into(),
+            name: "Tilted Rim".into(),
+            board_id: "board".into(),
+            kind: CaseKind::Plate,
+            thickness: 12.0,
+            ops: vec![
+                BodyOp::Extrude {
+                    id: "block".into(),
+                    outer: rect(0.0, 0.0, 20.0, 20.0),
+                    holes: vec![],
+                    z_min: 0.0,
+                    z_max: 12.0,
+                    semantic: None,
+                },
+                BodyOp::ClipPlane {
+                    id: "oblique".into(),
+                    origin: Vec3 {
+                        x: 4.0,
+                        y: 10.0,
+                        z: 10.0,
+                    },
+                    normal: Vec3 { x: h, y: 0.0, z: h },
+                    semantic: None,
+                },
+                BodyOp::CrossBore {
+                    id: "rim-grazing-bore".into(),
+                    origin: Vec3 {
+                        x: 0.0,
+                        y: 10.0,
+                        z: 9.0,
+                    },
+                    axis: Vec3 {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    radius: 2.0,
+                    depth: 4.5,
+                    semantic: None,
+                },
+            ],
+            ..CaseBody::default()
+        },
+        regions: vec![],
+    };
+    let Err(err) = crate::build_case(&ir) else {
+        panic!("expected non-orthogonal rim hit to fail");
+    };
+    assert!(
+        err.contains("non-orthogonal planar face"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn lowered_lid_matches_legacy_lid_volume_and_accepts_top_chamfers() {
+    use boardstudio_contracts::{
+        BodyOp, CaseBody, CaseKind, ExactRing, PreparedCaseIR, PreparedCaseRegion,
+    };
+    let rect = |x0, y0, x1, y1| {
+        ExactRing::from_polygon(&[
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ])
+    };
+    let poly = |x0, y0, x1, y1| {
+        vec![
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ]
+    };
+    // Legacy Lid: base=2.0, wall_height=8.0 (z=2..10), roof thickness=3.0 (z=10..13).
+    let legacy_ir = PreparedCaseIR {
+        revision: 1,
+        body: CaseBody {
+            id: "legacy-lid".into(),
+            name: "Legacy Lid".into(),
+            board_id: "board".into(),
+            kind: CaseKind::Lid,
+            z: Some(2.0),
+            thickness: 3.0,
+            wall_height: Some(8.0),
+            wall_thickness: Some(4.0),
+            ..CaseBody::default()
+        },
+        regions: vec![PreparedCaseRegion {
+            outer: poly(0.0, 0.0, 80.0, 40.0),
+            holes: vec![poly(10.0, 10.0, 70.0, 30.0)],
+            cavities: vec![poly(4.0, 4.0, 76.0, 36.0)],
+            gaskets: vec![],
+            mounts: vec![],
+        }],
+    };
+    let legacy = crate::build_case(&legacy_ir).expect("build legacy lid");
+    let (lt, lf) = legacy.shells().next().unwrap();
+    let legacy_vol = crate::layered::brep::shell_signed_volume(lt, lf).unwrap();
+
+    // Lowered Lid ops emitted by sculpting.rs: walls at z=2..10, roof slab at z=10..13.
+    let lowered_ops = vec![
+        BodyOp::Extrude {
+            id: "sculpt:slab:0".into(),
+            outer: rect(0.0, 0.0, 80.0, 40.0),
+            holes: vec![rect(10.0, 10.0, 70.0, 30.0)],
+            z_min: 10.0,
+            z_max: 13.0,
+            semantic: None,
+        },
+        BodyOp::Extrude {
+            id: "sculpt:wall:0".into(),
+            outer: rect(0.0, 0.0, 80.0, 40.0),
+            holes: vec![rect(4.0, 4.0, 76.0, 36.0)],
+            z_min: 2.0,
+            z_max: 10.0,
+            semantic: None,
+        },
+    ];
+    let lowered = ops_model(lowered_ops.clone());
+    let (nt, nf) = lowered.shells().next().unwrap();
+    let lowered_vol = crate::layered::brep::shell_signed_volume(nt, nf).unwrap();
+    assert!(
+        (legacy_vol - lowered_vol).abs() < 1e-9,
+        "lowered lid volume {lowered_vol} != legacy lid volume {legacy_vol}"
+    );
+    let legacy_bounds = crate::import_step(step_text(&legacy).into_bytes())
+        .unwrap()
+        .bounds();
+    let lowered_bounds = crate::import_step(step_text(&lowered).into_bytes())
+        .unwrap()
+        .bounds();
+    assert_eq!(legacy_bounds, lowered_bounds);
+
+    // Now apply 4 top chamfers at z=13.0 and verify watertight STL & STEP round-trip.
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let mut chamfered_ops = lowered_ops;
+    for (edge, origin, normal) in [
+        (
+            "front",
+            Vec3 {
+                x: 40.0,
+                y: 1.0,
+                z: 13.0,
+            },
+            Vec3 {
+                x: 0.0,
+                y: -h,
+                z: h,
+            },
+        ),
+        (
+            "rear",
+            Vec3 {
+                x: 40.0,
+                y: 39.0,
+                z: 13.0,
+            },
+            Vec3 { x: 0.0, y: h, z: h },
+        ),
+        (
+            "left",
+            Vec3 {
+                x: 1.0,
+                y: 20.0,
+                z: 13.0,
+            },
+            Vec3 {
+                x: -h,
+                y: 0.0,
+                z: h,
+            },
+        ),
+        (
+            "right",
+            Vec3 {
+                x: 79.0,
+                y: 20.0,
+                z: 13.0,
+            },
+            Vec3 { x: h, y: 0.0, z: h },
+        ),
+    ] {
+        chamfered_ops.push(BodyOp::ClipPlane {
+            id: format!("chamfer:top:{edge}"),
+            origin,
+            normal,
+            semantic: None,
+        });
+    }
+    let chamfered = ops_model(chamfered_ops);
+    let (_, stl) = crate::export_stl_with_report(&chamfered, ExportMeshOptions::default()).unwrap();
+    assert!(stl.watertight_f32 && stl.manifold_f32);
+    let step = step_text(&chamfered);
+    let imported = crate::import_step(step.into_bytes()).expect("chamfered lid STEP round-trip");
+    assert_eq!(imported.solid_count(), 1);
+}

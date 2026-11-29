@@ -155,14 +155,19 @@ pub(super) fn clip_region(
     }
     let unit_n = normal / n_len;
 
-    let mut combined_topology = region.topology;
-    let mut kept_shells: Vec<Vec<Face>> = Vec::with_capacity(region.shells.len());
+    enum ShellOutput {
+        Orig(Vec<Face>),
+        Clipped(Topology, Vec<Face>),
+    }
+
+    let orig_topology = region.topology;
+    let mut kept_shells: Vec<ShellOutput> = Vec::with_capacity(region.shells.len());
     let mut any_modified = false;
 
     for shell in region.shells {
-        let (min_sd, max_sd) = shell_sd_extrema(&combined_topology, &shell, origin, unit_n);
+        let (min_sd, max_sd) = shell_sd_extrema(&orig_topology, &shell, origin, unit_n);
         if max_sd <= B_REP_EPS {
-            kept_shells.push(shell);
+            kept_shells.push(ShellOutput::Orig(shell));
             continue;
         }
         if min_sd >= -B_REP_EPS {
@@ -170,9 +175,9 @@ pub(super) fn clip_region(
             continue;
         }
         any_modified = true;
-        let clipped_faces = clip_shell(&mut combined_topology, shell, id, origin, unit_n)?;
+        let (shell_topo, clipped_faces) = clip_shell(&orig_topology, shell, id, origin, unit_n)?;
         if !clipped_faces.is_empty() {
-            kept_shells.push(clipped_faces);
+            kept_shells.push(ShellOutput::Clipped(shell_topo, clipped_faces));
         }
     }
 
@@ -180,14 +185,52 @@ pub(super) fn clip_region(
         return Err(format!("ClipPlane '{id}' removes entire solid"));
     }
     if !any_modified {
-        return Region::new(
-            combined_topology,
-            kept_shells.into_iter().flatten().collect(),
-        );
+        let all_faces = kept_shells
+            .into_iter()
+            .flat_map(|s| match s {
+                ShellOutput::Orig(faces) | ShellOutput::Clipped(_, faces) => faces,
+            })
+            .collect();
+        return Region::new(orig_topology, all_faces);
     }
 
-    // Re-compact and validate the whole region through Region::new.
-    compact_and_rebuild(combined_topology, kept_shells)
+    // Re-compact every kept and clipped shell into a single shared topology
+    // and validate the whole region through Region::new.
+    let mut builder = ClipBuilder::new();
+    let mut new_faces = Vec::new();
+    for shell_out in kept_shells {
+        let (src_topo, faces) = match shell_out {
+            ShellOutput::Orig(faces) => (&orig_topology, faces),
+            ShellOutput::Clipped(ref topo, faces) => (topo, faces),
+        };
+        let mut v_remap = vec![None; src_topo.vertices.len()];
+        let mut e_remap = vec![None; src_topo.edges.len()];
+        let mut remap_edge = |edge_idx: usize| -> usize {
+            if let Some(new_idx) = e_remap[edge_idx] {
+                return new_idx;
+            }
+            let old_edge = src_topo.edges[edge_idx];
+            let new_verts = old_edge.vertices.map(|vi| {
+                *v_remap[vi].get_or_insert_with(|| builder.add_vertex(src_topo.vertices[vi], false))
+            });
+            let new_idx = builder.add_edge(new_verts, old_edge.curve);
+            e_remap[edge_idx] = Some(new_idx);
+            new_idx
+        };
+        for mut face in faces {
+            for ring in &mut face.rings {
+                for edge_use in ring {
+                    edge_use.index = remap_edge(edge_use.index);
+                }
+            }
+            for strip in &mut face.strips {
+                strip.lower.index = remap_edge(strip.lower.index);
+                strip.upper.index = remap_edge(strip.upper.index);
+            }
+            new_faces.push(face);
+        }
+    }
+    Region::new(builder.topology, new_faces)
 }
 
 fn shell_sd_extrema(
@@ -214,67 +257,34 @@ fn shell_sd_extrema(
     (min_sd, max_sd)
 }
 
-fn compact_and_rebuild(topology: Topology, shells: Vec<Vec<Face>>) -> Result<Region, String> {
-    let mut builder = ClipBuilder::new();
-    let mut v_remap = vec![None; topology.vertices.len()];
-    let mut e_remap = vec![None; topology.edges.len()];
-
-    let mut remap_edge = |edge_idx: usize| -> usize {
-        if let Some(new_idx) = e_remap[edge_idx] {
-            return new_idx;
-        }
-        let old_edge = topology.edges[edge_idx];
-        let new_verts = old_edge.vertices.map(|vi| {
-            *v_remap[vi].get_or_insert_with(|| builder.add_vertex(topology.vertices[vi], false))
-        });
-        let new_idx = builder.add_edge(new_verts, old_edge.curve);
-        e_remap[edge_idx] = Some(new_idx);
-        new_idx
-    };
-
-    let mut new_faces = Vec::new();
-    for mut face in shells.into_iter().flatten() {
-        for ring in &mut face.rings {
-            for edge_use in ring {
-                edge_use.index = remap_edge(edge_use.index);
-            }
-        }
-        for strip in &mut face.strips {
-            strip.lower.index = remap_edge(strip.lower.index);
-            strip.upper.index = remap_edge(strip.upper.index);
-        }
-        new_faces.push(face);
-    }
-    Region::new(builder.topology, new_faces)
-}
-
 fn clip_shell(
-    orig_topology: &mut Topology,
+    orig_topology: &Topology,
     mut faces: Vec<Face>,
     id: &str,
     origin: Point3,
     unit_n: Vector3,
-) -> Result<Vec<Face>, String> {
-    split_cut_periodic_round_faces(orig_topology, &mut faces, id, origin, unit_n)?;
+) -> Result<(Topology, Vec<Face>), String> {
+    let mut local_topology = orig_topology.clone();
+    split_cut_periodic_round_faces(&mut local_topology, &mut faces, id, origin, unit_n)?;
 
     let mut builder = ClipBuilder::new();
-    let mut v_map: Vec<Option<usize>> = vec![None; orig_topology.vertices.len()];
+    let mut v_map: Vec<Option<usize>> = vec![None; local_topology.vertices.len()];
     let mut map_vertex = |builder: &mut ClipBuilder, vi: usize| -> usize {
         if let Some(mapped) = v_map[vi] {
             return mapped;
         }
-        let p = orig_topology.vertices[vi];
+        let p = local_topology.vertices[vi];
         let sd = (p - origin).dot(unit_n);
         let mapped = builder.add_vertex(p, sd.abs() <= B_REP_EPS);
         v_map[vi] = Some(mapped);
         mapped
     };
 
-    let mut edge_results = Vec::with_capacity(orig_topology.edges.len());
-    for edge in &orig_topology.edges {
+    let mut edge_results = Vec::with_capacity(local_topology.edges.len());
+    for edge in &local_topology.edges {
         let res = clip_single_edge(
             edge,
-            orig_topology,
+            &local_topology,
             &mut builder,
             &mut map_vertex,
             origin,
@@ -285,7 +295,7 @@ fn clip_shell(
 
     let mut new_faces = Vec::new();
     for face in faces {
-        let (f_min, f_max) = face_sd_extrema(&face, orig_topology, origin, unit_n);
+        let (f_min, f_max) = face_sd_extrema(&face, &local_topology, origin, unit_n);
         if f_min >= -B_REP_EPS {
             // Entire face lies on sd >= 0 (including coplanar faces on sd == 0).
             continue;
@@ -406,9 +416,7 @@ fn clip_shell(
     let cap_faces = build_clip_cap(&new_faces, &mut builder, origin, unit_n)?;
     new_faces.extend(cap_faces);
 
-    // Move finalized topology back into orig_topology and return new_faces.
-    *orig_topology = builder.topology;
-    Ok(new_faces)
+    Ok((builder.topology, new_faces))
 }
 
 fn face_sd_extrema(
@@ -585,7 +593,7 @@ fn ensure_ring_vertex_at_angle(
     let ring = faces[face_idx].rings[ring_idx].clone();
     for eu in ring {
         let edge = topology.edges[eu.index];
-        let [v0, v1] = edge.vertices;
+        let [v0, _v1] = edge.vertices;
         let theta0 = angle_at(topology.vertices[v0]);
         let sweep = match edge.curve {
             EdgeCurve::Circle { normal, sweep, .. } => {
@@ -604,81 +612,174 @@ fn ensure_ring_vertex_at_angle(
         };
         let u = delta / sweep;
         if u > 1e-8 && u < 1. - 1e-8 {
-            let p_mid = eval_edge_point(&edge, topology, u);
-            let vm = topology.vertices.len();
-            topology.vertices.push(p_mid);
-            let e1 = topology.edges.len();
-            let e2 = e1 + 1;
-            if let EdgeCurve::Circle {
+            return split_circle_edge_propagating(topology, faces, eu.index, u);
+        }
+    }
+    Err("could not locate angle on periodic cylinder ring".into())
+}
+
+fn split_circle_edge_propagating(
+    topology: &mut Topology,
+    faces: &mut [Face],
+    seed_edge: usize,
+    seed_u: f64,
+) -> Result<usize, String> {
+    let mut split_map: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut queue: Vec<(usize, f64)> = vec![(seed_edge, seed_u)];
+    let mut seed_vm = None;
+
+    while let Some((edge_idx, u)) = queue.pop() {
+        if split_map.contains_key(&edge_idx) {
+            continue;
+        }
+        let edge = topology.edges[edge_idx];
+        let [v0, v1] = edge.vertices;
+        let EdgeCurve::Circle {
+            center,
+            normal,
+            ref_x: c_ref_x,
+            radius,
+            sweep,
+        } = edge.curve
+        else {
+            return Err("expected circular edge when splitting periodic seam".into());
+        };
+        let p_mid = eval_edge_point(&edge, topology, u);
+        let vm = topology.vertices.len();
+        topology.vertices.push(p_mid);
+        if edge_idx == seed_edge {
+            seed_vm = Some(vm);
+        }
+        let e1 = topology.edges.len();
+        let e2 = e1 + 1;
+        topology.edges.push(Edge {
+            vertices: [v0, vm],
+            curve: EdgeCurve::Circle {
                 center,
                 normal,
                 ref_x: c_ref_x,
                 radius,
-                sweep,
-            } = edge.curve
-            {
-                topology.edges.push(Edge {
-                    vertices: [v0, vm],
-                    curve: EdgeCurve::Circle {
-                        center,
-                        normal,
-                        ref_x: c_ref_x,
-                        radius,
-                        sweep: sweep * u,
-                    },
-                });
-                topology.edges.push(Edge {
-                    vertices: [vm, v1],
-                    curve: EdgeCurve::Circle {
-                        center,
-                        normal,
-                        ref_x: c_ref_x,
-                        radius,
-                        sweep: sweep * (1. - u),
-                    },
-                });
-            }
-            for f in faces.iter_mut() {
-                for r in &mut f.rings {
-                    let mut i = 0;
-                    while i < r.len() {
-                        if r[i].index == eu.index {
-                            let fwd = r[i].forward;
-                            let rep = if fwd {
-                                [
-                                    EdgeUse {
-                                        index: e1,
-                                        forward: true,
-                                    },
-                                    EdgeUse {
-                                        index: e2,
-                                        forward: true,
-                                    },
-                                ]
-                            } else {
-                                [
-                                    EdgeUse {
-                                        index: e2,
-                                        forward: false,
-                                    },
-                                    EdgeUse {
-                                        index: e1,
-                                        forward: false,
-                                    },
-                                ]
-                            };
-                            r.splice(i..=i, rep);
-                            i += 2;
-                        } else {
-                            i += 1;
-                        }
-                    }
+                sweep: sweep * u,
+            },
+        });
+        topology.edges.push(Edge {
+            vertices: [vm, v1],
+            curve: EdgeCurve::Circle {
+                center,
+                normal,
+                ref_x: c_ref_x,
+                radius,
+                sweep: sweep * (1. - u),
+            },
+        });
+        split_map.insert(edge_idx, (e1, e2));
+
+        // Propagate the split across any coaxial strip pairing `edge_idx` with a
+        // circular partner edge so neighboring stacked cylinders/cones keep valid strips.
+        for f in faces.iter() {
+            for strip in &f.strips {
+                if strip.lower.index == edge_idx
+                    && !split_map.contains_key(&strip.upper.index)
+                    && matches!(
+                        topology.edges[strip.upper.index].curve,
+                        EdgeCurve::Circle { .. }
+                    )
+                {
+                    let u_dir = if strip.lower.forward { u } else { 1. - u };
+                    let u_partner = if strip.upper.forward {
+                        u_dir
+                    } else {
+                        1. - u_dir
+                    };
+                    queue.push((strip.upper.index, u_partner));
+                } else if strip.upper.index == edge_idx
+                    && !split_map.contains_key(&strip.lower.index)
+                    && matches!(
+                        topology.edges[strip.lower.index].curve,
+                        EdgeCurve::Circle { .. }
+                    )
+                {
+                    let u_dir = if strip.upper.forward { u } else { 1. - u };
+                    let u_partner = if strip.lower.forward {
+                        u_dir
+                    } else {
+                        1. - u_dir
+                    };
+                    queue.push((strip.lower.index, u_partner));
                 }
             }
-            return Ok(vm);
         }
     }
-    Err("could not locate angle on periodic cylinder ring".into())
+
+    let split_edge_use = |eu: EdgeUse| -> Option<[EdgeUse; 2]> {
+        let &(e1, e2) = split_map.get(&eu.index)?;
+        Some(if eu.forward {
+            [
+                EdgeUse {
+                    index: e1,
+                    forward: true,
+                },
+                EdgeUse {
+                    index: e2,
+                    forward: true,
+                },
+            ]
+        } else {
+            [
+                EdgeUse {
+                    index: e2,
+                    forward: false,
+                },
+                EdgeUse {
+                    index: e1,
+                    forward: false,
+                },
+            ]
+        })
+    };
+
+    for f in faces.iter_mut() {
+        for r in &mut f.rings {
+            let mut i = 0;
+            while i < r.len() {
+                if let Some(rep) = split_edge_use(r[i]) {
+                    r.splice(i..=i, rep);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        let mut i = 0;
+        while i < f.strips.len() {
+            let s = f.strips[i];
+            match (split_edge_use(s.lower), split_edge_use(s.upper)) {
+                (Some([l0, l1]), Some([u0, u1])) => {
+                    f.strips.splice(
+                        i..=i,
+                        [
+                            crate::layered::brep::Strip {
+                                lower: l0,
+                                upper: u0,
+                            },
+                            crate::layered::brep::Strip {
+                                lower: l1,
+                                upper: u1,
+                            },
+                        ],
+                    );
+                    i += 2;
+                }
+                (None, None) => i += 1,
+                _ => {
+                    f.strips.clear();
+                    break;
+                }
+            }
+        }
+    }
+
+    seed_vm.ok_or_else(|| "missing split vertex on periodic cylinder ring".into())
 }
 
 fn split_ring_at_vertices(
