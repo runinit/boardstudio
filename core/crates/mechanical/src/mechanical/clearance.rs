@@ -176,37 +176,87 @@ fn collect_configuration_holes(
     }
 }
 
-/// Desired mounting holes in the target's Case frame, matching the exact
-/// filtering and deduplication rules used by PCB closure projection.
-pub(super) fn pcb_mount_requirements(
+fn push_deduped_requirement(
+    requirements: &mut Vec<PcbMountRequirement>,
+    index_by_key: &mut HashMap<String, usize>,
+    id: &str,
+    at: Vec2,
+    drill: f64,
+    keepout: f64,
+) {
+    let key = format!("{}/{}", js_to_fixed_5(at.x), js_to_fixed_5(at.y));
+    if let Some(index) = index_by_key.get(&key).copied() {
+        requirements[index].drill_diameter = requirements[index].drill_diameter.max(drill);
+        requirements[index].keepout_diameter = requirements[index].keepout_diameter.max(keepout);
+    } else {
+        index_by_key.insert(key, requirements.len());
+        requirements.push(PcbMountRequirement {
+            id: id.to_owned(),
+            at,
+            drill_diameter: drill,
+            keepout_diameter: keepout,
+        });
+    }
+}
+
+/// Reconciles Stage 3 compiled joint PCB requirements against board contours and
+/// existing authored PCB holes, matching the deduplication rules of closure projection.
+pub(super) fn reconcile_pcb_requirements(
     document: &ProjectDoc,
     contours: &[Contour],
     configuration: &MechanicalConfiguration,
+    raw: &[PcbMountRequirement],
 ) -> Vec<PcbMountRequirement> {
+    let board = document
+        .boards
+        .iter()
+        .find(|board| board.id == configuration.board_id);
     let mut requirements = Vec::<PcbMountRequirement>::new();
     let mut index_by_key = HashMap::<String, usize>::new();
-    collect_configuration_holes(
-        document,
-        configuration,
-        false,
-        |_| contours.to_vec(),
-        |id, at, drill, keepout| {
-            let key = format!("{}/{}", js_to_fixed_5(at.x), js_to_fixed_5(at.y));
-            if let Some(index) = index_by_key.get(&key).copied() {
-                requirements[index].drill_diameter = requirements[index].drill_diameter.max(drill);
-                requirements[index].keepout_diameter =
-                    requirements[index].keepout_diameter.max(keepout);
-            } else {
-                index_by_key.insert(key, requirements.len());
-                requirements.push(PcbMountRequirement {
-                    id: id.to_owned(),
-                    at,
-                    drill_diameter: drill,
-                    keepout_diameter: keepout,
-                });
+    for req in raw {
+        if req.drill_diameter <= 0.0 {
+            continue;
+        }
+        let suspension_mount = configuration.mounts.iter().find(|m| m.id == req.id);
+        let closure_mount = configuration
+            .closure_mounts
+            .iter()
+            .flatten()
+            .find(|m| m.id == req.id);
+        let keepout = closure_mount
+            .filter(|m| m.kind == MountKind::Hole && m.boss_diameter.is_some())
+            .map_or(req.keepout_diameter, |m| {
+                boss_clearance(m, configuration.clearance)
+            });
+        if suspension_mount.is_some() {
+            if board.is_none() {
+                continue;
             }
-        },
-    );
+            if !req.id.starts_with(super::placement::AUTO_SUSPENSION_PREFIX)
+                && !overlaps_pcb(req.at, keepout, contours)
+            {
+                continue;
+            }
+        }
+        let is_boss_or_suspension = suspension_mount.is_some()
+            || closure_mount.is_some_and(|m| m.kind == MountKind::Boss)
+            || req.drill_diameter > 0.0 && closure_mount.is_none();
+        if is_boss_or_suspension
+            && board.is_some_and(|board| {
+                has_pcb_hole(document, board, req.at, req.drill_diameter, true)
+            })
+        {
+            continue;
+        }
+        push_deduped_requirement(
+            &mut requirements,
+            &mut index_by_key,
+            &req.id,
+            req.at,
+            req.drill_diameter,
+            keepout,
+        );
+    }
     requirements
 }
 

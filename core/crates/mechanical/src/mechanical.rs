@@ -26,15 +26,14 @@ mod ports;
 pub use ports::auto_port_candidates;
 mod stack;
 
-use construction::{ConstructionGeometry, construct_bodies, finalize_assembly};
+use construction::finalize_assembly;
 use foam::{
     FoamClearanceCache, add_foam_clearance, fallback_foam_geometry, subtract_foam_exclusions,
 };
 use keepouts::{KeepoutKind, KeepoutMap};
 use part_geometry::{BatterySpace, PartGeometry, collect_part_geometry, resolve_battery_space};
 use stack::{
-    build_stack, dimensions_are_valid, frame_dimensions_are_valid, resolve_foam_contours,
-    resolve_profiles,
+    dimensions_are_valid, frame_dimensions_are_valid, resolve_foam_contours, resolve_profiles,
 };
 
 pub use crate::geometry2d::inside_outline;
@@ -397,7 +396,7 @@ impl<'a> MechanicalResolver<'a> {
             ) {
                 Ok(expanded) => {
                     frame_contours = expanded;
-                    if self.config.mount != MechanicalMount::Gasket {
+                    if !compilers::is_gasket_architecture(self.config) {
                         self.result.plate_contours = frame_contours.clone();
                     }
                 }
@@ -818,15 +817,17 @@ impl<'a> MechanicalResolver<'a> {
         ));
     }
 
-    fn collect_suspension_bosses(&mut self, pcb_bottom: f64, floor_z: f64) -> (f64, Vec<Mount>) {
+    fn collect_suspension_bosses(&mut self, pcb_bottom: f64, floor_z: f64) -> Vec<Mount> {
         let config = self.config;
-        let support_height = if config.mount == MechanicalMount::Tray {
+        let is_tray = compilers::is_tray_architecture(config);
+        let is_gasket = compilers::is_gasket_architecture(config);
+        let support_height = if is_tray {
             pcb_bottom - floor_z
         } else {
             config.plate_to_pcb - floor_z
         };
         let mut suspension_bosses = Vec::new();
-        if config.mount != MechanicalMount::Gasket && !config.mounts.is_empty() {
+        if !is_gasket && !config.mounts.is_empty() {
             if support_height < 0.0 {
                 self.issue(
                     "support-height",
@@ -857,7 +858,7 @@ impl<'a> MechanicalResolver<'a> {
                         suspension_bosses.push(support);
                     }
                 }
-                if config.mount == MechanicalMount::Tray {
+                if is_tray {
                     self.issue(
                         "pcb-mount-review",
                         Severity::Warning,
@@ -867,7 +868,7 @@ impl<'a> MechanicalResolver<'a> {
                 }
             }
         }
-        (support_height, suspension_bosses)
+        suspension_bosses
     }
 
     fn attach_module_case_geometry(&mut self, modules: Vec<crate::model::ResolvedModule>) {
@@ -1035,10 +1036,8 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         return resolver.result;
     };
     let base_diagnostics = resolver.result.diagnostics.clone();
-    let pcb_bottom = -resolver.config.pcb_thickness;
-    let bottom_foam_z = pcb_bottom - resolver.config.bottom_foam_thickness;
     let mut placement = resolver.prepare_placement(board, contours, &frame_contours);
-    let gasket = resolver.config.mount == MechanicalMount::Gasket;
+    let gasket = compilers::is_gasket_architecture(resolver.config);
     let sheet = construction::uses_sheet_bottom(resolver.config);
     let mut floor_z = placement.floor_z;
     // Note: keep auto bezel expansion before finalizing battery/closures if closure bezel needs space.
@@ -1129,14 +1128,8 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     else {
         return resolver.result;
     };
-    // PCB top is the stable zero plane; layers below it have negative Z.
-    let battery_z = if resolver.config.battery.is_some() {
-        pcb_bottom - battery_height
-    } else {
-        bottom_foam_z - battery_height
-    };
-    floor_z = floor_z.min(battery_z);
-    let gasket = resolver.config.mount == MechanicalMount::Gasket;
+    let datums = datums::EnclosureDatums::solve(resolver.config, floor_z, battery_height);
+    let gasket = compilers::is_gasket_architecture(resolver.config);
     let sheet = construction::uses_sheet_bottom(resolver.config);
     if !gasket {
         resolver.result.suggested_mounts = placement::closures(
@@ -1144,7 +1137,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             contours,
             &resolver.result.plate_contours,
             &keepouts,
-            resolver.config.plate_to_pcb - floor_z,
+            resolver.config.plate_to_pcb - datums.floor_z,
         );
         if resolver.config.closure_mounts.is_none() && !sheet {
             let switches = keepouts
@@ -1201,9 +1194,9 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         for mount in &mut effective_config.mounts {
             mount.kind = MountKind::Boss;
             mount.height = Some(if effective_config.mount == MechanicalMount::Tray {
-                pcb_bottom - floor_z
+                datums.pcb_bottom - datums.floor_z
             } else {
-                effective_config.plate_to_pcb - floor_z
+                effective_config.plate_to_pcb - datums.floor_z
             });
         }
         result
@@ -1233,22 +1226,12 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             vec![],
         );
     }
-    let bottom_z = floor_z - resolver.config.bottom_thickness;
-    resolver.result.stack.extend(build_stack(
-        resolver.config,
-        pcb_bottom,
-        bottom_foam_z,
-        battery_z,
-        battery_height,
-        bottom_z,
-    ));
     resolver.check_component_clearances_and_pcb(
         &component_volumes,
         pcb_reference_contours,
-        (pcb_bottom, battery_z, floor_z),
+        (datums.pcb_bottom, datums.battery_z, datums.floor_z),
     );
-    let (support_height, suspension_bosses) =
-        resolver.collect_suspension_bosses(pcb_bottom, floor_z);
+    let suspension_bosses = resolver.collect_suspension_bosses(datums.pcb_bottom, datums.floor_z);
     let plate_contours = resolver.result.plate_contours.clone();
     let plate_foam_contours = resolver.resolve_foam(
         &plate_contours,
@@ -1265,32 +1248,59 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         "bottom-foam",
         resolver.config.bottom_foam_thickness,
     );
-    let constructed = construct_bodies(
-        &mut resolver,
-        ConstructionGeometry {
-            plate_contours,
-            frame_contours,
-            plate_foam_contours,
-            bottom_foam_contours,
-            profile_openings,
-            auto_openings: &auto_openings,
-            suspension_bosses,
-            bottom_z,
-            bottom_foam_z,
-            floor_z,
-            support_height,
-        },
-    );
-    resolver.result.case.bodies = constructed.bodies;
-    resolver.result.stack.extend(constructed.stack);
-    construction::generate_gasket(
+
+    // Stage 2: Architecture Compilation.
+    let ctx = compilers::CompileContext {
         document,
-        resolver.config,
-        &mut resolver.result,
-        &component_volumes,
-        &keepouts,
+        config: resolver.config,
         contours,
+        plate_contours: &plate_contours,
+        frame_contours: &frame_contours,
+        plate_foam_contours: &plate_foam_contours,
+        bottom_foam_contours: &bottom_foam_contours,
+        profile_openings: &profile_openings,
+        auto_openings: &auto_openings,
+        component_volumes: &component_volumes,
+        keepouts: &keepouts,
+        datums: &datums,
+        suspension_bosses: &suspension_bosses,
+    };
+    let compiled = compilers::select_compiler(resolver.config).compile(&ctx);
+    resolver.result.case.bodies = compiled.bodies;
+    resolver.result.stack.extend(compiled.stack);
+    resolver.result.diagnostics.extend(compiled.diagnostics);
+    resolver
+        .result
+        .generated_hardware
+        .extend(compiled.generated_hardware);
+    resolver
+        .result
+        .generated_materials
+        .extend(compiled.generated_materials);
+    resolver.result.gasket_supports = compiled.gasket_supports;
+    resolver.result.gasket_tracks = compiled.gasket_tracks;
+    if let Some(suggested_mounts) = compiled.suggested_mounts {
+        resolver.result.suggested_mounts = suggested_mounts;
+    }
+    if let Some(adjusted_plate) = compiled.plate_contours {
+        resolver.result.plate_contours = adjusted_plate;
+    }
+    if let Some(nominal_plate) = compiled.nominal_plate_contours {
+        resolver.result.nominal_plate_contours = nominal_plate;
+    }
+    resolver.result.generation_blocked |= compiled.generation_blocked;
+
+    // Stage 3: Joint Compilation, Ports, and Module Case Geometry.
+    let compiled_joints = joints::compile_joints(
+        &compiled.joints,
+        &resolver.result.case.bodies,
+        resolver.config,
     );
+    joints::apply_compiled_joints(&mut resolver.result.case.bodies, &compiled_joints);
+    resolver
+        .result
+        .generated_hardware
+        .extend(compiled_joints.hardware);
     if !resolver.result.generation_blocked {
         ports::fit_openings(
             &mut resolver.result.case.bodies,
@@ -1300,7 +1310,15 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         );
     }
     resolver.attach_module_case_geometry(modules.modules);
-    finalize_assembly(document, contours, resolver.config, &mut resolver.result);
+
+    // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
+    finalize_assembly(
+        document,
+        contours,
+        resolver.config,
+        &compiled_joints.pcb_requirements,
+        &mut resolver.result,
+    );
     resolver.result
 }
 
