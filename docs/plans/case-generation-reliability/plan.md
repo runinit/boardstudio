@@ -118,4 +118,4 @@ End-to-end reliability remediation across Core (`model`, `kernel`, `mechanical`,
 - [x] Wave 1 Lane 2 (`contracts` + `cad`)
 - [x] Wave 1 Lane 3 (`application` + `web`)
 - [x] Wave 1 Pass XD merge + `scripts/check.py` + Opus Review + Coordinator fixes (`f8580e21`)
-- [ ] Wave 2 Adversarial test matrix + Final `scripts/check.py` + Final Opus Review
+- [x] Wave 2 Adversarial test matrix + Final `scripts/check.py` + Final Opus Review + Final fixes (`a0889321` + B1/Plate gasket/Low fixes)

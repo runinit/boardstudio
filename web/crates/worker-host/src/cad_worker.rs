@@ -38,7 +38,7 @@ use web_sys::{
 };
 
 const READY_TIMEOUT_MS: i32 = 60_000;
-const REQUEST_TIMEOUT_MS: i32 = 45_000;
+const REQUEST_TIMEOUT_MS: i32 = 120_000;
 const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
 const KEYCAPS_PREVIEW_BATCH_SIZE: usize = 8;
 // Keep batching within cad/wasm's whole-request keycap limit.

@@ -924,7 +924,13 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
     let (w, h, r) = (60.0, 40.0, 3.0);
     let corners = [
         ([r, 0.0], [w - r, 0.0], [w - r, r], [w, r], [w - r, r]),
-        ([w, r], [w, h - r], [w - r, h - r], [w - r, h], [w - r, h - r]),
+        (
+            [w, r],
+            [w, h - r],
+            [w - r, h - r],
+            [w - r, h],
+            [w - r, h - r],
+        ),
         ([w - r, h], [r, h], [r, h - r], [0.0, h - r], [r, h - r]),
         ([0.0, h - r], [0.0, r], [r, r], [r, 0.0], [r, r]),
     ];
@@ -1022,7 +1028,150 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
         };
         let model = crate::build_case(&input)
             .unwrap_or_else(|e| panic!("rotation step {step} ({angle} rad) failed: {e}"));
+        crate::mesh_profile(&model).unwrap_or_else(|e| panic!("mesh step {step} failed: {e}"));
+    }
+}
+
+#[test]
+fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
+    use boardstudio_contracts::{
+        CaseBody, CaseKind, CasePcbCircularSupport, CasePcbSource, CasePcbSourceContour,
+        CasePcbSourcePrimitive, MechanicalShape, Mount, MountKind, PreparedCaseIR,
+        PreparedCaseRegion, Vec2,
+    };
+
+    let round6 = |v: f64| (v * 1_000_000.0).round() / 1_000_000.0;
+    let pt = |x: f64, y: f64| Vec2 {
+        x: round6(x),
+        y: round6(y),
+    };
+    let circumcircle = |a: Vec2, b: Vec2, c: Vec2| {
+        let d = 2.0 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y));
+        let a2 = a.x * a.x + a.y * a.y;
+        let b2 = b.x * b.x + b.y * b.y;
+        let c2 = c.x * c.x + c.y * c.y;
+        let cx = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d;
+        let cy = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d;
+        let center = Vec2 { x: cx, y: cy };
+        let radius_mm = (a.x - cx).hypot(a.y - cy);
+        let start_direction = Vec2 {
+            x: (a.x - cx) / radius_mm,
+            y: (a.y - cy) / radius_mm,
+        };
+        let a0 = (a.y - cy).atan2(a.x - cx);
+        let a2 = (c.y - cy).atan2(c.x - cx);
+        let mut sweep_radians = a2 - a0;
+        if sweep_radians <= 0.0 {
+            sweep_radians += std::f64::consts::TAU;
+        }
+        let (s, cos_h) = (0.5 * sweep_radians).sin_cos();
+        let exact_mid = Vec2 {
+            x: cx + radius_mm * (cos_h * start_direction.x - s * start_direction.y),
+            y: cy + radius_mm * (s * start_direction.x + cos_h * start_direction.y),
+        };
+        (
+            exact_mid,
+            CasePcbCircularSupport {
+                center,
+                radius_mm,
+                start_direction,
+                sweep_radians,
+            },
+        )
+    };
+    let r = 3.0;
+    for (w, h) in [
+        (60.0, 40.0),
+        (123.456789, 51.234567),
+        (35.111111, 22.999999),
+    ] {
+        let corners = [
+            ([r, 0.0], [w - r, 0.0], [w - r, r], [w, r]),
+            ([w, r], [w, h - r], [w - r, h - r], [w - r, h]),
+            ([w - r, h], [r, h], [r, h - r], [0.0, h - r]),
+            ([0.0, h - r], [0.0, r], [r, r], [r, 0.0]),
+        ];
+        let mut primitives = Vec::new();
+        let mut outer = Vec::new();
+        for (idx, (ls, le, center, ae)) in corners.iter().enumerate() {
+            let line_start = pt(ls[0], ls[1]);
+            let line_end = pt(le[0], le[1]);
+            let arc_end = pt(ae[0], ae[1]);
+            let mid_angle = (idx as f64 - 0.5) * std::f64::consts::FRAC_PI_2;
+            let raw_mid = pt(
+                center[0] + r * mid_angle.cos(),
+                center[1] + r * mid_angle.sin(),
+            );
+            let (mid, support) = circumcircle(line_end, raw_mid, arc_end);
+            primitives.push(CasePcbSourcePrimitive {
+                source_id: format!("edge-{idx}"),
+                segment_index: (idx * 2) as u32,
+                geometry: MechanicalShape::Line {
+                    start: line_start,
+                    end: line_end,
+                    width: None,
+                },
+                curve_support: None,
+            });
+            primitives.push(CasePcbSourcePrimitive {
+                source_id: format!("corner-{idx}"),
+                segment_index: (idx * 2 + 1) as u32,
+                geometry: MechanicalShape::Arc {
+                    start: line_end,
+                    mid: Some(mid),
+                    end: arc_end,
+                    angle_degrees: None,
+                    width: None,
+                },
+                curve_support: Some(support),
+            });
+            outer.push(line_start);
+            outer.push(line_end);
+        }
+        let input = PreparedCaseIR {
+            revision: 1,
+            body: CaseBody {
+                features: None,
+                openings: None,
+                id: format!("kicad-{w}x{h}"),
+                name: "KiCad rounded".into(),
+                board_id: "board".into(),
+                kind: CaseKind::Plate,
+                thickness: 1.6,
+                clearance: 0.0,
+                material_id: None,
+                z: None,
+                wall_height: None,
+                wall_thickness: None,
+                mounts: Some(vec![Mount {
+                    id: "edge-drill".into(),
+                    at: pt(w / 2.0, 0.0),
+                    kind: MountKind::Hole,
+                    hole_diameter: 2.0,
+                    boss_diameter: None,
+                    height: None,
+                }]),
+                pcb_source: Some(CasePcbSource {
+                    contours: vec![CasePcbSourceContour {
+                        id: "outer".into(),
+                        outer_id: None,
+                        primitives,
+                    }],
+                    slots: vec![],
+                }),
+                gasket: None,
+            },
+            regions: vec![PreparedCaseRegion {
+                outer,
+                holes: vec![],
+                cavities: vec![],
+                gaskets: vec![],
+                mounts: vec![],
+            }],
+        };
+        let model = crate::build_case(&input)
+            .unwrap_or_else(|e| panic!("KiCad rounded {w}x{h} failed: {e}"));
         crate::mesh_profile(&model)
-            .unwrap_or_else(|e| panic!("mesh step {step} failed: {e}"));
+            .unwrap_or_else(|e| panic!("KiCad rounded mesh {w}x{h} failed: {e}"));
     }
 }

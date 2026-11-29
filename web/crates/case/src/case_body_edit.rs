@@ -153,53 +153,52 @@ impl CaseBodyEdit {
         match self {
             Self::AddBody => {}
             Self::SetKind { kind, .. } => {
-                let wall_height = body.wall_height.unwrap_or(14.0);
-                let wall_thickness = body.wall_thickness.unwrap_or(2.0);
-                check_gasket(
-                    body.gasket.as_ref(),
-                    kind,
-                    body.thickness,
-                    Some(wall_height),
-                    Some(wall_thickness),
-                )?;
-                body.kind = kind.clone();
-                body.wall_height = Some(wall_height);
-                body.wall_thickness = Some(wall_thickness);
+                if *kind == CaseKind::Plate {
+                    body.kind = kind.clone();
+                    body.gasket = None;
+                } else {
+                    let wall_height = body.wall_height.unwrap_or(14.0);
+                    let wall_thickness = body.wall_thickness.unwrap_or(2.0);
+                    check_gasket(
+                        body.gasket.as_ref(),
+                        kind,
+                        Some(wall_height),
+                        Some(wall_thickness),
+                    )?;
+                    body.kind = kind.clone();
+                    body.wall_height = Some(wall_height);
+                    body.wall_thickness = Some(wall_thickness);
+                }
             }
             Self::SetField { field, value, .. } => {
                 let (label, rule) = field.meta();
                 rule.check(*value, label)?;
                 match field {
                     BodyField::Thickness => {
-                        check_gasket(
-                            body.gasket.as_ref(),
-                            &body.kind,
-                            *value,
-                            body.wall_height,
-                            body.wall_thickness,
-                        )?;
                         body.thickness = *value;
                     }
                     BodyField::Clearance => body.clearance = *value,
                     BodyField::Z => body.z = Some(*value),
                     BodyField::WallHeight => {
-                        check_gasket(
-                            body.gasket.as_ref(),
-                            &body.kind,
-                            body.thickness,
-                            Some(*value),
-                            body.wall_thickness,
-                        )?;
+                        if body.kind != CaseKind::Plate {
+                            check_gasket(
+                                body.gasket.as_ref(),
+                                &body.kind,
+                                Some(*value),
+                                body.wall_thickness,
+                            )?;
+                        }
                         body.wall_height = Some(*value);
                     }
                     BodyField::WallThickness => {
-                        check_gasket(
-                            body.gasket.as_ref(),
-                            &body.kind,
-                            body.thickness,
-                            body.wall_height,
-                            Some(*value),
-                        )?;
+                        if body.kind != CaseKind::Plate {
+                            check_gasket(
+                                body.gasket.as_ref(),
+                                &body.kind,
+                                body.wall_height,
+                                Some(*value),
+                            )?;
+                        }
                         body.wall_thickness = Some(*value);
                     }
                     BodyField::GasketInset | BodyField::GasketWidth | BodyField::GasketDepth => {
@@ -215,7 +214,6 @@ impl CaseBodyEdit {
                         check_gasket(
                             Some(&gasket),
                             &body.kind,
-                            body.thickness,
                             body.wall_height,
                             body.wall_thickness,
                         )?;
@@ -306,7 +304,6 @@ impl CaseBodyEdit {
                 check_gasket(
                     gasket.as_ref(),
                     &body.kind,
-                    body.thickness,
                     body.wall_height,
                     body.wall_thickness,
                 )?;
@@ -320,14 +317,17 @@ impl CaseBodyEdit {
 fn check_gasket(
     gasket: Option<&Gasket>,
     kind: &CaseKind,
-    _thickness: f64,
     wall_height: Option<f64>,
     wall_thickness: Option<f64>,
 ) -> Result<(), String> {
-    if let Some(gasket) = gasket
-        && (*kind == CaseKind::Plate
-            || wall_height.is_none_or(|height| gasket.depth >= height)
-            || wall_thickness.is_none_or(|rim| gasket.inset + gasket.width >= rim))
+    let Some(gasket) = gasket else {
+        return Ok(());
+    };
+    if *kind == CaseKind::Plate {
+        return Err("Plates do not support gasket grooves; switch to Tray or Lid first.".into());
+    }
+    if wall_height.is_none_or(|height| gasket.depth >= height)
+        || wall_thickness.is_none_or(|rim| gasket.inset + gasket.width >= rim)
     {
         return Err("The gasket groove must fit within the wall rim.".into());
     }
@@ -495,6 +495,27 @@ mod tests {
         assert_eq!(body.gasket.as_ref().unwrap().depth, 6.0);
         assert!(depth(10.0).apply(1, &document, &mut body).is_err());
         assert_eq!(body.gasket.as_ref().unwrap().depth, 6.0);
+
+        CaseBodyEdit::SetKind {
+            body_id: "b".into(),
+            kind: CaseKind::Plate,
+        }
+        .apply(1, &document, &mut body)
+        .unwrap();
+        assert!(body.gasket.is_none());
+        assert!(
+            CaseBodyEdit::SetGasket {
+                body_id: "b".into(),
+                gasket: Some(Gasket {
+                    inset: 0.4,
+                    width: 0.4,
+                    depth: 0.5,
+                }),
+            }
+            .apply(1, &document, &mut body)
+            .unwrap_err()
+            .contains("Plates do not support gasket grooves")
+        );
     }
 
     #[test]

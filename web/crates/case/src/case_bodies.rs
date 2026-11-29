@@ -169,20 +169,29 @@ pub fn CaseBodies(props: CaseBodiesProps) -> Element {
                             }
                         }
                     }
-                    InspectorSection { title: "Gasket channel", default_open: body.gasket.is_some(), badge: if body.gasket.is_some() { "Configured" } else { "Optional" },
-                        Button { variant: ButtonVariant::Secondary, disabled: !can_edit,
-                            onclick: { let body_id = body.id.clone(); let gasket = body.gasket.is_none().then(|| {
-                                let rim = body.wall_thickness.unwrap_or(2.0);
-                                let width = (rim / 3.0).min(2.0);
-                                let depth = (body.thickness / 2.0).min(body.wall_height.unwrap_or(14.0) / 2.0).min(1.5);
-                                Gasket { inset: width, width, depth }
-                            }); move |_| edit.call(CaseBodyEdit::SetGasket { body_id: body_id.clone(), gasket: gasket.clone() }) },
-                            if body.gasket.is_some() { "Remove" } else { "+ Add gasket" } }
-                        if let Some(gasket) = body.gasket.as_ref() {
-                            div { class: "grid grid-cols-2 gap-2.5 max-[760px]:grid-cols-1",
-                                {body_field(body, BodyField::GasketInset, gasket.inset, &reason, edit)}
-                                {body_field(body, BodyField::GasketWidth, gasket.width, &reason, edit)}
-                                {body_field(body, BodyField::GasketDepth, gasket.depth, &reason, edit)}
+                    if body.kind != CaseKind::Plate || body.gasket.is_some() {
+                        InspectorSection { title: "Gasket channel", default_open: body.gasket.is_some(), badge: if body.gasket.is_some() { "Configured" } else { "Optional" },
+                            if body.kind == CaseKind::Plate {
+                                Callout { "Plate bodies do not support gasket channels. Remove the legacy gasket or switch to Tray or Lid." }
+                            }
+                            if body.kind != CaseKind::Plate || body.gasket.is_some() {
+                                Button { variant: ButtonVariant::Secondary, disabled: !can_edit,
+                                    onclick: { let body_id = body.id.clone(); let gasket = body.gasket.is_none().then(|| {
+                                        let rim = body.wall_thickness.unwrap_or(2.0);
+                                        let width = (rim / 3.0).min(2.0);
+                                        let depth = (body.thickness / 2.0).min(body.wall_height.unwrap_or(14.0) / 2.0).min(1.5);
+                                        Gasket { inset: width, width, depth }
+                                    }); move |_| edit.call(CaseBodyEdit::SetGasket { body_id: body_id.clone(), gasket: gasket.clone() }) },
+                                    if body.gasket.is_some() { "Remove" } else { "+ Add gasket" } }
+                            }
+                            if body.kind != CaseKind::Plate
+                                && let Some(gasket) = body.gasket.as_ref()
+                            {
+                                div { class: "grid grid-cols-2 gap-2.5 max-[760px]:grid-cols-1",
+                                    {body_field(body, BodyField::GasketInset, gasket.inset, &reason, edit)}
+                                    {body_field(body, BodyField::GasketWidth, gasket.width, &reason, edit)}
+                                    {body_field(body, BodyField::GasketDepth, gasket.depth, &reason, edit)}
+                                }
                             }
                         }
                     }

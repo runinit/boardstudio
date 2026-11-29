@@ -489,44 +489,57 @@ impl OuterGasket<'_> {
                 )
             })
             .collect();
-        for region in regions {
-            let mut supports = Vec::new();
-            for slot in 0..SUPPORT_COUNT {
-                let id = format!("{}:{slot}", region.id);
-                let matched_index = projected
-                    .iter()
-                    .position(|support| support.id == id)
-                    .or_else(|| {
+        // Claim exact region-id matches first so an earlier region's slot fallback
+        // cannot steal a support whose ID belongs to a later region.
+        let mut exact_claimed: Vec<Vec<Option<MechanicalGasketSupport>>> = regions
+            .iter()
+            .map(|region| {
+                (0..SUPPORT_COUNT)
+                    .map(|slot| {
+                        let id = format!("{}:{slot}", region.id);
                         projected
                             .iter()
-                            .enumerate()
-                            .filter(|(_, support)| {
-                                support
-                                    .id
-                                    .rsplit_once(':')
-                                    .and_then(|(_, value)| value.parse::<usize>().ok())
-                                    == Some(slot)
-                            })
-                            .min_by(|(_, a), (_, b)| {
-                                let dist = |support: &MechanicalGasketSupport| {
-                                    region
-                                        .tracks
-                                        .iter()
-                                        .map(|track| {
-                                            crate::geometry2d::point_segment_distance(
-                                                support.at,
-                                                track.start,
-                                                track.end,
-                                            )
-                                        })
-                                        .fold(f64::INFINITY, f64::min)
-                                };
-                                dist(a).total_cmp(&dist(b))
-                            })
-                            .map(|(index, _)| index)
-                    });
-                if let Some(index) = matched_index {
-                    let mut support = projected.remove(index);
+                            .position(|support| support.id == id)
+                            .map(|index| projected.remove(index))
+                    })
+                    .collect()
+            })
+            .collect();
+        for (region, region_claimed) in regions.iter().zip(&mut exact_claimed) {
+            let mut supports = Vec::new();
+            for (slot, exact) in region_claimed.iter_mut().enumerate().take(SUPPORT_COUNT) {
+                let id = format!("{}:{slot}", region.id);
+                let matched = exact.take().or_else(|| {
+                    projected
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, support)| {
+                            support
+                                .id
+                                .rsplit_once(':')
+                                .and_then(|(_, value)| value.parse::<usize>().ok())
+                                == Some(slot)
+                        })
+                        .min_by(|(_, a), (_, b)| {
+                            let dist = |support: &MechanicalGasketSupport| {
+                                region
+                                    .tracks
+                                    .iter()
+                                    .map(|track| {
+                                        crate::geometry2d::point_segment_distance(
+                                            support.at,
+                                            track.start,
+                                            track.end,
+                                        )
+                                    })
+                                    .fold(f64::INFINITY, f64::min)
+                            };
+                            dist(a).total_cmp(&dist(b))
+                        })
+                        .map(|(index, _)| index)
+                        .map(|index| projected.remove(index))
+                });
+                if let Some(mut support) = matched {
                     support.region_id.clone_from(&region.id);
                     support.outline_key.clone_from(&region.key);
                     supports.push(support);

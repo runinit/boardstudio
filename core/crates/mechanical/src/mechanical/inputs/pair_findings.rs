@@ -107,8 +107,19 @@ pub fn pair_findings(document: &ProjectDoc, board_contours: &[BoardContours]) ->
                             };
                             !disk_within_contours(point, radius, &contours)
                         }
-                        MechanicalFeatureValue::Opening { .. }
-                        | MechanicalFeatureValue::GasketSupport { .. } => false,
+                        MechanicalFeatureValue::Opening { opening } => {
+                            let wall_margin =
+                                instance.mechanical.as_ref().map_or(5.0, |c| {
+                                    c.wall_thickness.max(0.0) + c.clearance.max(0.0)
+                                }) + 1.0;
+                            let pts = opening.points();
+                            !contours.iter().filter(|c| !c.hole).any(|outer| {
+                                overlaps(&pts, &outer.points)
+                                    || crate::geometry2d::ring_distance(&pts, &outer.points)
+                                        <= wall_margin
+                            })
+                        }
+                        MechanicalFeatureValue::GasketSupport { .. } => false,
                     };
                 let conflicts = local_conflict(&value, instance, pair, None);
                 let subject = match feature.kind {

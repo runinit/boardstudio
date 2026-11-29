@@ -210,6 +210,25 @@ fn canonical_junctions(ring: &mut Ring) -> Result<(), String> {
             _ => None,
         };
         if let Some(point) = point {
+            let on_source = |source: &Option<Source>| match source {
+                Some(Source::Circle(c)) => {
+                    ((old[0] - c.center[0]).hypot(old[1] - c.center[1]) - c.radius).abs()
+                        <= POSITION_EPS
+                }
+                Some(Source::Line(a, b)) => {
+                    let d = sub(*b, *a);
+                    let len = d[0].hypot(d[1]);
+                    len > 0. && (cross(d, sub(old, *a)) / len).abs() <= POSITION_EPS
+                }
+                None => false,
+            };
+            let moved = sub(point, old);
+            if (moved[0].abs() > POSITION_EPS || moved[1].abs() > POSITION_EPS)
+                && on_source(&ring.sources[previous])
+                && on_source(&ring.sources[i])
+            {
+                continue;
+            }
             if !point.iter().all(|value| value.is_finite())
                 || (point[0] - old[0]).abs() > POSITION_EPS
                 || (point[1] - old[1]).abs() > POSITION_EPS
