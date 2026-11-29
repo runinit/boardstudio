@@ -145,7 +145,29 @@ mod tests {
             let config = doc.mechanical.as_mut().unwrap();
             config.architecture = Some(architecture.clone());
             config.closure_mounts = Some(vec![]);
+            config.part_processes = Some(vec![
+                crate::mechanical::default_layer_process(
+                    "plate",
+                    crate::model::PlateMethod::PcbFr4,
+                    1.5,
+                ),
+                crate::mechanical::default_layer_process(
+                    "top-case",
+                    crate::model::PlateMethod::Printed,
+                    8.0,
+                ),
+                crate::mechanical::default_layer_process(
+                    "bottom",
+                    crate::model::PlateMethod::Printed,
+                    2.0,
+                ),
+            ]);
             let assembly = crate::mechanical::resolve(&doc, &contours);
+            assert!(
+                !assembly.generation_blocked,
+                "{architecture:?}: {:?}",
+                assembly.diagnostics
+            );
             let plate = assembly
                 .case
                 .bodies

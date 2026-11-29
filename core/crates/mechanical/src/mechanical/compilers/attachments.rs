@@ -406,7 +406,7 @@ fn compile_flat_badge(
     {
         Some((_, lo, _)) if spec.side == AttachmentSide::Bottom => lo,
         Some((_, _, top)) => top - spec.thickness,
-        None => ctx.datums.enclosure_top(ctx.config.architecture.as_ref()),
+        None => ctx.datums.enclosure_top_for_config(ctx.config),
     };
     if host.is_none() {
         push_issue(
@@ -461,7 +461,7 @@ fn compile_wall_badge(
     body_id: &str,
     side: AttachmentSide,
 ) {
-    let enclosure_top = ctx.datums.enclosure_top(ctx.config.architecture.as_ref());
+    let enclosure_top = ctx.datums.enclosure_top_for_config(ctx.config);
     let wall_mid_z = (ctx.datums.bottom_z + enclosure_top) / 2.0;
     // Each basis below is right-handed (`x × y = z`) with local `+Z` outward.
     let (face, x_axis, y_axis, z_axis) = match side {
@@ -901,7 +901,7 @@ fn compile_side_panels(
     out: &mut CompiledEnclosure,
     frame: &FrameGeometry,
 ) {
-    let enclosure_top = ctx.datums.enclosure_top(ctx.config.architecture.as_ref());
+    let enclosure_top = ctx.datums.enclosure_top_for_config(ctx.config);
     for spec in &ctx.config.attachments.side_panels {
         if spec.id.trim().is_empty()
             || !positive_finite(spec.thickness)

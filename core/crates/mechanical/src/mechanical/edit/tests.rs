@@ -1107,7 +1107,7 @@ fn initializes_pcb_holes_for_automatic_closure_and_suspension_bosses() {
     let automatic = resolve(&effective, &contours);
     assert!(!automatic.generation_blocked, "{:?}", automatic.diagnostics);
     assert!(automatic.closure_holes_blocking_fabrication());
-    assert!(!automatic.suggested_mounts.is_empty());
+    assert!(automatic.suggested_mounts.is_empty());
     assert!(!automatic.suggested_suspension_mounts.is_empty());
 
     apply_change(&mut doc, MechanicalChange::InitializeClosures).unwrap();

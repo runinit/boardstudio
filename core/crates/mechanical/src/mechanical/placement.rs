@@ -392,23 +392,41 @@ pub(super) fn tray_suspension_mounts(
     const HOLE_DIAMETER: f64 = 2.2;
     let setback = config.clearance.max(0.2);
     let radius = HOLE_DIAMETER / 2.0 + radial_wall(config);
+    let driver_upper = crate::mechanical::compilers::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
+        + crate::mechanical_checks::minimum_web(config);
+    let fallback_upper = HOLE_DIAMETER / 2.0 + setback;
     let mut mounts = Vec::new();
     for (region, ring) in contours.iter().filter(|ring| !ring.hole).enumerate() {
         let material = std::slice::from_ref(ring);
-        let search = MountSearch {
+        let target = target_count(material).clamp(3, 4);
+        let prefix = format!("{AUTO_SUSPENSION_PREFIX}{region}-");
+        let preferred = MountSearch {
             material,
             pcb: None,
             keepouts,
             clearance: config.clearance,
-            rim_margin: config.clearance.max(0.2),
-            upper_clearance: Some(HOLE_DIAMETER / 2.0 + setback),
-        };
-        mounts.extend(search.mounts(
-            HOLE_DIAMETER,
-            radius,
-            target_count(material).clamp(3, 4),
-            &format!("{AUTO_SUSPENSION_PREFIX}{region}-"),
-        ));
+            rim_margin: setback,
+            upper_clearance: Some(driver_upper),
+        }
+        .mounts(HOLE_DIAMETER, radius, target, &prefix);
+        if preferred.len() >= 3 {
+            mounts.extend(preferred);
+        } else {
+            let fallback = MountSearch {
+                material,
+                pcb: None,
+                keepouts,
+                clearance: config.clearance,
+                rim_margin: setback,
+                upper_clearance: Some(fallback_upper),
+            }
+            .mounts(HOLE_DIAMETER, radius, target, &prefix);
+            mounts.extend(if preferred.len() >= fallback.len() {
+                preferred
+            } else {
+                fallback
+            });
+        }
     }
     mounts
 }

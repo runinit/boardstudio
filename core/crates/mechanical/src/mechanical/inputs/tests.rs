@@ -716,6 +716,10 @@ fn bare_switch_boards_resolve_to_buildable_cases_without_writing_to_the_document
             .plate_contours
             .iter()
             .filter(|contour| contour.hole)
+            .filter(|contour| {
+                let (min, max) = crate::geometry2d::points_bounds(&contour.points);
+                (max.x - min.x - 14.0).abs() < 1e-3 && (max.y - min.y - 14.0).abs() < 1e-3
+            })
             .collect();
         assert_eq!(cutouts.len(), keys * keys);
         for cutout in cutouts {
@@ -751,23 +755,17 @@ fn bare_switch_boards_resolve_to_buildable_cases_without_writing_to_the_document
             Some(ManufacturingProcessProfile::Jlc3dpFdm)
         );
         assert_eq!(process.material, "PLA");
-        // Recessed tray: the captive plate leaves no outboard rim band, so
-        // single-key boards (no room for inboard closures) suggest none.
+        // Monolithic recessed tray uses PCB floor standoffs and emits zero shell closure mounts.
+        assert!(assembly.suggested_mounts.is_empty());
         if keys > 1 {
-            assert!(!assembly.suggested_mounts.is_empty());
-            assert!(assembly.suggested_mounts.iter().all(|mount| {
+            assert!(!assembly.suggested_suspension_mounts.is_empty());
+            assert!(assembly.suggested_suspension_mounts.iter().all(|mount| {
                 bottom
                     .body
                     .mounts
                     .iter()
                     .flatten()
-                    .any(|placed| placed == mount)
-            }));
-            assert!(assembly.suggested_mounts.iter().all(|mount| {
-                mount.kind == MountKind::Boss
-                    && mount
-                        .boss_diameter
-                        .is_some_and(|boss| boss > mount.hole_diameter)
+                    .any(|placed| placed.id == mount.id && placed.kind == MountKind::Boss)
             }));
         }
     }

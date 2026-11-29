@@ -665,19 +665,22 @@ pub(super) fn emit_suspension_and_closure_joints(
     }
 }
 
-/// Monolithic tray joints: floor-post suspension plus bottom-only closure
-/// joints. Suggested and authored closure mounts still lower into the tray
-/// floor, but never drill through the captive switch plate into the tray wall.
+/// Monolithic tray joints: floor-post PCB standoffs only (a monolithic single-piece
+/// tray has no upper shell to close, so shell closure joints are omitted).
 pub(super) fn emit_tray_monolithic_joints(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
-    for mount in ctx.config.closure_mounts.iter().flatten() {
-        out.joints.push(closure_joint(
-            mount,
-            ctx.datums,
-            ctx.config.clearance,
-            "bottom",
-            Vec::new(),
-            true,
-        ));
+    if ctx
+        .config
+        .closure_mounts
+        .as_ref()
+        .is_some_and(|mounts| !mounts.is_empty())
+    {
+        push_issue(
+            out,
+            "tray-closure-mounts",
+            Severity::Warning,
+            "Monolithic tray cases have no upper shell; authored closure mounts are ignored in favor of PCB floor standoffs.",
+            vec!["bottom".into()],
+        );
     }
     for mount in ctx.suspension_bosses {
         out.joints.push(suspension_joint(
@@ -689,8 +692,8 @@ pub(super) fn emit_tray_monolithic_joints(ctx: &CompileContext<'_>, out: &mut Co
     }
 }
 
-/// Stacked-tray (sheet + middle-frame) joints: the layered stack still fastens
-/// together, but the captive plate is never in the closure drill path.
+/// Stacked-tray (sheet + middle-frame) joints: fastens the plate, middle frame,
+/// and sheet bottom together.
 pub(super) fn emit_tray_stack_joints(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
     for mount in ctx.config.closure_mounts.iter().flatten() {
         out.joints.push(closure_joint(
@@ -698,7 +701,7 @@ pub(super) fn emit_tray_stack_joints(ctx: &CompileContext<'_>, out: &mut Compile
             ctx.datums,
             ctx.config.clearance,
             "bottom",
-            vec!["middle-frame".to_string()],
+            vec!["plate".to_string(), "middle-frame".to_string()],
             true,
         ));
     }
@@ -720,16 +723,19 @@ pub(super) fn raise_tray_rim(ctx: &CompileContext<'_>, out: &mut CompiledEnclosu
         TrayProfile::Recessed => TRAY_RECESSED_RIM_TOP_MM,
         TrayProfile::LowProfile => plate_top - 0.5,
     };
+    let min_rim_top = plate_top - 0.5;
     let mut rim_top = default_top;
     if let Some(authored) = ctx.config.tray_rim_height {
-        if authored.is_finite() && authored > ctx.datums.floor_z {
+        if authored.is_finite() && authored >= min_rim_top - 1e-6 {
             rim_top = authored;
         } else {
             push_issue(
                 out,
                 "tray-rim-height",
                 Severity::Error,
-                "The tray rim height must be a finite Z above the case floor.",
+                &format!(
+                    "The tray rim height ({authored:.2} mm) must be at least {min_rim_top:.2} mm so the rim encloses the switch plate."
+                ),
                 vec!["bottom".into()],
             );
         }
@@ -799,6 +805,7 @@ pub(super) fn add_tray_plate_driver_holes(ctx: &CompileContext<'_>, out: &mut Co
         return;
     };
     let mut holes: Vec<Vec<Vec2>> = Vec::new();
+    let mut blocked_standoffs: Vec<String> = Vec::new();
     for mount in ctx
         .suspension_bosses
         .iter()
@@ -815,9 +822,19 @@ pub(super) fn add_tray_plate_driver_holes(ctx: &CompileContext<'_>, out: &mut Co
             .iter()
             .all(|ring| super::keepouts::edge_distance(ring, mount.at) > 2.0 * radius + web);
         if !clear_of_plate || !clear_of_holes {
+            blocked_standoffs.push(mount.id.clone());
             continue;
         }
         holes.push(regular_polygon(mount.at, radius, radius, 64, true));
+    }
+    if !blocked_standoffs.is_empty() {
+        push_issue(
+            out,
+            "tray-driver-access",
+            Severity::Warning,
+            "One or more tray standoffs sit too close to plate cutouts for a coaxial driver-access hole; fasten the PCB to the tray before snapping switches into the plate, or move the standoff.",
+            blocked_standoffs,
+        );
     }
     let Some(plate) = out
         .bodies

@@ -141,11 +141,11 @@ fn keepout_entries_have_finite_z_extents() {
         ("key", KeepoutKind::SwitchHousing, (-1.6, 5.0)),
         ("key", KeepoutKind::HotswapSocket, (-3.6, -1.6)),
         ("key", KeepoutKind::KeycapEnvelope, (5.0, 17.0)),
-        ("stab", KeepoutKind::Stabilizer, (-9.6, 5.0)),
+        ("stab", KeepoutKind::Stabilizer, (-9.6, 8.0)),
         ("controller", KeepoutKind::ComponentBody, (0.0, 3.5)),
         ("battery", KeepoutKind::BatteryAndCable, (-7.6, -1.6)),
         ("boss", KeepoutKind::ExistingHardware, (-4.6, -1.6)),
-        ("hole", KeepoutKind::ExistingHardware, (-9.6, 5.0)),
+        ("hole", KeepoutKind::ExistingHardware, (-9.6, 8.0)),
         ("module", KeepoutKind::ModuleVolume, (4.0, 8.0)),
         ("port", KeepoutKind::PortAccessCorridor, (4.0, 8.0)),
         ("authored-body", KeepoutKind::ComponentBody, (4.0, 8.0)),
@@ -286,8 +286,8 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
         opening,
         doc.mechanical.as_ref().unwrap(),
     );
-    assert!(!assembly.suggested_mounts.is_empty());
-    assert_clear_mounts(shell.body.mounts.as_deref().unwrap(), &map);
+    assert!(assembly.suggested_mounts.is_empty());
+    assert_clear_mounts(shell.body.mounts.as_deref().unwrap_or(&[]), &map);
 
     doc.mechanical.as_mut().unwrap().openings = Some(vec![MechanicalOpening {
         id: "user-usb".into(),
@@ -443,14 +443,14 @@ fn staggered_tray_mounts_clear_switch_housing_sockets_stabilizer_and_diode() {
             "{kind:?}"
         );
     }
-    let mounts = bottom(&assembly).body.mounts.as_deref().unwrap();
+    let mounts = bottom(&assembly).body.mounts.as_deref().unwrap_or(&[]);
     assert!(assembly.suggested_suspension_mounts.is_empty());
     assert!(
         mounts
             .iter()
             .all(|mount| !mount.id.starts_with("auto-suspension-"))
     );
-    assert!(assembly.suggested_mounts.len() >= 4);
+    assert!(assembly.suggested_mounts.is_empty());
     assert_clear_mounts(mounts, &map);
 }
 
@@ -832,10 +832,9 @@ fn auto_tray_finds_inter_switch_standoffs_on_standard_ortho_mx_hotswap_matrix() 
         "unexpected missing-mounts warning: {:?}",
         assembly.diagnostics
     );
-    assert_eq!(
-        assembly.suggested_mounts.len(),
-        4,
-        "expected 4 closure mounts on auto-expanded 5x6 outline: {:?}",
+    assert!(
+        assembly.suggested_mounts.is_empty(),
+        "monolithic tray must not propose shell closure mounts: {:?}",
         assembly.suggested_mounts
     );
     for closure in &assembly.suggested_mounts {

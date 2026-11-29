@@ -157,7 +157,8 @@ pub(super) fn reserve_fastener_material(windows: &mut Vec<Contour>, mount: &Moun
 }
 
 fn connected_pad(at: Vec2, radius: f64, bridge_to: &[Contour]) -> Vec<Vec2> {
-    let pad = regular_polygon(at, radius, radius, 16, true);
+    let circumscribed = radius / (std::f64::consts::PI / 16.0).cos();
+    let pad = regular_polygon(at, circumscribed, circumscribed, 16, true);
     let nearest = bridge_to
         .iter()
         .flat_map(|ring| {

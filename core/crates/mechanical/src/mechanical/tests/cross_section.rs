@@ -28,25 +28,10 @@ fn find_body<'a>(assembly: &'a MechanicalAssembly, id: &str) -> &'a CaseIR {
 }
 
 fn assert_blind_roofs_safe(assembly: &MechanicalAssembly, min_roof: f64) {
+    let mut checked = 0usize;
     for body in &assembly.case.bodies {
         let (base, top) = body_z_span(body);
-        for feature in body.body.features.iter().flatten() {
-            let (id, z, height) = match feature {
-                CaseFeature::RoundSeat { id, z, height, .. }
-                | CaseFeature::ConicalSeat { id, z, height, .. } => (id, *z, *height),
-                CaseFeature::SupportPrism { .. } => continue,
-            };
-            let Some(semantic) = body.body.feature_semantics.get(id).copied() else {
-                continue;
-            };
-            if !matches!(
-                semantic,
-                FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole
-            ) {
-                continue;
-            }
-            let lo = z;
-            let hi = z + height;
+        let check_interval = |id: &str, lo: f64, hi: f64, checked: &mut usize| {
             let roof = match body.body.effective_role() {
                 BodyRole::TopCase => top - hi,
                 BodyRole::BottomCase => lo - base,
@@ -57,12 +42,45 @@ fn assert_blind_roofs_safe(assembly: &MechanicalAssembly, min_roof: f64) {
                 "body '{}' blind seat '{id}' ({lo:.2}..{hi:.2} inside {base:.2}..{top:.2}) leaves only {roof:.2} mm roof (< {min_roof:.2} mm)",
                 body.body.id
             );
+            *checked += 1;
+        };
+        for feature in body.body.features.iter().flatten() {
+            let (id, z, height) = match feature {
+                CaseFeature::RoundSeat { id, z, height, .. }
+                | CaseFeature::ConicalSeat { id, z, height, .. } => (id, *z, *height),
+                CaseFeature::SupportPrism { .. } => continue,
+            };
+            let Some(semantic) = body.body.feature_semantics.get(id).copied() else {
+                continue;
+            };
+            if matches!(
+                semantic,
+                FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole
+            ) {
+                check_interval(id, z, z + height, &mut checked);
+            }
+        }
+        for op in &body.body.ops {
+            if let BodyOp::SubtractCylinder {
+                id,
+                z_min,
+                z_max,
+                semantic: Some(FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole),
+                ..
+            } = op
+            {
+                check_interval(id, *z_min, *z_max, &mut checked);
+            }
         }
     }
+    assert!(
+        checked > 0,
+        "expected at least one blind receiver seat in compiled assembly, found 0"
+    );
 }
 
 fn single_board_doc() -> (ProjectDoc, Vec<Contour>) {
-    let doc = switch_document(
+    let mut doc = switch_document(
         vec![
             part_at("sw1", "mx", 15.0, 20.0),
             part_at("sw2", "mx", 35.0, 20.0),
@@ -71,6 +89,7 @@ fn single_board_doc() -> (ProjectDoc, Vec<Contour>) {
         ],
         vec![definition("mx", "switch", None)],
     );
+    doc.mechanical_auto = true;
     (doc, vec![rectangle(0.0, 0.0, 90.0, 40.0)])
 }
 
@@ -94,6 +113,18 @@ fn cross_section_recessed_tray_and_low_profile_tray() {
         "recessed tray rim ({bottom_top:.2}) must frame keycaps >= 2.5 mm above plate ({plate_hi:.2})"
     );
     assert!((plate_lo - 3.5).abs() < 1e-6 && (plate_hi - 5.0).abs() < 1e-6);
+    assert!(
+        recessed
+            .diagnostics
+            .iter()
+            .all(|d| d.id != "mechanical:closure-count"),
+        "monolithic tray must not emit closure-count warning: {:?}",
+        recessed.diagnostics
+    );
+    assert!(
+        recessed.suggested_mounts.is_empty(),
+        "monolithic tray must not propose shell closure mounts"
+    );
     assert_blind_roofs_safe(&recessed, 1.5);
 
     // Plate must sit strictly inside the tray outer silhouette.
@@ -222,6 +253,7 @@ fn cross_section_split_two_region_recessed_tray_retains_both_halves() {
     cfg.mount = MechanicalMount::Tray;
     cfg.architecture = Some(EnclosureArchitecture::Tray);
     cfg.tray_profile = Some(TrayProfile::Recessed);
+    doc.mechanical_auto = true;
     doc.mechanical = Some(cfg);
 
     let contours = vec![

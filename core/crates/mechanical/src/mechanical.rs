@@ -1107,9 +1107,19 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     let mut placement = resolver.prepare_placement(board, contours, &frame_contours);
     let gasket = compilers::is_gasket_architecture(resolver.config);
     let sheet = construction::uses_sheet_bottom(resolver.config);
+    let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
+    let precision_plate_mount = matches!(
+        resolver.config.architecture,
+        Some(EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. })
+    );
     let mut floor_z = placement.floor_z;
     // Note: keep auto bezel expansion before finalizing battery/closures if closure bezel needs space.
-    if !gasket && !sheet && resolver.config.closure_mounts.is_none() {
+    if !gasket
+        && !sheet
+        && !monolithic_tray
+        && !precision_plate_mount
+        && resolver.config.closure_mounts.is_none()
+    {
         let switches = placement
             .keepouts
             .entries()
@@ -1236,7 +1246,12 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     }
     let gasket = compilers::is_gasket_architecture(resolver.config);
     let sheet = construction::uses_sheet_bottom(resolver.config);
-    if !gasket {
+    let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
+    let precision_plate_mount = matches!(
+        resolver.config.architecture,
+        Some(EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. })
+    );
+    if !gasket && !monolithic_tray && !precision_plate_mount {
         resolver.result.suggested_mounts = placement::closures(
             resolver.config,
             contours,
@@ -1261,7 +1276,12 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         }
     }
     let mut result = resolver.result;
-    if effective_config.closure_mounts.is_none() && !gasket && !sheet {
+    if effective_config.closure_mounts.is_none()
+        && !gasket
+        && !sheet
+        && !monolithic_tray
+        && !precision_plate_mount
+    {
         for mount in &result.suggested_mounts {
             keepouts.add_mount(mount);
         }
@@ -1274,6 +1294,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         )
         && !sheet
         && !effective_config.integrated_plate_frame
+        && !precision_plate_mount
         && effective_config.mounts.is_empty()
         && keepouts
             .entries()
@@ -1312,7 +1333,9 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             .suggested_suspension_mounts
             .clone_from(&effective_config.mounts);
     }
-    if let Some(finding) = clearance::unsaved_pcb_holes(document, &effective_config, contours) {
+    if !precision_plate_mount
+        && let Some(finding) = clearance::unsaved_pcb_holes(document, &effective_config, contours)
+    {
         result.diagnostics.push(finding);
     }
     let mut resolver = MechanicalResolver {
@@ -1327,6 +1350,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         )
         && !sheet
         && !resolver.config.integrated_plate_frame
+        && !precision_plate_mount
     {
         resolver.issue(
             "mounts",

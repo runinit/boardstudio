@@ -212,10 +212,7 @@ impl KeepoutMap {
             .as_ref()
             .map_or(config.battery_height, |battery| battery.size.z);
         let datums = EnclosureDatums::solve(config, -config.pcb_thickness, battery_height);
-        let stack_range = (
-            datums.bottom_z,
-            datums.enclosure_top(config.architecture.as_ref()),
-        );
+        let stack_range = (datums.bottom_z, datums.enclosure_top_for_config(config));
         let suspension_top = if match &config.architecture {
             Some(architecture) => matches!(architecture, EnclosureArchitecture::Tray),
             None => config.mount == MechanicalMount::Tray,
