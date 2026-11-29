@@ -13,6 +13,10 @@ const MAX_AUTOMATIC_CLOSURES: usize = 64;
 const CLOSURE_END_PREFERENCE_MM: f64 = 20.;
 const TAB_MARGIN: f64 = 0.5;
 const ROOT_OVERLAP: f64 = 0.6;
+const SOCK_WALL: f64 = 0.4;
+const RETAINER_PIN_RADIUS: f64 = 1.0;
+const LEAF_SLOT_WIDTH: f64 = 1.0;
+const LEAF_SLOT_INWARD: f64 = 1.0;
 // The preparer quantizes both boundaries to 0.001 mm; reserve both roundings.
 const OFFSET_GRID_ALLOWANCE: f64 = 0.002;
 
@@ -396,15 +400,19 @@ fn select_closure_screw(
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_internal_envelope(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
     settings: &InternalGasketConfiguration,
+    spec: GasketSpec<'_>,
     foam: &MechanicalGasketLayout,
     result: &MechanicalAssembly,
     component_volumes: &[(String, CaseOpening)],
     rings: &[Contour],
 ) -> Result<(InternalEnvelope, Vec<Vec<Vec2>>), String> {
+    let style = spec.style;
+    let two_piece = spec.two_piece;
     let hardware = &settings.hardware;
     let clearance = config.clearance.max(settings.tolerance);
     let compressed = super::super::datums::gasket_compressed_thickness(foam);
@@ -436,7 +444,12 @@ fn resolve_internal_envelope(
         .iter()
         .filter_map(|s| s.width)
         .fold(foam.width, f64::max);
-    let pocket_outer = pad_inner + maximum_width + TAB_MARGIN + clearance;
+    let pocket_outer = match style {
+        GasketStyle::GasketSock => pad_inner + maximum_width + TAB_MARGIN + SOCK_WALL + clearance,
+        GasketStyle::ORing => (pad_inner + maximum_width + TAB_MARGIN + clearance)
+            .max(front + foam.width.clamp(1.5, 4.0) + clearance + 1.0),
+        _ => pad_inner + maximum_width + TAB_MARGIN + clearance,
+    };
     let contact = config.plate_to_pcb - compressed;
     let old_bottom = result
         .case
@@ -465,7 +478,13 @@ fn resolve_internal_envelope(
         return Err("Lower pad leaves no positive support tower above the floor.".into());
     }
     let (length, boss_depth) = select_closure_screw(settings, seam, bottom_z, floor_z, clearance)?;
-    let top_height = (hardware.seat_depth - boss_depth + hardware.roof).max(hardware.roof);
+    let mut top_height = (hardware.seat_depth - boss_depth + hardware.roof).max(hardware.roof);
+    if let Some(spec) = two_piece
+        && spec.bezel_top_height.is_finite()
+        && spec.bezel_top_height > 0.
+    {
+        top_height = top_height.max(spec.bezel_top_height);
+    }
     let boss_radius = hardware.insert_diameter / 2. + hardware.surround;
     let closure_radius = (hardware.head_diameter.max(hardware.insert_diameter) / 2.
         + hardware.surround)
@@ -509,6 +528,7 @@ struct InternalGasket<'a> {
     document: &'a ProjectDoc,
     config: &'a MechanicalConfiguration,
     settings: &'a InternalGasketConfiguration,
+    style: GasketStyle,
     foam: &'a MechanicalGasketLayout,
     nominal: &'a [Contour],
     rings: &'a [Contour],
@@ -925,8 +945,7 @@ impl InternalGasket<'_> {
         };
         let plan = placement::plan(
             &region,
-            (!automatic_count)
-                .then_some(settings.support_count.max(4).saturating_sub(pinned.len())),
+            (!automatic_count).then_some(settings.support_count.saturating_sub(pinned.len())),
             &lengths,
             TAB_MARGIN + self.env.clearance + 1.,
             &pinned.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>(),
@@ -977,7 +996,7 @@ impl InternalGasket<'_> {
             }
             taken
         } else {
-            (0..settings.support_count.max(4)).collect()
+            (0..settings.support_count).collect()
         };
         // Pinned slots first; the index tie-break keeps each group's plan order.
         let mut indexed = slots.into_iter().enumerate().collect::<Vec<_>>();
@@ -1020,7 +1039,7 @@ impl InternalGasket<'_> {
             {
                 MAX_SUPPORTS
             } else {
-                self.settings.support_count.max(4)
+                self.settings.support_count
             };
             let region = self
                 .rings
@@ -1262,11 +1281,11 @@ impl InternalGasket<'_> {
                 .filter(|support| support.region_id == id)
                 .map(|support| compass_side(support.normal))
                 .collect();
-            if sides.len() < 4 {
+            if sides.len() < 2 {
                 result.diagnostics.push(case_finding(
                     format!("gasket-coverage:{id}"),
                     Severity::Error,
-                    "Gaskets must support all four sides; move or reset the supports to restore coverage.",
+                    "Gaskets must support at least two perimeter sides; move or reset the supports to restore coverage.",
                     vec![],
                 ));
                 result.generation_blocked = true;
@@ -1420,19 +1439,62 @@ impl InternalGasket<'_> {
     ) -> Result<(), String> {
         let env = self.env;
         let foam = self.foam;
-        let top_openings = openings.clone();
-        let tabs: Vec<_> = chosen
-            .iter()
-            .map(|(_, c, length, width)| {
-                rectangle(
-                    c,
-                    length + 2. * TAB_MARGIN,
-                    ROOT_OVERLAP,
-                    env.pad_inner + width + TAB_MARGIN,
-                )
-            })
-            .collect();
-        apply_plate_tabs(result, self.nominal, &tabs)?;
+        let mut top_openings = openings.clone();
+        if self.style != GasketStyle::ORing {
+            let tab_extra = if self.style == GasketStyle::GasketSock {
+                2. * SOCK_WALL
+            } else {
+                0.
+            };
+            let tabs: Vec<_> = chosen
+                .iter()
+                .map(|(_, c, length, width)| {
+                    rectangle(
+                        c,
+                        length + 2. * TAB_MARGIN + tab_extra,
+                        ROOT_OVERLAP,
+                        env.pad_inner + width + TAB_MARGIN,
+                    )
+                })
+                .collect();
+            apply_plate_tabs(result, self.nominal, &tabs)?;
+        }
+        match self.style {
+            GasketStyle::Tadpole => {
+                let cuts: Vec<_> = chosen
+                    .iter()
+                    .map(|(_, c, _, width)| {
+                        let pin_at = add(c.at, scale(c.normal, env.pad_inner + width / 2.));
+                        let r = (width * 0.75).clamp(1.8, 3.5) / 2.;
+                        crate::geometry2d::regular_polygon(pin_at, r, r, 24, true)
+                    })
+                    .collect();
+                subtract_plate_cuts(result, &cuts, &[])?;
+            }
+            GasketStyle::LeafSpring => {
+                let mut cuts = Vec::with_capacity(chosen.len() * 2);
+                let mut semantics = Vec::with_capacity(chosen.len() * 2);
+                for (id, c, length, width) in chosen {
+                    for (side, sign) in [("left", -1.), ("right", 1.)] {
+                        let offset = sign * (length / 2. + TAB_MARGIN + LEAF_SLOT_WIDTH / 2.);
+                        let slot_center = Candidate {
+                            at: add(c.at, scale(c.tangent, offset)),
+                            ..c.clone()
+                        };
+                        cuts.push(rectangle(
+                            &slot_center,
+                            LEAF_SLOT_WIDTH,
+                            LEAF_SLOT_INWARD,
+                            env.pad_inner + width + TAB_MARGIN,
+                        ));
+                        semantics.push(format!("leaf-slot:{id}:{side}"));
+                    }
+                }
+                subtract_plate_cuts(result, &cuts, &semantics)?;
+            }
+            _ => {}
+        }
+
         let mut bottom_features = vec![];
         let mut top_features = vec![];
         let mut bottom_semantics = result
@@ -1443,28 +1505,125 @@ impl InternalGasket<'_> {
             .map(|b| b.body.feature_semantics.clone())
             .unwrap_or_default();
         let mut top_semantics = bottom_semantics.clone();
-        for (id, c, length, width) in chosen {
-            bottom_features.push(CaseFeature::SupportPrism {
-                id: format!("tower:{id}"),
-                points: rectangle(
-                    c,
-                    *length + 2. * TAB_MARGIN,
-                    -env.front,
-                    env.outer_offset - self.settings.tolerance,
-                ),
-                z: env.floor_z,
-                height: env.contact - env.floor_z,
-            });
-            let opening_idx = openings.len();
-            openings.push(CaseOpening {
-                points: self.pocket(c, *length, *width),
-                z: env.contact,
-                height: env.seam - env.contact,
-            });
-            bottom_semantics.insert(
-                format!("opening:{opening_idx}"),
-                FeatureSemantic::GasketSeat,
-            );
+        let o_ring_cs = foam.width.clamp(1.5, 4.0);
+
+        match self.style {
+            GasketStyle::ORing => {
+                let channel_height = env.seam - env.contact;
+                let top_relief_height = (o_ring_cs * 0.4).min(env.top_height * 0.5);
+                for ring in self.rings {
+                    let channel = expanded_outline(
+                        std::slice::from_ref(ring),
+                        env.front + o_ring_cs + env.clearance,
+                        self.document.revision,
+                    )?;
+                    for contour in channel {
+                        let bottom_idx = openings.len();
+                        openings.push(CaseOpening {
+                            points: contour.points.clone(),
+                            z: env.contact,
+                            height: channel_height,
+                        });
+                        bottom_semantics
+                            .insert(format!("opening:{bottom_idx}"), FeatureSemantic::GasketSeat);
+                        let top_idx = top_openings.len();
+                        top_openings.push(CaseOpening {
+                            points: contour.points,
+                            z: env.seam,
+                            height: top_relief_height,
+                        });
+                        top_semantics
+                            .insert(format!("opening:{top_idx}"), FeatureSemantic::GasketSeat);
+                    }
+                }
+                for (id, c, _, _) in chosen {
+                    bottom_features.push(CaseFeature::SupportPrism {
+                        id: format!("retainer:{id}"),
+                        points: rectangle(
+                            c,
+                            2. * RETAINER_PIN_RADIUS,
+                            -(env.front + o_ring_cs),
+                            env.outer_offset - self.settings.tolerance,
+                        ),
+                        z: env.floor_z,
+                        height: env.seam - env.floor_z,
+                    });
+                }
+            }
+            _ => {
+                let sock_extra = if self.style == GasketStyle::GasketSock {
+                    SOCK_WALL
+                } else {
+                    0.
+                };
+                for (id, c, length, width) in chosen {
+                    bottom_features.push(CaseFeature::SupportPrism {
+                        id: format!("tower:{id}"),
+                        points: rectangle(
+                            c,
+                            *length + 2. * (TAB_MARGIN + sock_extra),
+                            -env.front,
+                            env.outer_offset - self.settings.tolerance,
+                        ),
+                        z: env.floor_z,
+                        height: env.contact - env.floor_z,
+                    });
+                    let pocket = rectangle(
+                        c,
+                        *length + 2. * (TAB_MARGIN + sock_extra + env.clearance),
+                        ROOT_OVERLAP,
+                        env.pad_inner + *width + TAB_MARGIN + sock_extra + env.clearance,
+                    );
+                    let opening_idx = openings.len();
+                    openings.push(CaseOpening {
+                        points: pocket.clone(),
+                        z: env.contact,
+                        height: env.seam - env.contact,
+                    });
+                    bottom_semantics.insert(
+                        format!("opening:{opening_idx}"),
+                        FeatureSemantic::GasketSeat,
+                    );
+                    match self.style {
+                        GasketStyle::GasketSock | GasketStyle::LeafSpring => {
+                            let top_idx = top_openings.len();
+                            top_openings.push(CaseOpening {
+                                points: pocket,
+                                z: env.seam,
+                                height: (env.compressed + env.clearance).min(env.top_height * 0.5),
+                            });
+                            top_semantics
+                                .insert(format!("opening:{top_idx}"), FeatureSemantic::GasketSeat);
+                        }
+                        GasketStyle::Tadpole => {
+                            let pin_at = add(c.at, scale(c.normal, env.pad_inner + width / 2.));
+                            let seat_dia = (width * 0.75).clamp(1.8, 3.5) + 1.4;
+                            let lower_depth = env
+                                .compressed
+                                .clamp(0.2, (env.contact - env.floor_z).max(0.2));
+                            let lower_id = format!("tadpole-seat-lower:{id}");
+                            bottom_semantics.insert(lower_id.clone(), FeatureSemantic::GasketSeat);
+                            bottom_features.push(CaseFeature::RoundSeat {
+                                id: lower_id,
+                                at: pin_at,
+                                z: env.contact - lower_depth,
+                                height: lower_depth,
+                                diameter: seat_dia,
+                            });
+                            let upper_id = format!("tadpole-seat-upper:{id}");
+                            top_semantics.insert(upper_id.clone(), FeatureSemantic::GasketSeat);
+                            top_features.push(CaseFeature::RoundSeat {
+                                id: upper_id,
+                                at: pin_at,
+                                z: env.seam,
+                                height: (env.compressed + 0.3).min(env.top_height * 0.5),
+                                diameter: seat_dia,
+                            });
+                        }
+                        GasketStyle::PoronStrip | GasketStyle::ORing => {}
+                    }
+                }
+            }
         }
         self.build_closure_features(
             &mut bottom_features,
@@ -1522,65 +1681,213 @@ impl InternalGasket<'_> {
             z: env.seam,
             thickness: env.top_height,
         });
-        for (id, c, length, width) in chosen {
-            result.generated_materials.push(MechanicalMaterialSpecification {
-                adhesive_thickness: foam.adhesive_thickness.unwrap_or(0.),
-                id: format!("foam:{id}"),
-                feature_id: id.clone(),
-                quantity: 2,
-                size: Vec3 {
-                    x: *length,
-                    y: *width,
-                    z: foam.thickness,
-                },
-                preset_id: if *length == foam.length && *width == foam.width {
-                    foam.preset_id.clone()
-                } else {
-                    None
-                },
-                material: foam.material.clone(),
-                notes: "Free cutting dimensions; preview pads use assembled thickness. Material limits and adhesive inclusion need review.".into(),
-            });
-            let pad = rectangle(c, *length, -env.pad_inner, env.pad_inner + width);
-            push_gasket_pad_bodies(
-                self.config,
-                self.document.revision,
-                result,
-                id,
-                pad,
-                [
-                    ("lower", env.contact),
+
+        match self.style {
+            GasketStyle::PoronStrip | GasketStyle::LeafSpring => {
+                let (mat_prefix, mat_name, notes) = if self.style == GasketStyle::LeafSpring {
                     (
-                        "upper",
-                        self.config.plate_to_pcb + self.config.plate_thickness,
-                    ),
-                ],
-                env.compressed,
-            );
+                        "leaf-pad",
+                        Some("Leaf-spring gasket pad".to_string()),
+                        "Leaf-spring relief tab gasket pads.",
+                    )
+                } else {
+                    (
+                        "foam",
+                        foam.material.clone(),
+                        "Free cutting dimensions; preview pads use assembled thickness. Material limits and adhesive inclusion need review.",
+                    )
+                };
+                for (id, c, length, width) in chosen {
+                    result
+                        .generated_materials
+                        .push(MechanicalMaterialSpecification {
+                            adhesive_thickness: foam.adhesive_thickness.unwrap_or(0.),
+                            id: format!("{mat_prefix}:{id}"),
+                            feature_id: id.clone(),
+                            quantity: 2,
+                            size: Vec3 {
+                                x: *length,
+                                y: *width,
+                                z: foam.thickness,
+                            },
+                            preset_id: if self.style == GasketStyle::PoronStrip
+                                && *length == foam.length
+                                && *width == foam.width
+                            {
+                                foam.preset_id.clone()
+                            } else {
+                                None
+                            },
+                            material: mat_name.clone(),
+                            notes: notes.into(),
+                        });
+                    let pad = rectangle(c, *length, -env.pad_inner, env.pad_inner + width);
+                    push_gasket_pad_bodies(
+                        self.config,
+                        self.document.revision,
+                        result,
+                        id,
+                        pad,
+                        [
+                            ("lower", env.contact),
+                            (
+                                "upper",
+                                self.config.plate_to_pcb + self.config.plate_thickness,
+                            ),
+                        ],
+                        env.compressed,
+                    );
+                }
+            }
+            GasketStyle::GasketSock => {
+                let sock_thickness = env.seam - env.contact;
+                for (id, c, length, width) in chosen {
+                    let sock_points = rectangle(
+                        c,
+                        *length + 2. * (TAB_MARGIN + SOCK_WALL),
+                        -env.pad_inner,
+                        env.pad_inner + *width + TAB_MARGIN + SOCK_WALL,
+                    );
+                    push_gasket_element_body(
+                        self.config,
+                        self.document.revision,
+                        result,
+                        format!("gasket:{id}:sock"),
+                        env.contact,
+                        sock_thickness,
+                        vec![Contour {
+                            hole: false,
+                            points: sock_points,
+                        }],
+                    );
+                    result
+                        .generated_materials
+                        .push(MechanicalMaterialSpecification {
+                            adhesive_thickness: 0.,
+                            id: format!("sock:{id}"),
+                            feature_id: id.clone(),
+                            quantity: 1,
+                            size: Vec3 {
+                                x: *length + 2. * (TAB_MARGIN + SOCK_WALL),
+                                y: *width + SOCK_WALL,
+                                z: sock_thickness,
+                            },
+                            preset_id: None,
+                            material: Some("Silicone gasket sock".into()),
+                            notes: "Wrap-around silicone gasket sock.".into(),
+                        });
+                }
+            }
+            GasketStyle::Tadpole => {
+                let pin_height = env.seam - env.contact;
+                for (id, c, _, width) in chosen {
+                    let pin_at = add(c.at, scale(c.normal, env.pad_inner + width / 2.));
+                    let outer_dia = (width * 0.75).clamp(1.8, 3.5) + 1.2;
+                    let points = crate::geometry2d::regular_polygon(
+                        pin_at,
+                        outer_dia / 2.,
+                        outer_dia / 2.,
+                        24,
+                        true,
+                    );
+                    push_gasket_element_body(
+                        self.config,
+                        self.document.revision,
+                        result,
+                        format!("gasket:{id}:tadpole"),
+                        env.contact,
+                        pin_height,
+                        vec![Contour {
+                            hole: false,
+                            points,
+                        }],
+                    );
+                    result
+                        .generated_materials
+                        .push(MechanicalMaterialSpecification {
+                            adhesive_thickness: 0.,
+                            id: format!("tadpole:{id}"),
+                            feature_id: id.clone(),
+                            quantity: 1,
+                            size: Vec3 {
+                                x: outer_dia,
+                                y: outer_dia,
+                                z: pin_height,
+                            },
+                            preset_id: None,
+                            material: Some("Silicone tadpole pin".into()),
+                            notes: "Silicone tadpole mounting pin.".into(),
+                        });
+                }
+            }
+            GasketStyle::ORing => {
+                let outer_contours =
+                    expanded_outline(self.rings, env.front + o_ring_cs, self.document.revision)?;
+                let inner_contours =
+                    expanded_outline(self.rings, env.front, self.document.revision)?;
+                let mut ring_contours = outer_contours;
+                for mut inner in inner_contours {
+                    inner.hole = true;
+                    inner.points.reverse();
+                    ring_contours.push(inner);
+                }
+                let o_ring_thickness = env.seam - env.contact;
+                push_gasket_element_body(
+                    self.config,
+                    self.document.revision,
+                    result,
+                    "gasket:o-ring".into(),
+                    env.contact,
+                    o_ring_thickness,
+                    ring_contours,
+                );
+                let total_perimeter: f64 = self.rings.iter().map(|r| ring_edges(r).1).sum();
+                result
+                    .generated_materials
+                    .push(MechanicalMaterialSpecification {
+                        adhesive_thickness: 0.,
+                        id: "o-ring:perimeter".into(),
+                        feature_id: "gasket:o-ring".into(),
+                        quantity: 1,
+                        size: Vec3 {
+                            x: total_perimeter,
+                            y: o_ring_cs,
+                            z: o_ring_cs,
+                        },
+                        preset_id: None,
+                        material: Some("Silicone O-ring".into()),
+                        notes: "Continuous perimeter silicone O-ring friction mount.".into(),
+                    });
+            }
         }
         if let Some(layer) = result.stack.iter_mut().find(|l| l.id == "bottom") {
             layer.z = env.bottom_z;
             layer.thickness = env.floor_z - env.bottom_z;
         }
-        result.diagnostics.push(case_finding(
-            "mechanical:internal-foam-material",
-            Severity::Warning,
-            "Foam compression limits and material tolerances are unverified; vertical geometry uses the supplied preload and tolerance.",
-            vec![],
-        ));
+        if self.style == GasketStyle::PoronStrip {
+            result.diagnostics.push(case_finding(
+                "mechanical:internal-foam-material",
+                Severity::Warning,
+                "Foam compression limits and material tolerances are unverified; vertical geometry uses the supplied preload and tolerance.",
+                vec![],
+            ));
+        }
         Ok(())
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn generate(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
     settings: &InternalGasketConfiguration,
+    spec: GasketSpec<'_>,
     result: &mut MechanicalAssembly,
     component_volumes: &[(String, CaseOpening)],
     keepouts: &KeepoutMap,
     accepted_contours: &[Contour],
 ) -> Result<(), String> {
+    let style = spec.style;
     let defaults = fallback_gasket_layout();
     let foam = config.gasket_layout.as_ref().unwrap_or(&defaults);
     let mut reconciled;
@@ -1613,6 +1920,7 @@ pub(super) fn generate(
         document,
         config,
         settings,
+        spec,
         foam,
         result,
         component_volumes,
@@ -1650,6 +1958,7 @@ pub(super) fn generate(
         document,
         config,
         settings,
+        style,
         foam,
         nominal: &nominal,
         rings: &rings,

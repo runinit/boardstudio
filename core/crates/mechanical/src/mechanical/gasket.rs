@@ -272,6 +272,55 @@ pub(super) fn apply_plate_tabs(
     Ok(())
 }
 
+pub(super) fn subtract_plate_cuts(
+    result: &mut MechanicalAssembly,
+    cuts: &[Vec<Vec2>],
+    slot_semantics: &[String],
+) -> Result<(), String> {
+    let mut contours = result.plate_contours.clone();
+    for cut in cuts {
+        contours = crate::geometry2d::subtract_polygon(&contours, cut);
+    }
+    result.plate_contours = contours;
+    let plate = result
+        .case
+        .bodies
+        .iter_mut()
+        .find(|b| b.body.id == "plate")
+        .ok_or("Plate is missing")?;
+    plate.contours = result.plate_contours.clone();
+    for id in slot_semantics {
+        plate
+            .body
+            .feature_semantics
+            .insert(id.clone(), FeatureSemantic::ReliefSlot);
+    }
+    Ok(())
+}
+
+pub(super) fn push_gasket_element_body(
+    config: &MechanicalConfiguration,
+    revision: u64,
+    result: &mut MechanicalAssembly,
+    id: String,
+    z: f64,
+    thickness: f64,
+    contours: Vec<Contour>,
+) {
+    let mut body = plate_case_ir(
+        revision,
+        &id,
+        id.replace(':', " "),
+        &config.board_id,
+        Some(z),
+        thickness,
+        contours,
+    );
+    body.body.role = Some(BodyRole::GasketElement);
+    result.case.bodies.push(body);
+    result.stack.push(MechanicalStackLayer { id, z, thickness });
+}
+
 pub(super) fn push_gasket_pad_bodies(
     config: &MechanicalConfiguration,
     revision: u64,
@@ -282,26 +331,18 @@ pub(super) fn push_gasket_pad_bodies(
     compressed: f64,
 ) {
     for (side, z) in sides {
-        let id = format!("gasket:{support_id}:{side}");
-        let mut body = plate_case_ir(
+        push_gasket_element_body(
+            config,
             revision,
-            &id,
-            id.replace(':', " "),
-            &config.board_id,
-            Some(z),
+            result,
+            format!("gasket:{support_id}:{side}"),
+            z,
             compressed,
             vec![Contour {
                 hole: false,
                 points: pad.clone(),
             }],
         );
-        body.body.role = Some(BodyRole::GasketElement);
-        result.case.bodies.push(body);
-        result.stack.push(MechanicalStackLayer {
-            id,
-            z,
-            thickness: compressed,
-        });
     }
 }
 
@@ -321,9 +362,16 @@ pub(super) fn find_mirror_pair_indices(
     Some((source_index, target_index))
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct GasketSpec<'a> {
+    pub(super) style: GasketStyle,
+    pub(super) two_piece: Option<&'a TwoPieceSpec>,
+}
+
 pub(super) fn generate(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
+    spec: GasketSpec<'_>,
     result: &mut MechanicalAssembly,
     component_volumes: &[(String, CaseOpening)],
     keepouts: &super::keepouts::KeepoutMap,
@@ -335,6 +383,7 @@ pub(super) fn generate(
         document,
         config,
         settings,
+        spec,
         result,
         component_volumes,
         keepouts,
@@ -441,5 +490,223 @@ mod tests {
                 .is_empty()
             );
         }
+    }
+
+    fn rectangle_gasket_fixture() -> (ProjectDoc, Vec<Contour>) {
+        let input: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/internal-gasket-v1/rectangle.json"
+        ))
+        .unwrap();
+        let document: ProjectDoc = serde_json::from_value(input["document"].clone()).unwrap();
+        let contours: Vec<Contour> = serde_json::from_value(input["contours"].clone()).unwrap();
+        (document, contours)
+    }
+
+    #[test]
+    fn all_five_gasket_styles_compile_and_prepare_cleanly() {
+        let (base_doc, contours) = rectangle_gasket_fixture();
+        for style in [
+            GasketStyle::PoronStrip,
+            GasketStyle::GasketSock,
+            GasketStyle::Tadpole,
+            GasketStyle::ORing,
+            GasketStyle::LeafSpring,
+        ] {
+            let mut document = base_doc.clone();
+            document.mechanical.as_mut().unwrap().architecture =
+                Some(EnclosureArchitecture::Gasket {
+                    style,
+                    two_piece: None,
+                });
+            let assembly = crate::mechanical::resolve(&document, &contours);
+            assert!(
+                !assembly.generation_blocked,
+                "style {style:?} blocked: {:?}",
+                assembly.diagnostics
+            );
+            assert!(
+                !assembly
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.id == "mechanical:gasket-style-fallback"),
+                "style {style:?} emitted fallback warning"
+            );
+            crate::case::prepare(&assembly.case)
+                .unwrap_or_else(|e| panic!("style {style:?} failed case::prepare: {e}"));
+
+            let gasket_bodies: Vec<_> = assembly
+                .case
+                .bodies
+                .iter()
+                .filter(|b| b.body.role == Some(BodyRole::GasketElement))
+                .collect();
+            assert!(
+                !gasket_bodies.is_empty(),
+                "style {style:?} missing GasketElement bodies"
+            );
+
+            match style {
+                GasketStyle::PoronStrip => {
+                    assert!(gasket_bodies.iter().any(|b| b.body.id.ends_with(":lower")));
+                    assert!(gasket_bodies.iter().any(|b| b.body.id.ends_with(":upper")));
+                    assert!(
+                        assembly
+                            .generated_materials
+                            .iter()
+                            .any(|m| m.id.starts_with("foam:"))
+                    );
+                }
+                GasketStyle::GasketSock => {
+                    assert!(gasket_bodies.iter().all(|b| b.body.id.ends_with(":sock")));
+                    assert!(
+                        assembly
+                            .generated_materials
+                            .iter()
+                            .all(|m| m.material.as_deref() == Some("Silicone gasket sock"))
+                    );
+                }
+                GasketStyle::Tadpole => {
+                    assert!(
+                        gasket_bodies
+                            .iter()
+                            .all(|b| b.body.id.ends_with(":tadpole"))
+                    );
+                    assert!(
+                        assembly
+                            .generated_materials
+                            .iter()
+                            .all(|m| m.material.as_deref() == Some("Silicone tadpole pin"))
+                    );
+                    assert!(
+                        assembly.plate_contours.iter().any(|c| c.hole),
+                        "Tadpole plate should have circular pin holes"
+                    );
+                }
+                GasketStyle::ORing => {
+                    assert_eq!(gasket_bodies.len(), 1);
+                    assert_eq!(gasket_bodies[0].body.id, "gasket:o-ring");
+                    assert!(
+                        assembly
+                            .generated_materials
+                            .iter()
+                            .any(|m| m.material.as_deref() == Some("Silicone O-ring"))
+                    );
+                    let bottom = assembly
+                        .case
+                        .bodies
+                        .iter()
+                        .find(|b| b.body.id == "bottom")
+                        .unwrap();
+                    assert!(
+                        bottom
+                            .body
+                            .features
+                            .iter()
+                            .flatten()
+                            .any(|f| matches!(f, CaseFeature::SupportPrism { id, .. } if id.starts_with("retainer:")))
+                    );
+                }
+                GasketStyle::LeafSpring => {
+                    assert!(gasket_bodies.iter().any(|b| b.body.id.ends_with(":lower")));
+                    assert!(
+                        assembly
+                            .generated_materials
+                            .iter()
+                            .all(|m| m.material.as_deref() == Some("Leaf-spring gasket pad"))
+                    );
+                    let plate = assembly
+                        .case
+                        .bodies
+                        .iter()
+                        .find(|b| b.body.id == "plate")
+                        .unwrap();
+                    assert!(
+                        plate
+                            .body
+                            .feature_semantics
+                            .values()
+                            .any(|s| *s == FeatureSemantic::ReliefSlot)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn poron_strip_honours_two_piece_bezel_top_height() {
+        let (mut document, contours) = rectangle_gasket_fixture();
+        document.mechanical.as_mut().unwrap().architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            two_piece: Some(TwoPieceSpec {
+                bezel_top_height: 15.0,
+                bezel_margin: 3.0,
+                parting_seam_z: None,
+                lip: None,
+                blocker: None,
+            }),
+        });
+        let assembly = crate::mechanical::resolve(&document, &contours);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let top = assembly
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "top-case")
+            .unwrap();
+        assert!(top.body.thickness >= 15.0);
+    }
+
+    #[test]
+    fn triangular_and_concave_l_shaped_outlines_generate_gaskets_without_four_side_error() {
+        let (base_doc, _) = rectangle_gasket_fixture();
+        let mut triangle_doc = base_doc.clone();
+        triangle_doc.parts.clear();
+        triangle_doc.layouts.clear();
+        let triangle_contours = vec![Contour {
+            hole: false,
+            points: vec![
+                Vec2 { x: 0., y: 0. },
+                Vec2 { x: 160., y: 0. },
+                Vec2 { x: 80., y: 140. },
+            ],
+        }];
+        let tri_assembly = crate::mechanical::resolve(&triangle_doc, &triangle_contours);
+        assert!(
+            !tri_assembly.generation_blocked,
+            "triangle blocked: {:?}",
+            tri_assembly.diagnostics
+        );
+        assert!(
+            !tri_assembly
+                .diagnostics
+                .iter()
+                .any(|d| d.id.starts_with("gasket-coverage:"))
+        );
+        crate::case::prepare(&tri_assembly.case).unwrap();
+
+        let l_contours = vec![Contour {
+            hole: false,
+            points: vec![
+                Vec2 { x: 0., y: 0. },
+                Vec2 { x: 180., y: 0. },
+                Vec2 { x: 180., y: 70. },
+                Vec2 { x: 90., y: 70. },
+                Vec2 { x: 90., y: 140. },
+                Vec2 { x: 0., y: 140. },
+            ],
+        }];
+        let l_assembly = crate::mechanical::resolve(&triangle_doc, &l_contours);
+        assert!(
+            !l_assembly.generation_blocked,
+            "L-shape blocked: {:?}",
+            l_assembly.diagnostics
+        );
+        assert!(
+            !l_assembly
+                .diagnostics
+                .iter()
+                .any(|d| d.id.starts_with("gasket-coverage:"))
+        );
+        crate::case::prepare(&l_assembly.case).unwrap();
     }
 }

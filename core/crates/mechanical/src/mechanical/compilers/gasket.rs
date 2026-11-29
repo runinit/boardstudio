@@ -2,7 +2,7 @@
 use super::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, build_base_enclosure, closure_joint,
 };
-use crate::model::{Finding, GasketStyle, Scope, Severity};
+use crate::model::{EnclosureArchitecture, Finding, GasketStyle, Scope, Severity};
 
 pub(super) struct GasketCompiler {
     pub(super) style: GasketStyle,
@@ -15,15 +15,10 @@ impl ArchitectureCompiler for GasketCompiler {
 
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
         let mut out = CompiledEnclosure::default();
-        if self.style != GasketStyle::PoronStrip {
-            out.diagnostics.push(Finding {
-                id: "mechanical:gasket-style-fallback".into(),
-                severity: Severity::Warning,
-                scope: Scope::Case,
-                message: "Selected gasket style uses the Poron strip generator until Wave 5A adds dedicated style compilation.".into(),
-                target_ids: vec!["plate".into()],
-            });
-        }
+        let two_piece = match &ctx.config.architecture {
+            Some(EnclosureArchitecture::Gasket { two_piece, .. }) => two_piece.as_ref(),
+            _ => None,
+        };
         let integrated = ctx.config.integrated_plate_frame;
         let sheet_bottom = super::super::rules::uses_sheet_bottom(ctx.config);
         let middle_frame = ctx.config.middle_frame.unwrap_or(false);
@@ -41,6 +36,10 @@ impl ArchitectureCompiler for GasketCompiler {
             && let Err(message) = super::super::gasket::generate(
                 ctx.document,
                 ctx.config,
+                super::super::gasket::GasketSpec {
+                    style: self.style,
+                    two_piece,
+                },
                 &mut staging,
                 ctx.component_volumes,
                 ctx.keepouts,
