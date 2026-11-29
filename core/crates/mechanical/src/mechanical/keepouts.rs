@@ -301,10 +301,7 @@ pub(super) fn edge_distance(points: &[Vec2], at: Vec2) -> f64 {
 }
 
 pub(super) fn component_band(part: &Part, definition: &PartDefinition) -> Band {
-    let controller = super::ports::is_controller(definition);
-    if (part.side == Side::Back)
-        ^ (controller && part.generator_flag(definition, "reverse_mount", false))
-    {
+    if (part.side == Side::Back) ^ part.generator_flag(definition, "reverse_mount", false) {
         Band::PcbBottom
     } else {
         Band::PcbTop
@@ -316,6 +313,7 @@ pub(super) fn add_part(
     config: &MechanicalConfiguration,
     part: &Part,
     definition: &PartDefinition,
+    has_synthesized_volume: bool,
 ) {
     let (pcb_bottom, pcb_top) = map.datums.pcb_range();
     let (plate_bottom, plate_top) = map.datums.plate_range();
@@ -427,7 +425,7 @@ pub(super) fn add_part(
                     &courtyard.points,
                 );
             }
-        } else if !has_body_volume(config, definition) {
+        } else if !has_synthesized_volume && !has_body_volume(config, definition) {
             // Volumes supplied by the profile are added after part geometry
             // collection. A courtyard supplies only XY, so reserve the cavity
             // on its mounted face for parts without authored height data.

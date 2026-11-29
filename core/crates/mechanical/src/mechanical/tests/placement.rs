@@ -45,7 +45,7 @@ fn occupy(doc: &ProjectDoc) -> KeepoutMap {
             .iter()
             .find(|def| def.id == part.definition_id)
             .unwrap();
-        crate::mechanical::keepouts::add_part(&mut map, config, part, def);
+        crate::mechanical::keepouts::add_part(&mut map, config, part, def, false);
     }
     map
 }
@@ -103,7 +103,10 @@ fn keepout_entries_have_finite_z_extents() {
         config,
         result: empty_assembly(doc.revision, &contours),
     };
-    collect_part_geometry(&mut resolver, &doc.boards[0], &contours, &mut map);
+    let geometry = collect_part_geometry(&mut resolver, &doc.boards[0], &contours, &mut map);
+    for (owner, volume) in geometry.component_volumes {
+        map.add_volume(&owner, KeepoutKind::ComponentBody, &volume, config);
+    }
     let volume = CaseOpening {
         points: rectangle(0., 0., 10., 10.).points,
         z: 4.0,
@@ -142,7 +145,7 @@ fn keepout_entries_have_finite_z_extents() {
         ("key", KeepoutKind::HotswapSocket, (-3.6, -1.6)),
         ("key", KeepoutKind::KeycapEnvelope, (5.0, 17.0)),
         ("stab", KeepoutKind::Stabilizer, (-9.6, 8.0)),
-        ("controller", KeepoutKind::ComponentBody, (0.0, 3.5)),
+        ("controller", KeepoutKind::ComponentBody, (0.0, 4.8)),
         ("battery", KeepoutKind::BatteryAndCable, (-7.6, -1.6)),
         ("boss", KeepoutKind::ExistingHardware, (-4.6, -1.6)),
         ("hole", KeepoutKind::ExistingHardware, (-9.6, 8.0)),

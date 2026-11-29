@@ -1,10 +1,10 @@
-//! Core-owned projection of accepted Case closure mounts into PCB clearance parts.
+//! Component height and Case closure clearance geometry.
 //!
 //! The projection is a derived view: generated parts, definitions, references and
 //! board/layout memberships are not another authoritative set of pair
 //! relationships.
 
-use super::MechanicalTarget;
+use super::{MechanicalTarget, keepouts::Band};
 use crate::model::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,6 +13,163 @@ const PART_PREFIX: &str = "case-closure/";
 const DEFINITION_PREFIX: &str = "assembly-closure/definition/";
 const MOUNTING_HOLE_SOURCE: &str = "ceoloide/mounting_hole_npth";
 const MAX_SAFE_JS_INTEGER: u64 = 9_007_199_254_740_991;
+
+pub(super) fn nominal_part_height_mm(definition: &PartDefinition) -> Option<f64> {
+    fn highest_top(bands: impl Iterator<Item = (f64, f64)>) -> Option<f64> {
+        bands
+            .filter(|(bottom, height)| bottom.is_finite() && height.is_finite() && *height > 0.0)
+            .map(|(bottom, height)| bottom + height)
+            .filter(|top| top.is_finite() && *top > 0.0)
+            .reduce(f64::max)
+    }
+
+    highest_top(
+        definition
+            .top_interfaces
+            .iter()
+            .map(|i| (i.z_bottom, i.height)),
+    )
+    // The MCU body height excludes the plug and fit space in its USB port interface.
+    .or_else(|| super::ports::is_controller(definition).then_some(4.8))
+    .or_else(|| {
+        highest_top(
+            definition
+                .port_interfaces
+                .iter()
+                .map(|i| (i.z_bottom, i.height)),
+        )
+    })
+    .or_else(|| {
+        let volumes = definition
+            .mechanical_profile
+            .as_ref()?
+            .clearance_volumes
+            .as_ref()?;
+        highest_top(volumes.iter().map(|v| (v.z, v.height)))
+    })
+}
+
+/// Return the length-prefixed mirror namespace of a projected standalone part.
+fn mirrored_part_prefix(id: &str) -> Option<&str> {
+    let (length, rest) = id.split_once('/')?;
+    let after_pair = rest.get(length.parse::<usize>().ok()?..)?;
+    let source = after_pair.strip_prefix("/part/")?;
+    id.get(..id.len() - source.len())
+}
+
+pub(super) fn part_z_offset_mm(
+    document: &ProjectDoc,
+    board_id: &str,
+    part: &Part,
+    definitions: &HashMap<&str, &PartDefinition>,
+) -> Result<f64, String> {
+    let mut current = part;
+    let mut layers: Vec<(&str, &Part, f64, f64)> = Vec::new();
+    let base = loop {
+        if let Some(start) = layers.iter().position(|(id, ..)| *id == current.id) {
+            let cycle: Vec<_> = layers[start..]
+                .iter()
+                .map(|(id, ..)| *id)
+                .chain(std::iter::once(current.id.as_str()))
+                .collect();
+            return Err(format!("Part stack cycle: {}.", cycle.join(" -> ")));
+        }
+        let has_property = |key| {
+            current
+                .properties
+                .as_ref()
+                .is_some_and(|p| p.contains_key(key))
+        };
+        let standoff = match current.socket_kind() {
+            Some(socket) => {
+                socket
+                    .validate()
+                    .map_err(|reason| format!("Part {}: {reason}", current.id))?;
+                socket.standoff_height_mm()
+            }
+            None if has_property("socket") => {
+                return Err(format!(
+                    "Part {} has an invalid socket specification.",
+                    current.id
+                ));
+            }
+            None => 0.0,
+        };
+        let Some(stack) = current.stacked_on() else {
+            if has_property("stackedOn") {
+                return Err(format!(
+                    "Part {} has an invalid stacking specification.",
+                    current.id
+                ));
+            }
+            break standoff;
+        };
+        stack
+            .validate()
+            .map_err(|reason| format!("Part {}: {reason}", current.id))?;
+        let board = document.boards.iter().find(|board| board.id == board_id);
+        let on_board = |id: &str| {
+            board
+                .filter(|board| board.part_ids.iter().any(|part_id| part_id == id))
+                .and_then(|_| document.parts.iter().find(|part| part.id == id))
+        };
+        // On a board containing both halves, prefer the parent in the child's mirror namespace.
+        let parent = mirrored_part_prefix(&current.id)
+            .and_then(|prefix| on_board(&format!("{prefix}{}", stack.parent_part_id)))
+            .or_else(|| on_board(&stack.parent_part_id))
+            .ok_or_else(|| {
+                format!(
+                    "Part {} has missing stack parent {} on board {board_id}.",
+                    current.id, stack.parent_part_id
+                )
+            })?;
+        layers.push((&current.id, parent, stack.clearance_z_mm, standoff));
+        current = parent;
+    };
+    let offset =
+        layers
+            .into_iter()
+            .rev()
+            .try_fold(base, |offset, (_, parent, gap, standoff)| {
+                let height = definitions
+                    .get(parent.definition_id.as_str())
+                    .and_then(|definition| nominal_part_height_mm(definition))
+                    .ok_or_else(|| format!("Stack parent {} has no nominal height.", parent.id))?;
+                Ok::<_, String>(offset + height + gap + standoff)
+            })?;
+    if offset.is_finite() {
+        Ok(offset)
+    } else {
+        Err(format!("Part {} has a non-finite stack height.", part.id))
+    }
+}
+
+pub(super) fn synthesized_component_volume(
+    part: &Part,
+    definition: &PartDefinition,
+    pcb_thickness: f64,
+    offset: f64,
+) -> Option<CaseOpening> {
+    let height = nominal_part_height_mm(definition)?;
+    let courtyard = definition.effective_courtyard(part.keycap);
+    let points = if crate::geometry2d::is_finite_polygon(&courtyard.points) {
+        super::transform_part_points(part, &courtyard.points)
+    } else {
+        let points = definition
+            .top_interfaces
+            .iter()
+            .filter(|interface| crate::geometry2d::is_finite_polygon(&interface.body))
+            .flat_map(|interface| interface.body.iter().copied())
+            .collect();
+        super::transform_part_points(part, &super::convex_envelope(points))
+    };
+    let z = match super::keepouts::component_band(part, definition) {
+        Band::PcbTop => offset,
+        Band::PcbBottom => -pcb_thickness - offset - height,
+    };
+    (crate::geometry2d::is_finite_polygon(&points) && z.is_finite() && (z + height).is_finite())
+        .then_some(CaseOpening { points, z, height })
+}
 
 #[derive(Clone, Debug)]
 struct Hole {
@@ -642,6 +799,175 @@ mod tests {
         Mount, PhysicalBoardInstance,
     };
     use crate::test_support::*;
+
+    fn catalogue_part(source: &str) -> PartDefinition {
+        crate::generators::catalogue()
+            .unwrap()
+            .into_iter()
+            .find(|definition| definition.id.strip_prefix("generator:") == Some(source))
+            .unwrap()
+    }
+
+    #[test]
+    fn mirrored_nice_view_stacks_on_the_mill_max_nice_nano_on_its_half() {
+        use super::super::{MechanicalResolver, empty_assembly, keepouts::KeepoutKind};
+
+        let nano = catalogue_part("ceoloide/mcu_nice_nano");
+        let view = catalogue_part("ceoloide/display_nice_view");
+        let original = part_at("mcu", &nano.id, 20.0, 30.0);
+        let mut mirrored = part_at("5/right/part/mcu", &nano.id, 50.0, 30.0);
+        mirrored.set_socket_kind(Some(SocketKind::MillMaxLow));
+        let mut display = part_at("5/right/part/display", &view.id, 50.0, 30.0);
+        display.set_stacked_on(Some(PartStackSpec {
+            parent_part_id: original.id.clone(),
+            clearance_z_mm: 0.5,
+        }));
+        let document = switch_document(vec![original, mirrored, display], vec![nano, view]);
+        let mut config = rigid_configuration("board");
+        config.disabled_auto_ports = vec!["mcu".into(), "5/right/part/mcu".into()];
+        let contours = [rectangle(0.0, 0.0, 100.0, 70.0)];
+        let mut resolver = MechanicalResolver {
+            document: &document,
+            config: &config,
+            result: empty_assembly(document.revision, &contours),
+        };
+        let placement = resolver.prepare_placement(&document.boards[0], &contours, &contours);
+        let display_id = &document.parts[2].id;
+        let (_, volume) = placement
+            .part_geometry
+            .component_volumes
+            .iter()
+            .find(|(id, _)| id == display_id)
+            .unwrap();
+        assert_eq!((volume.z, volume.height), (2.5 + 4.8 + 0.5, 3.2));
+        let ranges: Vec<_> = placement
+            .keepouts
+            .entries()
+            .iter()
+            .filter(|entry| entry.owner == *display_id && entry.kind == KeepoutKind::ComponentBody)
+            .map(|entry| entry.z_range)
+            .collect();
+        assert_eq!(ranges, [(2.5 + 4.8 + 0.5, 2.5 + 4.8 + 0.5 + 3.2)]);
+    }
+
+    #[test]
+    fn invalid_part_stacks_emit_targeted_findings() {
+        let nano = catalogue_part("ceoloide/mcu_nice_nano");
+        let mut first = part_at("first", &nano.id, 30.0, 30.0);
+        let mut second = part_at("second", &nano.id, 60.0, 30.0);
+        second.set_stacked_on(Some(PartStackSpec {
+            parent_part_id: first.id.clone(),
+            clearance_z_mm: 0.0,
+        }));
+        let contours = [rectangle(0.0, 0.0, 100.0, 70.0)];
+        for (parent, socket, fragments) in [
+            (Some("missing"), None, ["missing", "board"]),
+            (Some("second"), None, ["cycle", "first -> second -> first"]),
+            (
+                None,
+                Some(SocketKind::Custom { height_mm: -0.5 }),
+                ["socket", "height"],
+            ),
+        ] {
+            first.set_stacked_on(parent.map(|parent| PartStackSpec {
+                parent_part_id: parent.into(),
+                clearance_z_mm: 0.0,
+            }));
+            first.set_socket_kind(socket);
+            let mut document =
+                switch_document(vec![first.clone(), second.clone()], vec![nano.clone()]);
+            document.mechanical = Some(rigid_configuration("board"));
+            let assembly = super::super::resolve(&document, &contours);
+            assert!(
+                assembly.diagnostics.iter().any(|finding| {
+                    finding.id == "mechanical:part-stack:first"
+                        && finding.severity == Severity::Error
+                        && finding.target_ids == ["first"]
+                        && fragments.iter().all(|text| finding.message.contains(text))
+                }),
+                "{:?}",
+                assembly.diagnostics
+            );
+        }
+    }
+
+    fn case_floor(assembly: &MechanicalAssembly) -> f64 {
+        let bottom = assembly
+            .case
+            .bodies
+            .iter()
+            .find(|body| body.body.id == "bottom")
+            .unwrap();
+        bottom.body.z.unwrap() + bottom.body.thickness
+    }
+
+    #[test]
+    fn backside_direct_mcu_lowers_the_floor_and_detects_an_overlapping_battery() {
+        let nano = catalogue_part("ceoloide/mcu_nice_nano");
+        let mut mcu = part_at("mcu", &nano.id, 50.0, 35.0);
+        mcu.set_socket_kind(Some(SocketKind::Direct));
+        let mut document = switch_document(vec![mcu], vec![nano]);
+        let mut config = crate::test_support::configuration("board");
+        config.architecture = Some(EnclosureArchitecture::Tray);
+        config.disabled_auto_ports = vec!["mcu".into()];
+        document.mechanical = Some(config);
+        let contours = [rectangle(0.0, 0.0, 100.0, 70.0)];
+        let front = super::super::resolve(&document, &contours);
+        document.parts[0].side = Side::Back;
+        let back = super::super::resolve(&document, &contours);
+        assert!(!back.generation_blocked, "{:?}", back.diagnostics);
+        assert_close(case_floor(&back), -1.6 - 4.8);
+        assert!(case_floor(&back) < case_floor(&front));
+
+        let at = document.parts[0].pose.at;
+        document.mechanical.as_mut().unwrap().battery = Some(MechanicalBattery {
+            at,
+            cable_exit: Vec2 {
+                x: at.x + 8.0,
+                y: at.y,
+            },
+            size: Vec3 {
+                x: 12.0,
+                y: 12.0,
+                z: 3.0,
+            },
+            cable_width: None,
+        });
+        let blocked = super::super::resolve(&document, &contours);
+        assert!(
+            blocked.diagnostics.iter().any(|finding| {
+                finding.id == "mechanical:component-battery:mcu"
+                    && finding.target_ids == ["mcu", "battery"]
+            }),
+            "{:?}",
+            blocked.diagnostics
+        );
+    }
+
+    #[test]
+    fn floating_pcb_gasket_floor_clears_backside_mcu_during_travel() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/internal-gasket-v1/rectangle.json"
+        ))
+        .unwrap();
+        let mut document: ProjectDoc = serde_json::from_value(fixture["document"].clone()).unwrap();
+        let contours: Vec<Contour> = serde_json::from_value(fixture["contours"].clone()).unwrap();
+        let nano = catalogue_part("ceoloide/mcu_nice_nano");
+        let mut mcu = part_at("mcu", &nano.id, 50.0, 35.0);
+        mcu.side = Side::Back;
+        document.boards[0].part_ids.push(mcu.id.clone());
+        document.parts.push(mcu);
+        document.definitions.push(nano);
+        let config = document.mechanical.as_mut().unwrap();
+        config.disabled_auto_ports = vec!["mcu".into()];
+        let expected_floor = -document.boards[0].thickness
+            - 4.8
+            - config.gasket_travel.unwrap()
+            - config.internal_gasket.as_ref().unwrap().tolerance;
+        let assembly = super::super::resolve(&document, &contours);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert_close(case_floor(&assembly), expected_floor);
+    }
 
     fn configuration(
         board_id: &str,

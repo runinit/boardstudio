@@ -1,5 +1,6 @@
 //! Per-part footprint geometry and battery space collection.
 
+use super::clearance;
 use super::{
     FoamClearanceCache, MechanicalResolver, add_foam_clearance, builtin_profile, convex_envelope,
     fallback_foam_geometry, inside_outline, is_switch_position, same_ring,
@@ -96,14 +97,35 @@ pub(super) fn collect_part_geometry(
         // board pose; storage stays within-half. The borrow extends the
         // owned shadow only while a half-frame offset applies.
         let part: &Part = &crate::matrix::layout::evaluated_part(document, part);
-        if let Some(definition) = definition {
-            super::keepouts::add_part(keepouts, config, part, definition);
-        }
         let mut reporter = PartReporter {
             resolver,
             part_id: &part.id,
         };
         let profile = profiles_by_def.get(part.definition_id.as_str()).copied();
+        let offset = clearance::part_z_offset_mm(document, &board.id, part, &definitions_by_id);
+        if let Err(message) = &offset {
+            reporter.report("part-stack", Severity::Error, message);
+        }
+        if let Some(definition) = definition {
+            let volume = offset.ok().and_then(|offset| {
+                if profile
+                    .and_then(|profile| profile.clearance_volumes.as_ref())
+                    .is_some_and(|volumes| !volumes.is_empty())
+                {
+                    return None;
+                }
+                clearance::synthesized_component_volume(
+                    part,
+                    definition,
+                    config.pcb_thickness,
+                    offset,
+                )
+            });
+            super::keepouts::add_part(keepouts, config, part, definition, volume.is_some());
+            if let Some(volume) = volume {
+                component_volumes.push((part.id.clone(), volume));
+            }
+        }
         let explicit_clearances = profile.is_some_and(|profile| {
             profile
                 .clearances

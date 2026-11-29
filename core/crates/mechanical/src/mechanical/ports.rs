@@ -11,6 +11,7 @@ use crate::geometry2d::{add, distance, points_bounds, scale, sub};
 use crate::mechanical_checks::minimum_web;
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
+use std::collections::HashMap;
 
 const MAX_REACH: f64 = 18.0;
 const THROUGH_WALL: f64 = 0.05;
@@ -382,10 +383,21 @@ pub(super) fn openings(
         || ["bottom", "plate", "middle-frame"]
             .iter()
             .any(|id| super::dfm::cavity_corner_radius(config, id, 0.).is_some());
+    let definitions: HashMap<_, _> = document
+        .definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
     for (part, definition, spec_result) in port_parts(document, &config.board_id) {
         if config.disabled_auto_ports.contains(&part.id) {
             continue;
         }
+        // The part geometry pass reports invalid socket or stack specifications.
+        let Ok(z_offset) =
+            super::clearance::part_z_offset_mm(document, &config.board_id, part, &definitions)
+        else {
+            continue;
+        };
         let mut skip = |reason| findings.push(skipped(&part.id, reason));
         let spec = match spec_result {
             Ok(spec) => spec,
@@ -435,11 +447,12 @@ pub(super) fn openings(
         // Gasket walls are built after the support layout. Reserve the full
         // bounded continuation so a later lobe or tower cannot close the port.
         let reserved_reach = if extends_wall { spec.max_reach } else { reach };
+        let offset_bottom = z_offset + spec.bottom;
         let (mut bottom, mut top) = if band == Band::PcbBottom {
-            let top = -config.pcb_thickness - spec.bottom + pad;
+            let top = -config.pcb_thickness - offset_bottom + pad;
             (top - spec.height - 2.0 * pad, top)
         } else {
-            (spec.bottom - pad, spec.bottom + spec.height + pad)
+            (offset_bottom - pad, offset_bottom + spec.height + pad)
         };
         if sweep.is_active() {
             bottom -= sweep.down + sweep.tolerance;
@@ -1079,6 +1092,59 @@ mod tests {
         assert_close(resolved.at.y, 18.034);
         assert_eq!(resolved.max_reach, MAX_REACH);
         assert!(spec(&part, &plain).is_none());
+    }
+
+    #[test]
+    fn mcu_usb_c_standoff_uses_the_effective_mounting_face() {
+        let nano = crate::generators::catalogue()
+            .unwrap()
+            .into_iter()
+            .find(|definition| definition.id == "generator:ceoloide/mcu_nice_nano")
+            .unwrap();
+        let [interface] = nano.port_interfaces.as_slice() else {
+            panic!("nice!nano must declare its USB-C port");
+        };
+        let mut config = configuration("board");
+        config.architecture = Some(EnclosureArchitecture::Tray);
+        config.tray_profile = Some(TrayProfile::Recessed);
+        config.tray_rim_height = Some(14.0);
+        let wall = [rectangle(0.0, 0.0, 73.0, 52.0)];
+        for (socket, standoff) in [
+            (SocketKind::Direct, 0.0),
+            (SocketKind::MillMaxLow, 2.5),
+            (SocketKind::PinHeader, 5.0),
+        ] {
+            for (side, reverse, back) in [
+                (Side::Front, false, false),
+                (Side::Back, false, true),
+                (Side::Front, true, true),
+                (Side::Back, true, false),
+            ] {
+                let mut mcu = part_at("mcu", &nano.id, 36.0, 30.0);
+                mcu.side = side;
+                mcu.set_socket_kind(Some(socket));
+                mcu.generator_parameters = Some([("reverse_mount".into(), json!(reverse))].into());
+                let doc = switch_document(vec![mcu], vec![nano.clone()]);
+                let mut floor = -4.1;
+                let mut map = KeepoutMap::from_configuration(&config);
+                let mut findings = Vec::new();
+                let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+                assert!(findings.is_empty(), "{socket:?}, {back}: {findings:?}");
+                let [port] = ports.as_slice() else {
+                    panic!("expected one USB-C access opening");
+                };
+                let bottom = if back {
+                    -(config.pcb_thickness + standoff + interface.z_bottom + interface.height)
+                } else {
+                    standoff + interface.z_bottom
+                };
+                assert_close(port.opening.z, bottom - config.clearance);
+                assert_close(
+                    port.opening.height,
+                    interface.height + 2.0 * config.clearance,
+                );
+            }
+        }
     }
 
     #[test]
