@@ -3,7 +3,6 @@
 mod gesture;
 use gesture::{CaseDrag, handle_case_gesture, retire_drag};
 
-use crate::case_bodies::CaseBodyEdit;
 use crate::case_preview::NativePreviewSnapshot;
 use crate::mechanical_settings::{
     self, MechanicalSettingsPatchExt, MechanicalSettingsState, is_gasket_layer,
@@ -15,7 +14,6 @@ use crate::shared_viewer::{
 };
 use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
 use boardstudio_application::{Scope, SnapshotToken};
-use boardstudio_web_host::cad_jobs::captured_case_document;
 use boardstudio_web_ui_model::{ScopedOwner, use_app_store};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
@@ -26,24 +24,13 @@ use boardstudio_web_ui_shared::ui::{
 use dioxus::prelude::*;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
-pub use boardstudio_web_ui_model::finding_navigation::{BodySelection, LayerSelection};
+pub use boardstudio_web_ui_model::finding_navigation::LayerSelection;
 
 #[derive(Clone, Copy)]
 pub struct CaseSelection {
-    pub body: Signal<Option<BodySelection>>,
     pub layer: Signal<Option<LayerSelection>>,
     pub display: Signal<BTreeMap<String, CaseDisplay>>,
-    pub body_edit_portal: CaseBodyEditPortal,
 }
-
-#[derive(Clone, Copy)]
-pub struct CaseBodyEditPortal {
-    pub dispatch: Signal<Option<CaseBodyEditDispatch>>,
-    pub editable: Signal<bool>,
-}
-
-pub type CaseBodyEditDispatch =
-    Rc<dyn Fn(CaseBodyEdit, Scope, SnapshotToken, u64) -> Result<(), String>>;
 
 impl CaseSelection {
     pub fn layer_id(self, scope: &Scope) -> String {
@@ -255,7 +242,7 @@ pub(crate) fn CaseViewport(
     let instance_selection = use_context::<InstanceSelection>();
     let live_preview = (use_context::<crate::CaseGenerationState>().live_preview)();
     let selection_adapter = use_context::<SelectionAdapter>();
-    let mut selection = use_context::<CaseSelection>();
+    let selection = use_context::<CaseSelection>();
     let theme = use_context::<ResolvedAppearance>().0;
     let selected_reference = {
         let selected = selection_adapter
@@ -272,15 +259,10 @@ pub(crate) fn CaseViewport(
         |scene| {
             let layer = selection.layer_id(scope);
             if is_layer(scene, &layer) {
-                return layer;
+                layer
+            } else {
+                String::new()
             }
-            selection
-                .body
-                .read()
-                .as_ref()
-                .filter(|body| body.scope == *scope && is_layer(scene, &body.body_id))
-                .map(|body| body.body_id.clone())
-                .unwrap_or_default()
         },
     );
     let focus_request = scene.as_ref().and_then(|scene| {
@@ -309,7 +291,6 @@ pub(crate) fn CaseViewport(
             scene,
             settings.is_some(),
             settings.and_then(MechanicalSettingsState::configuration),
-            (selection.body_edit_portal.editable)(),
         )
     });
     let gesture = use_hook(|| Rc::new(RefCell::new(CaseDrag::default())));
@@ -415,16 +396,6 @@ pub(crate) fn CaseViewport(
                         if is_layer(scene, &id) =>
                     {
                         selection.select_layer(scene.scope.clone(), id.clone());
-                        let authored = captured_case_document(&scene.snapshot, &scene.scope)
-                            .is_ok_and(|document| {
-                                document.case_bodies.iter().any(|body| {
-                                    body.id == id && body.board_id == scene.scope.board_id
-                                })
-                            });
-                        selection.body.set(authored.then(|| BodySelection {
-                            scope: scene.scope.clone(),
-                            body_id: id,
-                        }));
                     }
                     ViewerSignalKind::HandleGesture {
                         phase,

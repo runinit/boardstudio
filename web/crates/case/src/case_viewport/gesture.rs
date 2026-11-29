@@ -2,7 +2,6 @@
 //! preview documents and commit-on-release.
 
 use super::CaseSelection;
-use crate::case_bodies::CaseBodyEdit;
 use crate::case_gesture_math::{
     MountMoveConstraints, move_case_mount, move_gasket_support, supports_equal_positions,
 };
@@ -13,7 +12,7 @@ use crate::mechanical_settings::{
 };
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{
-    CaseMountTarget, HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity,
+    HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity,
 };
 use crate::viewport_camera::Drag;
 use boardstudio_model::model::{
@@ -31,7 +30,7 @@ pub(super) enum CaseGestureDraft {
         tracks: Vec<MechanicalGasketTrack>,
     },
     Mount {
-        target: CaseMountTarget,
+        target: Collection,
         mount_id: String,
         before: Vec<Mount>,
         pending: Vec<Mount>,
@@ -196,7 +195,6 @@ pub(super) fn handle_case_gesture(
                 message.set(Some("Blocked move was not saved.".into()));
                 return;
             }
-            let mut body_edit = None;
             let patch = match current {
                 CaseGestureDraft::Gasket {
                     support_id,
@@ -229,21 +227,11 @@ pub(super) fn handle_case_gesture(
                     .filter(|(next, old)| {
                         (next.at.x - old.at.x).abs() > 1e-7 || (next.at.y - old.at.y).abs() > 1e-7
                     })
-                    .and_then(|(mount, _)| match target {
-                        CaseMountTarget::Mechanical(collection) => Some(
-                            mechanical_settings::MechanicalSettingsPatch::SetMountPosition {
-                                collection,
-                                mount_id,
-                                at: mount.at,
-                            },
-                        ),
-                        CaseMountTarget::Authored { body_id } => {
-                            body_edit = Some(CaseBodyEdit::SetMountPosition {
-                                body_id,
-                                mount_id,
-                                at: mount.at,
-                            });
-                            None
+                    .map(|(mount, _)| {
+                        mechanical_settings::MechanicalSettingsPatch::SetMountPosition {
+                            collection: target,
+                            mount_id,
+                            at: mount.at,
                         }
                     }),
             };
@@ -254,20 +242,6 @@ pub(super) fn handle_case_gesture(
                     message.set(Some("Saving position…".into()));
                 } else {
                     message.set(Some("Position could not be submitted.".into()));
-                }
-            } else if let Some(edit) = body_edit {
-                if let Some(dispatch) = selection.body_edit_portal.dispatch.read().clone() {
-                    message.set(
-                        dispatch(
-                            edit,
-                            identity.scope.clone(),
-                            identity.snapshot_token,
-                            scene.snapshot.document.revision,
-                        )
-                        .err(),
-                    );
-                } else {
-                    message.set(Some("The Case body edit owner is unavailable.".into()));
                 }
             } else {
                 message.set(None);
@@ -304,23 +278,8 @@ fn start_drag(
             });
         }
         ViewerHandleTarget::Mount { owner, mount_id } => {
-            let (body, mounts) = match owner {
-                CaseMountTarget::Mechanical(collection) => {
-                    let (body, mounts) = mechanical_mounts(settings?.configuration()?, *collection);
-                    (body, mounts.to_vec())
-                }
-                CaseMountTarget::Authored { body_id } => {
-                    if !(selection.body_edit_portal.editable)() {
-                        return None;
-                    }
-                    let document = captured_case_document(&scene.snapshot, &scene.scope).ok()?;
-                    let body = document.case_bodies.into_iter().find(|body| {
-                        body.id == *body_id && body.board_id == scene.scope.board_id
-                    })?;
-                    (body_id.as_str(), body.mounts?)
-                }
-            };
-            (body, mount_id, mounts, owner.clone())
+            let (body, mounts) = mechanical_mounts(settings?.configuration()?, *owner);
+            (body, mount_id, mounts.to_vec(), *owner)
         }
     };
     mounts.iter().find(|mount| mount.id == *mount_id)?;
@@ -378,19 +337,11 @@ fn case_gesture_preview_document(scene: &CadScene, draft: &CaseGestureDraft) -> 
         CaseGestureDraft::Mount {
             target, pending, ..
         } => match target {
-            CaseMountTarget::Mechanical(Collection::Suspension) => {
+            Collection::Suspension => {
                 configuration.as_mut()?.mounts = pending.clone();
             }
-            CaseMountTarget::Mechanical(Collection::Closure) => {
+            Collection::Closure => {
                 configuration.as_mut()?.closure_mounts = Some(pending.clone());
-            }
-            CaseMountTarget::Authored { body_id } => {
-                let body = document
-                    .case_bodies
-                    .iter_mut()
-                    .find(|body| body.id == *body_id && body.board_id == scene.scope.board_id)?;
-                body.mounts = Some(pending.clone());
-                return Some(document);
             }
         },
     }

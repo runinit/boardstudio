@@ -21,8 +21,8 @@ use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode,
 use boardstudio_web_ui_model::{
     AppStore, ScopedOwner, Workspace,
     finding_navigation::{
-        BodySelection, FindingNavigationRequest, FindingNavigationTarget, KeycapsFitSource,
-        KeycapsFitState, layout_camera_basis,
+        FindingNavigationRequest, FindingNavigationTarget, KeycapsFitSource, KeycapsFitState,
+        layout_camera_basis,
     },
     selection::{SelectionAdapter, active_board_scope_matches},
     state::{Assembly3dMode, LayoutOwnerIdentity},
@@ -623,11 +623,6 @@ fn navigate_keycaps_finding(
         }
         RouteAction::SelectCaseLayer { scope, layer_id } => {
             case_selection.select_layer(scope, layer_id);
-        }
-        RouteAction::SelectCaseBody { scope, body_id } => {
-            case_selection.clear_layer_for_scope(&scope);
-            let mut body_selection = case_selection.body;
-            body_selection.set(Some(BodySelection { scope, body_id }));
         }
         RouteAction::CloseObjects | RouteAction::OpenInspector | RouteAction::PinInspector => {
             select_panel(panels, Some(PanelSide::Inspector));

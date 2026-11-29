@@ -6,8 +6,10 @@
 use boardstudio_application::AcceptedSnapshot;
 use boardstudio_application::{GenerationStatus, Scope, SnapshotToken};
 use boardstudio_core_kernel::hash::sha256_hex;
-use boardstudio_model::model::{BoardReference, ProjectDoc, SceneDelta};
-use serde_json::{Value, json};
+use boardstudio_core_mechanical::mechanical::{
+    MechanicalInputs, MechanicalTarget, effective_inputs,
+};
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -82,39 +84,51 @@ pub struct AutomaticCaseGeneration {
 /// Snapshot tokens/revisions are intentionally excluded; owner identity is checked
 /// separately before a completed result can be rebound. In-flight work never uses
 /// this relaxation.
+///
+/// The hash covers the typed [`MechanicalInputs`] Core resolves for this target —
+/// board contours, the resolved configuration, effective parts and gasket
+/// supports — plus the referenced definitions, board references, assets,
+/// modules and revision-relevant physical fields. New enclosure IR fields
+/// invalidate caches automatically because whole typed values are hashed;
+/// there is no JSON-key allowlist to extend.
 pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> Option<[u8; 32]> {
     if !crate::model_delivery::accepted_matches_scope(snapshot, scope) {
         return None;
     }
-    let captured =
-        boardstudio_web_host::cad_jobs::captured_case_inputs_cached(snapshot, scope).ok()?;
-    // Flipped Case projections disable native references. The accepted PCB source and
-    // its enabled state still matter to physical assembly export.
-    case_fingerprint_for_inputs(
-        &captured.0,
-        &captured.1,
-        &snapshot.document.board_references,
-        scope,
+    let target = match &scope.instance_id {
+        Some(instance_id) => MechanicalTarget::Instance {
+            instance_id: instance_id.clone(),
+        },
+        None => MechanicalTarget::Board {
+            board_id: scope.board_id.clone(),
+        },
+    };
+    let inputs = effective_inputs(
+        &snapshot.document,
+        &snapshot.scene.board_contours,
+        &target,
     )
+    .ok()?;
+    case_fingerprint_for_inputs(snapshot, scope, &inputs)
 }
 
 fn case_fingerprint_for_inputs(
-    document: &ProjectDoc,
-    scene: &SceneDelta,
-    board_references: &[BoardReference],
+    snapshot: &AcceptedSnapshot,
     scope: &Scope,
+    inputs: &MechanicalInputs,
 ) -> Option<[u8; 32]> {
+    let document = &snapshot.document;
     let board = document
         .boards
         .iter()
         .find(|board| board.id == scope.board_id)?;
-    let part_ids = board.part_ids.iter().cloned().collect::<BTreeSet<_>>();
-    let parts = document
+    let part_ids = inputs
         .parts
         .iter()
-        .filter(|part| part_ids.contains(&part.id))
-        .collect::<Vec<_>>();
-    let definition_ids = parts
+        .map(|part| part.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let definition_ids = inputs
+        .parts
         .iter()
         .map(|part| part.definition_id.as_str())
         .collect::<BTreeSet<_>>();
@@ -123,41 +137,9 @@ fn case_fingerprint_for_inputs(
         .iter()
         .filter(|definition| definition_ids.contains(definition.id.as_str()))
         .collect::<Vec<_>>();
-    let terminal_names = definitions
-        .iter()
-        .map(|definition| {
-            (
-                definition.id.as_str(),
-                definition
-                    .terminals
-                    .keys()
-                    .cloned()
-                    .collect::<BTreeSet<_>>(),
-            )
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
 
-    let parts = retain_fingerprint_values(
-        &parts,
-        &[
-            "id",
-            "definitionId",
-            "pose",
-            "side",
-            "keycap",
-            "outline",
-            "generatorParameters",
-        ],
-        |part, value| {
-            if let Some(parameters) = value.get_mut("generatorParameters") {
-                filter_geometry_parameters(
-                    parameters,
-                    terminal_names.get(part.definition_id.as_str()),
-                );
-            }
-        },
-    )?;
-    let board_references = board_references
+    let board_references = document
+        .board_references
         .iter()
         .filter(|reference| reference.board_id == scope.board_id)
         .collect::<Vec<_>>();
@@ -180,28 +162,6 @@ fn case_fingerprint_for_inputs(
         .filter(|asset| asset_ids.contains(&asset.id))
         .map(|asset| (&asset.id, &asset.sha256, &asset.media_type))
         .collect::<Vec<_>>();
-    let definitions = retain_fingerprint_values(
-        &definitions,
-        &[
-            "id",
-            "kind",
-            "pads",
-            "courtyard",
-            "mechanicalProfile",
-            "envelopeSource",
-            "hardwareProfile",
-            "kicadSource",
-            "models",
-            "generator",
-        ],
-        |definition, value| {
-            if let Some(generator) = value.get_mut("generator")
-                && let Some(parameters) = generator.get_mut("parameters")
-            {
-                filter_geometry_parameters(parameters, terminal_names.get(definition.id.as_str()));
-            }
-        },
-    )?;
 
     let flipped = scope.instance_id.as_deref().and_then(|instance_id| {
         document
@@ -212,20 +172,11 @@ fn case_fingerprint_for_inputs(
             .find(|instance| instance.id == instance_id)
             .map(|instance| instance.flipped)
     });
-    let contours = scene
-        .board_contours
-        .iter()
-        .find(|contours| contours.board_id == scope.board_id)
-        .map(|contours| &contours.contours)?;
-    let transforms = scene
+    let transforms = snapshot
+        .scene
         .transforms
         .iter()
-        .filter(|transform| part_ids.contains(&transform.id))
-        .collect::<Vec<_>>();
-    let bodies = document
-        .case_bodies
-        .iter()
-        .filter(|body| body.board_id == scope.board_id)
+        .filter(|transform| part_ids.contains(transform.id.as_str()))
         .collect::<Vec<_>>();
 
     let fingerprint = json!({
@@ -234,14 +185,14 @@ fn case_fingerprint_for_inputs(
         "instanceId": scope.instance_id,
         "flipped": flipped,
         "thickness": board.thickness,
-        "mechanical": document.mechanical,
-        "parts": parts,
+        "configuration": inputs.configuration,
+        "parts": inputs.parts,
         "definitions": definitions,
+        "boardContours": inputs.board_contours,
+        "gasketSupports": inputs.gasket_supports,
         "boardReferences": board_references,
         "assets": assets,
-        "contours": contours,
         "transforms": transforms,
-        "bodies": bodies,
         "modules": document.modules,
         "moduleDefinitions": document.module_definitions,
     });
@@ -254,37 +205,6 @@ fn case_fingerprint_for_inputs(
         *slot = u8::from_str_radix(pair, 16).ok()?;
     }
     Some(digest)
-}
-
-fn retain_fingerprint_values<T: serde::Serialize>(
-    items: &[&T],
-    fields: &[&str],
-    filter: impl Fn(&T, &mut Value),
-) -> Option<Vec<Value>> {
-    items
-        .iter()
-        .map(|item| {
-            let mut value = serde_json::to_value(item).ok()?;
-            if let Value::Object(object) = &mut value {
-                object.retain(|key, _| fields.contains(&key.as_str()));
-            }
-            filter(item, &mut value);
-            Some(value)
-        })
-        .collect()
-}
-
-fn filter_geometry_parameters(value: &mut Value, terminals: Option<&BTreeSet<String>>) {
-    if let Value::Object(parameters) = value {
-        parameters.retain(|key, parameter| {
-            let terminal = terminals.is_some_and(|terminals| terminals.contains(key));
-            let net = parameter
-                .get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|kind| kind == "net");
-            !terminal && !net
-        });
-    }
 }
 
 impl AutomaticCaseGeneration {
@@ -404,7 +324,10 @@ pub fn case_generation_title(
 mod tests {
     use super::*;
     use boardstudio_application::SessionEpoch;
-    use boardstudio_model::model::{Board, BoardContours, BoardReadiness, Readiness};
+    use boardstudio_model::model::{
+        Board, BoardContours, BoardReadiness, BoardReference, ProjectDoc, Readiness, SceneDelta,
+    };
+    use std::sync::Arc;
 
     fn owner(token: u64, revision: u64) -> CaseGenerationOwner {
         CaseGenerationOwner {
@@ -571,26 +494,37 @@ mod tests {
                 case_ready: true,
             },
         };
-        let original =
-            case_fingerprint_for_inputs(&document, &scene(4), &document.board_references, &scope)
-                .unwrap();
+        let target = MechanicalTarget::Board {
+            board_id: scope.board_id.clone(),
+        };
+        let fingerprint = |document: &ProjectDoc, revision| {
+            let snapshot = AcceptedSnapshot {
+                token: SnapshotToken(7),
+                session_epoch: scope.session_epoch,
+                document: Arc::new(document.clone()),
+                scene: Arc::new(scene(revision)),
+            };
+            let inputs = effective_inputs(
+                &snapshot.document,
+                &snapshot.scene.board_contours,
+                &target,
+            )
+            .unwrap();
+            case_fingerprint_for_inputs(&snapshot, &scope, &inputs).unwrap()
+        };
+        let original = fingerprint(&document, 4);
         assert_eq!(
             original,
-            case_fingerprint_for_inputs(&document, &scene(4), &document.board_references, &scope)
-                .unwrap(),
+            fingerprint(&document, 4),
             "the fingerprint is deterministic"
         );
         document.revision = 5;
         document.name = "Renamed without physical change".into();
-        let next_revision =
-            case_fingerprint_for_inputs(&document, &scene(5), &document.board_references, &scope)
-                .unwrap();
+        let next_revision = fingerprint(&document, 5);
         assert_eq!(original, next_revision);
 
         document.boards[0].thickness = 1.2;
-        let changed_geometry =
-            case_fingerprint_for_inputs(&document, &scene(5), &document.board_references, &scope)
-                .unwrap();
+        let changed_geometry = fingerprint(&document, 5);
         assert_ne!(original, changed_geometry);
 
         use boardstudio_model::model::{Asset, Pose2, Vec2};
@@ -614,14 +548,10 @@ mod tests {
             license: None,
             source: None,
         });
-        let fingerprint = |document: &ProjectDoc| {
-            case_fingerprint_for_inputs(document, &scene(5), &document.board_references, &scope)
-                .unwrap()
-        };
-        let imported = fingerprint(&document);
+        let imported = fingerprint(&document, 5);
         assert_ne!(changed_geometry, imported);
         document.assets[0].sha256 = "1".repeat(64);
-        assert_ne!(imported, fingerprint(&document));
+        assert_ne!(imported, fingerprint(&document, 5));
     }
 }
 

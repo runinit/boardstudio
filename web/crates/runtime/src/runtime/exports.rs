@@ -36,23 +36,6 @@ impl Runtime {
         self.apply_async(|session| session.start_export(operation_id, scope));
     }
 
-    pub fn export_step(self: &Rc<Self>) {
-        let Some((snapshot, scope)) = self.require_accepted_scope(Some(
-            "Select a board before exporting authored case geometry.",
-        )) else {
-            return;
-        };
-        if !boardstudio_model::case_readiness::authored_case_geometry_ready(
-            &snapshot.document,
-            &snapshot.scene,
-            &scope.board_id,
-        ) {
-            return self
-                .alert("Resolve authored case findings for the selected board before export.");
-        }
-        self.start_export(ExportKind::Step, &snapshot, scope);
-    }
-
     pub fn export_keycaps_stl(self: &Rc<Self>) {
         let Some((snapshot, scope)) =
             self.require_accepted_scope(Some("Select a board before exporting keycaps."))

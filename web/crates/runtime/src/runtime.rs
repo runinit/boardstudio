@@ -33,7 +33,7 @@ use boardstudio_core_mechanical::electrical::{
     ElectricalMode, ElectricalPlan, ElectricalPlanRequest,
 };
 use boardstudio_model::model::{
-    ArchiveReply, Board, BoardReference, CaseAssemblyIR, CaseIR, CompiledFootprint,
+    ArchiveReply, Board, BoardReference, CaseAssemblyIR, CompiledFootprint,
     HardwareTopology, KeycapSpec, Material, MechanicalAssembly, MechanicalConfiguration,
     MechanicalExtraction, MechanicalPartProfile, MechanicalPurposeMapping, MechanicalSwitchFamily,
     Operation, OutlineExportFormat, OutlineFeature, OutlineSettings, PcbModel, PcbPreview,
@@ -283,7 +283,6 @@ pub(crate) enum ExportKind {
     ProjectCopy {
         embed_used_models: bool,
     },
-    Step,
     KeycapsStl,
     Firmware,
     Footprints,
@@ -509,11 +508,12 @@ impl PreviewModelBatch<'_> {
 
 mod layout_preview;
 mod mechanical_export;
+mod pcb_mount_sync;
 mod projects;
 mod scene_preview;
 mod sources;
 
-use mechanical_export::authored_case_filename;
+pub use pcb_mount_sync::PcbMountSyncOutcome;
 
 impl Runtime {
     fn weak_guard(

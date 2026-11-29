@@ -5,7 +5,6 @@ use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection a
 use boardstudio_model::model::{
     CaseKind, MechanicalConfiguration, MechanicalGasketSupport, MechanicalMount, Mount,
 };
-use boardstudio_web_host::cad_jobs::captured_case_document;
 use boardstudio_web_runtime::case_generation_lifecycle::CadScene;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,22 +28,15 @@ pub enum ViewerHandleTarget {
         support_id: String,
     },
     Mount {
-        owner: CaseMountTarget,
+        owner: Collection,
         mount_id: String,
     },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum CaseMountTarget {
-    Mechanical(Collection),
-    Authored { body_id: String },
 }
 
 pub(super) fn project_handles(
     scene: &CadScene,
     gaskets_editable: bool,
     configuration: Option<&MechanicalConfiguration>,
-    authored_mounts_editable: bool,
 ) -> Vec<ViewerHandle> {
     if !scene.exact || scene.prepared.revision != scene.snapshot.document.revision {
         return Vec::new();
@@ -76,34 +68,7 @@ pub(super) fn project_handles(
                 .iter()
                 .find(|layer| layer.id == body)
                 .map_or(0.8, |layer| layer.z + 0.8);
-            append_mounts(
-                &mut handles,
-                scene,
-                body,
-                mounts,
-                z,
-                CaseMountTarget::Mechanical(collection),
-            );
-        }
-    }
-    if authored_mounts_editable
-        && let Ok(document) = captured_case_document(&scene.snapshot, &scene.scope)
-    {
-        for body in document
-            .case_bodies
-            .iter()
-            .filter(|body| body.board_id == scene.scope.board_id)
-        {
-            append_mounts(
-                &mut handles,
-                scene,
-                &body.id,
-                body.mounts.as_deref().unwrap_or_default(),
-                body.z.unwrap_or(0.) + 0.8,
-                CaseMountTarget::Authored {
-                    body_id: body.id.clone(),
-                },
-            );
+            append_mounts(&mut handles, scene, body, mounts, z, collection);
         }
     }
     handles
@@ -154,22 +119,21 @@ fn append_mounts(
     body: &str,
     mounts: &[Mount],
     z: f64,
-    target: CaseMountTarget,
+    target: Collection,
 ) {
     if !mounts.is_empty() && mount_constraints(scene, body).is_some() {
         handles.extend(
             mounts
                 .iter()
-                .map(|mount| mount_handle(mount, z, target.clone())),
+                .map(|mount| mount_handle(mount, z, target)),
         );
     }
 }
 
-fn mount_handle(mount: &Mount, z: f64, target: CaseMountTarget) -> ViewerHandle {
+fn mount_handle(mount: &Mount, z: f64, target: Collection) -> ViewerHandle {
     let name = match &target {
-        CaseMountTarget::Mechanical(Collection::Suspension) => "suspension",
-        CaseMountTarget::Mechanical(Collection::Closure) => "closure",
-        CaseMountTarget::Authored { body_id } => body_id,
+        Collection::Suspension => "suspension",
+        Collection::Closure => "closure",
     };
     ViewerHandle {
         id: format!("case-mount:{name}/{}", mount.id),
@@ -212,7 +176,7 @@ pub(super) fn gasket_handles(
 
 pub(super) fn mount_handles(
     original_handles: &[ViewerHandle],
-    target: &CaseMountTarget,
+    target: &Collection,
     mounts: &[Mount],
     invalid: Option<&str>,
 ) -> Vec<ViewerHandle> {
@@ -342,9 +306,6 @@ mod tests {
 
     #[test]
     fn mount_draft_keeps_other_owners_with_the_same_mount_id() {
-        let authored = CaseMountTarget::Authored {
-            body_id: "lid".into(),
-        };
         let mut mount = Mount {
             id: "m1".into(),
             kind: MountKind::Hole,
@@ -353,18 +314,14 @@ mod tests {
             boss_diameter: None,
             height: None,
         };
-        let lid = mount_handle(&mount, 2.0, authored.clone());
-        let closure = mount_handle(
-            &mount,
-            3.0,
-            CaseMountTarget::Mechanical(Collection::Closure),
-        );
-        assert_eq!(lid.id, "case-mount:lid/m1");
+        let suspension = mount_handle(&mount, 2.0, Collection::Suspension);
+        let closure = mount_handle(&mount, 3.0, Collection::Closure);
+        assert_eq!(suspension.id, "case-mount:suspension/m1");
         assert_eq!(closure.id, "case-mount:closure/m1");
         mount.at = Vec2 { x: 8.0, y: 9.0 };
         let preview = mount_handles(
-            &[lid.clone(), closure.clone()],
-            &authored,
+            &[suspension.clone(), closure.clone()],
+            &Collection::Suspension,
             &[mount],
             Some("m1"),
         );
@@ -375,7 +332,7 @@ mod tests {
                     x: 8.0,
                     y: 9.0,
                     invalid: true,
-                    ..lid
+                    ..suspension
                 },
                 closure
             ]

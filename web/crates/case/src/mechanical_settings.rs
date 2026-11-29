@@ -27,7 +27,9 @@ pub use boardstudio_core_mechanical::mechanical::change::{
     MechanicalChange as MechanicalSettingsPatch, MechanicalDimension, MechanicalMountCollection,
 };
 use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
-use boardstudio_core_mechanical::mechanical::edit::default_configuration;
+use boardstudio_core_mechanical::mechanical::edit::{
+    default_configuration, requires_projection,
+};
 use boardstudio_core_mechanical::mechanical::{
     MechanicalEditDisposition, dfm_dimension_fix, evaluate_edit,
 };
@@ -245,7 +247,6 @@ struct SourceKey {
 enum MechanicalState {
     Auto,
     Authored,
-    LegacyCase,
     Disabled,
 }
 
@@ -286,14 +287,7 @@ fn project_source(
     let contours = &accepted.scene.board_contours;
     let projection = instance_id.and_then(|id| pair_projection(&accepted.document, contours, id));
     let stored = &accepted.document;
-    let mechanical_state = if configuration.is_none()
-        && stored
-            .case_bodies
-            .iter()
-            .any(|body| body.board_id == key.scope.board_id)
-    {
-        MechanicalState::LegacyCase
-    } else if let Some(id) = instance_id {
+    let mechanical_state = if let Some(id) = instance_id {
         let hardware = stored.hardware.as_ref()?;
         let instance = hardware
             .instances
@@ -796,10 +790,18 @@ fn plan_patch(
             identity.scope.board_id.clone(),
         ),
     };
+    // The mounting-hole template travels only with edits Core projects into
+    // generated PCB holes. Ordinary settings edits carry `None` so they can
+    // never adopt holes as a side effect; adoption runs through closure
+    // actions and `Runtime::sync_pcb_mount_requirements`.
+    let mounting_hole = requires_projection(change)
+        .then_some(hole)
+        .flatten()
+        .map(|definition| Box::new((*definition).clone()));
     let edit = MechanicalEdit {
         target,
         change: change.clone(),
-        mounting_hole: hole.map(|definition| Box::new((*definition).clone())),
+        mounting_hole,
     };
     let resolver = EditResolver::new("mechanical-settings", move |accepted: &AcceptedSnapshot| {
         match evaluate_edit(&accepted.document, &accepted.scene.board_contours, &edit) {
@@ -1036,15 +1038,6 @@ fn MechanicalSettingsBody(
         "Wireless battery envelopes are managed by the wireless configuration.".to_owned()
     });
     if basics_only {
-        if source.mechanical_state == MechanicalState::LegacyCase {
-            return rsx! {
-                div { class: "grid gap-3",
-                    Callout { "This board uses saved authored case bodies." }
-                    Button { variant: ButtonVariant::Secondary, disabled: !status.editable,
-                        onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
-                }
-            };
-        }
         if source.mechanical_state == MechanicalState::Disabled {
             return rsx! {
                 Button { variant: ButtonVariant::Secondary, disabled: !status.editable,
@@ -1112,10 +1105,7 @@ fn MechanicalSettingsBody(
                     StackupPreview { configuration: preview }
                     p { class: "od-hint", "Suggested stack from this board and its switch profiles. Configure to save these settings." }
                 }
-                if source.mechanical_state == MechanicalState::LegacyCase {
-                    Callout { "This board uses saved authored case bodies." }
-                    Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
-                } else if source.mechanical_state == MechanicalState::Disabled {
+                if source.mechanical_state == MechanicalState::Disabled {
                     Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
                 } else {
                     Callout { "Place a component or add a board outline to build the case." }

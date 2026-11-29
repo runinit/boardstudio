@@ -6,7 +6,6 @@ use crate::zmk_firmware_export::{
     ZmkFirmwareExportPanelInput, ZmkFirmwareExportRow, use_export_panel_input,
 };
 use boardstudio_application::{AcceptedSnapshot, Scope, SelectionMode};
-use boardstudio_model::case_readiness::authored_case_geometry_ready;
 use boardstudio_model::model::OutlineExportFormat;
 use boardstudio_web_ui_model::mechanical_export::{
     MechanicalExportReadiness, mechanical_export_options,
@@ -41,7 +40,6 @@ struct ExportCallbacks {
     footprints: Callback<()>,
     svg: Callback<()>,
     dxf: Callback<()>,
-    step: Callback<()>,
     mechanical: Callback<()>,
     jlc3dp: Callback<()>,
     jlccnc: Callback<()>,
@@ -124,7 +122,6 @@ pub fn ExportWorkspace(
                 .runtime()
                 .export_board_outline(OutlineExportFormat::Dxf)
         }),
-        step: use_guarded_export_callback(store, scope.clone(), snap_meta, Runtime::export_step),
         mechanical: use_guarded_export_callback(
             store,
             scope.clone(),
@@ -348,7 +345,6 @@ fn export_rows(
     let outline_ready = sel.map_or(scene.readiness.outline, |r| r.outline);
     let outline_msg = "Review the board outline and layout findings.";
     let wire_msg = "Review the layout and resolve controller wiring in PCB.";
-    let case_ready = authored_case_geometry_ready(doc, scene, bid);
     let mechanical = scope.and_then(|scope| mechanical_export_options(snap, scope));
     let needs_pcb_holes = mechanical.is_some_and(|options| options.needs_pcb_holes());
     let keycaps_ready = scene.revision == doc.revision && doc.boards.iter().any(|b| b.id == bid);
@@ -427,15 +423,6 @@ fn export_rows(
             "Needs outline review",
             outline_msg,
             Some(callbacks.dxf),
-        ),
-        ExportRow::new(
-            "Authored Case STEP",
-            "Saved authored case bodies",
-            "Export STEP",
-            case_ready,
-            "Needs case geometry",
-            "Add and generate case geometry in Case.",
-            Some(callbacks.step),
         ),
     ];
     rows[0].needs_pcb_holes = needs_pcb_holes;
@@ -569,7 +556,6 @@ mod tests {
                         footprints: noop,
                         svg: noop,
                         dxf: noop,
-                        step: noop,
                         mechanical: noop,
                         jlc3dp: noop,
                         jlccnc: noop,
