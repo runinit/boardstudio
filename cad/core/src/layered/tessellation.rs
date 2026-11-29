@@ -1,11 +1,13 @@
 //! Tessellate the validated layer boundaries in model coordinates.
-use super::brep::{EdgeUse, Face, Point3, Strip, Support, Topology};
+use super::brep::{EdgeCurve, EdgeUse, Face, Point3, Strip, Support, Topology, Vector3};
 use crate::profile::closed_oriented_shell_triangle_iter;
 use boardstudio_contracts::ExportMeshOptions;
+use cgmath::InnerSpace;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
+    f64::consts::{PI, TAU},
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -36,6 +38,24 @@ pub(crate) fn validate_options(options: ExportMeshOptions) -> Result<()> {
     Ok(())
 }
 
+fn curve_steps(curve: EdgeCurve, budget: f64, angular: f64) -> usize {
+    let (radius, sweep) = match curve {
+        EdgeCurve::Line => return 1,
+        EdgeCurve::Circle { radius, sweep, .. } => (radius, sweep),
+        EdgeCurve::Ellipse {
+            major_radius,
+            sweep,
+            ..
+        } => (major_radius, sweep),
+    };
+    // Sagitta = 2 r sin²(angle / 4); this form stays stable for small angles.
+    let chord_span = 4. * (0.5 * (budget / radius)).sqrt().min(1.).asin();
+    let span = angular.min(chord_span);
+    let needed = (sweep.abs() / span).ceil() as usize;
+    // The extra step retains the qualified analysis chord margin.
+    needed.saturating_add(usize::from(needed > 1 && chord_span < angular))
+}
+
 pub(crate) fn tessellate(
     topology: &Topology,
     faces: &[Face],
@@ -46,8 +66,10 @@ pub(crate) fn tessellate(
         .iter()
         .filter(|face| face.strips.is_empty())
         .filter_map(|face| match face.support {
-            Support::Plane { origin, .. } => Some(coordinate_key(origin.z)),
-            Support::Round { .. } => None,
+            Support::Plane { origin, u, v } if u.z == 0. && v.z == 0. => {
+                Some(coordinate_key(origin.z))
+            }
+            _ => None,
         })
         .collect();
     let strips: Vec<_> = faces
@@ -55,12 +77,24 @@ pub(crate) fn tessellate(
         .map(|face| render_strips(topology, face, &cap_levels))
         .collect();
     let mut cap_arcs = HashSet::new();
-    for face in faces.iter().filter(|face| face.strips.is_empty()) {
-        for ring in face.rings.iter().filter(|ring| ring.len() == 2) {
-            cap_arcs.extend(
-                ring.iter()
-                    .filter_map(|edge| topology.edges[edge.index].circle.map(|_| edge.index)),
-            );
+    let mut unstripped_edges = Vec::new();
+    let mut seen_unstripped = HashSet::new();
+    for (face, face_strips) in faces.iter().zip(&strips) {
+        if !face_strips.is_empty() {
+            continue;
+        }
+        for ring in &face.rings {
+            if ring.len() == 2 {
+                cap_arcs.extend(ring.iter().filter_map(|edge| {
+                    (!matches!(topology.edges[edge.index].curve, EdgeCurve::Line))
+                        .then_some(edge.index)
+                }));
+            }
+            for edge in ring {
+                if seen_unstripped.insert(edge.index) {
+                    unstripped_edges.push(edge.index);
+                }
+            }
         }
     }
 
@@ -78,6 +112,10 @@ pub(crate) fn tessellate(
             }
         }
     }
+    let has_curves = neighbors
+        .keys()
+        .chain(&unstripped_edges)
+        .any(|&edge| !matches!(topology.edges[edge].curve, EdgeCurve::Line));
     let mut deflection = deflection;
     let mut attempts = 0;
     let faces = loop {
@@ -93,23 +131,14 @@ pub(crate) fn tessellate(
             while next < edges.len() {
                 let index = edges[next];
                 next += 1;
-                if let Some(arc) = topology.edges[index].circle {
-                    let budget = if tightened.contains(&index) {
-                        deflection / 2.
-                    } else {
-                        deflection
-                    };
-                    // Sagitta = 2 r sin²(angle / 4); this form stays stable for small angles.
-                    let chord_span = 4. * (0.5 * (budget / arc.radius)).sqrt().min(1.).asin();
-                    let span = angular.min(chord_span);
-                    let needed = (arc.sweep.abs() / span).ceil() as usize;
-                    // The extra step retains the qualified analysis chord margin.
-                    let needed =
-                        needed.saturating_add(usize::from(needed > 1 && chord_span < angular));
-                    steps = steps
-                        .max(needed)
-                        .max(if cap_arcs.contains(&index) { 2 } else { 1 });
-                }
+                let budget = if tightened.contains(&index) {
+                    deflection / 2.
+                } else {
+                    deflection
+                };
+                steps = steps
+                    .max(curve_steps(topology.edges[index].curve, budget, angular))
+                    .max(if cap_arcs.contains(&index) { 2 } else { 1 });
                 edges.extend(
                     neighbors[&index]
                         .iter()
@@ -121,13 +150,21 @@ pub(crate) fn tessellate(
                 samples.insert(topology, index, steps)?;
             }
         }
+        for &index in &unstripped_edges {
+            if samples.0.contains_key(&index) {
+                continue;
+            }
+            let steps = curve_steps(topology.edges[index].curve, deflection, angular)
+                .max(if cap_arcs.contains(&index) { 2 } else { 1 });
+            samples.insert(topology, index, steps)?;
+        }
         let meshes = faces
             .iter()
             .zip(&strips)
             .enumerate()
             .map(|(index, (face, strips))| {
                 if strips.is_empty() {
-                    cap(face, &samples).map_err(|error| error.at_face(index, face))
+                    unstripped_face(face, &samples).map_err(|error| error.at_face(index, face))
                 } else {
                     walls(strips, &samples).map_err(|error| {
                         CapError::Invalid(format!("Layered wall face {index}: {error}"))
@@ -137,13 +174,7 @@ pub(crate) fn tessellate(
             .collect::<std::result::Result<Vec<_>, _>>();
         match meshes {
             Ok(meshes) => break meshes,
-            Err(CapError::Constraint(_))
-                if attempts < 10
-                    && !neighbors.is_empty()
-                    && neighbors
-                        .keys()
-                        .any(|&edge| topology.edges[edge].circle.is_some()) =>
-            {
+            Err(CapError::Constraint(_)) if attempts < 10 && has_curves => {
                 // Resample the entire shell so each cap keeps the same chords as its walls.
                 attempts += 1;
                 deflection /= 2.;
@@ -176,9 +207,13 @@ fn render_strips<'a>(
     let strips = &face.strips;
     let height = |edge: EdgeUse| topology.vertices[edge.vertices(topology)[0]].z;
     let thin = |strip: &Strip| height(strip.lower) as f32 == height(strip.upper) as f32;
-    if matches!(face.support, Support::Round { lower, upper, .. } if lower[1] != upper[1])
-        || !strips.iter().any(thin)
-    {
+    let is_vertical = match face.support {
+        Support::Plane { v, .. } => v == Vector3::unit_z(),
+        Support::Round {
+            axis, lower, upper, ..
+        } => axis == Vector3::unit_z() && lower[1] == upper[1],
+    };
+    if !is_vertical || !strips.iter().any(thin) {
         return Cow::Borrowed(strips);
     }
 
@@ -225,20 +260,33 @@ fn same_section(topology: &Topology, a: EdgeUse, b: EdgeUse) -> bool {
     a0.z == a1.z
         && b0.z == b1.z
         && (a0.x, a0.y, a1.x, a1.y) == (b0.x, b0.y, b1.x, b1.y)
-        && match (
-            topology.edges[a.index].circle,
-            topology.edges[b.index].circle,
-        ) {
-            (None, None) => true,
-            (Some(ac), Some(bc)) => {
+        && match (topology.edges[a.index].curve, topology.edges[b.index].curve) {
+            (EdgeCurve::Line, EdgeCurve::Line) => true,
+            (
+                EdgeCurve::Circle {
+                    center: ac,
+                    normal: an,
+                    radius: ar,
+                    sweep: asweep,
+                    ..
+                },
+                EdgeCurve::Circle {
+                    center: bc,
+                    normal: bn,
+                    radius: br,
+                    sweep: bsweep,
+                    ..
+                },
+            ) => {
                 let oriented =
                     |edge: EdgeUse, sweep: f64| if edge.forward { sweep } else { -sweep };
-                ac.center.x == bc.center.x
-                    && ac.center.y == bc.center.y
-                    && ac.center.z == a0.z
-                    && bc.center.z == b0.z
-                    && ac.radius == bc.radius
-                    && oriented(a, ac.sweep) == oriented(b, bc.sweep)
+                an == bn
+                    && ac.x == bc.x
+                    && ac.y == bc.y
+                    && ac.z == a0.z
+                    && bc.z == b0.z
+                    && ar == br
+                    && oriented(a, asweep) == oriented(b, bsweep)
             }
             _ => false,
         }
@@ -259,21 +307,53 @@ impl EdgeSamples {
         let edge = topology.edges[index];
         let [first, last] = edge.vertices.map(|index| topology.vertices[index]);
         let mut points = vec![first];
-        if let Some(arc) = edge.circle {
-            if steps > MAX_ARC_STEPS {
-                return Err(format!(
-                    "Layered arc from {first:?} to {last:?} exceeds the sampling budget"
-                ));
+        match edge.curve {
+            EdgeCurve::Line => {}
+            EdgeCurve::Circle {
+                center,
+                normal,
+                ref_x,
+                radius,
+                sweep,
+            } => {
+                if steps > MAX_ARC_STEPS {
+                    return Err(format!(
+                        "Layered arc from {first:?} to {last:?} exceeds the sampling budget"
+                    ));
+                }
+                let ref_y = normal.cross(ref_x);
+                let delta = first - center;
+                let start = delta.dot(ref_y).atan2(delta.dot(ref_x));
+                for step in 1..steps {
+                    let angle = start + sweep * (step as f64 / steps as f64);
+                    let (sin, cos) = angle.sin_cos();
+                    points.push(center + (radius * cos) * ref_x + (radius * sin) * ref_y);
+                }
             }
-            let start = (first.y - arc.center.y).atan2(first.x - arc.center.x);
-            for step in 1..steps {
-                let angle = start + arc.sweep * (step as f64 / steps as f64);
-                let (sin, cos) = angle.sin_cos();
-                points.push(Point3::new(
-                    arc.center.x + arc.radius * cos,
-                    arc.center.y + arc.radius * sin,
-                    first.z,
-                ));
+            EdgeCurve::Ellipse {
+                center,
+                normal,
+                major_axis,
+                major_radius,
+                minor_radius,
+                start_angle,
+                sweep,
+            } => {
+                if steps > MAX_ARC_STEPS {
+                    return Err(format!(
+                        "Layered ellipse arc from {first:?} to {last:?} exceeds the sampling budget"
+                    ));
+                }
+                let minor_axis = normal.cross(major_axis);
+                for step in 1..steps {
+                    let angle = start_angle + sweep * (step as f64 / steps as f64);
+                    let (sin, cos) = angle.sin_cos();
+                    points.push(
+                        center
+                            + (major_radius * cos) * major_axis
+                            + (minor_radius * sin) * minor_axis,
+                    );
+                }
             }
         }
         points.push(last);
@@ -340,28 +420,118 @@ impl From<String> for CapError {
     }
 }
 
-fn cap(face: &Face, samples: &EdgeSamples) -> std::result::Result<FaceMesh, CapError> {
-    let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
-    let mut positions = Vec::new();
-    let mut rings = Vec::new();
-    for wire in &face.rings {
-        let mut ring = Vec::new();
-        for &edge in wire {
-            let points = samples.directed(edge)?;
-            // The last point is the first point of the next oriented edge.
-            let count = points.len();
-            for point in points.take(count - 1) {
-                let handle = cdt
-                    .insert(Point2::new(point.x, point.y))
-                    .map_err(|err| format!("invalid vertex {point:?}: {err:?}"))?;
-                if handle.index() != positions.len() {
-                    return Err(CapError::Constraint(format!(
-                        "boundary touches or repeats vertex {point:?}"
-                    )));
+fn wrap_angle(angle: f64) -> f64 {
+    let wrapped = angle.rem_euclid(TAU);
+    if wrapped > PI { wrapped - TAU } else { wrapped }
+}
+
+fn unstripped_face(face: &Face, samples: &EdgeSamples) -> std::result::Result<FaceMesh, CapError> {
+    match face.support {
+        Support::Plane { origin, u, v } => {
+            let horizontal = u == Vector3::unit_x()
+                && v == Vector3::unit_y()
+                && origin.x == 0.
+                && origin.y == 0.;
+            let u_hat = u.normalize();
+            let n_hat = u.cross(v).normalize();
+            let v_hat = n_hat.cross(u_hat);
+            let mut ring_points_2d = Vec::with_capacity(face.rings.len());
+            let mut positions = Vec::new();
+            for wire in &face.rings {
+                let mut ring = Vec::new();
+                for &edge in wire {
+                    let points = samples.directed(edge)?;
+                    let count = points.len();
+                    for point in points.take(count - 1) {
+                        let p2 = if horizontal {
+                            Point2::new(point.x, point.y)
+                        } else {
+                            let d = point - origin;
+                            Point2::new(d.dot(u_hat), d.dot(v_hat))
+                        };
+                        positions.push(point);
+                        ring.push(p2);
+                    }
                 }
-                positions.push(point);
-                ring.push(handle);
+                ring_points_2d.push(ring);
             }
+            triangulate_2d(ring_points_2d, positions, face.forward)
+        }
+        Support::Round {
+            origin,
+            axis,
+            ref_x,
+            lower: [t_low, r0],
+            upper: [t_high, r1],
+            outward,
+        } => {
+            if r0 != r1 {
+                return Err("un-stripped conical face cannot be triangulated"
+                    .to_owned()
+                    .into());
+            }
+            let ref_y = axis.cross(ref_x);
+            let t_span = (t_high - t_low).abs().max(1.0);
+            // Scale axial coordinate down so CDT prefers narrow-theta triangles
+            // rather than fanning across wide cylinder curvature.
+            let t_scale = (0.01 * r0 / t_span).clamp(1e-6, 0.01);
+            let mut ring_points_2d = Vec::with_capacity(face.rings.len());
+            let mut positions = Vec::new();
+            let mut anchor_theta: Option<f64> = None;
+            for wire in &face.rings {
+                let mut ring = Vec::new();
+                let mut prev_theta: Option<f64> = None;
+                for &edge in wire {
+                    let points = samples.directed(edge)?;
+                    let count = points.len();
+                    for point in points.take(count - 1) {
+                        let t = (point - origin).dot(axis);
+                        let radial = point - (origin + axis * t);
+                        let raw = radial.dot(ref_y).atan2(radial.dot(ref_x));
+                        let theta = match prev_theta {
+                            Some(prev) => prev + wrap_angle(raw - prev),
+                            None => match anchor_theta {
+                                Some(anchor) => anchor + wrap_angle(raw - anchor),
+                                None => raw,
+                            },
+                        };
+                        if anchor_theta.is_none() {
+                            anchor_theta = Some(theta);
+                        }
+                        prev_theta = Some(theta);
+                        positions.push(point);
+                        ring.push(Point2::new(r0 * theta, t * t_scale));
+                    }
+                }
+                ring_points_2d.push(ring);
+            }
+            triangulate_2d(ring_points_2d, positions, face.forward == outward)
+        }
+    }
+}
+
+fn triangulate_2d(
+    ring_points_2d: Vec<Vec<Point2<f64>>>,
+    positions: Vec<Point3>,
+    forward: bool,
+) -> std::result::Result<FaceMesh, CapError> {
+    let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
+    let mut rings = Vec::with_capacity(ring_points_2d.len());
+    let mut next_index = 0usize;
+    for pts in ring_points_2d {
+        let mut ring = Vec::with_capacity(pts.len());
+        for p2 in pts {
+            let point = positions[next_index];
+            let handle = cdt
+                .insert(p2)
+                .map_err(|err| format!("invalid vertex {point:?}: {err:?}"))?;
+            if handle.index() != next_index {
+                return Err(CapError::Constraint(format!(
+                    "boundary touches or repeats vertex {point:?}"
+                )));
+            }
+            next_index += 1;
+            ring.push(handle);
         }
         if ring.len() < 3 {
             return Err("fewer than three boundary vertices".to_owned().into());
@@ -433,7 +603,7 @@ fn cap(face: &Face, samples: &EdgeSamples) -> std::result::Result<FaceMesh, CapE
         .filter(|face| material[face.index()] == Some(true))
         .map(|triangle| {
             let [a, b, c] = triangle.vertices().map(|v| v.index());
-            if face.forward { [a, b, c] } else { [a, c, b] }
+            if forward { [a, b, c] } else { [a, c, b] }
         })
         .collect();
     Ok(FaceMesh {
@@ -445,7 +615,7 @@ fn cap(face: &Face, samples: &EdgeSamples) -> std::result::Result<FaceMesh, CapE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layered::brep::{Circle, Edge, Vector3};
+    use crate::layered::brep::{Edge, EdgeCurve, Vector3};
 
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
@@ -461,11 +631,13 @@ mod tests {
                 .extend([Point3::new(1., 0., z), Point3::new(0., 1., z)]);
             topology.edges.push(Edge {
                 vertices: [first, first + 1],
-                circle: Some(Circle {
+                curve: EdgeCurve::Circle {
                     center: Point3::new(0., 0., z),
+                    normal: Vector3::unit_z(),
+                    ref_x: Vector3::unit_x(),
                     radius: 1.,
                     sweep: std::f64::consts::FRAC_PI_2,
-                }),
+                },
             });
         }
         let edge = |index| EdgeUse {
@@ -474,12 +646,7 @@ mod tests {
         };
         let face = Face {
             rings: vec![],
-            support: Support::Round {
-                center: [0., 0.],
-                lower: [0., 1.],
-                upper: [2., 1.],
-                outward: true,
-            },
+            support: Support::vertical_round([0., 0.], [0., 1.], [2., 1.], true),
             forward: true,
             strips: (0..3)
                 .map(|i| Strip {
@@ -513,8 +680,11 @@ mod tests {
             [[0, 1], [1, 2], [2, 3]]
         );
 
-        let arc = topology.edges[2].circle.as_mut().unwrap();
-        arc.sweep = arc.sweep.next_down();
+        if let EdgeCurve::Circle { sweep, .. } = &mut topology.edges[2].curve {
+            *sweep = sweep.next_down();
+        } else {
+            panic!("expected circle curve");
+        }
         // Same XY endpoints and radius still cannot establish the same trim.
         assert_eq!(
             ranges(&render_strips(&topology, &face, &capped)),
@@ -535,7 +705,7 @@ mod tests {
             edges: [[0, 1], [2, 3], [4, 5]]
                 .map(|vertices| Edge {
                     vertices,
-                    circle: None,
+                    curve: EdgeCurve::Line,
                 })
                 .into(),
         };

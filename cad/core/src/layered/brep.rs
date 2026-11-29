@@ -1,5 +1,8 @@
 //! Exact boundary of generated layer solids. Edge indices belong to one region.
 
+use cgmath::InnerSpace;
+use std::f64::consts::{PI, TAU};
+
 pub(crate) type Point3 = cgmath::Point3<f64>;
 pub(crate) type Vector3 = cgmath::Vector3<f64>;
 
@@ -15,16 +18,30 @@ pub(crate) struct Topology {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Circle {
-    pub center: Point3,
-    pub radius: f64,
-    pub sweep: f64,
+pub(crate) enum EdgeCurve {
+    Line,
+    Circle {
+        center: Point3,
+        normal: Vector3,
+        ref_x: Vector3,
+        radius: f64,
+        sweep: f64,
+    },
+    Ellipse {
+        center: Point3,
+        normal: Vector3,
+        major_axis: Vector3,
+        major_radius: f64,
+        minor_radius: f64,
+        start_angle: f64,
+        sweep: f64,
+    },
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Edge {
     pub vertices: [usize; 2],
-    pub circle: Option<Circle>,
+    pub curve: EdgeCurve,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,11 +81,31 @@ pub(crate) enum Support {
         v: Vector3,
     },
     Round {
-        center: [f64; 2],
-        lower: [f64; 2], // elevation, radius
+        origin: Point3,
+        axis: Vector3,
+        ref_x: Vector3,
+        lower: [f64; 2], // axial coord, radius
         upper: [f64; 2],
         outward: bool,
     },
+}
+
+impl Support {
+    pub(crate) fn vertical_round(
+        center: [f64; 2],
+        lower: [f64; 2],
+        upper: [f64; 2],
+        outward: bool,
+    ) -> Self {
+        Self::Round {
+            origin: Point3::new(center[0], center[1], 0.),
+            axis: Vector3::unit_z(),
+            ref_x: Vector3::unit_x(),
+            lower,
+            upper,
+            outward,
+        }
+    }
 }
 
 pub(crate) struct Face {
@@ -179,22 +216,192 @@ impl Region {
     }
 }
 
+fn wrap_angle(angle: f64) -> f64 {
+    let wrapped = angle.rem_euclid(TAU);
+    if wrapped > PI { wrapped - TAU } else { wrapped }
+}
+
+/// Computes the exact signed volume of a closed oriented shell using the 3D
+/// divergence theorem over planar and cylindrical/conical face boundary loops.
+pub(crate) fn shell_signed_volume(topology: &Topology, faces: &[Face]) -> Result<f64> {
+    let p0 = faces
+        .iter()
+        .flat_map(|face| face.rings.iter().flatten())
+        .map(|edge| topology.vertices[edge.vertices(topology)[0]])
+        .next()
+        .ok_or("empty exact shell")?;
+
+    let mut volume3 = 0.0_f64;
+    for face in faces {
+        match face.support {
+            Support::Plane { origin, u, v } => {
+                let w = u.cross(v);
+                let w_len = w.magnitude();
+                if !w_len.is_finite() || w_len <= 1e-12 {
+                    return Err("degenerate planar support".into());
+                }
+                let n_sup = w / w_len;
+                let orientation = if face.forward { 1. } else { -1. };
+                let height = (origin - p0).dot(n_sup) * orientation;
+                let mut area2 = 0.0_f64;
+                for ring in &face.rings {
+                    let start = ring.first().ok_or("empty exact cap wire")?;
+                    let reference = topology.vertices[start.vertices(topology)[0]];
+                    for edge in ring {
+                        let [a, b] = edge.vertices(topology).map(|i| topology.vertices[i]);
+                        let segment = match topology.edges[edge.index].curve {
+                            EdgeCurve::Line => 0.,
+                            EdgeCurve::Circle {
+                                normal,
+                                radius,
+                                sweep,
+                                ..
+                            } => {
+                                let s = if edge.forward { sweep } else { -sweep };
+                                let sign = if normal.dot(n_sup) >= 0. { 1. } else { -1. };
+                                sign * radius * radius * (s - s.sin())
+                            }
+                            EdgeCurve::Ellipse {
+                                normal,
+                                major_radius,
+                                minor_radius,
+                                sweep,
+                                ..
+                            } => {
+                                let s = if edge.forward { sweep } else { -sweep };
+                                let sign = if normal.dot(n_sup) >= 0. { 1. } else { -1. };
+                                sign * major_radius * minor_radius * (s - s.sin())
+                            }
+                        };
+                        area2 += (a - reference).cross(b - reference).dot(n_sup) + segment;
+                    }
+                }
+                volume3 += height * area2 * 0.5;
+            }
+            Support::Round {
+                origin,
+                axis,
+                ref_x,
+                lower: [t0, r0],
+                upper: [t1, r1],
+                ..
+            } => {
+                if ![t0, t1, r0, r1].into_iter().all(f64::is_finite)
+                    || t1 <= t0
+                    || r0 <= 0.
+                    || r1 <= 0.
+                {
+                    return Err("invalid cylindrical or conical support dimensions".into());
+                }
+                let ref_y = axis.cross(ref_x);
+                let d0 = origin - p0;
+                let dx = d0.dot(ref_x);
+                let dy = d0.dot(ref_y);
+                let da = d0.dot(axis);
+                let k = (r1 - r0) / (t1 - t0);
+
+                for ring in &face.rings {
+                    for edge in ring {
+                        let eff = edge.forward == face.forward;
+                        let [va, vb] = {
+                            let [a, b] = topology.edges[edge.index].vertices;
+                            if eff { [a, b] } else { [b, a] }
+                        };
+                        let pa = topology.vertices[va];
+                        let pb = topology.vertices[vb];
+                        match topology.edges[edge.index].curve {
+                            EdgeCurve::Line => {}
+                            EdgeCurve::Circle { normal, sweep, .. } => {
+                                let t = (pa - origin).dot(axis);
+                                let u = t - t0;
+                                let r = r0 + k * u;
+                                let s = if eff { sweep } else { -sweep };
+                                let sign = if normal.dot(axis) >= 0. { 1. } else { -1. };
+                                let d_theta = s * sign;
+                                let ra = pa - (origin + axis * t);
+                                let theta0 = ra.dot(ref_y).atan2(ra.dot(ref_x));
+                                let theta1 = theta0 + d_theta;
+                                let c0 = u * (r0 * r0 + r0 * r + r * r) / 3.
+                                    - k * (r0 * (da + t0) * u
+                                        + 0.5 * (r0 + k * (da + t0)) * u * u
+                                        + (k * u * u * u) / 3.);
+                                let c1 = 0.5 * u * (r0 + r);
+                                volume3 -= c0 * d_theta
+                                    + c1 * (dx * (theta1.sin() - theta0.sin())
+                                        - dy * (theta1.cos() - theta0.cos()));
+                            }
+                            EdgeCurve::Ellipse {
+                                center,
+                                normal,
+                                major_axis,
+                                major_radius,
+                                minor_radius,
+                                start_angle,
+                                sweep,
+                            } => {
+                                if r0 != r1 {
+                                    return Err("elliptical trim on conical support".into());
+                                }
+                                let na = normal.dot(axis);
+                                if na.abs() <= 1e-12 {
+                                    return Err("degenerate ellipse on round support".into());
+                                }
+                                let a_coeff = normal.dot(center - origin) / na - t0;
+                                let b_coeff = -r0 * normal.dot(ref_x) / na;
+                                let c_coeff = -r0 * normal.dot(ref_y) / na;
+
+                                let angle_at = |p: Point3| {
+                                    let t = (p - origin).dot(axis);
+                                    let r = p - (origin + axis * t);
+                                    r.dot(ref_y).atan2(r.dot(ref_x))
+                                };
+                                let theta0 = angle_at(pa);
+                                let theta1_raw = angle_at(pb);
+                                let minor_axis = normal.cross(major_axis);
+                                let s_mid = start_angle + 0.5 * sweep;
+                                let p_mid = center
+                                    + (major_radius * s_mid.cos()) * major_axis
+                                    + (minor_radius * s_mid.sin()) * minor_axis;
+                                let theta_mid = angle_at(p_mid);
+                                let d1 = wrap_angle(theta_mid - theta0);
+                                let d2 = wrap_angle(theta1_raw - theta_mid);
+                                let theta1 = theta0 + d1 + d2;
+
+                                let c_const =
+                                    r0 * r0 * a_coeff + 0.5 * r0 * (b_coeff * dx + c_coeff * dy);
+                                let c_cos = r0 * r0 * b_coeff + r0 * a_coeff * dx;
+                                let c_sin = r0 * r0 * c_coeff + r0 * a_coeff * dy;
+                                let c_cos2 = 0.5 * r0 * (b_coeff * dx - c_coeff * dy);
+                                let c_sin2 = 0.5 * r0 * (b_coeff * dy + c_coeff * dx);
+                                let antideriv = |th: f64| {
+                                    c_const * th + c_cos * th.sin() - c_sin * th.cos()
+                                        + 0.5 * c_cos2 * (2. * th).sin()
+                                        - 0.5 * c_sin2 * (2. * th).cos()
+                                };
+                                volume3 -= antideriv(theta1) - antideriv(theta0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(volume3 / 3.)
+}
+
 fn check_shell(topology: &Topology, faces: &[Face]) -> Result<()> {
     let mut links: Vec<Vec<(usize, usize)>> = vec![Vec::new(); topology.vertices.len()];
-    let mut top = f64::NEG_INFINITY;
     for ring in faces.iter().flat_map(|face| &face.rings) {
         for (edge, next) in ring.iter().zip(ring.iter().cycle().skip(1)) {
             let vertex = edge.vertices(topology)[1];
-            top = top.max(topology.vertices[vertex].z);
             links[vertex].push((edge.index, next.index));
         }
     }
-    if !faces.iter().any(|face| {
-        matches!(face.support, Support::Plane { origin, u, v }
-            if origin.z == top && u.z == 0. && v.z == 0. && face.forward)
-    }) {
+
+    let volume = shell_signed_volume(topology, faces)?;
+    if !volume.is_finite() || volume <= 0. {
         return Err(format!(
-            "disconnected sealed void shell has unsupported ownership at z={top}"
+            "disconnected sealed void shell has nonpositive volume {volume}"
         ));
     }
 
