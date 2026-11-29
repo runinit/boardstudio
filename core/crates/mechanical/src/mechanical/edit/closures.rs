@@ -1,7 +1,8 @@
 //! Settings staging, closure-mount initialization and generated closure projection.
 
 use super::super::change::{
-    MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalTarget,
+    MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalMountCollection,
+    MechanicalTarget,
 };
 use super::super::features;
 use super::super::inputs::{effective_document_with_contours, effective_inputs_inner};
@@ -37,8 +38,33 @@ pub(super) fn apply_settings(
         }
     );
     let inputs = effective_inputs_inner(doc, board_contours, &edit.target, configure_battery)?;
+    let automatic = inputs.automatic;
     let mut configuration = inputs.configuration;
     let before = configuration.clone();
+    if automatic
+        && matches!(
+            change,
+            MechanicalChange::AddMount {
+                collection: MechanicalMountCollection::Suspension,
+                ..
+            } | MechanicalChange::SetMountDimension {
+                collection: MechanicalMountCollection::Suspension,
+                ..
+            } | MechanicalChange::SetMountPosition {
+                collection: MechanicalMountCollection::Suspension,
+                ..
+            } | MechanicalChange::SetMountKind {
+                collection: MechanicalMountCollection::Suspension,
+                ..
+            } | MechanicalChange::RemoveMount {
+                collection: MechanicalMountCollection::Suspension,
+                ..
+            }
+        )
+    {
+        configuration.mounts =
+            auto_suspension_mounts(doc, board_contours, &edit.target, &configuration)?;
+    }
     let mut changed = Vec::new();
     let identity_floor =
         reserved_identity_floor(doc, &edit.target).merged(identities.floors(&edit.target));
@@ -80,6 +106,22 @@ pub(super) fn apply_settings(
             initialize_target_closures(doc, board_contours, &edit.target, &mut changed)?;
         configuration.closure_mounts = Some(suggested);
     }
+    if automatic
+        && configuration.mounts.is_empty()
+        && !matches!(
+            change,
+            MechanicalChange::SetMountCollection {
+                collection: MechanicalMountCollection::Suspension,
+                ..
+            } | MechanicalChange::RemoveMount {
+                collection: MechanicalMountCollection::Suspension,
+                ..
+            }
+        )
+    {
+        configuration.mounts =
+            auto_suspension_mounts(doc, board_contours, &edit.target, &configuration)?;
+    }
     // Route each changed value to the ownership that owns it: the pair's single
     // authored value for linked features, the pair or shared source for shared
     // construction, and the member's own configuration for everything local.
@@ -94,6 +136,28 @@ pub(super) fn apply_settings(
     }
     dedup_changed(&mut changed);
     Ok(changed)
+}
+
+fn auto_suspension_mounts(
+    doc: &ProjectDoc,
+    board_contours: &[BoardContours],
+    target: &MechanicalTarget,
+    configuration: &MechanicalConfiguration,
+) -> Result<Vec<Mount>, String> {
+    if !configuration.mounts.is_empty()
+        || !matches!(
+            configuration.mount,
+            MechanicalMount::Tray | MechanicalMount::Rigid
+        )
+        || super::super::construction::uses_sheet_bottom(configuration)
+        || configuration.integrated_plate_frame
+    {
+        return Ok(Vec::new());
+    }
+    let (mut effective, contours) = effective_document_with_contours(doc, target, board_contours)?;
+    effective.mechanical = Some(configuration.clone());
+    effective.mechanical_auto = true;
+    Ok(crate::mechanical::resolve(&effective, &contours).suggested_suspension_mounts)
 }
 
 /// Validates a supplied normalized mounting-hole definition.

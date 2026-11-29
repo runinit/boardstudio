@@ -1098,3 +1098,56 @@ fn initializes_pcb_holes_for_automatic_closure_and_suspension_bosses() {
     let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
     assert!(!resolve(&effective, &contours).closure_holes_blocking_fabrication());
 }
+
+#[test]
+fn ordinary_first_edit_on_auto_tray_preserves_suggested_suspension_mounts() {
+    use crate::mechanical::{inputs::effective_document, resolve};
+    let mut doc = document_with_outline();
+    doc.mechanical = None;
+    doc.parts.push(part_at("key", "mx", 0., 0.));
+    doc.boards[0].part_ids.push("key".into());
+    doc.definitions
+        .push(generator_definition("mx", "ceoloide/switch_mx", json!({})));
+    let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
+    let automatic = resolve(&effective, &contours);
+    assert!(!automatic.suggested_suspension_mounts.is_empty());
+
+    apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: board_target(),
+            mounting_hole: None,
+            change: MechanicalChange::SetDimension {
+                field: MechanicalDimension::WallThickness,
+                value: 3.0,
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        stored(&doc).mounts.len(),
+        automatic.suggested_suspension_mounts.len()
+    );
+    let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
+    let edited = resolve(&effective, &contours);
+    assert!(edited.closure_holes_blocking_fabrication());
+    let bottom = edited
+        .case
+        .bodies
+        .iter()
+        .find(|body| body.body.id == "bottom")
+        .unwrap();
+    for expected in &stored(&doc).mounts {
+        assert!(
+            bottom
+                .body
+                .mounts
+                .iter()
+                .flatten()
+                .any(|m| m.at == expected.at),
+            "missing tray standoff after ordinary first edit: {:?}",
+            bottom.body.mounts
+        );
+    }
+}

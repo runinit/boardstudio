@@ -72,6 +72,21 @@ impl KeepoutMap {
         }
     }
 
+    pub(super) fn add_with_z(
+        &mut self,
+        owner: &str,
+        kind: KeepoutKind,
+        band: Band,
+        points: Vec<Vec2>,
+        z: (f64, f64),
+    ) {
+        let previous = self.entries.len();
+        self.add(owner, kind, band, points);
+        if let Some(entry) = self.entries.get_mut(previous) {
+            entry.z = Some(z);
+        }
+    }
+
     pub(super) fn add_volume(
         &mut self,
         owner: &str,
@@ -89,11 +104,7 @@ impl KeepoutMap {
         } else {
             Band::FullStack
         };
-        let previous = self.entries.len();
-        self.add(owner, kind, band, volume.points.clone());
-        if let Some(entry) = self.entries.get_mut(previous) {
-            entry.z = Some((volume.z, top));
-        }
+        self.add_with_z(owner, kind, band, volume.points.clone(), (volume.z, top));
     }
 
     pub(super) fn add_mount(&mut self, mount: &Mount) {
@@ -213,9 +224,6 @@ pub(super) fn add_part(
     if super::ports::is_controller(definition) {
         map.controllers.push(part.pose.at);
     }
-    let mut add = |kind, band, points: &[Vec2]| {
-        map.add(&part.id, kind, band, transform_part_points(part, points));
-    };
     if is_switch_position(part, definition) {
         let family = effective_family(config, part, definition);
         let choc = matches!(
@@ -223,11 +231,27 @@ pub(super) fn add_part(
             Some(MechanicalSwitchFamily::ChocV1 | MechanicalSwitchFamily::ChocV2)
         );
         let size = if choc { 15.0 } else { 15.6 };
-        add(
+        let (housing_band, housing_z) = if part.side == Side::Front {
+            (Band::Plate, (0.0, config.plate_to_pcb + 6.0))
+        } else {
+            (
+                Band::PcbBottom,
+                (
+                    -config.pcb_thickness - config.plate_to_pcb - 6.0,
+                    -config.pcb_thickness,
+                ),
+            )
+        };
+        map.add_with_z(
+            &part.id,
             KeepoutKind::SwitchHousing,
-            Band::Plate,
-            &centered_rect(Vec2 { x: size, y: size }),
+            housing_band,
+            transform_part_points(part, &centered_rect(Vec2 { x: size, y: size })),
+            housing_z,
         );
+        let mut add = |kind, band, points: &[Vec2]| {
+            map.add(&part.id, kind, band, transform_part_points(part, points));
+        };
         if let Some(size) = part.keycap.or(definition.keycap) {
             add(
                 KeepoutKind::KeycapEnvelope,
@@ -236,6 +260,11 @@ pub(super) fn add_part(
             );
         }
         let mx = family == Some(MechanicalSwitchFamily::Mx);
+        let underside = if part.side == Side::Front {
+            Band::PcbBottom
+        } else {
+            Band::PcbTop
+        };
         if (choc || mx)
             && definition.generator.is_some()
             && part.generator_flag(definition, "hotswap", true)
@@ -259,11 +288,7 @@ pub(super) fn add_part(
             };
             add(
                 KeepoutKind::HotswapSocket,
-                if part.side == Side::Front {
-                    Band::PcbBottom
-                } else {
-                    Band::PcbTop
-                },
+                underside,
                 &rect_corners(Vec2 { x: left, y: 0.25 }, Vec2 { x: right, y: tip }),
             );
             if part.generator_flag(definition, "reversible", false) {
@@ -288,8 +313,19 @@ pub(super) fn add_part(
                     ),
                 );
             }
+        } else {
+            // Soldered switches expose through-hole pins and center bosses on the
+            // opposite PCB face, so battery routing must clear their pin span.
+            add(
+                KeepoutKind::ComponentBody,
+                underside,
+                &centered_rect(Vec2 { x: 11.0, y: 11.0 }),
+            );
         }
     } else {
+        let mut add = |kind, band, points: &[Vec2]| {
+            map.add(&part.id, kind, band, transform_part_points(part, points));
+        };
         let courtyard = definition.effective_courtyard(part.keycap);
         let kind = if definition
             .kicad_source

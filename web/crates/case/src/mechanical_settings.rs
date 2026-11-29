@@ -157,6 +157,7 @@ pub(crate) struct MechanicalSceneData {
     pub(crate) fit_parts_resolved: bool,
     pub(crate) hardware_mounts: Rc<[MechanicalMountChoice]>,
     pub(crate) suggested_mounts: Rc<[Mount]>,
+    pub(crate) suggested_suspension_mounts: Rc<[Mount]>,
     pub(crate) findings: Rc<[Finding]>,
 }
 
@@ -531,6 +532,11 @@ pub fn use_mechanical_settings(
         .map(|assembly| assembly.suggested_mounts.clone())
         .unwrap_or_default()
         .into();
+    let suggested_suspension: Rc<[Mount]> = current_assembly
+        .as_ref()
+        .map(|assembly| assembly.suggested_suspension_mounts.clone())
+        .unwrap_or_default()
+        .into();
     let commit: ScopedCommit = use_scoped_commit(runtime.clone());
     // Stable across renders: `commit`, `hole` and `feedback` are hook-owned
     // handles, and the body re-reads live runtime state per request.
@@ -679,6 +685,7 @@ pub fn use_mechanical_settings(
             fit_parts_resolved: current_assembly.is_some(),
             hardware_mounts: rows.hardware_mounts.into(),
             suggested_mounts: suggested,
+            suggested_suspension_mounts: suggested_suspension,
             findings: current_assembly
                 .as_ref()
                 .map(|assembly| assembly.diagnostics.clone())
@@ -1030,7 +1037,13 @@ fn MechanicalSettingsBody(
     });
     if basics_only {
         if source.mechanical_state == MechanicalState::LegacyCase {
-            return rsx! { Callout { "This board uses saved authored case bodies." } };
+            return rsx! {
+                div { class: "grid gap-3",
+                    Callout { "This board uses saved authored case bodies." }
+                    Button { variant: ButtonVariant::Secondary, disabled: !status.editable,
+                        onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
+                }
+            };
         }
         if source.mechanical_state == MechanicalState::Disabled {
             return rsx! {
@@ -1099,7 +1112,10 @@ fn MechanicalSettingsBody(
                     StackupPreview { configuration: preview }
                     p { class: "od-hint", "Suggested stack from this board and its switch profiles. Configure to save these settings." }
                 }
-                if source.mechanical_state == MechanicalState::Disabled {
+                if source.mechanical_state == MechanicalState::LegacyCase {
+                    Callout { "This board uses saved authored case bodies." }
+                    Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
+                } else if source.mechanical_state == MechanicalState::Disabled {
                     Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
                 } else {
                     Callout { "Place a component or add a board outline to build the case." }
@@ -1351,7 +1367,20 @@ fn MechanicalSettingsBody(
                     }
                 }
                 if config.mount != MechanicalMount::Gasket {
-                    MountSection { collection: MechanicalMountCollection::Suspension, label: "Suspension mounts", mounts: config.mounts.clone(), allow_add: true, editable, send }
+                    MountSection {
+                        collection: MechanicalMountCollection::Suspension,
+                        label: "Suspension mounts",
+                        mounts: if config.mounts.is_empty()
+                            && source.mechanical_state == MechanicalState::Auto
+                        {
+                            scene.suggested_suspension_mounts.to_vec()
+                        } else {
+                            config.mounts.clone()
+                        },
+                        allow_add: true,
+                        editable,
+                        send,
+                    }
                 }
                 if closure_init_available {
                     Button { variant: ButtonVariant::Secondary, disabled: !editable || !source.hole_loaded,

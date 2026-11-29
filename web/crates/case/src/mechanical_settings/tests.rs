@@ -339,4 +339,63 @@ mod render_tests {
         assert!(mount_settings(HardwareTransport::Wired, false).0);
         assert!(!mount_settings(HardwareTransport::Wired, true).0);
     }
+
+    #[test]
+    fn legacy_case_renders_opt_in_control_and_enables_parametric_stack() {
+        use boardstudio_application::{Scope, SnapshotToken};
+
+        let document = TestDoc::new("legacy-case")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .with(|doc| {
+                doc.case_bodies.push(
+                    serde_json::from_value(serde_json::json!({
+                        "id": "plate", "name": "Plate", "boardId": "board",
+                        "kind": "plate", "thickness": 2.0, "clearance": 0.0
+                    }))
+                    .unwrap(),
+                );
+            })
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(document).unwrap();
+        for basics_only in [true, false] {
+            let ready = Rc::new(Cell::new(None::<bool>));
+            let mut dom = VirtualDom::new(settings_host);
+            dom.provide_root_context(runtime.clone());
+            dom.provide_root_context(ready);
+            dom.provide_root_context(basics_only);
+            dom.rebuild_to_vec();
+            let rendered = |text| contains_rendered_text(&dom, dom.base_scope().root_node(), text);
+            assert!(
+                rendered("This board uses saved authored case bodies."),
+                "missing legacy callout (basics_only={basics_only})"
+            );
+            assert!(
+                rendered("Configure mechanical stack"),
+                "missing opt-in button (basics_only={basics_only})"
+            );
+        }
+
+        let hole = boardstudio_web_runtime::test_support::block_on(
+            crate::parts::load_mounting_hole_definition(),
+        )
+        .unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        let scope: Scope = runtime.scope().unwrap();
+        let token: SnapshotToken = accepted.token;
+        let request = MechanicalSettingsRequest {
+            identity: ScopedOwner::new(scope, token, accepted.document.revision),
+            request_id: 1,
+            field_id: "Enable".into(),
+            edit: MechanicalSettingsEdit::Change(MechanicalSettingsPatch::Enable),
+        };
+        let committed = runtime
+            .commit(
+                "mechanical-settings",
+                plan_patch(&request, Some(hole), &accepted).unwrap(),
+            )
+            .unwrap();
+        assert!(committed.document.mechanical.is_some());
+    }
 }

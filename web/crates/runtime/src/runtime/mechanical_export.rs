@@ -548,10 +548,28 @@ fn reject_unsaved_pcb_holes(
     scope: &Scope,
     draft: bool,
 ) -> Result<(), String> {
-    if !draft
-        && resolved_mechanical_cached(snapshot, scope)
-            .is_ok_and(|(assembly, _)| assembly.closure_holes_blocking_fabrication())
+    if draft {
+        return Ok(());
+    }
+    if resolved_mechanical_cached(snapshot, scope)
+        .is_ok_and(|(assembly, _)| assembly.closure_holes_blocking_fabrication())
     {
+        return Err(SAVE_PCB_HOLES_MESSAGE.into());
+    }
+    let shared_instance_blocked = snapshot
+        .document
+        .hardware
+        .as_ref()
+        .into_iter()
+        .flat_map(|hardware| hardware.instances.iter())
+        .filter(|instance| instance.board_id == scope.board_id)
+        .any(|instance| {
+            let mut instance_scope = scope.clone();
+            instance_scope.instance_id = Some(instance.id.clone());
+            resolved_mechanical_cached(snapshot, &instance_scope)
+                .is_ok_and(|(assembly, _)| assembly.closure_holes_blocking_fabrication())
+        });
+    if shared_instance_blocked {
         return Err(SAVE_PCB_HOLES_MESSAGE.into());
     }
     Ok(())

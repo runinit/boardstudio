@@ -1000,6 +1000,15 @@ fn unrelated_edits_leave_wireless_battery_placement_derived() {
     use crate::mechanical::{MechanicalChange, MechanicalEdit, edit};
     use boardstudio_model::mechanical::change::MechanicalDimension;
     let mut doc = bare_switch_board(Some("ceoloide/switch_mx"), 4);
+    // Keep an unobstructed center underside zone across all soldered switches.
+    doc.parts.retain(|part| {
+        !matches!(
+            part.id.as_str(),
+            "key-1-1" | "key-1-2" | "key-2-1" | "key-2-2"
+        )
+    });
+    let remaining: Vec<String> = doc.parts.iter().map(|part| part.id.clone()).collect();
+    doc.boards[0].part_ids = remaining;
     for part in &mut doc.parts {
         part.generator_parameters = Some(std::collections::BTreeMap::from([(
             "hotswap".into(),

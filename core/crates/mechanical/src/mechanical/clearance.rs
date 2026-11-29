@@ -27,9 +27,10 @@ fn boss_clearance(mount: &Mount, clearance: f64) -> f64 {
 }
 
 fn pcb_mounts(configuration: &MechanicalConfiguration) -> impl Iterator<Item = (&Mount, bool)> {
-    let suspension = configuration.mounts.iter().filter(|mount| {
-        mount.kind == MountKind::Boss && configuration.mount != MechanicalMount::Gasket
-    });
+    let suspension = configuration
+        .mounts
+        .iter()
+        .filter(|_| configuration.mount != MechanicalMount::Gasket);
     configuration
         .closure_mounts
         .iter()
@@ -41,8 +42,12 @@ fn pcb_mounts(configuration: &MechanicalConfiguration) -> impl Iterator<Item = (
 fn drill_diameter(mount: &Mount, configuration: &MechanicalConfiguration, suspension: bool) -> f64 {
     // Tray standoffs seat against the PCB underside. Only the fastener passes
     // through the PCB there. Closure and rigid support bosses pass through.
-    if mount.kind == MountKind::Boss
-        && !(suspension && configuration.mount == MechanicalMount::Tray)
+    if suspension && configuration.mount == MechanicalMount::Tray {
+        mount.hole_diameter
+    } else if mount.kind == MountKind::Boss
+        || (suspension
+            && configuration.mount == MechanicalMount::Rigid
+            && mount.boss_diameter.is_some())
     {
         boss_clearance(mount, configuration.clearance)
     } else {
@@ -110,7 +115,7 @@ pub(super) fn unsaved_pcb_holes(
     let missing = pcb_mounts(configuration).any(|(mount, suspension)| {
         let envelope = boss_clearance(mount, configuration.clearance);
         let drill = drill_diameter(mount, configuration, suspension);
-        mount.kind == MountKind::Boss
+        (mount.kind == MountKind::Boss || suspension)
             && overlaps_pcb(mount.at, envelope, contours)
             && !has_pcb_hole(document, board, mount.at, drill, false)
     });
@@ -195,7 +200,7 @@ pub(super) fn project_with_contours(
                     }
                 }
             }
-            if mount.kind == MountKind::Boss
+            if (mount.kind == MountKind::Boss || suspension)
                 && document
                     .boards
                     .iter()
@@ -830,5 +835,96 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(generated.len(), 1);
         assert_eq!(generated[0].id, "case-closure/board/0.00000/0.00000");
+    }
+
+    #[test]
+    fn suspension_hole_mounts_project_pcb_holes_for_tray_and_rigid() {
+        let mut document = ProjectDoc::empty("doc", "Doc");
+        document.outline.push(OutlineFeature::Rect {
+            anchor_part_id: None,
+            id: "outline".into(),
+            center: Vec2 { x: 10.0, y: 10.0 },
+            size: Vec2 { x: 20.0, y: 20.0 },
+            radius: 0.0,
+            rotation: None,
+            operation: Operation::Add,
+        });
+        document.boards.push(board("board", vec![], 1.6));
+        document.boards[0].outline_ids = vec!["outline".into()];
+        let mut tray = configuration("board", vec![], 0.2);
+        tray.mount = MechanicalMount::Tray;
+        tray.closure_mounts = Some(vec![]);
+        tray.mounts = vec![mount(
+            Vec2 { x: 2.0, y: 3.0 },
+            MountKind::Hole,
+            2.2,
+            Some(4.8),
+        )];
+        document.mechanical = Some(tray);
+        let contours = [Contour {
+            hole: false,
+            points: vec![
+                Vec2 { x: 0.0, y: 0.0 },
+                Vec2 { x: 20.0, y: 0.0 },
+                Vec2 { x: 20.0, y: 20.0 },
+                Vec2 { x: 0.0, y: 20.0 },
+            ],
+        }];
+        assert!(
+            unsaved_pcb_holes(&document, document.mechanical.as_ref().unwrap(), &contours)
+                .is_some()
+        );
+        let projected_tray =
+            project_closure_clearance(&document, &mounting_hole_template()).unwrap();
+        let tray_part = projected_tray
+            .parts
+            .iter()
+            .find(|part| part.id.starts_with(PART_PREFIX))
+            .unwrap();
+        assert_eq!(
+            projected_tray
+                .definitions
+                .iter()
+                .find(|def| def.id == tray_part.definition_id)
+                .unwrap()
+                .pads[0]
+                .drill,
+            Some(2.2)
+        );
+        assert!(
+            unsaved_pcb_holes(
+                &projected_tray,
+                projected_tray.mechanical.as_ref().unwrap(),
+                &contours
+            )
+            .is_none()
+        );
+
+        let mut rigid = configuration("board", vec![], 0.2);
+        rigid.closure_mounts = Some(vec![]);
+        rigid.mounts = vec![mount(
+            Vec2 { x: 4.0, y: 5.0 },
+            MountKind::Hole,
+            2.2,
+            Some(4.8),
+        )];
+        document.mechanical = Some(rigid);
+        let projected_rigid =
+            project_closure_clearance(&document, &mounting_hole_template()).unwrap();
+        let rigid_part = projected_rigid
+            .parts
+            .iter()
+            .find(|part| part.id.starts_with(PART_PREFIX))
+            .unwrap();
+        assert_eq!(
+            projected_rigid
+                .definitions
+                .iter()
+                .find(|def| def.id == rigid_part.definition_id)
+                .unwrap()
+                .pads[0]
+                .drill,
+            Some(5.2)
+        );
     }
 }

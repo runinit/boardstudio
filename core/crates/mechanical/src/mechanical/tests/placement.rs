@@ -538,13 +538,38 @@ fn internal_default_hardware_follows_the_retainer_process() {
 #[test]
 fn automatic_battery_uses_free_underside_between_dense_switches() {
     let pcb = [rectangle(0., 0., 92., 92.)];
+    // Full 4x4 soldered switch grid leaves no underside zone free of switch pins.
+    let mut dense_solder = Vec::new();
+    for row in 0..4 {
+        for column in 0..4 {
+            dense_solder.push(part_at(
+                &format!("key-{row}-{column}"),
+                "mx",
+                17. + column as f64 * 19.05,
+                17. + row as f64 * 19.05,
+            ));
+        }
+    }
+    let solder_switch = generator_definition("mx", "ceoloide/switch_mx", json!({"hotswap": false}));
+    let mut full_doc = configured(dense_solder, vec![solder_switch]);
+    full_doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    let full_map = occupy(&full_doc);
+    assert!(
+        crate::mechanical::placement::battery(
+            full_doc.mechanical.as_ref().unwrap(),
+            &pcb,
+            &full_map
+        )
+        .is_none()
+    );
+
     for hotswap in [false, true] {
         let mut parts = Vec::new();
         for row in 0..4 {
             for column in 0..4 {
-                // The center two socket positions bound a clear 30 x 20 mm
-                // underside space, while their neighboring upper housings remain.
-                if hotswap && row == 2 && (1..=2).contains(&column) {
+                // The center two positions bound a clear underside space free of
+                // pins/sockets while their neighboring upper housings remain.
+                if row == 2 && (1..=2).contains(&column) {
                     continue;
                 }
                 parts.push(part_at(
@@ -578,4 +603,49 @@ fn automatic_battery_uses_free_underside_between_dense_switches() {
                 .all(|entry| { !overlaps(&entry.points, &envelope) })
         );
     }
+}
+
+#[test]
+fn side_switch_is_blocked_by_switch_housing_while_reverse_usb_passes_underneath() {
+    let pcb = [rectangle(0., 0., 80., 60.)];
+    let mut key = part_at("key", "mx", 52., 52.);
+    key.pose.rotation = 180.;
+    let mut parts = vec![
+        key,
+        part_at("pwr", "pwr", 40., 52.),
+        part_at("mcu", "mcu", 52., 40.),
+    ];
+    parts[1].side = Side::Front;
+    parts[2].side = Side::Front;
+    let switch = generator_definition("mx", "ceoloide/switch_mx", json!({}));
+    let pwr = generator_definition("pwr", "ceoloide/power_switch_smd_side", json!({}));
+    let mcu = generator_definition(
+        "mcu",
+        "ceoloide/mcu_nice_nano",
+        json!({"reverse_mount": true}),
+    );
+    let mut doc = configured(parts, vec![switch, pwr, mcu]);
+    let config = doc.mechanical.as_mut().unwrap();
+    config.bottom_foam_thickness = 0.0;
+    config.battery_height = 7.0;
+    let assembly = crate::mechanical::resolve(&doc, &pcb);
+    assert!(
+        !assembly
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "mechanical:port-skipped:mcu"),
+        "reverse-mounted PcbBottom port should clear front switch housing: {:?}",
+        assembly.diagnostics
+    );
+    assert_eq!(
+        bottom(&assembly)
+            .body
+            .openings
+            .as_deref()
+            .map(<[CaseOpening]>::len),
+        Some(1)
+    );
+    assert!(assembly.diagnostics.iter().any(|finding| {
+        finding.id == "mechanical:auto-port-skipped:pwr" && finding.severity == Severity::Warning
+    }));
 }
