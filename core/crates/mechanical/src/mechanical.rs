@@ -1224,8 +1224,15 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     let gasket = compilers::is_gasket_architecture(resolver.config);
     let sheet = construction::uses_sheet_bottom(resolver.config);
     let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
+    let pcb_carrier_gasket = matches!(
+        resolver.config.architecture,
+        Some(EnclosureArchitecture::Gasket {
+            carrier: GasketCarrier::Pcb,
+            ..
+        })
+    );
     if let Some(base) = base_board_contours
-        && (gasket || monolithic_tray)
+        && (pcb_carrier_gasket || monolithic_tray)
     {
         resolver.result.plate_contours = base.clone();
     }

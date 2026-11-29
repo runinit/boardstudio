@@ -737,4 +737,116 @@ mod demo_rebuild_tests {
             "Split 42 CaseAssemblyIR must prepare cleanly"
         );
     }
+
+    #[test]
+    fn split42_switches_cleanly_across_all_five_curated_presets() {
+        use boardstudio_model::model::{StackLayerKind, StackLayerSpec, TwoPieceSpec};
+        let presets: Vec<(&str, EnclosureArchitecture)> = vec![
+            (
+                "Floating-PCB Gasket",
+                EnclosureArchitecture::floating_pcb_gasket_default(),
+            ),
+            ("Recessed Tray", EnclosureArchitecture::Tray),
+            (
+                "Top Mount",
+                EnclosureArchitecture::TopMount {
+                    two_piece: TwoPieceSpec {
+                        parting_seam_z: Some(3.0),
+                        bezel_top_height: 8.0,
+                        bezel_margin: 1.0,
+                        lip: None,
+                        blocker: None,
+                    },
+                },
+            ),
+            (
+                "Plate-Tab Gasket",
+                EnclosureArchitecture::plate_tab_gasket_default(),
+            ),
+            (
+                "Sandwich (Framed)",
+                EnclosureArchitecture::Sandwich {
+                    layers: vec![
+                        StackLayerSpec {
+                            id: "bottom-plate".into(),
+                            name: "Bottom plate".into(),
+                            kind: StackLayerKind::ClosedPlate,
+                            thickness: 3.0,
+                            inset: None,
+                        },
+                        StackLayerSpec {
+                            id: "mid-frame".into(),
+                            name: "Mid frame".into(),
+                            kind: StackLayerKind::OpenMidFrame,
+                            thickness: 8.1,
+                            inset: Some(2.0),
+                        },
+                        StackLayerSpec {
+                            id: "switch-plate".into(),
+                            name: "Switch plate".into(),
+                            kind: StackLayerKind::SwitchPlate,
+                            thickness: 1.5,
+                            inset: None,
+                        },
+                        StackLayerSpec {
+                            id: "top-bezel".into(),
+                            name: "Top bezel".into(),
+                            kind: StackLayerKind::OpenMidFrame,
+                            thickness: 3.0,
+                            inset: Some(2.0),
+                        },
+                    ],
+                },
+            ),
+        ];
+        for (label, arch) in presets {
+            let mut engine = CoreEngine::new();
+            let doc = split42("Split 42");
+            engine.open(doc).expect("open Split 42");
+            let updated = engine
+                .commit_edit(EditCommand {
+                    base_revision: 0,
+                    transaction_id: format!("preset-{label}"),
+                    target_ids: Vec::new(),
+                    phase: EditPhase::Commit,
+                    operation: EditOperation::ApplyMechanicalEdit {
+                        edit: Box::new(MechanicalEdit {
+                            target: MechanicalTarget::Board {
+                                board_id: "demo-board".into(),
+                            },
+                            change: MechanicalChange::SetArchitecture(Some(arch)),
+                            mounting_hole: None,
+                        }),
+                    },
+                })
+                .unwrap_or_else(|err| panic!("{label}: commit failed: {err}"));
+            let (eff_doc, eff_contours) =
+                boardstudio_core_mechanical::mechanical::inputs::effective_document(
+                    &updated.document,
+                    &MechanicalTarget::Board {
+                        board_id: "demo-board".into(),
+                    },
+                )
+                .unwrap_or_else(|err| panic!("{label}: effective_document failed: {err}"));
+            let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+            assert!(
+                !assembly.generation_blocked,
+                "{label}: blocked: {:?}",
+                assembly.diagnostics
+            );
+            let prepared = boardstudio_core_kernel::case::prepare(&assembly.case)
+                .unwrap_or_else(|err| panic!("{label}: case::prepare failed: {err}"));
+            for body in &prepared.bodies {
+                if !body.body.ops.is_empty() {
+                    assert!(
+                        body.regions.iter().all(|r| r.cavities.is_empty()
+                            && r.mounts.is_empty()
+                            && r.gaskets.is_empty()),
+                        "{label}: BodyOp body '{}' must not carry legacy region cavities/mounts/gaskets",
+                        body.body.id
+                    );
+                }
+            }
+        }
+    }
 }

@@ -117,7 +117,7 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
     for (outer, holes) in regions {
         let mut cavities = Vec::new();
         let mut gaskets = Vec::new();
-        if !matches!(&ir.body.kind, CaseKind::Plate) {
+        if !matches!(&ir.body.kind, CaseKind::Plate) && ir.body.ops.is_empty() {
             let wall = ir.body.wall_thickness.ok_or_else(|| {
                 format!("Case body '{}' is missing its wall thickness", ir.body.id)
             })?;
