@@ -11,9 +11,9 @@ use protocol::*;
 use crate::cad_jobs::{
     CadBodyMesh, CadCollisionMeshPair, CadCollisionQuery, CadMesh, CadOperation, CadReply,
     CadReplyError, CadReplyOutcome, CadRequest, CadResult, CadSnapshotIdentity, CadStepAccuracy,
-    CadStepImportOptions, CadStepLineOccurrence, CadVendorStep, MAX_COLLISION_QUERY_BYTES,
-    valid_body_meshes, validate_collision_mesh_pair, validate_collision_query,
-    validate_completed_reply, validate_triangle_tag_buffers,
+    CadStepImportOptions, CadStepLineOccurrence, CadVendorStep, ExportMeshOptions,
+    MAX_COLLISION_QUERY_BYTES, valid_body_meshes, validate_collision_mesh_pair,
+    validate_collision_query, validate_completed_reply, validate_triangle_tag_buffers,
 };
 use crate::cad_qualification::{
     self as qualification, AnalysisMesh, AnalysisRef, Source, SourceQualification,
@@ -93,6 +93,8 @@ pub struct WireRequest<P = PreparedCaseAssemblyIR> {
     pub source_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_import_options: Option<CadStepImportOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stl_options: Option<ExportMeshOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collision_query: Option<CadCollisionQuery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,6 +253,7 @@ impl CadWorker {
             prepared: request.prepared.as_ref(),
             source_sha256: request.source_sha256.clone(),
             step_import_options: request.step_import_options,
+            stl_options: request.stl_options,
             collision_query: request.collision_query.clone(),
             generated_analysis_request: request.generated_analysis_request.clone(),
             keycaps: None,
@@ -335,6 +338,7 @@ impl CadWorker {
             prepared: None,
             source_sha256: None,
             step_import_options: None,
+            stl_options: None,
             collision_query: None,
             generated_analysis_request: None,
             keycaps: Some(KeycapsInput { revision, specs }),
@@ -496,6 +500,9 @@ impl Drop for WorkerDeadline {
 }
 
 fn validate_request(request: &CadRequest) -> Result<(), CadWorkerError> {
+    if request.stl_options.is_some() && request.operation != CadOperation::ExportStl {
+        return Err(CadWorkerError("unexpected STL export options".into()));
+    }
     if request.operation == CadOperation::AnalyzeGeneratedBody {
         if !request.input_bytes.is_empty()
             || request.source_sha256.is_some()
@@ -1142,6 +1149,7 @@ pub fn keycap_operation_error(operation: &CadOperation, has_keycaps: bool) -> Op
         CadOperation::Preview | CadOperation::PrintKeycaps => None,
         CadOperation::ExportStep => Some(KEYCAP_STEP_UNSUPPORTED),
         CadOperation::Exact
+        | CadOperation::ExportStl
         | CadOperation::ReadStep
         | CadOperation::CollisionQuery
         | CadOperation::AnalyzeGeneratedBody => Some("Keycap CAD input is only valid for preview"),
@@ -1320,6 +1328,13 @@ pub fn result_transfers(operation: &CadOperation, result: &JsValue) -> Result<Ar
         }
         CadOperation::ExportStep => {
             add_buffer_transfer(&transfers, &Reflect::get(result, &"step".into())?)?
+        }
+        CadOperation::ExportStl => {
+            let stl = Reflect::get(result, &"stl".into())?;
+            let array = stl
+                .dyn_ref::<Uint8Array>()
+                .ok_or_else(|| JsValue::from_str("CAD STL export requires Uint8Array"))?;
+            transfers.push(&array.buffer());
         }
         CadOperation::ReadStep => {
             add_mesh_transfers(&transfers, &Reflect::get(result, &"mesh".into())?)?;

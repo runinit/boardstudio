@@ -427,9 +427,17 @@ impl Runtime {
                             authored_case_filename(&snapshot.document, &scope),
                             Some("model/step"),
                         ),
-                        ExportKind::Mechanical { filename } => (
-                            self.mechanical_package_bytes(operation_id, &snapshot, &scope)
-                                .await?,
+                        ExportKind::Mechanical {
+                            filename,
+                            package_scope,
+                        } => (
+                            self.mechanical_package_bytes(
+                                operation_id,
+                                &snapshot,
+                                &scope,
+                                *package_scope,
+                            )
+                            .await?,
                             filename.clone(),
                             Some("application/zip"),
                         ),

@@ -357,6 +357,7 @@ async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replie
         prepared: None,
         source_sha256: Some(sha_a.into()),
         step_import_options: Some(CadStepImportOptions::default()),
+        stl_options: None,
         collision_query: None,
         generated_analysis_request: None,
         collision_meshes: None,
@@ -402,6 +403,7 @@ async fn read_step_and_collision_query_transfer_typed_arrays_and_validate_replie
         prepared: None,
         source_sha256: None,
         step_import_options: None,
+        stl_options: None,
         collision_query: Some(CadCollisionQuery {
             left: CadCollisionOperand {
                 analysis_ref: Some(reference.clone()),

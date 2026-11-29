@@ -6,9 +6,10 @@ use crate::case_preview::{
 use crate::layout_viewer_source::{
     LayoutPreviewSnapshot, LayoutPreviewState, LayoutSourceCapture, LayoutSourceIdentity,
 };
+pub use crate::mechanical_package::MechanicalPackageScope;
 use crate::mechanical_package::{
-    critical_fit_drawing, mechanical_fabrication_notes, mechanical_filename_component,
-    mechanical_stl, push_mechanical_file,
+    VerifiedStl, critical_fit_drawing, dfm_report, mechanical_fabrication_notes,
+    mechanical_filename_component, push_mechanical_file,
 };
 use crate::model_delivery::{
     BoardPreviewRequest, CadCollisionResult, CadCollisionSubject, MeshArrays, ModelAssetSource,
@@ -34,7 +35,7 @@ use boardstudio_model::model::{
     HardwareTopology, KeycapSpec, Material, MechanicalAssembly, MechanicalConfiguration,
     MechanicalExtraction, MechanicalPartProfile, MechanicalPurposeMapping, MechanicalSwitchFamily,
     Operation, OutlineExportFormat, OutlineFeature, OutlineSettings, PcbModel, PcbPreview,
-    PrepareExportRequest, PreparedCaseAssemblyIR, PreparedCaseIR, ProjectDoc, Severity,
+    PrepareExportRequest, PreparedCaseAssemblyIR, PreparedCaseIR, ProjectDoc,
 };
 
 use crate::platform::{
@@ -79,6 +80,7 @@ fn cad_request(
         prepared: None,
         source_sha256: None,
         step_import_options: None,
+        stl_options: None,
         collision_query: None,
         generated_analysis_request: None,
         collision_meshes: None,
@@ -276,14 +278,23 @@ fn generated_analysis_cache_key(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ExportKind {
-    ProjectCopy { embed_used_models: bool },
+    ProjectCopy {
+        embed_used_models: bool,
+    },
     Step,
     KeycapsStl,
     Firmware,
     Footprints,
-    PcbHandoff { draft: bool },
-    Mechanical { filename: String },
-    BoardOutline { dxf: bool },
+    PcbHandoff {
+        draft: bool,
+    },
+    Mechanical {
+        filename: String,
+        package_scope: MechanicalPackageScope,
+    },
+    BoardOutline {
+        dxf: bool,
+    },
 }
 
 #[derive(Clone)]

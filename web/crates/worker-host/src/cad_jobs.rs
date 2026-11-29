@@ -4,11 +4,11 @@ use crate::cad_qualification::{
 };
 pub use boardstudio_contracts::{
     CadStepImportOptions, ClosestPointsWitness as CadClosestPointsWitness,
-    ContactWitness as CadContactWitness, MAX_PAIR_BUFFER_BYTES as MAX_COLLISION_QUERY_BYTES,
-    MAX_SAFE_INTEGER, MAX_SAFE_INTEGER as MAX_CAD_REVISION,
-    MeshObservation as CadCollisionObservation, QualifiedCollisionOperand as CadCollisionOperand,
-    QualifiedCollisionQuery as CadCollisionQuery, RawCollisionQuery,
-    TrianglePairProvenance as CadTrianglePairProvenance,
+    ContactWitness as CadContactWitness, ExportMeshOptions, ExportMeshQuality,
+    MAX_PAIR_BUFFER_BYTES as MAX_COLLISION_QUERY_BYTES, MAX_SAFE_INTEGER,
+    MAX_SAFE_INTEGER as MAX_CAD_REVISION, MeshObservation as CadCollisionObservation,
+    QualifiedCollisionOperand as CadCollisionOperand, QualifiedCollisionQuery as CadCollisionQuery,
+    RawCollisionQuery, StlVerificationReport, TrianglePairProvenance as CadTrianglePairProvenance,
     TriangleProvenance as CadTriangleProvenance, checked_pair_buffer_bytes, is_sha256_hex,
     triangle_tag_buffer_bytes, validate_affine_row_transform, validate_triangle_tag_buffers,
 };
@@ -34,6 +34,7 @@ pub enum CadOperation {
     PrintKeycaps,
     Exact,
     ExportStep,
+    ExportStl,
     ReadStep,
     AnalyzeGeneratedBody,
     CollisionQuery,
@@ -153,6 +154,8 @@ pub struct CadRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_import_options: Option<CadStepImportOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stl_options: Option<ExportMeshOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collision_query: Option<CadCollisionQuery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_analysis_request: Option<CadGeneratedAnalysisRequest>,
@@ -191,6 +194,10 @@ pub struct CadResult {
     pub query_qualification: Option<crate::cad_qualification::QueryQualification>,
     pub revision: u64,
     pub step: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stl: Option<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stl_report: Option<StlVerificationReport>,
     pub mesh: Option<CadMesh>,
     pub bodies: Vec<CadBodyMesh>,
     pub bounds: Option<CadBounds>,
@@ -496,6 +503,35 @@ fn validate_result_payload(request: &CadRequest, result: &CadResult) -> Result<(
         CadOperation::ExportStep => {
             if !result.step.starts_with(b"ISO-10303-21;") || result.step.len() > 32 * 1024 * 1024 {
                 return Err(bad("STEP export omitted valid STEP data"));
+            }
+        }
+        CadOperation::ExportStl => {
+            let bytes = result
+                .stl
+                .as_deref()
+                .ok_or_else(|| bad("STL export omitted bytes"))?;
+            let report = result
+                .stl_report
+                .as_ref()
+                .ok_or_else(|| bad("STL export omitted its verification report"))?;
+            let triangle_count = bytes
+                .get(80..84)
+                .and_then(|count| count.try_into().ok())
+                .map(u32::from_le_bytes);
+            if triangle_count != Some(report.triangles)
+                || 84 + 50 * u64::from(report.triangles) != bytes.len() as u64
+                || report.triangles == 0
+                || !report.watertight_f32
+                || !report.manifold_f32
+                || !report.volume_cm3.is_finite()
+                || report.volume_cm3 <= 0.0
+                || report.deflection_mm != request.stl_options.unwrap_or_default().deflection_mm
+                || !valid_bounds(&CadBounds {
+                    min: report.bounds_mm[0],
+                    max: report.bounds_mm[1],
+                })
+            {
+                return Err(bad("binary STL does not match a valid verification report"));
             }
         }
         CadOperation::ReadStep => {
@@ -1036,6 +1072,7 @@ mod tests {
             prepared: None,
             source_sha256: None,
             step_import_options: None,
+            stl_options: None,
             collision_query: None,
             generated_analysis_request: None,
             collision_meshes: None,
@@ -1067,6 +1104,82 @@ mod tests {
             validate_reply(&request, reply, &identity),
             Err(CadJobError::Failed(_))
         ));
+    }
+
+    #[test]
+    fn stl_reply_preserves_binary_bytes_and_requires_matching_verification() {
+        let identity = CadSnapshotIdentity {
+            token: 3,
+            session_epoch: 2,
+            document_id: "doc".into(),
+            board_id: "board".into(),
+            instance_id: None,
+            revision: 7,
+        };
+        let request = CadRequest {
+            request_id: "stl-request".into(),
+            job_id: "stl-job".into(),
+            identity: identity.clone(),
+            operation: CadOperation::ExportStl,
+            prepared: None,
+            source_sha256: None,
+            step_import_options: None,
+            stl_options: Some(ExportMeshQuality::Fine.options()),
+            collision_query: None,
+            generated_analysis_request: None,
+            collision_meshes: None,
+            input_bytes: vec![],
+        };
+        let frame = serde_json::to_value(&request).unwrap();
+        assert_eq!(frame["operation"], "export-stl");
+        assert_eq!(frame["stlOptions"]["angular_rad"], 0.044);
+        let mut bytes = vec![0; 84 + 50 * 4];
+        bytes[80..84].copy_from_slice(&4_u32.to_le_bytes());
+        bytes[100] = 0xff;
+        let reply = CadReply {
+            request_id: request.request_id.clone(),
+            job_id: request.job_id.clone(),
+            identity: identity.clone(),
+            operation: request.operation,
+            outcome: CadReplyOutcome::Completed,
+            result: Some(CadResult {
+                revision: identity.revision,
+                stl: Some(bytes.clone()),
+                stl_report: Some(StlVerificationReport {
+                    triangles: 4,
+                    bounds_mm: [[0.; 3], [1.; 3]],
+                    volume_cm3: 0.001,
+                    watertight_f32: true,
+                    manifold_f32: true,
+                    deflection_mm: 0.005,
+                }),
+                ..CadResult::default()
+            }),
+            error: None,
+        };
+        let decoded: CadReply =
+            serde_json::from_value(serde_json::to_value(reply).unwrap()).unwrap();
+        let result = validate_reply(&request, decoded.clone(), &identity).unwrap();
+        assert_eq!(result.stl.unwrap(), bytes);
+        assert!(result.mesh.is_none());
+        for corrupt in ["missing report", "truncated bytes", "wrong tolerance"] {
+            let mut bad = decoded.clone();
+            let result = bad.result.as_mut().unwrap();
+            match corrupt {
+                "missing report" => result.stl_report = None,
+                "truncated bytes" => {
+                    result.stl.as_mut().unwrap().pop();
+                }
+                _ => result.stl_report.as_mut().unwrap().deflection_mm = 0.1,
+            }
+            assert!(
+                matches!(
+                    validate_reply(&request, bad, &identity),
+                    Err(CadJobError::Failed(_))
+                ),
+                "{corrupt}"
+            );
+        }
     }
 
     fn sample_vendor_step(sha256: &str) -> CadVendorStep {
@@ -1217,6 +1330,7 @@ mod tests {
             prepared: None,
             source_sha256: Some(sha.into()),
             step_import_options: None,
+            stl_options: None,
             collision_query: None,
             generated_analysis_request: None,
             collision_meshes: None,
@@ -1271,6 +1385,7 @@ mod tests {
             prepared: None,
             source_sha256: None,
             step_import_options: None,
+            stl_options: None,
             collision_query: None,
             generated_analysis_request: None,
             collision_meshes: None,

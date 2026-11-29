@@ -43,6 +43,7 @@ pub mod firmware_request_adapter;
 pub mod pcb_handoff;
 pub mod renderer_host_page;
 pub mod runtime;
+pub use runtime::MechanicalPackageScope;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 

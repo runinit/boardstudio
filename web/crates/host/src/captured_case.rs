@@ -483,7 +483,7 @@ fn effective_case_inputs(
     // target board's mirrored contours. The host keeps only the scene transform and
     // target-contour mirroring that are not part of the document projection.
     let target = mechanical_target(scope);
-    let (effective, _target_contours) =
+    let (effective, target_contours) =
         boardstudio_core_mechanical::mechanical::inputs::effective_document(document, &target)
             .map_err(CadJobError::Blocked)?;
 
@@ -512,6 +512,22 @@ fn effective_case_inputs(
                     contour.points.reverse();
                 }
             }
+        }
+    }
+    if effective.mechanical.is_some() && target_contours.iter().any(|contour| !contour.hole) {
+        match effective_scene
+            .board_contours
+            .iter_mut()
+            .find(|entry| entry.board_id == scope.board_id)
+        {
+            Some(entry) if !entry.contours.iter().any(|contour| !contour.hole) => {
+                entry.contours = target_contours;
+            }
+            None => effective_scene.board_contours.push(BoardContours {
+                board_id: scope.board_id.clone(),
+                contours: target_contours,
+            }),
+            _ => {}
         }
     }
     Ok((effective, effective_scene))

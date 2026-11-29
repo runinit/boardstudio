@@ -157,3 +157,129 @@ fn authored_step_worker_receives_the_same_reflected_outline_as_case_preview() {
     );
     assert!(worker.is_closed(), "export releases its dedicated worker");
 }
+
+#[test]
+fn mechanical_packages_export_from_an_incomplete_snapshot_without_preview() {
+    use boardstudio_web_host::cad_jobs::{ExportMeshQuality, StlVerificationReport};
+
+    let runtime = open(
+        TestDoc::new("auto-case")
+            .board("board", &["switch"])
+            .part("switch", 20., 20.)
+            .with(|doc| {
+                doc.definitions[0].courtyard = vec![
+                    Vec2 { x: -8., y: -8. },
+                    Vec2 { x: 8., y: -8. },
+                    Vec2 { x: 8., y: 8. },
+                    Vec2 { x: -8., y: 8. },
+                ];
+            })
+            .build(),
+    );
+    let snapshot = runtime.accepted_snapshot().unwrap();
+    assert!(!snapshot.scene.readiness.pcb);
+    assert!(runtime.cad_scene().is_none());
+
+    for (mode, suffix, stl, step, full) in [
+        (MechanicalPackageScope::Full, "mechanical", true, true, true),
+        (
+            MechanicalPackageScope::Jlc3dpStl,
+            "jlc3dp-stl",
+            true,
+            false,
+            false,
+        ),
+        (
+            MechanicalPackageScope::JlcCncStep,
+            "jlccnc-step",
+            false,
+            true,
+            false,
+        ),
+    ] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let worker = Rc::new(CadWorker::mock({
+            let seen = seen.clone();
+            move |request| {
+                let bodies = &request.prepared.as_ref().unwrap().bodies;
+                let ids: Vec<_> = bodies.iter().map(|body| body.body.id.clone()).collect();
+                assert!(bodies.iter().all(|body| !body.regions.is_empty()));
+                let mut result = CadResult {
+                    revision: request.identity.revision,
+                    ..CadResult::default()
+                };
+                match request.operation {
+                    CadOperation::ExportStep => {
+                        assert!(step);
+                        result.step = b"ISO-10303-21;\nEND-ISO-10303-21;".to_vec();
+                    }
+                    CadOperation::ExportStl => {
+                        assert!(stl);
+                        assert_eq!(ids.len(), 1);
+                        let options = ExportMeshQuality::StandardPrint.options();
+                        assert_eq!(request.stl_options, Some(options));
+                        let mut bytes = vec![0; 84 + 50 * 4];
+                        bytes[80..84].copy_from_slice(&4_u32.to_le_bytes());
+                        result.stl = Some(bytes);
+                        result.stl_report = Some(StlVerificationReport {
+                            triangles: 4,
+                            bounds_mm: [[0.; 3], [1.; 3]],
+                            volume_cm3: 0.001,
+                            watertight_f32: true,
+                            manifold_f32: true,
+                            deflection_mm: options.deflection_mm,
+                        });
+                    }
+                    operation => panic!("unexpected export operation {operation:?}"),
+                }
+                seen.borrow_mut().push((request.operation, ids));
+                Ok(success_reply(request, Some(result)))
+            }
+        }));
+        *runtime.test.export_worker.borrow_mut() = Some(worker.clone());
+        if full {
+            runtime.export_mechanical();
+        } else {
+            runtime.export_mechanical_package(mode);
+        }
+        let [download]: [_; 1] = runtime.files.take_downloads().try_into().unwrap_or_else(
+            |downloads| {
+                panic!(
+                    "expected one download for {mode:?}, got {downloads:?}; runtime status {:?}",
+                    runtime.status()
+                )
+            },
+        );
+        assert_eq!(download.filename, format!("auto-case-{suffix}.zip"));
+        assert_eq!(download.media_type.as_deref(), Some("application/zip"));
+        let contains = |name: &str| {
+            download
+                .bytes
+                .windows(name.len())
+                .any(|bytes| bytes == name.as_bytes())
+        };
+        assert!(contains("dfm-report.json") && contains("FABRICATION.md"));
+        assert_eq!(contains("3d-print-stl/"), stl);
+        assert_eq!(contains("cnc-step/assembly.step"), step);
+        assert_eq!(contains("outlines/"), step);
+        assert_eq!(contains("critical-fit.svg"), full);
+        assert_eq!(contains("assembly.json"), full);
+        assert_eq!(
+            seen.borrow()
+                .iter()
+                .any(|(op, ids)| *op == CadOperation::ExportStep
+                    && ids.iter().any(|id| id == "pcb-reference")),
+            step
+        );
+        assert_eq!(
+            seen.borrow()
+                .iter()
+                .any(|(op, ids)| *op == CadOperation::ExportStl
+                    && ids.iter().any(|id| id == "plate")),
+            stl
+        );
+        assert!(worker.is_closed());
+        assert!(runtime.cad_scene().is_none());
+        assert_eq!(runtime.accepted_snapshot().unwrap().token, snapshot.token);
+    }
+}

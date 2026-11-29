@@ -93,11 +93,10 @@ impl Runtime {
     }
 
     pub fn export_mechanical(self: &Rc<Self>) {
-        if self.mechanical_mount_initialization_pending() {
-            return self.alert(
-                "Finish preparing mounting locations before exporting the mechanical assembly.",
-            );
-        }
+        self.export_mechanical_package(MechanicalPackageScope::Full);
+    }
+
+    pub fn export_mechanical_package(self: &Rc<Self>, package_scope: MechanicalPackageScope) {
         let Some((snapshot, scope)) = self.require_accepted_scope(Some(
             "Select a physical board before exporting the mechanical assembly.",
         )) else {
@@ -107,29 +106,6 @@ impl Runtime {
             return self.alert(
                 "The selected board is still resolving; export the current revision again.",
             );
-        }
-        let generating = self.with_model(|model| {
-            matches!(
-                model.generation,
-                boardstudio_application::GenerationStatus::Preparing { .. }
-                    | boardstudio_application::GenerationStatus::Running { .. }
-            )
-        });
-        let exact_scene_ready = self.cad_scene().is_some_and(|cad| {
-            cad.scope == scope
-                && cad.token == snapshot.token
-                && cad.exact
-                && cad.mechanical.as_ref().is_some_and(|assembly| {
-                    assembly.revision == snapshot.document.revision
-                        && !assembly.generation_blocked
-                        && !assembly
-                            .diagnostics
-                            .iter()
-                            .any(|f| f.severity == Severity::Error)
-                })
-        });
-        if generating || !exact_scene_ready {
-            return self.alert("Update the current mechanical preview before export.");
         }
         let instance_suffix = match scope.instance_id.as_deref() {
             Some(instance_id) => {
@@ -146,12 +122,15 @@ impl Runtime {
             }
             None => String::new(),
         };
+        let suffix = match package_scope {
+            MechanicalPackageScope::Full => "mechanical",
+            MechanicalPackageScope::Jlc3dpStl => "jlc3dp-stl",
+            MechanicalPackageScope::JlcCncStep => "jlccnc-step",
+        };
         self.start_export(
             ExportKind::Mechanical {
-                filename: format!(
-                    "{}{}-mechanical.zip",
-                    snapshot.document.name, instance_suffix
-                ),
+                filename: format!("{}{instance_suffix}-{suffix}.zip", snapshot.document.name),
+                package_scope,
             },
             &snapshot,
             scope,

@@ -158,6 +158,7 @@ pub(super) fn analysis_request(
         }),
         source_sha256: None,
         step_import_options: None,
+        stl_options: None,
         collision_query: None,
         collision_meshes: None,
         input_bytes: vec![],

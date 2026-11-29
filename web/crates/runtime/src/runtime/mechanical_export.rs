@@ -153,13 +153,15 @@ impl Runtime {
         operation_id: OperationId,
         initial_snapshot: &AcceptedSnapshot,
         scope: &Scope,
+        package_scope: MechanicalPackageScope,
     ) -> Result<Vec<u8>, String> {
+        use boardstudio_web_host::cad_jobs::captured_case_inputs_cached;
+
         let ensure_current = || self.require_export_current(operation_id, initial_snapshot, scope);
         ensure_current()?;
-        let document = captured_case_document(initial_snapshot, scope)
-            .map_err(|error| format!("Could not capture mechanical document: {error:?}"))?;
-        let scene = captured_case_scene(initial_snapshot, scope)
-            .map_err(|error| format!("Could not capture mechanical scene: {error:?}"))?;
+        let captured = captured_case_inputs_cached(initial_snapshot, scope)
+            .map_err(|error| format!("Could not capture mechanical inputs: {error:?}"))?;
+        let (document, scene) = &*captured;
         let configuration = document
             .mechanical
             .as_ref()
@@ -167,45 +169,37 @@ impl Runtime {
             .ok_or_else(|| {
                 "Enable a mechanical assembly for the selected board before export.".to_owned()
             })?;
-        let outline_ready = initial_snapshot
-            .scene
-            .board_readiness
-            .iter()
-            .find(|item| item.board_id == scope.board_id)
-            .map_or(
-                initial_snapshot.document.boards.len() <= 1
-                    && initial_snapshot.scene.readiness.outline,
-                |item| item.outline,
-            );
-        if !outline_ready {
-            return Err(
-                "Resolve active outline findings before exporting plate or case artifacts.".into(),
-            );
-        }
         let contours = scene
             .board_contours
             .iter()
-            .find(|item| item.board_id == scope.board_id)
-            .map(|item| item.contours.clone())
+            .find(|item| {
+                item.board_id == scope.board_id && item.contours.iter().any(|ring| !ring.hole)
+            })
+            .map(|item| item.contours.as_slice())
             .ok_or_else(|| "The selected board has no resolved outline contours.".to_owned())?;
-        let source_is_current = {
-            let runtime = self.clone();
-            let token = initial_snapshot.token;
-            let scope = scope.clone();
-            Rc::new(move || runtime.export_current(operation_id, token, &scope))
-        };
         let PhysicalStepAssembly {
             prepared,
             pcb_source,
             pcb_source_thickness,
-        } = self
-            .prepare_physical_step_assembly(
+        } = if package_scope.includes_step() {
+            let runtime = self.clone();
+            let token = initial_snapshot.token;
+            let captured_scope = scope.clone();
+            self.prepare_physical_step_assembly(
                 &format!("mechanical-export-{}", operation_id.0),
                 initial_snapshot,
                 scope,
-                source_is_current,
+                Rc::new(move || runtime.export_current(operation_id, token, &captured_scope)),
             )
-            .await?;
+            .await?
+        } else {
+            PhysicalStepAssembly {
+                prepared: prepare_captured_case(initial_snapshot, scope, false)
+                    .map_err(|error| format!("Mechanical assembly resolution failed: {error:?}"))?,
+                pcb_source: None,
+                pcb_source_thickness: None,
+            }
+        };
         ensure_current()?;
         let assembly = prepared
             .mechanical_assembly
@@ -229,14 +223,17 @@ impl Runtime {
 
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         let mut paths = BTreeSet::new();
+        let mut verified_stls = Vec::new();
         let plate_method = configuration
             .part_processes
             .as_ref()
             .and_then(|processes| processes.iter().find(|process| process.part_id == "plate"))
             .map(|process| &process.method)
             .unwrap_or(&configuration.method);
-        if matches!(plate_method, boardstudio_model::model::PlateMethod::PcbFr4) {
-            let result = boardstudio_core::artifact::export_mechanical_plate(&document, &contours)
+        if package_scope == MechanicalPackageScope::Full
+            && matches!(plate_method, boardstudio_model::model::PlateMethod::PcbFr4)
+        {
+            let result = boardstudio_core::artifact::export_mechanical_plate(document, contours)
                 .map_err(|error| error.format_with_diagnostics())?;
             if result.revision != initial_snapshot.document.revision {
                 return Err("Core returned a mechanical plate for another revision.".into());
@@ -253,24 +250,24 @@ impl Runtime {
 
         self.with_export_worker(operation_id, async |worker| {
             ensure_current()?;
-            let assembled = request_exact_cad(
-                worker,
-                operation_id,
-                "assembly",
-                &prepared.identity,
-                prepared.prepared.clone(),
-            )
-            .await?;
-            ensure_current()?;
-            if assembled.step.is_empty() {
-                return Err("CAD returned no assembled STEP data.".into());
+            if package_scope.includes_step() {
+                let assembled = request_mechanical_cad(
+                    worker,
+                    operation_id,
+                    "assembly-step",
+                    &prepared.identity,
+                    CadOperation::ExportStep,
+                    prepared.prepared.clone(),
+                )
+                .await?;
+                ensure_current()?;
+                push_mechanical_file(
+                    &mut files,
+                    &mut paths,
+                    "cnc-step/assembly.step".into(),
+                    assembled.step,
+                )?;
             }
-            push_mechanical_file(
-                &mut files,
-                &mut paths,
-                "assembly.step".into(),
-                assembled.step,
-            )?;
 
             let board = document
                 .boards
@@ -291,33 +288,50 @@ impl Runtime {
                     index + 1,
                     mechanical_filename_component(&source.body.name)
                 );
-                let result = request_exact_cad(
+                let part = PreparedCaseAssemblyIR {
+                    revision: prepared.identity.revision,
+                    bodies: vec![prepared_body],
+                };
+                if package_scope.includes_stl() {
+                    let result = request_mechanical_cad(
+                        worker,
+                        operation_id,
+                        &format!("part-{index}-stl"),
+                        &prepared.identity,
+                        CadOperation::ExportStl,
+                        part.clone(),
+                    )
+                    .await?;
+                    ensure_current()?;
+                    let (Some(bytes), Some(report)) = (result.stl, result.stl_report) else {
+                        return Err(format!("CAD returned no verified STL for {part_name}."));
+                    };
+                    let path = format!("3d-print-stl/{part_name}.stl");
+                    push_mechanical_file(&mut files, &mut paths, path.clone(), bytes)?;
+                    verified_stls.push(VerifiedStl {
+                        part_id: source.body.id.clone(),
+                        path,
+                        report,
+                    });
+                }
+                if !package_scope.includes_step() {
+                    continue;
+                }
+                let result = request_mechanical_cad(
                     worker,
                     operation_id,
-                    &format!("part-{index}"),
+                    &format!("part-{index}-step"),
                     &prepared.identity,
-                    boardstudio_model::model::PreparedCaseAssemblyIR {
-                        revision: prepared.identity.revision,
-                        bodies: vec![prepared_body],
-                    },
+                    CadOperation::ExportStep,
+                    part,
                 )
                 .await?;
                 ensure_current()?;
-                let mesh = result
-                    .mesh
-                    .as_ref()
-                    .ok_or_else(|| format!("CAD returned no mesh for {part_name}."))?;
                 push_mechanical_file(
                     &mut files,
                     &mut paths,
-                    format!("parts/{part_name}.step"),
+                    format!("cnc-step/{part_name}.step"),
                     result.step,
-                )?;
-                push_mechanical_file(
-                    &mut files,
-                    &mut paths,
-                    format!("parts/{part_name}.stl"),
-                    mechanical_stl(mesh)?,
                 )?;
 
                 let mut outline_contours = source.contours.clone();
@@ -377,35 +391,44 @@ impl Runtime {
             &mut files,
             &mut paths,
             "FABRICATION.md".into(),
-            mechanical_fabrication_notes(&document, assembly).into_bytes(),
+            mechanical_fabrication_notes(document, assembly, package_scope, &verified_stls)
+                .into_bytes(),
         )?;
         push_mechanical_file(
             &mut files,
             &mut paths,
-            "critical-fit.svg".into(),
-            critical_fit_drawing(assembly, configuration)?.into_bytes(),
+            "dfm-report.json".into(),
+            dfm_report(assembly, package_scope, &verified_stls)?,
         )?;
-        let assembly_json = serde_json::json!({
-            "revision": initial_snapshot.document.revision,
-            "pcbReference": if pcb_source.is_some() {
-                "Source-backed unpopulated PCB; component solids are not included"
-            } else { "Nominal unpopulated PCB only; component solids are not included" },
-            "pcbSource": pcb_source.as_ref().map(|source| serde_json::json!({
-                "referenceId": source.reference.id,
-                "assetId": source.asset.id,
-                "sha256": source.asset.sha256,
-                "declaredThicknessMm": pcb_source_thickness,
-            })),
-            "stack": assembly.stack,
-            "diagnostics": assembly.diagnostics,
-        });
-        push_mechanical_file(
-            &mut files,
-            &mut paths,
-            "assembly.json".into(),
-            serde_json::to_vec_pretty(&assembly_json)
-                .map_err(|error| format!("Could not serialize mechanical assembly: {error}"))?,
-        )?;
+        if package_scope == MechanicalPackageScope::Full {
+            push_mechanical_file(
+                &mut files,
+                &mut paths,
+                "critical-fit.svg".into(),
+                critical_fit_drawing(assembly, configuration)?.into_bytes(),
+            )?;
+            let assembly_json = serde_json::json!({
+                "revision": initial_snapshot.document.revision,
+                "pcbReference": if pcb_source.is_some() {
+                    "Source-backed unpopulated PCB; component solids are not included"
+                } else { "Nominal unpopulated PCB only; component solids are not included" },
+                "pcbSource": pcb_source.as_ref().map(|source| serde_json::json!({
+                    "referenceId": source.reference.id,
+                    "assetId": source.asset.id,
+                    "sha256": source.asset.sha256,
+                    "declaredThicknessMm": pcb_source_thickness,
+                })),
+                "stack": assembly.stack,
+                "diagnostics": assembly.diagnostics,
+            });
+            push_mechanical_file(
+                &mut files,
+                &mut paths,
+                "assembly.json".into(),
+                serde_json::to_vec_pretty(&assembly_json)
+                    .map_err(|error| format!("Could not serialize mechanical assembly: {error}"))?,
+            )?;
+        }
         ensure_current()?;
         crate::portable_archive::pack_files(files)
     }
@@ -489,21 +512,27 @@ impl Runtime {
     }
 }
 
-async fn request_exact_cad(
+async fn request_mechanical_cad(
     worker: &CadWorker,
     operation_id: OperationId,
     name: &str,
     identity: &CadSnapshotIdentity,
+    operation: CadOperation,
     prepared: boardstudio_model::model::PreparedCaseAssemblyIR,
 ) -> Result<CadResult, String> {
-    let request_id = format!("mechanical-exact-{}-{name}", operation_id.0);
-    let request = prepared_cad_request(
+    use boardstudio_web_host::cad_jobs::ExportMeshQuality;
+
+    let request_id = format!("mechanical-{}-{name}", operation_id.0);
+    let mut request = prepared_cad_request(
         request_id,
         format!("mechanical-job-{}-{name}", operation_id.0),
         identity,
-        CadOperation::Exact,
+        operation,
         prepared,
     );
+    if operation == CadOperation::ExportStl {
+        request.stl_options = Some(ExportMeshQuality::StandardPrint.options());
+    }
     let reply = worker
         .request(request.clone())
         .await

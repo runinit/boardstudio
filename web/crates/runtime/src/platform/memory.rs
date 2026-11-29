@@ -589,6 +589,11 @@ impl FileSink {
             downloads: RefCell::new(Vec::new()),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn take_downloads(&self) -> Vec<RecordedDownload> {
+        self.downloads.take()
+    }
 }
 
 impl Default for FileSink {

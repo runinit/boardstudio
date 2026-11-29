@@ -1,7 +1,48 @@
 //! Native-testable formatting for mechanical export package files.
 
 use boardstudio_model::model::{MechanicalAssembly, ProjectDoc};
+use boardstudio_web_host::cad_jobs::StlVerificationReport;
 use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MechanicalPackageScope {
+    Full,
+    Jlc3dpStl,
+    JlcCncStep,
+}
+
+impl MechanicalPackageScope {
+    pub(crate) fn includes_stl(self) -> bool {
+        matches!(self, Self::Full | Self::Jlc3dpStl)
+    }
+
+    pub(crate) fn includes_step(self) -> bool {
+        matches!(self, Self::Full | Self::JlcCncStep)
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VerifiedStl {
+    pub part_id: String,
+    pub path: String,
+    pub report: StlVerificationReport,
+}
+
+pub(crate) fn dfm_report(
+    assembly: &MechanicalAssembly,
+    scope: MechanicalPackageScope,
+    verified_stls: &[VerifiedStl],
+) -> Result<Vec<u8>, String> {
+    serde_json::to_vec_pretty(&serde_json::json!({
+        "revision": assembly.revision,
+        "scope": scope,
+        "findings": assembly.diagnostics,
+        "verifiedStls": verified_stls,
+    }))
+    .map_err(|error| format!("Could not serialize mechanical DFM report: {error}"))
+}
 
 pub(crate) fn push_mechanical_file(
     files: &mut Vec<(String, Vec<u8>)>,
@@ -103,6 +144,8 @@ fn serialized_enum_label<T: serde::Serialize>(value: &T) -> String {
 pub(crate) fn mechanical_fabrication_notes(
     document: &ProjectDoc,
     assembly: &MechanicalAssembly,
+    scope: MechanicalPackageScope,
+    verified_stls: &[VerifiedStl],
 ) -> String {
     let Some(configuration) = document.mechanical.as_ref() else {
         return String::new();
@@ -180,12 +223,15 @@ pub(crate) fn mechanical_fabrication_notes(
                 .iter()
                 .map(|part| {
                     format!(
-                        "- {}: {}; material {}; finished thickness {} mm; constraint set {}",
+                        "- {}: {}; material {}; finished thickness {} mm; constraint set {}{}",
                         part.part_id,
                         serialized_enum_label(&part.method),
                         part.material,
                         part.thickness,
-                        part.constraints_version
+                        part.constraints_version,
+                        part.profile
+                            .map(|profile| format!("; profile {}", serialized_enum_label(&profile)))
+                            .unwrap_or_default(),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -283,8 +329,13 @@ pub(crate) fn mechanical_fabrication_notes(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    format!(
-        "# Mechanical fabrication specification\n\nRevision: {}\nProcess: {method}\nMount system: {mount}\nPlate finished thickness: {} mm\nPCB nominal thickness: {} mm\nPlate-to-PCB distance: {plate_to_pcb} mm\nPlate foam thickness: {} mm\nBottom foam thickness: {} mm\nWall thickness: {} mm\n\nThe assembled STEP includes a nominal, unpopulated PCB reference. Component solids are not included. This reference is excluded from manufacturing part exports.\n\n## Material and hardware\n\n{material_note}\nPlate mounting holes: {mount_notes}.\nHardware specifications (metadata only; threads are not modeled):\n{hardware_notes}\nFastener compatibility, washers, inserts, torque, gasket material and adhesive specifications are not inferred from hole diameter. Review recorded hardware against the assembled stack before ordering.\n\nPer-part process specifications:\n{processes}\n{gasket_note}\n## Critical fit and process allowances\n\nPlate STEP, STL, SVG, DXF and KiCad geometry uses the same resolved millimetre design. Explicit radial opening allowance: {} mm. Foam retains nominal exclusions. No automatic shrinkage, kerf or tool-radius compensation has been applied. Account for the recorded opening allowance before applying any additional reviewed CAM compensation; preserve the nominal source. CNC internal corners require a compatible tool radius or explicitly reviewed relief. Printed shrinkage and cut-sheet kerf require a measured process coupon. Critical interfaces: switch retention, stabilizer cutouts, plate-to-PCB distance, fastener fit and battery clearance. Confirm each before fabrication.\n\nRecorded critical dimensions:\n{critical_fits}\n\nNominal opening extents (bounding dimensions, not replacement profiles):\n{openings}\n\nProfile sources:\n{profiles}\n\nDiagnostics:\n{diagnostics}\n",
+    let pcb_note = if scope.includes_step() {
+        "\nThe assembled STEP includes an unpopulated PCB reference. Component solids are excluded. The PCB reference is provided for assembly fit review.\n"
+    } else {
+        ""
+    };
+    let mut notes = format!(
+        "# Mechanical fabrication specification\n\nRevision: {}\nProcess: {method}\nMount system: {mount}\nPlate finished thickness: {} mm\nPCB nominal thickness: {} mm\nPlate-to-PCB distance: {plate_to_pcb} mm\nPlate foam thickness: {} mm\nBottom foam thickness: {} mm\nWall thickness: {} mm\n\n{pcb_note}\n## Material and hardware\n\n{material_note}\nPlate mounting holes: {mount_notes}.\nHardware specifications (metadata only; threads are not modeled):\n{hardware_notes}\nFastener compatibility, washers, inserts, torque, gasket material and adhesive specifications are not inferred from hole diameter. Review recorded hardware against the assembled stack before ordering.\n\nPer-part process specifications:\n{processes}\n{gasket_note}\n## Critical fit and process allowances\n\nPlate STEP, STL, SVG, DXF and KiCad geometry uses the same resolved millimetre design. Explicit radial opening allowance: {} mm. Foam retains nominal exclusions. No automatic shrinkage, kerf or tool-radius compensation has been applied. Account for the recorded opening allowance before applying any additional reviewed CAM compensation; preserve the nominal source. CNC internal corners require a compatible tool radius or explicitly reviewed relief. Printed shrinkage and cut-sheet kerf require a measured process coupon. Critical interfaces: switch retention, stabilizer cutouts, plate-to-PCB distance, fastener fit and battery clearance. Confirm each before fabrication.\n\nRecorded critical dimensions:\n{critical_fits}\n\nNominal opening extents (bounding dimensions, not replacement profiles):\n{openings}\n\nProfile sources:\n{profiles}\n\nDiagnostics:\n{diagnostics}\n",
         assembly.revision,
         configuration.plate_thickness,
         configuration.pcb_thickness,
@@ -292,7 +343,20 @@ pub(crate) fn mechanical_fabrication_notes(
         configuration.bottom_foam_thickness,
         configuration.wall_thickness,
         configuration.opening_allowance.unwrap_or(0.0)
-    )
+    );
+    notes.push_str("\n## JLCPCB process baselines\n\nSee dfm-report.json for the findings from the configured process profiles. Confirm material-specific limits with the fabricator.\n");
+    if !verified_stls.is_empty() {
+        use std::fmt::Write;
+        notes.push_str("\n## Verified binary STL\n\nStandard Print uses 0.01 mm deflection and 0.087 rad angular tolerance. Each part passed watertightness and manifold checks on the exported coordinates.\n\n");
+        for stl in verified_stls {
+            let _ = writeln!(
+                notes,
+                "- {} — {} triangles, {:.3} cm³",
+                stl.path, stl.report.triangles, stl.report.volume_cm3,
+            );
+        }
+    }
+    notes
 }
 
 pub(crate) fn critical_fit_drawing(
@@ -502,6 +566,52 @@ pub(crate) fn critical_fit_drawing(
 mod tests {
     use super::*;
     use boardstudio_web_host::cad_jobs::CadMesh;
+
+    #[test]
+    fn dfm_manifest_links_findings_and_verification_to_the_exported_part() {
+        use boardstudio_model::model::{Finding, Scope, Severity};
+
+        let mut document = ProjectDoc::empty("test", "Fixture");
+        document.revision = 12;
+        let mut assembly = boardstudio_application::CoreEngine::resolve_mechanical(&document, &[]);
+        assembly.diagnostics.push(Finding {
+            id: "mechanical:dfm:wall:bottom".into(),
+            scope: Scope::Case,
+            severity: Severity::Warning,
+            message: "Check wall thickness".into(),
+            target_ids: vec!["bottom".into()],
+        });
+        let verified = [VerifiedStl {
+            part_id: "bottom".into(),
+            path: "3d-print-stl/1-Bottom.stl".into(),
+            report: StlVerificationReport {
+                triangles: 240,
+                bounds_mm: [[0., 0., 0.], [10., 20., 2.]],
+                volume_cm3: 0.4,
+                watertight_f32: true,
+                manifold_f32: true,
+                deflection_mm: 0.01,
+            },
+        }];
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &dfm_report(&assembly, MechanicalPackageScope::Jlc3dpStl, &verified).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["revision"], 12);
+        assert_eq!(manifest["scope"], "jlc3dp-stl");
+        assert_eq!(manifest["findings"][0]["id"], "mechanical:dfm:wall:bottom");
+        assert_eq!(manifest["findings"][0]["targetIds"][0], "bottom");
+        assert_eq!(manifest["verifiedStls"][0]["partId"], "bottom");
+        assert_eq!(
+            manifest["verifiedStls"][0]["path"],
+            "3d-print-stl/1-Bottom.stl"
+        );
+        assert_eq!(manifest["verifiedStls"][0]["report"]["triangles"], 240);
+        assert_eq!(
+            manifest["verifiedStls"][0]["report"]["watertight_f32"],
+            true
+        );
+    }
 
     #[test]
     fn xml_escaping_protects_all_markup_delimiters() {

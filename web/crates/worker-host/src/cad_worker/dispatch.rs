@@ -45,6 +45,7 @@ pub async fn run_request(
                 ("bounds", "bounds"),
                 ("vendorStep", "vendorStep"),
             ],
+            CadOperation::ExportStl => &[("stl", "stl"), ("stlReport", "report")],
             CadOperation::CollisionQuery => &[
                 ("collision", "observation"),
                 ("queryQualification", "queryQualification"),
@@ -221,6 +222,22 @@ async fn execute_operation(
             let result = revision_object(revision)?;
             js_set(&result, "bodies", &bodies)?;
             result.into()
+        }
+        CadOperation::ExportStl => {
+            let prepared = prepare()?;
+            let [body] = prepared.bodies.as_slice() else {
+                return Err(failed("STL export requires one prepared case body"));
+            };
+            if prepared.revision != identity.revision || body.revision != identity.revision {
+                return Err(failed("prepared STL body does not match captured revision"));
+            }
+            invoke(
+                "export_stl_body",
+                &[
+                    json_to_js(body)?,
+                    json_to_js(&request.stl_options.unwrap_or_default())?,
+                ],
+            )?
         }
         CadOperation::Exact | CadOperation::ExportStep => {
             let prepared = prepare()?;

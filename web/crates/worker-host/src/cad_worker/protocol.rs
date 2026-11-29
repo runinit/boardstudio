@@ -106,6 +106,13 @@ pub fn decode_result(value: JsValue) -> Result<CadResult, String> {
         query_qualification: optional_strict_field(&value, "queryQualification")?,
         revision,
         step,
+        stl: nullable_field(&value, "stl", |bytes| {
+            bytes
+                .dyn_ref::<Uint8Array>()
+                .map(Uint8Array::to_vec)
+                .ok_or_else(|| "CAD STL export requires Uint8Array".into())
+        })?,
+        stl_report: optional_strict_field(&value, "stlReport")?,
         mesh,
         bodies,
         bounds,

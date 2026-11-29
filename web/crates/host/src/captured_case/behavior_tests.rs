@@ -107,6 +107,74 @@ fn preparation_refuses_boards_that_are_not_ready_or_beyond_the_cad_integer_range
 }
 
 #[test]
+fn incomplete_board_prepares_auto_case_with_capture_only_contours() {
+    let mut document = ProjectDoc::empty("doc", "Fixture");
+    let mut board = board_json();
+    board["partIds"] = serde_json::json!(["switch"]);
+    document.boards.push(serde_json::from_value(board).unwrap());
+    document.definitions.push(serde_json::from_value(serde_json::json!({
+        "id": "switch-def", "name": "Switch", "kind": "switch", "pads": [],
+        "courtyard": [{"x": -8., "y": -8.}, {"x": 8., "y": -8.}, {"x": 8., "y": 8.}, {"x": -8., "y": 8.}],
+    })).unwrap());
+    document.parts.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "switch", "definitionId": "switch-def", "reference": "SW1", "side": "front",
+            "pose": {"at": {"x": 25., "y": 30.}, "rotation": 0.},
+        }))
+        .unwrap(),
+    );
+    let opened = CoreEngine::new().open(document).unwrap();
+    let snapshot = AcceptedSnapshot {
+        token: SnapshotToken(1),
+        session_epoch: SessionEpoch(1),
+        document: Arc::new(opened.document),
+        scene: Arc::new(opened.scene),
+    };
+    let scope = scope("board", None);
+    assert!(!snapshot.scene.readiness.pcb);
+    let accepted_contours = &snapshot.scene.board_contours;
+    assert!(
+        accepted_contours
+            .iter()
+            .all(|entry| entry.contours.is_empty())
+    );
+    let (effective, scene) = captured_case_inputs(&snapshot, &scope).unwrap();
+    assert!(effective.mechanical.is_some());
+    let contours = &scene
+        .board_contours
+        .iter()
+        .find(|entry| entry.board_id == "board")
+        .unwrap()
+        .contours;
+    assert!(
+        contours
+            .iter()
+            .any(|contour| !contour.hole && contour.points.len() >= 3)
+    );
+    let prepared = prepare_captured_case(&snapshot, &scope, false).unwrap();
+    assert!(
+        prepared
+            .prepared
+            .bodies
+            .iter()
+            .any(|body| body.body.id == "plate" && !body.regions.is_empty())
+    );
+    assert!(
+        prepared
+            .mechanical_assembly
+            .unwrap()
+            .diagnostics
+            .iter()
+            .any(|finding| {
+                finding.id == "mechanical:temporary-board-outline"
+                    && finding.severity == Severity::Warning
+            })
+    );
+    assert!(snapshot.document.mechanical.is_none());
+    assert!(snapshot.document.outline.is_empty());
+}
+
+#[test]
 fn blocked_case_preparation_preserves_the_assembly_diagnostics() {
     use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
     let (mut snapshot, scope) = snapshot_with_reference(&"0".repeat(64), 0.0);
