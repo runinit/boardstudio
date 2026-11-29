@@ -9,7 +9,7 @@ use crate::model::{
     PreparedCaseRegion, PreparedGasketRegion, Vec2,
 };
 use boardstudio_contracts::{
-    BodyOp, ExactRing, MAX_COORDINATE_MM, Pose3, RingSegment, Vec3, normalize_case_profile_region,
+    BodyOp, ExactRing, MAX_COORDINATE_MM, Pose3, RingSegment, normalize_case_profile_region,
     polygon_contains, support_polygon_has_self_intersection,
     support_polygon_outside_area_below_owner_cutoff,
 };
@@ -337,38 +337,8 @@ fn group_contours(
 }
 
 fn validate_pose(pose: &Pose3, id: &str) -> Result<(), String> {
-    const POSE_TOL: f64 = 1e-6;
-    if ![pose.origin.x, pose.origin.y, pose.origin.z]
-        .into_iter()
-        .all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE_MM)
-    {
-        return Err(format!("Case body '{id}' pose origin is invalid"));
-    }
-    for v in [pose.x_axis, pose.y_axis, pose.z_axis] {
-        if ![v.x, v.y, v.z].into_iter().all(f64::is_finite) {
-            return Err(format!("Case body '{id}' pose axis is non-finite"));
-        }
-    }
-    let dot = |a: Vec3, b: Vec3| a.x * b.x + a.y * b.y + a.z * b.z;
-    let len = |v: Vec3| dot(v, v).sqrt();
-    if (len(pose.x_axis) - 1.0).abs() > POSE_TOL
-        || (len(pose.y_axis) - 1.0).abs() > POSE_TOL
-        || (len(pose.z_axis) - 1.0).abs() > POSE_TOL
-        || dot(pose.x_axis, pose.y_axis).abs() > POSE_TOL
-        || dot(pose.y_axis, pose.z_axis).abs() > POSE_TOL
-        || dot(pose.z_axis, pose.x_axis).abs() > POSE_TOL
-    {
-        return Err(format!("Case body '{id}' pose basis must be orthonormal"));
-    }
-    let cross_xy = Vec3 {
-        x: pose.x_axis.y * pose.y_axis.z - pose.x_axis.z * pose.y_axis.y,
-        y: pose.x_axis.z * pose.y_axis.x - pose.x_axis.x * pose.y_axis.z,
-        z: pose.x_axis.x * pose.y_axis.y - pose.x_axis.y * pose.y_axis.x,
-    };
-    if (dot(cross_xy, pose.z_axis) - 1.0).abs() > POSE_TOL {
-        return Err(format!("Case body '{id}' pose basis must be right-handed"));
-    }
-    Ok(())
+    pose.validate()
+        .map_err(|error| format!("Case body '{id}' {error}"))
 }
 
 fn validate_exact_ring(ring: &ExactRing, body_id: &str, op_id: &str) -> Result<(), String> {
@@ -1426,6 +1396,7 @@ mod tests {
 
     #[test]
     fn prepares_self_contained_ops_body_with_empty_contours_and_validates_pose_and_ops() {
+        use boardstudio_contracts::Vec3;
         let rect_ring = ExactRing::from_polygon(&[
             Vec2 { x: 0.0, y: 0.0 },
             Vec2 { x: 20.0, y: 0.0 },
@@ -1506,10 +1477,10 @@ mod tests {
         assert!(
             prepare(&assembly(ops_body(valid_ops.clone(), scaled)))
                 .unwrap_err()
-                .contains("orthonormal")
+                .contains("unit vectors")
         );
         let mut skewed = Pose3::IDENTITY;
-        skewed.y_axis = Vec3 {
+        skewed.y_axis = boardstudio_contracts::Vec3 {
             x: 0.1,
             y: (1.0 - 0.01_f64).sqrt(),
             z: 0.0,
@@ -1517,7 +1488,7 @@ mod tests {
         assert!(
             prepare(&assembly(ops_body(valid_ops.clone(), skewed)))
                 .unwrap_err()
-                .contains("orthonormal")
+                .contains("orthogonal")
         );
 
         // Reject non-finite Pose3 origin.

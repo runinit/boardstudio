@@ -126,6 +126,44 @@ impl Pose3 {
             z: self.x_axis.z * v.x + self.y_axis.z * v.y + self.z_axis.z * v.z,
         }
     }
+
+    /// Validate that this pose has a finite in-range origin and a right-handed orthonormal basis.
+    pub fn validate(&self) -> Result<(), String> {
+        const TOLERANCE: f64 = 1e-6;
+        let Vec3 { x, y, z } = self.origin;
+        if ![x, y, z]
+            .into_iter()
+            .all(|v| v.is_finite() && v.abs() <= crate::MAX_COORDINATE_MM)
+        {
+            return Err(format!(
+                "Pose origin must be finite and within {} mm",
+                crate::MAX_COORDINATE_MM
+            ));
+        }
+        let dot = |a: Vec3, b: Vec3| a.x * b.x + a.y * b.y + a.z * b.z;
+        for axis in [self.x_axis, self.y_axis, self.z_axis] {
+            if ![axis.x, axis.y, axis.z].into_iter().all(f64::is_finite)
+                || (dot(axis, axis).sqrt() - 1.0).abs() > TOLERANCE
+            {
+                return Err("Pose axes must be finite unit vectors".into());
+            }
+        }
+        if dot(self.x_axis, self.y_axis).abs() > TOLERANCE
+            || dot(self.y_axis, self.z_axis).abs() > TOLERANCE
+            || dot(self.z_axis, self.x_axis).abs() > TOLERANCE
+        {
+            return Err("Pose axes must be mutually orthogonal".into());
+        }
+        let cross_xy = Vec3 {
+            x: self.x_axis.y * self.y_axis.z - self.x_axis.z * self.y_axis.y,
+            y: self.x_axis.z * self.y_axis.x - self.x_axis.x * self.y_axis.z,
+            z: self.x_axis.x * self.y_axis.y - self.x_axis.y * self.y_axis.x,
+        };
+        if (dot(cross_xy, self.z_axis) - 1.0).abs() > TOLERANCE {
+            return Err("Pose axes must be right-handed".into());
+        }
+        Ok(())
+    }
 }
 
 impl Default for Pose3 {

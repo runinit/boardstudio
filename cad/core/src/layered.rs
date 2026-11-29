@@ -2,7 +2,7 @@
 use crate::ExactModel;
 use boardstudio_contracts::{
     BodyOp, CaseFeature, CaseKind, ExactRing, MechanicalShape, Mount, MountKind, Pose3,
-    PreparedCaseIR, RingSegment, Vec2, Vec3,
+    PreparedCaseIR, RingSegment, Vec2,
 };
 pub(crate) mod brep;
 mod contours;
@@ -177,34 +177,8 @@ fn check_exact_ring_points(context: &str, ring: &ExactRing) -> Result<(), String
 }
 
 fn check_pose(context: &str, pose: &Pose3) -> Result<(), String> {
-    const POSE_TOL: f64 = 1e-6;
-    check_values(context, [pose.origin.x, pose.origin.y, pose.origin.z])?;
-    let vecs = [pose.x_axis, pose.y_axis, pose.z_axis];
-    for v in vecs {
-        if ![v.x, v.y, v.z].into_iter().all(f64::is_finite) {
-            return Err(format!("{context}: pose basis vector must be finite"));
-        }
-    }
-    let dot = |a: Vec3, b: Vec3| a.x * b.x + a.y * b.y + a.z * b.z;
-    let len = |v: Vec3| dot(v, v).sqrt();
-    if (len(pose.x_axis) - 1.0).abs() > POSE_TOL
-        || (len(pose.y_axis) - 1.0).abs() > POSE_TOL
-        || (len(pose.z_axis) - 1.0).abs() > POSE_TOL
-        || dot(pose.x_axis, pose.y_axis).abs() > POSE_TOL
-        || dot(pose.y_axis, pose.z_axis).abs() > POSE_TOL
-        || dot(pose.z_axis, pose.x_axis).abs() > POSE_TOL
-    {
-        return Err(format!("{context}: pose basis must be orthonormal"));
-    }
-    let cross_xy = Vec3 {
-        x: pose.x_axis.y * pose.y_axis.z - pose.x_axis.z * pose.y_axis.y,
-        y: pose.x_axis.z * pose.y_axis.x - pose.x_axis.x * pose.y_axis.z,
-        z: pose.x_axis.x * pose.y_axis.y - pose.x_axis.y * pose.y_axis.x,
-    };
-    if (dot(cross_xy, pose.z_axis) - 1.0).abs() > POSE_TOL {
-        return Err(format!("{context}: pose basis must be right-handed"));
-    }
-    Ok(())
+    pose.validate()
+        .map_err(|error| format!("{context}: {error}"))
 }
 
 fn check_ring_coordinates(context: &str, ring: &Ring) -> Result<(), String> {

@@ -234,7 +234,7 @@ fn posed_mesh_and_stl_share_world_geometry_and_keep_stl_watertight() {
     assert_eq!(stl.triangles, local_stl.triangles);
     assert!((stl.volume_cm3 - local_stl.volume_cm3).abs() * 1000. < 1e-2);
     assert_eq!(stl.bounds_mm, quantized);
-    let vertices = bytes[84..].chunks_exact(50).flat_map(|facet| {
+    let vertices = bytes[84..].as_chunks::<50>().0.iter().flat_map(|facet| {
         facet[12..48].as_chunks::<12>().0.iter().map(|vertex| {
             [0, 4, 8].map(|offset| {
                 f64::from(f32::from_le_bytes(
@@ -989,3 +989,216 @@ fn original_holed_and_large_plate_manifests_keep_all_authored_holes() {
 
 // Source-derived complete trim expectations replace the rejected general prism WIP.
 mod fixture_exports;
+
+#[test]
+fn body_ops_exact_ring_and_posed_assembly_roundtrip() {
+    use boardstudio_contracts::{
+        BodyOp, CaseBody, CaseKind, ExactRing, ExportMeshOptions, Pose3, PreparedCaseIR,
+        RingSegment, Vec2, Vec3,
+    };
+
+    // Rounded rectangle 40x20 with r=4 corner arcs via ExactRing.
+    let rounded_rect = |x0: f64, y0: f64, x1: f64, y1: f64, r: f64| ExactRing {
+        start: Vec2 { x: x0 + r, y: y0 },
+        segments: vec![
+            RingSegment::Line {
+                end: Vec2 { x: x1 - r, y: y0 },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x1, y: y0 + r },
+                center: Vec2 {
+                    x: x1 - r,
+                    y: y0 + r,
+                },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: x1, y: y1 - r },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x1 - r, y: y1 },
+                center: Vec2 {
+                    x: x1 - r,
+                    y: y1 - r,
+                },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: x0 + r, y: y1 },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x0, y: y1 - r },
+                center: Vec2 {
+                    x: x0 + r,
+                    y: y1 - r,
+                },
+                ccw: true,
+            },
+            RingSegment::Line {
+                end: Vec2 { x: x0, y: y0 + r },
+            },
+            RingSegment::Arc {
+                end: Vec2 { x: x0 + r, y: y0 },
+                center: Vec2 {
+                    x: x0 + r,
+                    y: y0 + r,
+                },
+                ccw: true,
+            },
+        ],
+    };
+
+    let outer = rounded_rect(0.0, 0.0, 40.0, 20.0, 4.0);
+    let cavity = rounded_rect(3.0, 3.0, 37.0, 17.0, 2.0);
+    let base_ir = PreparedCaseIR {
+        revision: 1,
+        body: CaseBody {
+            id: "bottom-ops".into(),
+            name: "Bottom Ops".into(),
+            board_id: "board".into(),
+            kind: CaseKind::Plate,
+            thickness: 10.0,
+            ops: vec![
+                BodyOp::Extrude {
+                    id: "shell".into(),
+                    outer: outer.clone(),
+                    holes: vec![],
+                    z_min: 0.0,
+                    z_max: 10.0,
+                    semantic: None,
+                },
+                BodyOp::SubtractPrism {
+                    id: "cavity".into(),
+                    ring: cavity,
+                    z_min: 3.0,
+                    z_max: 10.0,
+                    semantic: None,
+                },
+                BodyOp::UnionCylinder {
+                    id: "boss".into(),
+                    at: Vec2 { x: 20.0, y: 10.0 },
+                    radius: 3.0,
+                    z_min: 3.0,
+                    z_max: 8.0,
+                    semantic: None,
+                },
+                BodyOp::SubtractCylinder {
+                    id: "bore".into(),
+                    at: Vec2 { x: 20.0, y: 10.0 },
+                    radius: 1.2,
+                    z_min: 3.0,
+                    z_max: 8.0,
+                    semantic: None,
+                },
+                BodyOp::StepRabbet {
+                    id: "lip".into(),
+                    ring: outer,
+                    z_min: 8.5,
+                    z_max: 10.0,
+                    inset: 1.2,
+                    semantic: None,
+                },
+            ],
+            ..CaseBody::default()
+        },
+        regions: vec![],
+    };
+
+    // Tilted flush weight (6 deg around X, translated to (10, 5, -2)).
+    let angle = 6.0_f64.to_radians();
+    let (s, c) = angle.sin_cos();
+    let weight_pose = Pose3 {
+        origin: Vec3 {
+            x: 10.0,
+            y: 5.0,
+            z: -2.0,
+        },
+        x_axis: Vec3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        y_axis: Vec3 { x: 0.0, y: c, z: s },
+        z_axis: Vec3 {
+            x: 0.0,
+            y: -s,
+            z: c,
+        },
+    };
+    let weight_ir = PreparedCaseIR {
+        revision: 1,
+        body: CaseBody {
+            id: "weight-ops".into(),
+            name: "Weight".into(),
+            board_id: "board".into(),
+            kind: CaseKind::Plate,
+            thickness: 2.0,
+            pose: weight_pose,
+            ops: vec![BodyOp::Extrude {
+                id: "weight".into(),
+                outer: ExactRing::from_polygon(&[
+                    Vec2 { x: 0.0, y: 0.0 },
+                    Vec2 { x: 20.0, y: 0.0 },
+                    Vec2 { x: 20.0, y: 10.0 },
+                    Vec2 { x: 0.0, y: 10.0 },
+                ]),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 2.0,
+                semantic: None,
+            }],
+            ..CaseBody::default()
+        },
+        regions: vec![],
+    };
+
+    let bottom_model = crate::build_case(&base_ir).expect("build bottom ops");
+    let weight_model = crate::build_case(&weight_ir).expect("build weight ops");
+
+    // Watertight STL verification on both models.
+    let (_, bottom_stl) =
+        crate::export_stl_with_report(&bottom_model, ExportMeshOptions::default())
+            .expect("bottom STL");
+    assert!(bottom_stl.watertight_f32 && bottom_stl.manifold_f32);
+    let (_, weight_stl) =
+        crate::export_stl_with_report(&weight_model, ExportMeshOptions::default())
+            .expect("weight STL");
+    assert!(weight_stl.watertight_f32 && weight_stl.manifold_f32);
+    assert!(
+        (weight_stl.volume_cm3 - 0.4).abs() < 1e-3,
+        "20x10x2 mm weight should preserve 0.4 cm^3 under Pose3, got {}",
+        weight_stl.volume_cm3
+    );
+
+    // Multi-body STEP AP214 assembly with analytic cylindrical surfaces and explicit placement.
+    let step_bytes = crate::export_step_bodies(&[
+        crate::StepBody {
+            id: "bottom-ops",
+            name: "Bottom Ops",
+            model: &bottom_model,
+        },
+        crate::StepBody {
+            id: "weight-ops",
+            name: "Weight",
+            model: &weight_model,
+        },
+    ])
+    .expect("STEP AP214 assembly");
+    let step_text = std::str::from_utf8(&step_bytes).unwrap();
+    assert!(step_text.contains("CYLINDRICAL_SURFACE"));
+    assert!(step_text.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE"));
+    assert!(step_text.contains("ITEM_DEFINED_TRANSFORMATION"));
+
+    let imported = crate::import_step(step_bytes).expect("re-import STEP assembly");
+    let bounds = imported.bounds();
+    assert!(
+        bounds[0][2] < -1.9,
+        "tilted weight below z=-1.9: {:?}",
+        bounds
+    );
+    assert!(
+        (bounds[1][2] - 10.0).abs() < 0.05,
+        "top at z=10: {:?}",
+        bounds
+    );
+}

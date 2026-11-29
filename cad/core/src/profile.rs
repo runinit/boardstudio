@@ -2,11 +2,8 @@ use crate::layered::{
     brep::{self, Point3, Support},
     tessellation,
 };
-use crate::{
-    MeshBuffers,
-    mesh::{Vector3, push_generated_triangle},
-};
-use boardstudio_contracts::{ExportMeshOptions, MAX_COORDINATE_MM, Pose3, Vec3};
+use crate::{MeshBuffers, mesh::push_generated_triangle};
+use boardstudio_contracts::{ExportMeshOptions, Pose3};
 use cgmath::InnerSpace;
 
 const PROFILE_MESH_TOLERANCE_MM: f64 = 0.1;
@@ -17,33 +14,7 @@ const PREVIEW_MESH_OPTIONS: ExportMeshOptions = ExportMeshOptions {
 };
 
 pub(crate) fn validate_pose(pose: Pose3) -> Result<(), String> {
-    let Vec3 { x, y, z } = pose.origin;
-    if ![x, y, z]
-        .into_iter()
-        .all(|value| value.is_finite() && value.abs() <= MAX_COORDINATE_MM)
-    {
-        return Err(format!(
-            "Pose origin must be finite and within {MAX_COORDINATE_MM} mm"
-        ));
-    }
-    let [x, y, z] =
-        [pose.x_axis, pose.y_axis, pose.z_axis].map(|axis| Vector3::new(axis.x, axis.y, axis.z));
-    const TOLERANCE: f64 = 1e-6;
-    if ![x, y, z].into_iter().all(|v| {
-        [v.x, v.y, v.z].into_iter().all(f64::is_finite) && (v.magnitude() - 1.).abs() <= TOLERANCE
-    }) {
-        return Err("Pose axes must be finite unit vectors".into());
-    }
-    if [x.dot(y), y.dot(z), z.dot(x)]
-        .into_iter()
-        .any(|dot| dot.abs() > TOLERANCE)
-    {
-        return Err("Pose axes must be mutually orthogonal".into());
-    }
-    if x.cross(y).dot(z) <= 0.999 {
-        return Err("Pose axes must be right-handed".into());
-    }
-    Ok(())
+    pose.validate()
 }
 
 /// Opaque exact solids created from a prepared case profile.
