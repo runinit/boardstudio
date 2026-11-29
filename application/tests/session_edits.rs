@@ -246,7 +246,7 @@ fn opening_a_project_retires_the_previous_generation_error() {
         .unwrap();
     session.complete(Completion::GenerationFailed {
         job_id,
-        scope,
+        scope: scope.clone(),
         reason: "Missing case outline".into(),
         blocked: true,
     });
@@ -257,6 +257,28 @@ fn opening_a_project_retires_the_previous_generation_error() {
 
     open(&mut session, 3, ProjectDoc::empty("second", "Second"));
     assert_eq!(session.read_model().generation, GenerationStatus::Idle);
+
+    let starting = session.start_generation(OperationId(4), session.scope().unwrap());
+    let replacement = starting
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::RunGeneration { job_id, .. } => Some(*job_id),
+            _ => None,
+        })
+        .expect("the replacement project can start generation");
+    let late = session.complete(Completion::GenerationFinished {
+        job_id,
+        scope,
+        exact: true,
+    });
+    assert!(late.effects.is_empty());
+    assert_eq!(
+        session.read_model().generation,
+        GenerationStatus::Preparing {
+            job_id: replacement
+        },
+    );
 }
 
 #[test]

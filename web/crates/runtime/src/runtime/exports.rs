@@ -433,21 +433,15 @@ mod tests {
             })
             .unwrap();
         *runtime.session.borrow_mut() = session;
-        let worker = Rc::new(CadWorker);
+        let worker = Rc::new(CadWorker::mock(|_| panic!("blocked work must stay local")));
         *runtime.workers.cad_worker.borrow_mut() = Some((scope.clone(), worker.clone()));
 
-        block_on(runtime.generate(job_id, scope, snapshot));
+        block_on(runtime.generate(job_id, scope.clone(), snapshot));
         assert!(matches!(
             runtime.model().generation,
             boardstudio_application::GenerationStatus::Blocked { .. }
         ));
-        assert!(
-            runtime
-                .workers
-                .cad_worker
-                .borrow()
-                .as_ref()
-                .is_some_and(|(_, retained)| Rc::ptr_eq(retained, &worker))
-        );
+        let reused = runtime.workers.case_worker(&scope, false).unwrap();
+        assert!(Rc::ptr_eq(&worker, &reused));
     }
 }

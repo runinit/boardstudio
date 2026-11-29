@@ -1,9 +1,11 @@
 use super::{CadScene, current_cad_scene, physical_case_fingerprint};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Scope};
-use boardstudio_core::model::{Board, EditOperation, PreparedCaseAssemblyIR, ProjectDoc};
+use boardstudio_core::model::{
+    Asset, Board, BoardReference, EditOperation, Pose2, PreparedCaseAssemblyIR, ProjectDoc, Vec2,
+};
 use boardstudio_web_host::cad_jobs::CadResult;
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 fn runtime_with_scene(exact: bool) -> (Rc<Runtime>, Scope, Rc<CadScene>) {
     let runtime = Runtime::new().unwrap();
@@ -90,16 +92,20 @@ fn cad_scene_rebinds_only_exact_output_with_matching_physical_inputs() {
         (false, None, false),
         (true, Some(2.0), false),
     ] {
-        let (runtime, scope, original) = runtime_with_scene(exact);
+        let (runtime, _, original) = runtime_with_scene(exact);
+        runtime.set_cad_scene_test(Some(original.clone()));
         let current = edited(&runtime, thickness);
-        let shown = current_cad_scene(&mut Some(original.clone()), &scope, &current)
+        let shown = runtime
+            .cad_scene()
             .expect("same-owner output remains displayable");
         if rebind {
+            assert_ne!(current.token, original.token);
             assert_eq!(shown.token, current.token);
             let revision = current.document.revision;
             assert_eq!(shown.snapshot.document.revision, revision);
             assert_eq!(shown.result.revision, revision);
             assert_eq!(shown.prepared.revision, revision);
+            assert!(Rc::ptr_eq(&shown, &runtime.cad_scene().unwrap()));
         } else {
             assert!(Rc::ptr_eq(&shown, &original));
             assert_eq!(shown.exact, exact);
@@ -109,6 +115,61 @@ fn cad_scene_rebinds_only_exact_output_with_matching_physical_inputs() {
                 original.snapshot.document.revision
             );
         }
+    }
+}
+
+#[test]
+fn accepted_board_reference_placement_and_enabled_state_change_case_fingerprint() {
+    let (_, scope, original) = runtime_with_scene(true);
+    let mut baseline = original.snapshot.clone();
+    let document = Arc::make_mut(&mut baseline.document);
+    document.assets.push(Asset {
+        id: "pcb-source".into(),
+        name: "source.kicad_pcb".into(),
+        media_type: "application/vnd.kicad.pcb".into(),
+        sha256: "0".repeat(64),
+        license: None,
+        source: None,
+    });
+    let reference = BoardReference {
+        id: "imported-pcb".into(),
+        board_id: scope.board_id.clone(),
+        asset_id: "pcb-source".into(),
+        enabled: true,
+        pose: Pose2 {
+            at: Vec2::default(),
+            rotation: 0.0,
+        },
+        elevation: 0.0,
+        model_assets: Default::default(),
+    };
+    document.board_references.push(reference.clone());
+    let fingerprint = physical_case_fingerprint(&baseline, &scope).unwrap();
+    for changed in [
+        BoardReference {
+            pose: Pose2 {
+                at: Vec2 { x: 11.0, y: 3.0 },
+                rotation: 15.0,
+            },
+            ..reference.clone()
+        },
+        BoardReference {
+            enabled: false,
+            ..reference.clone()
+        },
+        BoardReference {
+            elevation: 2.0,
+            ..reference
+        },
+    ] {
+        let field = format!("{changed:?}");
+        let mut edited = baseline.clone();
+        Arc::make_mut(&mut edited.document).board_references[0] = changed;
+        assert_ne!(
+            physical_case_fingerprint(&edited, &scope).unwrap(),
+            fingerprint,
+            "{field}"
+        );
     }
 }
 

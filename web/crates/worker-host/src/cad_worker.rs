@@ -151,6 +151,10 @@ impl CadWorker {
         let options = WorkerOptions::new();
         options.set_type(WorkerType::Module);
         let worker = Worker::new_with_options(url, &options).map_err(js_error)?;
+        Ok(Self::from_worker(worker))
+    }
+
+    fn from_worker(worker: Worker) -> Self {
         let state = Rc::new(RefCell::new(ClientState {
             worker: worker.clone(),
             ready: false,
@@ -181,13 +185,13 @@ impl CadWorker {
         worker.set_onmessage(Some(message.as_ref().unchecked_ref()));
         worker.set_onerror(Some(error.as_ref().unchecked_ref()));
         worker.set_onmessageerror(Some(message_error.as_ref().unchecked_ref()));
-        Ok(Self {
+        Self {
             worker,
             state,
             _message: message,
             _error: error,
             _message_error: message_error,
-        })
+        }
     }
 
     /// Whether this worker has failed or been closed and cannot serve requests.
@@ -614,14 +618,19 @@ fn receive(state: &Rc<RefCell<ClientState>>, data: JsValue) {
                 let _ = waiter.send(Ok(()));
             }
         }
-        Some("started" | "progress") => {
+        Some(kind @ ("started" | "progress")) => {
             let Some(request_id) = Reflect::get(&data, &"frame".into())
                 .ok()
                 .and_then(|value| value.as_string())
             else {
                 return;
             };
-            if state.borrow().closed || !state.borrow().pending.contains_key(&request_id) {
+            if !state
+                .borrow()
+                .pending
+                .get(&request_id)
+                .is_some_and(|pending| kind == "started" || pending.deadline.is_some())
+            {
                 return;
             }
             if let Ok(deadline) =
@@ -756,6 +765,10 @@ pub mod test_hooks {
         js_message, keycap_operation_error, post_owned_result, receive_worker_message,
         result_transfers, worker_message,
     };
+
+    pub fn worker_client(peer: web_sys::Worker) -> super::CadWorker {
+        super::CadWorker::from_worker(peer)
+    }
 }
 
 fn js_error(error: JsValue) -> CadWorkerError {

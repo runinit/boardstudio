@@ -43,7 +43,7 @@ pub fn export_step_bodies(bodies: &[StepBody<'_>]) -> Result<Vec<u8>, String> {
     let reservation = (PREAMBLE.len() + estimated_entities * 64 + 32).min(32 * 1024 * 1024);
     let mut text = String::with_capacity(reservation);
     text.push_str(PREAMBLE);
-    let mut step = Writer { text, next: 14 };
+    let mut step = Writer { text, next: 10 };
     for body in bodies {
         step.body(body)
             .map_err(|error| format!("STEP body '{}': {error}", body.id))?;
@@ -68,11 +68,7 @@ DATA;
 #6 = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6), #3, 'distance_accuracy_value', '');
 #7 = APPLICATION_PROTOCOL_DEFINITION('international standard', 'automotive_design', 2000, #1);
 #8 = PRODUCT_CONTEXT('', #1, 'mechanical');
-#9 = AXIS2_PLACEMENT_3D('', #10, #11, #12);
-#10 = CARTESIAN_POINT('', (0.0, 0.0, 0.0));
-#11 = DIRECTION('', (0.0, 0.0, 1.0));
-#12 = DIRECTION('', (1.0, 0.0, 0.0));
-#13 = PRODUCT_DEFINITION_CONTEXT('part definition', #1, 'design');
+#9 = PRODUCT_DEFINITION_CONTEXT('part definition', #1, 'design');
 ";
 
 type StepResult<T> = Result<T, &'static str>;
@@ -99,12 +95,13 @@ impl Writer {
             "PRODUCT_DEFINITION_FORMATION('', '', {product})"
         ));
         let definition = self.entity(format_args!(
-            "PRODUCT_DEFINITION('design', '', {formation}, #13)"
+            "PRODUCT_DEFINITION('design', '', {formation}, #9)"
         ));
         let shape = self.entity(format_args!(
             "PRODUCT_DEFINITION_SHAPE('', '', {definition})"
         ));
-        let mut items = vec![Ref(9)];
+        // Generated vertices are already in world coordinates.
+        let mut items = Vec::new();
         for (topology, shell) in body.model.shells() {
             items.push(self.generated_solid(topology, shell)?);
         }

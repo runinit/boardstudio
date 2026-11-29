@@ -469,6 +469,35 @@ mod tests {
     }
 
     #[test]
+    fn gasket_depth_is_limited_by_wall_height() {
+        let document = ProjectDoc::empty("fixture", "Fixture");
+        let mut body = body();
+        body.kind = CaseKind::Tray;
+        body.wall_thickness = Some(2.0);
+        body.wall_height = Some(10.0);
+        CaseBodyEdit::SetGasket {
+            body_id: body.id.clone(),
+            gasket: Some(Gasket {
+                inset: 0.25,
+                width: 1.0,
+                depth: body.thickness,
+            }),
+        }
+        .apply(1, &document, &mut body)
+        .unwrap();
+        assert_eq!(body.gasket.as_ref().unwrap().depth, body.thickness);
+        let depth = |value| CaseBodyEdit::SetField {
+            body_id: "b".into(),
+            field: BodyField::GasketDepth,
+            value,
+        };
+        depth(6.0).apply(1, &document, &mut body).unwrap();
+        assert_eq!(body.gasket.as_ref().unwrap().depth, 6.0);
+        assert!(depth(10.0).apply(1, &document, &mut body).is_err());
+        assert_eq!(body.gasket.as_ref().unwrap().depth, 6.0);
+    }
+
+    #[test]
     fn edits_validate_and_apply_to_the_named_body() {
         let document = ProjectDoc::empty("d", "d");
         let mut body = body();

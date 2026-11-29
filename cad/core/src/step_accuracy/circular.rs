@@ -361,7 +361,7 @@ impl Edge {
 }
 
 fn edge_carrier(doc: &Document, id: u64) -> Result<(u64, Option<BTreeSet<u64>>)> {
-    if doc.record(id, "CIRCLE").is_ok() {
+    if doc.record(id, "CIRCLE").is_ok() || doc.record(id, "LINE").is_ok() {
         return Ok((id, None));
     }
     let curve = doc.record(id, "SURFACE_CURVE")?;

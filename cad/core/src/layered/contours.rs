@@ -805,23 +805,24 @@ pub(super) fn check_cone_opening(
         )
     };
     let (center, _, _) = cone.cone.ok_or("missing conical support")?;
-    let max_circle = circle(
-        center,
-        cone.radius_at(low).max(cone.radius_at(high)),
-        &cone.id,
-    );
-    let (overlap, _, _) = pair(&max_circle, &opening.ring, BooleanOp::And)
+    let (r0, r1) = (cone.radius_at(low), cone.radius_at(high));
+    let max_circle = circle(center, r0.max(r1), &cone.id);
+    let (overlap, _, relation) = pair(&max_circle, &opening.ring, BooleanOp::And)
         .map_err(|error| format!("{}: {error}", context()))?;
-    if !overlap.is_empty()
-        && !contained(&max_circle, &opening.ring)
+    if overlap.is_empty() || matches!(relation, BooleanResultInfo::Pline1InsidePline2) {
+        return Ok(());
+    }
+    // A cutter wholly inside the smallest section is redundant throughout this band.
+    if matches!(relation, BooleanResultInfo::Pline2InsidePline1)
+        && contained(&circle(center, r0.min(r1), &cone.id), &opening.ring)
             .map_err(|error| format!("{}: {error}", context()))?
     {
-        return Err(format!(
-            "opening '{}' clips conical seat '{}' in z={low}..{high}",
-            opening.id, cone.id
-        ));
+        return Ok(());
     }
-    Ok(())
+    Err(format!(
+        "opening '{}' clips conical seat '{}' in z={low}..{high}",
+        opening.id, cone.id
+    ))
 }
 
 pub(super) fn check_contained_cone(

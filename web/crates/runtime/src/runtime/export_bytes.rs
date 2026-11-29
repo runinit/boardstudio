@@ -7,6 +7,14 @@ impl Runtime {
         operation: OperationId,
         build: impl AsyncFnOnce(&CadWorker) -> Result<T, String>,
     ) -> Result<T, String> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let worker = self
+            .test
+            .export_worker
+            .borrow_mut()
+            .take()
+            .map_or_else(new_cad_worker, Ok)?;
+        #[cfg(not(all(test, not(target_arch = "wasm32"))))]
         let worker = new_cad_worker()?;
         self.workers
             .export_workers

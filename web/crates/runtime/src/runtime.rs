@@ -329,7 +329,12 @@ struct TestRuntimeState {
     in_process_adapters: RefCell<Option<Rc<dyn test_hooks::InstalledAdapters>>>,
     held_effects: RefCell<Vec<Effect>>,
     in_process_drives: RefCell<Vec<futures_channel::oneshot::Receiver<()>>>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    export_worker: RefCell<Option<Rc<CadWorker>>>,
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod case_reliability_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(
