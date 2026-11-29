@@ -500,7 +500,7 @@ pub fn attach_board_supports(
                 points: circle(support.at, support.hole_diameter, false),
                 hole: true,
             });
-            bodies.push(crate::mechanical::plate_case_ir(
+            let mut standoff = crate::mechanical::plate_case_ir(
                 doc.revision,
                 format!("module-standoff/{}/{}", module.id, support.mount_id),
                 format!("{} · PCB standoff", module.id),
@@ -517,7 +517,9 @@ pub fn attach_board_supports(
                         hole: true,
                     },
                 ],
-            ));
+            );
+            standoff.body.role = Some(BodyRole::Spacer);
+            bodies.push(standoff);
         }
     }
     out.finish()

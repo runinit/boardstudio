@@ -390,7 +390,7 @@ fn deleting_matrix_row_preserves_surviving_part_and_binding_identity() {
 
 #[test]
 fn configured_case_preparation_requires_current_outline_material() {
-    use boardstudio_model::case_readiness::{case_preparation_ready, is_case_material_finding_id};
+    use boardstudio_model::case_readiness::case_preparation_ready;
     let mut engine = CoreEngine::new();
     let mut doc = ProjectDoc::empty("p", "Project");
     doc.outline
@@ -411,6 +411,4 @@ fn configured_case_preparation_requires_current_outline_material() {
     for invalid in [stale, unready, hole_only] {
         assert!(!case_preparation_ready(&doc, &invalid, "board", true));
     }
-    assert!(is_case_material_finding_id("case:body:material"));
-    assert!(!is_case_material_finding_id("mechanical:plate:material"));
 }

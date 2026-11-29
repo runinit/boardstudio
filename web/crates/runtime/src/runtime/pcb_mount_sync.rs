@@ -11,14 +11,16 @@ use boardstudio_core_mechanical::mechanical::change::{
     MechanicalChange, MechanicalEdit, MechanicalTarget,
 };
 use boardstudio_core_mechanical::mechanical::{
-    MechanicalEditDisposition, effective_inputs, evaluate_edit,
+    MechanicalEditDisposition, clearance, effective_inputs, evaluate_edit,
 };
 use boardstudio_model::model::{EditOperation, PartDefinition, Vec2};
+use std::collections::BTreeMap;
 
 /// Outcome of [`Runtime::sync_pcb_mount_requirements`].
 #[derive(Clone, Debug)]
 pub enum PcbMountSyncOutcome {
-    /// Every required hole already has a generated mounting-hole part.
+    /// Every required hole already matches the generated mounting-hole parts
+    /// (exact position and drill diameter, with no stale generated holes).
     AlreadySynced,
     /// Closure locations were adopted; the payload is the new accepted snapshot.
     Adopted(AcceptedSnapshot),
@@ -26,13 +28,14 @@ pub enum PcbMountSyncOutcome {
 
 impl Runtime {
     /// Reconcile the Case assembly's PCB mount requirements into generated
-    /// mounting-hole parts, adopting them when required holes are missing.
+    /// mounting-hole parts, adopting them when required holes are missing,
+    /// stale, or have a mismatched drill diameter.
     ///
-    /// Requirements come from `assembly.pcb_mount_requirements` when Core emits
-    /// them, otherwise from the target's effective closure mounts (or the
-    /// suggested mounts a first adoption would save). The caller supplies the
-    /// normalized `ceoloide/mounting_hole_npth` catalogue entry; Core validates
-    /// its source identity before projecting.
+    /// Uses Core's shared board-frame hole set (`clearance::desired_board_holes`)
+    /// merged with the current target's `assembly.pcb_mount_requirements`
+    /// (transformed from Case frame to Board frame when the instance is flipped).
+    /// The caller supplies the normalized `ceoloide/mounting_hole_npth` catalogue
+    /// entry; Core validates its source identity before projecting.
     pub fn sync_pcb_mount_requirements(
         self: &Rc<Self>,
         scope: Scope,
@@ -59,9 +62,16 @@ impl Runtime {
         };
         let (assembly, _) =
             self.resolve_accepted_mechanical_settings(accepted.clone(), scope.clone())?;
-        let required = required_hole_positions(accepted, &scope, &assembly, &target)?;
-        let existing = generated_hole_positions(accepted, &scope.board_id);
-        if required.iter().all(|hole| existing.contains(hole)) {
+        let desired = desired_board_hole_map(accepted, &scope, &assembly, &target)?;
+        let existing = generated_board_hole_map(accepted, &scope.board_id);
+        let closures_saved =
+            effective_inputs(&accepted.document, &accepted.scene.board_contours, &target)
+                .ok()
+                .is_some_and(|inputs| inputs.configuration.closure_mounts.is_some());
+        if desired == existing
+            && !assembly.closure_holes_blocking_fabrication()
+            && (closures_saved || assembly.suggested_mounts.is_empty())
+        {
             return Ok(PcbMountSyncOutcome::AlreadySynced);
         }
         let edit = MechanicalEdit {
@@ -90,7 +100,7 @@ impl Runtime {
 }
 
 /// Quantized hole position matching Core's fixed-5 hole keys.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct HoleKey(i64, i64);
 
 fn hole_key(at: Vec2) -> HoleKey {
@@ -100,48 +110,65 @@ fn hole_key(at: Vec2) -> HoleKey {
     )
 }
 
-/// Hole positions the assembly requires, in board frame.
-fn required_hole_positions(
-    accepted: &AcceptedSnapshot,
-    scope: &Scope,
-    assembly: &MechanicalAssembly,
-    target: &MechanicalTarget,
-) -> Result<BTreeSet<HoleKey>, String> {
-    if !assembly.pcb_mount_requirements.is_empty() {
-        return Ok(assembly
-            .pcb_mount_requirements
-            .iter()
-            .map(|requirement| hole_key(requirement.at))
-            .collect());
-    }
-    let inputs = effective_inputs(&accepted.document, &accepted.scene.board_contours, target)
-        .map_err(|error| format!("No effective mechanical configuration: {error}"))?;
-    let mounts = inputs
-        .configuration
-        .closure_mounts
-        .clone()
-        .unwrap_or_else(|| assembly.suggested_mounts.clone());
-    let flipped = scope.instance_id.as_deref().is_some_and(|instance_id| {
+fn diameter_key(diameter: f64) -> i64 {
+    (diameter * 1_000.0).round() as i64
+}
+
+fn instance_is_flipped(accepted: &AcceptedSnapshot, scope: &Scope) -> bool {
+    scope.instance_id.as_deref().is_some_and(|instance_id| {
         accepted.document.hardware.as_ref().is_some_and(|hardware| {
             hardware
                 .instances
                 .iter()
                 .any(|instance| instance.id == instance_id && instance.flipped)
         })
-    });
-    Ok(mounts
-        .iter()
-        .map(|mount| {
-            hole_key(Vec2 {
-                x: if flipped { -mount.at.x } else { mount.at.x },
-                y: mount.at.y,
-            })
-        })
-        .collect())
+    })
 }
 
-/// Positions of the generated mounting-hole parts on `board_id`, in board frame.
-fn generated_hole_positions(accepted: &AcceptedSnapshot, board_id: &str) -> BTreeSet<HoleKey> {
+/// Desired generated mounting holes for `scope.board_id` in Board frame:
+/// quantized position -> quantized drill diameter.
+fn desired_board_hole_map(
+    accepted: &AcceptedSnapshot,
+    scope: &Scope,
+    assembly: &MechanicalAssembly,
+    _target: &MechanicalTarget,
+) -> Result<BTreeMap<HoleKey, i64>, String> {
+    let mut holes = BTreeMap::<HoleKey, i64>::new();
+    for requirement in clearance::desired_board_holes(
+        &accepted.document,
+        &accepted.scene.board_contours,
+        &scope.board_id,
+    ) {
+        let key = hole_key(requirement.at);
+        let drill = diameter_key(requirement.drill_diameter);
+        holes
+            .entry(key)
+            .and_modify(|existing| *existing = (*existing).max(drill))
+            .or_insert(drill);
+    }
+    let flipped = instance_is_flipped(accepted, scope);
+    for requirement in &assembly.pcb_mount_requirements {
+        let board_at = Vec2 {
+            x: if flipped {
+                -requirement.at.x
+            } else {
+                requirement.at.x
+            },
+            y: requirement.at.y,
+        };
+        let key = hole_key(board_at);
+        let drill = diameter_key(requirement.drill_diameter);
+        holes
+            .entry(key)
+            .and_modify(|existing| *existing = (*existing).max(drill))
+            .or_insert(drill);
+    }
+    Ok(holes)
+}
+
+/// Positions and drill diameters of the generated `case-closure/` mounting-hole
+/// parts on `board_id`, in Board frame.
+fn generated_board_hole_map(accepted: &AcceptedSnapshot, board_id: &str) -> BTreeMap<HoleKey, i64> {
     let document = &accepted.document;
     let board_parts = document
         .boards
@@ -149,21 +176,34 @@ fn generated_hole_positions(accepted: &AcceptedSnapshot, board_id: &str) -> BTre
         .find(|board| board.id == board_id)
         .map(|board| board.part_ids.as_slice())
         .unwrap_or_default();
-    document
+    let mut holes = BTreeMap::new();
+    for part in document
         .parts
         .iter()
-        .filter(|part| board_parts.contains(&part.id))
-        .filter(|part| {
-            document.definitions.iter().any(|definition| {
-                definition.id == part.definition_id
-                    && definition
-                        .generator
-                        .as_ref()
-                        .is_some_and(|generator| generator.source == "ceoloide/mounting_hole_npth")
-            })
-        })
-        .map(|part| hole_key(part.pose.at))
-        .collect()
+        .filter(|part| part.id.starts_with("case-closure/") && board_parts.contains(&part.id))
+    {
+        let Some(definition) = document
+            .definitions
+            .iter()
+            .find(|definition| definition.id == part.definition_id)
+        else {
+            continue;
+        };
+        if !definition
+            .generator
+            .as_ref()
+            .is_some_and(|generator| generator.source == "ceoloide/mounting_hole_npth")
+        {
+            continue;
+        }
+        let drill = part
+            .generator_parameter(definition, "hole_drill")
+            .and_then(serde_json::Value::as_f64)
+            .or_else(|| definition.pads.iter().find_map(|pad| pad.drill))
+            .unwrap_or(0.0);
+        holes.insert(hole_key(part.pose.at), diameter_key(drill));
+    }
+    holes
 }
 
 #[cfg(test)]
@@ -281,5 +321,65 @@ mod tests {
             )
             .unwrap_err();
         assert!(stale.contains("changed"), "{stale}");
+    }
+
+    #[test]
+    fn sync_matches_flipped_instance_holes_in_board_frame() {
+        let mut doc = adoption_fixture();
+        doc.mechanical = None;
+        doc.hardware = Some(boardstudio_model::model::HardwareConfiguration {
+            topology: boardstudio_model::model::HardwareTopology::Split,
+            transport: boardstudio_model::model::HardwareTransport::None,
+            boards: vec![],
+            shared_construction: None,
+            instances: vec![boardstudio_model::model::PhysicalBoardInstance {
+                id: "right-flipped".into(),
+                name: "Right".into(),
+                board_id: "board".into(),
+                half: "right".into(),
+                role: "peripheral".into(),
+                flipped: true,
+                controller_part_id: None,
+                construction_ownership:
+                    boardstudio_model::model::MechanicalConstructionOwnership::Local,
+                mechanical: Some(default_mech_config("board")),
+                mechanical_disabled: false,
+                mechanical_identity_reservation: None,
+            }],
+            pairs: vec![],
+        });
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(doc).unwrap();
+        runtime
+            .navigate("board".into(), Some("right-flipped".into()))
+            .unwrap();
+        let scope = runtime.scope().unwrap();
+        assert_eq!(scope.instance_id.as_deref(), Some("right-flipped"));
+        let before = runtime.accepted_snapshot().unwrap();
+
+        let adopted = runtime
+            .sync_pcb_mount_requirements(
+                scope.clone(),
+                before.token,
+                before.document.revision,
+                mounting_hole_template(),
+            )
+            .unwrap();
+        assert!(matches!(adopted, PcbMountSyncOutcome::Adopted(_)));
+
+        let live = runtime.accepted_snapshot().unwrap();
+        assert!(mount_hole_count(&live.document) > 0);
+        let again = runtime
+            .sync_pcb_mount_requirements(
+                scope,
+                live.token,
+                live.document.revision,
+                mounting_hole_template(),
+            )
+            .unwrap();
+        assert!(
+            matches!(again, PcbMountSyncOutcome::AlreadySynced),
+            "flipped half must compare requirements in Board frame and report AlreadySynced"
+        );
     }
 }

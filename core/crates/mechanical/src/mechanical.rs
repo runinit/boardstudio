@@ -1298,7 +1298,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         );
     }
     resolver.attach_module_case_geometry(modules.modules);
-    finalize_assembly(document, resolver.config, &mut resolver.result);
+    finalize_assembly(document, contours, resolver.config, &mut resolver.result);
     resolver.result
 }
 

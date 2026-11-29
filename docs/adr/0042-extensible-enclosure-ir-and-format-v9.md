@@ -29,15 +29,25 @@ PCB parts directly by threading `ceoloide/mounting_hole_npth` into `MechanicalEd
 3. **Adopt typed body, feature, and assembly IR across `contracts/rust` and `core/crates/model`:**
    - Every generated body carries a typed `BodyRole`, local-frame `Pose3`, ordered 2.5D+/3D
      `Vec<BodyOp>` over arc-preserving `ExactRing` contours, and typed `FeatureSemantic` tags.
-   - Core emits `PartDescriptor`, `DfmQuickFix`, and `PcbMountRequirement` on `MechanicalAssembly`
-     so DFM, Runtime packaging, PCB hole synchronization, and Case UI never branch on body-ID
-     strings or thread electrical footprint definitions through Case edits.
-4. **Structural split-pair ownership and scoped mechanical commands:**
+   - Core emits `PartDescriptor`, `DfmQuickFix`, and `PcbMountRequirement` on `MechanicalAssembly`.
+     Wave 1 establishes the schema, Core metadata emission, role-based Runtime packaging, and
+     `Runtime::sync_pcb_mount_requirements`; Wave 3 migrates the Case UI & 3D handles off
+     string-ID branches onto `PartDescriptor` and `DfmQuickFix`; Waves 4–5 retire remaining Core
+     string-ID branches inside the pure `ArchitectureCompiler` pipeline.
+4. **Structural split-pair ownership, IR authority, and scoped mechanical commands:**
    - Replace `MechanicalConstruction` + `SHARED_OVERLAY_FIELDS` JSON patching with a single
-     typed `SharedEnclosureSpec` + `LocalBoardOverrides` split on `MechanicalConfiguration`,
-     hosting typed `EnclosureArchitecture`, `ModularAttachments`, and `ExteriorProfileSpec`.
-   - Replace flat 50+-variant `MechanicalDimension` / `MechanicalChange` enums with entity-scoped
-     commands so adding new enclosure architectures does not trigger cross-crate match explosion.
+     typed `SharedEnclosureSpec` carrying `EnclosureArchitecture`, `ModularAttachments`, and
+     `ExteriorProfileSpec` (keeping board-local mounts, openings, battery, profiles, stabilizers,
+     and gasket support anchors on each instance's `MechanicalConfiguration`).
+   - **Authority & mirrored-pair semantics:** `architecture` (when `Some`) is authoritative once
+     Wave 4's `ArchitectureCompiler` lands (synchronizing legacy `mount`/`bottom_style`/
+     `middle_frame`/`integrated_plate_frame` on `SetArchitecture` for `Tray`/`Rigid`/`Gasket` in
+     the interim). `attachments` and `TwoPieceSpec::blocker.blocked_regions` live in
+     `SharedEnclosureSpec` and are reflected across X (with `AttachmentSide::Left` <-> `Right`
+     swapped) on mirrored halves during compilation.
+   - Add domain-scoped commands (`SetArchitecture`, `SetAttachments`, `SetExteriorProfile`) with
+     shared model validation enforced both on edit and on document load/replace so new enclosure
+     architectures do not expand the legacy flat dimension/change enums.
 
 ## Consequences
 

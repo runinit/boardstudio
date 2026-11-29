@@ -539,6 +539,29 @@ pub fn use_mechanical_settings(
             let result = (|| {
                 let model = runtime.model();
                 let accepted = model.accepted.as_ref().ok_or("No accepted keyboard.")?;
+                if matches!(
+                    request.edit,
+                    MechanicalSettingsEdit::Change(MechanicalSettingsPatch::InitializeClosures)
+                ) {
+                    if !request.identity.matches_snapshot(accepted) {
+                        return Err(
+                            "The keyboard changed; review the settings and try again.".into()
+                        );
+                    }
+                    let hole_def = hole
+                        .peek()
+                        .clone()
+                        .ok_or("Mounting-hole catalogue definition is not loaded yet.")?;
+                    runtime
+                        .sync_pcb_mount_requirements(
+                            request.identity.scope.clone(),
+                            accepted.token,
+                            accepted.document.revision,
+                            (*hole_def).clone(),
+                        )
+                        .map(|_| ())?;
+                    return Ok(());
+                }
                 let resolver = plan_patch(&request, hole.peek().clone(), accepted)?;
                 let scoped = request.identity.clone();
                 let scope = request.identity.scope.clone();
@@ -555,9 +578,11 @@ pub fn use_mechanical_settings(
                         "The keyboard changed; review the settings and try again.",
                     )
                 };
-                commit.commit_or_report(&scoped, live, stale, "mechanical-settings", field, || {
-                    resolver
-                })
+                commit
+                    .commit_or_report(&scoped, live, stale, "mechanical-settings", field, || {
+                        resolver
+                    })
+                    .map(|_| ())
             })();
             let (state, message) = match result {
                 Ok(_) => (MechanicalSettingsFeedbackState::Landed, None),

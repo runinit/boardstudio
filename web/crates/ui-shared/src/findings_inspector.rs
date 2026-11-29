@@ -671,9 +671,7 @@ fn LayoutFindingRow(
         FindingNavigationTarget::Part { .. }
         | FindingNavigationTarget::Matrix { .. }
         | FindingNavigationTarget::Board { .. } => "Select affected geometry",
-        FindingNavigationTarget::Body { .. } | FindingNavigationTarget::MechanicalLayer { .. } => {
-            ""
-        }
+        FindingNavigationTarget::MechanicalLayer { .. } => "",
     });
     let request = target.map(|target| LayoutFindingRequest {
         source,

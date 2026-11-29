@@ -98,9 +98,6 @@ pub fn route_effects(
         T::MechanicalLayer { layer_id, .. } => {
             (Destination::CaseLayer(layer_id.clone()), false, false)
         }
-        // Manual case bodies are retired: a body finding target lands on the
-        // generated layer with the same id.
-        T::Body { body_id, .. } => (Destination::CaseLayer(body_id.clone()), false, true),
         T::Part { .. } => (Destination::Layout(part_context?), true, true),
         T::Matrix { matrix_id, .. } => (
             Destination::Layout(TreeContext::Matrix {
@@ -193,7 +190,6 @@ fn target_exists(
     use finding_navigation::FindingNavigationTarget as T;
     match target {
         T::MechanicalLayer { layer_id, .. } => layers.contains(layer_id),
-        T::Body { body_id, .. } => layers.contains(body_id),
         T::Part { board_id, part_id } => {
             doc.boards
                 .iter()
@@ -337,17 +333,6 @@ mod tests {
             )
             .is_some()
         );
-
-        let body = layout(
-            T::Body {
-                board_id: "board".into(),
-                body_id: "body".into(),
-            },
-            None,
-        )
-        .expect("body target");
-        assert_eq!(body.destination, Destination::CaseLayer("body".into()));
-        assert!(!body.fit_after_layout && body.focus_inspector_now);
 
         assert!(
             route_effects(

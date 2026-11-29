@@ -70,9 +70,10 @@ pub(super) fn construct_bodies(
         .iter()
         .flatten()
         .filter(|_| config.mount != MechanicalMount::Gasket);
-    for (id, kind, z, thickness, body_contours) in [
+    for (id, role, kind, z, thickness, body_contours) in [
         (
             "plate",
+            BodyRole::Plate,
             if config.integrated_plate_frame {
                 CaseKind::Lid
             } else {
@@ -88,6 +89,7 @@ pub(super) fn construct_bodies(
         ),
         (
             "bottom",
+            BodyRole::BottomCase,
             if config.integrated_plate_frame || sheet_bottom {
                 CaseKind::Plate
             } else {
@@ -99,6 +101,7 @@ pub(super) fn construct_bodies(
         ),
         (
             "plate-foam",
+            BodyRole::Foam,
             CaseKind::Plate,
             0.0,
             config.plate_foam_thickness,
@@ -106,6 +109,7 @@ pub(super) fn construct_bodies(
         ),
         (
             "bottom-foam",
+            BodyRole::Foam,
             CaseKind::Plate,
             bottom_foam_z,
             config.bottom_foam_thickness,
@@ -156,13 +160,7 @@ pub(super) fn construct_bodies(
             revision,
             contours: body_contours,
             body: CaseBody {
-                role: Some(match id {
-                    "plate" => BodyRole::Plate,
-                    "bottom" => BodyRole::BottomCase,
-                    "middle-frame" => BodyRole::MidLayer,
-                    _ if id.ends_with("foam") => BodyRole::Foam,
-                    _ => BodyRole::Plate,
-                }),
+                role: Some(role),
                 feature_semantics,
                 features: None,
                 openings,
@@ -396,6 +394,7 @@ pub(super) fn uses_sheet_bottom(config: &MechanicalConfiguration) -> bool {
 
 pub(super) fn finalize_assembly(
     document: &ProjectDoc,
+    contours: &[Contour],
     config: &MechanicalConfiguration,
     result: &mut MechanicalAssembly,
 ) {
@@ -431,7 +430,8 @@ pub(super) fn finalize_assembly(
         .iter()
         .map(part_descriptor_for_body)
         .collect();
-    result.pcb_mount_requirements = super::clearance::pcb_mount_requirements(config);
+    result.pcb_mount_requirements =
+        super::clearance::pcb_mount_requirements(document, contours, config);
     result.diagnostics.extend(crate::mechanical_checks::check(
         config,
         &result.plate_contours,

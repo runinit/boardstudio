@@ -49,16 +49,6 @@ pub fn case_preparation_ready(
     configured && case_outline_available(document, scene, board_id)
 }
 
-/// Id of the finding raised when a Case body references a missing material.
-pub fn case_material_finding_id(body_id: &str) -> String {
-    format!("case:{body_id}:material")
-}
-
-/// Whether a finding id was produced by [`case_material_finding_id`].
-pub fn is_case_material_finding_id(id: &str) -> bool {
-    id.starts_with("case:") && id.ends_with(":material")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

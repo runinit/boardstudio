@@ -128,23 +128,184 @@ pub(super) fn unsaved_pcb_holes(
     })
 }
 
+/// Shared desired-hole collector used by both `pcb_mount_requirements` (Case frame)
+/// and `project_with_contours` / `desired_board_holes` (Board frame).
+fn collect_configuration_holes(
+    document: &ProjectDoc,
+    configuration: &MechanicalConfiguration,
+    flipped: bool,
+    mut contours_for_board: impl FnMut(&str) -> Vec<Contour>,
+    mut on_hole: impl FnMut(&str, Vec2, f64, f64),
+) {
+    let board = document
+        .boards
+        .iter()
+        .find(|board| board.id == configuration.board_id);
+    let mut cached_contours: Option<Vec<Contour>> = None;
+    for (mount, suspension) in pcb_mounts(configuration) {
+        let drill = drill_diameter(mount, configuration, suspension);
+        if drill <= 0.0 {
+            continue;
+        }
+        let keepout = boss_clearance(mount, configuration.clearance);
+        let at = Vec2 {
+            x: if flipped { -mount.at.x } else { mount.at.x },
+            y: mount.at.y,
+        };
+        if suspension {
+            let Some(board) = board else {
+                continue;
+            };
+            if !mount
+                .id
+                .starts_with(super::placement::AUTO_SUSPENSION_PREFIX)
+            {
+                let contours =
+                    cached_contours.get_or_insert_with(|| contours_for_board(board.id.as_str()));
+                if !overlaps_pcb(at, keepout, contours) {
+                    continue;
+                }
+            }
+        }
+        if (mount.kind == MountKind::Boss || suspension)
+            && board.is_some_and(|board| has_pcb_hole(document, board, at, drill, true))
+        {
+            continue;
+        }
+        on_hole(mount.id.as_str(), at, drill, keepout);
+    }
+}
+
+/// Desired mounting holes in the target's Case frame, matching the exact
+/// filtering and deduplication rules used by PCB closure projection.
 pub(super) fn pcb_mount_requirements(
+    document: &ProjectDoc,
+    contours: &[Contour],
     configuration: &MechanicalConfiguration,
 ) -> Vec<PcbMountRequirement> {
-    pcb_mounts(configuration)
-        .filter_map(|(mount, suspension)| {
-            let drill_diameter = drill_diameter(mount, configuration, suspension);
-            if !(mount.kind == MountKind::Boss || suspension) || drill_diameter <= 0.0 {
-                return None;
+    let mut requirements = Vec::<PcbMountRequirement>::new();
+    let mut index_by_key = HashMap::<String, usize>::new();
+    collect_configuration_holes(
+        document,
+        configuration,
+        false,
+        |_| contours.to_vec(),
+        |id, at, drill, keepout| {
+            let key = format!("{}/{}", js_to_fixed_5(at.x), js_to_fixed_5(at.y));
+            if let Some(index) = index_by_key.get(&key).copied() {
+                requirements[index].drill_diameter = requirements[index].drill_diameter.max(drill);
+                requirements[index].keepout_diameter =
+                    requirements[index].keepout_diameter.max(keepout);
+            } else {
+                index_by_key.insert(key, requirements.len());
+                requirements.push(PcbMountRequirement {
+                    id: id.to_owned(),
+                    at,
+                    drill_diameter: drill,
+                    keepout_diameter: keepout,
+                });
             }
-            Some(PcbMountRequirement {
-                id: mount.id.clone(),
-                at: mount.at,
-                drill_diameter,
-                keepout_diameter: boss_clearance(mount, configuration.clearance),
-            })
+        },
+    );
+    requirements
+}
+
+/// Desired generated PCB mounting holes for `board_id` in Board frame, across
+/// all saved board and instance configurations (identical to projection).
+pub fn desired_board_holes(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    board_id: &str,
+) -> Vec<PcbMountRequirement> {
+    collect_projected_holes(document, board_contours)
+        .into_iter()
+        .filter(|hole| hole.board_id == board_id)
+        .map(|hole| PcbMountRequirement {
+            id: hole.key,
+            at: hole.at,
+            drill_diameter: hole.diameter,
+            keepout_diameter: hole.diameter,
         })
         .collect()
+}
+
+fn collect_projected_holes(document: &ProjectDoc, board_contours: &[BoardContours]) -> Vec<Hole> {
+    let mut holes = Vec::<Hole>::new();
+    let mut index_by_key = HashMap::<String, usize>::new();
+    let mut pcb_contours = HashMap::<String, Vec<Contour>>::new();
+    let mut add_configuration = |configuration: &MechanicalConfiguration, flipped: bool| {
+        collect_configuration_holes(
+            document,
+            configuration,
+            flipped,
+            |board_id| {
+                pcb_contours
+                    .entry(board_id.to_owned())
+                    .or_insert_with(|| {
+                        super::inputs::case_contours(document, board_contours, board_id).0
+                    })
+                    .clone()
+            },
+            |_, at, diameter, _| {
+                let key = format!(
+                    "{}/{}/{}",
+                    configuration.board_id,
+                    js_to_fixed_5(at.x),
+                    js_to_fixed_5(at.y),
+                );
+                if let Some(index) = index_by_key.get(&key).copied() {
+                    holes[index].diameter = holes[index].diameter.max(diameter);
+                    holes[index].at = at;
+                } else {
+                    index_by_key.insert(key.clone(), holes.len());
+                    holes.push(Hole {
+                        key,
+                        board_id: configuration.board_id.clone(),
+                        at,
+                        diameter,
+                    });
+                }
+            },
+        );
+    };
+
+    if let Some(configuration) = document.mechanical.as_ref() {
+        add_configuration(configuration, false);
+    }
+    if let Some(hardware) = document.hardware.as_ref() {
+        for instance in &hardware.instances {
+            // Closure drills use the member's effective construction. Gasket anchors
+            // are irrelevant here and have no accepted contours in this projection.
+            if instance.mechanical.is_none()
+                && match instance.construction_ownership {
+                    MechanicalConstructionOwnership::Legacy => {
+                        hardware.shared_construction.is_none()
+                            && !hardware
+                                .instances
+                                .iter()
+                                .any(|entry| entry.mechanical.is_some())
+                    }
+                    MechanicalConstructionOwnership::Local => true,
+                    MechanicalConstructionOwnership::Pair => !hardware
+                        .pairs
+                        .iter()
+                        .any(|pair| pair.members.contains(&instance.id)),
+                }
+            {
+                continue;
+            }
+            let target = MechanicalTarget::Instance {
+                instance_id: instance.id.clone(),
+            };
+            if let Ok(inputs) = super::inputs::effective_inputs_inner(document, &[], &target, false)
+            {
+                add_configuration(&inputs.configuration, instance.flipped);
+            } else if let Some(configuration) = instance.mechanical.as_ref() {
+                add_configuration(configuration, instance.flipped);
+            }
+        }
+    }
+    holes
 }
 
 /// Rebuilds only the document-owned closure clearance projection.
@@ -189,103 +350,7 @@ pub(super) fn project_with_contours(
         .map(|part| part.id.clone())
         .collect();
 
-    let mut holes = Vec::<Hole>::new();
-    let mut index_by_key = HashMap::<String, usize>::new();
-    let mut pcb_contours = HashMap::<String, Vec<Contour>>::new();
-    let mut add_configuration = |configuration: &MechanicalConfiguration, flipped: bool| {
-        for (mount, suspension) in pcb_mounts(configuration) {
-            let diameter = drill_diameter(mount, configuration, suspension);
-            let at = Vec2 {
-                x: if flipped { -mount.at.x } else { mount.at.x },
-                y: mount.at.y,
-            };
-            if suspension {
-                let Some(board) = document
-                    .boards
-                    .iter()
-                    .find(|board| board.id == configuration.board_id)
-                else {
-                    continue;
-                };
-                if !mount
-                    .id
-                    .starts_with(super::placement::AUTO_SUSPENSION_PREFIX)
-                {
-                    let contours = pcb_contours.entry(board.id.clone()).or_insert_with(|| {
-                        super::inputs::case_contours(&document, board_contours, &board.id).0
-                    });
-                    if !overlaps_pcb(at, boss_clearance(mount, configuration.clearance), contours) {
-                        continue;
-                    }
-                }
-            }
-            if (mount.kind == MountKind::Boss || suspension)
-                && document
-                    .boards
-                    .iter()
-                    .find(|board| board.id == configuration.board_id)
-                    .is_some_and(|board| has_pcb_hole(&document, board, at, diameter, true))
-            {
-                continue;
-            }
-            let key = format!(
-                "{}/{}/{}",
-                configuration.board_id,
-                js_to_fixed_5(at.x),
-                js_to_fixed_5(at.y),
-            );
-            if let Some(index) = index_by_key.get(&key).copied() {
-                holes[index].diameter = holes[index].diameter.max(diameter);
-                holes[index].at = at;
-            } else {
-                index_by_key.insert(key.clone(), holes.len());
-                holes.push(Hole {
-                    key,
-                    board_id: configuration.board_id.clone(),
-                    at,
-                    diameter,
-                });
-            }
-        }
-    };
-
-    if let Some(configuration) = document.mechanical.as_ref() {
-        add_configuration(configuration, false);
-    }
-    if let Some(hardware) = document.hardware.as_ref() {
-        for instance in &hardware.instances {
-            // Closure drills use the member's effective construction. Gasket anchors
-            // are irrelevant here and have no accepted contours in this projection.
-            if instance.mechanical.is_none()
-                && match instance.construction_ownership {
-                    MechanicalConstructionOwnership::Legacy => {
-                        hardware.shared_construction.is_none()
-                            && !hardware
-                                .instances
-                                .iter()
-                                .any(|entry| entry.mechanical.is_some())
-                    }
-                    MechanicalConstructionOwnership::Local => true,
-                    MechanicalConstructionOwnership::Pair => !hardware
-                        .pairs
-                        .iter()
-                        .any(|pair| pair.members.contains(&instance.id)),
-                }
-            {
-                continue;
-            }
-            let target = MechanicalTarget::Instance {
-                instance_id: instance.id.clone(),
-            };
-            if let Ok(inputs) =
-                super::inputs::effective_inputs_inner(&document, &[], &target, false)
-            {
-                add_configuration(&inputs.configuration, instance.flipped);
-            } else if let Some(configuration) = instance.mechanical.as_ref() {
-                add_configuration(configuration, instance.flipped);
-            }
-        }
-    }
+    let holes = collect_projected_holes(&document, board_contours);
 
     let definitions = match mounting_hole {
         Some(template) => holes

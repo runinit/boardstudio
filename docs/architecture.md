@@ -34,10 +34,10 @@ presentation calls typed methods and reads accepted state.
 
 ## Document core and session
 
-`ProjectDoc` is the canonical format-8 document
+`ProjectDoc` is the canonical format-9 document
 (`core/crates/model/src/model/document.rs`,
 [`document_format.rs`](../core/crates/model/src/document_format.rs)):
-`format` is `"boardstudio/v2"` and `formatVersion` is `8`; anything else is
+`format` is `"boardstudio/v2"` and `formatVersion` is `9`; anything else is
 refused at the storage/archive boundary. `MirroredPair` records the mechanical
 link between halves; `mirrored-half` validates every pair
 (`validate_pairs`: distinct boards or same-board layouts, finite mapping,

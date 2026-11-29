@@ -98,9 +98,7 @@ pub fn layout_finding_context(
         | FindingNavigationTarget::Board { board_id } => Some(TreeContext::Outline {
             board_id: board_id.clone(),
         }),
-        FindingNavigationTarget::Body { .. } | FindingNavigationTarget::MechanicalLayer { .. } => {
-            None
-        }
+        FindingNavigationTarget::MechanicalLayer { .. } => None,
     }
 }
 
@@ -462,7 +460,6 @@ pub enum FindingNavigationTarget {
     Outline { board_id: String },
     Part { board_id: String, part_id: String },
     Matrix { board_id: String, matrix_id: String },
-    Body { board_id: String, body_id: String },
     Board { board_id: String },
 }
 
@@ -835,7 +832,7 @@ pub fn layout_navigation_bounds(
         | FindingNavigationTarget::Board { board_id } => {
             include_board_contours(doc, scene, board_id, &mut bounds);
         }
-        FindingNavigationTarget::MechanicalLayer { .. } | FindingNavigationTarget::Body { .. } => {
+        FindingNavigationTarget::MechanicalLayer { .. } => {
             return None;
         }
     }
@@ -1099,7 +1096,6 @@ pub fn target_board_id(target: &FindingNavigationTarget) -> &str {
         | FindingNavigationTarget::MechanicalLayer { board_id, .. }
         | FindingNavigationTarget::Part { board_id, .. }
         | FindingNavigationTarget::Matrix { board_id, .. }
-        | FindingNavigationTarget::Body { board_id, .. }
         | FindingNavigationTarget::Board { board_id } => board_id,
     }
 }
@@ -1122,9 +1118,7 @@ pub fn target_has_live_layout_destination(
                 && m.board_id.as_deref().is_none_or(|o| o == bid)
                 && m.part_ids.iter().any(|id| b.part_ids.contains(id))
         }),
-        FindingNavigationTarget::Body { .. } | FindingNavigationTarget::MechanicalLayer { .. } => {
-            false
-        }
+        FindingNavigationTarget::MechanicalLayer { .. } => false,
     }
 }
 
@@ -1482,11 +1476,11 @@ mod tests {
             &document
         ));
         // Case geometry has no layout destination.
-        let body = FindingNavigationTarget::Body {
+        let layer = FindingNavigationTarget::MechanicalLayer {
             board_id: "b".into(),
-            body_id: "x".into(),
+            layer_id: "plate".into(),
         };
-        assert!(!target_has_live_layout_destination(&body, &document));
-        assert_eq!(target_board_id(&body), "b");
+        assert!(!target_has_live_layout_destination(&layer, &document));
+        assert_eq!(target_board_id(&layer), "b");
     }
 }

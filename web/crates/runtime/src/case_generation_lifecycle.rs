@@ -133,6 +133,61 @@ fn case_fingerprint_for_inputs(
         .iter()
         .filter(|definition| definition_ids.contains(definition.id.as_str()))
         .collect::<Vec<_>>();
+    let terminal_names = definitions
+        .iter()
+        .map(|definition| {
+            (
+                definition.id.as_str(),
+                definition
+                    .terminals
+                    .keys()
+                    .cloned()
+                    .collect::<BTreeSet<_>>(),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    // Strip electrical-only metadata (nets, terminal names, references, labels)
+    // from typed clones while keeping all physical/enclosure fields structural so
+    // new IR fields invalidate automatically without a JSON allowlist.
+    let physical_parts = inputs
+        .parts
+        .iter()
+        .map(|part| {
+            let mut stripped = part.clone();
+            stripped.reference.clear();
+            stripped.anchor = None;
+            stripped.locked = None;
+            stripped.properties = None;
+            if let Some(params) = stripped.generator_parameters.as_mut() {
+                strip_electrical_parameters(
+                    params,
+                    terminal_names.get(part.definition_id.as_str()),
+                );
+            }
+            stripped
+        })
+        .collect::<Vec<_>>();
+    let physical_definitions = definitions
+        .iter()
+        .map(|definition| {
+            let mut stripped = (*definition).clone();
+            stripped.name.clear();
+            stripped.terminals.clear();
+            stripped.matrix_terminals = None;
+            stripped.envelope_notice = None;
+            stripped.input_profile = None;
+            for pad in &mut stripped.pads {
+                pad.net_id = None;
+            }
+            if let Some(generator) = stripped.generator.as_mut() {
+                strip_electrical_parameters(
+                    &mut generator.parameters,
+                    terminal_names.get(definition.id.as_str()),
+                );
+            }
+            stripped
+        })
+        .collect::<Vec<_>>();
 
     let board_references = document
         .board_references
@@ -182,8 +237,8 @@ fn case_fingerprint_for_inputs(
         "flipped": flipped,
         "thickness": board.thickness,
         "configuration": inputs.configuration,
-        "parts": inputs.parts,
-        "definitions": definitions,
+        "parts": physical_parts,
+        "definitions": physical_definitions,
         "boardContours": inputs.board_contours,
         "gasketSupports": inputs.gasket_supports,
         "boardReferences": board_references,
@@ -201,6 +256,20 @@ fn case_fingerprint_for_inputs(
         *slot = u8::from_str_radix(pair, 16).ok()?;
     }
     Some(digest)
+}
+
+fn strip_electrical_parameters(
+    parameters: &mut std::collections::BTreeMap<String, serde_json::Value>,
+    terminals: Option<&BTreeSet<String>>,
+) {
+    parameters.retain(|key, parameter| {
+        let terminal = terminals.is_some_and(|terminals| terminals.contains(key));
+        let net = parameter
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|kind| kind == "net");
+        !terminal && !net
+    });
 }
 
 impl AutomaticCaseGeneration {
@@ -545,6 +614,85 @@ mod tests {
         assert_ne!(changed_geometry, imported);
         document.assets[0].sha256 = "1".repeat(64);
         assert_ne!(imported, fingerprint(&document, 5));
+
+        // Electrical-only edits (references, pad nets, terminal/net generator params)
+        // must keep the Case fingerprint stable while enclosure IR changes invalidate it.
+        use boardstudio_model::model::{
+            Pad, PadShape, Part, PartDefinition, PartGenerator, PartKind, Side,
+        };
+        let mut def_params = std::collections::BTreeMap::new();
+        def_params.insert("from".into(), json!({ "type": "net", "value": "ROW0" }));
+        def_params.insert("width".into(), json!(14.0));
+        let mut terminals = std::collections::BTreeMap::new();
+        terminals.insert("pin_a".into(), vec!["1".into()]);
+        document.definitions.push(PartDefinition {
+            hardware_profile: None,
+            input_profile: None,
+            id: "sw-def".into(),
+            name: "Switch".into(),
+            kind: PartKind::Switch,
+            keycap: None,
+            envelope_source: None,
+            kicad_source: None,
+            terminals,
+            matrix_terminals: None,
+            envelope_notice: None,
+            courtyard: vec![],
+            pads: vec![Pad {
+                id: "p1".into(),
+                number: "1".into(),
+                at: Vec2::default(),
+                size: Vec2 { x: 1.0, y: 1.0 },
+                shape: PadShape::Circle,
+                drill: Some(1.0),
+                plated: Some(true),
+                side: Some(Side::Front),
+                rotation: None,
+                net_id: Some("NET1".into()),
+            }],
+            models: None,
+            generator: Some(PartGenerator {
+                source: "ceoloide/switch_mx".into(),
+                version: "1".into(),
+                parameters: def_params,
+            }),
+            mechanical_profile: None,
+        });
+        let mut part_params = std::collections::BTreeMap::new();
+        part_params.insert("pin_a".into(), json!("ROW0"));
+        part_params.insert("from".into(), json!({ "type": "net", "value": "ROW0" }));
+        document.parts.push(Part {
+            keycap: None,
+            outline: None,
+            id: "sw-1".into(),
+            definition_id: "sw-def".into(),
+            reference: "SW1".into(),
+            pose: Pose2 {
+                at: Vec2 { x: 10.0, y: 10.0 },
+                rotation: 0.0,
+            },
+            side: Side::Front,
+            anchor: None,
+            locked: None,
+            properties: None,
+            generator_parameters: Some(part_params),
+        });
+        document.boards[0].part_ids.push("sw-1".into());
+        let with_switch = fingerprint(&document, 5);
+
+        document.parts[0].reference = "SW99".into();
+        document.parts[0]
+            .generator_parameters
+            .as_mut()
+            .unwrap()
+            .insert("pin_a".into(), json!("ROW7"));
+        document.definitions[0].pads[0].net_id = Some("NET2".into());
+        document.definitions[0].name = "Renamed switch".into();
+        assert_eq!(
+            with_switch,
+            fingerprint(&document, 5),
+            "electrical-only edits must not invalidate exact Case results"
+        );
     }
 }
 

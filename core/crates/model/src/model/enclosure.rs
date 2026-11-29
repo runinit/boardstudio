@@ -231,6 +231,171 @@ impl ExteriorProfileSpec {
             && self.bottom_chamfer_mm == 0.0
             && self.cherry_lip.is_none()
     }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.typing_angle_deg.is_finite()
+            || self.typing_angle_deg < 0.0
+            || self.typing_angle_deg > 25.0
+        {
+            return Err("Typing angle must be between 0 and 25 degrees.".into());
+        }
+        if let Some(chin) = self.front_chin_height_mm {
+            require_finite_positive(chin, "Front chin height")?;
+        }
+        require_finite_nonnegative(self.top_chamfer_mm, "Top chamfer")?;
+        require_finite_nonnegative(self.bottom_chamfer_mm, "Bottom chamfer")?;
+        if let Some(lip) = &self.cherry_lip {
+            require_finite_positive(lip.height_mm, "Cherry lip height")?;
+            require_finite_positive(lip.depth_mm, "Cherry lip depth")?;
+            if !lip.angle_deg.is_finite() || lip.angle_deg <= 0.0 || lip.angle_deg >= 90.0 {
+                return Err("Cherry lip angle must be strictly between 0 and 90 degrees.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn require_finite_nonnegative(value: f64, label: &str) -> Result<(), String> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(format!("{label} must be finite and nonnegative."));
+    }
+    Ok(())
+}
+
+fn require_finite_positive(value: f64, label: &str) -> Result<(), String> {
+    if !value.is_finite() || value <= 0.0 {
+        return Err(format!("{label} must be finite and positive."));
+    }
+    Ok(())
+}
+
+fn require_finite_vec2(value: Vec2, label: &str) -> Result<(), String> {
+    if !value.x.is_finite() || !value.y.is_finite() {
+        return Err(format!("{label} coordinates must be finite."));
+    }
+    Ok(())
+}
+
+impl TwoPieceSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        require_finite_nonnegative(self.bezel_top_height, "Bezel top height")?;
+        require_finite_nonnegative(self.bezel_margin, "Bezel margin")?;
+        if let Some(z) = self.parting_seam_z
+            && !z.is_finite()
+        {
+            return Err("Parting seam Z must be finite.".into());
+        }
+        if let Some(lip) = &self.lip {
+            require_finite_positive(lip.width, "Alignment lip width")?;
+            require_finite_positive(lip.height, "Alignment lip height")?;
+            require_finite_nonnegative(lip.radial_clearance, "Alignment lip radial clearance")?;
+            require_finite_nonnegative(lip.vertical_clearance, "Alignment lip vertical clearance")?;
+        }
+        if let Some(blocker) = &self.blocker {
+            require_finite_nonnegative(blocker.gap_mm, "Blocker gap")?;
+            for region in &blocker.blocked_regions {
+                if region.len() < 3 {
+                    return Err("Blocker regions must have at least 3 vertices.".into());
+                }
+                for point in region {
+                    require_finite_vec2(*point, "Blocker region")?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl EnclosureArchitecture {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Tray | Self::Rigid { .. } => Ok(()),
+            Self::TopMount { two_piece }
+            | Self::BottomMount { two_piece }
+            | Self::IntegratedPlate { two_piece }
+            | Self::TwoPiece { spec: two_piece } => two_piece.validate(),
+            Self::Gasket { two_piece, .. } => {
+                if let Some(spec) = two_piece {
+                    spec.validate()?;
+                }
+                Ok(())
+            }
+            Self::Sandwich { layers } => {
+                if layers.is_empty() {
+                    return Err("Sandwich architecture requires at least one stack layer.".into());
+                }
+                let mut ids = std::collections::BTreeSet::new();
+                for layer in layers {
+                    if layer.id.trim().is_empty() {
+                        return Err("Sandwich stack layer id must not be empty.".into());
+                    }
+                    if !ids.insert(layer.id.as_str()) {
+                        return Err(format!("Duplicate sandwich stack layer id {:?}.", layer.id));
+                    }
+                    require_finite_positive(layer.thickness, "Sandwich stack layer thickness")?;
+                    if let Some(inset) = layer.inset {
+                        require_finite_nonnegative(inset, "Sandwich stack layer inset")?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl ModularAttachments {
+    pub fn validate(&self) -> Result<(), String> {
+        let mut weight_ids = std::collections::BTreeSet::new();
+        for weight in &self.weights {
+            if weight.id.trim().is_empty() || !weight_ids.insert(weight.id.as_str()) {
+                return Err("Weight bay ids must be non-empty and unique.".into());
+            }
+            require_finite_positive(weight.width, "Weight width")?;
+            require_finite_positive(weight.depth, "Weight depth")?;
+            require_finite_positive(weight.thickness, "Weight thickness")?;
+            require_finite_vec2(weight.offset, "Weight offset")?;
+        }
+        let mut badge_ids = std::collections::BTreeSet::new();
+        for badge in &self.badges {
+            if badge.id.trim().is_empty() || !badge_ids.insert(badge.id.as_str()) {
+                return Err("Badge ids must be non-empty and unique.".into());
+            }
+            require_finite_positive(badge.width, "Badge width")?;
+            require_finite_positive(badge.height, "Badge height")?;
+            require_finite_positive(badge.thickness, "Badge thickness")?;
+            require_finite_vec2(badge.offset, "Badge offset")?;
+        }
+        if let Some(db) = &self.daughterboard {
+            if db.id.trim().is_empty() {
+                return Err("Daughterboard id must not be empty.".into());
+            }
+            require_finite_positive(db.width, "Daughterboard width")?;
+            require_finite_positive(db.depth, "Daughterboard depth")?;
+            require_finite_positive(db.thickness, "Daughterboard thickness")?;
+            require_finite_vec2(db.offset, "Daughterboard offset")?;
+        }
+        let mut insert_ids = std::collections::BTreeSet::new();
+        for insert in &self.port_inserts {
+            if insert.id.trim().is_empty() || !insert_ids.insert(insert.id.as_str()) {
+                return Err("Port insert ids must be non-empty and unique.".into());
+            }
+            if insert.port_id.trim().is_empty() {
+                return Err("Port insert port_id must not be empty.".into());
+            }
+            require_finite_positive(insert.width, "Port insert width")?;
+            require_finite_positive(insert.height, "Port insert height")?;
+            require_finite_positive(insert.depth, "Port insert depth")?;
+        }
+        let mut panel_ids = std::collections::BTreeSet::new();
+        for panel in &self.side_panels {
+            if panel.id.trim().is_empty() || !panel_ids.insert(panel.id.as_str()) {
+                return Err("Side panel ids must be non-empty and unique.".into());
+            }
+            require_finite_positive(panel.thickness, "Side panel thickness")?;
+            require_finite_nonnegative(panel.inset, "Side panel inset")?;
+        }
+        Ok(())
+    }
 }
 
 /// Shared enclosure construction owned once by a mechanical pair (or single board).
