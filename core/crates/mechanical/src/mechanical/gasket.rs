@@ -990,6 +990,16 @@ mod tests {
                 })
                 .collect(),
         );
+        doc.outline.push(OutlineFeature::Rect {
+            anchor_part_id: None,
+            id: "board-outline".into(),
+            center: Vec2 { x: 60.0, y: 30.0 },
+            size: Vec2 { x: 120.0, y: 60.0 },
+            radius: 0.0,
+            rotation: None,
+            operation: Operation::Add,
+        });
+        doc.boards[0].outline_ids.push("board-outline".into());
         let mut config = configuration("board");
         config.architecture = Some(EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
@@ -1406,6 +1416,8 @@ mod tests {
     #[test]
     fn gasket_two_piece_bezel_margin_and_blocker_shape_the_bezel() {
         let (mut doc, contours) = switched_board();
+        doc.parts.retain(|part| part.id != "b");
+        doc.boards[0].part_ids.retain(|id| id != "b");
         gasket_configured(
             &mut doc,
             GasketStyle::PoronStrip,

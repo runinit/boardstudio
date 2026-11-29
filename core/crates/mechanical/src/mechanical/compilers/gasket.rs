@@ -297,6 +297,7 @@ fn exact_shell_ops_for_lip_step(
     }
     let inset = step.width + step.radial_clearance;
     let depth = step.height + step.vertical_clearance;
+    let groove_inner_offset = (wall + step.radial_clearance).max(inset + 0.4);
     for (index, ring) in rabbet_rings.iter().enumerate() {
         top_ops.push(BodyOp::StepRabbet {
             id: format!("alignment-rabbet:{index}"),
@@ -306,6 +307,30 @@ fn exact_shell_ops_for_lip_step(
             inset: -inset,
             semantic: Some(FeatureSemantic::AlignmentLip),
         });
+        // Restore the interior solid inside the annular tongue groove so upper
+        // gasket seats and inboard magnet/screw pockets retain full stock from
+        // the parting seam up to the bezel top.
+        if let Ok(interior) = crate::case::offset_polygon(
+            &ring.points,
+            -groove_inner_offset,
+            "gasket-alignment-interior",
+        ) {
+            for (sub, points) in interior.into_iter().enumerate() {
+                let holes = top_holes
+                    .iter()
+                    .filter(|hole| boardstudio_contracts::polygon_contains(&points, hole.start))
+                    .cloned()
+                    .collect();
+                top_ops.push(BodyOp::Extrude {
+                    id: format!("alignment-interior:{index}:{sub}"),
+                    outer: ExactRing::from_polygon(&points),
+                    holes,
+                    z_min: parting,
+                    z_max: parting + depth,
+                    semantic: None,
+                });
+            }
+        }
     }
     out.pending_exact_shells.push(("bottom".into(), bottom_ops));
     out.pending_exact_shells.push(("top-case".into(), top_ops));

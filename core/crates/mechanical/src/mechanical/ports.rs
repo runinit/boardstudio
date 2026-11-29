@@ -407,11 +407,7 @@ pub(super) fn openings(
             y: out.x,
         };
         let band = component_band(&part, definition);
-        let sweep = if config.attachments.daughterboard.is_some() {
-            PortVerticalSweep::default()
-        } else {
-            PortVerticalSweep::for_config(config)
-        };
+        let sweep = PortVerticalSweep::for_config(config);
         let pad = if sweep.is_active() {
             config.clearance.max(0.50)
         } else {

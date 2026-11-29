@@ -3278,8 +3278,13 @@ impl InternalGasket<'_> {
             self.build_hard_stops(chosen, result);
         }
         if self.plate_mode == PlateMode::Plateless {
-            result.case.bodies.retain(|entry| entry.body.id != "plate");
-            result.stack.retain(|layer| layer.id != "plate");
+            result
+                .case
+                .bodies
+                .retain(|entry| entry.body.id != "plate" && entry.body.id != "plate-foam");
+            result
+                .stack
+                .retain(|layer| layer.id != "plate" && layer.id != "plate-foam");
             result.plate_contours = Vec::new();
             result.nominal_plate_contours = Vec::new();
             self.emit_plateless_warnings(result);
@@ -3364,12 +3369,13 @@ pub(super) fn generate(
             vec!["top-case".into()],
         ));
     }
-    // A plateless build suspends the PCB outline itself; a plated build keeps
-    // the resolved switch plate (with cutouts) as its planning outline.
-    let nominal = if spec.plate_mode == PlateMode::Plateless {
-        accepted_contours.to_vec()
-    } else {
+    // Both plated and plateless builds plan base rings from the pre-tab base
+    // outline (`result.plate_contours` when available) so plateless PCB tabs
+    // are never unioned twice or projected off the PCB.
+    let nominal = if !result.plate_contours.is_empty() {
         result.plate_contours.clone()
+    } else {
+        accepted_contours.to_vec()
     };
     let rings = outer_rings(&nominal);
     if rings.is_empty() {
@@ -3383,15 +3389,22 @@ pub(super) fn generate(
         .and_then(|b| b.body.openings.clone())
         .unwrap_or_default();
     // PCB-carried gaskets suspend from resolved tab parts, or from canonical
-    // synthesized tabs when the board carries none yet. The planning rings
-    // union every tab solid so rails, cavity, and pockets clear them even when
-    // the accepted outline predates the tabs.
+    // synthesized tabs when the board carries none yet (with an actionable
+    // synchronization warning). The planning rings union every tab solid so
+    // rails, cavity, and pockets clear them even when the accepted outline
+    // predates the tabs.
     let no_tabs = Vec::new();
     let tabs;
     let planning_rings;
     if carrier == GasketCarrier::Pcb {
         let discovered = placed_pcb_tabs(document, config, &rings)?;
         tabs = if discovered.is_empty() {
+            result.diagnostics.push(case_finding(
+                "mechanical:pcb-gasket-tabs-missing",
+                Severity::Warning,
+                "Floating-PCB gasket synthesized preview tabs because no BoardStudio:GasketTab footprints are placed on the PCB; generate or place gasket tabs before manufacturing so PCB and case stay synchronized.",
+                vec![config.board_id.clone()],
+            ));
             synthesize_pcb_tabs(&rings, keepouts, &openings)
         } else {
             discovered

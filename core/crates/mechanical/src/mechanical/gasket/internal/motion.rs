@@ -467,6 +467,7 @@ fn world_band(body: &CaseBody, z: ZRange, profile: &[FloatPath]) -> (ZRange, Vec
     (z_world, vec![polygon_path(&convex_hull(points))])
 }
 
+#[cfg(test)]
 pub(super) fn validate(
     config: &MechanicalConfiguration,
     settings: &InternalGasketConfiguration,

@@ -1218,14 +1218,16 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         )
     });
     let mut frame_contours = resolver.resolve_frame_contours(contours);
-    if let Some(base) = base_board_contours {
+    let gasket = compilers::is_gasket_architecture(resolver.config);
+    let sheet = construction::uses_sheet_bottom(resolver.config);
+    let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
+    if let Some(base) = base_board_contours
+        && (gasket || monolithic_tray)
+    {
         resolver.result.plate_contours = base.clone();
     }
     let base_diagnostics = resolver.result.diagnostics.clone();
     let mut placement = resolver.prepare_placement(board, contours, &frame_contours);
-    let gasket = compilers::is_gasket_architecture(resolver.config);
-    let sheet = construction::uses_sheet_bottom(resolver.config);
-    let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
     let precision_plate_mount = matches!(
         resolver.config.architecture,
         Some(EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. })
