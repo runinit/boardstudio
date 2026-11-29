@@ -774,7 +774,20 @@ pub(super) fn effective_document_with_contours(
         }
     }
 
-    effective.mirrored_pairs.clear();
+    // Preserve `SameBoardLayout` mirror pairs on non-flipped effective documents
+    // so downstream `PartEnvelope` outline recomputation (such as separating
+    // pre-tab base contours from PCB gasket tabs) retains the split axis and does
+    // not bridge the two halves into one contour.
+    if flipped {
+        effective.mirrored_pairs.clear();
+    } else {
+        effective.mirrored_pairs.retain(|pair| {
+            matches!(
+                pair.destination,
+                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(_)
+            )
+        });
+    }
     Ok((effective, contours))
 }
 

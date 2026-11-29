@@ -678,6 +678,28 @@ mod demo_rebuild_tests {
             "the resolved case should keep the demo gasket configuration"
         );
         let assembly = CoreEngine::resolve_mechanical(&case_doc, contours);
+        let (eff_doc, eff_contours) =
+            boardstudio_core_mechanical::mechanical::inputs::effective_document(
+                &doc,
+                &MechanicalTarget::Board {
+                    board_id: "demo-board".into(),
+                },
+            )
+            .expect("effective_document");
+        let eff_assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+        assert!(
+            !eff_assembly.generation_blocked,
+            "Split 42 effective_document resolution must not be blocked: {:?}",
+            eff_assembly.diagnostics
+        );
+        assert!(
+            eff_assembly
+                .diagnostics
+                .iter()
+                .all(|d| d.severity != boardstudio_model::model::Severity::Error),
+            "Split 42 effective_document resolution must have zero errors: {:?}",
+            eff_assembly.diagnostics
+        );
         assert!(
             !assembly.generation_blocked,
             "Split 42 case generation must not be blocked: {:?}",
