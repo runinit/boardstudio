@@ -120,6 +120,19 @@ pub struct FlexSlotSpec {
     pub end_radius_mm: f64,
 }
 
+/// A placed PCB gasket tab in board coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedMountingTab {
+    pub part_id: String,
+    pub tab_id: String,
+    /// Index among the non-hole contours of the base and fabricated board.
+    pub region_id: usize,
+    pub outward_normal: Vec2,
+    pub contact_pads: Vec<GasketContactZone>,
+    pub tab_outline: Vec<Vec2>,
+    pub keepout_policy: TabKeepoutPolicy,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StackLayerKind {

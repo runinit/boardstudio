@@ -1,7 +1,7 @@
 use super::*;
 use crate::geometry2d::{add, distance, sub};
 use crate::matrix::{layout::evaluated_part_pose, splay::rotate};
-use boardstudio_core_kernel::{outline_controls, outline_versions};
+use boardstudio_core_kernel::{geometry, outline_controls, outline_versions};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 const FIT_MM: f64 = 0.001;
@@ -204,22 +204,38 @@ fn contour_arcs(points: &[Vec2], corners: &[[Vec2; 3]]) -> Vec<(usize, usize, Op
     {
         return vec![(0, half, Some(a.midpoint())), (half, 0, Some(b.midpoint()))];
     }
-    let run = |index: usize, limit: usize| {
+    let fit_run = |index: usize, limit: usize| {
         let window = &doubled[index..=limit.min(index + len - 1)];
         let before = points[(index + len - 1) % len];
         let after = points[(index + window.len()) % len];
-        authored_corner(window, corners).or_else(|| fitted_run(window, before, after))
+        fitted_run(window, before, after)
     };
-    // Start at the end of a circular run so a corner split by the input's
-    // first vertex can be recovered as a single arc.
-    let seam = (0..len)
-        .find_map(|i| run(i, i + len - 1).map(|(count, _)| (i + count) % len))
+    let authored: Vec<_> = (0..len)
+        .filter_map(|i| authored_corner(&doubled[i..i + len], corners).map(|arc| (i, arc)))
+        .collect();
+    // Start at a circular run boundary so an arc can cross the input seam.
+    let seam = authored
+        .first()
+        .map(|&(index, _)| index)
+        .or_else(|| {
+            (0..len).find_map(|i| fit_run(i, i + len - 1).map(|(count, _)| (i + count) % len))
+        })
         .unwrap_or(0);
+    // Keep a fallback fit from swallowing the start of a known circular arc.
+    let mut authored = authored.into_iter().peekable();
     let mut index = seam;
     let mut segments = Vec::new();
     while index < seam + len {
-        let (count, mid) =
-            run(index, seam + len).map_or((1, None), |(count, mid)| (count, Some(mid)));
+        while authored.peek().is_some_and(|&(start, _)| start < index) {
+            authored.next();
+        }
+        let next = authored.peek().map_or(seam + len, |&(start, _)| start);
+        let arc = if index == next {
+            authored.next().map(|(_, arc)| arc)
+        } else {
+            fit_run(index, next)
+        };
+        let (count, mid) = arc.map_or((1, None), |(count, mid)| (count, Some(mid)));
         segments.push((index % len, (index + count) % len, mid));
         index += count;
     }
@@ -231,7 +247,8 @@ pub(super) fn edge_forms(
     doc: &ProjectDoc,
     board: &Board,
 ) -> Result<Vec<String>, ArtifactError> {
-    let corners = rounded_rect_arcs(doc, board);
+    let mut corners = rounded_rect_arcs(doc, board);
+    corners.extend(geometry::pcb_feature_arcs(doc, board));
     let mut vertices = BTreeSet::new();
     let mut forms = Vec::new();
     let width = num(EDGE_WIDTH)?;

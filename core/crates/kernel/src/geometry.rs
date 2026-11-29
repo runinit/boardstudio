@@ -1,6 +1,7 @@
 use crate::model::{
     Board, BoardContours, BoardOutlineScene, Contour, Finding, FindingMarker, Operation,
-    OutlineFeature, OutlineSettings, Part, Pose2, ProjectDoc, Scope, Severity, Side, Vec2,
+    OutlineFeature, OutlineSettings, Part, Pose2, ProjectDoc, ResolvedMountingTab, Scope, Severity,
+    Side, Vec2,
 };
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -142,6 +143,16 @@ pub fn miter_offset_shapes(
 
 fn snap(value: f64) -> f64 {
     (value * SCALE).round() / SCALE
+}
+
+fn snap_path(path: &mut Path) {
+    for p in path.iter_mut() {
+        *p = [snap(p[0]), snap(p[1])];
+    }
+    path.dedup();
+    if path.len() > 1 && path.first() == path.last() {
+        path.pop();
+    }
 }
 fn point(p: Vec2) -> [f64; 2] {
     [snap(p.x), snap(p.y)]
@@ -470,7 +481,7 @@ impl LinkedProblem {
 
 /// Compose one board, keeping the link and falling back to the last valid projection
 /// when a linked refinement cannot resolve from the current components.
-fn board_composition(
+fn base_board_composition(
     doc: &ProjectDoc,
     cache: &OutlineCache,
     board: &crate::model::Board,
@@ -523,6 +534,94 @@ fn board_composition(
         Some(&version.geometry.settings),
     );
     (fallback, Some(problem))
+}
+
+fn board_composition(
+    doc: &ProjectDoc,
+    cache: &OutlineCache,
+    board: &Board,
+) -> (ComposedOutline, Option<LinkedProblem>) {
+    let (mut result, problem) = base_board_composition(doc, cache, board);
+    if problem.is_none()
+        && !result
+            .findings
+            .iter()
+            .any(|finding| finding.severity == Severity::Error)
+        && automatic::has_pcb_features(doc)
+    {
+        let fixed = crate::outline_versions::active_version(doc, &board.id)
+            .is_some_and(|version| version.ownership.is_fixed());
+        match automatic::compose_pcb_features(doc, board, &result.contours, fixed) {
+            Ok(features) => {
+                if let Some(contours) = features.contours {
+                    result.base_contours = Some(std::mem::replace(&mut result.contours, contours));
+                }
+                result.mounting_tabs = features.tabs;
+            }
+            Err(message) => result.findings.push(Finding {
+                id: "outline:pcb-features:invalid".into(),
+                severity: Severity::Error,
+                scope: Scope::Outline,
+                message,
+                target_ids: vec![board.id.clone()],
+            }),
+        }
+    }
+    (result, problem)
+}
+
+#[derive(Default)]
+struct PcbFeatures {
+    contours: Option<Vec<Contour>>,
+    tabs: Vec<ResolvedMountingTab>,
+}
+
+/// Accepted board fabrication geometry and its independently usable plate source.
+pub struct ResolvedBoardOutline {
+    /// Finished body before PCB features. Fixed owners supply their authored perimeter.
+    pub base_board_contours: Vec<Contour>,
+    pub board_contours: Vec<Contour>,
+    pub resolved_mounting_tabs: Vec<ResolvedMountingTab>,
+}
+
+pub fn resolve_board_outline(
+    doc: &ProjectDoc,
+    cache: &OutlineCache,
+    board_id: &str,
+) -> Result<ResolvedBoardOutline, String> {
+    let board = doc
+        .boards
+        .iter()
+        .find(|board| board.id == board_id)
+        .ok_or_else(|| format!("Unknown board {board_id}"))?;
+    let (result, problem) = board_composition(doc, cache, board);
+    if let Some(problem) = problem {
+        return Err(problem.message);
+    }
+    if let Some(finding) = result
+        .findings
+        .into_iter()
+        .find(|finding| finding.severity == Severity::Error)
+    {
+        return Err(finding.message);
+    }
+    Ok(ResolvedBoardOutline {
+        base_board_contours: result
+            .base_contours
+            .unwrap_or_else(|| result.contours.clone()),
+        board_contours: result.contours,
+        resolved_mounting_tabs: result.mounting_tabs,
+    })
+}
+
+/// Nominal circular supports for the tab and slot vertices surviving clipping.
+/// The exporter only uses candidates which match the accepted contours.
+pub fn pcb_feature_arcs(doc: &ProjectDoc, board: &Board) -> Vec<[Vec2; 3]> {
+    if automatic::has_pcb_features(doc) {
+        automatic::pcb_feature_arcs(doc, board)
+    } else {
+        Vec::new()
+    }
 }
 
 /// Recompute every linked alternative and report its failures without letting them
@@ -653,8 +752,13 @@ fn project_outlines(
         cache.paths.insert(feature.id().into(), (feature, paths));
     }
     // Independent board composition takes the first feature for a duplicate ID.
+    let pcb_features = automatic::has_pcb_features(doc);
     if let Some(board) = shared_board.filter(|_| cache.paths.len() == doc.outline.len()) {
-        let result = compose(doc.outline.iter(), &cache, None);
+        let result = if pcb_features {
+            board_composition(doc, &cache, board).0
+        } else {
+            compose(doc.outline.iter(), &cache, None)
+        };
         let project = (cache, result.contours.clone(), result.findings.clone());
         let mut geometry = BoardSceneGeometry::default();
         geometry.push_board(doc, board, result, None);
@@ -664,6 +768,7 @@ fn project_outlines(
         .boards
         .iter()
         .any(|board| crate::outline_versions::active_snapshot(doc, &board.id).is_some())
+        || pcb_features
     {
         let mut contours = vec![];
         let mut findings = vec![];
@@ -709,6 +814,8 @@ pub struct ComposedOutline {
     pub bridges: Vec<crate::model::OutlineBridge>,
     pub gaps: Vec<crate::model::OutlineGap>,
     pub corner_locations: Vec<Vec2>,
+    base_contours: Option<Vec<Contour>>,
+    mounting_tabs: Vec<ResolvedMountingTab>,
 }
 fn compose<'a>(
     features: impl Iterator<Item = &'a OutlineFeature>,
@@ -795,13 +902,7 @@ fn compose<'a>(
     // Float clipping may introduce sub-grid vertices on straight shared edges.
     // Resolve those at our document precision before measuring corner lengths.
     for path in shapes.iter_mut().flatten() {
-        for p in path.iter_mut() {
-            *p = [snap(p[0]), snap(p[1])];
-        }
-        path.dedup();
-        if path.len() > 1 && path.first() == path.last() {
-            path.pop();
-        }
+        snap_path(path);
         let original = path.clone();
         let n = original.len();
         if n >= 3 {
@@ -853,6 +954,8 @@ fn compose<'a>(
         findings,
         bridges,
         gaps,
+        base_contours: None,
+        mounting_tabs: vec![],
     }
 }
 

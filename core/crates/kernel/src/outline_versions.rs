@@ -75,17 +75,17 @@ pub fn included_parts(doc: &ProjectDoc, board_id: &str) -> Vec<String> {
         .filter(|id| {
             doc.parts.iter().any(|part| {
                 &part.id == *id
-                    && !part
-                        .outline
-                        .as_ref()
-                        .is_some_and(|outline| outline.excluded)
                     && doc.definitions.iter().any(|definition| {
-                        definition.id == part.definition_id && definition.kind != PartKind::Utility
+                        definition.id == part.definition_id && contributes_to_base(part, definition)
                     })
             })
         })
         .cloned()
         .collect()
+}
+
+pub(super) fn contributes_to_base(part: &Part, definition: &PartDefinition) -> bool {
+    part.contributes_to_outline(definition) && !crate::generators::is_gasket_tab(definition)
 }
 
 /// Current projection of one version's geometry.
