@@ -26,9 +26,9 @@ pub use case::{
     BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening,
     CasePcbCircularSupport, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
     CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, Gasket,
-    GasketContactZone, Mount, MountKind, MountingTabInterface, PortInterface, Pose3,
+    GasketContactZone, Mount, MountKind, MountingTabInterface, PartStackSpec, PortInterface, Pose3,
     PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, RecessSpec,
-    RingSegment, TabKeepoutPolicy, TopInterface,
+    RingSegment, SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

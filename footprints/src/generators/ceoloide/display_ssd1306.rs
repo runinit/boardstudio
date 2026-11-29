@@ -213,3 +213,32 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     }
     Ok(w.finish())
 }
+
+fn rect_ccw(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<boardstudio_contracts::Vec2> {
+    vec![
+        boardstudio_contracts::Vec2 { x: min_x, y: min_y },
+        boardstudio_contracts::Vec2 { x: max_x, y: min_y },
+        boardstudio_contracts::Vec2 { x: max_x, y: max_y },
+        boardstudio_contracts::Vec2 { x: min_x, y: max_y },
+    ]
+}
+
+/// Declarative top-face display window interface for 0.91" SSD1306 OLED modules.
+pub fn top_interfaces(
+    _parameters: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Vec<boardstudio_contracts::TopInterface> {
+    vec![boardstudio_contracts::TopInterface {
+        id: "display-window".into(),
+        label: "SSD1306 OLED display".into(),
+        body: rect_ccw(-6.0, -19.7, 6.0, 18.3),
+        aperture: Some(rect_ccw(-4.5, -11.5, 4.5, 11.5)),
+        z_bottom: 0.0,
+        height: 4.0,
+        max_proud_mm: 0.5,
+        recess: Some(boardstudio_contracts::RecessSpec {
+            depth_mm: 1.5,
+            ledge_width_mm: 1.0,
+        }),
+        face: boardstudio_contracts::TopInterfaceFace::Top,
+    }]
+}

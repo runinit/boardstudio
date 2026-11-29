@@ -372,7 +372,24 @@ pub struct MountingTabInterface {
     pub keepout_policy: TabKeepoutPolicy,
 }
 
-/// Recessed ledge a top-side part sits in (Wave F seam for displays/top switches).
+/// Which enclosure face a [`TopInterface`] targets relative to the part's own
+/// mounting side (`Top` = same face as the component, `Bottom` = through the
+/// opposite/bottom face for pinholes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TopInterfaceFace {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl TopInterfaceFace {
+    pub fn is_top(&self) -> bool {
+        matches!(self, Self::Top)
+    }
+}
+
+/// Recessed ledge a top-side part sits in (displays, acrylic windows).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecessSpec {
@@ -382,8 +399,9 @@ pub struct RecessSpec {
 
 /// Declarative top-face interface carried by a component definition.
 ///
-/// Parallel to [`PortInterface`] for parts the top shell must expose or clear
-/// (displays, top-actuated switches); no generator declares one yet.
+/// Parallel to [`PortInterface`] for parts the enclosure shell must expose or
+/// clear (displays with optional acrylic window ledges, top-actuated switches,
+/// bottom pinholes).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TopInterface {
@@ -398,6 +416,70 @@ pub struct TopInterface {
     pub max_proud_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recess: Option<RecessSpec>,
+    #[serde(default, skip_serializing_if = "TopInterfaceFace::is_top")]
+    pub face: TopInterfaceFace,
+}
+
+/// Vertical socket standoff under an MCU or plug-in module.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(rename_all_fields = "camelCase")]
+pub enum SocketKind {
+    /// Soldered directly to the PCB (0.0 mm standoff).
+    #[default]
+    Direct,
+    /// Low-profile Mill-Max / spring-pin socket (2.5 mm standoff).
+    MillMaxLow,
+    /// Standard 2.54 mm female pin header socket (5.0 mm standoff).
+    PinHeader,
+    /// Custom vertical standoff height above the PCB surface (mm).
+    Custom { height_mm: f64 },
+}
+
+impl SocketKind {
+    /// Vertical standoff height above the PCB mounting surface in millimetres.
+    pub fn standoff_height_mm(self) -> f64 {
+        match self {
+            Self::Direct => 0.0,
+            Self::MillMaxLow => 2.5,
+            Self::PinHeader => 5.0,
+            Self::Custom { height_mm } => height_mm.max(0.0),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if let Self::Custom { height_mm } = *self
+            && (!height_mm.is_finite() || height_mm < 0.0 || height_mm > 30.0)
+        {
+            return Err("Custom socket height must be finite and between 0 and 30 mm.".into());
+        }
+        Ok(())
+    }
+}
+
+/// Stacks a part vertically above another part on the same board (e.g., a
+/// `nice!view` display mounted over a socketed `nice!nano` MCU).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartStackSpec {
+    pub parent_part_id: String,
+    #[serde(default)]
+    pub clearance_z_mm: f64,
+}
+
+impl PartStackSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.parent_part_id.trim().is_empty() {
+            return Err("Stacked part must name a non-empty parent part id.".into());
+        }
+        if !self.clearance_z_mm.is_finite()
+            || self.clearance_z_mm < 0.0
+            || self.clearance_z_mm > 30.0
+        {
+            return Err("Stack Z clearance must be finite and between 0 and 30 mm.".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

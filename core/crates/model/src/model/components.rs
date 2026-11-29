@@ -238,6 +238,66 @@ pub struct Part {
     pub generator_parameters: Option<BTreeMap<String, serde_json::Value>>,
 }
 
+impl Part {
+    /// Typed socket standoff kind stored under `properties["socket"]`.
+    pub fn socket_kind(&self) -> Option<SocketKind> {
+        self.properties
+            .as_ref()?
+            .get("socket")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+    }
+
+    /// Sets or clears the typed socket standoff under `properties["socket"]`.
+    pub fn set_socket_kind(&mut self, socket: Option<SocketKind>) {
+        match socket {
+            Some(kind) => {
+                if let Ok(value) = serde_json::to_value(kind) {
+                    self.properties
+                        .get_or_insert_with(BTreeMap::new)
+                        .insert("socket".into(), value);
+                }
+            }
+            None => {
+                if let Some(props) = &mut self.properties {
+                    props.remove("socket");
+                    if props.is_empty() {
+                        self.properties = None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Typed vertical stacking specification stored under `properties["stackedOn"]`.
+    pub fn stacked_on(&self) -> Option<PartStackSpec> {
+        self.properties
+            .as_ref()?
+            .get("stackedOn")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+    }
+
+    /// Sets or clears the typed vertical stacking specification under `properties["stackedOn"]`.
+    pub fn set_stacked_on(&mut self, stacked_on: Option<PartStackSpec>) {
+        match stacked_on {
+            Some(spec) => {
+                if let Ok(value) = serde_json::to_value(spec) {
+                    self.properties
+                        .get_or_insert_with(BTreeMap::new)
+                        .insert("stackedOn".into(), value);
+                }
+            }
+            None => {
+                if let Some(props) = &mut self.properties {
+                    props.remove("stackedOn");
+                    if props.is_empty() {
+                        self.properties = None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Ticket 13: an independent part's placement in the column vocabulary. The
 /// part follows the anchor key's pose through the Follow subset; Spread,
 /// Stagger and Splay carry in the anchor frame, then Offset and Rotation

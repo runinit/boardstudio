@@ -265,3 +265,33 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
     }
     Ok(w.finish())
 }
+
+fn rect_ccw(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<boardstudio_contracts::Vec2> {
+    vec![
+        boardstudio_contracts::Vec2 { x: min_x, y: min_y },
+        boardstudio_contracts::Vec2 { x: max_x, y: min_y },
+        boardstudio_contracts::Vec2 { x: max_x, y: max_y },
+        boardstudio_contracts::Vec2 { x: min_x, y: max_y },
+    ]
+}
+
+/// Declarative top-face display window interface for `nice!view` modules
+/// (shared by `ceoloide/display_nice_view` and `infused-kim/nice_view`).
+pub fn top_interfaces(
+    _parameters: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Vec<boardstudio_contracts::TopInterface> {
+    vec![boardstudio_contracts::TopInterface {
+        id: "display-window".into(),
+        label: "nice!view display".into(),
+        body: rect_ccw(-7.0, -18.0, 7.0, 18.0),
+        aperture: Some(rect_ccw(-5.4, -11.9, 5.4, 13.4)),
+        z_bottom: 0.0,
+        height: 3.2,
+        max_proud_mm: 0.5,
+        recess: Some(boardstudio_contracts::RecessSpec {
+            depth_mm: 1.5,
+            ledge_width_mm: 1.0,
+        }),
+        face: boardstudio_contracts::TopInterfaceFace::Top,
+    }]
+}

@@ -313,12 +313,20 @@ pub fn mounting_tab_interfaces(
     }
 }
 
-/// Declarative top-face interfaces for one generator.
-///
-/// No generator declares one yet; this is the Wave F seam for displays and
-/// top-actuated switches.
-pub fn top_interfaces(_source: &str, _parameters: &BTreeMap<String, Value>) -> Vec<TopInterface> {
-    Vec::new()
+/// Declarative top-face interfaces for displays and top-actuated switches.
+pub fn top_interfaces(source: &str, parameters: &BTreeMap<String, Value>) -> Vec<TopInterface> {
+    match source {
+        "ceoloide/display_nice_view" | "infused-kim/nice_view" => {
+            crate::generators::ceoloide::display_nice_view::top_interfaces(parameters)
+        }
+        "ceoloide/display_ssd1306" => {
+            crate::generators::ceoloide::display_ssd1306::top_interfaces(parameters)
+        }
+        "ceoloide/reset_switch_tht_top" => {
+            crate::generators::ceoloide::reset_switch_tht_top::top_interfaces(parameters)
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn validate(spec: &GeneratorSpec) -> std::result::Result<(), String> {
