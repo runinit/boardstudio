@@ -76,6 +76,144 @@ fn only_rejoin_and_mirror_link_patches_are_reviewed_link_actions() {
     )));
 }
 
+#[test]
+fn architecture_kind_switching_preserves_nested_specs() {
+    use super::architecture::*;
+    use boardstudio_model::model::{EnclosureArchitecture, GasketStyle, StackLayerKind};
+    assert_eq!(architecture_kind(None), ArchitectureKind::Auto);
+    assert_eq!(default_architecture(ArchitectureKind::Auto), None);
+    for kind in [
+        ArchitectureKind::Tray,
+        ArchitectureKind::Rigid,
+        ArchitectureKind::Gasket,
+        ArchitectureKind::TopMount,
+        ArchitectureKind::BottomMount,
+        ArchitectureKind::IntegratedPlate,
+        ArchitectureKind::Sandwich,
+        ArchitectureKind::TwoPiece,
+    ] {
+        let architecture = default_architecture(kind).expect("default architecture");
+        assert_eq!(architecture_kind(Some(&architecture)), kind);
+        architecture.validate().expect("valid default");
+    }
+    let custom = EnclosureArchitecture::Gasket {
+        style: GasketStyle::Tadpole,
+        two_piece: None,
+    };
+    assert_eq!(
+        switch_architecture_kind(Some(&custom), ArchitectureKind::Gasket),
+        Some(custom.clone()),
+        "same-kind switches keep nested specs"
+    );
+    assert_eq!(
+        switch_architecture_kind(Some(&custom), ArchitectureKind::Tray),
+        Some(EnclosureArchitecture::Tray),
+        "cross-kind switches reset to defaults"
+    );
+    let two_piece = default_architecture(ArchitectureKind::TwoPiece).unwrap();
+    let mut spec = two_piece_of(Some(&two_piece)).unwrap();
+    assert_eq!(spec.bezel_top_height, 8.0);
+    spec.bezel_margin = 3.0;
+    let edited = with_two_piece(&two_piece, spec);
+    assert_eq!(two_piece_of(Some(&edited)).unwrap().bezel_margin, 3.0);
+    assert_eq!(two_piece_of(Some(&custom)), None);
+    let restyled = with_gasket_style(&custom, GasketStyle::ORing);
+    assert!(matches!(
+        restyled,
+        EnclosureArchitecture::Gasket {
+            style: GasketStyle::ORing,
+            ..
+        }
+    ));
+    let sandwich = default_architecture(ArchitectureKind::Sandwich).unwrap();
+    let EnclosureArchitecture::Sandwich { layers } = &sandwich else {
+        panic!("sandwich default carries layers");
+    };
+    assert_eq!(layers.len(), 1);
+    assert_eq!(next_layer_id(layers), "layer-2");
+    let moved = moved_layer(
+        &[
+            default_stack_layer("layer-1".into()),
+            default_stack_layer("layer-2".into()),
+            default_stack_layer("layer-3".into()),
+        ],
+        1,
+        true,
+    );
+    assert_eq!(moved[0].id, "layer-2");
+    assert_eq!(moved[1].id, "layer-1");
+    let mut relayered = layers.clone();
+    relayered[0].kind = StackLayerKind::Diffuser;
+    let EnclosureArchitecture::Sandwich { layers: back } = &with_stack_layers(&sandwich, relayered)
+    else {
+        panic!("sandwich keeps its kind");
+    };
+    assert_eq!(back[0].kind, StackLayerKind::Diffuser);
+}
+
+#[test]
+fn attachment_helpers_add_valid_entries_and_keep_ids_unique() {
+    use super::attachments::*;
+    use boardstudio_model::model::{DaughterboardPreset, ModularAttachments};
+    let empty = ModularAttachments::default();
+    assert_eq!(attachment_count(&empty), 0);
+
+    let one = add_weight(&empty);
+    let two = add_weight(&one);
+    assert_ne!(two.weights[0].id, two.weights[1].id);
+    two.validate().expect("valid weights");
+    let removed = remove_weight(&two, &two.weights[0].id.clone());
+    assert_eq!(removed.weights.len(), 1);
+
+    let badged = add_badge(&empty);
+    badged.validate().expect("valid badge");
+    let unbadged = remove_badge(&badged, &badged.badges[0].id.clone());
+    assert!(unbadged.badges.is_empty());
+
+    let none = set_daughterboard_preset(&empty, None);
+    assert!(none.daughterboard.is_none());
+    let unified = set_daughterboard_preset(&none, Some(DaughterboardPreset::UnifiedC3));
+    unified.validate().expect("valid daughterboard");
+    let mut tweaked = unified.clone();
+    tweaked.daughterboard.as_mut().unwrap().width = 42.0;
+    let custom = set_daughterboard_preset(&tweaked, Some(DaughterboardPreset::Custom));
+    assert_eq!(custom.daughterboard.as_ref().unwrap().width, 42.0);
+    assert_eq!(
+        custom.daughterboard.as_ref().unwrap().preset,
+        DaughterboardPreset::Custom
+    );
+
+    let inserted = add_port_insert(&empty, "mcu".into());
+    inserted.validate().expect("valid insert");
+    let cleared = remove_port_insert(&inserted, &inserted.port_inserts[0].id.clone());
+    assert!(cleared.port_inserts.is_empty());
+
+    let paneled = add_side_panel(&empty);
+    paneled.validate().expect("valid panel");
+    let unpaneled = remove_side_panel(&paneled, &paneled.side_panels[0].id.clone());
+    assert!(unpaneled.side_panels.is_empty());
+
+    assert_eq!(attachment_count(&two), 2);
+    assert_eq!(attachment_count(&unified), 1);
+}
+
+#[test]
+fn attachment_port_options_list_part_ports_and_the_daughterboard_corridor() {
+    let rows = vec![AutoPortRow {
+        part_id: "mcu".into(),
+        label: "USB-C".into(),
+        enabled: true,
+    }];
+    assert_eq!(
+        attachment_port_options(&rows, Some("db1")),
+        vec![
+            ("mcu".to_owned(), "USB-C · mcu".to_owned()),
+            ("db1:usb-c".to_owned(), "Daughterboard USB-C".to_owned()),
+        ]
+    );
+    assert!(attachment_port_options(&[], None).is_empty());
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod render_tests {
     use super::*;

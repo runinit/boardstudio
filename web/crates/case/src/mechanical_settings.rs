@@ -51,6 +51,9 @@ use std::rc::Rc;
 
 use crate::runtime::Runtime;
 
+mod architecture;
+mod attachments;
+
 /// The accepted snapshot a request was rendered from; stale requests are refused.
 /// The request scope with its snapshot token and revision, backed directly by
 /// [`ScopedOwner`]. Snapshot-exact patches and reviewed document-scoped link
@@ -997,6 +1000,27 @@ fn mount_options() -> Vec<(MechanicalMount, String)> {
     ]
 }
 
+/// `(port_id, label)` pairs a new port insert can wrap: automatic part ports
+/// plus the daughterboard USB-C corridor when a bay is configured.
+pub(crate) fn attachment_port_options(
+    auto_ports: &[AutoPortRow],
+    daughterboard_id: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut options: Vec<(String, String)> = auto_ports
+        .iter()
+        .map(|port| {
+            (
+                port.part_id.clone(),
+                format!("{} · {}", port.label, port.part_id),
+            )
+        })
+        .collect();
+    if let Some(id) = daughterboard_id {
+        options.push((format!("{id}:usb-c"), "Daughterboard USB-C".into()));
+    }
+    options
+}
+
 #[component]
 pub fn MechanicalSettings(
     #[props(default)] basics_only: bool,
@@ -1264,6 +1288,7 @@ fn MechanicalSettingsBody(
                     ToggleField { label: "Integrate plate frame into case", checked: config.integrated_plate_frame,
                         disabled_reason: (config.mount == MechanicalMount::Gasket).then(|| "Not available for a gasket mount.".to_owned()),
                         on_commit: move |v| send.send(MechanicalSettingsPatch::SetIntegratedPlateFrame(v)) }
+                    architecture::ArchitectureSection { architecture: config.architecture.clone(), send }
                 }
                 boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
                     title: "Linked halves".to_owned(),
@@ -1284,6 +1309,15 @@ fn MechanicalSettingsBody(
                     div { "data-case-finding": "profile", tabindex: "-1",
                         ProfileSection { profiles: source.profiles.clone(), targets: source.profile_targets.clone(), extract: state.extract_profile.clone(), plate_thickness: config.plate_thickness, plate_to_pcb: config.plate_to_pcb, editable, send }
                     }
+                }
+                attachments::AttachmentsSection {
+                    attachments: config.attachments.clone(),
+                    port_options: attachment_port_options(
+                        &source.auto_ports,
+                        config.attachments.daughterboard.as_ref().map(|spec| spec.id.as_str()),
+                    ),
+                    editable,
+                    send,
                 }
 
             }
