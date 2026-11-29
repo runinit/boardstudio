@@ -103,14 +103,14 @@ pub(crate) fn default_architecture(kind: ArchitectureKind) -> Option<EnclosureAr
                     id: "bottom".into(),
                     name: "Bottom plate".into(),
                     kind: StackLayerKind::ClosedPlate,
-                    thickness: 2.0,
+                    thickness: 3.0,
                     inset: None,
                 },
                 StackLayerSpec {
                     id: "mid".into(),
                     name: "Mid frame".into(),
                     kind: StackLayerKind::OpenMidFrame,
-                    thickness: 4.0,
+                    thickness: 8.1,
                     inset: None,
                 },
                 StackLayerSpec {
@@ -118,6 +118,13 @@ pub(crate) fn default_architecture(kind: ArchitectureKind) -> Option<EnclosureAr
                     name: "Switch plate".into(),
                     kind: StackLayerKind::SwitchPlate,
                     thickness: 1.5,
+                    inset: None,
+                },
+                StackLayerSpec {
+                    id: "bezel".into(),
+                    name: "Upper bezel".into(),
+                    kind: StackLayerKind::OpenMidFrame,
+                    thickness: 3.0,
                     inset: None,
                 },
             ],
@@ -554,5 +561,30 @@ pub(crate) fn ArchitectureSection(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod sandwich_preset_tests {
+    use super::*;
+
+    #[test]
+    fn default_sandwich_clears_pcb_and_has_upper_bezel() {
+        let Some(EnclosureArchitecture::Sandwich { layers }) =
+            default_architecture(ArchitectureKind::Sandwich)
+        else {
+            panic!("expected sandwich preset");
+        };
+        assert_eq!(layers.len(), 4);
+        assert_eq!(layers[0].kind, StackLayerKind::ClosedPlate);
+        assert_eq!(layers[1].kind, StackLayerKind::OpenMidFrame);
+        assert_eq!(layers[2].kind, StackLayerKind::SwitchPlate);
+        assert_eq!(layers[3].kind, StackLayerKind::OpenMidFrame);
+        let floor = 3.5 - layers[1].thickness;
+        assert!((floor - -4.6).abs() < 1e-9);
+        assert!(floor < -1.6);
+        assert_eq!(layers[0].thickness, 3.0);
+        assert_eq!(layers[2].thickness, 1.5);
+        assert_eq!(layers[3].thickness, 3.0);
     }
 }
