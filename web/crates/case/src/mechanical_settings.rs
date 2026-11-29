@@ -53,6 +53,7 @@ use crate::runtime::Runtime;
 
 mod architecture;
 mod attachments;
+mod exterior_profile;
 
 /// The accepted snapshot a request was rendered from; stale requests are refused.
 /// The request scope with its snapshot token and revision, backed directly by
@@ -1316,6 +1317,11 @@ fn MechanicalSettingsBody(
                         &source.auto_ports,
                         config.attachments.daughterboard.as_ref().map(|spec| spec.id.as_str()),
                     ),
+                    editable,
+                    send,
+                }
+                exterior_profile::ExteriorProfileSection {
+                    profile: config.exterior_profile.clone(),
                     editable,
                     send,
                 }

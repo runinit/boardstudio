@@ -383,6 +383,194 @@ fn fr4_stock_and_cam_corner_relief_advise_on_a_real_mx_plate() {
     }
 }
 
+fn cross_bore(id: &str, axis: Vec3, radius: f64) -> BodyOp {
+    BodyOp::CrossBore {
+        id: id.into(),
+        origin: Vec3 {
+            x: 0.0,
+            y: 25.0,
+            z: 1.5,
+        },
+        axis,
+        radius,
+        depth: 2.0,
+        semantic: Some(FeatureSemantic::CrossBore),
+    }
+}
+
+fn clip_plane(id: &str, normal: Vec3) -> BodyOp {
+    BodyOp::ClipPlane {
+        id: id.into(),
+        origin: Vec3 {
+            x: 25.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        normal,
+        semantic: Some(FeatureSemantic::TypingWedge),
+    }
+}
+
+fn with_ops(
+    profile: ManufacturingProcessProfile,
+    ops: Vec<BodyOp>,
+) -> (MechanicalConfiguration, CaseIR) {
+    let (config, mut body) = fixture(profile);
+    body.body.ops = ops;
+    (config, body)
+}
+
+#[test]
+fn cnc_cross_bores_and_oblique_clips_need_multi_setup() {
+    use ManufacturingProcessProfile::*;
+    let theta = 6.0f64.to_radians();
+    let wedge = Vec3 {
+        x: 0.0,
+        y: -theta.sin(),
+        z: -theta.cos(),
+    };
+    for profile in [JlcCncMetal, JlcCncPlastic] {
+        // Flat shells without sculpting ops stay silent.
+        let (config, body) = with_ops(profile, vec![]);
+        let clean = check_part(&config, &body);
+        assert!(
+            clean
+                .iter()
+                .all(|finding| !finding.id.starts_with("mechanical:dfm:multi-setup")),
+            "{profile:?} {clean:?}"
+        );
+        for (ops, expected) in [
+            (
+                vec![cross_bore(
+                    "bore",
+                    Vec3 {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    1.1,
+                )],
+                Some(Severity::Warning),
+            ),
+            (vec![clip_plane("wedge", wedge)], Some(Severity::Warning)),
+            // Vertical bores and axis-aligned clips machine in one setup.
+            (
+                vec![cross_bore(
+                    "bore",
+                    Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 1.0,
+                    },
+                    1.1,
+                )],
+                None,
+            ),
+            (
+                vec![clip_plane(
+                    "face",
+                    Vec3 {
+                        x: 0.0,
+                        y: -1.0,
+                        z: 0.0,
+                    },
+                )],
+                None,
+            ),
+        ] {
+            let (config, body) = with_ops(profile, ops);
+            let findings = check_part(&config, &body);
+            assert_eq!(
+                diagnostic(&findings, "multi-setup", "bottom"),
+                expected,
+                "{profile:?} {findings:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn printed_overhangs_flag_steep_clips_and_large_horizontal_bores() {
+    use ManufacturingProcessProfile::*;
+    let theta = 6.0f64.to_radians();
+    let wedge = Vec3 {
+        x: 0.0,
+        y: -theta.sin(),
+        z: -theta.cos(),
+    };
+    for profile in [Jlc3dpFdm, Jlc3dpSla, Jlc3dpMjfSls] {
+        let (config, body) = with_ops(profile, vec![]);
+        let clean = check_part(&config, &body);
+        assert!(
+            clean
+                .iter()
+                .all(|finding| !finding.id.starts_with("mechanical:dfm:overhang")),
+            "{profile:?} {clean:?}"
+        );
+        for (ops, expected) in [
+            // A 6-degree typing wedge reads 84 degrees from vertical.
+            (vec![clip_plane("wedge", wedge)], Some(Severity::Warning)),
+            // Small side-panel pilot bores print without support.
+            (
+                vec![cross_bore(
+                    "bore",
+                    Vec3 {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    1.1,
+                )],
+                None,
+            ),
+            (
+                vec![cross_bore(
+                    "bore",
+                    Vec3 {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    2.5,
+                )],
+                Some(Severity::Warning),
+            ),
+            // Vertical holes and upward-facing bevels are self-supporting.
+            (
+                vec![cross_bore(
+                    "bore",
+                    Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 1.0,
+                    },
+                    3.0,
+                )],
+                None,
+            ),
+            (
+                vec![clip_plane(
+                    "bevel",
+                    Vec3 {
+                        x: 0.0,
+                        y: std::f64::consts::FRAC_1_SQRT_2,
+                        z: std::f64::consts::FRAC_1_SQRT_2,
+                    },
+                )],
+                None,
+            ),
+        ] {
+            let (config, body) = with_ops(profile, ops);
+            let findings = check_part(&config, &body);
+            assert_eq!(
+                diagnostic(&findings, "overhang", "bottom"),
+                expected,
+                "{profile:?} {findings:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn profiled_cnc_cavities_clear_sharp_pcb_corners() {
     use ManufacturingProcessProfile::*;

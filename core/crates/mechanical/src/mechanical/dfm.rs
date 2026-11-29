@@ -673,6 +673,30 @@ pub(super) fn check_with_fixes(
         check.seats(base, top);
         check.hardware(&assembly.generated_hardware);
         check.hardware(config.hardware.as_deref().unwrap_or_default());
+        let method =
+            body_process_record(config, &body.id).map_or(&config.method, |record| &record.method);
+        if *method == PlateMethod::Cnc && rules::requires_multi_setup(body) {
+            check.emit(
+                "multi-setup",
+                None,
+                Severity::Warning,
+                format!(
+                    "{} has horizontal cross-bores or oblique bevels that require multi-setup fixturing or 5-axis CNC machining.",
+                    body.id
+                ),
+            );
+        }
+        if *method == PlateMethod::Printed && rules::requires_print_support(body) {
+            check.emit(
+                "overhang",
+                None,
+                Severity::Warning,
+                format!(
+                    "{} has steep overhangs or large horizontal bores that need print support or reorientation on the build plate.",
+                    body.id
+                ),
+            );
+        }
     }
     (findings, quick_fixes)
 }
