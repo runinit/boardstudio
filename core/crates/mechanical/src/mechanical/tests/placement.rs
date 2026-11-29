@@ -309,37 +309,6 @@ fn support_outline(support: &MechanicalGasketSupport) -> [Vec2; 4] {
 }
 
 #[test]
-fn compact_outer_gasket_reduces_strip_length_and_count() {
-    let mut doc = configured(vec![part_at("a", "mx", 9., 9.)], vec![mx()]);
-    let config = doc.mechanical.as_mut().unwrap();
-    config.mount = MechanicalMount::Gasket;
-    config.bottom_thickness = 3.0; // Leave a manufacturable floor under the captive nuts.
-    config.gasket_travel = Some(0.2);
-    config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
-    let pcb = [rectangle(0., 0., 18., 18.)];
-    let assembly = crate::mechanical::resolve(&doc, &pcb);
-    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    assert!(
-        (2..=4).contains(&assembly.gasket_supports.len()),
-        "{:?}",
-        assembly.gasket_supports
-    );
-    assert!(assembly.diagnostics.iter().any(|finding| {
-        finding.id == "mechanical:gasket-support-count" && finding.severity == Severity::Warning
-    }));
-    let map = occupy(&doc);
-    for support in &assembly.gasket_supports {
-        assert!(support.length <= 20.);
-        let points = support_outline(support);
-        assert!(
-            map.entries()
-                .iter()
-                .all(|entry| !overlaps(&entry.points, &points))
-        );
-    }
-}
-
-#[test]
 fn flipped_reverse_mount_nano_reflects_the_port_and_rejects_an_obstructed_exit() {
     let mut part = part_at("mcu", "nano", 16., 29.);
     part.pose.rotation = 30.;
@@ -516,13 +485,14 @@ fn internal_default_hardware_follows_the_retainer_process() {
             }),
             profile == ManufacturingProcessProfile::Jlc3dpSla
         );
-        let retainer = assembly
+        let top_case = assembly
             .case
             .bodies
             .iter()
-            .find(|body| body.body.id == "retainer")
+            .find(|body| body.body.id == "top-case")
             .unwrap();
-        assert!(retainer.body.features.iter().flatten().any(|feature| {
+        assert_eq!(top_case.body.role, Some(BodyRole::TopCase));
+        assert!(top_case.body.features.iter().flatten().any(|feature| {
             matches!(feature, CaseFeature::RoundSeat { id, .. } if id.starts_with(seat))
         }));
         assert_eq!(

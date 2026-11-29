@@ -261,10 +261,10 @@ pub(super) fn try_apply(
         EditOperation::SetWiringMode { board_id, mode } => {
             apply_set_wiring_mode(doc, board_id, *mode)
         }
-        EditOperation::SetCase { body } => {
-            upsert_by_id(&mut doc.case_bodies, body, &body.id, |b| &b.id);
-            Ok(vec![body.id.clone()])
-        }
+        EditOperation::SetCase { .. } => Err(
+            "Manual case bodies were retired in formatVersion 9; use mechanical configuration instead."
+                .into(),
+        ),
         EditOperation::SetConstraint { constraint } => apply_set_constraint(doc, constraint),
         EditOperation::RemoveConstraint { id } => {
             if !doc.constraints.iter().any(|item| item.id() == id) {

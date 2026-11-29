@@ -147,8 +147,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
     }
     // Internal closures are validated against their case lands by the generator;
     // their independent positions intentionally lie outside the floating plate.
-    let internal_closures =
-        config.internal_gasket.is_some() && config.mount == crate::model::MechanicalMount::Gasket;
+    let internal_closures = config.mount == crate::model::MechanicalMount::Gasket;
     let rigid_mounts = config.mount == crate::model::MechanicalMount::Rigid;
     let plate_mounts: Vec<_> = config
         .mounts

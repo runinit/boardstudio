@@ -40,9 +40,9 @@ fn remaining_wall(pocket: &[Vec2], outer: &[Contour]) -> f64 {
 }
 
 fn retainer_installation(config: &MechanicalConfiguration) -> Option<InsertInstallation> {
-    match part_method(config, "retainer") {
+    match part_method(config, "top-case") {
         PlateMethod::Printed
-            if dfm::process_profile(config, "retainer")
+            if dfm::process_profile(config, "top-case")
                 == Some(ManufacturingProcessProfile::Jlc3dpSla) =>
         {
             Some(InsertInstallation::Tapped)
@@ -883,7 +883,6 @@ impl InternalGasket<'_> {
         let region = Region {
             id: id.clone(),
             key,
-            candidates: vec![],
             tracks: placement::tracks(ring, &id),
         };
         let prefix = format!("{id}:");
@@ -1157,7 +1156,6 @@ impl InternalGasket<'_> {
                 let region = Region {
                     id: follower_support.region_id.clone(),
                     key: follower_support.outline_key.clone(),
-                    candidates: vec![],
                     tracks,
                 };
                 let candidate = region
@@ -1279,6 +1277,8 @@ impl InternalGasket<'_> {
         &self,
         bottom_features: &mut Vec<CaseFeature>,
         top_features: &mut Vec<CaseFeature>,
+        bottom_semantics: &mut std::collections::BTreeMap<String, FeatureSemantic>,
+        top_semantics: &mut std::collections::BTreeMap<String, FeatureSemantic>,
         openings: &mut Vec<CaseOpening>,
         result: &mut MechanicalAssembly,
     ) {
@@ -1299,16 +1299,24 @@ impl InternalGasket<'_> {
                 height: env.seam - env.bottom_z,
                 diameter: hardware.hole_diameter,
             });
+            let head_id = format!("head:{id}");
+            bottom_semantics.insert(
+                head_id.clone(),
+                match hardware.head_profile {
+                    ScrewHeadProfile::Flat => FeatureSemantic::Counterbore,
+                    ScrewHeadProfile::Countersunk => FeatureSemantic::Countersink,
+                },
+            );
             bottom_features.push(match hardware.head_profile {
                 ScrewHeadProfile::Flat => CaseFeature::RoundSeat {
-                    id: format!("head:{id}"),
+                    id: head_id,
                     at,
                     z: env.bottom_z,
                     height: hardware.head_height,
                     diameter: hardware.head_diameter,
                 },
                 ScrewHeadProfile::Countersunk => CaseFeature::ConicalSeat {
-                    id: format!("head:{id}"),
+                    id: head_id,
                     at,
                     z: env.bottom_z,
                     height: hardware.head_height,
@@ -1337,28 +1345,36 @@ impl InternalGasket<'_> {
                 });
             }
             let tapped = hardware.installation == InsertInstallation::Tapped;
-            let (seat, diameter, lead) = if tapped {
+            let (seat, diameter, lead, seat_semantic, lead_semantic) = if tapped {
                 (
                     "tap",
                     hardware.thread_diameter - hardware.pitch,
                     hardware.thread_diameter,
+                    FeatureSemantic::TappedHole,
+                    FeatureSemantic::TappedHole,
                 )
             } else {
                 (
                     "insert",
                     hardware.seat_diameter,
                     hardware.seat_lead_diameter,
+                    FeatureSemantic::HeatSetInsert,
+                    FeatureSemantic::HeatSetInsertLead,
                 )
             };
+            let seat_id = format!("{seat}:{id}");
+            top_semantics.insert(seat_id.clone(), seat_semantic);
             top_features.push(CaseFeature::RoundSeat {
-                id: format!("{seat}:{id}"),
+                id: seat_id,
                 at,
                 z: env.seam - env.boss_depth,
                 height: hardware.seat_depth,
                 diameter,
             });
+            let lead_id = format!("{seat}-lead:{id}");
+            top_semantics.insert(lead_id.clone(), lead_semantic);
             top_features.push(CaseFeature::ConicalSeat {
-                id: format!("{seat}-lead:{id}"),
+                id: lead_id,
                 at,
                 z: env.seam - env.boss_depth,
                 height: hardware.seat_lead_depth,
@@ -1367,7 +1383,7 @@ impl InternalGasket<'_> {
             });
             let insert = (!tapped).then_some((
                 "insert",
-                "retainer",
+                "top-case",
                 "Custom insert",
                 hardware.insert_length,
             ));
@@ -1417,6 +1433,14 @@ impl InternalGasket<'_> {
         apply_plate_tabs(result, self.nominal, &tabs)?;
         let mut bottom_features = vec![];
         let mut top_features = vec![];
+        let mut bottom_semantics = result
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "bottom")
+            .map(|b| b.body.feature_semantics.clone())
+            .unwrap_or_default();
+        let mut top_semantics = bottom_semantics.clone();
         for (id, c, length, width) in chosen {
             bottom_features.push(CaseFeature::SupportPrism {
                 id: format!("tower:{id}"),
@@ -1429,15 +1453,19 @@ impl InternalGasket<'_> {
                 z: env.floor_z,
                 height: env.contact - env.floor_z,
             });
+            let opening_idx = openings.len();
             openings.push(CaseOpening {
                 points: self.pocket(c, *length, *width),
                 z: env.contact,
                 height: env.seam - env.contact,
             });
+            bottom_semantics.insert(format!("opening:{opening_idx}"), FeatureSemantic::GasketSeat);
         }
         self.build_closure_features(
             &mut bottom_features,
             &mut top_features,
+            &mut bottom_semantics,
+            &mut top_semantics,
             &mut openings,
             result,
         );
@@ -1451,6 +1479,7 @@ impl InternalGasket<'_> {
         };
         bottom.contours = self.outer.to_vec();
         bottom.body.kind = CaseKind::Tray;
+        bottom.body.role = Some(BodyRole::BottomCase);
         bottom.body.z = Some(env.bottom_z);
         bottom.body.thickness = env.floor_z - env.bottom_z;
         bottom.body.wall_height = Some(env.seam - env.floor_z);
@@ -1461,28 +1490,30 @@ impl InternalGasket<'_> {
         bottom.body.gasket = None;
         bottom.body.openings = Some(openings);
         bottom.body.features = Some(bottom_features);
+        bottom.body.feature_semantics = bottom_semantics;
         let mut top_contours = self.outer.to_vec();
         top_contours.extend(self.top_opening.iter().map(|c| Contour {
             hole: !c.hole,
             points: c.points.clone(),
         }));
-        // Retain the old ID so per-part visibility and process references remain addressable.
         let mut top = plate_case_ir(
             self.document.revision,
-            "retainer",
+            "top-case",
             "Top case",
             &self.config.board_id,
             Some(env.seam),
             env.top_height,
             top_contours,
         );
+        top.body.role = Some(BodyRole::TopCase);
         top.body.cavity_corner_radius =
-            dfm::cavity_corner_radius(self.config, "retainer", env.top_height);
+            dfm::cavity_corner_radius(self.config, "top-case", env.top_height);
         top.body.features = Some(top_features);
         top.body.openings = (!top_openings.is_empty()).then_some(top_openings);
+        top.body.feature_semantics = top_semantics;
         result.case.bodies.push(top);
         result.stack.push(MechanicalStackLayer {
-            id: "retainer".into(),
+            id: "top-case".into(),
             z: env.seam,
             thickness: env.top_height,
         });
@@ -1560,11 +1591,11 @@ pub(super) fn generate(
         settings
     };
     validate(config, settings, foam)?;
-    if dfm::process_profile(config, "retainer") == Some(ManufacturingProcessProfile::Jlc3dpSla) {
+    if dfm::process_profile(config, "top-case") == Some(ManufacturingProcessProfile::Jlc3dpSla) {
         result.diagnostics.push(case_finding(
             "mechanical:gasket-sla-tap", Severity::Warning,
             "SLA resin is brittle. Hand-tap the pilot gently or choose press-fit or captive hardware.",
-            vec!["retainer".into()],
+            vec!["top-case".into()],
         ));
     }
     let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL);

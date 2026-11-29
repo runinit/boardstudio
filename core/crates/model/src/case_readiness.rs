@@ -3,44 +3,16 @@
 //! These checks read only document and scene data, so hosts can gate Case work without
 //! linking the document engine.
 
-use crate::model::{ProjectDoc, SceneDelta, Scope, Severity};
+use crate::model::{ProjectDoc, SceneDelta};
 
-/// Whether saved Case geometry for a board is current and usable as a Case
-/// input with a current outer board contour, independently of PCB-coupled
-/// `BoardReadiness::case_ready`.
-///
-/// This is a derived capability, not part of the serialized readiness
-/// contract: authored Case geometry can be prepared/exported without claiming
-/// that the board's PCB is ready.
+/// Legacy authored Case bodies were retired in formatVersion 9.
+/// Retained for pre-Pass-XD compatibility; always returns `false`.
 pub fn authored_case_geometry_ready(
-    document: &ProjectDoc,
-    scene: &SceneDelta,
-    board_id: &str,
+    _document: &ProjectDoc,
+    _scene: &SceneDelta,
+    _board_id: &str,
 ) -> bool {
-    if !current_outline_ready(document, scene, board_id) {
-        return false;
-    }
-    if !document
-        .case_bodies
-        .iter()
-        .any(|body| body.board_id == board_id)
-    {
-        return false;
-    }
-    !scene.findings.iter().any(|finding| {
-        finding.severity == Severity::Error
-            && finding.scope == Scope::Case
-            // Material references affect BOM metadata, not prepared solid
-            // geometry; Core's case preparer intentionally accepts them.
-            && !is_case_material_finding_id(&finding.id)
-            && (finding.target_ids.is_empty()
-                || finding.target_ids.iter().any(|target| {
-                    target == board_id
-                        || document.case_bodies.iter().any(|body| {
-                            body.board_id == board_id && body.id.as_str() == target.as_str()
-                        })
-                }))
-    })
+    false
 }
 
 fn current_outline_ready(document: &ProjectDoc, scene: &SceneDelta, board_id: &str) -> bool {
@@ -77,20 +49,14 @@ pub fn case_outline_available(document: &ProjectDoc, scene: &SceneDelta, board_i
             })
 }
 
-/// Whether Case preparation may run for a selected board. A resolved
-/// mechanical configuration can use a temporary outline from its components.
-/// Legacy authored Case bodies use the current board outline.
+/// Whether Case preparation may run for a selected board (Auto | Authored vs Disabled).
 pub fn case_preparation_ready(
     document: &ProjectDoc,
     scene: &SceneDelta,
     board_id: &str,
     configured: bool,
 ) -> bool {
-    if configured {
-        case_outline_available(document, scene, board_id)
-    } else {
-        authored_case_geometry_ready(document, scene, board_id)
-    }
+    configured && case_outline_available(document, scene, board_id)
 }
 
 /// Id of the finding raised when a Case body references a missing material.

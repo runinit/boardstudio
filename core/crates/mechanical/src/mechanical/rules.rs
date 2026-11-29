@@ -92,13 +92,13 @@ pub fn matching_closure_preset_id(hardware: &InternalClosureHardware) -> Option<
 pub fn is_mechanical_process_target(part_id: &str) -> bool {
     matches!(
         part_id,
-        "plate" | "plate-foam" | "bottom-foam" | "bottom" | "retainer" | "middle-frame"
+        "plate" | "plate-foam" | "bottom-foam" | "bottom" | "top-case" | "retainer" | "middle-frame"
     )
 }
 
 /// Whether `part_id` owns an independently configurable finished thickness scalar.
 ///
-/// Derived-height bodies (`"retainer"` / top case and `"middle-frame"`) take their
+/// Derived-height bodies (`"top-case"` / top case and `"middle-frame"`) take their
 /// height from the solved enclosure envelope rather than a standalone thickness input.
 pub fn has_configurable_process_thickness(part_id: &str) -> bool {
     matches!(part_id, "plate" | "plate-foam" | "bottom-foam" | "bottom")
@@ -126,7 +126,9 @@ pub fn body_process_record<'a>(
             .find(|process| process.part_id == id)
     };
     find(part_id).or_else(|| {
-        if matches!(part_id, "retainer" | "middle-frame") || part_id.starts_with("spacer:") {
+        if part_id == "top-case" {
+            find("retainer").or_else(|| find("plate"))
+        } else if matches!(part_id, "retainer" | "middle-frame") || part_id.starts_with("spacer:") {
             find("plate")
         } else {
             None

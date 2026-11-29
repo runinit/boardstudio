@@ -110,7 +110,6 @@ pub(super) fn closure_ring(ring: &Contour) -> Contour {
     let region = Region {
         id: String::new(),
         key: String::new(),
-        candidates: vec![],
         tracks: tracks(ring, ""),
     };
     // Each chord represents one uninterrupted straight run. Step that span
@@ -131,7 +130,6 @@ pub(super) fn closure(
     let region = Region {
         id: String::new(),
         key: String::new(),
-        candidates: vec![],
         tracks: tracks(ring, ""),
     };
     let runs = runs(&region);

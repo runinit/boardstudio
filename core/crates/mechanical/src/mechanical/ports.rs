@@ -275,7 +275,7 @@ pub(super) fn fit_openings(
     let mut reported = std::collections::BTreeSet::new();
     for body in bodies.iter_mut().filter(|body| {
         body.body.cavity_corner_radius.is_some()
-            || (gasket && matches!(body.body.id.as_str(), "bottom" | "retainer"))
+            || (gasket && matches!(body.body.id.as_str(), "bottom" | "top-case"))
     }) {
         let Some(openings) = body.body.openings.as_mut() else {
             continue;

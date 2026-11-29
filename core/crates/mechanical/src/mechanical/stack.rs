@@ -136,11 +136,7 @@ pub(super) fn resolve_profiles(
     }
     if effective_config.mount == MechanicalMount::Gasket && effective_config.gasket_travel.is_none()
     {
-        effective_config.gasket_travel = Some(if effective_config.internal_gasket.is_some() {
-            super::gasket::INTERNAL_GASKET_TRAVEL
-        } else {
-            0.3
-        });
+        effective_config.gasket_travel = Some(super::gasket::INTERNAL_GASKET_TRAVEL);
     }
     Some(ResolutionInputs {
         config: effective_config,

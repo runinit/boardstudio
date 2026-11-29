@@ -270,12 +270,6 @@ pub(super) fn try_apply(
                 .mounts
                 .iter()
                 .chain(configuration.closure_mounts.iter().flatten())
-                .chain(
-                    document
-                        .case_bodies
-                        .iter()
-                        .flat_map(|body| body.mounts.iter().flatten()),
-                )
                 .map(|mount| &mount.id)
                 .chain(document.parts.iter().map(|part| &part.id))
                 .filter_map(|id| identity_index_for(id, "case-mechanical-mount"))

@@ -959,11 +959,11 @@ fn wide_keys_with_no_qualified_stabilizer_keep_the_switch_cutout() {
 }
 
 #[test]
-fn v8_authored_case_bodies_remain_in_charge_until_mechanical_is_enabled() {
+fn auto_mechanical_remains_active_even_when_legacy_case_bodies_present() {
     use crate::mechanical::{MechanicalChange, MechanicalEdit, edit};
     let mut fixture =
         serde_json::to_value(bare_switch_board(Some("ceoloide/switch_mx"), 2)).unwrap();
-    fixture["formatVersion"] = serde_json::json!(8);
+    fixture["formatVersion"] = serde_json::json!(9);
     fixture["caseBodies"] = serde_json::json!([{
         "id": "legacy-plate", "name": "Authored plate", "boardId": "board",
         "kind": "plate", "thickness": 1.5, "clearance": 0.0
@@ -973,9 +973,8 @@ fn v8_authored_case_bodies_remain_in_charge_until_mechanical_is_enabled() {
         board_id: "board".into(),
     };
     let (effective, _) = effective_document(&doc, &target).unwrap();
-    assert_eq!(effective.case_bodies, doc.case_bodies);
-    assert!(effective.mechanical.is_none());
-    assert!(effective_inputs(&doc, &[], &target).is_err());
+    assert!(effective.mechanical.is_some());
+    assert!(effective_inputs(&doc, &[], &target).is_ok());
     edit::apply(
         &mut doc,
         &[],

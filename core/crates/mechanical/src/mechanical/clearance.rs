@@ -128,6 +128,25 @@ pub(super) fn unsaved_pcb_holes(
     })
 }
 
+pub(super) fn pcb_mount_requirements(
+    configuration: &MechanicalConfiguration,
+) -> Vec<PcbMountRequirement> {
+    pcb_mounts(configuration)
+        .filter_map(|(mount, suspension)| {
+            let drill_diameter = drill_diameter(mount, configuration, suspension);
+            if !(mount.kind == MountKind::Boss || suspension) || drill_diameter <= 0.0 {
+                return None;
+            }
+            Some(PcbMountRequirement {
+                id: mount.id.clone(),
+                at: mount.at,
+                drill_diameter,
+                keepout_diameter: boss_clearance(mount, configuration.clearance),
+            })
+        })
+        .collect()
+}
+
 /// Rebuilds only the document-owned closure clearance projection.
 ///
 /// Unsafe or exhausted MH reference ranges return an error before the caller

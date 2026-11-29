@@ -1309,20 +1309,14 @@ fn compute_case_readiness(doc: &ProjectDoc, scene: &mut SceneDelta) {
     for index in 0..scene.board_readiness.len() {
         let board_id = &scene.board_readiness[index].board_id;
         let owner = doc.boards.iter().find(|board| &board.id == board_id);
-        let bodies = || {
-            doc.case_bodies
-                .iter()
-                .filter(|body| &body.board_id == board_id)
-        };
         let case_ready = case_outline_available(doc, scene, board_id)
-            && (!doc.mechanical_disabled || bodies().next().is_some())
+            && !doc.mechanical_disabled
             && !scene.findings.iter().any(|finding| {
                 case_error(finding)
                     && (finding.target_ids.is_empty()
                         || finding.target_ids.iter().any(|id| {
                             id == board_id
                                 || owner.is_some_and(|board| board.part_ids.contains(id))
-                                || bodies().any(|body| &body.id == id)
                                 || doc.modules.iter().any(|module| {
                                     &module.host_board_id == board_id && &module.id == id
                                 })
@@ -1330,16 +1324,8 @@ fn compute_case_readiness(doc: &ProjectDoc, scene: &mut SceneDelta) {
             });
         scene.board_readiness[index].case_ready = case_ready;
     }
-    scene.readiness.case_ready = if doc.case_bodies.is_empty() {
-        scene.board_readiness.iter().any(|board| board.case_ready)
-    } else {
-        doc.case_bodies.iter().all(|body| {
-            scene
-                .board_readiness
-                .iter()
-                .any(|board| board.board_id == body.board_id && board.case_ready)
-        })
-    } && !scene.findings.iter().any(case_error);
+    scene.readiness.case_ready = scene.board_readiness.iter().any(|board| board.case_ready)
+        && !scene.findings.iter().any(case_error);
 }
 
 fn settle_layout_dependents(

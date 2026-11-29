@@ -21,33 +21,6 @@ mod pair_findings;
 pub use pair_findings::pair_findings;
 use pair_findings::{destination_contours, scoped_pair_findings};
 
-/// Fields a shared construction supplies over an instance's own configuration.
-///
-/// Authored openings, mounts, closure mounts, batteries, stabilizers, gasket
-/// supports and board identity stay local to the instance.
-const SHARED_OVERLAY_FIELDS: [&str; 20] = [
-    "method",
-    "mount",
-    "integratedPlateFrame",
-    "bottomStyle",
-    "middleFrame",
-    "plateThickness",
-    "plateFoamThickness",
-    "bottomFoamThickness",
-    "bottomThickness",
-    "plateToPcb",
-    "wallThickness",
-    "clearance",
-    "gasket",
-    "gasketTravel",
-    "openingAllowance",
-    "partProcesses",
-    "internalGasket",
-    "hardware",
-    "criticalFits",
-    "profiles",
-];
-
 /// The resolved mechanical configuration a target actually uses.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MechanicalInputs {
@@ -144,14 +117,9 @@ pub(super) fn effective_inputs_inner(
     let disabled = document.mechanical_disabled
         || instance.is_some_and(|instance| instance.mechanical_disabled);
     let automatic = stored.is_none();
-    let authored_case = document
-        .case_bodies
-        .iter()
-        .any(|body| body.board_id == board_id);
     let configuration = match stored {
         Some(configuration) => configuration,
         None if !disabled
-            && !authored_case
             && (instance.is_none() || contours.iter().any(|contour| !contour.hole)) =>
         {
             super::edit::default_configuration(document, &board_id)?
@@ -618,7 +586,10 @@ fn legacy_configuration(
         configuration.battery_height = 0.0;
     }
     if let Some(common) = common {
-        configuration = overlay_shared(configuration, common, instance_supports(instance))?;
+        SharedEnclosureSpec::from_configuration(common).apply_to(&mut configuration);
+        configuration.hardware = common.hardware.clone();
+        configuration.critical_fits = common.critical_fits.clone();
+        configuration.profiles = common.profiles.clone();
     }
     configuration.board_id = instance.board_id.clone();
     configuration.pcb_thickness = board_thickness;
@@ -630,20 +601,42 @@ fn pair_configuration(
     pair: &MechanicalMirrorPair,
     board_thickness: f64,
 ) -> Result<MechanicalConfiguration, String> {
-    let configuration = instance.mechanical.clone().ok_or_else(|| {
+    let mut configuration = instance.mechanical.clone().ok_or_else(|| {
         format!(
             "physical instance {:?} has no local mechanical configuration",
             instance.id
         )
     })?;
-    let mut configuration = overlay_shared(
-        configuration,
-        &pair.construction,
-        instance_supports(instance),
-    )?;
+    shared_spec_from_construction(&pair.construction).apply_to(&mut configuration);
     configuration.board_id = instance.board_id.clone();
     configuration.pcb_thickness = board_thickness;
     Ok(configuration)
+}
+
+fn shared_spec_from_construction(construction: &MechanicalConstruction) -> SharedEnclosureSpec {
+    SharedEnclosureSpec {
+        method: construction.method.clone(),
+        mount: construction.mount.clone(),
+        architecture: None,
+        integrated_plate_frame: construction.integrated_plate_frame,
+        bottom_style: construction.bottom_style.clone(),
+        middle_frame: construction.middle_frame,
+        plate_thickness: construction.plate_thickness,
+        plate_foam_thickness: construction.plate_foam_thickness,
+        bottom_foam_thickness: construction.bottom_foam_thickness,
+        bottom_thickness: construction.bottom_thickness,
+        plate_to_pcb: construction.plate_to_pcb,
+        wall_thickness: construction.wall_thickness,
+        clearance: construction.clearance,
+        gasket: construction.gasket.clone(),
+        gasket_travel: construction.gasket_travel,
+        opening_allowance: construction.opening_allowance,
+        part_processes: construction.part_processes.clone(),
+        internal_gasket: construction.internal_gasket.clone(),
+        gasket_layout: construction.gasket_layout.clone(),
+        attachments: ModularAttachments::default(),
+        exterior_profile: ExteriorProfileSpec::default(),
+    }
 }
 
 fn owning_pair<'a>(
@@ -654,48 +647,6 @@ fn owning_pair<'a>(
         .pairs
         .iter()
         .find(|pair| pair.members.iter().any(|member| member == instance_id))
-}
-
-fn instance_supports(instance: &PhysicalBoardInstance) -> Vec<MechanicalGasketAnchor> {
-    instance
-        .mechanical
-        .as_ref()
-        .and_then(|configuration| configuration.gasket_layout.as_ref())
-        .map(|layout| layout.supports.clone())
-        .unwrap_or_default()
-}
-
-/// Overlays a shared construction's fields and its gasket layout (keeping the
-/// instance's own supports) onto an instance configuration.
-fn overlay_shared<S: serde::Serialize>(
-    configuration: MechanicalConfiguration,
-    shared: &S,
-    supports: Vec<MechanicalGasketAnchor>,
-) -> Result<MechanicalConfiguration, String> {
-    let mut output = serde_json::to_value(configuration)
-        .map_err(|error| error.to_string())?
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "mechanical configuration did not serialize to an object".to_string())?;
-    let shared = serde_json::to_value(shared).map_err(|error| error.to_string())?;
-    let shared = shared
-        .as_object()
-        .ok_or_else(|| "shared construction did not serialize to an object".to_string())?;
-    for field in SHARED_OVERLAY_FIELDS {
-        if let Some(value) = shared.get(field) {
-            output.insert(field.into(), value.clone());
-        }
-    }
-    if let Some(mut gasket_layout) = shared.get("gasketLayout").cloned() {
-        if let Some(layout) = gasket_layout.as_object_mut() {
-            layout.insert(
-                "supports".into(),
-                serde_json::to_value(supports).map_err(|error| error.to_string())?,
-            );
-        }
-        output.insert("gasketLayout".into(), gasket_layout);
-    }
-    serde_json::from_value(serde_json::Value::Object(output)).map_err(|error| error.to_string())
 }
 
 /// Applies the defaults every effective configuration needs on top of its stored value.

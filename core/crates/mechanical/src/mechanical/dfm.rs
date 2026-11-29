@@ -86,12 +86,6 @@ pub(super) fn cavity_corner_radius(
     })
 }
 
-pub(super) fn base_cavity_radius(config: &MechanicalConfiguration, part_id: &str) -> Option<f64> {
-    DfmRuleSet::for_profile(process(config, part_id)?.profile)
-        .pocket_tool
-        .map(|tool| tool.radius.1)
-}
-
 /// A mitered 90 degree pocket needs this much offset before the cutter rounds it.
 pub(super) fn cavity_clearance(clearance: f64, radius: Option<f64>) -> f64 {
     radius.map_or(clearance, |r| {
@@ -350,11 +344,15 @@ impl BodyCheck<'_> {
             };
             self.hole(Some(id), narrow);
             let high = low + height;
-            let insert = id.starts_with("insert:") || id.starts_with("insert-lead:");
-            let tap = id.starts_with("tap:");
+            let semantic = self.body.feature_semantics.get(id).copied();
+            let insert = matches!(
+                semantic,
+                Some(FeatureSemantic::HeatSetInsert | FeatureSemantic::HeatSetInsertLead)
+            );
+            let tap = semantic == Some(FeatureSemantic::TappedHole);
             let cnc = self.rules.pocket_tool.is_some();
             // The lead is part of the same bore; report hardware compatibility once.
-            if id.starts_with("insert:")
+            if semantic == Some(FeatureSemantic::HeatSetInsert)
                 && (cnc || self.process.profile == ManufacturingProcessProfile::Jlc3dpSla)
             {
                 self.emit("heat-set", Some(id), Severity::Error,
@@ -394,7 +392,10 @@ impl BodyCheck<'_> {
                     }
                 }
             }
-            if id.starts_with("head:") {
+            if matches!(
+                semantic,
+                Some(FeatureSemantic::Counterbore | FeatureSemantic::Countersink)
+            ) {
                 // The head seat opens from the underside into a coaxial through bore.
                 self.pocket_floor(id, self.body.thickness - height);
             } else if let Some(remaining) = remaining_stock(seat_base, seat_top, low, high) {
@@ -467,13 +468,9 @@ impl BodyCheck<'_> {
                         format!("Side port has a {width:.2} mm unsupported roof. Shorten the span to 10 mm or provide print support."));
                 }
             }
-            let legacy_nut = nut_floor.is_some()
-                && opening.points.len() == 6
-                && region.mounts.iter().any(|mount| {
-                    mount.id.starts_with("closure:") && polygon_contains(&opening.points, mount.at)
-                })
-                && opening.z <= base + EPSILON;
-            let floor = if let Some(floor) = nut_floor.filter(|_| legacy_nut) {
+            let hex_nut_pocket = self.body.feature_semantics.get(&id).copied()
+                == Some(FeatureSemantic::HexNutPocket);
+            let floor = if let Some(floor) = nut_floor.filter(|_| hex_nut_pocket) {
                 Some(base + floor - high)
             } else if side_access {
                 (opening.z > base + EPSILON).then_some(opening.z - base)
@@ -597,12 +594,22 @@ fn side_port_width(points: &[Vec2], outer: &[Vec2]) -> f64 {
     narrow_dimension(points)
 }
 
+#[cfg(test)]
 pub(super) fn check(
     config: &MechanicalConfiguration,
     assembly: &MechanicalAssembly,
     prepared: &PreparedCaseAssemblyIR,
 ) -> Vec<Finding> {
+    check_with_fixes(config, assembly, prepared).0
+}
+
+pub(super) fn check_with_fixes(
+    config: &MechanicalConfiguration,
+    assembly: &MechanicalAssembly,
+    prepared: &PreparedCaseAssemblyIR,
+) -> (Vec<Finding>, Vec<DfmQuickFix>) {
     let mut findings = Vec::new();
+    let mut quick_fixes = Vec::new();
     for part in &prepared.bodies {
         let body = &part.body;
         let Some(process) = process(config, &body.id) else {
@@ -620,13 +627,10 @@ pub(super) fn check(
         } else {
             body.wall_height.unwrap_or(0.)
         };
-        let outer_gasket_bottom = body.id == "bottom"
-            && body.kind == CaseKind::Plate
-            && config.mount == MechanicalMount::Gasket
-            && config.internal_gasket.is_none();
-        if (wall_height > 0.0 || outer_gasket_bottom)
+        if wall_height > 0.0
             && let (Some(wall), Some(min_wall)) = (body.wall_thickness, check.rules.min_wall)
         {
+            let before = check.findings.len();
             check.minimum(
                 "wall",
                 None,
@@ -635,12 +639,18 @@ pub(super) fn check(
                 "wall thickness",
                 "Thicken the wall",
             );
+            if check.findings.len() > before {
+                quick_fixes.push(DfmQuickFix {
+                    finding_id: format!("mechanical:dfm:wall:{}", body.id),
+                    part_id: body.id.clone(),
+                    field: crate::mechanical::change::MechanicalDimension::WallThickness,
+                    value: min_wall.1,
+                    label: format!("Set wall thickness to {:.2} mm", min_wall.1),
+                });
+            }
         }
-        let floor = if outer_gasket_bottom {
-            config.bottom_thickness
-        } else {
-            body.thickness
-        };
+        let floor = body.thickness;
+        let before = check.findings.len();
         check.minimum(
             "floor",
             None,
@@ -649,6 +659,18 @@ pub(super) fn check(
             "stock or floor thickness",
             "Increase the finished thickness",
         );
+        if check.findings.len() > before
+            && let Some(field) = floor_dimension_for_part(&body.id)
+        {
+            let target = check.rules.min_floor.1;
+            quick_fixes.push(DfmQuickFix {
+                finding_id: format!("mechanical:dfm:floor:{}", body.id),
+                part_id: body.id.clone(),
+                field,
+                value: target,
+                label: format!("Set thickness to {:.2} mm", target),
+            });
+        }
         if wall_height > 0.0
             && part
                 .regions
@@ -663,17 +685,27 @@ pub(super) fn check(
         let base = body.z.unwrap_or(0.);
         let top = base + body.thickness + wall_height;
         check.check_geometry(&part.regions);
-        check.openings(
-            &part.regions,
-            base,
-            top,
-            outer_gasket_bottom.then_some(floor),
-        );
+        let nut_floor =
+            (body.id == "bottom" && config.mount == MechanicalMount::Gasket).then_some(floor);
+        check.openings(&part.regions, base, top, nut_floor);
         check.seats(base, top);
         check.hardware(&assembly.generated_hardware);
         check.hardware(config.hardware.as_deref().unwrap_or_default());
     }
-    findings
+    (findings, quick_fixes)
+}
+
+fn floor_dimension_for_part(
+    part_id: &str,
+) -> Option<crate::mechanical::change::MechanicalDimension> {
+    use crate::mechanical::change::MechanicalDimension;
+    match part_id {
+        "plate" => Some(MechanicalDimension::PlateThickness),
+        "bottom" => Some(MechanicalDimension::BottomThickness),
+        "plate-foam" => Some(MechanicalDimension::PlateFoamThickness),
+        "bottom-foam" => Some(MechanicalDimension::BottomFoamThickness),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

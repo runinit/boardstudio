@@ -122,7 +122,9 @@ fn body_checks_enforce_each_profiles_error_and_warning_boundaries() {
                 boss_diameter: Some(diameter + 2.0 * boss.map_or(0.1, |wall| wall + step)),
                 height: Some(1.0),
             }]);
-            body.body.features = Some(vec![CaseFeature::RoundSeat {
+            body.body.feature_semantics.insert("insert:test".into(), FeatureSemantic::HeatSetInsert);
+        body.body.feature_semantics.insert("tap:test".into(), FeatureSemantic::TappedHole);
+        body.body.features = Some(vec![CaseFeature::RoundSeat {
                 id: "pocket".into(),
                 at: Vec2 { x: 25.0, y: 25.0 },
                 z: value(floor),
@@ -170,6 +172,8 @@ fn process_rules_cover_heat_set_taps_powder_and_side_access() {
             z: 2.0,
             height: 4.0,
         }]);
+        body.body.feature_semantics.insert("insert:test".into(), FeatureSemantic::HeatSetInsert);
+        body.body.feature_semantics.insert("tap:test".into(), FeatureSemantic::TappedHole);
         body.body.features = Some(vec![
             CaseFeature::RoundSeat {
                 id: "insert:test".into(),
@@ -256,131 +260,6 @@ fn cnc_pocket_depth_and_radius_are_checked_independently() {
             );
         }
     }
-}
-
-#[test]
-fn outer_gasket_cnc_uses_fillet_ready_tray_and_blind_taps() {
-    use ManufacturingProcessProfile::*;
-    for (profile, material, ratio) in [
-        (JlcCncMetal, "Aluminium", 6.0),
-        (JlcCncPlastic, "Acrylic", 4.0),
-    ] {
-        let mut doc = mx_document();
-        let mut config = crate::mechanical::edit::default_configuration(&doc, "board").unwrap();
-        config.mount = MechanicalMount::Gasket;
-        let process = config
-            .part_processes
-            .as_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|process| process.part_id == "bottom")
-            .unwrap();
-        process.method = profile.method();
-        process.profile = Some(profile);
-        process.material = material.into();
-        doc.mechanical = Some(config);
-        let assembly = resolve(&doc, &[rectangle(0., 0., 130., 90.)]);
-        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-        let prepared = crate::case::prepare(&assembly.case).unwrap();
-        let bottom = prepared
-            .bodies
-            .iter()
-            .find(|body| body.body.id == "bottom")
-            .unwrap();
-        let radius = bottom.body.cavity_corner_radius.unwrap();
-        assert!(bottom.body.wall_height.unwrap() / radius <= ratio);
-        if profile == JlcCncPlastic {
-            assert!(radius > 2.0);
-            assert_eq!(
-                diagnostic(&assembly.diagnostics, "cavity-radius-adapted", "bottom"),
-                Some(Severity::Info)
-            );
-        }
-        let mut sharp_case = assembly.case.clone();
-        sharp_case
-            .bodies
-            .iter_mut()
-            .find(|body| body.body.id == "bottom")
-            .unwrap()
-            .body
-            .cavity_corner_radius = None;
-        let sharp = crate::case::prepare(&sharp_case).unwrap();
-        let sharp_bottom = sharp
-            .bodies
-            .iter()
-            .find(|body| body.body.id == "bottom")
-            .unwrap();
-        assert!(bottom.regions[0].cavities[0].len() > sharp_bottom.regions[0].cavities[0].len());
-        assert!(diagnostic(&assembly.diagnostics, "cavity-radius", "bottom").is_none());
-        let features = bottom.body.features.as_ref().unwrap();
-        assert!(!assembly.gasket_supports.is_empty());
-        for support in &assembly.gasket_supports {
-            let closure = format!("closure:{}", support.id);
-            assert!(features.iter().any(|feature| matches!(
-                feature, CaseFeature::RoundSeat { id, diameter, height, .. }
-                    if *id == format!("tap:{closure}") && *diameter == 1.6 && *height == 2.5
-            )));
-            assert!(
-                !bottom
-                    .body
-                    .mounts
-                    .iter()
-                    .flatten()
-                    .any(|mount| mount.id == closure)
-            );
-            let screw = assembly
-                .generated_hardware
-                .iter()
-                .find(|spec| spec.feature_id == closure)
-                .unwrap();
-            assert_eq!(
-                (&*screw.designation, &*screw.thread, screw.length),
-                ("Socket screw", "M2 × 0.4", 5.0)
-            );
-        }
-        assert!(
-            assembly
-                .generated_hardware
-                .iter()
-                .all(|spec| !spec.id.starts_with("nut:"))
-        );
-        assert!(
-            bottom
-                .body
-                .openings
-                .iter()
-                .flatten()
-                .all(|opening| opening.points.len() != 6)
-        );
-    }
-}
-
-#[test]
-fn legacy_outer_gasket_floor_diagnostics_are_advisory_until_profiled() {
-    let mut config = config();
-    config.mount = MechanicalMount::Gasket;
-    let mut doc = ProjectDoc::empty("gaskets", "Gaskets");
-    doc.boards.push(board("board", vec![], 1.6));
-    doc.mechanical = Some(config.clone());
-    let contours = [rectangle(0., 0., 130., 90.)];
-    let legacy = resolve(&doc, &contours);
-    assert!(!legacy.generation_blocked, "{:?}", legacy.diagnostics);
-    assert_eq!(
-        diagnostic(&legacy.diagnostics, "pocket-floor", "bottom"),
-        Some(Severity::Warning)
-    );
-
-    config.part_processes = Some(vec![MechanicalPartProcess {
-        profile: Some(ManufacturingProcessProfile::Jlc3dpFdm),
-        ..default_layer_process("bottom", PlateMethod::Printed, 2.0)
-    }]);
-    doc.mechanical = Some(config);
-    let profiled = resolve(&doc, &contours);
-    assert!(profiled.generation_blocked);
-    assert_eq!(
-        diagnostic(&profiled.diagnostics, "pocket-floor", "bottom"),
-        Some(Severity::Error)
-    );
 }
 
 #[test]

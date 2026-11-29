@@ -74,7 +74,7 @@ pub(super) fn validate(
         .case
         .bodies
         .iter()
-        .filter(|b| matches!(b.body.id.as_str(), "bottom" | "retainer"))
+        .filter(|b| matches!(b.body.id.as_str(), "bottom" | "top-case"))
         .cloned()
         .collect();
     let prepared = crate::case::prepare(&CaseAssemblyIR {
@@ -180,7 +180,7 @@ pub(super) fn clear_foam(
         .case
         .bodies
         .iter()
-        .filter(|body| matches!(body.body.id.as_str(), "bottom" | "retainer"))
+        .filter(|body| matches!(body.body.id.as_str(), "bottom" | "top-case"))
         .flat_map(|body| body.body.features.iter().flatten())
         .filter_map(|feature| match feature {
             CaseFeature::SupportPrism {

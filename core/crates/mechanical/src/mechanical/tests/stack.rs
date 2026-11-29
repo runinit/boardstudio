@@ -182,15 +182,24 @@ fn gasket_mode_places_discrete_supports_and_retaining_frame_from_defaults() {
     let contours = vec![rectangle(0., 0., 130., 90.)];
     let result = resolve(&doc, &contours);
     assert!(!result.generation_blocked, "{:?}", result.diagnostics);
-    assert!(result.case.bodies.iter().any(|b| b.body.id == "retainer"));
-    assert_eq!(
+    assert!(
         result
             .case
             .bodies
             .iter()
-            .filter(|b| b.body.id.starts_with("gasket:"))
-            .count(),
-        12
+            .any(|b| b.body.id == "top-case" && b.body.role == Some(BodyRole::TopCase))
+    );
+    assert!(
+        result
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "bottom")
+            .unwrap()
+            .body
+            .feature_semantics
+            .values()
+            .any(|s| *s == FeatureSemantic::GasketSeat)
     );
 }
 
@@ -245,7 +254,7 @@ fn gasket_support_reaches_plate_without_rigid_contact() {
     doc.boards.push(board("board", vec![], 1.6));
     let mut c = config();
     c.mount = MechanicalMount::Gasket;
-    c.gasket_travel = Some(0.5);
+    c.gasket_travel = Some(0.2);
     c.gasket = Some(Gasket {
         inset: 0.2,
         width: 1.0,
@@ -253,6 +262,7 @@ fn gasket_support_reaches_plate_without_rigid_contact() {
     });
     doc.mechanical = Some(c);
     let resolved = resolve(&doc, &[rectangle(0.0, 0.0, 50.0, 50.0)]);
+    assert!(!resolved.generation_blocked, "{:?}", resolved.diagnostics);
     let bottom = &resolved
         .case
         .bodies
@@ -260,42 +270,19 @@ fn gasket_support_reaches_plate_without_rigid_contact() {
         .find(|b| b.body.id == "bottom")
         .unwrap()
         .body;
-    let strips = resolved
+    let top_case = resolved
         .case
         .bodies
         .iter()
-        .filter(|b| b.body.id.starts_with("gasket:"))
-        .collect::<Vec<_>>();
-    assert_eq!(strips.len(), 12);
-    for strip in strips {
-        if strip.body.id.ends_with(":lower") {
-            assert!((strip.body.z.unwrap() + strip.body.thickness - 3.5).abs() < 1e-9);
-        } else {
-            assert!((strip.body.z.unwrap() - 5.0).abs() < 1e-9);
-        }
-    }
-    let retainer = resolved
-        .case
-        .bodies
-        .iter()
-        .find(|b| b.body.id == "retainer")
+        .find(|b| b.body.id == "top-case")
         .unwrap();
-    assert!((bottom.z.unwrap() + bottom.thickness - retainer.body.z.unwrap()).abs() < 1e-9);
+    assert_eq!(top_case.body.role, Some(BodyRole::TopCase));
+    assert!((bottom.z.unwrap() + bottom.thickness + bottom.wall_height.unwrap() - top_case.body.z.unwrap()).abs() < 1e-9);
     assert!(
         bottom
-            .mounts
-            .as_ref()
-            .unwrap()
-            .iter()
-            .all(|m| m.id.starts_with("closure:"))
-    );
-    assert!(
-        bottom
-            .openings
-            .as_ref()
-            .unwrap()
-            .iter()
-            .any(|o| (o.z - 1.8).abs() < 1e-9)
+            .feature_semantics
+            .values()
+            .any(|s| *s == FeatureSemantic::GasketSeat)
     );
 }
 #[test]

@@ -65,10 +65,11 @@ pub(super) fn construct_bodies(
     let frame_outer = frame_contours.clone();
     // The internal gasket closes through the bottom and its own retainer.
     // Its screws sit outside the suspended plate and separate middle frame.
-    let mating_closures =
-        config.closure_mounts.iter().flatten().filter(|_| {
-            !(config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some())
-        });
+    let mating_closures = config
+        .closure_mounts
+        .iter()
+        .flatten()
+        .filter(|_| config.mount != MechanicalMount::Gasket);
     for (id, kind, z, thickness, body_contours) in [
         (
             "plate",
@@ -129,6 +130,28 @@ pub(super) fn construct_bodies(
             .filter(|_| kind != CaseKind::Plate)
             .and_then(|height| dfm::cavity_corner_radius(config, id, height));
         let body_contours = cnc_body_contours(resolver, body_contours, cavity_corner_radius);
+        let mut feature_semantics = std::collections::BTreeMap::new();
+        let openings = if (id == "bottom" && !config.integrated_plate_frame)
+            || (id == "plate" && config.integrated_plate_frame)
+        {
+            let mut openings: Vec<CaseOpening> = config
+                .openings
+                .iter()
+                .flatten()
+                .map(MechanicalOpening::as_case_opening)
+                .collect();
+            openings.extend(profile_openings.clone());
+            if !sheet_bottom || config.integrated_plate_frame {
+                for port in auto_openings {
+                    let idx = openings.len();
+                    openings.push(port.opening.clone());
+                    feature_semantics.insert(format!("opening:{idx}"), FeatureSemantic::PortCutout);
+                }
+            }
+            Some(openings)
+        } else {
+            None
+        };
         bodies.push(CaseIR {
             revision,
             contours: body_contours,
@@ -140,24 +163,9 @@ pub(super) fn construct_bodies(
                     _ if id.ends_with("foam") => BodyRole::Foam,
                     _ => BodyRole::Plate,
                 }),
+                feature_semantics,
                 features: None,
-                openings: if (id == "bottom" && !config.integrated_plate_frame)
-                    || (id == "plate" && config.integrated_plate_frame)
-                {
-                    let mut openings: Vec<CaseOpening> = config
-                        .openings
-                        .iter()
-                        .flatten()
-                        .map(MechanicalOpening::as_case_opening)
-                        .collect();
-                    openings.extend(profile_openings.clone());
-                    if !sheet_bottom || config.integrated_plate_frame {
-                        openings.extend(auto_openings.iter().map(|port| port.opening.clone()));
-                    }
-                    Some(openings)
-                } else {
-                    None
-                },
+                openings,
                 id: id.into(),
                 name: id.into(),
                 board_id: board_id.clone(),
@@ -211,13 +219,18 @@ pub(super) fn construct_bodies(
         && let Some(bottom) = bodies.iter().find(|body| body.body.id == "bottom")
     {
         let mut frame = bottom.clone();
-        frame
-            .body
-            .openings
-            .get_or_insert_with(Vec::new)
-            .extend(auto_openings.iter().map(|port| port.opening.clone()));
+        let frame_openings = frame.body.openings.get_or_insert_with(Vec::new);
+        for port in auto_openings {
+            let idx = frame_openings.len();
+            frame_openings.push(port.opening.clone());
+            frame
+                .body
+                .feature_semantics
+                .insert(format!("opening:{idx}"), FeatureSemantic::PortCutout);
+        }
         frame.body.id = "middle-frame".into();
         frame.body.name = "Middle frame".into();
+        frame.body.role = Some(BodyRole::MidLayer);
         frame.body.kind = CaseKind::Tray;
         frame.body.wall_height = Some(config.plate_to_pcb - bottom_z - config.bottom_thickness);
         frame.body.cavity_corner_radius = frame
@@ -297,7 +310,7 @@ pub(super) fn construct_bodies(
                 ),
             };
             let id = format!("spacer:{}", support.id);
-            bodies.push(plate_case_ir(
+            let mut spacer = plate_case_ir(
                 revision,
                 &id,
                 &id,
@@ -305,7 +318,9 @@ pub(super) fn construct_bodies(
                 Some(floor_z),
                 support_height,
                 vec![ring(diameter, false), ring(support.hole_diameter, true)],
-            ));
+            );
+            spacer.body.role = Some(BodyRole::Spacer);
+            bodies.push(spacer);
             stack.push(MechanicalStackLayer {
                 id,
                 z: floor_z,
@@ -386,8 +401,9 @@ pub(super) fn finalize_assembly(
 ) {
     match crate::case::prepare(&result.case) {
         Ok(prepared) => {
-            let dfm_findings = dfm::check(config, result, &prepared);
+            let (dfm_findings, quick_fixes) = dfm::check_with_fixes(config, result, &prepared);
             result.diagnostics.extend(dfm_findings);
+            result.dfm_quick_fixes = quick_fixes;
             let (findings, markers) = crate::modules::case_findings(
                 document,
                 &config.board_id,
@@ -409,6 +425,13 @@ pub(super) fn finalize_assembly(
             });
         }
     }
+    result.part_descriptors = result
+        .case
+        .bodies
+        .iter()
+        .map(part_descriptor_for_body)
+        .collect();
+    result.pcb_mount_requirements = super::clearance::pcb_mount_requirements(config);
     result.diagnostics.extend(crate::mechanical_checks::check(
         config,
         &result.plate_contours,
@@ -423,4 +446,64 @@ pub(super) fn finalize_assembly(
         .diagnostics
         .iter()
         .any(|d| d.severity == Severity::Error);
+}
+
+fn part_descriptor_for_body(case_ir: &CaseIR) -> PartDescriptor {
+    use crate::mechanical::change::MechanicalDimension;
+    let body = &case_ir.body;
+    let role = body.effective_role();
+    let label = match body.id.as_str() {
+        "plate" => "Plate".to_string(),
+        "bottom" => "Bottom case".to_string(),
+        "top-case" => "Top case".to_string(),
+        "middle-frame" => "Middle frame".to_string(),
+        "plate-foam" => "Plate foam".to_string(),
+        "bottom-foam" => "Bottom foam".to_string(),
+        _ if !body.name.is_empty() && body.name != body.id => body.name.clone(),
+        _ => role.default_label().to_string(),
+    };
+    let z_min = body.z.unwrap_or(0.0);
+    let wall_height = if body.kind == CaseKind::Plate {
+        0.0
+    } else {
+        body.wall_height.unwrap_or(0.0)
+    };
+    let z_max = z_min + body.thickness + wall_height;
+    let process_configurable = super::rules::is_mechanical_process_target(&body.id);
+    let preset_configurable = process_configurable && !role.is_soft_element();
+    let thickness_configurable = super::rules::has_configurable_process_thickness(&body.id);
+    let mut editable_fields = Vec::new();
+    if thickness_configurable {
+        let field = match body.id.as_str() {
+            "plate" => Some(MechanicalDimension::PlateThickness),
+            "plate-foam" => Some(MechanicalDimension::PlateFoamThickness),
+            "bottom-foam" => Some(MechanicalDimension::BottomFoamThickness),
+            "bottom" => Some(MechanicalDimension::BottomThickness),
+            _ => None,
+        };
+        if let Some(field) = field {
+            editable_fields.push(PartFieldDescriptor {
+                field,
+                label: "Thickness".to_string(),
+                value: body.thickness,
+                min: 0.1,
+                max: None,
+                step: 0.1,
+                unit: "mm".to_string(),
+            });
+        }
+    }
+    PartDescriptor {
+        id: body.id.clone(),
+        label,
+        role,
+        z_min,
+        z_max,
+        thickness: body.thickness,
+        pose: body.pose,
+        process_configurable,
+        preset_configurable,
+        thickness_configurable,
+        editable_fields,
+    }
 }

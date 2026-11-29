@@ -395,9 +395,7 @@ impl<'a> MechanicalResolver<'a> {
             ) {
                 Ok(expanded) => {
                     frame_contours = expanded;
-                    if self.config.internal_gasket.is_none()
-                        || self.config.mount != MechanicalMount::Gasket
-                    {
+                    if self.config.mount != MechanicalMount::Gasket {
                         self.result.plate_contours = frame_contours.clone();
                     }
                 }

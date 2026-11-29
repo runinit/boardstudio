@@ -1,6 +1,6 @@
 use crate::model::{
-    CaseBody, CaseKind, Finding, FindingMarker, HardwareOutput, MatrixScene, MountKind, ProjectDoc,
-    ResolvedModule, Scope, Severity,
+    Finding, FindingMarker, HardwareOutput, MatrixScene, ProjectDoc, ResolvedModule, Scope,
+    Severity,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -64,7 +64,6 @@ struct Validator<'a> {
     outline_ids: BTreeSet<&'a str>,
     net_ids: BTreeSet<&'a str>,
     board_ids: BTreeSet<&'a str>,
-    material_ids: BTreeSet<&'a str>,
 }
 
 impl<'a> Validator<'a> {
@@ -84,7 +83,6 @@ impl<'a> Validator<'a> {
             outline_ids: doc.outline.iter().map(|f| f.id()).collect(),
             net_ids: doc.nets.iter().map(|n| n.id.as_str()).collect(),
             board_ids: doc.boards.iter().map(|b| b.id.as_str()).collect(),
-            material_ids: doc.materials.iter().map(|m| m.id.as_str()).collect(),
         }
     }
 
@@ -484,151 +482,6 @@ impl<'a> Validator<'a> {
         }
     }
 
-    fn validate_case_body_mounts(
-        body: &CaseBody,
-        mounts: &[crate::model::Mount],
-        findings: &mut Vec<Finding>,
-    ) {
-        let mut err = |id, msg, t: &[&str]| push_err(findings, Scope::Case, id, msg, t);
-        let mut ids = BTreeSet::new();
-        for mount in mounts {
-            let targets = [body.id.as_str(), mount.id.as_str()];
-            if !ids.insert(&mount.id) {
-                err(
-                    format!("case:{}:mount:{}:duplicate", body.id, mount.id),
-                    "Mount IDs must be unique within a body",
-                    &targets,
-                );
-            }
-            if !mount.at.x.is_finite()
-                || !mount.at.y.is_finite()
-                || mount.at.x.abs() > crate::model::MAX_COORDINATE_MM
-                || mount.at.y.abs() > crate::model::MAX_COORDINATE_MM
-                || !mount.hole_diameter.is_finite()
-                || mount.hole_diameter <= 0.0
-            {
-                err(
-                    format!("case:{}:mount:{}:hole", body.id, mount.id),
-                    "Mount position and hole diameter are invalid",
-                    &targets,
-                );
-            }
-            if matches!(mount.kind, MountKind::Boss)
-                && (mount
-                    .boss_diameter
-                    .is_none_or(|v| !v.is_finite() || v <= mount.hole_diameter)
-                    || mount.height.is_none_or(|v| !v.is_finite() || v <= 0.0))
-            {
-                err(
-                    format!("case:{}:mount:{}:boss", body.id, mount.id),
-                    "Boss diameter must exceed hole diameter and height must be positive",
-                    &targets,
-                );
-            }
-        }
-    }
-
-    fn validate_case_bodies(&self, findings: &mut Vec<Finding>) {
-        let err =
-            |f: &mut Vec<Finding>, id, msg: &str, t: &[&str]| push_err(f, Scope::Case, id, msg, t);
-        for body in &self.doc.case_bodies {
-            if !self.board_ids.contains(body.board_id.as_str()) {
-                err(
-                    findings,
-                    format!("case:{}:board", body.id),
-                    "Case board is missing",
-                    &[&body.id, &body.board_id],
-                );
-            }
-            if !body.thickness.is_finite()
-                || body.thickness <= 0.0
-                || !body.clearance.is_finite()
-                || body.clearance < 0.0
-            {
-                err(
-                    findings,
-                    format!("case:{}:dimensions", body.id),
-                    "Case thickness and clearance are invalid",
-                    &[&body.id],
-                );
-            }
-            if body.z.is_some_and(|z| !z.is_finite()) {
-                err(
-                    findings,
-                    format!("case:{}:z", body.id),
-                    "Case Z must be finite",
-                    &[&body.id],
-                );
-            }
-            if matches!(body.kind, CaseKind::Tray | CaseKind::Lid)
-                && (body.wall_height.is_none() || body.wall_thickness.is_none())
-            {
-                err(
-                    findings,
-                    format!("case:{}:walls", body.id),
-                    "Tray and lid require wall height and thickness",
-                    &[&body.id],
-                );
-            }
-            if body.wall_height.is_some_and(|v| !v.is_finite() || v <= 0.0)
-                || body
-                    .wall_thickness
-                    .is_some_and(|v| !v.is_finite() || v <= 0.0)
-            {
-                err(
-                    findings,
-                    format!("case:{}:walls", body.id),
-                    "Wall height and thickness must be positive",
-                    &[&body.id],
-                );
-            }
-            if let Some(mounts) = &body.mounts {
-                Self::validate_case_body_mounts(body, mounts, findings);
-            }
-            if !matches!(body.kind, CaseKind::Plate)
-                && let Some(gasket) = &body.gasket
-                && (!gasket.inset.is_finite()
-                    || gasket.inset < 0.0
-                    || !gasket.width.is_finite()
-                    || gasket.width <= 0.0
-                    || !gasket.depth.is_finite()
-                    || gasket.depth <= 0.0
-                    || body
-                        .wall_height
-                        .is_some_and(|height| gasket.depth >= height)
-                    || body
-                        .wall_thickness
-                        .is_some_and(|wall| gasket.inset + gasket.width >= wall))
-            {
-                err(
-                    findings,
-                    format!("case:{}:gasket", body.id),
-                    "Gasket inset, width, or depth is invalid",
-                    &[&body.id],
-                );
-            }
-            if let Err(message) =
-                boardstudio_core_kernel::case::validate_features_and_openings(body)
-            {
-                err(
-                    findings,
-                    format!("case:{}:geometry", body.id),
-                    &message,
-                    &[&body.id],
-                );
-            }
-            if let Some(id) = &body.material_id
-                && !self.material_ids.contains(id.as_str())
-            {
-                err(
-                    findings,
-                    boardstudio_model::case_readiness::case_material_finding_id(&body.id),
-                    "Case material is missing",
-                    &[&body.id, id],
-                );
-            }
-        }
-    }
 }
 
 pub(super) fn scene_diagnostics(doc: &ProjectDoc) -> SceneDiagnostics {
@@ -653,7 +506,6 @@ pub(super) fn scene_diagnostics(doc: &ProjectDoc) -> SceneDiagnostics {
     validator.validate_boards(&mut findings);
     let matrices = validator.validate_matrices(&mut findings);
     validator.validate_nets(&mut findings);
-    validator.validate_case_bodies(&mut findings);
     SceneDiagnostics {
         findings,
         hardware_markers,
