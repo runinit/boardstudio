@@ -24,10 +24,9 @@ pub(super) fn export(
         ));
     }
     let mut geometry = String::new();
-    for contour in &assembly.plate_contours {
-        for index in 0..contour.points.len() {
-            let a = contour.points[index];
-            let b = contour.points[(index + 1) % contour.points.len()];
+    // Resolution publishes the finalized CAD switch-plate profile here, including cutouts.
+    for Contour { points, .. } in &assembly.plate_contours {
+        for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
             if a == b {
                 continue;
             }
@@ -83,6 +82,8 @@ pub(super) fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry2d::contour_bounds;
+    use crate::model::{BodyRole, CaseKind, EnclosureArchitecture, TwoPieceSpec};
     use std::process::Command;
     /// `kicad-cli` without an AppImage launcher's library paths, which break KiCad's binaries.
     fn kicad_cli() -> Command {
@@ -124,6 +125,67 @@ mod tests {
             .collect();
         (doc, contours)
     }
+    #[test]
+    fn fr4_edge_cuts_match_the_clipped_cad_plate_for_two_piece_mounts() {
+        let (mut doc, contours) = fixture();
+        let spec = TwoPieceSpec {
+            bezel_top_height: 8.0,
+            bezel_margin: 2.0,
+            parting_seam_z: None,
+            lip: None,
+            blocker: None,
+        };
+        for architecture in [
+            EnclosureArchitecture::TwoPiece { spec: spec.clone() },
+            EnclosureArchitecture::TopMount {
+                two_piece: spec.clone(),
+            },
+            EnclosureArchitecture::BottomMount { two_piece: spec },
+        ] {
+            let config = doc.mechanical.as_mut().unwrap();
+            config.architecture = Some(architecture.clone());
+            config.closure_mounts = Some(vec![]);
+            let assembly = crate::mechanical::resolve(&doc, &contours);
+            let plate = assembly
+                .case
+                .bodies
+                .iter()
+                .find(|entry| {
+                    entry.body.kind == CaseKind::Plate && entry.body.role == Some(BodyRole::Plate)
+                })
+                .unwrap();
+            let (nominal_min, _) = contour_bounds(&assembly.nominal_plate_contours);
+            let (clipped_min, _) = contour_bounds(&plate.contours);
+            assert!(
+                clipped_min.x > nominal_min.x,
+                "fixture must exercise clipping"
+            );
+            assert!(plate.contours.iter().any(|contour| contour.hole));
+            let mut expected = Vec::new();
+            for contour in &plate.contours {
+                for (a, b) in contour
+                    .points
+                    .iter()
+                    .zip(contour.points.iter().cycle().skip(1))
+                {
+                    expected.push(format!(
+                        "  (gr_line (start {:.6} {:.6}) (end {:.6} {:.6})",
+                        a.x, -a.y, b.x, -b.y
+                    ));
+                }
+            }
+            let result =
+                export(&doc, &contours).unwrap_or_else(|err| panic!("{architecture:?}: {err:?}"));
+            let edges: Vec<_> = result.files[0]
+                .content
+                .lines()
+                .filter(|line| line.starts_with("  (gr_line "))
+                .map(|line| line.split_once(" (stroke").unwrap().0)
+                .collect();
+            assert_eq!(edges, expected, "{architecture:?}");
+        }
+    }
+
     #[test]
     fn plate_has_closed_cuts_npth_and_no_circuitry() {
         let (doc, contours) = fixture();

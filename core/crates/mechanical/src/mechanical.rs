@@ -795,16 +795,6 @@ impl<'a> MechanicalResolver<'a> {
                     vec![part_id.clone(), "battery".into()],
                 );
             }
-            if volume.z < config.plate_to_pcb + config.plate_thickness
-                && volume.z + volume.height > config.plate_to_pcb
-            {
-                self.issue(
-                    &format!("component-plate:{part_id}"),
-                    Severity::Warning,
-                    "Component clearance reaches the plate layer; review the profile aperture and connector access.",
-                    vec![part_id.clone(), "plate".into()],
-                );
-            }
         }
         self.result.pcb_reference = Some(plate_case_ir(
             self.document.revision,
@@ -815,6 +805,36 @@ impl<'a> MechanicalResolver<'a> {
             config.pcb_thickness,
             pcb_reference_contours,
         ));
+    }
+
+    fn finalize_plate(&mut self, component_volumes: &[(String, CaseOpening)]) {
+        let Some(plate) = self.result.case.bodies.iter().find(|entry| {
+            entry.body.id == "plate" && entry.body.effective_role() == BodyRole::Plate
+        }) else {
+            return;
+        };
+        self.result.plate_contours.clone_from(&plate.contours);
+        let (plate_bottom, plate_top) = datums::plate_stock_range(&plate.body);
+        // Even-odd fill preserves the apertures in the compiled plate profile.
+        let material = crate::geometry2d::paths(&self.result.plate_contours);
+        for (part_id, volume) in component_volumes {
+            if volume.z < plate_top
+                && volume.z + volume.height > plate_bottom
+                && !crate::geometry::overlay(
+                    &material,
+                    &crate::geometry2d::polygon_path(&volume.points),
+                    crate::geometry::BooleanOverlayRule::Intersect,
+                )
+                .is_empty()
+            {
+                self.issue(
+                    &format!("component-plate:{part_id}"),
+                    Severity::Warning,
+                    "Component clearance envelope intersects switch plate material. Review the profile aperture and connector access.",
+                    vec![part_id.clone(), "plate".into()],
+                );
+            }
+        }
     }
 
     fn collect_suspension_bosses(&mut self, pcb_bottom: f64, floor_z: f64) -> Vec<Mount> {
@@ -1386,6 +1406,9 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         &compiled_joints.pcb_requirements,
         &mut resolver.result,
     );
+    // Publish the compiled plate after the nominal mount checks, which also
+    // validate shell closure sites outside the clipped switch plate.
+    resolver.finalize_plate(&component_volumes);
     resolver.result
 }
 
@@ -1564,3 +1587,62 @@ pub fn builtin_profile(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod plate_clearance_tests {
+    use super::*;
+    use crate::test_support::{
+        configuration, definition, part_at, profile, rectangle, switch_document,
+    };
+
+    #[test]
+    fn component_plate_warning_requires_overlap_with_clipped_material_in_xy_and_z() {
+        let mut document = switch_document(
+            vec![
+                part_at("in-cutout", "aperture", 20.0, 20.0),
+                part_at("across-cutout-edge", "tall", 17.0, 20.0),
+                part_at("outside-clipped-plate", "tall", -1.0, 20.0),
+                part_at("below-plate", "short", 30.0, 20.0),
+            ],
+            ["aperture", "tall", "short"]
+                .map(|id| definition(id, "custom", None))
+                .to_vec(),
+        );
+        let mut config = configuration("board");
+        config.architecture = Some(EnclosureArchitecture::TwoPiece {
+            spec: TwoPieceSpec {
+                bezel_top_height: 8.0,
+                bezel_margin: 2.0,
+                parting_seam_z: None,
+                lip: None,
+                blocker: None,
+            },
+        });
+        config.closure_mounts = Some(vec![]);
+        config.plate_foam_thickness = 0.0;
+        config.profiles = [("aperture", 5.0), ("tall", 5.0), ("short", 3.5)]
+            .map(|(id, height)| {
+                let mut profile = profile(id);
+                profile.clearance_volumes = Some(vec![CaseOpening {
+                    points: rectangle(-0.5, -0.5, 0.5, 0.5).points,
+                    z: 0.0,
+                    height,
+                }]);
+                profile
+            })
+            .to_vec();
+        config.profiles[0].cutouts = vec![rectangle(-3.0, -3.0, 3.0, 3.0).points];
+        document.mechanical = Some(config);
+
+        let assembly = resolve(&document, &[rectangle(0.0, 0.0, 40.0, 40.0)]);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let warnings: Vec<_> = assembly
+            .diagnostics
+            .iter()
+            .filter(|finding| finding.id.starts_with("mechanical:component-plate:"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].severity, Severity::Warning);
+        assert_eq!(warnings[0].target_ids, ["across-cutout-edge", "plate"]);
+    }
+}
