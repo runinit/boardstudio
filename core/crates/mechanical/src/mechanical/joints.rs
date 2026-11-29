@@ -369,22 +369,85 @@ pub(super) fn compile_joints(
 }
 
 /// Applies compiled mounts, features, and semantic tags onto resolved case bodies.
+///
+/// For bodies already lowered to `BodyOp` ops (such as `TwoPiece` shells with
+/// `StepRabbet` lips or `IntegratedPlate` top cases), mounts and round seats are
+/// appended as `UnionCylinder` / `SubtractCylinder` ops so kernel validation never
+/// sees mixed legacy and `ops` fields.
 pub(super) fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJoints) {
     for body in bodies {
-        let id = &body.body.id;
-        if let Some(mounts) = compiled.mounts_by_body.get(id) {
+        let id = body.body.id.clone();
+        if !body.body.ops.is_empty() {
+            let base = body.body.z.unwrap_or(0.0);
+            let default_top = base
+                + body.body.thickness
+                + if body.body.kind == CaseKind::Plate {
+                    0.0
+                } else {
+                    body.body.wall_height.unwrap_or(0.0)
+                };
+            if let Some(mounts) = compiled.mounts_by_body.get(&id) {
+                for mount in mounts {
+                    let mut drill_top = default_top;
+                    if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
+                        let boss_base = base + body.body.thickness;
+                        drill_top = drill_top.max(boss_base + height);
+                        body.body.ops.push(BodyOp::UnionCylinder {
+                            id: format!("boss:{}:{}", mount.id, body.body.ops.len()),
+                            at: mount.at,
+                            radius: diameter / 2.0,
+                            z_min: boss_base,
+                            z_max: boss_base + height,
+                            semantic: None,
+                        });
+                    }
+                    body.body.ops.push(BodyOp::SubtractCylinder {
+                        id: format!("hole:{}:{}", mount.id, body.body.ops.len()),
+                        at: mount.at,
+                        radius: mount.hole_diameter / 2.0,
+                        z_min: base,
+                        z_max: drill_top,
+                        semantic: None,
+                    });
+                }
+            }
+            if let Some(features) = compiled.features_by_body.get(&id) {
+                let semantics = compiled.semantics_by_body.get(&id);
+                for feature in features {
+                    if let CaseFeature::RoundSeat {
+                        id: seat_id,
+                        at,
+                        z,
+                        height,
+                        diameter,
+                    } = feature
+                    {
+                        body.body.ops.push(BodyOp::SubtractCylinder {
+                            id: format!("{seat_id}:{}", body.body.ops.len()),
+                            at: *at,
+                            radius: *diameter / 2.0,
+                            z_min: *z,
+                            z_max: *z + *height,
+                            semantic: semantics.and_then(|s| s.get(seat_id).copied()),
+                        });
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(mounts) = compiled.mounts_by_body.get(&id) {
             body.body
                 .mounts
                 .get_or_insert_with(Vec::new)
                 .extend(mounts.iter().cloned());
         }
-        if let Some(features) = compiled.features_by_body.get(id) {
+        if let Some(features) = compiled.features_by_body.get(&id) {
             body.body
                 .features
                 .get_or_insert_with(Vec::new)
                 .extend(features.iter().cloned());
         }
-        if let Some(semantics) = compiled.semantics_by_body.get(id) {
+        if let Some(semantics) = compiled.semantics_by_body.get(&id) {
             body.body
                 .feature_semantics
                 .extend(semantics.iter().map(|(key, value)| (key.clone(), *value)));

@@ -557,16 +557,27 @@ pub(super) fn split_port_across_bodies(
             widen_to_pocket(&mut opening, insert);
         }
         let body = &mut bodies[index].body;
-        let openings = body.openings.get_or_insert_with(Vec::new);
-        if let Some(position) = openings.iter().position(|existing| existing == port) {
-            openings[position] = opening;
-            body.feature_semantics
-                .insert(format!("opening:{position}"), FeatureSemantic::PortCutout);
+        if !body.ops.is_empty() {
+            let op_id = format!("port:{}", body.ops.len());
+            body.ops.push(BodyOp::SubtractPrism {
+                id: op_id,
+                ring: ExactRing::from_polygon(&opening.points),
+                z_min: opening.z,
+                z_max: opening.z + opening.height,
+                semantic: Some(FeatureSemantic::PortCutout),
+            });
         } else {
-            let position = openings.len();
-            openings.push(opening);
-            body.feature_semantics
-                .insert(format!("opening:{position}"), FeatureSemantic::PortCutout);
+            let openings = body.openings.get_or_insert_with(Vec::new);
+            if let Some(position) = openings.iter().position(|existing| existing == port) {
+                openings[position] = opening;
+                body.feature_semantics
+                    .insert(format!("opening:{position}"), FeatureSemantic::PortCutout);
+            } else {
+                let position = openings.len();
+                openings.push(opening);
+                body.feature_semantics
+                    .insert(format!("opening:{position}"), FeatureSemantic::PortCutout);
+            }
         }
     }
     if let Some(insert) = insert {
@@ -693,6 +704,43 @@ fn emit_port_insert(
     }];
     slot.body.z = Some(port.z + (port.height - insert.height) / 2.0);
     slot.body.thickness = insert.height;
+}
+
+/// Apply attachment-emitted ports (such as a daughterboard USB-C corridor) to
+/// single-body housings where `split_port_across_bodies` does not trigger.
+pub(super) fn apply_single_body_extra_ports(bodies: &mut [CaseIR], extra_ports: &[AutoPort]) {
+    for port in extra_ports {
+        let straddled = straddled_bodies(bodies, &port.opening, port.max_reach);
+        if straddled.len() != 1 {
+            continue;
+        }
+        let (index, overlap_lo, overlap_hi) = straddled[0];
+        let mut opening = CaseOpening {
+            points: port.opening.points.clone(),
+            z: overlap_lo,
+            height: overlap_hi - overlap_lo,
+        };
+        fit_port_to_contours(&mut opening.points, &bodies[index].contours, port.max_reach);
+        let body = &mut bodies[index].body;
+        if !body.ops.is_empty() {
+            let op_id = format!("port:{}", body.ops.len());
+            body.ops.push(BodyOp::SubtractPrism {
+                id: op_id,
+                ring: ExactRing::from_polygon(&opening.points),
+                z_min: opening.z,
+                z_max: opening.z + opening.height,
+                semantic: Some(FeatureSemantic::PortCutout),
+            });
+        } else {
+            let openings = body.openings.get_or_insert_with(Vec::new);
+            if !openings.contains(&opening) {
+                let pos = openings.len();
+                openings.push(opening);
+                body.feature_semantics
+                    .insert(format!("opening:{pos}"), FeatureSemantic::PortCutout);
+            }
+        }
+    }
 }
 
 /// Fit reserved ports to walls extended by the gasket perimeter or CNC corner

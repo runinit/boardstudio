@@ -162,8 +162,9 @@ fn is_walled_enclosure_body(body: &CaseIR) -> bool {
 
 /// Cut a pocket opening into `bodies[index]` tagged with `semantic`.
 ///
-/// Bodies carrying `BodyOp` ops cannot combine with legacy openings, so the
-/// pocket is skipped (returning `false`) when `ops` is non-empty.
+/// Bodies carrying `BodyOp` ops receive an equivalent `BodyOp::SubtractPrism`
+/// so attachment pockets compose seamlessly with `TwoPiece` lips and
+/// `IntegratedPlate` shells without violating the kernel's no-mixed-ops rule.
 fn push_pocket(
     out: &mut CompiledEnclosure,
     index: usize,
@@ -174,7 +175,15 @@ fn push_pocket(
 ) -> bool {
     let body = &mut out.bodies[index].body;
     if !body.ops.is_empty() {
-        return false;
+        let op_id = format!("attachment-pocket:{}", body.ops.len());
+        body.ops.push(BodyOp::SubtractPrism {
+            id: op_id,
+            ring: ExactRing::from_polygon(&points),
+            z_min: z,
+            z_max: z + height,
+            semantic: Some(semantic),
+        });
+        return true;
     }
     let openings = body.openings.get_or_insert_with(Vec::new);
     let at = openings.len();

@@ -896,10 +896,21 @@ impl<'a> MechanicalResolver<'a> {
         // Functional access applies to every material layer it intersects, using the
         // same prepared module geometry as preview and exact output.
         for body in &mut self.result.case.bodies {
-            for opening in modules.iter().flat_map(|m| &m.openings) {
-                let list = body.body.openings.get_or_insert_with(Vec::new);
-                if !list.contains(&opening.geometry) {
-                    list.push(opening.geometry.clone());
+            for (idx, opening) in modules.iter().flat_map(|m| &m.openings).enumerate() {
+                if !body.body.ops.is_empty() {
+                    let op_id = format!("module-opening:{idx}:{}", body.body.ops.len());
+                    body.body.ops.push(BodyOp::SubtractPrism {
+                        id: op_id,
+                        ring: ExactRing::from_polygon(&opening.geometry.points),
+                        z_min: opening.geometry.z,
+                        z_max: opening.geometry.z + opening.geometry.height,
+                        semantic: Some(FeatureSemantic::PortCutout),
+                    });
+                } else {
+                    let list = body.body.openings.get_or_insert_with(Vec::new);
+                    if !list.contains(&opening.geometry) {
+                        list.push(opening.geometry.clone());
+                    }
                 }
             }
         }
@@ -1298,8 +1309,9 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     };
     let mut compiled = compilers::select_compiler(resolver.config).compile(&ctx);
     compilers::attachments::compile_attachments(&ctx, &mut compiled);
+    let extra_ports = std::mem::take(&mut compiled.extra_ports);
     let mut all_auto_ports = auto_openings;
-    all_auto_ports.extend(compiled.extra_ports);
+    all_auto_ports.extend(extra_ports.iter().cloned());
     resolver.result.case.bodies = compiled.bodies;
     resolver.result.stack.extend(compiled.stack);
     resolver.result.diagnostics.extend(compiled.diagnostics);
@@ -1343,6 +1355,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             gasket,
             &mut resolver.result.diagnostics,
         );
+        ports::apply_single_body_extra_ports(&mut resolver.result.case.bodies, &extra_ports);
     }
     resolver.attach_module_case_geometry(modules.modules);
 

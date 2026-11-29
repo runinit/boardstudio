@@ -664,10 +664,10 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
             .any(|req| req.id == "m1" && (req.drill_diameter - 2.2).abs() < 1e-9)
     );
 
-    // Wave 5B architecture emits a non-blocking pending warning and compiles cleanly.
+    // Wave 5B TwoPiece architecture compiles real BottomCase + TopCase + Plate shells cleanly.
     doc.mechanical.as_mut().unwrap().architecture = Some(EnclosureArchitecture::TwoPiece {
         spec: TwoPieceSpec {
-            bezel_top_height: 5.0,
+            bezel_top_height: 8.0,
             bezel_margin: 2.0,
             parting_seam_z: None,
             lip: None,
@@ -677,9 +677,25 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
     let two_piece = resolve(&doc, &outline);
     assert!(!two_piece.generation_blocked, "{:?}", two_piece.diagnostics);
     assert!(
-        two_piece.diagnostics.iter().any(|f| {
-            f.id == "mechanical:architecture-pending" && f.severity == Severity::Warning
-        })
+        !two_piece
+            .diagnostics
+            .iter()
+            .any(|f| f.id == "mechanical:architecture-pending"),
+        "TwoPiece should compile via its real Wave 5B compiler without pending warnings"
+    );
+    assert!(
+        two_piece
+            .case
+            .bodies
+            .iter()
+            .any(|body| body.body.role == Some(BodyRole::TopCase))
+    );
+    assert!(
+        two_piece
+            .case
+            .bodies
+            .iter()
+            .any(|body| body.body.role == Some(BodyRole::BottomCase))
     );
 }
 
