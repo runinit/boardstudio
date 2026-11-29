@@ -990,6 +990,10 @@ pub struct MechanicalConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub middle_frame: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_profile: Option<TrayProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_rim_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gasket_travel: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openings: Option<Vec<MechanicalOpening>>,
@@ -1065,6 +1069,8 @@ impl Clone for MechanicalConfiguration {
             critical_fits: self.critical_fits.clone(),
             bottom_style: self.bottom_style.clone(),
             middle_frame: self.middle_frame,
+            tray_profile: self.tray_profile,
+            tray_rim_height: self.tray_rim_height,
             gasket_travel: self.gasket_travel,
             openings: self.openings.clone(),
             disabled_auto_ports: self.disabled_auto_ports.clone(),

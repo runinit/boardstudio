@@ -586,7 +586,9 @@ fn printed_overhangs_flag_steep_clips_and_large_horizontal_bores() {
 fn profiled_cnc_cavities_clear_sharp_pcb_corners() {
     use ManufacturingProcessProfile::*;
     let pcb = rectangle(0., 0., 80., 60.);
-    for (profile, radius) in [(JlcCncMetal, 1.5), (JlcCncPlastic, 2.0)] {
+    // Recessed tray: the +8.0 mm rim deepens the pocket, so the corner radius
+    // is solved for the true wall depth under the CNC depth-to-radius rule.
+    for (profile, radius) in [(JlcCncMetal, 2.1), (JlcCncPlastic, 3.1)] {
         for clearance in [0.3, 0.4] {
             let (mut config, _) = fixture(profile);
             config.clearance = clearance;

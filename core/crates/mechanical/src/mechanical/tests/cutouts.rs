@@ -168,7 +168,8 @@ fn overlapping_cutouts_make_one_preparable_plate_aperture() {
 fn a_single_plate_cutout_crossing_the_edge_blocks_generation() {
     let mut doc = ProjectDoc::empty("plate-edge", "Plate edge");
     doc.boards.push(board("board", vec!["part".into()], 1.6));
-    // The tray plate extends beyond the board, so cross the expanded edge too.
+    // The recessed tray plate sits on the board outline, so a cutout crossing
+    // the board edge also crosses the plate boundary.
     doc.parts.push(part_at("part", "component", -1.0, 10.0));
     let mut configuration = config();
     let mut profile = profile("component");

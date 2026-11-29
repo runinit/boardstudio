@@ -111,6 +111,27 @@ pub(super) fn is_tray_architecture(config: &MechanicalConfiguration) -> bool {
         || (config.architecture.is_none() && config.mount == MechanicalMount::Tray)
 }
 
+/// Default rim-top Z (above `pcb_top`) of a recessed tray, framing the switch
+/// plate (`+5.0`) and keycap skirts with a `+3.0 mm` bezel.
+pub(super) const TRAY_RECESSED_RIM_TOP_MM: f64 = 8.0;
+
+/// Coaxial driver-access diameter cut into the switch plate above each tray
+/// standoff so top-entry M2 screws clear an `Ø4.2` head.
+pub(super) const TRAY_PLATE_DRIVER_HOLE_MM: f64 = 4.4;
+
+/// A monolithic printed/CNC tray tub: the plate drops inside the cavity and no
+/// shell-to-shell closure exists. Stacked (sheet + middle-frame) and integrated
+/// trays keep their legacy shared-silhouette stack behavior.
+pub(super) fn is_monolithic_tray(config: &MechanicalConfiguration) -> bool {
+    is_tray_architecture(config)
+        && !config.integrated_plate_frame
+        && !(super::rules::uses_sheet_bottom(config) && config.middle_frame.unwrap_or(false))
+}
+
+pub(super) fn tray_profile(config: &MechanicalConfiguration) -> TrayProfile {
+    config.tray_profile.unwrap_or_default()
+}
+
 pub(super) fn effective_rigid_flags(config: &MechanicalConfiguration) -> (bool, bool, bool) {
     match &config.architecture {
         Some(EnclosureArchitecture::Rigid {
@@ -640,6 +661,179 @@ pub(super) fn emit_suspension_and_closure_joints(
                 ctx.datums,
                 ctx.config,
             ));
+        }
+    }
+}
+
+/// Monolithic tray joints: floor-post suspension plus bottom-only closure
+/// joints. Suggested and authored closure mounts still lower into the tray
+/// floor, but never drill through the captive switch plate into the tray wall.
+pub(super) fn emit_tray_monolithic_joints(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
+    for mount in ctx.config.closure_mounts.iter().flatten() {
+        out.joints.push(closure_joint(
+            mount,
+            ctx.datums,
+            ctx.config.clearance,
+            "bottom",
+            Vec::new(),
+            true,
+        ));
+    }
+    for mount in ctx.suspension_bosses {
+        out.joints.push(suspension_joint(
+            mount,
+            JointKind::TrayStandoff,
+            ctx.datums,
+            ctx.config,
+        ));
+    }
+}
+
+/// Stacked-tray (sheet + middle-frame) joints: the layered stack still fastens
+/// together, but the captive plate is never in the closure drill path.
+pub(super) fn emit_tray_stack_joints(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
+    for mount in ctx.config.closure_mounts.iter().flatten() {
+        out.joints.push(closure_joint(
+            mount,
+            ctx.datums,
+            ctx.config.clearance,
+            "bottom",
+            vec!["middle-frame".to_string()],
+            true,
+        ));
+    }
+    for mount in ctx.suspension_bosses {
+        out.joints.push(suspension_joint(
+            mount,
+            JointKind::TrayStandoff,
+            ctx.datums,
+            ctx.config,
+        ));
+    }
+}
+
+/// Raises the monolithic tray perimeter wall from the plate underside to the
+/// configured rim top.
+pub(super) fn raise_tray_rim(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
+    let plate_top = ctx.datums.plate_top;
+    let default_top = match tray_profile(ctx.config) {
+        TrayProfile::Recessed => TRAY_RECESSED_RIM_TOP_MM,
+        TrayProfile::LowProfile => plate_top - 0.5,
+    };
+    let mut rim_top = default_top;
+    if let Some(authored) = ctx.config.tray_rim_height {
+        if authored.is_finite() && authored > ctx.datums.floor_z {
+            rim_top = authored;
+        } else {
+            push_issue(
+                out,
+                "tray-rim-height",
+                Severity::Error,
+                "The tray rim height must be a finite Z above the case floor.",
+                vec!["bottom".into()],
+            );
+        }
+    }
+    let Some(bottom) = out
+        .bodies
+        .iter_mut()
+        .find(|entry| entry.body.id == "bottom")
+    else {
+        return;
+    };
+    let wall_height = (rim_top - ctx.datums.floor_z).max(0.0);
+    bottom.body.wall_height = Some(wall_height);
+    // The deeper recessed pocket needs a corner radius solved for its true
+    // depth (the CNC depth-to-radius rule), not the nominal shallow-wall
+    // radius, plus the matching outer CNC relief so the rounded cavity stays
+    // clear of sharp PCB corners.
+    let old_radius = bottom.body.cavity_corner_radius;
+    let new_radius = dfm::cavity_corner_radius(ctx.config, "bottom", wall_height);
+    bottom.body.cavity_corner_radius = new_radius;
+    let old_relief = dfm::cavity_clearance(ctx.config.clearance, old_radius) - ctx.config.clearance;
+    let new_relief = dfm::cavity_clearance(ctx.config.clearance, new_radius) - ctx.config.clearance;
+    let mut relief_error = None;
+    if new_relief > old_relief + 1e-9 {
+        match super::expanded_outline(
+            &bottom.contours,
+            new_relief - old_relief,
+            ctx.document.revision,
+        ) {
+            Ok(expanded) if expanded.len() == bottom.contours.len() => {
+                bottom.contours = expanded;
+            }
+            Ok(_) => {
+                relief_error =
+                    Some("CNC corner clearance merges disconnected case regions.".to_string());
+            }
+            Err(message) => {
+                relief_error = Some(message);
+            }
+        }
+    }
+    if let Some(message) = relief_error {
+        push_issue(
+            out,
+            "cnc-cavity-clearance",
+            Severity::Error,
+            &message,
+            vec![],
+        );
+    }
+}
+
+/// Cuts coaxial driver-access holes into the captive switch plate above each
+/// tray floor post, so top-entry screws can be driven from above through the
+/// plate into the PCB and standoffs. A hole is cut only when the full disc
+/// lies inside plate material with a manufacturable web to the outline,
+/// switch cutouts, and neighboring driver holes.
+pub(super) fn add_tray_plate_driver_holes(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
+    use crate::geometry2d::{inside_outline, regular_polygon};
+    let radius = TRAY_PLATE_DRIVER_HOLE_MM / 2.0;
+    let web = crate::mechanical_checks::minimum_web(ctx.config);
+    let Some(plate) = out
+        .bodies
+        .iter()
+        .find(|entry| entry.body.id == "plate" && entry.body.kind == CaseKind::Plate)
+    else {
+        return;
+    };
+    let mut holes: Vec<Vec<Vec2>> = Vec::new();
+    for mount in ctx
+        .suspension_bosses
+        .iter()
+        .filter(|mount| mount.kind == MountKind::Boss)
+    {
+        if !inside_outline(mount.at, &plate.contours) {
+            continue;
+        }
+        let clear_of_plate = plate
+            .contours
+            .iter()
+            .all(|ring| super::keepouts::edge_distance(&ring.points, mount.at) > radius + web);
+        let clear_of_holes = holes
+            .iter()
+            .all(|ring| super::keepouts::edge_distance(ring, mount.at) > 2.0 * radius + web);
+        if !clear_of_plate || !clear_of_holes {
+            continue;
+        }
+        holes.push(regular_polygon(mount.at, radius, radius, 64, true));
+    }
+    let Some(plate) = out
+        .bodies
+        .iter_mut()
+        .find(|entry| entry.body.id == "plate" && entry.body.kind == CaseKind::Plate)
+    else {
+        return;
+    };
+    for points in holes {
+        let hole = Contour { hole: true, points };
+        plate.contours.push(hole.clone());
+        if let Some(current) = out.plate_contours.as_mut() {
+            current.push(hole.clone());
+        }
+        if let Some(nominal) = out.nominal_plate_contours.as_mut() {
+            nominal.push(hole);
         }
     }
 }

@@ -396,7 +396,12 @@ impl<'a> MechanicalResolver<'a> {
             ) {
                 Ok(expanded) => {
                     frame_contours = expanded;
-                    if !compilers::is_gasket_architecture(self.config) {
+                    if compilers::is_monolithic_tray(self.config) {
+                        // Recessed tray: the switch plate drops inside the cavity on the
+                        // PCB outline, leaving `clearance` to the cavity wall. Never alias
+                        // the plate to the outer shell silhouette.
+                        self.result.plate_contours = contours.to_vec();
+                    } else if !compilers::is_gasket_architecture(self.config) {
                         self.result.plate_contours = frame_contours.clone();
                     }
                 }
@@ -1126,13 +1131,24 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             // without slicing into PCB corners.
             let closure_boss_r = 2.7 / 2.0 + placement::radial_wall(resolver.config);
             let extra = 2.0 * closure_boss_r + resolver.config.clearance.max(0.2) + 0.6;
+            // The speculative probe below resets the plate outline; keep the
+            // resolved plate (with switch cutouts) so a rejected expansion
+            // leaves no side effects.
+            let pre_probe_plate = resolver.result.plate_contours.clone();
             let expanded_frame = resolver.resolve_frame_contours_with_offset(contours, extra);
+            // A recessed tray keeps its captive PCB-outline plate even when the
+            // bezel grows; every other architecture plates the expanded frame.
+            let expanded_plate = if compilers::is_monolithic_tray(resolver.config) {
+                contours.to_vec()
+            } else {
+                expanded_frame.clone()
+            };
             let mut expanded_resolver = MechanicalResolver {
                 document,
                 config: resolver.config,
                 result: MechanicalAssembly {
                     diagnostics: base_diagnostics,
-                    plate_contours: expanded_frame.clone(),
+                    plate_contours: expanded_plate,
                     ..empty_assembly(document.revision, contours)
                 },
             };
@@ -1150,6 +1166,8 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
                 placement = expanded_placement;
                 floor_z = placement.floor_z;
                 resolver.result = expanded_resolver.result;
+            } else {
+                resolver.result.plate_contours = pre_probe_plate;
             }
         }
     }
@@ -1262,22 +1280,26 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             .iter()
             .any(|entry| entry.kind == KeepoutKind::SwitchHousing)
     {
-        let hole = 2.2;
-        let search = placement::MountSearch {
-            material: contours,
-            pcb: None,
-            keepouts: &keepouts,
-            clearance: effective_config.clearance,
-            rim_margin: effective_config.clearance.max(0.2),
-            upper_clearance: (effective_config.mount == MechanicalMount::Tray)
-                .then(|| hole / 2.0 + effective_config.clearance.max(0.2)),
-        };
-        effective_config.mounts = search.mounts(
-            hole,
-            hole / 2.0 + placement::radial_wall(&effective_config),
-            placement::target_count(contours).min(4),
-            placement::AUTO_SUSPENSION_PREFIX,
-        );
+        if effective_config.mount == MechanicalMount::Tray {
+            effective_config.mounts =
+                placement::tray_suspension_mounts(&effective_config, contours, &keepouts);
+        } else {
+            let hole = 2.2;
+            let search = placement::MountSearch {
+                material: contours,
+                pcb: None,
+                keepouts: &keepouts,
+                clearance: effective_config.clearance,
+                rim_margin: effective_config.clearance.max(0.2),
+                upper_clearance: None,
+            };
+            effective_config.mounts = search.mounts(
+                hole,
+                hole / 2.0 + placement::radial_wall(&effective_config),
+                placement::target_count(contours).min(4),
+                placement::AUTO_SUSPENSION_PREFIX,
+            );
+        }
         for mount in &mut effective_config.mounts {
             mount.kind = MountKind::Boss;
             mount.height = Some(if effective_config.mount == MechanicalMount::Tray {

@@ -1,5 +1,5 @@
 use crate::geometry2d::{inside_outline, overlaps, points_bounds};
-use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
+use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap, edge_distance};
 use crate::model::*;
 use crate::test_support::{
     configuration, definition, generator_definition, hardware, part_at, rectangle, switch_document,
@@ -857,5 +857,173 @@ fn auto_tray_finds_inter_switch_standoffs_on_standard_ortho_mx_hotswap_matrix() 
                 closure.at
             );
         }
+    }
+}
+
+fn split_tray_document(profile: Option<TrayProfile>) -> (ProjectDoc, Vec<Contour>) {
+    let mut parts = Vec::new();
+    for (half, dx) in [("left", 0.0), ("right", 70.0)] {
+        for row in 0..3 {
+            for column in 0..2 {
+                parts.push(part_at(
+                    &format!("{half}-key-{row}-{column}"),
+                    "mx",
+                    dx + 20.5 + column as f64 * 19.05,
+                    20.0 + row as f64 * 19.05,
+                ));
+            }
+        }
+    }
+    let mut doc = configured(parts, vec![mx()]);
+    doc.mechanical_auto = true;
+    doc.mechanical.as_mut().unwrap().tray_profile = profile;
+    let contours = vec![rectangle(0., 0., 60., 90.), rectangle(70., 0., 130., 90.)];
+    (doc, contours)
+}
+
+fn triangle_area(a: Vec2, b: Vec2, c: Vec2) -> f64 {
+    ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)).abs() / 2.0
+}
+
+fn suspension_per_half(assembly: &MechanicalAssembly) -> [Vec<&Mount>; 2] {
+    [
+        assembly
+            .suggested_suspension_mounts
+            .iter()
+            .filter(|mount| mount.id.starts_with("auto-suspension-0-"))
+            .collect(),
+        assembly
+            .suggested_suspension_mounts
+            .iter()
+            .filter(|mount| mount.id.starts_with("auto-suspension-1-"))
+            .collect(),
+    ]
+}
+
+#[test]
+fn recessed_tray_gives_each_half_its_own_captive_standoffs_and_raised_rim() {
+    let (doc, contours) = split_tray_document(None);
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    // Each half independently receives 3-4 non-collinear floor posts.
+    for (half, mounts) in suspension_per_half(&assembly).iter().enumerate() {
+        assert!(
+            (3..=4).contains(&mounts.len()),
+            "half {half} has {} standoffs: {:?}",
+            mounts.len(),
+            mounts.iter().map(|mount| mount.at).collect::<Vec<_>>(),
+        );
+        let mut spread = 0.0f64;
+        for (i, a) in mounts.iter().enumerate() {
+            for b in &mounts[i + 1..] {
+                for c in &mounts[mounts.iter().position(|m| m.id == b.id).unwrap() + 1..] {
+                    spread = spread.max(triangle_area(a.at, b.at, c.at));
+                }
+            }
+        }
+        assert!(spread > 1.0, "half {half} standoffs are collinear");
+    }
+    let tray = bottom(&assembly);
+    let rim_top = tray.body.z.unwrap() + tray.body.thickness + tray.body.wall_height.unwrap();
+    assert!(
+        rim_top >= 7.5,
+        "recessed rim must frame the keycaps, got {rim_top}"
+    );
+    assert!((rim_top - 8.0).abs() < 1e-6, "default rim top is +8.0");
+    // The switch plate sits on the PCB outline, strictly inside the cavity:
+    // every plate point clears the outer shell by wall + clearance.
+    let plate = assembly
+        .case
+        .bodies
+        .iter()
+        .find(|body| body.body.id == "plate")
+        .unwrap();
+    let config = doc.mechanical.as_ref().unwrap();
+    let shell: Vec<_> = tray.contours.iter().filter(|c| !c.hole).collect();
+    for ring in plate.contours.iter().filter(|c| !c.hole) {
+        for point in &ring.points {
+            assert!(inside_outline(*point, &tray.contours));
+            let gap = shell
+                .iter()
+                .map(|outer| edge_distance(&outer.points, *point))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                gap >= config.wall_thickness + config.clearance - 1e-6,
+                "plate point {point:?} is inside the tray wall band (gap {gap})"
+            );
+        }
+    }
+    // No closure joint drills through the captive plate: the plate carries no
+    // mounts, while the tray floor carries suspension and bottom-only bosses.
+    assert!(plate.body.mounts.iter().flatten().count() == 0);
+    assert!(
+        tray.body
+            .mounts
+            .iter()
+            .flatten()
+            .all(|mount| mount.kind == MountKind::Boss)
+    );
+    // Every standoff has a matching PCB drill and a coaxial plate driver hole.
+    for mount in &assembly.suggested_suspension_mounts {
+        assert!(
+            assembly
+                .pcb_mount_requirements
+                .iter()
+                .any(|req| req.id == mount.id && (req.drill_diameter - 2.2).abs() < 1e-9),
+            "missing Ø2.2 PCB drill for {}",
+            mount.id
+        );
+        assert!(
+            plate.contours.iter().filter(|c| c.hole).any(|hole| hole
+                .points
+                .iter()
+                .all(|p| crate::geometry2d::distance(*p, mount.at) < 2.3)),
+            "missing driver-access hole above {} at {:?}",
+            mount.id,
+            mount.at
+        );
+    }
+    // An explicit rim height overrides the +8.0 default.
+    let (mut tall, _) = split_tray_document(Some(TrayProfile::Recessed));
+    tall.mechanical.as_mut().unwrap().tray_rim_height = Some(9.0);
+    let assembly = crate::mechanical::resolve(&tall, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let tray = bottom(&assembly);
+    let rim_top = tray.body.z.unwrap() + tray.body.thickness + tray.body.wall_height.unwrap();
+    assert!((rim_top - 9.0).abs() < 1e-6);
+}
+
+#[test]
+fn low_profile_tray_keeps_the_plate_captive_below_a_lower_rim() {
+    let (doc, contours) = split_tray_document(Some(TrayProfile::LowProfile));
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let tray = bottom(&assembly);
+    let rim_top = tray.body.z.unwrap() + tray.body.thickness + tray.body.wall_height.unwrap();
+    assert!(
+        (4.5..=5.0).contains(&rim_top),
+        "low-profile rim must sit at +4.5..+5.0, got {rim_top}"
+    );
+    let plate = assembly
+        .case
+        .bodies
+        .iter()
+        .find(|body| body.body.id == "plate")
+        .unwrap();
+    let config = doc.mechanical.as_ref().unwrap();
+    let shell: Vec<_> = tray.contours.iter().filter(|c| !c.hole).collect();
+    for ring in plate.contours.iter().filter(|c| !c.hole) {
+        for point in &ring.points {
+            assert!(inside_outline(*point, &tray.contours));
+            let gap = shell
+                .iter()
+                .map(|outer| edge_distance(&outer.points, *point))
+                .fold(f64::INFINITY, f64::min);
+            assert!(gap >= config.wall_thickness + config.clearance - 1e-6);
+        }
+    }
+    assert!(plate.body.mounts.iter().flatten().count() == 0);
+    for (half, mounts) in suspension_per_half(&assembly).iter().enumerate() {
+        assert!((3..=4).contains(&mounts.len()), "half {half}");
     }
 }

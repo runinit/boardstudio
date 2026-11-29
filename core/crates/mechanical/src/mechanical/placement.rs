@@ -379,6 +379,40 @@ impl MountSearch<'_> {
     }
 }
 
+/// Automatic tray standoffs, searched independently per physical PCB region.
+///
+/// Each closed outline (e.g. each Split 42 half) receives its own 3-4
+/// non-collinear floor posts instead of sharing one global cap, so every half
+/// is retained even when the halves resolve in a single assembly.
+pub(super) fn tray_suspension_mounts(
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    keepouts: &KeepoutMap,
+) -> Vec<Mount> {
+    const HOLE_DIAMETER: f64 = 2.2;
+    let setback = config.clearance.max(0.2);
+    let radius = HOLE_DIAMETER / 2.0 + radial_wall(config);
+    let mut mounts = Vec::new();
+    for (region, ring) in contours.iter().filter(|ring| !ring.hole).enumerate() {
+        let material = std::slice::from_ref(ring);
+        let search = MountSearch {
+            material,
+            pcb: None,
+            keepouts,
+            clearance: config.clearance,
+            rim_margin: config.clearance.max(0.2),
+            upper_clearance: Some(HOLE_DIAMETER / 2.0 + setback),
+        };
+        mounts.extend(search.mounts(
+            HOLE_DIAMETER,
+            radius,
+            target_count(material).clamp(3, 4),
+            &format!("{AUTO_SUSPENSION_PREFIX}{region}-"),
+        ));
+    }
+    mounts
+}
+
 pub(super) fn closures(
     config: &MechanicalConfiguration,
     pcb: &[Contour],
