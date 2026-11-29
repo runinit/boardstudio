@@ -3,13 +3,17 @@
 //! Ported from `switch_power.js` of infused-kim/kb_ergogen_fp.
 //! SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see the vendored LICENSE)
 //! Author: @infused-kim
+use std::collections::BTreeMap;
+
 use crate::Result;
 use crate::context::RenderContext;
 use crate::generators::util::ModelDefaults;
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{Drill, SexprWriter};
-use crate::types::PartKind;
+use crate::types::{PartKind, Vec2};
+use boardstudio_contracts::PortInterface;
+use serde_json::Value;
 
 static PARAMS: &[ParamSpec] = param_specs!(
     side, str("designator", "SW"), bool("reverse", false), net_defaults[("from", "BAT_P"), ("to", "RAW")],
@@ -29,6 +33,22 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     },
     body: crate::registry::Body::Text(body),
 };
+
+/// Power switch actuator-tip access interface, matching
+/// `ceoloide/power_switch_smd_side` (identical switch geometry).
+pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
+    vec![PortInterface {
+        id: "power-switch".into(),
+        label: "Power switch".into(),
+        at: Vec2 { x: 2.845, y: 0.0 },
+        out: Vec2 { x: 1.0, y: 0.0 },
+        width: 7.0,
+        z_bottom: 0.0,
+        height: 2.5,
+        corner_radius: 0.5,
+        max_reach: None,
+    }]
+}
 
 const LINES_F: &str = "@F.SilkS 0.12; 0.415 -3.45 -0.375 -3.45; -0.375 3.45 0.415 3.45; -1.425 1.6 -1.425 -0.1; 1.425 2.85 1.425 -2.85; @F.CrtYd 0.05; 1.795 4.4 -2.755 4.4; 1.795 1.65 1.795 4.4; 3.095 1.65 1.795 1.65; 3.095 -1.65 3.095 1.65; 1.795 -1.65 3.095 -1.65; 1.795 -4.4 1.795 -1.65; -2.755 -4.4 1.795 -4.4; -2.755 4.4 -2.755 -4.4; @F.SilkS 0.12; -1.425 -1.4 -1.425 -1.6; @F.Fab 0.1; -1.305 -3.35 -1.305 3.35; 1.295 -3.35 -1.305 -3.35; 1.295 3.35 1.295 -3.35; -1.305 3.35 1.295 3.35; 2.595 0.1 1.295 0.1; 2.645 0.15 2.595 0.1; 2.845 0.35 2.645 0.15; 2.845 1.2 2.845 0.35; 2.645 1.4 2.845 1.2; 1.345 1.4 2.645 1.4";
 const LINES_B: &str = "@B.Fab 0.1; 2.595 -0.1 1.295 -0.1; -1.305 3.35 -1.305 -3.35; 2.645 -0.15 2.595 -0.1; @B.SilkS 0.12; -1.425 1.4 -1.425 1.6; 0.415 3.45 -0.375 3.45; -0.375 -3.45 0.415 -3.45; -1.425 -1.6 -1.425 0.1; 1.425 -2.85 1.425 2.85; @B.CrtYd 0.05; 1.795 4.4 1.795 1.65; -2.755 4.4 1.795 4.4; @B.Fab 0.1; 2.845 -1.2 2.845 -0.35; 1.345 -1.4 2.645 -1.4; @B.CrtYd 0.05; 1.795 -4.4 -2.755 -4.4; 1.795 -1.65 1.795 -4.4; 3.095 -1.65 1.795 -1.65; @B.Fab 0.1; 2.845 -0.35 2.645 -0.15; 2.645 -1.4 2.845 -1.2; 1.295 -3.35 1.295 3.35; 1.295 3.35 -1.305 3.35; -1.305 -3.35 1.295 -3.35; @B.CrtYd 0.05; -2.755 -4.4 -2.755 4.4; 3.095 1.65 3.095 -1.65; 1.795 1.65 3.095 1.65";

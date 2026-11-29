@@ -3,13 +3,17 @@
 //! Ported from `switch_reset.js` of infused-kim/kb_ergogen_fp.
 //! SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see the vendored LICENSE)
 //! Author: @infused-kim
+use std::collections::BTreeMap;
+
 use crate::Result;
 use crate::context::RenderContext;
 use crate::generators::util::{ModelDefaults, atom_or_string};
 use crate::params::{ParamSpec, param_specs};
 use crate::registry::{GeneratorSpec, License};
 use crate::sexpr_writer::{SexprWriter, side_layer};
-use crate::types::PartKind;
+use crate::types::{PartKind, Vec2};
+use boardstudio_contracts::PortInterface;
+use serde_json::Value;
 
 static PARAMS: &[ParamSpec] = param_specs!(
     side, str("designator", "SW"), bool("reverse", false), net_defaults[("from", "GND"), ("to", "RST")],
@@ -29,6 +33,25 @@ pub static SPEC: GeneratorSpec = GeneratorSpec {
     },
     body: crate::registry::Body::Text(body),
 };
+
+/// Reset switch actuator-tip access interface.
+///
+/// Same switch class as `ceoloide/reset_switch_smd_side` (id, label, opening
+/// size), but anchored to this footprint's own actuator: its button face is at
+/// local `x = 2.1` exiting `+X`, where the ceoloide part exits `+Y`.
+pub fn port_interfaces(_parameters: &BTreeMap<String, Value>) -> Vec<PortInterface> {
+    vec![PortInterface {
+        id: "reset-switch".into(),
+        label: "Reset switch".into(),
+        at: Vec2 { x: 2.1, y: 0.0 },
+        out: Vec2 { x: 1.0, y: 0.0 },
+        width: 4.0,
+        z_bottom: 0.0,
+        height: 2.2,
+        corner_radius: 0.5,
+        max_reach: None,
+    }]
+}
 
 const LINES_F: &str = "@F.CrtYd 0.05; 1.7 2.75 -1.7 2.75; -1.7 2.75 -1.7 -2.75; @F.Fab 0.1; 2.1 0.85 2.1 -0.85; @F.CrtYd 0.05; 1.7 -1.1 2.35 -1.1; -1.7 -2.75 1.7 -2.75; @F.Fab 0.1; 1.45 -1.75 1.45 1.75; @F.CrtYd 0.05; 1.7 1.1 1.7 2.75; 2.35 1.1 1.7 1.1; 1.7 -2.75 1.7 -1.1; @F.SilkS 0.12; 1.55 -1.75 1.55 1.75; @F.Fab 0.1; 2.1 -0.85 1.45 -0.85; @F.CrtYd 0.05; 2.35 -1.1 2.35 1.1; @F.Fab 0.1; 2.1 0.85 1.45 0.85; @F.SilkS 0.12; -1.55 1.75 -1.55 -1.75; @F.Fab 0.1; 1.45 1.75 -1.4 1.75; -1.45 1.75 -1.45 -1.75; -1.45 -1.75 1.45 -1.75";
 const LINES_B: &str = "@B.Fab 0.1; -1.45 1.75 1.45 1.75; 1.45 1.75 1.45 -1.75; @B.CrtYd 0.05; 1.7 -1.1 1.7 -2.75; 2.35 -1.1 1.7 -1.1; 1.7 2.75 1.7 1.1; @B.SilkS 0.12; 1.55 1.75 1.55 -1.75; @B.Fab 0.1; 2.1 0.85 1.45 0.85; @B.CrtYd 0.05; 2.35 1.1 2.35 -1.1; @B.Fab 0.1; 2.1 -0.85 1.45 -0.85; @B.SilkS 0.12; -1.55 -1.75 -1.55 1.75; @B.Fab 0.1; 1.45 -1.75 -1.4 -1.75; -1.45 -1.75 -1.45 1.75; @B.CrtYd 0.05; 1.7 -2.75 -1.7 -2.75; -1.7 -2.75 -1.7 2.75; @B.Fab 0.1; 2.1 -0.85 2.1 0.85; @B.CrtYd 0.05; 1.7 1.1 2.35 1.1; -1.7 2.75 1.7 2.75";

@@ -7,6 +7,8 @@ pub fn definition(id: &str, source: &str, kind: PartKind) -> PartDefinition {
         input_profile: None,
         mechanical_profile: None,
         port_interfaces: vec![],
+        mounting_tabs: vec![],
+        top_interfaces: vec![],
         id: id.into(),
         name: id.into(),
         kind,

@@ -416,6 +416,8 @@ mod tests {
             generator: None,
             mechanical_profile: None,
             port_interfaces: vec![],
+            mounting_tabs: vec![],
+            top_interfaces: vec![],
         };
         let mut doc = ProjectDoc::empty("doc", "Test");
         doc.definitions = vec![

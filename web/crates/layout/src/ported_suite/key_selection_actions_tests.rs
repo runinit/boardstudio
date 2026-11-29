@@ -33,6 +33,8 @@ fn definition(id: &str, name: &str) -> PartDefinition {
         generator: None,
         mechanical_profile: None,
         port_interfaces: vec![],
+        mounting_tabs: vec![],
+        top_interfaces: vec![],
     }
 }
 

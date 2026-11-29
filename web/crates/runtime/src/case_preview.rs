@@ -473,6 +473,8 @@ mod native_preview_pick_tests {
             input_profile: None,
             mechanical_profile: None,
             port_interfaces: vec![],
+            mounting_tabs: vec![],
+            top_interfaces: vec![],
             id: "controller".into(),
             name: "Controller".into(),
             kind: PartKind::Custom,

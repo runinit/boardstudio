@@ -103,6 +103,8 @@ fn demo_shell(name: &str) -> ProjectDoc {
         generator: None,
         mechanical_profile: None,
         port_interfaces: vec![],
+        mounting_tabs: vec![],
+        top_interfaces: vec![],
     });
     doc.outline.push(OutlineFeature::PartEnvelope {
         connections: vec![],

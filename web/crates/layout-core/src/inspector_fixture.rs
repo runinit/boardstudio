@@ -38,6 +38,8 @@ pub(super) fn fixture_document(configure: impl FnOnce(&mut ProjectDoc)) -> Proje
         generator: None,
         mechanical_profile: None,
         port_interfaces: vec![],
+        mounting_tabs: vec![],
+        top_interfaces: vec![],
     });
     for (id, reference, x) in [("selected-part", "U1", 4.0), ("source-part", "U2", 10.0)] {
         document.parts.push(Part {

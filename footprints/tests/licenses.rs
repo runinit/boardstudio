@@ -10,7 +10,7 @@ const ALLOWED: [&str; 2] = ["MIT", "CC-BY-NC-SA-4.0"];
 fn declared_licences_match_the_file_headers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generators");
     let mut sources = Vec::new();
-    for directory in ["ceoloide", "infused_kim"] {
+    for directory in ["boardstudio", "ceoloide", "infused_kim"] {
         for entry in fs::read_dir(root.join(directory)).unwrap() {
             let path = entry.unwrap().path();
             if path.file_name().is_some_and(|name| name != "mod.rs") {
@@ -25,12 +25,20 @@ fn declared_licences_match_the_file_headers() {
             .iter()
             .find(|text| text.contains(&format!("source: \"{}\"", spec.source)))
             .unwrap_or_else(|| panic!("no module for {}", spec.source));
-        assert!(
-            ALLOWED.contains(&spec.license.spdx),
-            "{}: {}",
-            spec.source,
-            spec.license.spdx
-        );
+        if spec.source.starts_with("boardstudio/") {
+            assert_eq!(
+                spec.license.spdx, "MIT OR Apache-2.0",
+                "{}: {}",
+                spec.source, spec.license.spdx
+            );
+        } else {
+            assert!(
+                ALLOWED.contains(&spec.license.spdx),
+                "{}: {}",
+                spec.source,
+                spec.license.spdx
+            );
+        }
         assert!(
             !spec.license.author.is_empty(),
             "{} has no author",
@@ -52,5 +60,5 @@ fn declared_licences_match_the_file_headers() {
             assert_eq!(spec.license.spdx, "CC-BY-NC-SA-4.0", "{}", spec.source);
         }
     }
-    assert_eq!(bundled().specs().len(), 36);
+    assert_eq!(bundled().specs().len(), 37);
 }

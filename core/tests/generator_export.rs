@@ -292,7 +292,7 @@ fn every_bundled_generator_exports_a_board_kicad_parses() {
 #[test]
 fn standalone_export_batches_every_generator_and_reports_skipped_utilities() {
     let items = definitions();
-    assert_eq!(items.len(), 36);
+    assert_eq!(items.len(), 37);
     let mut doc =
         serde_json::to_value(ProjectDoc::empty("ergogen-library", "Ergogen library")).unwrap();
     doc["definitions"] = serde_json::to_value(&items).unwrap();

@@ -162,6 +162,18 @@ pub struct PartDefinition {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub port_interfaces: Vec<PortInterface>,
+    #[serde(
+        rename = "mountingTabs",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub mounting_tabs: Vec<MountingTabInterface>,
+    #[serde(
+        rename = "topInterfaces",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub top_interfaces: Vec<TopInterface>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
