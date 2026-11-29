@@ -137,7 +137,9 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
             .iter()
             .filter(|mount| polygon_contains(&outer, mount.at))
             .map(|mount| {
-                if holes.iter().any(|hole| polygon_contains(hole, mount.at)) {
+                if ir.body.pcb_source.is_none()
+                    && holes.iter().any(|hole| polygon_contains(hole, mount.at))
+                {
                     return Err(format!(
                         "Case body '{}' mount '{}' lies inside a cutout hole",
                         ir.body.id, mount.id
