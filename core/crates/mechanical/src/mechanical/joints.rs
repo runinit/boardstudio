@@ -21,6 +21,130 @@ pub(super) enum JointKind {
     SidePanelFastener,
 }
 
+/// Minimum solid material between a blind receiver bore end (heat-set insert,
+/// tapped hole) and the exterior face it must not break through.
+pub(super) const MIN_BLIND_ROOF_MM: f64 = 1.5;
+
+/// Seat semantics whose bores terminate blind inside the receiver stock.
+pub(super) fn is_blind_receiver_semantic(semantic: FeatureSemantic) -> bool {
+    matches!(
+        semantic,
+        FeatureSemantic::HeatSetInsert
+            | FeatureSemantic::HeatSetInsertLead
+            | FeatureSemantic::TappedHole
+    )
+}
+
+/// XY centers of blind-receiver seat features, used to suppress the matching
+/// full-height mount drills during exact-shell and layered lowering.
+pub(super) fn blind_seat_points(
+    features: &[CaseFeature],
+    semantics: &BTreeMap<String, FeatureSemantic>,
+) -> Vec<Vec2> {
+    features
+        .iter()
+        .filter_map(|feature| {
+            let (id, at) = match feature {
+                CaseFeature::RoundSeat { id, at, .. } | CaseFeature::ConicalSeat { id, at, .. } => {
+                    (id, at)
+                }
+                CaseFeature::SupportPrism { .. } => return None,
+            };
+            semantics
+                .get(id)
+                .copied()
+                .filter(|semantic| is_blind_receiver_semantic(*semantic))
+                .map(|_| *at)
+        })
+        .collect()
+}
+
+pub(super) fn near_blind_seat(at: Vec2, seats: &[Vec2]) -> bool {
+    seats
+        .iter()
+        .any(|seat| (seat.x - at.x).abs() < 1e-9 && (seat.y - at.y).abs() < 1e-9)
+}
+
+/// Bounded blind-receiver bore: entry plane, seat interval, and the solid roof
+/// left to the exterior face on the blind side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct BlindReceiver {
+    /// World Z where the fastener enters the receiver along its axis.
+    pub(super) entry_z: f64,
+    /// World Z where the seat bore starts.
+    pub(super) seat_z: f64,
+    /// Bore depth from the entry plane toward the blind side.
+    pub(super) seat_depth: f64,
+    /// Exterior face on the blind side of the receiver stock.
+    pub(super) roof_face_z: f64,
+    /// Solid material between the bore end and `roof_face_z`.
+    pub(super) roof_mm: f64,
+}
+
+impl BlindReceiver {
+    /// Solve a bounded bore from the entry plane into `[stock_lo, stock_hi]`,
+    /// clamping `requested_depth` so at least [`MIN_BLIND_ROOF_MM`] of solid
+    /// roof remains. Errors when the stock cannot host any bore.
+    fn solve(
+        joint_id: &str,
+        entry_z: f64,
+        enters_from_below: bool,
+        stock_lo: f64,
+        stock_hi: f64,
+        requested_depth: f64,
+    ) -> Result<Self, String> {
+        let available = if enters_from_below {
+            stock_hi - entry_z - MIN_BLIND_ROOF_MM
+        } else {
+            entry_z - stock_lo - MIN_BLIND_ROOF_MM
+        };
+        if available <= 0.0 {
+            return Err(format!(
+                "Joint '{joint_id}' leaves no room for a blind receiver: the entry plane \
+                 (+{entry_z:.2} mm) needs {MIN_BLIND_ROOF_MM:.2} mm of solid roof inside \
+                 the receiver stock ({stock_lo:.2}..{stock_hi:.2} mm). Add receiver stock \
+                 (taller bezel, thicker floor, or a local blind boss)."
+            ));
+        }
+        let seat_depth = requested_depth.min(available);
+        let (seat_z, roof_face_z) = if enters_from_below {
+            (entry_z, stock_hi)
+        } else {
+            (entry_z - seat_depth, stock_lo)
+        };
+        let roof_mm = if enters_from_below {
+            roof_face_z - (seat_z + seat_depth)
+        } else {
+            seat_z - roof_face_z
+        };
+        Ok(Self {
+            entry_z,
+            seat_z,
+            seat_depth,
+            roof_face_z,
+            roof_mm,
+        })
+    }
+}
+
+/// Exterior Z stock band of a receiver body.
+fn receiver_stock(body: &CaseIR) -> (f64, f64) {
+    let base = body.body.z.unwrap_or(0.0);
+    let wall = if body.body.kind == CaseKind::Plate {
+        0.0
+    } else {
+        body.body.wall_height.unwrap_or(0.0)
+    };
+    (base, base + body.body.thickness + wall)
+}
+
+/// Top-entry screws (downward axis, tray standoffs) seat at the top of the
+/// receiver span; upward screws seat at the bottom. Tray standoffs keep the
+/// legacy upward axis but physically enter from above through the PCB.
+fn seat_enters_from_top(joint: &JointSpec) -> bool {
+    joint.axis.z < 0.0 || joint.kind == JointKind::TrayStandoff
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[allow(dead_code)]
 pub(super) struct JointHardwareSpec {
@@ -115,6 +239,9 @@ pub(super) struct CompiledJoints {
     pub(super) semantics_by_body: BTreeMap<String, BTreeMap<String, FeatureSemantic>>,
     pub(super) pcb_requirements: Vec<CompiledPcbRequirement>,
     pub(super) hardware: Vec<MechanicalHardwareSpecification>,
+    /// Blind-receiver errors/warnings. Callers must merge these into the
+    /// assembly diagnostics and block generation on errors.
+    pub(super) diagnostics: Vec<Finding>,
 }
 
 fn body_accepts_boss(body: Option<&CaseIR>, config: &MechanicalConfiguration) -> bool {
@@ -158,6 +285,7 @@ fn emits_seat_features(kind: JointKind) -> bool {
         kind,
         JointKind::TopMountScrew
             | JointKind::BottomMountScrew
+            | JointKind::TrayStandoff
             | JointKind::SandwichThroughBolt
             | JointKind::WeightFastener
             | JointKind::DaughterboardMount
@@ -268,26 +396,80 @@ pub(super) fn compile_joints(
                 let seat_id = format!("seat:{}", joint.id);
                 let z_lo = joint.z_from.min(joint.z_to);
                 let z_hi = joint.z_from.max(joint.z_to);
-                let seat_height = hw.seat_depth.min(span).max(0.0);
-                // Anchor the pilot/insert seat at the mating face of the receiver along `axis`:
-                // upward screws enter the receiver from `z_lo`, downward screws from `z_hi`.
-                let seat_z = if upward { z_lo } else { z_hi - seat_height };
-                compiled
-                    .features_by_body
-                    .entry(joint.receiver_body_id.clone())
-                    .or_default()
-                    .push(CaseFeature::RoundSeat {
-                        id: seat_id.clone(),
-                        at: joint.at,
-                        z: seat_z,
-                        height: seat_height,
-                        diameter: hw.pilot_diameter,
-                    });
-                compiled
-                    .semantics_by_body
-                    .entry(joint.receiver_body_id.clone())
-                    .or_default()
-                    .insert(seat_id, semantic);
+                let enters_from_top = seat_enters_from_top(joint);
+                // Anchor the pilot/insert seat at the mating face of the receiver:
+                // upward screws enter from `z_lo`, top-entry screws from `z_hi`.
+                let entry_z = if enters_from_top { z_hi } else { z_lo };
+                let requested = hw.seat_depth.min(span).max(0.0);
+                let solved = if is_blind_receiver_semantic(semantic) {
+                    let (stock_lo, stock_hi) = receiver.map_or((z_lo, z_hi), receiver_stock);
+                    Some(BlindReceiver::solve(
+                        &joint.id,
+                        entry_z,
+                        !enters_from_top,
+                        stock_lo,
+                        stock_hi,
+                        requested,
+                    ))
+                } else {
+                    None
+                };
+                let solved_seat = match solved {
+                    Some(Ok(bore)) => {
+                        if bore.seat_depth < requested {
+                            compiled.diagnostics.push(Finding {
+                                id: "mechanical:blind-receiver".into(),
+                                severity: Severity::Warning,
+                                scope: Scope::Case,
+                                message: format!(
+                                    "Joint '{}' seat depth reduced from {requested:.2} mm to \
+                                     {:.2} mm to preserve {MIN_BLIND_ROOF_MM:.2} mm of solid \
+                                     blind roof.",
+                                    joint.id, bore.seat_depth
+                                ),
+                                target_ids: vec![joint.receiver_body_id.clone(), joint.id.clone()],
+                            });
+                        }
+                        Some((bore.seat_z, bore.seat_depth))
+                    }
+                    Some(Err(message)) => {
+                        compiled.diagnostics.push(Finding {
+                            id: "mechanical:blind-receiver".into(),
+                            severity: Severity::Error,
+                            scope: Scope::Case,
+                            message,
+                            target_ids: vec![joint.receiver_body_id.clone(), joint.id.clone()],
+                        });
+                        None
+                    }
+                    None => {
+                        let seat_height = requested;
+                        let seat_z = if enters_from_top {
+                            z_hi - seat_height
+                        } else {
+                            z_lo
+                        };
+                        Some((seat_z, seat_height))
+                    }
+                };
+                if let Some((seat_z, seat_height)) = solved_seat {
+                    compiled
+                        .features_by_body
+                        .entry(joint.receiver_body_id.clone())
+                        .or_default()
+                        .push(CaseFeature::RoundSeat {
+                            id: seat_id.clone(),
+                            at: joint.at,
+                            z: seat_z,
+                            height: seat_height,
+                            diameter: hw.pilot_diameter,
+                        });
+                    compiled
+                        .semantics_by_body
+                        .entry(joint.receiver_body_id.clone())
+                        .or_default()
+                        .insert(seat_id, semantic);
+                }
             }
             if emits_counterbore(joint.kind)
                 && let Some(entry_id) = joint.pass_through_body_ids.first()
@@ -390,6 +572,14 @@ pub(super) fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJo
                     body.body.wall_height.unwrap_or(0.0)
                 };
             if let Some(mounts) = compiled.mounts_by_body.get(&id) {
+                let empty_semantics = BTreeMap::new();
+                let semantics = compiled
+                    .semantics_by_body
+                    .get(&id)
+                    .unwrap_or(&empty_semantics);
+                let no_features = Vec::new();
+                let features = compiled.features_by_body.get(&id).unwrap_or(&no_features);
+                let blind_seats = blind_seat_points(features, semantics);
                 for mount in mounts {
                     let mut drill_top = default_top;
                     if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
@@ -403,6 +593,11 @@ pub(super) fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJo
                             z_max: boss_base + height,
                             semantic: None,
                         });
+                    }
+                    // Blind receivers terminate in their bounded seat bore; the
+                    // full-height drill would punch through the exterior face.
+                    if near_blind_seat(mount.at, &blind_seats) {
+                        continue;
                     }
                     body.body.ops.push(BodyOp::SubtractCylinder {
                         id: format!("hole:{}:{}", mount.id, body.body.ops.len()),
@@ -699,6 +894,185 @@ mod tests {
         assert!((*diameter - 1.6).abs() < 1e-9);
         assert_eq!(compiled.hardware.len(), 1);
         assert_eq!(compiled.hardware[0].thread, "M2 × 0.4");
+    }
+
+    #[test]
+    fn tray_standoff_emits_bounded_blind_seat_with_solid_roof() {
+        let mut cfg = config();
+        cfg.method = PlateMethod::Printed;
+        // Bottom Tray stock [-6, 2]; post spans floor top (-4) to PCB underside (0).
+        let bodies = vec![body_with_role(
+            "bottom",
+            BodyRole::BottomCase,
+            CaseKind::Tray,
+            -6.0,
+            2.0,
+        )];
+        let mut joint = base_joint(JointKind::TrayStandoff, "post-1", "bottom", vec![]);
+        joint.z_from = -4.0;
+        joint.z_to = 0.0;
+        joint.needs_pcb_hole = true;
+
+        let compiled = compile_joints(std::slice::from_ref(&joint), &bodies, &cfg);
+        assert!(
+            compiled.diagnostics.is_empty(),
+            "{:?}",
+            compiled.diagnostics
+        );
+        // Top-entry screw seats at the post top, leaving the floor slab solid.
+        let CaseFeature::RoundSeat {
+            z,
+            height,
+            diameter,
+            ..
+        } = &compiled.features_by_body["bottom"][0]
+        else {
+            panic!("expected blind post seat");
+        };
+        assert!((*z - -3.5).abs() < 1e-9, "seat z = {z}");
+        assert!((*height - 3.5).abs() < 1e-9, "seat height = {height}");
+        assert!((*diameter - 3.2).abs() < 1e-9, "insert pilot = {diameter}");
+        assert_eq!(
+            compiled.semantics_by_body["bottom"].get("seat:post-1"),
+            Some(&FeatureSemantic::HeatSetInsert)
+        );
+        // Roof below the bore end to the exterior bottom face.
+        let roof = z - -6.0;
+        assert!(roof >= MIN_BLIND_ROOF_MM, "roof = {roof}");
+        // Boss union stays so the post itself is still emitted.
+        assert_eq!(compiled.mounts_by_body["bottom"][0].kind, MountKind::Boss);
+    }
+
+    #[test]
+    fn shallow_top_receiver_clamps_seat_to_preserve_blind_roof() {
+        let mut cfg = config();
+        cfg.method = PlateMethod::Printed;
+        // Top-case slab [5, 7]: only 2.0 mm of stock above the plate-top entry.
+        let bodies = vec![body_with_role(
+            "top-case",
+            BodyRole::TopCase,
+            CaseKind::Plate,
+            5.0,
+            2.0,
+        )];
+        let mut joint = base_joint(JointKind::TopMountScrew, "top-1", "top-case", vec![]);
+        joint.z_from = 5.0;
+        joint.z_to = 7.0;
+        joint.needs_pcb_hole = false;
+
+        let compiled = compile_joints(std::slice::from_ref(&joint), &bodies, &cfg);
+        let CaseFeature::RoundSeat {
+            z,
+            height,
+            diameter,
+            ..
+        } = &compiled.features_by_body["top-case"][0]
+        else {
+            panic!("expected clamped blind seat");
+        };
+        assert!(
+            (*z - 5.0).abs() < 1e-9,
+            "seat stays anchored at entry, z = {z}"
+        );
+        assert!(
+            (*height - 0.5).abs() < 1e-9,
+            "seat clamped to 0.5 mm, height = {height}"
+        );
+        assert!((*diameter - 3.2).abs() < 1e-9, "insert pilot = {diameter}");
+        let roof = 7.0 - (z + height);
+        assert!(roof >= MIN_BLIND_ROOF_MM - 1e-9, "roof = {roof}");
+        assert_eq!(compiled.diagnostics.len(), 1);
+        assert_eq!(
+            compiled.diagnostics[0].severity,
+            Severity::Warning,
+            "{:?}",
+            compiled.diagnostics
+        );
+        assert!(
+            compiled.diagnostics[0].message.contains("1.50 mm"),
+            "{}",
+            compiled.diagnostics[0].message
+        );
+    }
+
+    #[test]
+    fn receiver_without_blind_stock_reports_an_error() {
+        let mut cfg = config();
+        cfg.method = PlateMethod::Cnc;
+        // Top-case slab [5, 6]: entry at 5 leaves 1.0 mm, below the 1.5 mm roof.
+        let bodies = vec![body_with_role(
+            "top-case",
+            BodyRole::TopCase,
+            CaseKind::Plate,
+            5.0,
+            1.0,
+        )];
+        let mut joint = base_joint(JointKind::TopMountScrew, "top-1", "top-case", vec![]);
+        joint.z_from = 5.0;
+        joint.z_to = 6.0;
+        joint.needs_pcb_hole = false;
+
+        let compiled = compile_joints(std::slice::from_ref(&joint), &bodies, &cfg);
+        assert!(
+            !compiled.features_by_body.contains_key("top-case"),
+            "no seat without roof stock"
+        );
+        assert_eq!(compiled.diagnostics.len(), 1);
+        assert_eq!(compiled.diagnostics[0].id, "mechanical:blind-receiver");
+        assert_eq!(compiled.diagnostics[0].severity, Severity::Error);
+        assert!(
+            compiled.diagnostics[0].message.contains("solid roof"),
+            "{}",
+            compiled.diagnostics[0].message
+        );
+    }
+
+    #[test]
+    fn ops_bodies_skip_drills_for_blind_seats_but_keep_bosses() {
+        let mut cfg = config();
+        cfg.method = PlateMethod::Printed;
+        let mut bottom = body_with_role("bottom", BodyRole::BottomCase, CaseKind::Tray, -6.0, 2.0);
+        bottom.body.ops = vec![BodyOp::Extrude {
+            id: "stock".into(),
+            outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 60.0, 40.0).points),
+            holes: Vec::new(),
+            z_min: -6.0,
+            z_max: 2.0,
+            semantic: None,
+        }];
+        let mut bodies = vec![bottom];
+        let mut post = base_joint(JointKind::TrayStandoff, "post", "bottom", vec![]);
+        post.z_from = -4.0;
+        post.z_to = 0.0;
+        let mut closure = base_joint(JointKind::ClosureScrew, "cl", "bottom", vec![]);
+        closure.at = Vec2 { x: 40.0, y: 20.0 };
+
+        let compiled = compile_joints(&[post, closure], &bodies, &cfg);
+        apply_compiled_joints(&mut bodies, &compiled);
+        let ops = &bodies[0].body.ops;
+        // Both mounts keep their boss unions.
+        for id in ["boss:post", "boss:cl"] {
+            assert!(
+                ops.iter().any(|op| matches!(op, BodyOp::UnionCylinder { id: op_id, .. } if op_id.starts_with(id))),
+                "missing {id} in {ops:?}"
+            );
+        }
+        // The blind post drill is replaced by its bounded seat bore; the
+        // through closure drill stays.
+        assert!(
+            !ops.iter().any(|op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id.starts_with("hole:post"))),
+            "blind drill must be suppressed: {ops:?}"
+        );
+        assert!(
+            ops.iter().any(
+                |op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id.starts_with("hole:cl"))
+            ),
+            "through drill must stay: {ops:?}"
+        );
+        assert!(
+            ops.iter().any(|op| matches!(op, BodyOp::SubtractCylinder { id, semantic, .. } if id.starts_with("seat:post") && *semantic == Some(FeatureSemantic::HeatSetInsert))),
+            "bounded seat bore must stay: {ops:?}"
+        );
     }
 
     #[test]

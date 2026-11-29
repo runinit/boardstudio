@@ -3,8 +3,10 @@
 //! horizontal side-panel fastener cross-bores (Wave 6B).
 use super::super::plate_case_ir;
 use super::CompileContext;
+use super::two_piece::lower_legacy_features_to_ops;
 use crate::case::{offset_polygon, prepare};
 use crate::geometry2d::contour_bounds;
+use crate::mechanical::joints::{blind_seat_points, near_blind_seat};
 use crate::model::*;
 use std::f64::consts::FRAC_1_SQRT_2;
 
@@ -158,7 +160,20 @@ fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
     let total_top = slab_z_max.max(wall_z_max);
     let is_lid = shell.body.kind == CaseKind::Lid;
     let mut ops = stock_extrusions(shell, slab_z_min, slab_z_max, wall_z_min, wall_z_max)?;
-    for mount in shell.body.mounts.take().into_iter().flatten() {
+    // Blind receivers terminate in bounded seat bores; skip their mount drills
+    // so bores never punch through the far exterior face. Boss unions stay.
+    let blind_seats = blind_seat_points(
+        shell.body.features.as_deref().unwrap_or(&[]),
+        &shell.body.feature_semantics,
+    );
+    let mounts = shell
+        .body
+        .mounts
+        .take()
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    for mount in &mounts {
         let mut hole_low = base;
         let mut hole_high = total_top;
         if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
@@ -178,6 +193,9 @@ fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
                 semantic: None,
             });
         }
+        if near_blind_seat(mount.at, &blind_seats) {
+            continue;
+        }
         ops.push(BodyOp::SubtractCylinder {
             id: format!("hole:{}", mount.id),
             at: mount.at,
@@ -187,68 +205,22 @@ fn ensure_ops_shell(shell: &mut CaseIR) -> Result<(), String> {
             semantic: None,
         });
     }
-    for feature in shell.body.features.take().into_iter().flatten() {
-        match feature {
-            CaseFeature::RoundSeat {
-                id,
-                at,
-                z,
-                height,
-                diameter,
-            } => ops.push(BodyOp::SubtractCylinder {
-                semantic: shell.body.feature_semantics.remove(&id),
-                id: format!("{id}:{}", ops.len()),
-                at,
-                radius: diameter / 2.0,
-                z_min: z,
-                z_max: z + height,
-            }),
-            CaseFeature::ConicalSeat {
-                id,
-                at,
-                z,
-                height,
-                diameter,
-                end_diameter,
-            } => {
-                // `diameter` is the bore at `z`, `end_diameter` at `z + height`.
-                let semantic = shell.body.feature_semantics.remove(&id);
-                let op_id = format!("{id}:{}", ops.len());
-                if diameter == end_diameter {
-                    ops.push(BodyOp::SubtractCylinder {
-                        id: op_id,
-                        at,
-                        radius: diameter / 2.0,
-                        z_min: z,
-                        z_max: z + height,
-                        semantic,
-                    });
-                } else {
-                    ops.push(BodyOp::SubtractCone {
-                        id: op_id,
-                        at,
-                        r_bottom: diameter / 2.0,
-                        r_top: end_diameter / 2.0,
-                        z_min: z,
-                        z_max: z + height,
-                        semantic,
-                    });
-                }
-            }
-            CaseFeature::SupportPrism {
-                id,
-                points,
-                z,
-                height,
-            } => ops.push(BodyOp::UnionPrism {
-                semantic: shell.body.feature_semantics.remove(&id),
-                id: format!("{id}:{}", ops.len()),
-                ring: ExactRing::from_polygon(&points),
-                z_min: z,
-                z_max: z + height,
-                allow_exterior: false,
-            }),
-        }
+    let features = shell
+        .body
+        .features
+        .take()
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let saved_semantics = shell.body.feature_semantics.clone();
+    if let Err(message) =
+        lower_legacy_features_to_ops(&features, &mut shell.body.feature_semantics, &mut ops)
+    {
+        // Callers keep the legacy shell on error, so restore it intact.
+        shell.body.mounts = Some(mounts);
+        shell.body.features = Some(features);
+        shell.body.feature_semantics = saved_semantics;
+        return Err(message);
     }
     for (index, opening) in shell.body.openings.take().into_iter().flatten().enumerate() {
         let key = format!("opening:{index}");
@@ -1402,6 +1374,94 @@ mod tests {
                 _ => None,
             })
             .unwrap()
+    }
+
+    #[test]
+    fn ops_lowering_translates_every_feature_variant_and_bounds_blind_drills() {
+        let mut shell = plate_case_ir(
+            0,
+            "bottom",
+            "Bottom case",
+            "board",
+            Some(-6.0),
+            2.0,
+            vec![rectangle(0.0, 0.0, 60.0, 40.0)],
+        );
+        shell.body.kind = CaseKind::Tray;
+        shell.body.wall_height = Some(8.0);
+        shell.body.wall_thickness = Some(2.0);
+        shell.body.mounts = Some(vec![Mount {
+            id: "post".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(6.0),
+            height: Some(4.4),
+        }]);
+        shell.body.features = Some(vec![
+            CaseFeature::RoundSeat {
+                id: "seat:post".into(),
+                at: Vec2 { x: 10.0, y: 10.0 },
+                z: -4.0,
+                height: 2.0,
+                diameter: 3.2,
+            },
+            CaseFeature::ConicalSeat {
+                id: "cone".into(),
+                at: Vec2 { x: 30.0, y: 20.0 },
+                z: -6.0,
+                height: 1.0,
+                diameter: 4.0,
+                end_diameter: 2.2,
+            },
+            CaseFeature::SupportPrism {
+                id: "rib".into(),
+                points: vec![
+                    Vec2 { x: 40.0, y: 10.0 },
+                    Vec2 { x: 44.0, y: 10.0 },
+                    Vec2 { x: 44.0, y: 14.0 },
+                    Vec2 { x: 40.0, y: 14.0 },
+                ],
+                z: -4.0,
+                height: 1.0,
+            },
+        ]);
+        shell
+            .body
+            .feature_semantics
+            .insert("seat:post".into(), FeatureSemantic::HeatSetInsert);
+        ensure_ops_shell(&mut shell).unwrap();
+        let ops = &shell.body.ops;
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, BodyOp::UnionCylinder { id, .. } if id == "boss:post")),
+            "boss union stays: {ops:?}"
+        );
+        assert!(
+            !ops.iter()
+                .any(|op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id == "hole:post")),
+            "blind drill suppressed: {ops:?}"
+        );
+        assert!(
+            ops.iter().any(
+                |op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id.starts_with("seat:post"))
+            ),
+            "round seat lowers: {ops:?}"
+        );
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, BodyOp::SubtractCone { id, .. } if id.starts_with("cone"))),
+            "conical seat lowers: {ops:?}"
+        );
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, BodyOp::UnionPrism { id, .. } if id.starts_with("rib"))),
+            "support prism lowers: {ops:?}"
+        );
+        assert!(
+            shell.body.mounts.is_none() && shell.body.features.is_none(),
+            "lowered shells keep zero mixed legacy fields"
+        );
     }
 
     #[test]

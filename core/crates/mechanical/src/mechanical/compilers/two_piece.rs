@@ -13,6 +13,7 @@ use crate::mechanical::{
     dfm, expanded_outline, is_switch_position, joints, placement, plate_case_ir, ports, stack,
 };
 use crate::model::*;
+use std::collections::BTreeMap;
 
 pub(super) struct TwoPieceCompiler {
     pub(super) spec: TwoPieceSpec,
@@ -223,10 +224,15 @@ fn build_shells(
             "The parting seam must be above the case floor and below the top of the bezel.".into(),
         ));
     }
-    if integrated && seam >= d.plate_top {
+    if integrated && seam > d.plate_bottom {
         return Err((
             "parting-seam",
-            "The integrated plate must meet the top case at or above its parting seam.".into(),
+            format!(
+                "The integrated plate seam (+{seam:.2} mm) must stay at or below the plate \
+                 underside (+{:.2} mm) so the 1.50 mm switch web is never truncated. Lower \
+                 parting_seam_z to +{:.2} mm or below.",
+                d.plate_bottom, d.plate_bottom
+            ),
         ));
     }
     let geometry_error = |message| ("two-piece-profile", message);
@@ -660,16 +666,135 @@ fn shell_ops(
     Ok((bottom_ops, top_ops))
 }
 
+/// Lower legacy [`CaseFeature`]s to exact-shell [`BodyOp`]s.
+///
+/// Shared by [`lower_pending_exact_shells`] and `sculpting::ensure_ops_shell` so
+/// `SupportPrism`, `RoundSeat`, and `ConicalSeat` lower identically everywhere.
+/// Returns an explicit error naming the first feature that cannot lower instead
+/// of silently dropping it. Equal-diameter conical seats lower to cylinders.
+pub(super) fn lower_legacy_features_to_ops(
+    features: &[CaseFeature],
+    semantics: &mut BTreeMap<String, FeatureSemantic>,
+    ops: &mut Vec<BodyOp>,
+) -> Result<(), String> {
+    for feature in features {
+        match feature {
+            CaseFeature::RoundSeat {
+                id,
+                at,
+                z,
+                height,
+                diameter,
+            } => {
+                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                    return Err(format!(
+                        "Feature '{id}' (round-seat) has an invalid Z span ({z} + {height})."
+                    ));
+                }
+                if !diameter.is_finite() || *diameter <= 0.0 {
+                    return Err(format!(
+                        "Feature '{id}' (round-seat) has an invalid diameter ({diameter})."
+                    ));
+                }
+                ops.push(BodyOp::SubtractCylinder {
+                    semantic: semantics.remove(id),
+                    id: format!("{id}:{}", ops.len()),
+                    at: *at,
+                    radius: diameter / 2.0,
+                    z_min: *z,
+                    z_max: z + height,
+                });
+            }
+            CaseFeature::ConicalSeat {
+                id,
+                at,
+                z,
+                height,
+                diameter,
+                end_diameter,
+            } => {
+                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                    return Err(format!(
+                        "Feature '{id}' (conical-seat) has an invalid Z span ({z} + {height})."
+                    ));
+                }
+                if !diameter.is_finite()
+                    || !end_diameter.is_finite()
+                    || *diameter <= 0.0
+                    || *end_diameter <= 0.0
+                {
+                    return Err(format!(
+                        "Feature '{id}' (conical-seat) has invalid diameters \
+                         ({diameter} -> {end_diameter})."
+                    ));
+                }
+                // `diameter` is the bore at `z`, `end_diameter` at `z + height`.
+                let semantic = semantics.remove(id);
+                let op_id = format!("{id}:{}", ops.len());
+                if diameter == end_diameter {
+                    ops.push(BodyOp::SubtractCylinder {
+                        id: op_id,
+                        at: *at,
+                        radius: diameter / 2.0,
+                        z_min: *z,
+                        z_max: z + height,
+                        semantic,
+                    });
+                } else {
+                    ops.push(BodyOp::SubtractCone {
+                        id: op_id,
+                        at: *at,
+                        r_bottom: diameter / 2.0,
+                        r_top: end_diameter / 2.0,
+                        z_min: *z,
+                        z_max: z + height,
+                        semantic,
+                    });
+                }
+            }
+            CaseFeature::SupportPrism {
+                id,
+                points,
+                z,
+                height,
+            } => {
+                if points.len() < 3 {
+                    return Err(format!(
+                        "Feature '{id}' (support-prism) needs at least 3 ring points."
+                    ));
+                }
+                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                    return Err(format!(
+                        "Feature '{id}' (support-prism) has an invalid Z span ({z} + {height})."
+                    ));
+                }
+                ops.push(BodyOp::UnionPrism {
+                    semantic: semantics.remove(id),
+                    id: format!("{id}:{}", ops.len()),
+                    ring: ExactRing::from_polygon(points),
+                    z_min: *z,
+                    z_max: z + height,
+                    allow_exterior: false,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Lower deferred exact `BodyOp` shells at the end of Stage 3, after attachments,
 /// compiled joints, seam-split ports/inserts, and module openings have all settled
 /// against the shells' real footprint contours. Preserves `shell.contours` so kernel
 /// preparation still populates `PreparedCaseIR.regions` for DFM and module occupancy.
+///
+/// Returns one error [`Finding`] per shell whose legacy features cannot lower.
+/// Callers must merge these into the assembly diagnostics and block generation.
 pub(in crate::mechanical) fn lower_pending_exact_shells(
     bodies: &mut [CaseIR],
     mut pending: Vec<(String, Vec<BodyOp>)>,
-) {
+) -> Vec<Finding> {
     if pending.is_empty() {
-        return;
+        return Vec::new();
     }
     // If bottom carries an upward alignment lip, relieve it wherever top-case openings
     // dip below `lip_top` (including seam-split ports and daughterboard corridors).
@@ -703,6 +828,7 @@ pub(in crate::mechanical) fn lower_pending_exact_shells(
             }
         }
     }
+    let mut diagnostics = Vec::new();
     for (body_id, mut ops) in pending {
         let Some(shell) = bodies.iter_mut().find(|b| b.body.id == body_id) else {
             continue;
@@ -710,6 +836,12 @@ pub(in crate::mechanical) fn lower_pending_exact_shells(
         let body = &mut shell.body;
         let base = body.z.unwrap_or(0.0);
         let top = base + body.thickness + body.wall_height.unwrap_or(0.0);
+        // Blind receivers terminate in bounded seat bores; skip their mount drills
+        // so bores never punch through the far exterior face. Boss unions stay.
+        let blind_seats = joints::blind_seat_points(
+            body.features.as_deref().unwrap_or(&[]),
+            &body.feature_semantics,
+        );
         for mount in body.mounts.take().into_iter().flatten() {
             let mut drill_top = top;
             if let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) {
@@ -724,6 +856,9 @@ pub(in crate::mechanical) fn lower_pending_exact_shells(
                     semantic: None,
                 });
             }
+            if joints::near_blind_seat(mount.at, &blind_seats) {
+                continue;
+            }
             ops.push(BodyOp::SubtractCylinder {
                 id: format!("hole:{}", mount.id),
                 at: mount.at,
@@ -733,24 +868,22 @@ pub(in crate::mechanical) fn lower_pending_exact_shells(
                 semantic: None,
             });
         }
-        for feature in body.features.take().into_iter().flatten() {
-            if let CaseFeature::RoundSeat {
-                id,
-                at,
-                z,
-                height,
-                diameter,
-            } = feature
-            {
-                ops.push(BodyOp::SubtractCylinder {
-                    semantic: body.feature_semantics.remove(&id),
-                    id: format!("{id}:{}", ops.len()),
-                    at,
-                    radius: diameter / 2.0,
-                    z_min: z,
-                    z_max: z + height,
-                });
-            }
+        let features = body
+            .features
+            .take()
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        if let Err(message) =
+            lower_legacy_features_to_ops(&features, &mut body.feature_semantics, &mut ops)
+        {
+            diagnostics.push(Finding {
+                id: "mechanical:exact-shell-lowering".into(),
+                severity: Severity::Error,
+                scope: Scope::Case,
+                message,
+                target_ids: vec![body_id.clone()],
+            });
         }
         for (index, opening) in body.openings.take().into_iter().flatten().enumerate() {
             let key = format!("opening:{index}");
@@ -771,6 +904,7 @@ pub(in crate::mechanical) fn lower_pending_exact_shells(
         body.cavity_corner_radius = None;
         body.ops = ops;
     }
+    diagnostics
 }
 
 #[cfg(test)]
@@ -1018,5 +1152,266 @@ pub(super) mod tests {
                         && finding.severity == Severity::Error)
             );
         }
+    }
+
+    #[test]
+    fn shared_lowering_translates_every_feature_variant() {
+        let mut semantics = BTreeMap::from([
+            ("seat".into(), FeatureSemantic::HeatSetInsert),
+            ("cone".into(), FeatureSemantic::Countersink),
+        ]);
+        let mut ops = Vec::new();
+        lower_legacy_features_to_ops(
+            &[
+                CaseFeature::RoundSeat {
+                    id: "seat".into(),
+                    at: Vec2 { x: 10.0, y: 10.0 },
+                    z: 3.5,
+                    height: 2.0,
+                    diameter: 3.2,
+                },
+                CaseFeature::ConicalSeat {
+                    id: "cone".into(),
+                    at: Vec2 { x: 20.0, y: 20.0 },
+                    z: 3.5,
+                    height: 1.0,
+                    diameter: 4.0,
+                    end_diameter: 2.2,
+                },
+                CaseFeature::SupportPrism {
+                    id: "rib".into(),
+                    points: vec![
+                        Vec2 { x: 30.0, y: 30.0 },
+                        Vec2 { x: 34.0, y: 30.0 },
+                        Vec2 { x: 34.0, y: 34.0 },
+                        Vec2 { x: 30.0, y: 34.0 },
+                    ],
+                    z: 3.5,
+                    height: 1.0,
+                },
+                // Equal-diameter cones lower to straight cylinders.
+                CaseFeature::ConicalSeat {
+                    id: "straight".into(),
+                    at: Vec2 { x: 40.0, y: 20.0 },
+                    z: 3.5,
+                    height: 1.0,
+                    diameter: 2.2,
+                    end_diameter: 2.2,
+                },
+            ],
+            &mut semantics,
+            &mut ops,
+        )
+        .unwrap();
+        assert!(
+            matches!(&ops[0], BodyOp::SubtractCylinder { id, radius, z_min, z_max, semantic, .. }
+                if id.starts_with("seat") && (*radius - 1.6).abs() < 1e-9
+                    && (*z_min, *z_max) == (3.5, 5.5)
+                    && *semantic == Some(FeatureSemantic::HeatSetInsert)),
+            "{ops:?}"
+        );
+        assert!(
+            matches!(&ops[1], BodyOp::SubtractCone { id, r_bottom, r_top, semantic, .. }
+                if id.starts_with("cone") && (*r_bottom - 2.0).abs() < 1e-9
+                    && (*r_top - 1.1).abs() < 1e-9
+                    && *semantic == Some(FeatureSemantic::Countersink)),
+            "{ops:?}"
+        );
+        assert!(
+            matches!(&ops[2], BodyOp::UnionPrism { id, z_min, z_max, allow_exterior, .. }
+                if id.starts_with("rib") && (*z_min, *z_max) == (3.5, 4.5) && !allow_exterior),
+            "{ops:?}"
+        );
+        assert!(
+            matches!(&ops[3], BodyOp::SubtractCylinder { id, .. } if id.starts_with("straight")),
+            "{ops:?}"
+        );
+        assert!(semantics.is_empty(), "{semantics:?}");
+    }
+
+    #[test]
+    fn shared_lowering_reports_degenerate_features_instead_of_dropping_them() {
+        for (feature, fragment) in [
+            (
+                CaseFeature::RoundSeat {
+                    id: "flat".into(),
+                    at: Vec2 { x: 0.0, y: 0.0 },
+                    z: 0.0,
+                    height: 0.0,
+                    diameter: 2.0,
+                },
+                "'flat'",
+            ),
+            (
+                CaseFeature::SupportPrism {
+                    id: "line".into(),
+                    points: vec![Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 1.0, y: 0.0 }],
+                    z: 0.0,
+                    height: 1.0,
+                },
+                "'line'",
+            ),
+        ] {
+            let error = lower_legacy_features_to_ops(
+                std::slice::from_ref(&feature),
+                &mut BTreeMap::new(),
+                &mut Vec::new(),
+            )
+            .unwrap_err();
+            assert!(error.contains(fragment), "{error}");
+        }
+    }
+
+    #[test]
+    fn pending_shells_lower_every_variant_and_bound_blind_drills() {
+        let mut shell = plate_case_ir(
+            0,
+            "top-case",
+            "Top case",
+            "board",
+            Some(3.5),
+            4.5,
+            vec![rectangle(0.0, 0.0, 60.0, 40.0)],
+        );
+        shell.body.mounts = Some(vec![
+            Mount {
+                id: "blind".into(),
+                at: Vec2 { x: 10.0, y: 10.0 },
+                kind: MountKind::Hole,
+                hole_diameter: 2.2,
+                boss_diameter: None,
+                height: None,
+            },
+            Mount {
+                id: "through".into(),
+                at: Vec2 { x: 50.0, y: 30.0 },
+                kind: MountKind::Hole,
+                hole_diameter: 2.2,
+                boss_diameter: None,
+                height: None,
+            },
+        ]);
+        shell.body.features = Some(vec![
+            CaseFeature::RoundSeat {
+                id: "seat:blind".into(),
+                at: Vec2 { x: 10.0, y: 10.0 },
+                z: 5.0,
+                height: 1.5,
+                diameter: 3.2,
+            },
+            CaseFeature::ConicalSeat {
+                id: "cone".into(),
+                at: Vec2 { x: 20.0, y: 20.0 },
+                z: 6.5,
+                height: 1.0,
+                diameter: 4.0,
+                end_diameter: 2.2,
+            },
+            CaseFeature::SupportPrism {
+                id: "rib".into(),
+                points: vec![
+                    Vec2 { x: 30.0, y: 30.0 },
+                    Vec2 { x: 34.0, y: 30.0 },
+                    Vec2 { x: 34.0, y: 34.0 },
+                    Vec2 { x: 30.0, y: 34.0 },
+                ],
+                z: 3.5,
+                height: 1.0,
+            },
+        ]);
+        shell
+            .body
+            .feature_semantics
+            .insert("seat:blind".into(), FeatureSemantic::HeatSetInsert);
+        let stock = vec![BodyOp::Extrude {
+            id: "stock:0".into(),
+            outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 60.0, 40.0).points),
+            holes: Vec::new(),
+            z_min: 3.5,
+            z_max: 8.0,
+            semantic: None,
+        }];
+        let mut bodies = vec![shell];
+        let diagnostics = lower_pending_exact_shells(&mut bodies, vec![("top-case".into(), stock)]);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let ops = &bodies[0].body.ops;
+        assert!(
+            ops.iter().any(
+                |op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id.starts_with("seat:blind"))
+            ),
+            "round seat lowers: {ops:?}"
+        );
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, BodyOp::SubtractCone { id, .. } if id.starts_with("cone"))),
+            "conical seat lowers: {ops:?}"
+        );
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, BodyOp::UnionPrism { id, .. } if id.starts_with("rib"))),
+            "support prism lowers: {ops:?}"
+        );
+        assert!(
+            !ops.iter()
+                .any(|op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id == "hole:blind")),
+            "blind drill suppressed: {ops:?}"
+        );
+        assert!(
+            ops.iter().any(
+                |op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id == "hole:through")
+            ),
+            "through drill stays: {ops:?}"
+        );
+        // Invalid features surface as error diagnostics, never silent drops.
+        let mut shell = plate_case_ir(
+            0,
+            "top-case",
+            "Top case",
+            "board",
+            Some(3.5),
+            4.5,
+            vec![rectangle(0.0, 0.0, 60.0, 40.0)],
+        );
+        shell.body.features = Some(vec![CaseFeature::RoundSeat {
+            id: "flat".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            z: 5.0,
+            height: 0.0,
+            diameter: 3.2,
+        }]);
+        let mut bodies = vec![shell];
+        let diagnostics =
+            lower_pending_exact_shells(&mut bodies, vec![("top-case".into(), vec![])]);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].id, "mechanical:exact-shell-lowering");
+        assert_eq!(diagnostics[0].severity, Severity::Error);
+        assert!(
+            diagnostics[0].message.contains("'flat'"),
+            "{}",
+            diagnostics[0].message
+        );
+    }
+
+    #[test]
+    fn integrated_plate_rejects_seams_above_plate_bottom() {
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let spec = TwoPieceSpec {
+            parting_seam_z: Some(4.0),
+            ..spec()
+        };
+        let doc = document(EnclosureArchitecture::IntegratedPlate { two_piece: spec });
+        let assembly = resolve(&doc, &pcb);
+        assert!(assembly.generation_blocked);
+        let finding = assembly
+            .diagnostics
+            .iter()
+            .find(|finding| finding.id == "mechanical:parting-seam")
+            .unwrap();
+        assert_eq!(finding.severity, Severity::Error);
+        assert!(
+            finding.message.contains("switch web"),
+            "{}",
+            finding.message
+        );
     }
 }

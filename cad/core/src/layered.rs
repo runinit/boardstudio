@@ -1,8 +1,8 @@
 //! Layered case and PCB construction. Every operation before topology assembly is planar.
 use crate::ExactModel;
 use boardstudio_contracts::{
-    BodyOp, CaseFeature, CaseKind, ExactRing, MechanicalShape, Mount, MountKind, Pose3,
-    PreparedCaseIR, RingSegment, Vec2,
+    BodyOp, CaseFeature, CaseKind, ExactRing, FeatureSemantic, MechanicalShape, Mount, MountKind,
+    Pose3, PreparedCaseIR, RingSegment, Vec2,
 };
 pub(crate) mod brep;
 mod brep3d;
@@ -415,6 +415,19 @@ fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
     }
     Ok(())
 }
+/// Minimum solid material between a blind bore end and an exterior face (mm).
+const MIN_BLIND_ROOF_MM: f64 = 1.5;
+
+/// Seat semantics whose bores terminate blind inside the receiver stock.
+fn is_blind_receiver_semantic(semantic: FeatureSemantic) -> bool {
+    matches!(
+        semantic,
+        FeatureSemantic::HeatSetInsert
+            | FeatureSemantic::HeatSetInsertLead
+            | FeatureSemantic::TappedHole
+    )
+}
+
 /// A support prism borrowed from the case body: identity, polygon, base elevation, height.
 type SupportOwner<'a> = (&'a str, &'a [Vec2], f64, f64);
 
@@ -458,6 +471,39 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             "Case body '{}' has invalid height or elevation",
             body.id
         ));
+    }
+    // Blind receiver seats (heat-set inserts, tapped holes) terminate inside the
+    // stock: their mount drills stay bounded to the seat bore instead of punching
+    // through the far exterior face.
+    let blind_seats: Vec<(&str, f64, f64, f64, f64)> = body
+        .features
+        .iter()
+        .flatten()
+        .filter_map(|item| {
+            let (id, at, z, height) = match item {
+                CaseFeature::RoundSeat {
+                    id, at, z, height, ..
+                } => (id, at, z, height),
+                CaseFeature::ConicalSeat {
+                    id, at, z, height, ..
+                } => (id, at, z, height),
+                CaseFeature::SupportPrism { .. } => return None,
+            };
+            body.feature_semantics
+                .get(id)
+                .copied()
+                .filter(|semantic| is_blind_receiver_semantic(*semantic))
+                .map(|_| (id.as_str(), at.x, at.y, *z, *z + *height))
+        })
+        .collect();
+    for (id, _, _, lo, hi) in &blind_seats {
+        let roof = (*lo - base).max(base + total - *hi);
+        if !roof.is_finite() || roof < MIN_BLIND_ROOF_MM {
+            return Err(format!(
+                "Blind seat '{id}' leaves only {roof:.2} mm of solid roof; blind receivers \
+                 require at least {MIN_BLIND_ROOF_MM:.2} mm before an exterior face."
+            ));
+        }
     }
     let normalized = input
         .regions
@@ -597,6 +643,14 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             }
             if !m.hole_diameter.is_finite() || m.hole_diameter <= 0. {
                 return Err(format!("Mount '{}' has invalid diameter", m.id));
+            }
+            // Blind receivers terminate in their bounded seat bore; skip the
+            // full-height drill so it never breaks the far exterior face.
+            let blind = blind_seats
+                .iter()
+                .any(|(_, x, y, _, _)| (*x - m.at.x).abs() < 1e-9 && (*y - m.at.y).abs() < 1e-9);
+            if blind {
+                continue;
             }
             let mut hole = circular_feature(
                 m.id.clone(),

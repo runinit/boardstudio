@@ -77,6 +77,32 @@ pub(super) fn emit_plate_mounts(
         ),
         PlateMount::Separate | PlateMount::Integrated => return Vec::new(),
     };
+    if (z_to - z_from).abs() <= 0.0 {
+        // Only Top/Bottom reach here; Separate/Integrated returned above.
+        let message = if mode == PlateMount::Top {
+            format!(
+                "Top Mount has a zero-depth receiver: the bezel top (+{top_z:.2} mm) must sit \
+                 above the plate top (+{:.2} mm) to leave room for blind upper-shell \
+                 receivers. Raise bezel_top_height above +{:.2} mm.",
+                d.plate_top, d.plate_top
+            )
+        } else {
+            format!(
+                "Bottom Mount has a zero-depth receiver: the case floor (+{:.2} mm) must sit \
+                 below the plate underside (+{:.2} mm) to leave room for blind lower-shell \
+                 receivers.",
+                d.floor_z, d.plate_bottom
+            )
+        };
+        super::push_issue(
+            out,
+            "plate-mount-receiver",
+            Severity::Error,
+            &message,
+            vec![receiver.into(), "plate".into()],
+        );
+        return Vec::new();
+    }
     let config = ctx.config;
     let mounts = if config.mounts.is_empty() {
         let mut material = plate_material.to_vec();
@@ -250,6 +276,49 @@ mod tests {
                 expects_pcb_hole
             );
         }
+    }
+
+    #[test]
+    fn top_mount_rejects_zero_depth_receivers() {
+        let mut two_piece = spec();
+        two_piece.bezel_top_height = 5.0;
+        let doc = document(EnclosureArchitecture::TopMount {
+            two_piece: two_piece.clone(),
+        });
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let compiled = compile(
+            &doc,
+            &pcb,
+            TopMountCompiler {
+                two_piece: two_piece.clone(),
+            },
+        );
+        assert!(compiled.generation_blocked);
+        assert!(
+            !compiled
+                .joints
+                .iter()
+                .any(|joint| joint.kind == JointKind::TopMountScrew),
+            "no plate joints without receiver depth"
+        );
+        let assembly = resolve(&doc, &pcb);
+        assert!(assembly.generation_blocked);
+        let finding = assembly
+            .diagnostics
+            .iter()
+            .find(|finding| finding.id == "mechanical:plate-mount-receiver")
+            .unwrap();
+        assert_eq!(finding.severity, Severity::Error);
+        assert!(
+            finding.message.contains("zero-depth"),
+            "{}",
+            finding.message
+        );
+        assert!(
+            finding.message.contains("bezel_top_height"),
+            "{}",
+            finding.message
+        );
     }
 
     #[test]
