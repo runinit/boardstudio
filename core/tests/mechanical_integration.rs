@@ -345,6 +345,7 @@ fn with_board_outline(document: &mut ProjectDoc) {
         cavity_corner_radius: None,
         pcb_source: None,
         gasket: None,
+        ..CaseBody::default()
     });
 }
 

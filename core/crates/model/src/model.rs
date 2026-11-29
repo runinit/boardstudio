@@ -17,10 +17,10 @@ pub use boardstudio_contracts::{
     validate_affine_row_transform,
 };
 pub use boardstudio_contracts::{
-    CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening, CasePcbCircularSupport,
-    CasePcbSlot, CasePcbSource, CasePcbSourceContour, CasePcbSourcePrimitive, Contour, Gasket,
-    Mount, MountKind, PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion,
-    PreparedGasketRegion,
+    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening,
+    CasePcbCircularSupport, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
+    CasePcbSourcePrimitive, Contour, ExactRing, FeatureSemantic, Gasket, Mount, MountKind, Pose3,
+    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, RingSegment,
 };
 pub use boardstudio_contracts::{
     KeycapBoardSettings, KeycapConfiguration, KeycapKeySettings, KeycapMatrixSettings, KeycapMount,
@@ -35,9 +35,12 @@ use std::collections::BTreeMap;
 mod components;
 #[path = "model/document.rs"]
 mod document;
+#[path = "model/enclosure.rs"]
+mod enclosure;
 #[path = "model/mechanical.rs"]
 mod mechanical;
 
 pub use self::components::*;
 pub use self::document::*;
+pub use self::enclosure::*;
 pub use self::mechanical::*;

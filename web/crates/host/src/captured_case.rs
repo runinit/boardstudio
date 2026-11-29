@@ -390,6 +390,7 @@ pub fn prepare_captured_case(
                 gasket: None,
                 openings: None,
                 features: None,
+                ..CaseBody::default()
             },
         });
         let pcb = CoreEngine::prepare_case(&CaseAssemblyIR {

@@ -350,6 +350,7 @@ pub(crate) fn plate_case_ir(
             cavity_corner_radius: None,
             pcb_source: None,
             gasket: None,
+            ..CaseBody::default()
         },
     }
 }
@@ -941,6 +942,9 @@ fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly {
             bodies: vec![],
         },
         stack: vec![],
+        part_descriptors: vec![],
+        dfm_quick_fixes: vec![],
+        pcb_mount_requirements: vec![],
         diagnostics: vec![],
         generation_blocked: false,
     }

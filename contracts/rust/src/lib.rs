@@ -23,16 +23,23 @@ pub use collision::{
 };
 
 pub use case::{
-    CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening, CasePcbCircularSupport,
-    CasePcbSlot, CasePcbSource, CasePcbSourceContour, CasePcbSourcePrimitive, Contour, Gasket,
-    Mount, MountKind, PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion,
-    PreparedGasketRegion,
+    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening,
+    CasePcbCircularSupport, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
+    CasePcbSourcePrimitive, Contour, ExactRing, FeatureSemantic, Gasket, Mount, MountKind, Pose3,
+    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, RingSegment,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Vec2 {
     pub x: f64,
     pub y: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Vec3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
 }
 
 /// Largest coordinate magnitude, in mm, that Core produces and the CAD kernel accepts.

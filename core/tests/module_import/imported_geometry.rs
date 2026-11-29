@@ -305,6 +305,7 @@ fn module_import_retains_source_outline_support_and_every_round_drill() {
                 cavity_corner_radius: None,
                 pcb_source: Some(profile.clone()),
                 gasket: None,
+                ..boardstudio_core::model::CaseBody::default()
             },
             contours,
         }],
@@ -400,6 +401,7 @@ fn module_import_preserves_absolute_pad_angle_and_offset_on_both_board_sides() {
                 cavity_corner_radius: None,
                 pcb_source: Some(profile.clone()),
                 gasket: None,
+                ..boardstudio_core::model::CaseBody::default()
             },
             contours,
         }],

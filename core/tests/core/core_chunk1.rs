@@ -222,6 +222,7 @@ fn case_readiness_uses_its_board() {
         cavity_corner_radius: None,
         pcb_source: None,
         gasket: None,
+        ..CaseBody::default()
     });
     let (valid_scene, doc) = scene(engine.open(doc));
     assert!(!valid_scene.readiness.pcb);
@@ -307,6 +308,7 @@ fn case_mounts_walls_and_gasket_are_validated() {
             width: 2.0,
             depth: 3.0,
         }),
+        ..CaseBody::default()
     });
     let (bad, _) = scene(engine.open(doc.clone()));
     assert!(bad.readiness.pcb);

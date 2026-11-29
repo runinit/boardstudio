@@ -42,6 +42,7 @@ gets the next number and a row here; `scripts/check-adr-index.py` (part of
 | [0038](0038-adaptive-split-spacing-on-commit.md) | After every committed edit each stored-gap pair spaces to max(stored gap, minimum) in the same Undo; touching legacy pairs space on first edit. | adaptive spacing, current spacing, split minimum |
 | [0040](0040-part-anchoring-column-vocabulary.md) | Independent parts anchor to a key of their own layout with Follow plus carried Spread/Stagger/Splay and local Offset/Rotation; mirrors share values through a mapped target. | part anchor, anchored part, counterpart key, carried values |
 | [0041](0041-auto-buildable-case-and-process-dfm.md) | Synthesize Case inputs for incomplete boards and verify exports against process and mesh requirements. | Case lifecycle, fallback outlines, DFM and STL export |
+| [0042](0042-extensible-enclosure-ir-and-format-v9.md) | Adopt typed enclosure/body/feature IR and format v9; retire legacy `OuterGasket` and manual `case_bodies`. | Mechanical IR, Case bodies, DFM semantics, format version |
 
 ## Superseded and deprecated records
 

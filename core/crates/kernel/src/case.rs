@@ -707,6 +707,7 @@ mod tests {
                 cavity_corner_radius: None,
                 pcb_source: None,
                 gasket: None,
+                ..CaseBody::default()
             },
             contours,
         }

@@ -1,8 +1,257 @@
-use crate::{MechanicalShape, Vec2};
+use crate::{MechanicalShape, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BodyRole {
+    #[default]
+    Plate,
+    TopCase,
+    BottomCase,
+    MidLayer,
+    Weight,
+    SidePanel,
+    Badge,
+    PortInsert,
+    Foam,
+    GasketElement,
+    Spacer,
+}
+
+impl BodyRole {
+    pub fn is_soft_element(self) -> bool {
+        matches!(self, Self::Foam | Self::GasketElement)
+    }
+
+    pub fn default_label(self) -> &'static str {
+        match self {
+            Self::Plate => "Plate",
+            Self::TopCase => "Top case",
+            Self::BottomCase => "Bottom case",
+            Self::MidLayer => "Middle frame",
+            Self::Weight => "Weight",
+            Self::SidePanel => "Side panel",
+            Self::Badge => "Badge",
+            Self::PortInsert => "Port insert",
+            Self::Foam => "Foam",
+            Self::GasketElement => "Gasket",
+            Self::Spacer => "Spacer",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FeatureSemantic {
+    HeatSetInsert,
+    HeatSetInsertLead,
+    TappedHole,
+    Counterbore,
+    Countersink,
+    HexNutPocket,
+    AlignmentLip,
+    AcousticCavity,
+    WeightPocket,
+    DaughterboardBay,
+    PortCutout,
+    GasketSeat,
+    ReliefSlot,
+    CrossBore,
+}
+
+/// Right-handed rigid 3D frame locating a body's local XY construction plane in world coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pose3 {
+    pub origin: Vec3,
+    pub x_axis: Vec3,
+    pub y_axis: Vec3,
+    pub z_axis: Vec3,
+}
+
+impl Pose3 {
+    pub const IDENTITY: Self = Self {
+        origin: Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        x_axis: Vec3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        y_axis: Vec3 {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        },
+        z_axis: Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        },
+    };
+
+    pub fn is_identity(&self) -> bool {
+        *self == Self::IDENTITY
+    }
+
+    pub fn translation(x: f64, y: f64, z: f64) -> Self {
+        Self {
+            origin: Vec3 { x, y, z },
+            ..Self::IDENTITY
+        }
+    }
+
+    /// Transform a point from local body coordinates into world coordinates.
+    pub fn transform_point(&self, p: Vec3) -> Vec3 {
+        Vec3 {
+            x: self.origin.x + self.x_axis.x * p.x + self.y_axis.x * p.y + self.z_axis.x * p.z,
+            y: self.origin.y + self.x_axis.y * p.x + self.y_axis.y * p.y + self.z_axis.y * p.z,
+            z: self.origin.z + self.x_axis.z * p.x + self.y_axis.z * p.y + self.z_axis.z * p.z,
+        }
+    }
+
+    /// Transform a direction/normal vector from local body coordinates into world coordinates.
+    pub fn transform_vector(&self, v: Vec3) -> Vec3 {
+        Vec3 {
+            x: self.x_axis.x * v.x + self.y_axis.x * v.y + self.z_axis.x * v.z,
+            y: self.x_axis.y * v.x + self.y_axis.y * v.y + self.z_axis.y * v.z,
+            z: self.x_axis.z * v.x + self.y_axis.z * v.y + self.z_axis.z * v.z,
+        }
+    }
+}
+
+impl Default for Pose3 {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// One segment of an exact arc-preserving 2D closed ring.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum RingSegment {
+    Line { end: Vec2 },
+    Arc { end: Vec2, center: Vec2, ccw: bool },
+}
+
+/// Closed 2D contour preserving analytic circular arcs without polygonal approximation.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExactRing {
+    pub start: Vec2,
+    pub segments: Vec<RingSegment>,
+}
+
+impl ExactRing {
+    pub fn from_polygon(points: &[Vec2]) -> Self {
+        let Some(&start) = points.first() else {
+            return Self::default();
+        };
+        let mut segments = Vec::with_capacity(points.len());
+        for &point in points.iter().skip(1) {
+            segments.push(RingSegment::Line { end: point });
+        }
+        segments.push(RingSegment::Line { end: start });
+        Self { start, segments }
+    }
+}
+
+/// Ordered 2.5D+ CSG operation evaluated sequentially in the body's local frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+#[serde(rename_all_fields = "camelCase")]
+pub enum BodyOp {
+    Extrude {
+        id: String,
+        outer: ExactRing,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        holes: Vec<ExactRing>,
+        z_min: f64,
+        z_max: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
+    UnionPrism {
+        id: String,
+        ring: ExactRing,
+        z_min: f64,
+        z_max: f64,
+        #[serde(default, skip_serializing_if = "is_false")]
+        allow_exterior: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
+    SubtractPrism {
+        id: String,
+        ring: ExactRing,
+        z_min: f64,
+        z_max: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
+    UnionCylinder {
+        id: String,
+        at: Vec2,
+        radius: f64,
+        z_min: f64,
+        z_max: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
+    SubtractCylinder {
+        id: String,
+        at: Vec2,
+        radius: f64,
+        z_min: f64,
+        z_max: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
+    SubtractCone {
+        id: String,
+        at: Vec2,
+        r_bottom: f64,
+        r_top: f64,
+        z_min: f64,
+        z_max: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
+    StepRabbet {
+        id: String,
+        ring: ExactRing,
+        z_min: f64,
+        z_max: f64,
+        inset: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CaseBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<BodyRole>,
+    #[serde(default, skip_serializing_if = "Pose3::is_identity")]
+    pub pose: Pose3,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ops: Vec<BodyOp>,
+    #[serde(rename = "allowMultiShell", default, skip_serializing_if = "is_false")]
+    pub allow_multi_shell: bool,
+    #[serde(
+        rename = "featureSemantics",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub feature_semantics: BTreeMap<String, FeatureSemantic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<CaseFeature>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,6 +279,48 @@ pub struct CaseBody {
     pub pcb_source: Option<CasePcbSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gasket: Option<Gasket>,
+}
+
+impl CaseBody {
+    /// Typed body role, falling back to `CaseKind` for minimal test fixtures that omit `role`.
+    pub fn effective_role(&self) -> BodyRole {
+        if let Some(role) = self.role {
+            return role;
+        }
+        match self.kind {
+            CaseKind::Plate => BodyRole::Plate,
+            CaseKind::Tray => BodyRole::BottomCase,
+            CaseKind::Lid => BodyRole::TopCase,
+        }
+    }
+}
+
+impl Default for CaseBody {
+    fn default() -> Self {
+        Self {
+            role: None,
+            pose: Pose3::IDENTITY,
+            ops: Vec::new(),
+            allow_multi_shell: false,
+            feature_semantics: BTreeMap::new(),
+            features: None,
+            openings: None,
+            id: String::new(),
+            name: String::new(),
+            board_id: String::new(),
+            kind: CaseKind::Plate,
+            thickness: 0.0,
+            clearance: 0.0,
+            material_id: None,
+            z: None,
+            wall_height: None,
+            wall_thickness: None,
+            cavity_corner_radius: None,
+            mounts: None,
+            pcb_source: None,
+            gasket: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1129,6 +1129,12 @@ pub struct MechanicalAssembly {
     pub plate_contours: Vec<Contour>,
     pub case: CaseAssemblyIR,
     pub stack: Vec<MechanicalStackLayer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub part_descriptors: Vec<PartDescriptor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dfm_quick_fixes: Vec<DfmQuickFix>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pcb_mount_requirements: Vec<PcbMountRequirement>,
     pub diagnostics: Vec<Finding>,
     #[serde(default)]
     pub generation_blocked: bool,

@@ -117,6 +117,7 @@ fn authored_case_geometry_ignores_missing_material_metadata() {
         cavity_corner_radius: None,
         pcb_source: None,
         gasket: None,
+        ..CaseBody::default()
     });
     let mut engine = CoreEngine::new();
     let (scene, document) = scene(engine.open(doc));

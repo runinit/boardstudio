@@ -28,6 +28,7 @@ fn commit_case(base_revision: u64, id: &str) -> EditCommand {
                 cavity_corner_radius: None,
                 pcb_source: None,
                 gasket: None,
+                ..CaseBody::default()
             },
         },
     )
@@ -55,6 +56,7 @@ fn case_ir(assembly_revision: u64, body_revision: u64) -> CaseAssemblyIR {
                 cavity_corner_radius: None,
                 pcb_source: None,
                 gasket: None,
+                ..CaseBody::default()
             },
             contours: vec![Contour {
                 points: vec![

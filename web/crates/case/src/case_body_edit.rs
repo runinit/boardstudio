@@ -371,6 +371,7 @@ pub fn new_case_body(seed: u64, document: &ProjectDoc, board_id: &str) -> Result
         cavity_corner_radius: None,
         pcb_source: None,
         gasket: None,
+        ..CaseBody::default()
     })
 }
 
@@ -410,6 +411,7 @@ mod tests {
             cavity_corner_radius: None,
             pcb_source: None,
             gasket: None,
+            ..CaseBody::default()
         }
     }
 

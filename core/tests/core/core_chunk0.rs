@@ -87,6 +87,7 @@ fn duplicate_pad_nets_and_invalid_case_block_readiness() {
         cavity_corner_radius: None,
         pcb_source: None,
         gasket: None,
+        ..CaseBody::default()
     });
     let (bad, _) = scene(engine.open(doc.clone()));
     assert!(!bad.readiness.pcb);

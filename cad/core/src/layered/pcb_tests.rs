@@ -1018,6 +1018,7 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
                     slots: vec![],
                 }),
                 gasket: None,
+                ..CaseBody::default()
             },
             regions: vec![PreparedCaseRegion {
                 outer,
@@ -1162,6 +1163,7 @@ fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
                     slots: vec![],
                 }),
                 gasket: None,
+                ..CaseBody::default()
             },
             regions: vec![PreparedCaseRegion {
                 outer,

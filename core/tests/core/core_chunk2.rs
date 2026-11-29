@@ -74,6 +74,7 @@ fn undo_redo_increments_revision() {
             cavity_corner_radius: None,
             pcb_source: None,
             gasket: None,
+            ..CaseBody::default()
         },
     };
     scene(engine.commit_edit(edit(0, EditPhase::Commit, add())));

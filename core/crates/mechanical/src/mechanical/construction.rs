@@ -133,6 +133,13 @@ pub(super) fn construct_bodies(
             revision,
             contours: body_contours,
             body: CaseBody {
+                role: Some(match id {
+                    "plate" => BodyRole::Plate,
+                    "bottom" => BodyRole::BottomCase,
+                    "middle-frame" => BodyRole::MidLayer,
+                    _ if id.ends_with("foam") => BodyRole::Foam,
+                    _ => BodyRole::Plate,
+                }),
                 features: None,
                 openings: if (id == "bottom" && !config.integrated_plate_frame)
                     || (id == "plate" && config.integrated_plate_frame)
@@ -194,6 +201,7 @@ pub(super) fn construct_bodies(
                 cavity_corner_radius,
                 pcb_source: None,
                 gasket: None,
+                ..CaseBody::default()
             },
         });
     }

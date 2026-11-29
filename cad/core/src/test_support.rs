@@ -54,6 +54,7 @@ pub fn build_profile(input: ProfileInput) -> Result<ExactModel, String> {
             gasket: None,
             features: None,
             openings: None,
+            ..CaseBody::default()
         },
         regions: input
             .regions
@@ -122,6 +123,7 @@ pub fn plate() -> PreparedCaseIR {
             gasket: None,
             features: None,
             openings: None,
+            ..CaseBody::default()
         },
         regions: vec![PreparedCaseRegion {
             outer: rectangle(0., 0., 20., 16.),
