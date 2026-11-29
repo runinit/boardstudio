@@ -913,6 +913,7 @@ fn make_instance(
         // marked, never to instances created now. An eligible pair link promotes both
         // members to the pair's shared construction afterwards.
         construction_ownership: MechanicalConstructionOwnership::Local,
+        mechanical_disabled: false,
         mechanical_identity_reservation: None,
     }
 }

@@ -368,6 +368,7 @@ pub fn new_case_body(seed: u64, document: &ProjectDoc, board_id: &str) -> Result
         wall_height: Some(14.0),
         wall_thickness: Some(2.0),
         mounts: Some(vec![]),
+        cavity_corner_radius: None,
         pcb_source: None,
         gasket: None,
     })
@@ -406,6 +407,7 @@ mod tests {
             wall_height: None,
             wall_thickness: None,
             mounts: None,
+            cavity_corner_radius: None,
             pcb_source: None,
             gasket: None,
         }

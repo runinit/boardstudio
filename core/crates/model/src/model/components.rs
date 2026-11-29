@@ -633,7 +633,7 @@ pub struct PartOutline {
     #[serde(skip_serializing_if = "is_false")]
     pub allow_body_overhang: bool,
 }
-fn is_false(value: &bool) -> bool {
+pub(super) fn is_false(value: &bool) -> bool {
     !value
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -1262,6 +1262,15 @@ impl PartDefinition {
 }
 
 impl Part {
+    /// Whether this part may seed a generated outline envelope.
+    pub fn contributes_to_outline(&self, definition: &PartDefinition) -> bool {
+        definition.kind != PartKind::Utility
+            && !self
+                .outline
+                .as_ref()
+                .is_some_and(|outline| outline.excluded)
+    }
+
     /// The effective generator parameter for this part: its own override wins,
     /// else the definition's default. See [`PartDefinition::generator_parameter`].
     pub fn generator_parameter<'a>(

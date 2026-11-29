@@ -29,6 +29,7 @@ fn instance(id: &str, board_id: &str) -> PhysicalBoardInstance {
         controller_part_id: None,
         mechanical: Some(configuration(board_id)),
         construction_ownership: MechanicalConstructionOwnership::Pair,
+        mechanical_disabled: false,
         mechanical_identity_reservation: None,
     }
 }

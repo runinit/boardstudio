@@ -22,6 +22,8 @@ pub struct CaseBody {
     pub wall_height: Option<f64>,
     #[serde(rename = "wallThickness", skip_serializing_if = "Option::is_none")]
     pub wall_thickness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cavity_corner_radius: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mounts: Option<Vec<Mount>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,4 +188,29 @@ pub struct CaseOpening {
     pub points: Vec<Vec2>,
     pub z: f64,
     pub height: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, to_value};
+
+    #[test]
+    fn legacy_case_body_preserves_pcb_source_and_omits_unset_cavity_radius() {
+        let legacy = json!({
+            "id": "tray", "name": "Tray", "boardId": "main", "kind": "tray",
+            "thickness": 3.0, "clearance": 0.4,
+            "pcb_source": {"contours": [], "slots": []}
+        });
+        let mut body: CaseBody = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(body.cavity_corner_radius, None);
+        assert!(body.pcb_source.is_some());
+        assert_eq!(to_value(&body).unwrap(), legacy);
+
+        body.cavity_corner_radius = Some(1.5);
+        let encoded = to_value(&body).unwrap();
+        assert_eq!(encoded["cavity_corner_radius"], 1.5);
+        assert_eq!(encoded["pcb_source"], legacy["pcb_source"]);
+        assert_eq!(serde_json::from_value::<CaseBody>(encoded).unwrap(), body);
+    }
 }

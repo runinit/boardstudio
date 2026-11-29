@@ -1008,6 +1008,7 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
                     boss_diameter: None,
                     height: None,
                 }]),
+                cavity_corner_radius: None,
                 pcb_source: Some(CasePcbSource {
                     contours: vec![CasePcbSourceContour {
                         id: "outer".into(),
@@ -1151,6 +1152,7 @@ fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
                     boss_diameter: None,
                     height: None,
                 }]),
+                cavity_corner_radius: None,
                 pcb_source: Some(CasePcbSource {
                     contours: vec![CasePcbSourceContour {
                         id: "outer".into(),

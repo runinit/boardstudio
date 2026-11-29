@@ -31,11 +31,10 @@ use boardstudio_core_mechanical::electrical::{
 };
 use boardstudio_model::model::{
     ArchiveReply, Board, BoardReference, CaseAssemblyIR, CaseIR, CompiledFootprint,
-    HardwareTopology, KeycapSpec, Material, MechanicalAssembly, MechanicalBuiltinProfile,
-    MechanicalConfiguration, MechanicalExtraction, MechanicalPartProfile, MechanicalPurposeMapping,
-    MechanicalSwitchFamily, Operation, OutlineExportFormat, OutlineFeature, OutlineSettings,
-    PcbModel, PcbPreview, PrepareExportRequest, PreparedCaseAssemblyIR, PreparedCaseIR, ProjectDoc,
-    Severity,
+    HardwareTopology, KeycapSpec, Material, MechanicalAssembly, MechanicalConfiguration,
+    MechanicalExtraction, MechanicalPartProfile, MechanicalPurposeMapping, MechanicalSwitchFamily,
+    Operation, OutlineExportFormat, OutlineFeature, OutlineSettings, PcbModel, PcbPreview,
+    PrepareExportRequest, PreparedCaseAssemblyIR, PreparedCaseIR, ProjectDoc, Severity,
 };
 
 use crate::platform::{
@@ -696,12 +695,7 @@ impl Runtime {
         family: MechanicalSwitchFamily,
         plate_to_pcb: f64,
     ) -> Result<MechanicalPartProfile, String> {
-        let source = match family {
-            MechanicalSwitchFamily::Mx => MechanicalBuiltinProfile::MxSwitch,
-            MechanicalSwitchFamily::ChocV1 => MechanicalBuiltinProfile::ChocV1Switch,
-            MechanicalSwitchFamily::ChocV2 => MechanicalBuiltinProfile::ChocV2Switch,
-        };
-        CoreEngine::mechanical_profile(definition_id, source, plate_to_pcb)
+        CoreEngine::mechanical_profile(definition_id, family.builtin_profile(), plate_to_pcb)
     }
 
     /// Import a source-owned KiCad footprint through the existing artifact worker.

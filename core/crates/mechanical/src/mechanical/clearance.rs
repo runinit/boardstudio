@@ -423,6 +423,7 @@ mod tests {
 
     fn flipped_instance(mechanical: Option<MechanicalConfiguration>) -> PhysicalBoardInstance {
         PhysicalBoardInstance {
+            mechanical_disabled: false,
             mechanical_identity_reservation: None,
             id: "right".into(),
             name: "Right".into(),

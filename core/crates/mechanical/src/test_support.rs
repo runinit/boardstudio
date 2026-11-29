@@ -220,6 +220,7 @@ pub(crate) fn instance(
         controller_part_id: None,
         mechanical,
         construction_ownership: ownership,
+        mechanical_disabled: false,
         mechanical_identity_reservation: None,
     }
 }

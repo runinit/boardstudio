@@ -2,8 +2,8 @@
 
 use super::{
     MechanicalResolver, assigned_family, builtin_profile, effective_family, inferred_switch_family,
-    is_legacy_mx_stabilizer, is_switch_position, normalized_processes, profile_source_for_family,
-    subtract_foam_exclusions, switch_mounting_datum,
+    is_legacy_mx_stabilizer, is_switch_position, normalized_processes, subtract_foam_exclusions,
+    switch_mounting_datum,
 };
 use crate::model::*;
 
@@ -65,7 +65,7 @@ pub(super) fn resolve_profiles(
             .any(|profile| profile.definition_id == part.definition_id)
             && let Ok(mut profile) = builtin_profile(
                 part.definition_id.clone(),
-                profile_source_for_family(family),
+                family.builtin_profile(),
                 switch_mounting_datum(family) - effective_config.plate_thickness,
             )
         {

@@ -71,6 +71,7 @@ fn undo_redo_increments_revision() {
             wall_height: None,
             wall_thickness: None,
             mounts: None,
+            cavity_corner_radius: None,
             pcb_source: None,
             gasket: None,
         },

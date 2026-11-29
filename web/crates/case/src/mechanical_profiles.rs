@@ -35,10 +35,14 @@ impl PartialEq for MechanicalProfileExtractionPort {
     }
 }
 
-const FAMILIES: [(MechanicalSwitchFamily, &str); 3] = [
+const FAMILIES: [(MechanicalSwitchFamily, &str); 4] = [
     (MechanicalSwitchFamily::Mx, "MX"),
     (MechanicalSwitchFamily::ChocV1, "Choc v1"),
     (MechanicalSwitchFamily::ChocV2, "Choc v2"),
+    (
+        MechanicalSwitchFamily::GateronLowProfile,
+        "Gateron low profile",
+    ),
 ];
 fn constraint_version(version: &str) -> &str {
     if version.is_empty() {

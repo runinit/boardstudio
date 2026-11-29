@@ -24,11 +24,10 @@ pub enum ProfileDefinitionSource {
 pub fn standard_profile_source_and_gap(
     family: MechanicalSwitchFamily,
 ) -> (MechanicalBuiltinProfile, f64) {
-    match family {
-        MechanicalSwitchFamily::Mx => (MechanicalBuiltinProfile::MxSwitch, 3.5),
-        MechanicalSwitchFamily::ChocV1 => (MechanicalBuiltinProfile::ChocV1Switch, 2.2),
-        MechanicalSwitchFamily::ChocV2 => (MechanicalBuiltinProfile::ChocV2Switch, 3.5),
-    }
+    (
+        family.builtin_profile(),
+        mounting_datum(family) - default_plate_thickness(family),
+    )
 }
 
 /// Keep the selector and the reusable built-in action's eligibility separate:
@@ -346,7 +345,8 @@ pub(crate) mod ui {
                         label: "Switch fit family", value: profile.switch_family, disabled_reason: read_only.clone(),
                         placeholder: "Select a standard family",
                         options: [(MechanicalSwitchFamily::Mx, "MX"), (MechanicalSwitchFamily::ChocV1, "Choc v1"),
-                            (MechanicalSwitchFamily::ChocV2, "Choc v2")].map(|(family, label)| (Some(family), label.to_owned())).to_vec(),
+                            (MechanicalSwitchFamily::ChocV2, "Choc v2"),
+                            (MechanicalSwitchFamily::GateronLowProfile, "Gateron low profile")].map(|(family, label)| (Some(family), label.to_owned())).to_vec(),
                         on_commit: move |family| if let Some(family) = family { load.call(GeometryRequest::Standard(family)); },
                     }
                 }

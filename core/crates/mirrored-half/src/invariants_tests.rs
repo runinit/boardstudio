@@ -125,6 +125,7 @@ fn reversible_split_shares_its_board_without_projecting_extra_parts() {
             controller_part_id: None,
             mechanical: None,
             construction_ownership: Default::default(),
+            mechanical_disabled: false,
             mechanical_identity_reservation: None,
         }],
         ..Default::default()
@@ -202,6 +203,7 @@ fn two_board_fixture() -> ProjectDoc {
             controller_part_id: None,
             mechanical: None,
             construction_ownership: Default::default(),
+            mechanical_disabled: false,
             mechanical_identity_reservation: None,
         }],
         ..Default::default()

@@ -30,11 +30,7 @@ pub(super) fn try_apply(
                 configuration.plate_thickness
             };
             let plate_to_pcb = crate::mechanical::mounting_datum(*family) - plate_thickness;
-            let source = match family {
-                MechanicalSwitchFamily::Mx => MechanicalBuiltinProfile::MxSwitch,
-                MechanicalSwitchFamily::ChocV1 => MechanicalBuiltinProfile::ChocV1Switch,
-                MechanicalSwitchFamily::ChocV2 => MechanicalBuiltinProfile::ChocV2Switch,
-            };
+            let source = family.builtin_profile();
             let mut profile =
                 crate::mechanical::builtin_profile(definition_id.clone(), source, plate_to_pcb)?;
             if profile.definition_id != *definition_id {

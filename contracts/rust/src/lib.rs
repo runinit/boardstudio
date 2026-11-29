@@ -6,10 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod case;
 mod collision;
+mod export;
 mod polygon;
 pub mod qualification;
 mod support_owner;
 
+pub use export::{ExportMeshOptions, ExportMeshQuality, StlVerificationReport};
 pub use polygon::{path_contains, path_signed_area, polygon_contains, polygon_signed_area};
 
 pub use collision::{

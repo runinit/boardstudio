@@ -219,6 +219,7 @@ fn case_readiness_uses_its_board() {
         wall_height: None,
         wall_thickness: None,
         mounts: None,
+        cavity_corner_radius: None,
         pcb_source: None,
         gasket: None,
     });
@@ -299,6 +300,7 @@ fn case_mounts_walls_and_gasket_are_validated() {
             boss_diameter: Some(2.0),
             height: None,
         }]),
+        cavity_corner_radius: None,
         pcb_source: None,
         gasket: Some(Gasket {
             inset: 1.0,

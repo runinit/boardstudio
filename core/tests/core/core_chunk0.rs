@@ -84,6 +84,7 @@ fn duplicate_pad_nets_and_invalid_case_block_readiness() {
         wall_height: Some(5.0),
         wall_thickness: Some(2.0),
         mounts: None,
+        cavity_corner_radius: None,
         pcb_source: None,
         gasket: None,
     });

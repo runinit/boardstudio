@@ -191,6 +191,7 @@ fn mirror_instance(id: &str, mounts: Vec<Mount>) -> PhysicalBoardInstance {
         controller_part_id: None,
         mechanical: Some(mechanical),
         construction_ownership: MechanicalConstructionOwnership::Local,
+        mechanical_disabled: false,
         mechanical_identity_reservation: None,
     }
 }

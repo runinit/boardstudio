@@ -389,10 +389,9 @@ pub(super) fn envelope(
         .iter()
         .filter(|p| {
             members.contains(&p.id)
-                && !p.outline.as_ref().is_some_and(|o| o.excluded)
                 && defs
                     .get(&p.definition_id)
-                    .is_some_and(|definition| definition.kind != PartKind::Utility)
+                    .is_some_and(|definition| p.contributes_to_outline(definition))
         })
         .collect();
     let boards: BTreeSet<_> = doc

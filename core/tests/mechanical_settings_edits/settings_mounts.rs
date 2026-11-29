@@ -376,6 +376,7 @@ fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
             method: PlateMethod::Printed,
             material: "ABS".into(),
             thickness: 1.5,
+            profile: None,
             constraints_version: "2026-09-24".into(),
         },
         MechanicalPartProcess {
@@ -383,6 +384,7 @@ fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
             method: PlateMethod::Printed,
             material: "PLA".into(),
             thickness: 3.0,
+            profile: None,
             constraints_version: "2026-09-24".into(),
         },
     ]);
@@ -473,6 +475,7 @@ fn plate_process_thickness_matches_the_dimension_route_and_foam_default() {
             method: PlateMethod::Printed,
             material: "PLA".into(),
             thickness: 1.5,
+            profile: None,
             constraints_version: "2026-09-24".into(),
         }]);
     }

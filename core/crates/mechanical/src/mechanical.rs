@@ -32,17 +32,10 @@ pub(super) use crate::geometry2d::{
     FloatPath, FloatShapes, convex_hull as convex_envelope, points_bounds, same_ring,
 };
 
-fn profile_source_for_family(family: MechanicalSwitchFamily) -> MechanicalBuiltinProfile {
-    match family {
-        MechanicalSwitchFamily::Mx => MechanicalBuiltinProfile::MxSwitch,
-        MechanicalSwitchFamily::ChocV1 => MechanicalBuiltinProfile::ChocV1Switch,
-        MechanicalSwitchFamily::ChocV2 => MechanicalBuiltinProfile::ChocV2Switch,
-    }
-}
-
 fn switch_mounting_datum(family: MechanicalSwitchFamily) -> f64 {
     match family {
         MechanicalSwitchFamily::ChocV1 => 3.5,
+        MechanicalSwitchFamily::GateronLowProfile => 4.0,
         MechanicalSwitchFamily::Mx | MechanicalSwitchFamily::ChocV2 => 5.0,
     }
 }
@@ -149,6 +142,7 @@ pub fn default_layer_process(
         material: default_material(part_id, &method).into(),
         method,
         thickness,
+        profile: None,
         constraints_version: "2026-09-24".into(),
     }
 }
@@ -160,10 +154,10 @@ pub fn mounting_datum(family: MechanicalSwitchFamily) -> f64 {
 
 /// The default plate thickness for a switch family.
 pub fn default_plate_thickness(family: MechanicalSwitchFamily) -> f64 {
-    if family == MechanicalSwitchFamily::ChocV1 {
-        1.3
-    } else {
-        1.5
+    match family {
+        MechanicalSwitchFamily::ChocV1 => 1.3,
+        MechanicalSwitchFamily::GateronLowProfile => 1.2,
+        MechanicalSwitchFamily::Mx | MechanicalSwitchFamily::ChocV2 => 1.5,
     }
 }
 
@@ -317,6 +311,7 @@ pub(crate) fn plate_case_ir(
             wall_height: None,
             wall_thickness: None,
             mounts: None,
+            cavity_corner_radius: None,
             pcb_source: None,
             gasket: None,
         },
@@ -947,7 +942,7 @@ pub fn expanded_outline(
     Ok(expanded)
 }
 
-/// Reviewed library fit geometry with a manufacturer-sourced switch datum.
+/// Bundled fit geometry with documented switch dimensions.
 pub fn builtin_profile(
     definition_id: String,
     source: MechanicalBuiltinProfile,
@@ -978,6 +973,12 @@ pub fn builtin_profile(
             None,
             Some(MechanicalSwitchFamily::ChocV2),
             Some((14.0, 1.5, Vec2 { x: 1.4, y: 1.6 })),
+        ),
+        MechanicalBuiltinProfile::GateronLowProfileSwitch => (
+            "Gateron KS-27 / KS-33",
+            None,
+            Some(MechanicalSwitchFamily::GateronLowProfile),
+            Some((14.0, 1.2, Vec2 { x: 1.2, y: 1.2 })),
         ),
         MechanicalBuiltinProfile::MxStab2u => (
             "STAB_MX_2u",
@@ -1055,6 +1056,9 @@ pub fn builtin_profile(
         }
         Some(MechanicalSwitchFamily::ChocV2) => {
             "Kailh PG1353 drawing CPG135301D03: https://www.kailhswitch.com/Content/upload/pdf/202015927/PG135301D03.pdf; 5.0 mm mounting datum; 1.5 mm nominal plate"
+        }
+        Some(MechanicalSwitchFamily::GateronLowProfile) => {
+            "BoardStudio KS-27 / KS-33 fit baseline: 4.0 mm mounting datum, 1.2 mm nominal plate"
         }
         None => "",
     };

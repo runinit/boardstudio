@@ -77,6 +77,7 @@ mod tests {
                     mechanical: None,
                     construction_ownership:
                         boardstudio_model::model::MechanicalConstructionOwnership::Local,
+                    mechanical_disabled: false,
                     mechanical_identity_reservation: None,
                 })
                 .collect(),

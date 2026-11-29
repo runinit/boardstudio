@@ -385,6 +385,7 @@ pub fn prepare_captured_case(
                 wall_height: None,
                 wall_thickness: None,
                 mounts: None,
+                cavity_corner_radius: None,
                 pcb_source: None,
                 gasket: None,
                 openings: None,

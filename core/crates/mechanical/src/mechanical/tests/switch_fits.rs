@@ -271,7 +271,7 @@ fn unknown_switch_requires_a_fit_choice_before_plate_generation() {
     let family = MechanicalSwitchFamily::ChocV1;
     let mut profile = builtin_profile(
         "imported".into(),
-        profile_source_for_family(family),
+        family.builtin_profile(),
         switch_mounting_datum(family) - 1.3,
     )
     .unwrap();
@@ -404,7 +404,7 @@ fn assigned_and_inferred_families_decide_compatibility_before_resolution() {
     let assigned = |definition_id: &str, family: MechanicalSwitchFamily| {
         let mut profile = builtin_profile(
             definition_id.into(),
-            profile_source_for_family(family),
+            family.builtin_profile(),
             switch_mounting_datum(family) - 1.5,
         )
         .unwrap();
@@ -499,6 +499,10 @@ fn builtin_profiles_have_library_cutouts() {
         (
             MechanicalBuiltinProfile::ChocV2Switch,
             MechanicalSwitchFamily::ChocV2,
+        ),
+        (
+            MechanicalBuiltinProfile::GateronLowProfileSwitch,
+            MechanicalSwitchFamily::GateronLowProfile,
         ),
     ] {
         let profile = builtin_profile("switch".into(), source, 2.0).unwrap();

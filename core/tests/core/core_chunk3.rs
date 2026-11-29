@@ -114,6 +114,7 @@ fn authored_case_geometry_ignores_missing_material_metadata() {
         wall_height: Some(14.0),
         wall_thickness: Some(2.0),
         mounts: Some(vec![]),
+        cavity_corner_radius: None,
         pcb_source: None,
         gasket: None,
     });

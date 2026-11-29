@@ -58,6 +58,7 @@ fn feature_instance(
         controller_part_id: None,
         mechanical: Some(configuration),
         construction_ownership: MechanicalConstructionOwnership::Local,
+        mechanical_disabled: false,
         mechanical_identity_reservation: None,
     }
 }

@@ -6,17 +6,18 @@ use boardstudio_contracts::polygon_contains;
 mod edits;
 pub(crate) use edits::apply_edit;
 
-fn mount_for_family(family: MechanicalSwitchFamily) -> KeycapMount {
+fn mount_for_family(family: MechanicalSwitchFamily) -> Option<KeycapMount> {
     match family {
-        MechanicalSwitchFamily::ChocV1 => KeycapMount::ChocV1,
-        MechanicalSwitchFamily::ChocV2 => KeycapMount::ChocV2,
-        MechanicalSwitchFamily::Mx => KeycapMount::Mx,
+        MechanicalSwitchFamily::ChocV1 => Some(KeycapMount::ChocV1),
+        MechanicalSwitchFamily::ChocV2 => Some(KeycapMount::ChocV2),
+        MechanicalSwitchFamily::Mx => Some(KeycapMount::Mx),
+        MechanicalSwitchFamily::GateronLowProfile => None,
     }
 }
 
 fn catalog_mount(part: &Part, definition: &PartDefinition) -> Option<KeycapMount> {
     crate::mechanical::generator_switch_family(definition, part.generator_parameters.as_ref())
-        .map(mount_for_family)
+        .and_then(mount_for_family)
 }
 
 fn finding(id: String, message: String, targets: Vec<String>, severity: Severity) -> Finding {
@@ -186,9 +187,10 @@ pub(crate) fn project(
                     .and_then(|config| config.profiles.iter().find(|p| p.definition_id == def.id))
                     .and_then(|p| p.switch_family)
             });
-        let inferred = family
-            .map(mount_for_family)
-            .or_else(|| catalog_mount(part, def));
+        let inferred = match family {
+            Some(family) => mount_for_family(family),
+            None => catalog_mount(part, def),
+        };
         if def.kind != PartKind::Switch && inferred.is_none() {
             result.findings.push(finding(
                 format!("keycaps/{}/unsupported-input", part.id),

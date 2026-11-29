@@ -89,6 +89,7 @@ fn instance(id: &str, flipped: bool, mounts: Vec<Mount>) -> PhysicalBoardInstanc
         controller_part_id: None,
         mechanical: Some(mechanical),
         construction_ownership: MechanicalConstructionOwnership::Local,
+        mechanical_disabled: false,
         mechanical_identity_reservation: None,
     }
 }

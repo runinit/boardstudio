@@ -88,6 +88,7 @@ pub fn default_configuration(
         middle_frame: Some(false),
         gasket_travel: None,
         openings: None,
+        disabled_auto_ports: Vec::new(),
         opening_allowance: None,
         stabilizers: None,
         part_processes: Some(part_processes),

@@ -1,3 +1,4 @@
+use super::components::is_false;
 use super::*;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -37,6 +38,8 @@ pub struct ProjectDoc {
     pub hardware: Option<HardwareConfiguration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mechanical: Option<MechanicalConfiguration>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mechanical_disabled: bool,
     #[serde(
         rename = "boardReferences",
         default,
@@ -93,6 +96,7 @@ impl Clone for ProjectDoc {
             keycaps: self.keycaps.clone(),
             hardware: self.hardware.clone(),
             mechanical: self.mechanical.clone(),
+            mechanical_disabled: self.mechanical_disabled,
             board_references: self.board_references.clone(),
             assemblies: self.assemblies.clone(),
             format: self.format.clone(),
@@ -138,6 +142,7 @@ impl ProjectDoc {
             keycaps: None,
             hardware: None,
             mechanical: None,
+            mechanical_disabled: false,
             board_references: vec![],
             assemblies: vec![],
             format: "boardstudio/v2".into(),
@@ -205,6 +210,8 @@ pub struct PhysicalBoardInstance {
     pub flipped: bool,
     pub controller_part_id: Option<String>,
     pub mechanical: Option<MechanicalConfiguration>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mechanical_disabled: bool,
     /// Who owns this instance's construction values. Replaces the old
     /// `constructionLinked` flag, whose value never affected the effective overlay.
     #[serde(default)]

@@ -45,6 +45,7 @@ pub(super) fn instance(
         controller_part_id: Some(format!("{id}-controller")),
         mechanical: Some(mechanical(doc, 4.2)),
         construction_ownership: MechanicalConstructionOwnership::Local,
+        mechanical_disabled: false,
         mechanical_identity_reservation: None,
     }
 }

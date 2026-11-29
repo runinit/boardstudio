@@ -29,7 +29,7 @@ Architectural plan and implementation constraints for three connected capabiliti
 ## Architecture & Domain Rules
 
 ### 1. Three-State Mechanical Lifecycle (`Auto`, `Authored`, `Disabled`)
-- Add `#[serde(default, skip_serializing_if = "is_false")] pub mechanical_disabled: bool` to both `Board` (`core/crates/model/src/model/components.rs`) and `PhysicalBoardInstance` (`core/crates/model/src/model/document.rs`).
+- Add `#[serde(default, skip_serializing_if = "is_false")] pub mechanical_disabled: bool` alongside the existing `mechanical` field on both `ProjectDoc` and `PhysicalBoardInstance` (`core/crates/model/src/model/document.rs`).
 - **Auto (`mechanical == None && !mechanical_disabled`):** Whenever `case_outline_available` is true (`current_outline_ready` OR board has `>= 1` non-utility part), `effective_inputs()` and `effective_document()` synthesize a valid default `MechanicalConfiguration` (for both `MechanicalTarget::Board` and `MechanicalTarget::Instance`).
 - **Authored (`mechanical == Some(cfg)`):** Persisted configuration; any `MechanicalEdit` on an `Auto` target seeds from the synthesized config in that atomic Undo step.
 - **Disabled (`mechanical == None && mechanical_disabled == true`):** Set by disabling/removing the mechanical stack so legacy manual `case_bodies` remain supported without re-synthesizing.

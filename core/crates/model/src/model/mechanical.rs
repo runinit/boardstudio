@@ -993,6 +993,8 @@ pub struct MechanicalConfiguration {
     pub gasket_travel: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openings: Option<Vec<MechanicalOpening>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_auto_ports: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening_allowance: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1059,6 +1061,7 @@ impl Clone for MechanicalConfiguration {
             middle_frame: self.middle_frame,
             gasket_travel: self.gasket_travel,
             openings: self.openings.clone(),
+            disabled_auto_ports: self.disabled_auto_ports.clone(),
             opening_allowance: self.opening_allowance,
             stabilizers: self.stabilizers.clone(),
             part_processes: self.part_processes.clone(),
@@ -1145,6 +1148,7 @@ pub enum MechanicalBuiltinProfile {
     MxSwitch,
     ChocV1Switch,
     ChocV2Switch,
+    GateronLowProfileSwitch,
     MxStab2u,
     MxStab625u,
 }
@@ -1155,6 +1159,65 @@ pub enum MechanicalSwitchFamily {
     Mx,
     ChocV1,
     ChocV2,
+    GateronLowProfile,
+}
+
+impl MechanicalSwitchFamily {
+    pub fn builtin_profile(self) -> MechanicalBuiltinProfile {
+        match self {
+            Self::Mx => MechanicalBuiltinProfile::MxSwitch,
+            Self::ChocV1 => MechanicalBuiltinProfile::ChocV1Switch,
+            Self::ChocV2 => MechanicalBuiltinProfile::ChocV2Switch,
+            Self::GateronLowProfile => MechanicalBuiltinProfile::GateronLowProfileSwitch,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManufacturingProcessProfile {
+    Jlc3dpFdm,
+    Jlc3dpSla,
+    Jlc3dpMjfSls,
+    JlcCncMetal,
+    JlcCncPlastic,
+    JlcPcbFr4,
+}
+
+impl ManufacturingProcessProfile {
+    /// Resolves known material names and process names without guessing a profile
+    /// for unsupported method/material combinations.
+    pub fn from_material(method: &PlateMethod, material: &str) -> Option<Self> {
+        let material = material.trim().to_ascii_lowercase();
+        match (method, material.as_str()) {
+            (PlateMethod::Printed, "fdm" | "pla" | "abs" | "petg" | "asa" | "tpu") => {
+                Some(Self::Jlc3dpFdm)
+            }
+            (PlateMethod::Printed, "sla" | "resin" | "sla resin") => Some(Self::Jlc3dpSla),
+            (PlateMethod::Printed, "mjf" | "sls" | "nylon" | "pa12" | "pa11") => {
+                Some(Self::Jlc3dpMjfSls)
+            }
+            (
+                PlateMethod::Cnc,
+                "aluminium" | "aluminum" | "steel" | "stainless steel" | "brass" | "copper"
+                | "titanium",
+            ) => Some(Self::JlcCncMetal),
+            (
+                PlateMethod::Cnc,
+                "acrylic" | "pmma" | "abs" | "pom" | "delrin" | "nylon" | "pc" | "peek",
+            ) => Some(Self::JlcCncPlastic),
+            (PlateMethod::PcbFr4, "fr-4" | "fr4") => Some(Self::JlcPcbFr4),
+            _ => None,
+        }
+    }
+
+    pub fn method(self) -> PlateMethod {
+        match self {
+            Self::Jlc3dpFdm | Self::Jlc3dpSla | Self::Jlc3dpMjfSls => PlateMethod::Printed,
+            Self::JlcCncMetal | Self::JlcCncPlastic => PlateMethod::Cnc,
+            Self::JlcPcbFr4 => PlateMethod::PcbFr4,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1169,6 +1232,8 @@ pub struct MechanicalPartProcess {
     pub thickness: f64,
     #[serde(default)]
     pub constraints_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ManufacturingProcessProfile>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
