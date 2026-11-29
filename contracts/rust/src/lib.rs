@@ -193,13 +193,13 @@ pub struct KeycapSpec {
 /// Exact consecutive duplicates and one repeated closing point are ignored in
 /// the local predicate input. The caller's points are never changed. Predicate
 /// signs are exact for the represented f64 coordinates; no grid or tolerance
-/// is applied. `false` means no self-intersection was found; callers remain
-/// responsible for finite-coordinate, vertex-count, area, and height checks.
+/// is applied. Non-finite points fail closed as `true`. Callers remain
+/// responsible for vertex-count, area, and height checks.
 pub fn support_polygon_has_self_intersection(points: &[[f64; 2]]) -> bool {
     let mut ring = Vec::with_capacity(points.len());
     for point in points {
         if !point[0].is_finite() || !point[1].is_finite() {
-            return false;
+            return true;
         }
         if ring
             .last()
@@ -336,6 +336,13 @@ pub fn support_polygon_outside_area_below_owner_cutoff(
 #[cfg(test)]
 mod support_polygon_tests {
     use super::support_polygon_has_self_intersection as self_intersects;
+
+    #[test]
+    fn non_finite_support_points_fail_closed() {
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(self_intersects(&[[0., 0.], [2., 0.], [0., invalid]]));
+        }
+    }
 
     #[test]
     fn detects_crossings_touches_and_nonadjacent_overlap() {

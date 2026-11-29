@@ -34,6 +34,11 @@ impl Ring {
         self.pline.add(x, y, bulge);
         self.sources.push(None);
     }
+    pub(super) fn add_sourced(&mut self, vertex: PlineVertex<f64>, source: Source) {
+        self.pline.add_vertex(vertex);
+        self.sources.push(Some(source));
+    }
+
     pub(super) fn invert_direction_mut(&mut self) {
         self.pline.invert_direction_mut();
         self.sources.reverse();
@@ -42,7 +47,7 @@ impl Ring {
         }
     }
 }
-const POSITION_EPS: f64 = 1e-10;
+pub(super) const POSITION_EPS: f64 = 1e-10;
 /// AABB separation that proves Cavalier disjointness despite `f64` rounding and the
 /// `POSITION_EPS` vertex budget. Pairs closer than this fall through to exact checks.
 pub(super) const AABB_DISJOINT_EPS: f64 = POSITION_EPS * 100.0;
@@ -63,71 +68,149 @@ fn same_vertices(a: &Polyline<f64>, b: &Polyline<f64>) -> bool {
             .zip(b.iter_vertexes())
             .all(|(a, b)| a.x == b.x && a.y == b.y && a.bulge == b.bulge)
 }
-fn canonical_line_junctions(ring: &mut Ring) -> Result<(), String> {
+fn compare_xy(a: [f64; 2], b: [f64; 2]) -> std::cmp::Ordering {
+    a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1]))
+}
+fn ordered_line(a: [f64; 2], b: [f64; 2]) -> [[f64; 2]; 2] {
+    if compare_xy(a, b).is_gt() {
+        [b, a]
+    } else {
+        [a, b]
+    }
+}
+fn sub(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+fn along(a: [f64; 2], u: [f64; 2], t: f64) -> [f64; 2] {
+    [a[0] + t * u[0], a[1] + t * u[1]]
+}
+fn closest(old: [f64; 2], a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    let distance = |p| {
+        let d = sub(p, old);
+        dot(d, d)
+    };
+    if distance(a) <= distance(b) { a } else { b }
+}
+fn line_intersection(first: [[f64; 2]; 2], second: [[f64; 2]; 2]) -> Option<[f64; 2]> {
+    let ([a, b], [c, d]) = if compare_xy(first[0], second[0])
+        .then(compare_xy(first[1], second[1]))
+        .is_gt()
+    {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    let u = sub(b, a);
+    let v = sub(d, c);
+    let determinant = cross(u, v);
+    // For almost-parallel carriers Cramer's division can magnify cancellation.
+    if determinant.abs() <= 8. * f64::EPSILON * u[0].hypot(u[1]) * v[0].hypot(v[1]) {
+        return None;
+    }
+    if let Some(shared) = [a, b].into_iter().find(|p| *p == c || *p == d) {
+        return Some(shared);
+    }
+    let mut point = along(a, u, cross(sub(c, a), v) / determinant);
+    for coordinate in 0..2 {
+        if u[coordinate] == 0. {
+            point[coordinate] = a[coordinate];
+        } else if v[coordinate] == 0. {
+            point[coordinate] = c[coordinate];
+        }
+    }
+    Some(point)
+}
+fn line_circle(line: [[f64; 2]; 2], circle: &CircleSource, old: [f64; 2]) -> Option<[f64; 2]> {
+    let [a, b] = line;
+    let d = sub(b, a);
+    let length = d[0].hypot(d[1]);
+    if length == 0. {
+        return None;
+    }
+    let u = d.map(|value| value / length);
+    let offset = sub(circle.center, a);
+    let distance = cross(u, offset).abs();
+    let half = chord_half_length(circle.radius, distance)?;
+    let t = dot(offset, u);
+    let point = closest(old, along(a, u, t - half), along(a, u, t + half));
+    // Preserve an authored corner when the solved root is the endpoint to roundoff.
+    let budget = 8.
+        * f64::EPSILON
+        * length
+            .max(circle.radius)
+            .max(old[0].abs())
+            .max(old[1].abs());
+    Some(
+        [a, b]
+            .into_iter()
+            .find(|&end| {
+                let radial = sub(end, circle.center);
+                let delta = sub(point, end);
+                delta[0].hypot(delta[1]) <= budget
+                    && (radial[0].hypot(radial[1]) - circle.radius).abs() <= budget
+            })
+            .unwrap_or(point),
+    )
+}
+fn chord_half_length(radius: f64, distance: f64) -> Option<f64> {
+    (distance <= radius + 8. * f64::EPSILON * radius)
+        .then(|| ((radius - distance).max(0.) * (radius + distance)).sqrt())
+}
+fn circle_intersection(a: &CircleSource, b: &CircleSource, old: [f64; 2]) -> Option<[f64; 2]> {
+    let (a, b) = if compare_xy(a.center, b.center).is_gt() {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let d = sub(b.center, a.center);
+    let distance = d[0].hypot(d[1]);
+    if distance == 0. {
+        return None;
+    }
+    let u = d.map(|value| value / distance);
+    let t = 0.5 * (distance + (a.radius - b.radius) * (a.radius + b.radius) / distance);
+    let half = chord_half_length(a.radius, t.abs())?;
+    let midpoint = along(a.center, u, t);
+    let normal = [-u[1], u[0]];
+    Some(closest(
+        old,
+        along(midpoint, normal, -half),
+        along(midpoint, normal, half),
+    ))
+}
+fn canonical_junctions(ring: &mut Ring) -> Result<(), String> {
     for i in 0..ring.vertex_count() {
         let previous = (i + ring.vertex_count() - 1) % ring.vertex_count();
-        if let (Some(Source::Line(a, b)), Some(Source::Line(c, d))) =
-            (&ring.sources[previous], &ring.sources[i])
-        {
-            // Canonical endpoint/source order makes the same two authored lines evaluate identically.
-            let order = |a: [f64; 2], b: [f64; 2]| {
-                if a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).is_lt() {
-                    (a, b)
-                } else {
-                    (b, a)
-                }
-            };
-            let (a, b) = order(*a, *b);
-            let (c, d) = order(*c, *d);
-            let (a, b, c, d) = if a[0]
-                .total_cmp(&c[0])
-                .then(a[1].total_cmp(&c[1]))
-                .then(b[0].total_cmp(&d[0]))
-                .then(b[1].total_cmp(&d[1]))
-                .is_lt()
-            {
-                (a, b, c, d)
-            } else {
-                (c, d, a, b)
-            };
-            let u = [b[0] - a[0], b[1] - a[1]];
-            let v = [d[0] - c[0], d[1] - c[1]];
-            let determinant = u[0] * v[1] - u[1] * v[0];
-            // Collinear segments may share an endpoint away from the Boolean junction.
-            if determinant == 0. {
-                continue;
+        let vertex = ring.at(i);
+        let old = [vertex.x, vertex.y];
+        let point = match (&ring.sources[previous], &ring.sources[i]) {
+            (Some(Source::Line(a, b)), Some(Source::Line(c, d))) => {
+                line_intersection(ordered_line(*a, *b), ordered_line(*c, *d))
             }
-            // A shared authored corner is already the exact intersection; preserve its bits.
-            let shared = match (a == c || a == d, b == c || b == d) {
-                (true, false) => Some(a),
-                (false, true) => Some(b),
-                _ => None,
-            };
-            let point = if let Some(shared) = shared {
-                shared
-            } else {
-                let t = ((c[0] - a[0]) * v[1] - (c[1] - a[1]) * v[0]) / determinant;
-                let mut point = [a[0] + t * u[0], a[1] + t * u[1]];
-                for coordinate in 0..2 {
-                    if u[coordinate] == 0. {
-                        point[coordinate] = a[coordinate];
-                    } else if v[coordinate] == 0. {
-                        point[coordinate] = c[coordinate];
-                    }
-                }
-                point
-            };
-            let old = ring.at(i);
+            (Some(Source::Line(a, b)), Some(Source::Circle(circle)))
+            | (Some(Source::Circle(circle)), Some(Source::Line(a, b))) => {
+                line_circle(ordered_line(*a, *b), circle, old)
+            }
+            (Some(Source::Circle(a)), Some(Source::Circle(b))) => circle_intersection(a, b, old),
+            _ => None,
+        };
+        if let Some(point) = point {
             if !point.iter().all(|value| value.is_finite())
-                || (point[0] - old.x).abs() > POSITION_EPS
-                || (point[1] - old.y).abs() > POSITION_EPS
+                || (point[0] - old[0]).abs() > POSITION_EPS
+                || (point[1] - old[1]).abs() > POSITION_EPS
             {
-                return Err(
-                    "authored line intersection exceeds the 2D source residual budget".into(),
-                );
+                return Err(format!(
+                    "authored junction at {old:?} solved to {point:?}, beyond the 2D source residual budget"
+                ));
             }
             ring.pline
-                .set_vertex(i, PlineVertex::new(point[0], point[1], old.bulge));
+                .set_vertex(i, PlineVertex::new(point[0], point[1], vertex.bulge));
         }
     }
     Ok(())
@@ -165,9 +248,8 @@ fn retain_lineage(
             let count = rebuilt.vertex_count();
             rebuilt.add_or_replace_vertex(vertex, POSITION_EPS);
             if rebuilt.vertex_count() == count {
-                if sources.last().is_some_and(Option::is_some) {
-                    return Err("2D Boolean collapsed a sourced segment during stitching".into());
-                }
+                // Cavalier already collapses this chord within POSITION_EPS.
+                // Its outgoing source takes ownership of the retained vertex.
                 *sources.last_mut().ok_or("empty lineage stitch")? = source;
             } else {
                 sources.push(source);
@@ -184,8 +266,20 @@ fn retain_lineage(
         pline: output.pline,
         sources,
     };
-    canonical_line_junctions(&mut ring)?;
+    canonical_junctions(&mut ring)?;
+    collapse_micro_segments(&mut ring);
     Ok(ring)
+}
+// A trim of at most a semicircle has sagitta at most half its chord.
+fn collapse_micro_segments(ring: &mut Ring) {
+    while let Some((index, _)) = ring
+        .iter_segments()
+        .enumerate()
+        .find(|(_, (a, b))| (a.x - b.x).hypot(a.y - b.y) <= POSITION_EPS)
+    {
+        ring.pline.remove(index);
+        ring.sources.remove(index);
+    }
 }
 #[derive(Clone)]
 pub(super) struct Region {
@@ -232,20 +326,25 @@ pub(super) fn validate(r: &Ring) -> Result<(), String> {
             !p.x.is_finite() || !p.y.is_finite() || !p.bulge.is_finite() || p.bulge.abs() > 1.
         })
         || r.area() == 0.
-        || r.scan_for_self_intersect()
+        || r.scan_for_self_intersect_opt(&PlineSelfIntersectOptions {
+            pos_equal_eps: POSITION_EPS,
+            ..Default::default()
+        })
     {
-        return Err("invalid or self-touching line/arc contour".into());
+        return Err(format!(
+            "invalid or self-touching line/arc contour at {:?}",
+            ring_bounds(r)
+        ));
     }
     Ok(())
 }
 fn line_ring(points: impl IntoIterator<Item = [f64; 2]>) -> Result<Ring, String> {
     let mut r = Ring::new_closed();
-    let mut count = 0;
     for [x, y] in points {
         r.add(x, y, 0.);
-        count += 1;
     }
-    if count < 3 {
+    collapse_micro_segments(&mut r);
+    if r.vertex_count() < 3 {
         return Err("invalid or self-touching line/arc contour".into());
     }
     r.sources = r
@@ -321,15 +420,39 @@ fn proven_coincident(a: &Ring, b: &Ring) -> bool {
     if let (Some(a), Some(b)) = (circle(a), circle(b)) {
         return a == b;
     }
-    a.vertex_count() == b.vertex_count()
-        && (0..a.vertex_count()).any(|offset| {
-            (0..a.vertex_count()).all(|i| {
-                let p = a.at(i);
-                let q = b.at((i + offset) % b.vertex_count());
-                p.x == q.x && p.y == q.y && p.bulge == q.bulge
+    if ring_bounds(a) != ring_bounds(b) {
+        return false;
+    }
+    let corners = |ring: &Ring| {
+        (0..ring.vertex_count())
+            .filter_map(|i| {
+                let previous = ring.at((i + ring.vertex_count() - 1) % ring.vertex_count());
+                let p = ring.at(i);
+                let next = ring.at((i + 1) % ring.vertex_count());
+                let u = sub([p.x, p.y], [previous.x, previous.y]);
+                let v = sub([next.x, next.y], [p.x, p.y]);
+                let straight = previous.bulge == 0.
+                    && p.bulge == 0.
+                    && dot(u, v) > 0.
+                    && cross(u, v).abs()
+                        <= 4. * f64::EPSILON * ((u[0] * v[1]).abs() + (u[1] * v[0]).abs());
+                (!straight).then_some(p)
+            })
+            .collect::<Vec<_>>()
+    };
+    let a = corners(a);
+    let b = corners(b);
+    a.len() == b.len()
+        && a.first().is_some_and(|first| {
+            b.iter().enumerate().any(|(offset, p)| {
+                p == first
+                    && a.iter()
+                        .zip(b.iter().cycle().skip(offset))
+                        .all(|(p, q)| p == q)
             })
         })
 }
+
 fn pair(
     a: &Ring,
     b: &Ring,
@@ -483,8 +606,6 @@ fn complement(p: &Profile, frame: &Ring) -> Result<Profile, String> {
     let mut rings = Vec::with_capacity(p.len() + 1);
     let mut has_frame = false;
     for r in p {
-        // `proven_coincident` rejects vertex-count mismatches in O(1), so no AABB
-        // pre-filter is needed before this exact frame-identity check.
         if proven_coincident(frame, &r.outer) {
             has_frame = true;
         } else {
@@ -662,16 +783,41 @@ pub(super) fn subtract_profile(a: &Profile, b: &Profile, _frame: &Ring) -> Resul
     }
     Ok(result)
 }
+pub(super) fn check_cone_opening(
+    cone: &Feature,
+    opening: &Feature,
+    low: f64,
+    high: f64,
+) -> Result<(), String> {
+    let context = || {
+        format!(
+            "opening '{}' and conical seat '{}' at z={low}..{high}",
+            opening.id, cone.id
+        )
+    };
+    let (overlap, _, _) = pair(&cone.at(low), &opening.ring, BooleanOp::And)
+        .map_err(|error| format!("{}: {error}", context()))?;
+    if !overlap.is_empty()
+        && !contained(&cone.at(high), &opening.ring)
+            .map_err(|error| format!("{}: {error}", context()))?
+    {
+        return Err(format!(
+            "opening '{}' clips conical seat '{}' in z={low}..{high}",
+            opening.id, cone.id
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn check_contained_cone(
     p: &Profile,
     f: &Feature,
     low: f64,
     high: f64,
 ) -> Result<(), String> {
-    let (center, r0, r1) = f.cone.unwrap();
+    let (center, _, _) = f.cone.ok_or("missing conical support")?;
     // Only this authored band intersects the current material profile.
-    let radius = |z| r0 + (r1 - r0) * (z - f.low) / (f.high - f.low);
-    let (r0, r1) = (radius(low), radius(high));
+    let (r0, r1) = (f.radius_at(low), f.radius_at(high));
     let max = circle(center, r0.max(r1), &f.id);
     let min = circle(center, r0.min(r1), &f.id);
     let mut overlaps_exterior = false;
@@ -720,6 +866,77 @@ mod tests {
             Vec2 { x: x0, y: y1 },
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn contour_validation_resolves_a_gap_between_native_and_default_epsilon() {
+        let ring = line_ring([
+            [0., 0.],
+            [3., 0.],
+            [3., 3.],
+            [2., 3.],
+            [2., 1.],
+            [2. - 1e-7, 1.],
+            [2. - 1e-7, 3.],
+            [0., 3.],
+        ])
+        .unwrap();
+        assert_eq!(ring.vertex_count(), 8);
+        assert!((ring.area() - (9. - 2e-7)).abs() < 1e-13);
+    }
+
+    #[test]
+    fn line_contours_collapse_only_sub_epsilon_segments() {
+        let ring = line_ring([[0., 0.], [5e-11, 0.], [2., 0.], [2., 2.], [0., 2.]]).unwrap();
+        assert_eq!(ring.vertex_count(), 4);
+        assert!((ring.area() - 4.).abs() < POSITION_EPS);
+        assert_eq!(ring.sources.len(), ring.vertex_count());
+    }
+
+    #[test]
+    fn coincident_line_rings_may_partition_an_edge_differently() {
+        let original = line_ring([[0., 0.], [4., 2.], [4., 4.], [0., 4.]]).unwrap();
+        let split = line_ring([[0., 0.], [1., 0.5], [4., 2.], [4., 4.], [0., 4.]]).unwrap();
+        let bent = line_ring([[0., 0.], [1., 0.5 + 1e-12], [4., 2.], [4., 4.], [0., 4.]]).unwrap();
+        assert!(proven_coincident(&original, &split));
+        assert!(!proven_coincident(&original, &bent));
+        let (remaining, holes, _) = pair(&original, &split, BooleanOp::Not).unwrap();
+        assert!(remaining.is_empty() && holes.is_empty());
+    }
+
+    #[test]
+    fn alternate_arc_junction_order_uses_identical_intersection_bits() {
+        let first = [0.3, 0.7];
+        let second = [4.0, 3.0];
+        let circle = |center, id: &str| {
+            Source::Circle(CircleSource {
+                id: id.into(),
+                center,
+                radius: 2.,
+            })
+        };
+        let a = circle([0.9, 0.1], "a");
+        let b = circle([2.8, 0.7], "b");
+        for (left, right, near) in [
+            (Source::Line(first, second), a.clone(), [2.088, 1.812]),
+            (a, b, [1.32, 2.06]),
+        ] {
+            let solve = |left: Source, right: Source, near: [f64; 2]| match (left, right) {
+                (Source::Line(a, b), Source::Circle(c))
+                | (Source::Circle(c), Source::Line(a, b)) => {
+                    line_circle(ordered_line(a, b), &c, near).unwrap()
+                }
+                (Source::Circle(a), Source::Circle(b)) => {
+                    circle_intersection(&a, &b, near).unwrap()
+                }
+                _ => panic!("expected arc intersection"),
+            };
+            let point = solve(left.clone(), right.clone(), near);
+            assert_eq!(
+                point.map(f64::to_bits),
+                solve(right, left, point.map(f64::next_up)).map(f64::to_bits),
+            );
+        }
     }
 
     #[test]

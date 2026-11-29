@@ -56,11 +56,11 @@ fn affine(m: [f64; 16]) -> Check<([Q; 16], Q)> {
     let one = (0..3)
         .map(|i| (0..3).map(|j| matrix[i * 4 + j].abs()).sum::<Q>())
         .max()
-        .unwrap();
+        .ok_or("affine norm")?;
     let infinity = (0..3)
         .map(|i| (0..3).map(|j| matrix[j * 4 + i].abs()).sum::<Q>())
         .max()
-        .unwrap();
+        .ok_or("affine norm")?;
     Ok((matrix, one * infinity))
 }
 fn qualify(
@@ -92,7 +92,7 @@ fn qualify(
         return Err("incomplete face or occurrence census");
     }
     let (matrix, norm_squared) = affine(row)?;
-    let norm = Q::from_float(sqrt_bounds(&norm_squared)?[1]).unwrap();
+    let norm = rational(sqrt_bounds(&norm_squared)?[1])?;
     let precision = upper(&(&source.precision * &norm))?;
     let mut transformed = Vec::with_capacity(positions.len());
     let mut rounding = Q::zero();
@@ -174,7 +174,7 @@ fn qualify(
         return Err("extra final source face");
     }
     let placement_error = source.placement_error_per_radius * radius * norm;
-    let direct = upper(&(Q::from_float(sqrt_bounds(&maximum)?[1]).unwrap() + &placement_error))?;
+    let direct = upper(&(rational(sqrt_bounds(&maximum)?[1])? + &placement_error))?;
     if direct > 1e-8 {
         return Err("private direct-bound cap");
     }
@@ -191,7 +191,7 @@ fn qualify(
         bound: SurfaceBound {
             direct_mm: direct,
             precision_mm: precision,
-            total_mm: upper(&(Q::from_float(direct).unwrap() + Q::from_float(precision).unwrap()))?,
+            total_mm: upper(&(rational(direct)? + rational(precision)?))?,
         },
         source_hull: hull,
         #[cfg(test)]
@@ -268,12 +268,12 @@ fn world_surface(
         rounding = rounding.max(norm2(&sub(&point(*actual)?, &exact)));
     }
     let transform_rounding_mm = sqrt_bounds(&rounding)?[1];
-    let direct = upper(&(Q::from_float(*direct_bound_mm).unwrap() * &norm))?;
-    let precision = upper(&(Q::from_float(*source_precision_mm).unwrap() * &norm))?;
-    let round = Q::from_float(transform_rounding_mm).unwrap();
+    let direct = upper(&(rational(*direct_bound_mm)? * &norm))?;
+    let precision = upper(&(rational(*source_precision_mm)? * &norm))?;
+    let round = rational(transform_rounding_mm)?;
     let total = upper(
-        &((Q::from_float(direct).unwrap() + Q::from_float(precision).unwrap() + &round)
-            .max(Q::from_float(*total_bound_mm).unwrap() * &norm + round)),
+        &((rational(direct)? + rational(precision)? + &round)
+            .max(rational(*total_bound_mm)? * &norm + round)),
     )?;
     // A symmetric bound contains the complete nominal source surface in the
     // emitted surface's expanded AABB. Every bounded solid lies in its surface
@@ -436,16 +436,19 @@ pub(crate) fn prepared_pair(
                 upper_mm: distance.mm[1],
                 witness_triangles: distance.witness.map(|i| i as u32),
             };
-            report.contact_region = match distance.contact {
-                query::ContactRegion::Unknown(reason) => ContactRegion::Unknown {
+            report.contact_region = match (distance.contact, sources) {
+                (query::ContactRegion::Unknown(reason), _) => ContactRegion::Unknown {
                     reasons: vec![reason.into()],
                 },
-                query::ContactRegion::Boxes(boxes) => ContactRegion::Boxes {
-                    source_inflation_mm: sources.unwrap().map(|s| s.bound.total_mm),
+                (query::ContactRegion::Boxes(boxes), Some(sources)) => ContactRegion::Boxes {
+                    source_inflation_mm: sources.map(|s| s.bound.total_mm),
                     pairs: boxes
                         .into_iter()
                         .map(|[left_mm, right_mm]| ContactBoxPair { left_mm, right_mm })
                         .collect(),
+                },
+                (query::ContactRegion::Boxes(_), None) => ContactRegion::Unknown {
+                    reasons: vec!["missing source bounds for contact proof".into()],
                 },
             };
         }

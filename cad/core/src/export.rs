@@ -86,7 +86,8 @@ impl Writer {
     fn entity(&mut self, record: fmt::Arguments<'_>) -> Ref {
         let id = self.next;
         self.next += 1;
-        writeln!(self.text, "#{id} = {record};").unwrap();
+        // String writes are infallible for these validated record formatters.
+        let _ = writeln!(self.text, "#{id} = {record};");
         Ref(id)
     }
 
@@ -108,7 +109,7 @@ impl Writer {
             items.push(self.generated_solid(topology, shell)?);
         }
         let representation = self.entity(format_args!(
-            "SHAPE_REPRESENTATION('', {}, #2)",
+            "ADVANCED_BREP_SHAPE_REPRESENTATION('', {}, #2)",
             List(&items)
         ));
         self.entity(format_args!(
@@ -154,8 +155,8 @@ fn step_string(value: &str) -> String {
             '\'' => encoded.push_str("''"),
             '\\' => encoded.push_str("\\\\"),
             ' '..='~' => encoded.push(c),
-            _ if c.is_ascii() => write!(&mut encoded, "\\X\\{:02X}", c as u32).unwrap(),
-            _ => write!(&mut encoded, "\\X4\\{:08X}\\X0\\", c as u32).unwrap(),
+            _ if c.is_ascii() => encoded.push_str(&format!("\\X\\{:02X}", c as u32)),
+            _ => encoded.push_str(&format!("\\X4\\{:08X}\\X0\\", c as u32)),
         }
     }
     encoded

@@ -681,6 +681,7 @@ fn slab_requires_strict_emitted_separation_and_tries_other_axes() {
             right_lower: 2f64.next_down(),
         }
     );
+    assert_eq!(query::slab(&b, &a).unwrap(), proof);
     if let Containment::RuledOutSlab {
         left_upper,
         right_lower,

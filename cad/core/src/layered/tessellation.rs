@@ -41,57 +41,103 @@ pub(crate) fn tessellate(
         .iter()
         .map(|face| render_strips(topology, face, &cap_levels))
         .collect();
-    let mut effective_radii = HashMap::<_, f64>::new();
-    for (face, strips) in faces.iter().zip(&strips) {
-        if let Support::Round {
-            center,
-            lower,
-            upper,
-            ..
-        } = face.support
-        {
-            let radius = effective_radii
-                .entry(center.map(coordinate_key))
-                .or_default();
-            // A tapered patch uses half the chord budget to retain the frustum
-            // volume accuracy of generated case analysis.
-            let factor = if lower[1] == upper[1] { 1. } else { 2. };
-            for strip in strips.iter() {
-                for edge in [strip.lower, strip.upper] {
-                    let circle = topology.edges[edge.index]
-                        .circle
-                        .ok_or("Missing wall arc")?;
-                    *radius = radius.max(circle.radius * factor);
-                }
-            }
+    let mut cap_arcs = HashSet::new();
+    for face in faces.iter().filter(|face| face.strips.is_empty()) {
+        for ring in face.rings.iter().filter(|ring| ring.len() == 2) {
+            cap_arcs.extend(
+                ring.iter()
+                    .filter_map(|edge| topology.edges[edge.index].circle.map(|_| edge.index)),
+            );
         }
     }
 
-    // Sample each edge once, with one budget on each round wall axis. This
-    // keeps the common boundaries of strips, cones and cylinders identical.
-    let mut samples = EdgeSamples::default();
+    // Only edges paired by a wall strip need a common sample count. Independent
+    // circles (including coaxial holes and exteriors) keep their own chord budget.
+    let mut neighbors = HashMap::<usize, Vec<usize>>::new();
+    let mut tightened = HashSet::new();
     for (face, strips) in faces.iter().zip(&strips) {
-        let radius = match face.support {
-            Support::Round { center, .. } => Some(effective_radii[&center.map(coordinate_key)]),
-            Support::Plane { .. } => None,
-        };
         for strip in strips.iter() {
-            for edge in [strip.lower, strip.upper] {
-                samples.insert(topology, edge, radius, deflection, angular)?;
+            let [lower, upper] = [strip.lower.index, strip.upper.index];
+            neighbors.entry(lower).or_default().push(upper);
+            neighbors.entry(upper).or_default().push(lower);
+            if matches!(face.support, Support::Round { lower, upper, .. } if lower[1] != upper[1]) {
+                tightened.extend([lower, upper]);
             }
         }
     }
-    let faces = faces
-        .iter()
-        .zip(&strips)
-        .map(|(face, strips)| {
-            if strips.is_empty() {
-                cap(face, &samples)
-            } else {
-                walls(strips, &samples)
+    let mut deflection = deflection;
+    let mut attempts = 0;
+    let faces = loop {
+        let mut samples = EdgeSamples::default();
+        let mut groups = HashSet::new();
+        for &seed in neighbors.keys() {
+            if !groups.insert(seed) {
+                continue;
             }
-        })
-        .collect::<Result<Vec<_>>>()?;
+            let mut edges = vec![seed];
+            let mut next = 0;
+            let mut steps = 1;
+            while next < edges.len() {
+                let index = edges[next];
+                next += 1;
+                if let Some(arc) = topology.edges[index].circle {
+                    let budget = if tightened.contains(&index) {
+                        deflection / 2.
+                    } else {
+                        deflection
+                    };
+                    // Sagitta = 2 r sin²(angle / 4); this form stays stable for small angles.
+                    let chord_span = 4. * (0.5 * (budget / arc.radius)).sqrt().min(1.).asin();
+                    let span = angular.min(chord_span);
+                    let needed = (arc.sweep.abs() / span).ceil() as usize;
+                    // The extra step retains the qualified analysis chord margin.
+                    let needed =
+                        needed.saturating_add(usize::from(needed > 1 && chord_span < angular));
+                    steps = steps
+                        .max(needed)
+                        .max(if cap_arcs.contains(&index) { 2 } else { 1 });
+                }
+                edges.extend(
+                    neighbors[&index]
+                        .iter()
+                        .copied()
+                        .filter(|&edge| groups.insert(edge)),
+                );
+            }
+            for index in edges {
+                samples.insert(topology, index, steps)?;
+            }
+        }
+        let meshes = faces
+            .iter()
+            .zip(&strips)
+            .enumerate()
+            .map(|(index, (face, strips))| {
+                if strips.is_empty() {
+                    cap(face, &samples).map_err(|error| error.at_face(index, face))
+                } else {
+                    walls(strips, &samples).map_err(|error| {
+                        CapError::Invalid(format!("Layered wall face {index}: {error}"))
+                    })
+                }
+            })
+            .collect::<std::result::Result<Vec<_>, _>>();
+        match meshes {
+            Ok(meshes) => break meshes,
+            Err(CapError::Constraint(_))
+                if attempts < 10
+                    && !neighbors.is_empty()
+                    && neighbors
+                        .keys()
+                        .any(|&edge| topology.edges[edge].circle.is_some()) =>
+            {
+                // Resample the entire shell so each cap keeps the same chords as its walls.
+                attempts += 1;
+                deflection /= 2.;
+            }
+            Err(CapError::Constraint(error) | CapError::Invalid(error)) => return Err(error),
+        }
+    };
     if faces.iter().any(|face| face.triangles.is_empty()) {
         return Err("Layered tessellation left a source face empty".into());
     }
@@ -133,18 +179,18 @@ fn render_strips<'a>(
         }
         let same = |low, high| same_section(topology, low, high) && height(low) < height(high);
         let above = strips.iter().position(|next| {
-            next.lower == current.upper
+            !cap_levels.contains(&coordinate_key(height(current.upper)))
+                && next.lower == current.upper
                 && same(current.lower, current.upper)
                 && same(current.upper, next.upper)
         });
         let below = strips.iter().position(|next| {
-            next.upper == current.lower
+            !cap_levels.contains(&coordinate_key(height(current.lower)))
+                && next.upper == current.lower
                 && same(next.lower, current.lower)
                 && same(current.lower, current.upper)
         });
-        // Keep the shared cap elevation when either neighboring strip is available.
-        let prefer_below = cap_levels.contains(&coordinate_key(height(current.upper)));
-        if let Some(above) = above.filter(|_| !prefer_below || below.is_none()) {
+        if let Some(above) = above {
             let upper = strips.remove(above).upper;
             index -= usize::from(above < index);
             strips[index].upper = upper;
@@ -193,33 +239,18 @@ fn coordinate_key(value: f64) -> u64 {
 struct EdgeSamples(HashMap<usize, Vec<Point3>>);
 
 impl EdgeSamples {
-    fn insert(
-        &mut self,
-        topology: &Topology,
-        edge: EdgeUse,
-        axis_radius: Option<f64>,
-        deflection: f64,
-        angular: f64,
-    ) -> Result<()> {
-        let Entry::Vacant(entry) = self.0.entry(edge.index) else {
+    fn insert(&mut self, topology: &Topology, index: usize, steps: usize) -> Result<()> {
+        let Entry::Vacant(entry) = self.0.entry(index) else {
             return Ok(());
         };
-        let edge = topology.edges[edge.index];
+        let edge = topology.edges[index];
         let [first, last] = edge.vertices.map(|index| topology.vertices[index]);
         let mut points = vec![first];
         if let Some(arc) = edge.circle {
-            let radius = axis_radius.ok_or("Missing circular wall axis")?;
-            // Sagitta = 2 r sin²(angle / 4). This form avoids cancellation for small angles.
-            let chord_span = 4. * (0.5 * (deflection / radius)).sqrt().min(1.).asin();
-            let span = angular.min(chord_span);
-            let steps = (arc.sweep.abs() / span).ceil() as usize;
-            // Keep the refined cylinder inside the qualified-analysis source budget.
-            let steps = steps.saturating_add(usize::from(chord_span < angular));
-            // An arc and its chord can be a two-edge cap. Reserve an interior
-            // arc sample so that such a cap always has a nonzero area.
-            let steps = steps.max(2);
             if steps > MAX_ARC_STEPS {
-                return Err("Layered arc exceeds the sampling budget".into());
+                return Err(format!(
+                    "Layered arc from {first:?} to {last:?} exceeds the sampling budget"
+                ));
             }
             let start = (first.y - arc.center.y).atan2(first.x - arc.center.x);
             for step in 1..steps {
@@ -271,7 +302,32 @@ fn walls(strips: &[Strip], samples: &EdgeSamples) -> Result<FaceMesh> {
     })
 }
 
-fn cap(face: &Face, samples: &EdgeSamples) -> Result<FaceMesh> {
+enum CapError {
+    Invalid(String),
+    Constraint(String),
+}
+
+impl CapError {
+    fn at_face(self, index: usize, face: &Face) -> Self {
+        let location = match face.support {
+            Support::Plane { origin, .. } => format!(" at z={}", origin.z),
+            Support::Round { .. } => String::new(),
+        };
+        let context = |error| format!("Layered cap face {index}{location}: {error}");
+        match self {
+            Self::Invalid(error) => Self::Invalid(context(error)),
+            Self::Constraint(error) => Self::Constraint(context(error)),
+        }
+    }
+}
+
+impl From<String> for CapError {
+    fn from(error: String) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+fn cap(face: &Face, samples: &EdgeSamples) -> std::result::Result<FaceMesh, CapError> {
     let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
     let mut positions = Vec::new();
     let mut rings = Vec::new();
@@ -284,16 +340,18 @@ fn cap(face: &Face, samples: &EdgeSamples) -> Result<FaceMesh> {
             for point in points.take(count - 1) {
                 let handle = cdt
                     .insert(Point2::new(point.x, point.y))
-                    .map_err(|err| format!("Invalid layered cap vertex: {err:?}"))?;
+                    .map_err(|err| format!("invalid vertex {point:?}: {err:?}"))?;
                 if handle.index() != positions.len() {
-                    return Err("Layered cap boundary touches or repeats a vertex".into());
+                    return Err(CapError::Constraint(format!(
+                        "boundary touches or repeats vertex {point:?}"
+                    )));
                 }
                 positions.push(point);
                 ring.push(handle);
             }
         }
         if ring.len() < 3 {
-            return Err("Layered cap has fewer than three boundary vertices".into());
+            return Err("fewer than three boundary vertices".to_owned().into());
         }
         rings.push(ring);
     }
@@ -302,7 +360,11 @@ fn cap(face: &Face, samples: &EdgeSamples) -> Result<FaceMesh> {
     for ring in rings {
         for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
             if cdt.try_add_constraint(*a, *b).len() != 1 {
-                return Err("Layered cap constraints intersect or split a wall edge".into());
+                return Err(CapError::Constraint(format!(
+                    "constraint from {:?} to {:?} intersects or splits a wall edge",
+                    positions[a.index()],
+                    positions[b.index()]
+                )));
             }
         }
     }
@@ -322,7 +384,7 @@ fn cap(face: &Face, samples: &EdgeSamples) -> Result<FaceMesh> {
         } else {
             let slot = inner_len[f] as usize;
             if slot >= 3 {
-                return Err("Layered cap has unexpected inner-face arity".into());
+                return Err("unexpected inner-face arity".to_owned().into());
             }
             inner_adj[f][slot] = entry;
             inner_len[f] = (slot + 1) as u8;
@@ -346,7 +408,7 @@ fn cap(face: &Face, samples: &EdgeSamples) -> Result<FaceMesh> {
                     pending.push((neighbor, next));
                 }
                 Some(previous) if previous != next => {
-                    return Err("Layered cap has inconsistent boundary parity".into());
+                    return Err("inconsistent boundary parity".to_owned().into());
                 }
                 Some(_) => (),
             }
@@ -430,6 +492,12 @@ mod tests {
         assert_eq!(
             ranges(&render_strips(&topology, &face, &capped)),
             [[0, 2], [2, 3]]
+        );
+
+        let both_capped = HashSet::from([coordinate_key(low), coordinate_key(high)]);
+        assert_eq!(
+            ranges(&render_strips(&topology, &face, &both_capped)),
+            [[0, 1], [1, 2], [2, 3]]
         );
 
         let arc = topology.edges[2].circle.as_mut().unwrap();

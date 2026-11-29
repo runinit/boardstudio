@@ -52,6 +52,26 @@ pub(crate) fn closed_oriented_edges_iter<K: Copy + Ord + std::hash::Hash>(
 
 pub(crate) fn push_triangle(buffers: &mut MeshBuffers, points: [Point3; 3]) -> Result<(), String> {
     let normal = triangle_normal(points)?;
+    push_triangle_with_normal(buffers, points, normal)
+}
+
+pub(crate) fn push_generated_triangle(
+    buffers: &mut MeshBuffers,
+    points: [Point3; 3],
+) -> Result<(), String> {
+    // Only the side buffer loses precision. Keep f64 geometry and incidence unchanged.
+    let normal = triangle_normal(points)
+        .or_else(|_| degraded_triangle_normal(points))
+        .map_err(|error| format!("Generated triangle {points:?}: {error}"))?;
+    push_triangle_with_normal(buffers, points, normal)
+        .map_err(|error| format!("Generated triangle {points:?}: {error}"))
+}
+
+fn push_triangle_with_normal(
+    buffers: &mut MeshBuffers,
+    points: [Point3; 3],
+    normal: Vector3,
+) -> Result<(), String> {
     for point in points {
         push_point(&mut buffers.positions, point)?;
         push_point(
@@ -129,6 +149,23 @@ fn push_point(output: &mut Vec<f32>, point: Point3) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_micro_sliver_keeps_a_finite_normal_and_strict_f64_area() {
+        let point = Point3::new(1., 0., 0.);
+        let triangle = [
+            point,
+            Point3::new(1. + 1e-9, 0., 0.),
+            Point3::new(1., 1., 0.),
+        ];
+        assert!(triangle_normal(triangle).is_err());
+        let mut mesh = MeshBuffers::default();
+        push_generated_triangle(&mut mesh, triangle).unwrap();
+        assert_eq!(mesh.normals, [0., 0., 1.].repeat(3));
+        assert_eq!(mesh.positions[..3], mesh.positions[3..6]);
+        assert!(push_generated_triangle(&mut mesh, [point; 3]).is_err());
+        assert_eq!(mesh.positions.len(), 9);
+    }
 
     #[test]
     fn edge_incidence_requires_a_closed_consistently_oriented_surface() {

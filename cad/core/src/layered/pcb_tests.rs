@@ -838,3 +838,73 @@ fn actual_pcb_contours_require_structural_circle_and_arc_support() {
         assert!(error.contains(&id) && error.contains("support"), "{error}");
     }
 }
+
+#[test]
+fn close_concentric_boundaries_refine_the_cap_and_wall_chords_together() {
+    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
+        "../../tests/fixtures/pcb-source/circle-tracer.json"
+    ))
+    .unwrap();
+    let primitive = &mut input.body.pcb_source.as_mut().unwrap().contours[0].primitives[0];
+    let support = primitive.curve_support.as_mut().unwrap();
+    support.radius_mm = 11.70;
+    // A one-ULP full turn is still the same authored circle.
+    support.sweep_radians = support.sweep_radians.next_up();
+    let boardstudio_contracts::MechanicalShape::Circle { end, .. } = &mut primitive.geometry else {
+        panic!("expected a circular contour");
+    };
+    end.x = support.center.x + support.radius_mm;
+    input.body.mounts = Some(vec![crate::test_support::hole_mount(
+        "concentric",
+        support.center.x,
+        support.center.y,
+        2. * 11.67,
+    )]);
+    let model = crate::build_case(&input).unwrap();
+    let analysis = crate::mesh_profile_for_analysis(&model, None).unwrap();
+    assert!(analysis.mesh_closed_oriented);
+    // Coarse semicircles would have 14 exterior steps and 13 interior steps.
+    // Their chords cross, so each cap needs more than their 54 boundary samples.
+    let cap = analysis
+        .source_faces
+        .iter()
+        .position(|face| face.support_kind == "PLANE")
+        .unwrap();
+    assert!(
+        analysis
+            .triangle_face_occurrence_indices
+            .iter()
+            .filter(|&&face| face == cap)
+            .count()
+            > 54
+    );
+}
+
+#[test]
+fn pcb_line_arc_loop_allows_only_one_ulp_of_endpoint_roundoff() {
+    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
+        "../../tests/fixtures/pcb-source/line-arc-tracer.json"
+    ))
+    .unwrap();
+    let original = crate::build_case(&input).unwrap();
+    let shift = |input: &mut PreparedCaseIR| {
+        let geometry =
+            &mut input.body.pcb_source.as_mut().unwrap().contours[0].primitives[0].geometry;
+        let boardstudio_contracts::MechanicalShape::Arc { end, .. } = geometry else {
+            panic!("expected a midpoint arc");
+        };
+        end.y = end.y.next_up();
+    };
+    shift(&mut input);
+    let joined = crate::build_case(&input).unwrap();
+    assert_eq!(
+        crate::mesh_profile(&original).unwrap(),
+        crate::mesh_profile(&joined).unwrap()
+    );
+    shift(&mut input);
+    crate::test_support::assert_rejected(
+        crate::build_case(&input),
+        "open loop",
+        "two-ULP arc join",
+    );
+}

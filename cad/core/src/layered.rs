@@ -1,6 +1,8 @@
 //! Layered case and PCB construction. Every operation before topology assembly is planar.
 use crate::ExactModel;
-use boardstudio_contracts::{CaseFeature, CaseKind, MountKind, PreparedCaseIR, Vec2};
+use boardstudio_contracts::{
+    CaseFeature, CaseKind, MechanicalShape, Mount, MountKind, PreparedCaseIR, Vec2,
+};
 pub(crate) mod brep;
 mod contours;
 mod pcb;
@@ -19,13 +21,19 @@ struct Feature {
     cutter: Option<Profile>,
 }
 impl Feature {
+    fn radius_at(&self, z: f64) -> f64 {
+        self.cone.map_or(0., |(_, r0, r1)| {
+            if z == self.high {
+                r1
+            } else {
+                r0 + (r1 - r0) * (z - self.low) / (self.high - self.low)
+            }
+        })
+    }
+
     fn at(&self, z: f64) -> Ring {
         match self.cone {
-            Some((center, r0, r1)) => circle(
-                center,
-                r0 + (r1 - r0) * (z - self.low) / (self.high - self.low),
-                &self.id,
-            ),
+            Some((center, _, _)) => circle(center, self.radius_at(z), &self.id),
             None => self.ring.clone(),
         }
     }
@@ -43,12 +51,10 @@ fn circle(center: [f64; 2], radius: f64, id: &str) -> Ring {
     ring
 }
 fn feature(id: String, ring: Ring, low: f64, height: f64, add: bool) -> Result<Feature, String> {
-    if !low.is_finite()
-        || !height.is_finite()
-        || height <= 0.
-        || !(low + height).is_finite()
-        || low + height <= low
-    {
+    let context = format!("Feature '{id}' at z={low}");
+    check_values(&context, [low, height, low + height])?;
+    check_ring_coordinates(&context, &ring)?;
+    if height <= 0. || low + height <= low {
         return Err(format!("Feature '{id}' has invalid height or elevation"));
     }
     contours::validate(&ring).map_err(|e| format!("Feature '{id}': {e}"))?;
@@ -73,10 +79,128 @@ fn circular_feature(
     let ring = circle(center, radius, &id);
     feature(id, ring, low, height, add)
 }
-/// Rejects non-finite or beyond-limit ring points and mount positions before any kernel call, which can panic on them.
+fn check_values(context: &str, values: impl IntoIterator<Item = f64>) -> Result<(), String> {
+    for value in values {
+        if !admissible_coordinate(value) {
+            let limit = boardstudio_contracts::MAX_COORDINATE_MM;
+            return Err(format!(
+                "{context}: value {value} is non-finite or beyond {limit} mm"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn admissible_coordinate(value: f64) -> bool {
+    value.is_finite()
+        && value.abs() <= boardstudio_contracts::MAX_COORDINATE_MM.min(f64::from(f32::MAX))
+}
+
+fn check_points<'a>(
+    context: &str,
+    points: impl IntoIterator<Item = &'a Vec2>,
+) -> Result<(), String> {
+    for point in points {
+        if ![point.x, point.y].into_iter().all(admissible_coordinate) {
+            return Err(format!(
+                "{context}: point ({}, {}) is non-finite or beyond {} mm",
+                point.x,
+                point.y,
+                boardstudio_contracts::MAX_COORDINATE_MM
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_mount(context: &str, mount: &Mount) -> Result<(), String> {
+    let context = format!("{context}, mount '{}'", mount.id);
+    check_points(&context, [&mount.at])?;
+    check_values(
+        &context,
+        [mount.hole_diameter]
+            .into_iter()
+            .chain(mount.boss_diameter)
+            .chain(mount.height),
+    )
+}
+
+fn check_shape(context: &str, shape: &MechanicalShape) -> Result<(), String> {
+    match shape {
+        MechanicalShape::Line { start, end, width }
+        | MechanicalShape::Rectangle { start, end, width }
+        | MechanicalShape::Circle {
+            center: start,
+            end,
+            width,
+        } => {
+            check_points(context, [start, end])?;
+            check_values(context, *width)
+        }
+        MechanicalShape::Arc {
+            start,
+            mid,
+            end,
+            angle_degrees,
+            width,
+        } => {
+            check_points(context, [start, end].into_iter().chain(mid))?;
+            check_values(context, width.iter().chain(angle_degrees).copied())
+        }
+        MechanicalShape::Polygon { points, width } => {
+            check_points(context, points)?;
+            check_values(context, *width)
+        }
+        MechanicalShape::Drill {
+            at,
+            size,
+            offset,
+            rotation_degrees,
+            ..
+        } => {
+            check_points(context, [at, size, offset])?;
+            check_values(context, [*rotation_degrees])
+        }
+    }
+}
+
+fn check_ring_coordinates(context: &str, ring: &Ring) -> Result<(), String> {
+    use cavalier_contours::polyline::PlineSource;
+    if let Some(bounds) = ring.extents() {
+        check_values(
+            context,
+            [bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y],
+        )?;
+    }
+    Ok(())
+}
+
+/// Validate authored values before calling planar predicates or building render coordinates.
 fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
-    let limit = boardstudio_contracts::MAX_COORDINATE_MM;
-    for region in &input.regions {
+    let body = &input.body;
+    let context = "coordinates";
+    let base = body.z.unwrap_or(0.);
+    check_values(
+        context,
+        [base, body.thickness, body.clearance, base + body.thickness]
+            .into_iter()
+            .chain(body.wall_height)
+            .chain(body.wall_thickness),
+    )?;
+    if body.kind != CaseKind::Plate {
+        check_values(
+            context,
+            [base + (body.thickness + body.wall_height.unwrap_or(0.))],
+        )?;
+    }
+    if let Some(gasket) = &body.gasket {
+        check_values(
+            &format!("{context}, gasket"),
+            [gasket.inset, gasket.width, gasket.depth],
+        )?;
+    }
+    for (index, region) in input.regions.iter().enumerate() {
+        let context = format!("{context}, region {index}");
         let gaskets = region
             .gaskets
             .iter()
@@ -86,14 +210,75 @@ fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
             .chain(&region.holes)
             .chain(&region.cavities)
             .chain(gaskets);
-        let mounts = region.mounts.iter().map(|m| &m.at);
-        for p in rings.flatten().chain(mounts) {
-            if !p.x.is_finite() || !p.y.is_finite() || p.x.abs() > limit || p.y.abs() > limit {
-                return Err(format!(
-                    "Case body '{}' has a point ({}, {}) that is not finite or lies beyond {limit} mm",
-                    input.body.id, p.x, p.y
-                ));
+        check_points(&context, rings.flatten())?;
+        for mount in &region.mounts {
+            check_mount(&context, mount)?;
+        }
+    }
+    for mount in body.mounts.iter().flatten() {
+        check_mount(context, mount)?;
+    }
+    for feature in body.features.iter().flatten() {
+        let (id, points, z, height) = match feature {
+            CaseFeature::SupportPrism {
+                id,
+                points,
+                z,
+                height,
+            } => (id, points.as_slice(), z, height),
+            CaseFeature::RoundSeat {
+                id,
+                at,
+                z,
+                height,
+                diameter,
             }
+            | CaseFeature::ConicalSeat {
+                id,
+                at,
+                z,
+                height,
+                diameter,
+                ..
+            } => {
+                check_values(&format!("{context}, feature '{id}'"), [*diameter])?;
+                (id, std::slice::from_ref(at), z, height)
+            }
+        };
+        let context = format!("{context}, feature '{id}'");
+        check_points(&context, points)?;
+        check_values(&context, [*z, *height, z + height])?;
+        if let CaseFeature::ConicalSeat { end_diameter, .. } = feature {
+            check_values(&context, [*end_diameter])?;
+        }
+    }
+    for (index, opening) in body.openings.iter().flatten().enumerate() {
+        let context = format!("{context}, opening-{index}");
+        check_points(&context, &opening.points)?;
+        check_values(
+            &context,
+            [opening.z, opening.height, opening.z + opening.height],
+        )?;
+    }
+    if let Some(source) = &body.pcb_source {
+        for contour in &source.contours {
+            for primitive in &contour.primitives {
+                let context = format!(
+                    "{context}, PCB contour '{}', primitive '{}'/{}",
+                    contour.id, primitive.source_id, primitive.segment_index
+                );
+                check_shape(&context, &primitive.geometry)?;
+                if let Some(support) = &primitive.curve_support {
+                    check_points(&context, [&support.center, &support.start_direction])?;
+                    check_values(&context, [support.radius_mm, support.sweep_radians])?;
+                }
+            }
+        }
+        for slot in &source.slots {
+            check_shape(
+                &format!("{context}, PCB slot '{}'", slot.id),
+                &slot.geometry,
+            )?;
         }
     }
     Ok(())
@@ -103,10 +288,18 @@ type SupportOwner<'a> = (&'a str, &'a [Vec2], f64, f64);
 
 /// Builds prepared case geometry without general 3D Booleans.
 pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, String> {
-    check_coordinates(input)?;
-    if input.body.pcb_source.is_some() {
-        return pcb::build(input);
-    }
+    (|| {
+        check_coordinates(input)?;
+        if input.body.pcb_source.is_some() {
+            pcb::build(input)
+        } else {
+            build_regions(input)
+        }
+    })()
+    .map_err(|error| format!("Case body '{}': {error}", input.body.id))
+}
+
+fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     if input.regions.is_empty() {
         return Err("Case requires at least one prepared region".into());
     }
@@ -131,11 +324,21 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
             body.id
         ));
     }
-    let region_exteriors: Vec<Vec<[f64; 2]>> = input
+    let normalized = input
         .regions
         .iter()
-        .map(|r| r.outer.iter().map(|p| [p.x, p.y]).collect())
-        .collect();
+        .enumerate()
+        .map(|(index, region)| {
+            let outer: Vec<_> = region.outer.iter().map(|p| [p.x, p.y]).collect();
+            let holes: Vec<Vec<_>> = region
+                .holes
+                .iter()
+                .map(|hole| hole.iter().map(|p| [p.x, p.y]).collect())
+                .collect();
+            boardstudio_contracts::normalize_case_profile_region(&outer, &holes)
+                .map_err(|error| format!("Region {index}: case profile {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut support_owners: Vec<Vec<SupportOwner<'_>>> = vec![Vec::new(); input.regions.len()];
     for item in body.features.iter().flatten() {
         if let CaseFeature::SupportPrism {
@@ -152,11 +355,11 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
                 ));
             }
             let mut owner = None;
-            for (region_index, exterior) in region_exteriors.iter().enumerate() {
+            for (region_index, (exterior, _)) in normalized.iter().enumerate() {
                 if boardstudio_contracts::support_polygon_outside_area_below_owner_cutoff(
                     &coords, exterior,
                 )
-                .map_err(|e| format!("Support '{id}': {e}"))?
+                .map_err(|e| format!("Region {region_index}, support '{id}' at z={z}: {e}"))?
                 {
                     if owner.is_some() {
                         return Err(format!(
@@ -176,15 +379,9 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
     }
     let mut model = ExactModel::empty();
     for (region_index, region) in input.regions.iter().enumerate() {
-        let exterior = &region_exteriors[region_index];
-        let holes: Vec<Vec<_>> = region
-            .holes
-            .iter()
-            .map(|h| h.iter().map(|p| [p.x, p.y]).collect())
-            .collect();
-        let (outer, holes) = boardstudio_contracts::normalize_case_profile_region(exterior, &holes)
-            .map_err(|e| format!("Case profile {e}"))?;
-        let initial = contours::from_normalized_region(&outer, &holes)?;
+        let (outer, holes) = &normalized[region_index];
+        let initial = contours::from_normalized_region(outer, holes)
+            .map_err(|error| format!("Region {region_index}: {error}"))?;
         let mut features = Vec::new();
         if body.kind != CaseKind::Plate {
             let cavity_z = if body.kind == CaseKind::Tray {
@@ -223,11 +420,11 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
                 features.push(gasket);
             }
         }
-        let mut hole_low = base;
-        let mut hole_high = base + total;
-        let mut bosses = Vec::with_capacity(region.mounts.len());
+        // Preserve authored interleaving; cuts may otherwise widen a later boss hole.
         for m in &region.mounts {
-            let boss = if m.kind == MountKind::Boss {
+            let mut hole_low = base;
+            let mut hole_high = base + total;
+            if m.kind == MountKind::Boss {
                 let height = m
                     .height
                     .ok_or_else(|| format!("Boss '{}' has no height", m.id))?;
@@ -245,35 +442,28 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
                 };
                 hole_low = hole_low.min(z);
                 hole_high = hole_high.max(z + height);
-                Some(circular_feature(
+                features.push(circular_feature(
                     m.id.clone(),
                     [m.at.x, m.at.y],
                     diameter / 2.,
                     z,
                     height,
                     true,
-                )?)
-            } else {
-                None
-            };
-            bosses.push(boss);
-        }
-        // Preserve authored interleaving; cuts may otherwise widen a later boss hole.
-        for (m, boss) in region.mounts.iter().zip(bosses) {
-            if let Some(boss) = boss {
-                features.push(boss);
+                )?);
             }
             if !m.hole_diameter.is_finite() || m.hole_diameter <= 0. {
                 return Err(format!("Mount '{}' has invalid diameter", m.id));
             }
-            features.push(circular_feature(
+            let mut hole = circular_feature(
                 m.id.clone(),
                 [m.at.x, m.at.y],
                 m.hole_diameter / 2.,
                 hole_low,
                 hole_high - hole_low,
                 false,
-            )?);
+            )?;
+            hole.high = hole_high;
+            features.push(hole);
         }
         for &(id, points, z, height) in &support_owners[region_index] {
             features.push(feature(id.to_owned(), polygon(points)?, z, height, true)?);
@@ -338,12 +528,7 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
                 false,
             )?);
         }
-        let mut heights = vec![base, base + total];
-        for f in &features {
-            heights.extend([f.low, f.high]);
-        }
-        heights.sort_unstable_by(f64::total_cmp);
-        heights.dedup_by(|a, b| *a == *b);
+        let (heights, [base, top]) = snap_heights([base, base + total], &mut features);
         let frame = contours::frame(
             initial
                 .iter()
@@ -371,7 +556,7 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
                 } else {
                     difference(&p, &f.at(z))
                 }
-                .map_err(|e| format!("Feature '{}': {e}", f.id))?;
+                .map_err(|e| format!("Region {region_index}, feature '{}' at z={z}: {e}", f.id))?;
             }
             Ok(p)
         };
@@ -380,7 +565,7 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
         for i in 0..heights.len() - 1 {
             let low = heights[i];
             let high = heights[i + 1];
-            let has_initial = low >= base && high <= base + total;
+            let has_initial = low >= base && high <= top;
             let active_cone_before = features[..before_openings]
                 .iter()
                 .any(|f| f.cone.is_some() && low >= f.low && high <= f.high);
@@ -398,9 +583,20 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
                 lower_before.clone()
             };
             if before_openings != features.len() {
-                let active_cone_after = features[before_openings..]
-                    .iter()
-                    .any(|f| f.cone.is_some() && low >= f.low && high <= f.high);
+                if active_cone_before {
+                    for cone in features[..before_openings]
+                        .iter()
+                        .filter(|f| f.cone.is_some() && low >= f.low && high <= f.high)
+                    {
+                        for opening in features[before_openings..]
+                            .iter()
+                            .filter(|f| low >= f.low && high <= f.high)
+                        {
+                            contours::check_cone_opening(cone, opening, low, high)
+                                .map_err(|error| format!("Region {region_index}: {error}"))?;
+                        }
+                    }
+                }
                 let lower = apply_features(
                     lower_before.clone(),
                     low,
@@ -408,7 +604,7 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
                     low,
                     &features[before_openings..],
                 )?;
-                let upper = if active_cone_before || active_cone_after {
+                let upper = if active_cone_before {
                     apply_features(
                         upper_before.clone(),
                         low,
@@ -480,6 +676,50 @@ pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, S
         return Err("Layered case has no material".into());
     }
     Ok(model)
+}
+const Z_EPS: f64 = 1e-7;
+
+fn snap_heights(body: [f64; 2], features: &mut [Feature]) -> (Vec<f64>, [f64; 2]) {
+    let mut spans = vec![body];
+    spans.extend(features.iter().map(|feature| [feature.low, feature.high]));
+    let mut levels: Vec<_> = spans
+        .iter()
+        .enumerate()
+        .flat_map(|(span, &[low, high])| [(low, span, 0), (high, span, 1)])
+        .collect();
+    levels.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+    let mut heights = Vec::new();
+    let mut remaining = levels.as_slice();
+    while let Some(&(first, _, _)) = remaining.first() {
+        let mut count = 0;
+        for group in remaining.chunk_by(|a, b| a.0 == b.0) {
+            if group[0].0 - first > Z_EPS
+                || group
+                    .iter()
+                    .any(|&(_, span, end)| end == 1 && spans[span][0] >= first)
+            {
+                // Distinct ends of an authored positive span cannot share a level.
+                break;
+            }
+            count += group.len();
+        }
+        let (cluster, rest) = remaining.split_at(count);
+        remaining = rest;
+        // Preserve the authored body bounds when a feature ends at nearly the same height.
+        let level = cluster
+            .iter()
+            .find(|&&(_, span, _)| span == 0)
+            .map_or(first, |entry| entry.0);
+        heights.push(level);
+        for &(_, span, end) in cluster {
+            spans[span][end] = level;
+        }
+    }
+    for (feature, &[low, high]) in features.iter_mut().zip(&spans[1..]) {
+        feature.low = low;
+        feature.high = high;
+    }
+    (heights, spans[0])
 }
 #[cfg(test)]
 mod tests;

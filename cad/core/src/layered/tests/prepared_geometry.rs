@@ -74,7 +74,7 @@ fn pcb_nonconvex_polygon_with_diagonal_and_multiple_drills_is_exact() {
     );
 }
 #[test]
-fn unrepresentable_body_interval_is_rejected_before_layer_assembly() {
+fn out_of_range_body_interval_is_rejected_before_layer_assembly() {
     let mut input = plate();
     input.regions[0].mounts.clear();
     input.body.id = "collapsed-pcb-elevation".into();
@@ -84,7 +84,7 @@ fn unrepresentable_body_interval_is_rejected_before_layer_assembly() {
         .err()
         .expect("body height cannot collapse at its elevation");
     assert!(
-        error.contains("collapsed-pcb-elevation") && error.contains("height"),
+        error.contains("collapsed-pcb-elevation") && error.contains("beyond"),
         "{error}"
     );
 }

@@ -1,4 +1,5 @@
 //! Generated case and PCB profiles and vendor STEP import.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod export;
 pub use export::{StepBody, export_step, export_step_bodies};

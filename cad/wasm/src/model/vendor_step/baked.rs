@@ -2,7 +2,7 @@
 //! Only surface assets with an Unknown source proof can be baked by this format.
 use super::*;
 use boardstudio_cad::{
-    mesh::{degraded_triangle_normal, triangle_normal, Point3},
+    mesh::{Point3, degraded_triangle_normal, triangle_normal},
     qualification::{self, SourceQualification},
 };
 use std::collections::HashMap;
@@ -177,9 +177,14 @@ fn decode(bytes: &[u8], expected_sha: &str) -> Result<ReadStepAsset, String> {
         .ok_or_else(invalid)?;
 
     let (header, buffers) = buffers.split_first_chunk::<12>().ok_or_else(invalid)?;
-    let vertex_count = u32::from_le_bytes(header[0..4].try_into().unwrap()) as usize;
-    let triangle_count = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
-    let run_count = u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize;
+    let read_u32 = |bytes: &[u8]| {
+        <[u8; 4]>::try_from(bytes)
+            .map(u32::from_le_bytes)
+            .map_err(|_| invalid())
+    };
+    let vertex_count = read_u32(&header[0..4])? as usize;
+    let triangle_count = read_u32(&header[4..8])? as usize;
+    let run_count = read_u32(&header[8..12])? as usize;
     if vertex_count == 0 || triangle_count == 0 || run_count == 0 || run_count > triangle_count {
         return Err(invalid());
     }
@@ -206,13 +211,13 @@ fn decode(bytes: &[u8], expected_sha: &str) -> Result<ReadStepAsset, String> {
         .0
         .iter()
         .map(|chunk| {
-            [
-                f64::from_le_bytes(chunk[0..8].try_into().unwrap()),
-                f64::from_le_bytes(chunk[8..16].try_into().unwrap()),
-                f64::from_le_bytes(chunk[16..24].try_into().unwrap()),
-            ]
+            let (coordinates, _) = chunk.as_chunks::<8>();
+            match coordinates {
+                [x, y, z] => Ok([*x, *y, *z].map(f64::from_le_bytes)),
+                _ => Err(invalid()),
+            }
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     if vertices.iter().flatten().any(|coord| !coord.is_finite()) {
         return Err(invalid());
     }
@@ -232,8 +237,8 @@ fn decode(bytes: &[u8], expected_sha: &str) -> Result<ReadStepAsset, String> {
     }
     let mut occurrence_indices = Vec::with_capacity(triangle_count);
     for chunk in raw_runs.as_chunks::<8>().0 {
-        let face = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
-        let count = u32::from_le_bytes(chunk[4..8].try_into().unwrap()) as usize;
+        let face = read_u32(&chunk[0..4])?;
+        let count = read_u32(&chunk[4..8])? as usize;
         if count == 0
             || (face as usize) >= vendor.face_occurrences.len()
             || occurrence_indices.len().saturating_add(count) > triangle_count

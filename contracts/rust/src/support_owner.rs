@@ -131,8 +131,8 @@ fn segment_hits(a: &Pt, b: &Pt, c: &Pt, d: &Pt) -> Result<Vec<(Rat, Rat, Pt)>, S
     }
 }
 fn validate_poly(p: &[[f64; 2]]) -> Result<Vec<Pt>, String> {
-    if p.iter().flatten().any(|x| !x.is_finite()) {
-        return Err("nonfinite coordinate".into());
+    if let Some(point) = p.iter().find(|point| point.iter().any(|x| !x.is_finite())) {
+        return Err(format!("nonfinite coordinate at {point:?}"));
     }
     // Preserve the original caller slice for diagnostics; normalize only this
     // local measurement copy. Core's retained CAD baseline accepts exact
@@ -174,7 +174,10 @@ fn validate_poly(p: &[[f64; 2]]) -> Result<Vec<Pt>, String> {
             let back = prev.sub(here);
             let forward = next.sub(here);
             if (&back.x * &forward.x + &back.y * &forward.y) > Rat::zero() {
-                return Err("adjacent collinear backtracking unsupported".into());
+                return Err(format!(
+                    "adjacent collinear backtracking unsupported at {:?}",
+                    here.input_xy
+                ));
             }
         }
     }
@@ -184,7 +187,13 @@ fn validate_poly(p: &[[f64; 2]]) -> Result<Vec<Pt>, String> {
                 continue;
             }
             if !segment_hits(&q[i], &q[(i + 1) % n], &q[j], &q[(j + 1) % n])?.is_empty() {
-                return Err("self-intersecting/touching ring unsupported".into());
+                return Err(format!(
+                    "self-intersecting/touching ring unsupported on edges {:?} to {:?} and {:?} to {:?}",
+                    q[i].input_xy,
+                    q[(i + 1) % n].input_xy,
+                    q[j].input_xy,
+                    q[(j + 1) % n].input_xy
+                ));
             }
         }
     }

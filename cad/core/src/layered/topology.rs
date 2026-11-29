@@ -75,7 +75,7 @@ impl Cache {
         });
         let k = (key(first), key(last), support);
         if key(first) == key(last) {
-            return Err("layered edge has coincident vertices".into());
+            return Err(format!("layered edge has coincident vertices at {first:?}"));
         }
         if let Some(&index) = self.edges.get(&k) {
             return Ok(EdgeUse { index, forward });
@@ -90,7 +90,10 @@ impl Cache {
                 bulge.signum(),
             );
             if !(sweep > 0. && sweep <= std::f64::consts::PI + 1e-10) {
-                return Err("circular edge has an invalid signed trim".into());
+                return Err(format!(
+                    "circular edge '{}' has invalid signed trim {sweep} from {first:?} to {last:?}",
+                    circle.id
+                ));
             }
             Some(Circle {
                 center: Point3::new(x, y, first.z),
@@ -232,8 +235,13 @@ fn partitions(
             }
             let x = p.xy[0] - a.x;
             let y = p.xy[1] - a.y;
+            if x.hypot(y) <= contours::POSITION_EPS
+                || (p.xy[0] - b.x).hypot(p.xy[1] - b.y) <= contours::POSITION_EPS
+            {
+                continue;
+            }
             let same_source = matches!(source,Some(contours::Source::Line(first,last)) if p.lines.iter().any(|(a,b)| (a==first && b==last)||(b==first && a==last)));
-            if same_source || dx * y - dy * x == 0. {
+            if same_source || (dx * y - dy * x).abs() <= 1e-9 * length.sqrt() {
                 let t = (x * dx + y * dy) / length;
                 if t > 0. && t < 1. {
                     values.push((t, p.xy));
@@ -270,24 +278,47 @@ fn partitions(
     values.dedup_by(|a, b| a.1 == b.1);
     values
 }
-fn segment_point(a: PlineVertex, b: PlineVertex, t: f64, z: f64) -> Point3 {
-    if t == 0. {
-        return Point3::new(a.x, a.y, z);
+fn propagate_cone_partitions(index: &mut PartitionIndex, bands: &[Band], features: &[Feature]) {
+    for (feature_index, feature) in features.iter().enumerate() {
+        let Some((center, _, _)) = feature.cone else {
+            continue;
+        };
+        let radii: std::collections::BTreeSet<_> = bands
+            .iter()
+            .filter(|band| band.active[feature_index])
+            .flat_map(|band| [band.low, band.high])
+            .map(|z| bits(feature.radius_at(z)))
+            .collect();
+        let key = |radius| [bits(center[0]), bits(center[1]), radius];
+        let directions: Vec<_> = radii
+            .iter()
+            .filter_map(|&radius| index.by_circle.get(&key(radius)))
+            .flatten()
+            .map(|point| {
+                let offset = [point[0] - center[0], point[1] - center[1]];
+                let length = offset[0].hypot(offset[1]);
+                offset.map(|coordinate| coordinate / length)
+            })
+            .collect();
+        for radius in radii {
+            let Some(points) = index.by_circle.get_mut(&key(radius)) else {
+                continue;
+            };
+            let radius = f64::from_bits(radius);
+            for direction in &directions {
+                let point = [
+                    center[0] + radius * direction[0],
+                    center[1] + radius * direction[1],
+                ];
+                if !points
+                    .iter()
+                    .any(|p| (p[0] - point[0]).hypot(p[1] - point[1]) <= contours::POSITION_EPS)
+                {
+                    points.push(point);
+                }
+            }
+        }
     }
-    if t == 1. {
-        return Point3::new(b.x, b.y, z);
-    }
-    if a.bulge == 0. {
-        return Point3::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, z);
-    }
-    let (radius, center) = seg_arc_radius_and_center(a, b);
-    let start = (a.y - center.y).atan2(a.x - center.x);
-    let angle = start + 4. * a.bulge.atan() * t;
-    Point3::new(
-        center.x + radius * angle.cos(),
-        center.y + radius * angle.sin(),
-        z,
-    )
 }
 fn ring_wire(cache: &mut Cache, ring: &Ring, z: f64, points: &PartitionIndex) -> Result<EdgeRing> {
     let mut edges = vec![];
@@ -437,42 +468,43 @@ fn wall_patches(
         let lower = rings(&band.lower);
         let upper = rings(&band.upper);
         if lower.len() != upper.len() {
-            return Err("varying profile changes contour ownership within a height band".into());
+            return Err(format!(
+                "varying profile changes contour ownership in z={}..{}",
+                band.low, band.high
+            ));
         }
         for (low, high) in lower.iter().zip(&upper) {
             if low.vertex_count() != high.vertex_count() {
-                return Err("varying profile changes edge count within a height band".into());
+                return Err(format!(
+                    "varying profile changes edge count in z={}..{}",
+                    band.low, band.high
+                ));
             }
 
             for (index, ((a, b), (c, d))) in
                 low.iter_segments().zip(high.iter_segments()).enumerate()
             {
                 if a.bulge != c.bulge || b.bulge != d.bulge {
-                    return Err("varying profile changes arc spans within a height band".into());
+                    return Err(format!(
+                        "varying profile changes arc spans in z={}..{}",
+                        band.low, band.high
+                    ));
                 }
-                let mut ts = partitions(a, b, low.sources[index].as_ref(), points);
-                ts.extend(partitions(c, d, high.sources[index].as_ref(), points));
-                ts.sort_unstable_by(|a, b| {
-                    a.0.total_cmp(&b.0)
-                        .then_with(|| a.1[0].total_cmp(&b.1[0]))
-                        .then_with(|| a.1[1].total_cmp(&b.1[1]))
-                });
-                ts.dedup_by(|a, b| a.0 == b.0);
-                for pair in ts.windows(2) {
-                    // Constant vertical profiles reuse the exact Boolean/authored split point.
-                    // Reconstructing it from t can change one ULP and disconnect its cap edge.
-                    let constant = a.x == c.x && a.y == c.y && b.x == d.x && b.y == d.y;
-                    let point = |end: (f64, [f64; 2]), z, first, last| {
-                        if constant {
-                            Point3::new(end.1[0], end.1[1], z)
-                        } else {
-                            segment_point(first, last, end.0, z)
-                        }
-                    };
-                    let p = point(pair[0], band.low, a, b);
-                    let q = point(pair[1], band.low, a, b);
-                    let r = point(pair[0], band.high, c, d);
-                    let s = point(pair[1], band.high, c, d);
+                let lower = partitions(a, b, low.sources[index].as_ref(), points);
+                let upper = partitions(c, d, high.sources[index].as_ref(), points);
+                if lower.len() != upper.len() {
+                    return Err(format!(
+                        "wall partitions disagree from ({}, {}, {}) to ({}, {}, {})",
+                        a.x, a.y, band.low, c.x, c.y, band.high
+                    ));
+                }
+                for (lower, upper) in lower.windows(2).zip(upper.windows(2)) {
+                    // Cap and wall keep the same exact indexed vertex at each elevation.
+                    let point = |xy: [f64; 2], z| Point3::new(xy[0], xy[1], z);
+                    let p = point(lower[0].1, band.low);
+                    let q = point(lower[1].1, band.low);
+                    let r = point(upper[0].1, band.high);
+                    let s = point(upper[1].1, band.high);
                     let bulge = a.bulge;
                     let lower = cache.edge(p, q, bulge, low.sources[index].as_ref())?;
                     let right = cache.edge(q, s, 0., None)?;
@@ -615,7 +647,8 @@ fn merge(mut patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
 }
 pub(super) fn assemble(bands: &[Band], features: &[Feature], frame: &Ring) -> Result<Region> {
     let caps = caps(bands, features, frame)?;
-    let points = partition_points(&caps, bands);
+    let mut points = partition_points(&caps, bands);
+    propagate_cone_partitions(&mut points, bands, features);
     let mut cache = Cache::default();
     let mut faces = vec![];
     for cap in caps {
@@ -664,6 +697,74 @@ mod tests {
             z,
             profile: contours::from_rings(vec![(ring, true)]).unwrap(),
             up: true,
+        }
+    }
+
+    #[test]
+    fn angled_wall_partitions_accept_a_near_collinear_t_junction_only_within_budget() {
+        let junction = [4., 3_f64.next_up()];
+        let outside = [4., 3. + 5e-9];
+        let points = PartitionIndex {
+            points: [junction, outside]
+                .into_iter()
+                .map(|xy| PartitionPoint {
+                    xy,
+                    lines: vec![],
+                    circles: vec![],
+                })
+                .collect(),
+            by_circle: HashMap::new(),
+        };
+        let partitions = partitions(
+            PlineVertex::new(0., 0., 0.),
+            PlineVertex::new(8., 6., 0.),
+            None,
+            &points,
+        );
+        assert_eq!(
+            partitions
+                .into_iter()
+                .map(|(_, point)| point)
+                .collect::<Vec<_>>(),
+            [[0., 0.], junction, [8., 6.]]
+        );
+    }
+
+    #[test]
+    fn conical_partitions_keep_an_existing_exact_vertex_on_each_radius() {
+        let lower = super::super::circle([0., 0.], 4., "cone");
+        let upper = super::super::circle([0., 0.], 2., "cone");
+        let profile = |ring| contours::from_rings(vec![(ring, true)]).unwrap();
+        let band = Band {
+            low: 1.,
+            high: 2.,
+            initial: true,
+            active: vec![true],
+            lower: profile(lower.clone()),
+            upper: profile(upper.clone()),
+        };
+        let feature = Feature {
+            id: "cone".into(),
+            ring: lower.clone(),
+            low: 1.,
+            high: 2.,
+            add: false,
+            cone: Some(([0., 0.], 4., 2.)),
+            cutter: None,
+        };
+        let mut index = partition_points(&[], std::slice::from_ref(&band));
+        let existing = [0., 4.];
+        index
+            .by_circle
+            .get_mut(&[0, 0, bits(4.)])
+            .unwrap()
+            .push(existing);
+        propagate_cone_partitions(&mut index, &[band], &[feature]);
+        for (ring, expected) in [(lower, existing), (upper, [0., 2.])] {
+            let (a, b) = ring.iter_segments().next().unwrap();
+            let partition = partitions(a, b, ring.sources[0].as_ref(), &index);
+            assert_eq!(partition.len(), 3);
+            assert_eq!(partition[1], (0.5, expected));
         }
     }
 

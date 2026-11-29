@@ -1,26 +1,37 @@
-use super::{List, Ref, Writer};
+use super::{List, Ref, StepResult, Writer};
 use crate::layered::brep::{Point3, Vector3};
-use cgmath::InnerSpace;
 use std::fmt::{self, Display};
 
 impl Writer {
-    pub(super) fn point(&mut self, p: Point3) -> Ref {
+    pub(super) fn point(&mut self, p: Point3) -> StepResult<Ref> {
+        if ![p.x, p.y, p.z].into_iter().all(f64::is_finite) {
+            return Err("non-finite vertex or placement");
+        }
         let values = List(&[Real(p.x), Real(p.y), Real(p.z)]);
-        self.entity(format_args!("CARTESIAN_POINT('', {values})"))
+        Ok(self.entity(format_args!("CARTESIAN_POINT('', {values})")))
     }
 
-    fn direction(&mut self, v: Vector3) -> Ref {
-        let values = List(&[Real(v.x), Real(v.y), Real(v.z)]);
-        self.entity(format_args!("DIRECTION('', {values})"))
+    fn direction(&mut self, v: Vector3) -> StepResult<Ref> {
+        let length = v.x.hypot(v.y).hypot(v.z);
+        if !length.is_finite() || length == 0. {
+            return Err("non-finite or zero direction");
+        }
+        let values = List(&[Real(v.x / length), Real(v.y / length), Real(v.z / length)]);
+        Ok(self.entity(format_args!("DIRECTION('', {values})")))
     }
 
-    pub(super) fn placement(&mut self, origin: Point3, normal: Vector3, reference: Vector3) -> Ref {
-        let origin = self.point(origin);
-        let normal = self.direction(normal);
-        let reference = self.direction(reference);
-        self.entity(format_args!(
+    pub(super) fn placement(
+        &mut self,
+        origin: Point3,
+        normal: Vector3,
+        reference: Vector3,
+    ) -> StepResult<Ref> {
+        let origin = self.point(origin)?;
+        let normal = self.direction(normal)?;
+        let reference = self.direction(reference)?;
+        Ok(self.entity(format_args!(
             "AXIS2_PLACEMENT_3D('', {origin}, {normal}, {reference})"
-        ))
+        )))
     }
 
     pub(super) fn circle(
@@ -29,23 +40,22 @@ impl Writer {
         radius: f64,
         axis_z: f64,
         start: Point3,
-    ) -> Ref {
+    ) -> StepResult<Ref> {
+        if !radius.is_finite() || radius <= 0. {
+            return Err("non-finite or nonpositive circle radius");
+        }
         // EDGE_CURVE vertices trim the positive parameter direction of the circle.
-        let placement = self.placement(
-            center,
-            axis_z * Vector3::unit_z(),
-            (start - center).normalize(),
-        );
-        self.entity(format_args!("CIRCLE('', {placement}, {})", Real(radius)))
+        let placement = self.placement(center, axis_z * Vector3::unit_z(), start - center)?;
+        Ok(self.entity(format_args!("CIRCLE('', {placement}, {})", Real(radius))))
     }
 
-    pub(super) fn line(&mut self, start: Point3, end: Point3) -> Ref {
+    pub(super) fn line(&mut self, start: Point3, end: Point3) -> StepResult<Ref> {
         let delta = end - start;
-        let magnitude = delta.magnitude();
-        let origin = self.point(start);
-        let axis = self.direction(delta / magnitude);
+        let magnitude = delta.x.hypot(delta.y).hypot(delta.z);
+        let origin = self.point(start)?;
+        let axis = self.direction(delta)?;
         let vector = self.entity(format_args!("VECTOR('', {axis}, {})", Real(magnitude)));
-        self.entity(format_args!("LINE('', {origin}, {vector})"))
+        Ok(self.entity(format_args!("LINE('', {origin}, {vector})")))
     }
 }
 

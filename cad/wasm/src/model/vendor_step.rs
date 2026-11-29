@@ -1,12 +1,12 @@
 //! Complete source-preserving STEP assets for the staged provider adapter.
 
 use boardstudio_cad::{
-    import_step_with_options, StepAccuracy, StepFaceOccurrence, StepImportOptions, StepPrecision,
-    StepSourceFace, StepUncertainty,
+    StepAccuracy, StepFaceOccurrence, StepImportOptions, StepPrecision, StepSourceFace,
+    StepUncertainty, import_step_with_options,
 };
-use js_sys::{Float32Array, Float64Array, Object, Uint32Array, Uint8Array};
+use js_sys::{Float32Array, Float64Array, Object, Uint8Array, Uint32Array};
 use serde::{Deserialize, Serialize};
-use wasm_bindgen::{prelude::wasm_bindgen, JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 mod baked;
 
@@ -178,13 +178,12 @@ impl ReadStepAsset {
             );
         }
         // This is a binding label; worker byte verification must precede activation.
-        if let Some(budget) = options.preview_repair_budget_mm {
-            if !budget.is_finite() || budget <= 0.0 {
-                return Err(
-                    "Invalid STEP options: previewRepairBudgetMm must be finite and positive"
-                        .into(),
-                );
-            }
+        if let Some(budget) = options.preview_repair_budget_mm
+            && (!budget.is_finite() || budget <= 0.0)
+        {
+            return Err(
+                "Invalid STEP options: previewRepairBudgetMm must be finite and positive".into(),
+            );
         }
         if bytes.is_empty() || bytes.len() > MAX_STEP_BYTES as usize {
             return Err("STEP import failed: invalid file size".into());

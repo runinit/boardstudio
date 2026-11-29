@@ -32,13 +32,15 @@ fn generated_analysis_keeps_body_geometry_and_face_tags_without_certification() 
     assert_eq!(refined.deflection_mm, 0.01);
     assert_eq!(refined.analysis_error_bound_mm, None);
     for target in [0.0, -0.01, f64::NAN, f64::INFINITY] {
-        assert!(generated_body_analysis_data(
-            &ir,
-            GeneratedBodyAnalysisOptions {
-                target_deflection_mm: Some(target)
-            }
-        )
-        .is_err());
+        assert!(
+            generated_body_analysis_data(
+                &ir,
+                GeneratedBodyAnalysisOptions {
+                    target_deflection_mm: Some(target)
+                }
+            )
+            .is_err()
+        );
     }
 }
 
@@ -63,10 +65,11 @@ fn generated_pcb_analysis_uses_authored_circle_and_refines_only_when_requested()
         for point in mesh.positions_mm_f64.as_chunks::<3>().0 {
             assert!(((point[0] - 10.0).hypot(point[1] - 8.0)) <= 2.0 + 1e-12);
         }
-        assert!(mesh
-            .source_faces
-            .iter()
-            .any(|face| face.support_kind == "REVOLUTION_SURFACE"));
+        assert!(
+            mesh.source_faces
+                .iter()
+                .any(|face| face.support_kind == "REVOLUTION_SURFACE")
+        );
     }
 }
 
@@ -278,6 +281,25 @@ fn step_only_export_reuses_exact_model_without_building_an_unused_mesh() {
 }
 
 #[test]
+fn analysis_reuses_preview_geometry_across_visual_identity_and_signed_zero() {
+    let body = holed_plate();
+    let scope = "preview-source-scope";
+    let mesh = preview_body_data(&body, scope, |_| Ok(())).unwrap();
+    let preview = cache::body(&body, scope, false, &mut |_| Ok(())).unwrap();
+    let mut edited = body;
+    edited.body.board_id = "another-board".into();
+    edited.body.material_id = Some("brass".into());
+    edited.body.clearance = -0.;
+    edited.regions[0].outer[0].x = -0.;
+    let analysis = cache::analysis_body(&edited).unwrap();
+    assert!(std::rc::Rc::ptr_eq(&preview.model, &analysis.model));
+    let reused = preview_body_data(&edited, scope, |_| panic!("expected warm preview")).unwrap();
+    assert!(std::rc::Rc::ptr_eq(&mesh, &reused));
+    edited.body.z = Some(f64::NAN);
+    assert!(cache::analysis_body(&edited).is_err());
+}
+
+#[test]
 fn caller_key_cannot_override_geometry_or_scope_identity() {
     let first = holed_plate();
     let mut changed = first.clone();
@@ -352,14 +374,18 @@ fn stale_assembly_and_unsafe_revision_fail_even_with_warm_cache() {
         revision: 2,
         bodies: vec![body.clone()],
     };
-    assert!(full_assembly_data(&assembly, std::slice::from_ref(&key))
-        .err()
-        .unwrap()
-        .contains("stale body revision"));
-    assert!(step_only_data(&assembly, std::slice::from_ref(&key))
-        .err()
-        .unwrap()
-        .contains("stale body revision"));
+    assert!(
+        full_assembly_data(&assembly, std::slice::from_ref(&key))
+            .err()
+            .unwrap()
+            .contains("stale body revision")
+    );
+    assert!(
+        step_only_data(&assembly, std::slice::from_ref(&key))
+            .err()
+            .unwrap()
+            .contains("stale body revision")
+    );
     assembly.bodies[0].revision = 2;
     assert_eq!(
         full_assembly_data(&assembly, std::slice::from_ref(&key))
@@ -375,10 +401,12 @@ fn stale_assembly_and_unsafe_revision_fail_even_with_warm_cache() {
     .err()
     .unwrap();
     assert_eq!(error, "Invalid CAD revision");
-    assert!(full_assembly_data(&assembly, &[])
-        .err()
-        .unwrap()
-        .contains("Invalid CAD cache keys"));
+    assert!(
+        full_assembly_data(&assembly, &[])
+            .err()
+            .unwrap()
+            .contains("Invalid CAD cache keys")
+    );
     let empty = PreparedCaseAssemblyIR {
         revision: 1,
         bodies: vec![],
@@ -498,6 +526,7 @@ fn the_topology_budget_refuses_to_retain_an_oversized_exact_polygon() {
 #[test]
 fn geometry_key_storage_counts_against_the_64_mib_retention_limit() {
     let body = plain_plate();
+    let warm = cache::body(&body, "warm-before-oversized", false, &mut |_| Ok(())).unwrap();
     let scope = "x".repeat(64 * 1024 * 1024);
     let entry = cache::body(&body, &scope, false, &mut |_| Ok(())).unwrap();
     let weak = std::rc::Rc::downgrade(&entry.model);
@@ -506,6 +535,11 @@ fn geometry_key_storage_counts_against_the_64_mib_retention_limit() {
         weak.upgrade().is_none(),
         "a key alone cannot exceed the cache memory budget"
     );
+    let retained = cache::body(&body, "warm-before-oversized", false, &mut |phase| {
+        panic!("oversized insertion evicted a previously cached body at {phase}");
+    })
+    .unwrap();
+    assert!(std::rc::Rc::ptr_eq(&warm, &retained));
 }
 
 #[test]

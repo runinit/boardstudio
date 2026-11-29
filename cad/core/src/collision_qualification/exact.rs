@@ -34,6 +34,10 @@ pub(super) fn decimal(s: &str) -> Check<Q> {
     fraction.parse().map_err(|_| "decimal syntax")
 }
 
+pub(super) fn rational(value: f64) -> Check<Q> {
+    Q::from_float(value).ok_or("non-finite rational operand")
+}
+
 pub(super) fn point(p: FPoint) -> Check<Point> {
     let mut out = std::array::from_fn(|_| Q::zero());
     for (a, b) in out.iter_mut().zip(p) {
@@ -74,7 +78,10 @@ fn coplanar_hit(p: &Point, q: &Point, t: &Triangle, n: &Point) -> bool {
     if in_triangle(p, t, n) || in_triangle(q, t, n) {
         return true;
     }
-    let axis = (0..3).max_by_key(|&i| n[i].abs()).unwrap();
+    let axis = [0, 1, 2]
+        .into_iter()
+        .max_by_key(|&i| n[i].abs())
+        .unwrap_or(0);
     edges(t).any(|(a, b)| {
         let d = sub(q, p);
         let e = sub(b, a);
@@ -182,16 +189,16 @@ pub(super) fn sqrt_bounds(q: &Q) -> Check<[f64; 2]> {
     }
     let mut lo = 0u64;
     let mut hi = f64::MAX.to_bits();
-    let square = |bits| {
-        let x = Q::from_float(f64::from_bits(bits)).unwrap();
-        &x * &x
+    let square = |bits| -> Check<Q> {
+        let x = rational(f64::from_bits(bits))?;
+        Ok(&x * &x)
     };
-    if square(hi) < *q {
+    if square(hi)? < *q {
         return Err("distance range");
     }
     while lo < hi {
         let m = lo + (hi - lo).div_ceil(2);
-        if square(m) <= *q {
+        if square(m)? <= *q {
             lo = m;
         } else {
             hi = m - 1;
@@ -200,7 +207,7 @@ pub(super) fn sqrt_bounds(q: &Q) -> Check<[f64; 2]> {
     let lower = f64::from_bits(lo);
     Ok([
         lower,
-        if square(lo) == *q {
+        if square(lo)? == *q {
             lower
         } else {
             lower.next_up()
@@ -211,13 +218,13 @@ pub(super) fn upper(q: &Q) -> Check<f64> {
     let magnitude = q.abs();
     let mut lo = 0u64;
     let mut hi = f64::MAX.to_bits();
-    let value = |bits| Q::from_float(f64::from_bits(bits)).unwrap();
-    if value(hi) < magnitude {
+    let value = |bits| rational(f64::from_bits(bits));
+    if value(hi)? < magnitude {
         return Err("rational range");
     }
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
-        if value(mid) <= magnitude {
+        if value(mid)? <= magnitude {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -226,7 +233,7 @@ pub(super) fn upper(q: &Q) -> Check<f64> {
     let floor = f64::from_bits(lo);
     Ok(if q.is_negative() {
         -floor
-    } else if value(lo) == magnitude {
+    } else if value(lo)? == magnitude {
         floor
     } else {
         floor.next_up()
