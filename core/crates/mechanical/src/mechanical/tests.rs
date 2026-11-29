@@ -8,3 +8,6 @@ mod stack;
 mod switch_fits;
 
 use super::*;
+
+#[path = "tests/placement.rs"]
+mod placement;

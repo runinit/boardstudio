@@ -42,6 +42,7 @@ pub(super) fn collect_part_geometry(
     resolver: &mut MechanicalResolver<'_>,
     board: &Board,
     contours: &[Contour],
+    keepouts: &mut super::keepouts::KeepoutMap,
 ) -> PartGeometry {
     let (document, config) = (resolver.document, resolver.config);
     let mut plate_contours = std::mem::take(&mut resolver.result.plate_contours);
@@ -94,6 +95,9 @@ pub(super) fn collect_part_geometry(
         // board pose; storage stays within-half. The borrow extends the
         // owned shadow only while a half-frame offset applies.
         let part: &Part = &crate::matrix::layout::evaluated_part(document, part);
+        if let Some(definition) = definition {
+            super::keepouts::add_part(keepouts, config, part, definition);
+        }
         let mut reporter = PartReporter {
             resolver,
             part_id: &part.id,
@@ -241,6 +245,7 @@ pub(super) fn collect_part_geometry(
             );
         }
         let mut polygons = profile.cutouts.clone();
+        let profile_cutout_count = polygons.len();
         let mut pcb_holes = profile.pcb_holes.clone().unwrap_or_default();
         let stabilizer = config
             .stabilizers
@@ -507,7 +512,7 @@ pub(super) fn collect_part_geometry(
                 );
             }
         }
-        for polygon in &polygons {
+        for (index, polygon) in polygons.iter().enumerate() {
             if !crate::case::valid_opening_polygon(polygon) {
                 reporter.report(
                     "polygon",
@@ -520,6 +525,15 @@ pub(super) fn collect_part_geometry(
                 hole: true,
                 points: transform_part_points(part, polygon),
             };
+            use super::keepouts::{Band, KeepoutKind};
+            let (kind, band) = if index >= profile_cutout_count {
+                (KeepoutKind::Stabilizer, Band::FullStack)
+            } else if is_switch {
+                (KeepoutKind::SwitchCutout, Band::Plate)
+            } else {
+                (KeepoutKind::ComponentBody, Band::Plate)
+            };
+            keepouts.add(&part.id, kind, band, cutout.points.clone());
             if !plate_contours
                 .iter()
                 .any(|existing| same_ring(existing, &cutout))
@@ -567,8 +581,6 @@ pub(super) fn resolve_battery_space(
             return None;
         }
         let envelope = battery_envelope(battery, config.clearance);
-        let hx = battery.size.x / 2.0 + config.clearance;
-        let hy = battery.size.y / 2.0 + config.clearance;
         if ![
             battery.at.x,
             battery.at.y,
@@ -587,23 +599,6 @@ pub(super) fn resolve_battery_space(
                 vec!["battery".into()],
             );
         }
-        for mount in config
-            .mounts
-            .iter()
-            .chain(config.closure_mounts.iter().flatten())
-        {
-            let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
-            if (mount.at.x - battery.at.x).abs() < hx + radius
-                && (mount.at.y - battery.at.y).abs() < hy + radius
-            {
-                resolver.issue(
-                    &format!("battery-mount:{}", mount.id),
-                    Severity::Error,
-                    "Mount overlaps the battery access envelope.",
-                    vec!["battery".into(), mount.id.clone()],
-                );
-            }
-        }
         let cable_width = battery.cable_width.unwrap_or(2.0);
         if !cable_width.is_finite() || cable_width <= 0.0 {
             resolver.issue(
@@ -621,6 +616,23 @@ pub(super) fn resolve_battery_space(
                     "Battery cable clearance envelope crosses the assembly outline.",
                     vec!["battery".into()],
                 );
+            }
+            for mount in config
+                .mounts
+                .iter()
+                .chain(config.closure_mounts.iter().flatten())
+            {
+                let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.;
+                if boardstudio_contracts::polygon_contains(&access, mount.at)
+                    || super::keepouts::edge_distance(&access, mount.at) < radius
+                {
+                    resolver.issue(
+                        &format!("battery-mount:{}", mount.id),
+                        Severity::Error,
+                        "Mount overlaps the battery access envelope.",
+                        vec!["battery".into(), mount.id.clone()],
+                    );
+                }
             }
             foam_exclusions.push(Contour {
                 points: access,
@@ -694,8 +706,4 @@ pub(super) fn battery_keepout(battery: &MechanicalBattery, margin: f64) -> Vec<V
         battery.cable_width.unwrap_or(2.0),
         margin,
     )
-}
-
-pub(super) fn battery_fits(battery: &MechanicalBattery, margin: f64, contours: &[Contour]) -> bool {
-    crate::geometry2d::polygon_within_contours(&battery_keepout(battery, margin), contours)
 }

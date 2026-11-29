@@ -2,6 +2,7 @@
 use super::*;
 use crate::geometry2d::{add, distance, overlaps, paths, polygon_path, scale, sub};
 mod internal;
+pub(super) use internal::reconcile_installation;
 pub(super) const INTERNAL_GASKET_TRAVEL: f64 = 0.2;
 const SUPPORT_COUNT: usize = 6;
 const RETAINER_THICKNESS: f64 = 3.0;
@@ -330,6 +331,8 @@ struct OuterGasket<'a> {
     bolt_distance: f64,
     lobe_depth: f64,
     lobe_length: f64,
+    support_count: usize,
+    length: f64,
 }
 
 impl OuterGasket<'_> {
@@ -338,7 +341,7 @@ impl OuterGasket<'_> {
         (index, ring): (usize, &Contour),
         original: &[Contour],
         obstacle_rings: &[Contour],
-        obstacles: &[Vec<Vec2>],
+        keepouts: &super::keepouts::KeepoutMap,
     ) -> Result<Region, String> {
         let id = region_id(self.document, &self.config.board_id, ring, index);
         let key = outline_key(ring);
@@ -373,6 +376,7 @@ impl OuterGasket<'_> {
                     anchor: (travelled + t) / perimeter,
                 };
                 let footprint = rectangle(&candidate, self.lobe_length, 0.5, self.lobe_depth);
+                let bounds = crate::geometry2d::points_bounds(&footprint);
                 let valid = t <= length - margin
                     && !overlaps(
                         &rectangle(&candidate, self.lobe_length, -0.1, self.lobe_depth),
@@ -388,9 +392,10 @@ impl OuterGasket<'_> {
                         .iter()
                         .filter(|c| c.hole)
                         .any(|hole| overlaps(&footprint, &hole.points))
-                    && !obstacles
+                    && !keepouts
+                        .entries()
                         .iter()
-                        .any(|opening| overlaps(&footprint, opening));
+                        .any(|entry| entry.overlaps(&footprint, bounds));
                 if valid {
                     if run.is_none() {
                         run = Some(candidate.clone());
@@ -426,7 +431,7 @@ impl OuterGasket<'_> {
 
     fn collect_regions(
         &self,
-        result: &MechanicalAssembly,
+        keepouts: &super::keepouts::KeepoutMap,
         rings: &[Contour],
         original: &[Contour],
     ) -> Result<Vec<Region>, String> {
@@ -435,36 +440,10 @@ impl OuterGasket<'_> {
             self.config.clearance + self.config.wall_thickness,
             self.document.revision,
         )?;
-        let mut obstacles = self
-            .config
-            .openings
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|opening| opening.points())
-            .collect::<Vec<_>>();
-        for body in &result.case.bodies {
-            for opening in body.body.openings.iter().flatten() {
-                obstacles.push(opening.points.clone());
-            }
-        }
-        for mount in self
-            .config
-            .mounts
-            .iter()
-            .chain(self.config.closure_mounts.iter().flatten())
-        {
-            let r = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.
-                + self.config.clearance
-                + self.config.wall_thickness;
-            obstacles.push(crate::geometry2d::regular_polygon(mount.at, r, r, 16, true));
-        }
         rings
             .iter()
             .enumerate()
-            .map(|entry| {
-                self.collect_region_candidates(entry, original, &obstacle_rings, &obstacles)
-            })
+            .map(|entry| self.collect_region_candidates(entry, original, &obstacle_rings, keepouts))
             .collect()
     }
 
@@ -494,7 +473,7 @@ impl OuterGasket<'_> {
         let mut exact_claimed: Vec<Vec<Option<MechanicalGasketSupport>>> = regions
             .iter()
             .map(|region| {
-                (0..SUPPORT_COUNT)
+                (0..self.support_count)
                     .map(|slot| {
                         let id = format!("{}:{slot}", region.id);
                         projected
@@ -507,7 +486,11 @@ impl OuterGasket<'_> {
             .collect();
         for (region, region_claimed) in regions.iter().zip(&mut exact_claimed) {
             let mut supports = Vec::new();
-            for (slot, exact) in region_claimed.iter_mut().enumerate().take(SUPPORT_COUNT) {
+            for (slot, exact) in region_claimed
+                .iter_mut()
+                .enumerate()
+                .take(self.support_count)
+            {
                 let id = format!("{}:{slot}", region.id);
                 let matched = exact.take().or_else(|| {
                     projected
@@ -553,7 +536,9 @@ impl OuterGasket<'_> {
                         "Gasket {id} was moved manually and its outline changed. Reset its positions or restore the outline."
                     ));
                 }
-                let ideal = saved.map_or((slot as f64 + 0.5) / SUPPORT_COUNT as f64, |a| a.anchor);
+                let ideal = saved.map_or((slot as f64 + 0.5) / self.support_count as f64, |a| {
+                    a.anchor
+                });
                 let saved_candidate = saved.and_then(|saved| on_track(region, saved.anchor));
                 if saved.is_some() && saved_candidate.is_none() {
                     return Err(format!(
@@ -584,7 +569,10 @@ impl OuterGasket<'_> {
                     })
                     .cloned()
                     .ok_or_else(|| {
-                        format!("Cannot fit six separated gasket supports on {}.", region.id)
+                        format!(
+                            "Cannot fit {} separated gasket supports on {}.",
+                            self.support_count, region.id
+                        )
                     })?;
                 if saved.is_some() && (candidate.anchor - ideal).abs() > 0.005 {
                     return Err(format!(
@@ -602,7 +590,7 @@ impl OuterGasket<'_> {
                     at: candidate.at,
                     tangent: candidate.tangent,
                     normal: candidate.normal,
-                    length: self.settings.length,
+                    length: self.length,
                     width: self.settings.width,
                     z: self.config.plate_to_pcb - self.compressed,
                     thickness: self.compressed,
@@ -637,7 +625,7 @@ impl OuterGasket<'_> {
             let Some(link) = &layout.mirror_link else {
                 continue;
             };
-            for slot in 0..SUPPORT_COUNT {
+            for slot in 0..self.support_count {
                 let source_id = format!("{}:{slot}", link.source_id);
                 let target_id = format!("{}:{slot}", layout.id);
                 let Some((source_index, target_index)) =
@@ -714,7 +702,7 @@ impl OuterGasket<'_> {
                 normal: support.normal,
                 anchor: support.anchor,
             };
-            let pad = rectangle(&c, self.settings.length, -0.5, self.settings.width + 0.5);
+            let pad = rectangle(&c, self.length, -0.5, self.settings.width + 0.5);
             push_gasket_pad_bodies(
                 self.config,
                 self.document.revision,
@@ -800,7 +788,7 @@ impl OuterGasket<'_> {
         }
         let tabs = chosen
             .iter()
-            .map(|(_, c)| rectangle(c, self.settings.length + 1., 0.6, self.tab_depth))
+            .map(|(_, c)| rectangle(c, self.length + 1., 0.6, self.tab_depth))
             .collect::<Vec<_>>();
         apply_plate_tabs(result, original, &tabs)?;
         let base = expanded_outline(rings, config.clearance + config.wall_thickness, revision)?;
@@ -898,6 +886,7 @@ pub(super) fn generate(
     config: &MechanicalConfiguration,
     result: &mut MechanicalAssembly,
     component_volumes: &[(String, CaseOpening)],
+    keepouts: &super::keepouts::KeepoutMap,
     accepted_contours: &[Contour],
 ) -> Result<(), String> {
     if let Some(settings) = &config.internal_gasket {
@@ -907,6 +896,7 @@ pub(super) fn generate(
             settings,
             result,
             component_volumes,
+            keepouts,
             accepted_contours,
         );
     }
@@ -933,7 +923,7 @@ pub(super) fn generate(
     }
     let tab_depth = settings.width + 1.;
     let bolt_distance = tab_depth + config.clearance + config.wall_thickness + 2.5;
-    let outer = OuterGasket {
+    let mut outer = OuterGasket {
         document,
         config,
         settings,
@@ -942,6 +932,8 @@ pub(super) fn generate(
         bolt_distance,
         lobe_depth: bolt_distance + 2.5 + config.wall_thickness,
         lobe_length: (settings.length + 2.).max(5. + 2. * config.wall_thickness),
+        support_count: SUPPORT_COUNT,
+        length: settings.length,
     };
     let original = result.plate_contours.clone();
     let mut indexed = outer_rings(&original)
@@ -962,7 +954,6 @@ pub(super) fn generate(
         .into_iter()
         .map(|(_, ring)| ring)
         .collect::<Vec<_>>();
-    let regions = outer.collect_regions(result, &rings, &original)?;
     let mut projected = pair_supports(document, config, accepted_contours)?;
     for support in &mut projected {
         let candidate = Candidate {
@@ -976,12 +967,52 @@ pub(super) fn generate(
             support.fit_error = inputs::pair_support_conflict(document, support, &pad);
         }
     }
-    let mut chosen = outer.select_supports(&regions, projected, result)?;
-    outer.apply_mirrors(&regions, &mut chosen, result)?;
-    if result.generation_blocked {
-        return Ok(());
+    let automatic =
+        settings.auto_size != Some(false) && settings.supports.is_empty() && projected.is_empty();
+    let mut lengths = vec![settings.length];
+    if automatic {
+        lengths.extend(
+            [20., 14., 10., 8.]
+                .into_iter()
+                .filter(|length| *length < settings.length),
+        );
     }
-    outer.build_case((&rings, &original), &chosen, result)
+    let counts: &[usize] = if automatic {
+        &[SUPPORT_COUNT, 4, 2]
+    } else {
+        &[SUPPORT_COUNT]
+    };
+    let original_supports = result.gasket_supports.len();
+    let original_tracks = result.gasket_tracks.len();
+    let mut failure = "No clear gasket supports fit this outline.".to_string();
+    for &count in counts {
+        for &length in &lengths {
+            outer.length = length;
+            outer.support_count = count;
+            outer.lobe_length = (length + 2.).max(5. + 2. * config.wall_thickness);
+            let resolved = outer
+                .collect_regions(keepouts, &rings, &original)
+                .and_then(|regions| {
+                    let chosen = outer.select_supports(&regions, projected.clone(), result)?;
+                    Ok((regions, chosen))
+                });
+            match resolved {
+                Ok((regions, mut chosen)) => {
+                    outer.apply_mirrors(&regions, &mut chosen, result)?;
+                    if result.generation_blocked {
+                        return Ok(());
+                    }
+                    return outer.build_case((&rings, &original), &chosen, result);
+                }
+                Err(message) => {
+                    failure = message;
+                    result.gasket_supports.truncate(original_supports);
+                    result.gasket_tracks.truncate(original_tracks);
+                }
+            }
+        }
+    }
+    Err(failure)
 }
 
 fn pair_supports(

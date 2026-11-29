@@ -14,7 +14,7 @@ mod synthesis;
 use synthesis::case_contours;
 pub(super) use synthesis::{
     battery_omitted_finding, fallback_case_contours, fallback_contour_finding,
-    has_declared_case_contours, wireless_battery,
+    has_declared_case_contours, wants_wireless_battery,
 };
 
 mod pair_findings;
@@ -102,13 +102,13 @@ pub fn effective_inputs(
     effective_inputs_inner(document, board_contours, target, true)
 }
 
-/// Resolves the effective inputs. `resolve_gaskets` is false while resolving an author's
-/// own assembly, which keeps the gasket read path from recursing into itself.
+/// The settings read includes generated details. Assembly projection resolves them
+/// during construction, which also keeps pair-linked gasket reads from recursing.
 pub(super) fn effective_inputs_inner(
     document: &ProjectDoc,
     board_contours: &[BoardContours],
     target: &MechanicalTarget,
-    resolve_gaskets: bool,
+    resolve_generated: bool,
 ) -> Result<MechanicalInputs, String> {
     let (board_id, instance) = super::edit::resolve_target(document, target)?;
     let thickness = board_thickness(document, &board_id)?;
@@ -164,13 +164,21 @@ pub(super) fn effective_inputs_inner(
     if fallback {
         findings.push(fallback_contour_finding(&board_id));
     }
-    let (configuration, battery_omitted) =
-        defaults_for_contours(document, configuration, &board_id, flipped, &contours);
-    if battery_omitted {
-        findings.push(synthesis::battery_omitted_finding(&board_id));
+    let mut configuration = defaults_for_board(document, configuration, &board_id);
+    if resolve_generated && wants_wireless_battery(document) && configuration.battery.is_none() {
+        preview_battery(
+            document,
+            &mut configuration,
+            &contours,
+            flipped,
+            instance.map(|instance| instance.id.as_str()),
+        );
+        if configuration.battery.is_none() {
+            findings.push(battery_omitted_finding(&board_id));
+        }
     }
     Ok(MechanicalInputs {
-        gasket_supports: if resolve_gaskets && instance.is_some() {
+        gasket_supports: if resolve_generated && instance.is_some() {
             resolved_pair_gasket_supports(document, board_contours, target, &configuration)?
         } else {
             Vec::new()
@@ -684,57 +692,62 @@ fn overlay_shared<S: serde::Serialize>(
 
 /// Applies the defaults every effective configuration needs on top of its stored value.
 ///
-/// Ports the adapter's remaining `mechanical_defaults` computation so `effective_inputs`
-/// is the single source of the fully defaulted configuration:
-///
-/// - the wireless battery default sits at the board-local part center, mirrored across
-///   X for a flipped instance, and drives `battery_height`;
-/// - supported wide MX switch keycaps without an existing `STAB_MX_` footprint
-///   receive a default stabilizer. Explicit overrides retain their authored dimensions.
-///
-/// The host `cad_jobs::mechanical_defaults` is now a thin delegate to this function.
+/// Supplies battery height and supported wide-key stabilizer defaults.
 pub fn apply_mechanical_defaults(
     document: &ProjectDoc,
     configuration: MechanicalConfiguration,
     board_id: &str,
     flipped: bool,
 ) -> MechanicalConfiguration {
-    let (contours, _) = case_contours(document, &[], board_id);
-    let contours = if flipped {
-        mirror_contours(contours)
-    } else {
-        contours
-    };
-    defaults_for_contours(document, configuration, board_id, flipped, &contours).0
+    let mut configuration = defaults_for_board(document, configuration, board_id);
+    if wants_wireless_battery(document) && configuration.battery.is_none() {
+        let (contours, _) = case_contours(document, &[], board_id);
+        let contours = if flipped {
+            mirror_contours(contours)
+        } else {
+            contours
+        };
+        preview_battery(document, &mut configuration, &contours, flipped, None);
+    }
+    configuration
 }
 
-fn defaults_for_contours(
+fn preview_battery(
+    document: &ProjectDoc,
+    configuration: &mut MechanicalConfiguration,
+    contours: &[Contour],
+    flipped: bool,
+    instance_id: Option<&str>,
+) {
+    let mut projected = document.clone();
+    projected.physical_instance_id = instance_id.map(str::to_owned);
+    projected.mechanical = Some(configuration.clone());
+    if flipped {
+        mirror_document_parts(&mut projected, document, &configuration.board_id);
+        for reference in &mut projected.board_references {
+            if reference.board_id == configuration.board_id {
+                reference.enabled = false;
+            }
+        }
+    }
+    projected.mirrored_pairs.clear();
+    if let Some(battery) = super::preview_automatic_battery(&projected, configuration, contours) {
+        configuration.battery_height = battery.size.z;
+        configuration.battery = Some(battery);
+    }
+}
+
+fn defaults_for_board(
     document: &ProjectDoc,
     mut configuration: MechanicalConfiguration,
     board_id: &str,
-    flipped: bool,
-    contours: &[Contour],
-) -> (MechanicalConfiguration, bool) {
+) -> MechanicalConfiguration {
     let board = document.boards.iter().find(|board| board.id == board_id);
     let parts = document
         .parts
         .iter()
         .filter(|part| board.is_some_and(|board| board.part_ids.contains(&part.id)))
         .collect::<Vec<_>>();
-    let battery_omitted = if configuration.battery.is_none()
-        && let Some(battery) = synthesis::wireless_battery(document, board_id, flipped)
-    {
-        if contours.is_empty()
-            || super::part_geometry::battery_fits(&battery, configuration.clearance, contours)
-        {
-            configuration.battery = Some(battery);
-            false
-        } else {
-            true
-        }
-    } else {
-        false
-    };
     if let Some(battery) = &configuration.battery {
         configuration.battery_height = battery.size.z;
     }
@@ -787,16 +800,15 @@ fn defaults_for_contours(
         });
     }
     configuration.stabilizers = Some(stabilizers);
-    (configuration, battery_omitted)
+    configuration
 }
 
 /// Projects the effective document a target's mechanical resolution sees.
 ///
 /// Installs the resolved effective configuration as `document.mechanical` and, for a
 /// physical instance, records `document.physical_instance_id`. The remaining
-/// defaulting (battery placement and stabilizer proposals) lives in
-/// [`apply_mechanical_defaults`], which [`effective_inputs`] already applies, so the
-/// projected document carries the fully defaulted configuration.
+/// The projected configuration includes authored battery height and stabilizer
+/// defaults. Assembly resolution places an automatic battery after resolving ports.
 ///
 /// A flipped instance is mirrored exactly as the host `effective_case_inputs` does:
 /// the target board's parts get `pose.at.x = -x`, `pose.rotation = -rotation`, a

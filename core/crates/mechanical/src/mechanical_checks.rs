@@ -1,7 +1,7 @@
 //! Local process screening; these checks are not supplier approval.
 use crate::model::{
-    Contour, Finding, MechanicalAssembly, MechanicalConfiguration, Mount, MountKind, PlateMethod,
-    Scope, Severity, Vec2,
+    Contour, Finding, ManufacturingProcessProfile, MechanicalAssembly, MechanicalConfiguration,
+    Mount, PlateMethod, Scope, Severity, Vec2,
 };
 use boardstudio_contracts::polygon_contains;
 
@@ -13,169 +13,37 @@ const JLC_SLOT_MIN: f64 = 1.0;
 const RECOMMENDED_WEB: f64 = 1.0;
 const EPSILON: f64 = 1e-7;
 
-pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Mount> {
-    propose_mounts_for(config, contours, 3.0, 3.0, None)
-}
-
-pub(crate) fn propose_closure_bosses(
+pub(crate) fn bottom_process(
     config: &MechanicalConfiguration,
-    contours: &[Contour],
-    height: f64,
-) -> Vec<Mount> {
-    use crate::model::ManufacturingProcessProfile::*;
-    let process = config
+) -> Option<ManufacturingProcessProfile> {
+    config
         .part_processes
         .iter()
         .flatten()
-        .find(|process| process.part_id == "bottom");
-    let radial_wall = match process.and_then(|process| process.profile) {
-        Some(Jlc3dpFdm) => 1.2,
-        Some(Jlc3dpSla | Jlc3dpMjfSls | JlcCncMetal) => 1.0,
-        Some(JlcCncPlastic) => 1.5,
-        // Match the legacy 6 mm boss used by closure initialization.
-        Some(JlcPcbFr4) | None => 1.9,
-    };
-    let hole_diameter = 2.2;
-    propose_mounts_for(
-        config,
-        contours,
-        hole_diameter,
-        hole_diameter / 2.0 + radial_wall,
-        Some(height),
-    )
+        .find(|process| process.part_id == "bottom")
+        .and_then(|process| process.profile)
 }
 
-fn propose_mounts_for(
-    config: &MechanicalConfiguration,
-    contours: &[Contour],
-    hole_diameter: f64,
-    radius: f64,
-    height: Option<f64>,
-) -> Vec<Mount> {
-    let mut proposals: Vec<Mount> = vec![];
-    let spacing = 2.0 * radius
-        + if height.is_some() {
-            config.clearance
-        } else {
-            0.0
-        };
-    let margin = radius + config.clearance.max(0.2);
-    let contour_bounds: Vec<(Vec2, Vec2)> = contours.iter().map(|c| bounds(&c.points)).collect();
-    let hole_indices: Vec<usize> = contours
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| c.hole.then_some(i))
-        .collect();
-    let occupied_mounts: Vec<(Vec2, f64)> = config
-        .mounts
-        .iter()
-        .chain(config.closure_mounts.iter().flatten())
-        .map(|mount| {
-            let limit = radius
-                + mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0
-                + config.clearance;
-            (mount.at, limit)
-        })
-        .collect();
-    let battery_box = config.battery.as_ref().map(|battery| {
-        (
-            battery.at,
-            battery.size.x / 2.0 + margin,
-            battery.size.y / 2.0 + margin,
-        )
-    });
-    for (outer_idx, contour) in contours.iter().enumerate().filter(|(_, c)| !c.hole) {
-        let (min, max) = contour_bounds[outer_idx];
-        let columns = (((max.x - min.x) / 2.0).ceil() as usize).clamp(1, 80);
-        let rows = (((max.y - min.y) / 2.0).ceil() as usize).clamp(1, 80);
-        for at in (0..=rows).flat_map(|row| {
-            (0..=columns).map(move |column| Vec2 {
-                x: min.x + margin + (max.x - min.x - 2.0 * margin) * column as f64 / columns as f64,
-                y: min.y + margin + (max.y - min.y - 2.0 * margin) * row as f64 / rows as f64,
-            })
-        }) {
-            if battery_box
-                .is_some_and(|(bat, hx, hy)| (at.x - bat.x).abs() < hx && (at.y - bat.y).abs() < hy)
-            {
-                continue;
-            }
-            if occupied_mounts
-                .iter()
-                .any(|&(mount_at, limit)| distance(mount_at, at) < limit)
-            {
-                continue;
-            }
-            if proposals.iter().any(|m| distance(m.at, at) < spacing) {
-                continue;
-            }
-            if !polygon_contains(&contour.points, at)
-                || hole_indices.iter().any(|&hi| {
-                    let (hmin, hmax) = contour_bounds[hi];
-                    at.x >= hmin.x
-                        && at.x <= hmax.x
-                        && at.y >= hmin.y
-                        && at.y <= hmax.y
-                        && polygon_contains(&contours[hi].points, at)
-                })
-            {
-                continue;
-            }
-            let edge_clear = contours
-                .iter()
-                .zip(&contour_bounds)
-                .all(|(c, &(cmin, cmax))| {
-                    if at.x < cmin.x - margin
-                        || at.x > cmax.x + margin
-                        || at.y < cmin.y - margin
-                        || at.y > cmax.y + margin
-                    {
-                        return true;
-                    }
-                    (0..c.points.len()).all(|i| {
-                        point_segment_distance(at, c.points[i], c.points[(i + 1) % c.points.len()])
-                            >= margin
-                    })
-                });
-            if edge_clear {
-                proposals.push(Mount {
-                    id: format!("mount-proposal-{}", proposals.len() + 1),
-                    at,
-                    kind: if height.is_some() {
-                        MountKind::Boss
-                    } else {
-                        MountKind::Hole
-                    },
-                    hole_diameter,
-                    boss_diameter: Some(2.0 * radius),
-                    height,
-                });
-            }
-        }
+pub(crate) fn minimum_wall(config: &MechanicalConfiguration) -> f64 {
+    match bottom_process(config) {
+        Some(ManufacturingProcessProfile::JlcCncPlastic) => 1.2,
+        Some(_) => 0.8,
+        None => 0.2,
     }
-    // Pick well-separated supports rather than clustering at the first clear corner.
-    let mut selected: Vec<Mount> = vec![];
-    while !proposals.is_empty() && selected.len() < 4 {
-        let index = if selected.is_empty() {
-            0
-        } else {
-            proposals
-                .iter()
-                .enumerate()
-                .max_by(|(_, a), (_, b)| {
-                    let min_gap = |mount: &Mount| {
-                        selected
-                            .iter()
-                            .map(|other| distance(mount.at, other.at))
-                            .fold(f64::INFINITY, f64::min)
-                    };
-                    min_gap(a).total_cmp(&min_gap(b))
-                })
-                .map(|(index, _)| index)
-                .unwrap_or(0)
-        };
-        selected.push(proposals.remove(index));
+}
+
+pub(crate) fn minimum_web(config: &MechanicalConfiguration) -> f64 {
+    match bottom_process(config) {
+        Some(ManufacturingProcessProfile::JlcCncPlastic) => 1.2,
+        Some(
+            ManufacturingProcessProfile::Jlc3dpSla | ManufacturingProcessProfile::Jlc3dpMjfSls,
+        ) => 0.6,
+        _ => 0.8,
     }
-    selected
+}
+
+pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Mount> {
+    crate::mechanical::propose_mounts(config, contours)
 }
 
 pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut MechanicalAssembly) {
@@ -553,168 +421,6 @@ mod tests {
         assert!(
             (ring_distance(&square(0.0, 0.0, 2.0), &square(2.4, 0.0, 2.0)) - 0.4).abs() < EPSILON
         );
-    }
-    /// Unoptimized reference for `propose_mounts`: identical acceptance and selection
-    /// with no precomputed bounds, hole indices, or mount limits.
-    fn naive_propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Mount> {
-        let mut proposals: Vec<Mount> = vec![];
-        let radius = 3.0;
-        let margin = radius + config.clearance.max(0.2);
-        for contour in contours.iter().filter(|c| !c.hole) {
-            let (min, max) = bounds(&contour.points);
-            let columns = (((max.x - min.x) / 2.0).ceil() as usize).clamp(1, 80);
-            let rows = (((max.y - min.y) / 2.0).ceil() as usize).clamp(1, 80);
-            for row in 0..=rows {
-                for column in 0..=columns {
-                    let at = Vec2 {
-                        x: min.x
-                            + margin
-                            + (max.x - min.x - 2.0 * margin) * column as f64 / columns as f64,
-                        y: min.y
-                            + margin
-                            + (max.y - min.y - 2.0 * margin) * row as f64 / rows as f64,
-                    };
-                    if let Some(battery) = config.battery.as_ref() {
-                        let hx = battery.size.x / 2.0 + margin;
-                        let hy = battery.size.y / 2.0 + margin;
-                        if (at.x - battery.at.x).abs() < hx && (at.y - battery.at.y).abs() < hy {
-                            continue;
-                        }
-                    }
-                    let mut blocked = false;
-                    for mount in config
-                        .mounts
-                        .iter()
-                        .chain(config.closure_mounts.iter().flatten())
-                    {
-                        let limit = radius
-                            + mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0
-                            + config.clearance;
-                        if distance(mount.at, at) < limit {
-                            blocked = true;
-                            break;
-                        }
-                    }
-                    if blocked {
-                        continue;
-                    }
-                    if proposals
-                        .iter()
-                        .any(|m: &Mount| distance(m.at, at) < 2.0 * radius)
-                    {
-                        continue;
-                    }
-                    if !polygon_contains(&contour.points, at) {
-                        continue;
-                    }
-                    if contours
-                        .iter()
-                        .filter(|c| c.hole)
-                        .any(|hole| polygon_contains(&hole.points, at))
-                    {
-                        continue;
-                    }
-                    let mut clear = true;
-                    'contours: for c in contours {
-                        for i in 0..c.points.len() {
-                            if point_segment_distance(
-                                at,
-                                c.points[i],
-                                c.points[(i + 1) % c.points.len()],
-                            ) < margin
-                            {
-                                clear = false;
-                                break 'contours;
-                            }
-                        }
-                    }
-                    if !clear {
-                        continue;
-                    }
-                    proposals.push(Mount {
-                        id: format!("mount-proposal-{}", proposals.len() + 1),
-                        at,
-                        kind: MountKind::Hole,
-                        hole_diameter: 3.0,
-                        boss_diameter: Some(6.0),
-                        height: None,
-                    });
-                }
-            }
-        }
-        let mut selected: Vec<Mount> = vec![];
-        while !proposals.is_empty() && selected.len() < 4 {
-            let index = if selected.is_empty() {
-                0
-            } else {
-                proposals
-                    .iter()
-                    .enumerate()
-                    .max_by(|(_, a), (_, b)| {
-                        let min_gap = |mount: &Mount| {
-                            selected
-                                .iter()
-                                .map(|other| distance(mount.at, other.at))
-                                .fold(f64::INFINITY, f64::min)
-                        };
-                        min_gap(a).total_cmp(&min_gap(b))
-                    })
-                    .map(|(index, _)| index)
-                    .unwrap_or(0)
-            };
-            selected.push(proposals.remove(index));
-        }
-        selected
-    }
-
-    #[test]
-    fn propose_mounts_matches_unoptimized_acceptance() {
-        use crate::model::{MechanicalBattery, Vec3};
-        let mut config = crate::test_support::configuration("board");
-        config.clearance = 0.5;
-        config.mounts = vec![Mount {
-            id: "m1".into(),
-            at: Vec2 { x: 8.0, y: 8.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 3.0,
-            boss_diameter: Some(6.0),
-            height: None,
-        }];
-        config.closure_mounts = Some(vec![Mount {
-            id: "c1".into(),
-            at: Vec2 { x: 30.0, y: 30.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 2.0,
-            boss_diameter: None,
-            height: None,
-        }]);
-        config.battery = Some(MechanicalBattery {
-            cable_width: None,
-            size: Vec3 {
-                x: 10.0,
-                y: 6.0,
-                z: 3.0,
-            },
-            at: Vec2 { x: 20.0, y: 20.0 },
-            cable_exit: Vec2 { x: 20.0, y: 17.0 },
-        });
-        let contours = vec![
-            Contour {
-                hole: false,
-                points: square(0.0, 0.0, 40.0),
-            },
-            Contour {
-                hole: true,
-                points: square(14.0, 4.0, 6.0),
-            },
-            Contour {
-                hole: false,
-                points: square(50.0, 0.0, 20.0),
-            },
-        ];
-        let fast = propose_mounts(&config, &contours);
-        assert!(!fast.is_empty());
-        assert_eq!(fast, naive_propose_mounts(&config, &contours));
     }
     #[test]
     fn sharp_rectangles_are_distinct_from_tessellated_round_openings() {

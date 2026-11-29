@@ -1,7 +1,5 @@
 //! Case-only geometry for documents without a usable board outline.
 
-use crate::geometry2d::points_bounds;
-use crate::matrix::layout::evaluated_part_pose;
 use crate::model::*;
 
 pub(super) fn case_contours(
@@ -65,39 +63,9 @@ pub(in crate::mechanical) fn battery_omitted_finding(board_id: &str) -> Finding 
     }
 }
 
-pub(in crate::mechanical) fn wireless_battery(
-    document: &ProjectDoc,
-    board_id: &str,
-    flipped: bool,
-) -> Option<MechanicalBattery> {
-    let hardware = document.hardware.as_ref()?;
-    if hardware.transport != HardwareTransport::Wireless {
-        return None;
-    }
-    let board = document.boards.iter().find(|board| board.id == board_id)?;
-    let points: Vec<_> = document
-        .parts
-        .iter()
-        .filter(|part| board.part_ids.contains(&part.id))
-        .map(|part| evaluated_part_pose(document, part).at)
-        .collect();
-    let mut at = Vec2::default();
-    if !points.is_empty() {
-        let (min, max) = points_bounds(&points);
-        at.x = (min.x + max.x) / 2.0 * if flipped { -1.0 } else { 1.0 };
-        at.y = (min.y + max.y) / 2.0;
-    }
-    Some(MechanicalBattery {
-        at,
-        cable_exit: Vec2 {
-            x: at.x + 17.0,
-            y: at.y,
-        },
-        size: Vec3 {
-            x: 30.0,
-            y: 20.0,
-            z: 6.0,
-        },
-        cable_width: Some(2.0),
-    })
+pub(in crate::mechanical) fn wants_wireless_battery(document: &ProjectDoc) -> bool {
+    document
+        .hardware
+        .as_ref()
+        .is_some_and(|hardware| hardware.transport == HardwareTransport::Wireless)
 }
