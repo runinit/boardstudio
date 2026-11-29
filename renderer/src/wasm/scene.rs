@@ -448,6 +448,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             let layer_index = stack_index(&input.mechanical_stack, &body.id);
             let is_component = !keycap
                 && layer_index < 0
+                && body.explosion_group.is_none()
                 && !body.id.starts_with("gasket:")
                 && !input.mechanical_stack.is_empty();
             if hidden(&body.id)
@@ -463,7 +464,11 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 } else if is_component {
                     explode_offset(stack_index(&input.mechanical_stack, "pcb"))
                 } else {
-                    explode_offset(layer_index)
+                    body_explode_offset(
+                        &input.mechanical_stack,
+                        &body.id,
+                        body.explosion_group.as_deref(),
+                    )
                 }
             } else {
                 0.0
@@ -481,6 +486,7 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
             let (roughness, metallic) = if keycap { (0.46, 0.04) } else { (0.64, 0.04) };
             let body_transform = Mat4::from_translation(Vec3::new(0.0, 0.0, offset));
             let body_name = body.name.clone();
+            let explosion_group = body.explosion_group;
             push_mesh(
                 &mut output,
                 &body.id,
@@ -490,10 +496,13 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 roughness,
                 metallic,
             )?;
-            if is_component && let Some(object) = output.objects.last_mut() {
-                object.groups.push("Models".into());
-                if !body_name.is_empty() && !object.groups.contains(&body_name) {
-                    object.groups.push(body_name);
+            if let Some(object) = output.objects.last_mut() {
+                object.explosion_group = explosion_group;
+                if is_component {
+                    object.groups.push("Models".into());
+                    if !body_name.is_empty() && !object.groups.contains(&body_name) {
+                        object.groups.push(body_name);
+                    }
                 }
             }
             if let Some(lines) = body.lines {
@@ -575,7 +584,11 @@ pub(super) fn build_scene(input: SceneInput) -> Result<BuiltScene, JsValue> {
                 } else {
                     &object.id
                 };
-            object.explode = explode_offset(stack_index(&input.mechanical_stack, layer));
+            object.explode = body_explode_offset(
+                &input.mechanical_stack,
+                layer,
+                object.explosion_group.as_deref(),
+            );
         }
     }
     batch_surfaces(&mut output.objects);
@@ -712,6 +725,7 @@ pub(super) fn push_data(
     output.objects.push(SceneObject {
         id: id.to_owned(),
         groups: vec![id.to_owned()],
+        explosion_group: None,
         explode: 0.,
         edges: None,
         lines: Vec::new(),

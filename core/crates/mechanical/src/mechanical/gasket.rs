@@ -343,6 +343,13 @@ pub(super) fn push_gasket_pad_bodies(
                 points: pad.clone(),
             }],
         );
+        if let Some(body) = result.case.bodies.last_mut() {
+            body.body.explosion_group = match side {
+                "upper" => Some(ExplosionGroup::UpperGasket),
+                "lower" => Some(ExplosionGroup::LowerGasket),
+                _ => None,
+            };
+        }
     }
 }
 

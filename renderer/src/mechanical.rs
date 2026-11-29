@@ -29,6 +29,29 @@ fn explode_offset(index: i32) -> f32 {
     }
 }
 
+fn explosion_group_rank(group: &str) -> Option<i32> {
+    match group {
+        "top-shell" => Some(0),
+        "upper-gasket" => Some(1),
+        "plate" => Some(2),
+        "pcb" => Some(3),
+        "lower-gasket" => Some(4),
+        "bottom-shell" => Some(5),
+        _ => None,
+    }
+}
+
+fn body_explode_offset(stack: &[StackLayerInput], id: &str, explosion_group: Option<&str>) -> f32 {
+    let idx = stack_index(stack, id);
+    if idx >= 0 {
+        return explode_offset(idx);
+    }
+    if let Some(rank) = explosion_group.and_then(explosion_group_rank) {
+        return explode_offset(rank);
+    }
+    0.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +110,37 @@ mod tests {
         assert_eq!(stack_index(&stack, "target"), 2);
         assert_eq!(stack_index(&stack, "lower"), 3);
         assert_eq!(stack_index(&stack, "missing"), -1);
+    }
+
+    #[test]
+    fn explicit_explosion_group_separates_lower_gasket_and_sandwich_pcb() {
+        let stack = [
+            ("layer:bezel", 5.0, 3.0),
+            ("plate", 3.5, 1.5),
+            ("pcb", -1.6, 1.6),
+            ("layer:mid", -4.6, 8.1),
+            ("bottom", -7.6, 3.0),
+        ]
+        .map(|(id, z, thickness)| StackLayerInput {
+            id: id.into(),
+            z,
+            thickness,
+        });
+
+        let top = body_explode_offset(&stack, "layer:bezel", Some("top-shell"));
+        let upper_gasket = body_explode_offset(&stack, "gasket:0:upper", Some("upper-gasket"));
+        let plate = body_explode_offset(&stack, "plate", Some("plate"));
+        let pcb = body_explode_offset(&stack, "pcb", Some("pcb"));
+        let lower_gasket = body_explode_offset(&stack, "gasket:0:lower", Some("lower-gasket"));
+        let bottom = body_explode_offset(&stack, "bottom", Some("bottom-shell"));
+
+        assert_eq!(top, 0.0);
+        assert!(upper_gasket < top);
+        assert!(lower_gasket < upper_gasket);
+        assert!(lower_gasket < plate);
+        assert!(lower_gasket < pcb);
+        assert!(pcb < plate);
+        assert!(bottom <= lower_gasket);
     }
 }
 

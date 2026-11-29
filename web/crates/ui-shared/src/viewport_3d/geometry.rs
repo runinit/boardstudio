@@ -317,6 +317,7 @@ pub(super) fn procedural_layout_bodies_filtered(
             id: part.id.clone(),
             name: Some(part.reference.clone()),
             color: Some(color.to_owned()),
+            explosion_group: None,
             positions: Rc::from(positions),
             normals: Rc::from(normals),
             colors: None,

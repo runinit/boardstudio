@@ -54,16 +54,15 @@ pub(super) fn project_source(
                     .unwrap_or_default();
                 for body in &scene.result.bodies {
                     let descriptor = descriptors.iter().find(|d| d.id == body.id);
-                    let role = descriptor.map(|d| d.role).or_else(|| {
-                        scene
-                            .prepared
-                            .bodies
-                            .iter()
-                            .find(|b| b.body.id == body.id)
-                            .map(|b| b.body.effective_role())
-                    });
+                    let prepared_body = scene.prepared.bodies.iter().find(|b| b.body.id == body.id);
+                    let role = descriptor
+                        .map(|d| d.role)
+                        .or_else(|| prepared_body.map(|b| b.body.effective_role()));
+                    let explosion_group = prepared_body
+                        .and_then(|b| b.body.explosion_group)
+                        .map(|group| group.as_str());
                     let color = role.map(crate::viewport_3d::assembly_projection::body_role_color);
-                    bodies.push(body_entry(body, color));
+                    bodies.push(body_entry(body, color, explosion_group));
                     if !layers.iter().any(|(id, _)| id == &body.id) {
                         let label = descriptor
                             .map(|d| d.label.clone())
@@ -429,11 +428,13 @@ pub(super) fn js_obj(
 fn body_entry(
     body: &boardstudio_web_host::cad_jobs::CadBodyMesh,
     color: Option<&str>,
+    explosion_group: Option<&str>,
 ) -> SceneMeshEntry {
     SceneMeshEntry {
         id: body.id.clone(),
         name: Some(body.name.clone()),
         color: color.map(str::to_owned),
+        explosion_group: explosion_group.map(str::to_owned),
         positions: Rc::from(body.positions.as_slice()),
         normals: Rc::from(body.normals.as_slice()),
         colors: None,
@@ -457,7 +458,7 @@ fn append_keycap_bodies(
         for body in &keycaps.bodies {
             let (color, label) = keycap_style(&body.id, &keycaps.specs)
                 .ok_or("Keycap preview body does not match its accepted specification")?;
-            bodies.push(body_entry(body, Some(color)));
+            bodies.push(body_entry(body, Some(color), None));
             layers.push((body.id.clone(), label));
         }
     }
@@ -506,6 +507,7 @@ fn model_entries(
                 id: model.id.clone(),
                 name: Some(name),
                 color: Some("#8f9b9e".to_owned()),
+                explosion_group: None,
                 positions: Rc::from(positions),
                 normals: Rc::from(normals),
                 colors: mesh.colors.clone(),
@@ -516,6 +518,7 @@ fn model_entries(
                 id: model.id.clone(),
                 name: None,
                 color: None,
+                explosion_group: None,
                 positions: mesh.positions.clone(),
                 normals: mesh.normals.clone(),
                 colors: mesh.colors.clone(),

@@ -985,6 +985,13 @@ fn mesh_entry_to_js(entry: &SceneMeshEntry) -> Result<JsValue, JsValue> {
     if let Some(color) = &entry.color {
         Reflect::set(&obj, &"color".into(), &JsValue::from_str(color))?;
     }
+    if let Some(explosion_group) = &entry.explosion_group {
+        Reflect::set(
+            &obj,
+            &"explosionGroup".into(),
+            &JsValue::from_str(explosion_group),
+        )?;
+    }
     if let Some(lines) = &entry.lines {
         Reflect::set(&obj, &"lines".into(), &Float32Array::from(lines.as_ref()))?;
     }

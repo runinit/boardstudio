@@ -227,6 +227,7 @@ struct BodyInput {
     color: Option<String>,
     id: String,
     name: String,
+    explosion_group: Option<String>,
     mesh: MeshInput,
     #[serde(deserialize_with = "optional_float_buffer")]
     lines: Option<Vec<f32>>,
@@ -260,6 +261,7 @@ struct ReferenceInput {
 struct SceneObject {
     id: String,
     groups: Vec<String>,
+    explosion_group: Option<String>,
     explode: f32,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,

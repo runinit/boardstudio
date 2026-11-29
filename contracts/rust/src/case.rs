@@ -327,10 +327,40 @@ pub struct PortInterface {
     pub max_reach: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExplosionGroup {
+    TopShell,
+    UpperGasket,
+    Plate,
+    Pcb,
+    LowerGasket,
+    BottomShell,
+}
+
+impl ExplosionGroup {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TopShell => "top-shell",
+            Self::UpperGasket => "upper-gasket",
+            Self::Plate => "plate",
+            Self::Pcb => "pcb",
+            Self::LowerGasket => "lower-gasket",
+            Self::BottomShell => "bottom-shell",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CaseBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<BodyRole>,
+    #[serde(
+        rename = "explosionGroup",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub explosion_group: Option<ExplosionGroup>,
     #[serde(default, skip_serializing_if = "Pose3::is_identity")]
     pub pose: Pose3,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -390,6 +420,7 @@ impl Default for CaseBody {
     fn default() -> Self {
         Self {
             role: None,
+            explosion_group: None,
             pose: Pose3::IDENTITY,
             ops: Vec::new(),
             allow_multi_shell: false,

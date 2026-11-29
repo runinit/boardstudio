@@ -65,6 +65,12 @@ impl ArchitectureCompiler for SandwichCompiler {
 
         let low = elevations[0];
         let high = elevations[self.layers.len()];
+        let occupied_bottom = ctx
+            .component_volumes
+            .iter()
+            .filter(|(_, volume)| volume.z < ctx.datums.pcb_top)
+            .fold(ctx.datums.pcb_bottom, |acc, (_, volume)| acc.min(volume.z));
+        let occupied_top = ctx.datums.pcb_top;
         let outer = outer_rings(ctx.frame_contours);
         let config = ctx.config;
         let bolts = config.closure_mounts.clone().unwrap_or_else(|| {
@@ -99,6 +105,30 @@ impl ArchitectureCompiler for SandwichCompiler {
                     None,
                 ),
             };
+            let z = elevations[index];
+            let is_solid_plate = matches!(
+                spec.kind,
+                StackLayerKind::ClosedPlate | StackLayerKind::Diffuser
+            ) && inset.is_none();
+            if is_solid_plate
+                && z < occupied_top - 1e-6
+                && z + spec.thickness > occupied_bottom + 1e-6
+            {
+                push_issue(
+                    &mut out,
+                    "sandwich-occupied-z",
+                    Severity::Error,
+                    &format!(
+                        "Solid sandwich layer '{}' ({:.2}..{:.2} mm) overlaps the occupied PCB/component band ({:.2}..{:.2} mm).",
+                        spec.name,
+                        z,
+                        z + spec.thickness,
+                        occupied_bottom,
+                        occupied_top
+                    ),
+                    vec![id.clone()],
+                );
+            }
             let contours = if role == BodyRole::Plate {
                 ctx.plate_contours.to_vec()
             } else if let Some(inset) = inset {
@@ -132,7 +162,6 @@ impl ArchitectureCompiler for SandwichCompiler {
             } else {
                 outer.clone()
             };
-            let z = elevations[index];
             let mut layer = plate_case_ir(
                 ctx.document.revision,
                 &id,
@@ -143,6 +172,12 @@ impl ArchitectureCompiler for SandwichCompiler {
                 contours,
             );
             layer.body.role = Some(role);
+            layer.body.explosion_group = match role {
+                BodyRole::TopCase => Some(ExplosionGroup::TopShell),
+                BodyRole::Plate => Some(ExplosionGroup::Plate),
+                BodyRole::BottomCase => Some(ExplosionGroup::BottomShell),
+                _ => None,
+            };
             // Clip manual/profile openings into each overlapping sandwich layer (B2).
             let (manual_openings, _) = super::enclosure_openings(ctx, false);
             for opening in manual_openings {
@@ -205,15 +240,26 @@ impl ArchitectureCompiler for SandwichCompiler {
             }
         }
 
+        let pcb_thickness = (ctx.datums.pcb_top - ctx.datums.pcb_bottom).max(0.0);
+        if pcb_thickness > 0.0 {
+            out.stack.push(MechanicalStackLayer {
+                id: "pcb".into(),
+                z: ctx.datums.pcb_bottom,
+                thickness: pcb_thickness,
+            });
+        }
+
         let pass_through: Vec<_> = out.bodies.iter().map(|body| body.body.id.clone()).collect();
         for bolt in &bolts {
+            let bolt_radius = (bolt.hole_diameter + config.clearance).max(0.0) * 0.5;
+            let intersects_pcb = circle_intersects_contours(bolt.at, bolt_radius, ctx.contours);
             let mut joint = closure_joint(
                 bolt,
                 ctx.datums,
                 config.clearance,
                 "",
                 pass_through.clone(),
-                true,
+                intersects_pcb,
             );
             joint.kind = JointKind::SandwichThroughBolt;
             joint.z_from = low;
@@ -233,6 +279,53 @@ impl ArchitectureCompiler for SandwichCompiler {
         }
         out
     }
+}
+
+fn circle_intersects_contours(center: Vec2, radius: f64, contours: &[Contour]) -> bool {
+    let radius_sq = radius * radius;
+    contours.iter().filter(|c| !c.hole).any(|contour| {
+        if contour.points.len() < 3 {
+            return false;
+        }
+        if point_in_polygon(center, &contour.points) {
+            return true;
+        }
+        contour.points.iter().enumerate().any(|(i, &a)| {
+            let b = contour.points[(i + 1) % contour.points.len()];
+            point_segment_distance_sq(center, a, b) <= radius_sq
+        })
+    })
+}
+
+fn point_in_polygon(point: Vec2, polygon: &[Vec2]) -> bool {
+    let mut inside = false;
+    let mut prev = polygon[polygon.len() - 1];
+    for &curr in polygon {
+        let intersects = ((curr.y > point.y) != (prev.y > point.y))
+            && (point.x < (prev.x - curr.x) * (point.y - curr.y) / (prev.y - curr.y) + curr.x);
+        if intersects {
+            inside = !inside;
+        }
+        prev = curr;
+    }
+    inside
+}
+
+fn point_segment_distance_sq(point: Vec2, a: Vec2, b: Vec2) -> f64 {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let len_sq = abx * abx + aby * aby;
+    if len_sq <= 1e-12 {
+        let dx = point.x - a.x;
+        let dy = point.y - a.y;
+        return dx * dx + dy * dy;
+    }
+    let t = (((point.x - a.x) * abx + (point.y - a.y) * aby) / len_sq).clamp(0.0, 1.0);
+    let px = a.x + t * abx;
+    let py = a.y + t * aby;
+    let dx = point.x - px;
+    let dy = point.y - py;
+    dx * dx + dy * dy
 }
 
 #[cfg(test)]
@@ -257,7 +350,7 @@ mod tests {
         let layers = vec![
             layer("base", StackLayerKind::ClosedPlate, 2.0, None),
             layer("diffuser", StackLayerKind::Diffuser, 1.0, Some(3.0)),
-            layer("spacer", StackLayerKind::OpenMidFrame, 4.0, None),
+            layer("spacer", StackLayerKind::OpenMidFrame, 5.0, None),
             layer("switches", StackLayerKind::SwitchPlate, 1.5, None),
             layer("bezel", StackLayerKind::OpenMidFrame, 2.0, Some(3.0)),
         ];
@@ -267,29 +360,30 @@ mod tests {
         let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
         let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
         let expected = [
-            ("bottom", BodyRole::BottomCase, -3.5, 2.0),
-            ("layer:diffuser", BodyRole::MidLayer, -1.5, 1.0),
-            ("layer:spacer", BodyRole::MidLayer, -0.5, 4.0),
+            ("bottom", BodyRole::BottomCase, -4.5, 2.0),
+            ("layer:diffuser", BodyRole::MidLayer, -2.5, 1.0),
+            ("layer:spacer", BodyRole::MidLayer, -1.5, 5.0),
             ("plate", BodyRole::Plate, 3.5, 1.5),
             ("layer:bezel", BodyRole::TopCase, 5.0, 2.0),
         ];
         assert_eq!(compiled.joints.len(), 1);
         let bolt = &compiled.joints[0];
         assert_eq!(bolt.kind, JointKind::SandwichThroughBolt);
-        assert_eq!((bolt.z_from, bolt.z_to), (-3.5, 7.0));
+        assert_eq!((bolt.z_from, bolt.z_to), (-4.5, 7.0));
         assert_eq!(bolt.pass_through_body_ids, expected.map(|(id, _, _, _)| id));
         assert!(bolt.needs_pcb_hole);
 
         let assembly = resolve(&doc, &pcb);
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
         assert!(crate::case::prepare(&assembly.case).is_ok());
-        assert_eq!(assembly.stack.len(), expected.len());
+        assert!(assembly.stack.iter().any(|layer| layer.id == "pcb"));
+        assert_eq!(assembly.stack.len(), expected.len() + 1);
         assert_eq!(assembly.case.bodies.len(), expected.len());
         for ((body, layer), (id, role, z, thickness)) in assembly
             .case
             .bodies
             .iter()
-            .zip(&assembly.stack)
+            .zip(assembly.stack.iter().filter(|layer| layer.id != "pcb"))
             .zip(expected)
         {
             assert_eq!((&*layer.id, layer.z, layer.thickness), (id, z, thickness));
@@ -310,6 +404,69 @@ mod tests {
                     .any(|mount| mount.id == bolt.id && mount.kind == MountKind::Hole)
             );
         }
+    }
+
+    #[test]
+    fn sandwich_default_preset_clears_pcb_and_sockets_and_skips_outboard_pcb_drills() {
+        let layers = vec![
+            layer("base", StackLayerKind::ClosedPlate, 3.0, None),
+            layer("mid", StackLayerKind::OpenMidFrame, 8.1, None),
+            layer("plate", StackLayerKind::SwitchPlate, 1.5, None),
+            layer("bezel", StackLayerKind::OpenMidFrame, 3.0, None),
+        ];
+        let mut doc = document(EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        });
+        // Add an outboard bolt outside the 60x40 PCB (e.g., at x = -2.0, y = 20.0).
+        doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![Mount {
+            id: "outboard-bolt".into(),
+            at: Vec2 { x: -2.0, y: 20.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 2.0,
+            boss_diameter: None,
+            height: None,
+        }]);
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
+        assert!(!compiled.generation_blocked, "{:?}", compiled.diagnostics);
+        let bottom = compiled
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "bottom")
+            .unwrap();
+        let bottom_top = bottom.body.z.unwrap() + bottom.body.thickness;
+        // Solid base top is at -4.60 mm, cleanly below -1.60 mm PCB and -4.10 mm sockets.
+        assert!((bottom_top - (-4.6)).abs() < 1e-6);
+        assert!(compiled.stack.iter().any(|l| l.id == "pcb"));
+        assert_eq!(compiled.joints.len(), 1);
+        assert!(
+            !compiled.joints[0].needs_pcb_hole,
+            "outboard sandwich bolt must not request a PCB drill"
+        );
+    }
+
+    #[test]
+    fn sandwich_blocks_solid_layer_colliding_with_pcb() {
+        // Legacy buggy preset: 2.0 base + 4.0 mid + 1.5 plate -> base is -2.5..-0.5, colliding with -1.6..0.0 PCB.
+        let layers = vec![
+            layer("base", StackLayerKind::ClosedPlate, 2.0, None),
+            layer("mid", StackLayerKind::OpenMidFrame, 4.0, None),
+            layer("plate", StackLayerKind::SwitchPlate, 1.5, None),
+        ];
+        let doc = document(EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        });
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
+        assert!(compiled.generation_blocked);
+        assert!(
+            compiled
+                .diagnostics
+                .iter()
+                .any(|d| d.id == "mechanical:sandwich-occupied-z" && d.severity == Severity::Error),
+            "expected sandwich-occupied-z error, got {:?}",
+            compiled.diagnostics
+        );
     }
 
     #[test]

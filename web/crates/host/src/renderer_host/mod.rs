@@ -49,6 +49,7 @@ pub struct SceneMeshEntry {
     pub id: String,
     pub name: Option<String>,
     pub color: Option<String>,
+    pub explosion_group: Option<String>,
     pub positions: std::rc::Rc<[f32]>,
     pub normals: std::rc::Rc<[f32]>,
     pub colors: Option<std::rc::Rc<[f32]>>,
