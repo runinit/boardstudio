@@ -3,9 +3,10 @@ use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
     Board, ColumnLayout, EditCommand, EditOperation, EditPhase, EnvelopeOrigin, EnvelopeSource,
     Follow, KeymapConfiguration, Layout, Material, Matrix, MatrixAnchor, Mirror, Operation,
-    OutlineFeature, OutlineSettings, PartDefinition, PartKind, Pose2, ProjectDoc, RowLayout,
-    Transform, Vec2,
+    OutlineFeature, OutlineSettings, Part, PartDefinition, PartKind, Pose2, ProjectDoc, RowLayout,
+    Side, Transform, Vec2,
 };
+use boardstudio_web_catalogue::catalogue::load_generator_definition;
 mod keymaps;
 
 use keymaps::{default_macro12_keymap, default_split42_keymap, default_studio60_keymap};
@@ -27,7 +28,7 @@ enum DemoLayout {
 pub(crate) const DEMO_PROJECTS: [DemoProject; 3] = [
     DemoProject {
         name: "Split 42",
-        summary: "A staggered split layout with a compact thumb cluster.",
+        summary: "An ergonomic column-staggered split layout with thumb cluster and nice!nano MCU.",
         layout: DemoLayout::Split42,
     },
     DemoProject {
@@ -192,45 +193,89 @@ fn single_matrix(
 }
 
 fn split42(name: &str) -> ProjectDoc {
-    let mut b = DemoBuilder::open(demo_shell(name)).expect("open split42");
+    let mut shell = demo_shell(name);
+    let switch_def = (*load_generator_definition("ceoloide/switch_mx", false)
+        .expect("bundled ceoloide/switch_mx definition"))
+    .clone();
+    let switch_def_id = switch_def.id.clone();
+    let mcu_def = (*load_generator_definition("ceoloide/mcu_nice_nano", false)
+        .expect("bundled ceoloide/mcu_nice_nano definition"))
+    .clone();
+    let mcu_def_id = mcu_def.id.clone();
+    shell.definitions = vec![switch_def, mcu_def];
+
+    let mut b = DemoBuilder::open(shell).expect("open split42");
+    // Column-staggered 3×6 left half in Y-up world coordinates (row 0 = bottom,
+    // row 2 = top; mirror::X steps columns outward from col 0 inner index to col 5 outer pinky).
     let mut lm = demo_matrix(
         "left-main",
         Some("Left main"),
         3,
         6,
         Vec2 {
-            x: -31.0,
+            x: -46.0,
             y: -19.05,
         },
     );
+    lm.definition_id = switch_def_id.clone();
     lm.mirror = Some(Mirror::X);
-    let shift = RowLayout {
-        shift: Vec2 { x: -2.5, y: 0.0 },
+    let col = |stagger| ColumnLayout {
+        stagger,
         ..Default::default()
     };
-    lm.row_layout = vec![RowLayout::default(), shift, shift];
+    lm.column_layout = vec![
+        col(0.0),  // col 0: inner index (T/G/B)
+        col(2.5),  // col 1: index (R/F/V) -> +2.5
+        col(3.0),  // col 2: middle (E/D/C) -> +5.5
+        col(-3.0), // col 3: ring (W/S/X) -> +2.5
+        col(-5.0), // col 4: pinky (Q/A/Z) -> -2.5
+        col(0.0),  // col 5: outer pinky (TAB/ESC/LSHFT) -> -2.5
+    ];
     let (mut doc, _) = b
         .commit(EditOperation::SetMatrix {
             matrix: lm,
             definitions: None,
         })
         .expect("left-main");
+    // Place nice!nano v2 controller inboard of col 0 with USB-C facing the top-rear edge (+Y).
+    let mcu_part = Part {
+        id: "mcu-left".into(),
+        reference: "U1".into(),
+        definition_id: mcu_def_id,
+        pose: Pose2 {
+            at: Vec2 { x: -24.5, y: 11.0 },
+            rotation: 0.0,
+        },
+        side: Side::Front,
+        keycap: None,
+        outline: None,
+        anchor: None,
+        locked: None,
+        generator_parameters: Default::default(),
+        properties: Default::default(),
+    };
+    doc.parts.push(mcu_part);
+    if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
+        board.part_ids.push("mcu-left".into());
+    }
     doc.layouts.push(Layout {
         id: "left".into(),
         name: "Left".into(),
         board_id: "demo-board".into(),
         matrix_ids: vec!["left-main".into()],
-        part_ids: vec![],
+        part_ids: vec!["mcu-left".into()],
         mirror_link: None,
     });
     b.commit(EditOperation::ReplaceDocument {
         document: Box::new(doc),
     })
     .expect("replace");
+    // Anchor the 3-key thumb cluster below the bottom inner corner (row 0, col 0)
+    // and fan it ergonomically inward under the MCU.
     let anchor = MatrixAnchor {
         matrix_id: "left-main".into(),
-        row: 2,
-        column: 2,
+        row: 0,
+        column: 0,
         follow: Follow {
             x: true,
             y: true,
@@ -248,16 +293,31 @@ fn split42(name: &str) -> ProjectDoc {
         Some("Left thumb"),
         1,
         3,
-        Vec2 { x: 0.1, y: 20.95 },
+        Vec2 { x: 15.0, y: -23.5 },
     );
+    lt.definition_id = switch_def_id;
     lt.board_id = Some("demo-board".into());
     lt.mirror = Some(Mirror::X);
     lt.anchor = Some(anchor);
-    let stag = ColumnLayout {
-        stagger: 3.0,
-        ..Default::default()
-    };
-    lt.column_layout = vec![ColumnLayout::default(), stag, stag];
+    lt.column_layout = vec![
+        ColumnLayout {
+            stagger: 0.0,
+            rotation: 18.0,
+            ..Default::default()
+        },
+        ColumnLayout {
+            spread: Some(21.0),
+            stagger: 3.5,
+            rotation: 9.0,
+            ..Default::default()
+        },
+        ColumnLayout {
+            spread: Some(20.0),
+            stagger: 1.5,
+            rotation: 0.0,
+            ..Default::default()
+        },
+    ];
     let (mut doc, _) = b
         .commit(EditOperation::SetMatrix {
             matrix: lt,
@@ -282,6 +342,14 @@ fn split42(name: &str) -> ProjectDoc {
         },
         overrides: vec![],
     });
+    // Include the MCU in the generated PartEnvelope alongside the switch matrices.
+    for feature in &mut doc.outline {
+        if let OutlineFeature::PartEnvelope { part_ids, .. } = feature
+            && !part_ids.iter().any(|id| id == "mcu-left")
+        {
+            part_ids.push("mcu-left".into());
+        }
+    }
     let (mut doc, transforms) = b
         .commit(EditOperation::ReplaceDocument {
             document: Box::new(doc),
@@ -344,14 +412,40 @@ mod demo_rebuild_tests {
             assert_eq!((doc.boards.len(), doc.materials.len()), (1, 1));
             assert!(doc.hardware.is_none() && doc.nets.is_empty() && doc.modules.is_empty());
             let resolved = boardstudio_core::project_document(&doc);
+            let switch_defs = resolved
+                .geometry()
+                .definitions
+                .iter()
+                .filter(|def| def.kind == PartKind::Switch)
+                .map(|def| def.id.as_str())
+                .collect::<BTreeSet<_>>();
             let switch_ids = resolved
                 .geometry()
                 .parts
                 .iter()
-                .filter(|part| part.definition_id == "demo-switch")
+                .filter(|part| switch_defs.contains(part.definition_id.as_str()))
                 .map(|part| part.id.as_str())
                 .collect::<BTreeSet<_>>();
             assert_eq!(switch_ids.len(), expected_keys);
+            if name == "Split 42" {
+                let controller_defs = resolved
+                    .geometry()
+                    .definitions
+                    .iter()
+                    .filter(|def| def.kind == PartKind::Controller)
+                    .map(|def| def.id.as_str())
+                    .collect::<BTreeSet<_>>();
+                let controller_count = resolved
+                    .geometry()
+                    .parts
+                    .iter()
+                    .filter(|part| controller_defs.contains(part.definition_id.as_str()))
+                    .count();
+                assert_eq!(
+                    controller_count, 2,
+                    "Split 42 has left + mirrored right MCU"
+                );
+            }
             let keymap = doc.keymap.as_ref().expect("default demo keymap");
             assert!(
                 boardstudio_model::keymap::validate(keymap).is_ok(),
@@ -377,13 +471,15 @@ mod demo_rebuild_tests {
         let doc = build_demo("Split 42");
         let right = |id: &str| mirrored_part_id(&doc, &doc.mirrored_pairs[0], id);
         let keymap = doc.keymap.as_ref().expect("default split keymap");
-        let near_top = member_id("left-main", 0, 0);
+        // In Y-up world coordinates, row 2 is the top row (TAB Q W E R T | Y U I O P BSPC)
+        // and left-thumb sits below row 0.
+        let near_top = member_id("left-main", 2, 0);
         let thumb_middle = member_id("left-thumb", 0, 1);
         for (layer, id, expected) in [
-            ("base", member_id("left-main", 0, 4), kp("Q")),
+            ("base", member_id("left-main", 2, 4), kp("Q")),
             ("base", near_top.clone(), kp("T")),
             ("base", right(&near_top), kp("Y")),
-            ("base", right(&member_id("left-main", 0, 4)), kp("P")),
+            ("base", right(&member_id("left-main", 2, 4)), kp("P")),
             ("base", thumb_middle.clone(), mo("lower")),
             ("base", right(&thumb_middle), mo("raise")),
             ("lower", near_top.clone(), kp("N5")),
@@ -397,5 +493,44 @@ mod demo_rebuild_tests {
                 layer.name
             );
         }
+    }
+
+    #[test]
+    fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
+        let doc = build_demo("Split 42");
+        let mut engine = CoreEngine::new();
+        let opened = engine.open(doc.clone()).expect("open Split 42");
+        let outline_errors: Vec<_> = opened
+            .scene
+            .findings
+            .iter()
+            .filter(|f| f.severity == boardstudio_model::model::Severity::Error)
+            .collect();
+        assert!(
+            outline_errors.is_empty(),
+            "Split 42 should open with zero outline errors: {outline_errors:?}"
+        );
+        let contours = &opened.scene.board_contours[0].contours;
+        let outer_count = contours.iter().filter(|c| !c.hole).count();
+        assert_eq!(outer_count, 2, "Split 42 should form 2 clean split halves");
+        let resolved = boardstudio_core::project_document(&doc);
+        let mut case_doc = resolved.geometry().clone();
+        case_doc.mechanical = Some(
+            boardstudio_core_mechanical::mechanical::edit::default_configuration(
+                &case_doc,
+                "demo-board",
+            )
+            .expect("default mechanical configuration"),
+        );
+        let assembly = CoreEngine::resolve_mechanical(&case_doc, contours);
+        assert!(
+            !assembly.generation_blocked,
+            "Split 42 case generation must not be blocked: {:?}",
+            assembly.diagnostics
+        );
+        assert!(
+            boardstudio_core_kernel::case::prepare(&assembly.case).is_ok(),
+            "Split 42 CaseAssemblyIR must prepare cleanly"
+        );
     }
 }

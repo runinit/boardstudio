@@ -93,24 +93,28 @@ pub fn project_document(canonical: &ProjectDoc) -> ResolvedDoc {
                 else {
                     continue;
                 };
-                layout.part_ids.extend(
-                    projected
-                        .iter()
-                        .filter(|part| {
-                            !matrices.iter().any(|matrix| {
-                                matrix
-                                    .part_ids
-                                    .iter()
-                                    .any(|id| ids.get(id.as_str()) == Some(&part.id))
-                            })
+                for part_id in projected
+                    .iter()
+                    .filter(|part| {
+                        !matrices.iter().any(|matrix| {
+                            matrix
+                                .part_ids
+                                .iter()
+                                .any(|id| ids.get(id.as_str()) == Some(&part.id))
                         })
-                        .map(|part| part.id.clone()),
-                );
-                layout.matrix_ids.extend(
-                    matrices
-                        .iter()
-                        .map(|matrix| mirrored_entity_id(mirror, "matrix", &matrix.id)),
-                );
+                    })
+                    .map(|part| &part.id)
+                {
+                    if !layout.part_ids.contains(part_id) {
+                        layout.part_ids.push(part_id.clone());
+                    }
+                }
+                for matrix in &matrices {
+                    let id = mirrored_entity_id(mirror, "matrix", &matrix.id);
+                    if !layout.matrix_ids.contains(&id) {
+                        layout.matrix_ids.push(id);
+                    }
+                }
                 &layout.board_id
             }
         };
@@ -119,9 +123,11 @@ pub fn project_document(canonical: &ProjectDoc) -> ResolvedDoc {
             .iter_mut()
             .find(|board| &board.id == board_id)
         {
-            board
-                .part_ids
-                .extend(projected.iter().map(|part| part.id.clone()));
+            for part in &projected {
+                if !board.part_ids.contains(&part.id) {
+                    board.part_ids.push(part.id.clone());
+                }
+            }
             if matches!(mirror.destination, MirrorDestination::SameBoardLayout(_)) {
                 for feature in &mut geometry.outline {
                     if board.outline_ids.iter().any(|id| id == feature.id())
@@ -163,7 +169,9 @@ pub fn project_document(canonical: &ProjectDoc) -> ResolvedDoc {
                     .entry(source_matrix.id.clone())
                     .or_default()
                     .push(matrix.id.clone());
-                geometry.matrices.push(matrix);
+                if !geometry.matrices.iter().any(|item| item.id == matrix.id) {
+                    geometry.matrices.push(matrix);
+                }
             }
             for source_net in &canonical.nets {
                 let pins: Vec<_> = source_net
@@ -183,14 +191,22 @@ pub fn project_document(canonical: &ProjectDoc) -> ResolvedDoc {
                         let mut net = source_net.clone();
                         net.id = mirrored_entity_id(mirror, "net", &source_net.id);
                         net.pins = pins;
-                        board.net_ids.push(net.id.clone());
-                        geometry.nets.push(net);
+                        if !board.net_ids.contains(&net.id) {
+                            board.net_ids.push(net.id.clone());
+                        }
+                        if !geometry.nets.iter().any(|item| item.id == net.id) {
+                            geometry.nets.push(net);
+                        }
                     }
                     MirrorDestination::SameBoardLayout(_) => {
                         if let Some(net) =
                             geometry.nets.iter_mut().find(|net| net.id == source_net.id)
                         {
-                            net.pins.extend(pins);
+                            for pin in pins {
+                                if !net.pins.contains(&pin) {
+                                    net.pins.push(pin);
+                                }
+                            }
                         }
                     }
                 }
@@ -291,7 +307,9 @@ pub fn project_document(canonical: &ProjectDoc) -> ResolvedDoc {
                             projected.connection = None;
                         }
                     }
-                    geometry.modules.push(projected);
+                    if !geometry.modules.iter().any(|item| item.id == projected.id) {
+                        geometry.modules.push(projected);
+                    }
                 }
                 for feature in canonical
                     .outline
@@ -299,12 +317,21 @@ pub fn project_document(canonical: &ProjectDoc) -> ResolvedDoc {
                     .filter(|feature| source_board.outline_ids.iter().any(|id| id == feature.id()))
                 {
                     if let Some(feature) = crate::reflect::outline(mirror, feature, &ids) {
-                        board.outline_ids.push(feature.id().into());
-                        geometry.outline.push(feature);
+                        let id = feature.id().to_owned();
+                        if !board.outline_ids.contains(&id) {
+                            board.outline_ids.push(id.clone());
+                        }
+                        if !geometry.outline.iter().any(|item| item.id() == id) {
+                            geometry.outline.push(feature);
+                        }
                     }
                 }
             }
-            geometry.parts.extend(projected);
+            for part in projected {
+                if !geometry.parts.iter().any(|item| item.id == part.id) {
+                    geometry.parts.push(part);
+                }
+            }
         }
     }
     ResolvedDoc {

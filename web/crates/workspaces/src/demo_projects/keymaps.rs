@@ -43,7 +43,9 @@ fn visual_key_rows(document: &ProjectDoc, transforms: &[Transform]) -> Vec<Vec<S
             )
         })
         .collect();
-    switches.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    // World coordinates are Y-up (+Y is top/rear, -Y is bottom/front), so visual
+    // rows order top-to-bottom by descending Y, then left-to-right by ascending X.
+    switches.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.total_cmp(&b.1)));
     let mut rows: Vec<(f64, Vec<(f64, String)>)> = Vec::new();
     for (y, x, id) in switches {
         if let Some((_, row)) = rows

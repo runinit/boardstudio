@@ -51,6 +51,7 @@ fn board_projection_is_repeatable_and_keeps_source_canonical() {
     let doc = split_document();
     let resolved = project_document(&doc);
     assert_eq!(resolved, project_document(&doc));
+    assert_eq!(project_document(resolved.geometry()), resolved);
     let reflected = &resolved.geometry().parts[1];
     assert_eq!(reflected.pose.at, Vec2 { x: 8.0, y: 3.0 });
     assert_eq!(reflected.pose.rotation, -15.0);
@@ -60,6 +61,40 @@ fn board_projection_is_repeatable_and_keeps_source_canonical() {
     );
     assert_eq!(doc.parts.len(), 1);
     assert!(doc.boards[1].part_ids.is_empty());
+}
+
+#[test]
+fn same_board_layout_projection_is_idempotent() {
+    use crate::model::Layout;
+    let mut doc = split_document();
+    doc.boards.pop();
+    doc.layouts = vec![
+        Layout {
+            id: "left".into(),
+            name: "Left".into(),
+            board_id: "source".into(),
+            matrix_ids: vec![],
+            part_ids: vec!["authored".into()],
+            mirror_link: None,
+        },
+        Layout {
+            id: "right".into(),
+            name: "Right".into(),
+            board_id: "source".into(),
+            matrix_ids: vec![],
+            part_ids: vec![],
+            mirror_link: None,
+        },
+    ];
+    doc.mirrored_pairs[0].source = MirrorDestination::SameBoardLayout("left".into());
+    doc.mirrored_pairs[0].destination = MirrorDestination::SameBoardLayout("right".into());
+
+    let once = project_document(&doc);
+    let twice = project_document(once.geometry());
+    assert_eq!(twice, once);
+    assert_eq!(twice.geometry().parts.len(), 2);
+    assert_eq!(twice.geometry().boards[0].part_ids.len(), 2);
+    assert_eq!(twice.geometry().layouts[1].part_ids.len(), 1);
 }
 
 #[test]

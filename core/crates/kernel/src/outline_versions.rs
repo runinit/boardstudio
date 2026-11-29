@@ -146,10 +146,27 @@ pub fn expected_regions(doc: &ProjectDoc, board_id: &str) -> usize {
     } else if let Some(snapshot) = active_snapshot(doc, board_id) {
         return snapshot.expected_regions as usize;
     }
-    if doc
-        .layouts
-        .iter()
-        .any(|layout| layout.board_id == board_id && layout.mirror_link.is_some())
+    let has_same_board_mirror_pair = doc.mirrored_pairs.iter().any(|pair| {
+        matches!(
+            (&pair.source, &pair.destination),
+            (
+                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(source),
+                boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(destination),
+            ) if doc
+                .layouts
+                .iter()
+                .any(|layout| layout.id == *source && layout.board_id == board_id)
+                && doc
+                    .layouts
+                    .iter()
+                    .any(|layout| layout.id == *destination && layout.board_id == board_id)
+        )
+    });
+    if has_same_board_mirror_pair
+        || doc
+            .layouts
+            .iter()
+            .any(|layout| layout.board_id == board_id && layout.mirror_link.is_some())
     {
         2
     } else {

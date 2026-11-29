@@ -234,8 +234,10 @@ pub fn capture_native_preview(
         projection_generation,
         request_token.clone(),
     );
+    // `captured_case_document` already projects `mirrored_pairs` via `resolved_document`.
+    // Re-running `resolved_document` here would duplicate every mirrored part ID.
     let request = capture_board_preview_request(
-        &boardstudio_application::resolved_document(&document),
+        &document,
         &scope.board_id,
         &contours,
         &path_assets,

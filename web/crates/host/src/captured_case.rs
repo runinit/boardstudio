@@ -161,8 +161,13 @@ pub fn captured_case_inputs_cached(
     }) {
         return Ok(hit);
     }
-    let document = boardstudio_application::resolved_document(&snapshot.document);
-    let computed = Rc::new(effective_case_inputs(&document, &snapshot.scene, scope)?);
+    // `effective_document` resolves `mirrored_pairs` internally; pass the canonical
+    // snapshot document directly to avoid redundant projection work.
+    let computed = Rc::new(effective_case_inputs(
+        &snapshot.document,
+        &snapshot.scene,
+        scope,
+    )?);
     CAPTURED_CASE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         cache.retain(|entry| entry.doc_weak.strong_count() > 0);
@@ -469,7 +474,11 @@ fn effective_case_inputs(
         // projection, so the host keeps them and mirrors the accepted scene's own
         // target-board contours in place. Core's `effective_document` returns the
         // same contours for its own resolver and clearance projection.
-        let selected_parts = board
+        let selected_parts = effective
+            .boards
+            .iter()
+            .find(|b| b.id == scope.board_id)
+            .unwrap_or(board)
             .part_ids
             .iter()
             .collect::<std::collections::HashSet<_>>();
@@ -527,7 +536,7 @@ fn target_case_inputs(
     scope: &Scope,
 ) -> Result<boardstudio_core_mechanical::mechanical::MechanicalInputs, String> {
     boardstudio_core_mechanical::mechanical::effective_inputs(
-        &boardstudio_application::resolved_document(&snapshot.document),
+        &snapshot.document,
         &snapshot.scene.board_contours,
         &mechanical_target(scope),
     )

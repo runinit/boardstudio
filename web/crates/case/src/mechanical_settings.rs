@@ -336,7 +336,7 @@ fn project_source(
         configuration.filter(|_| mechanical_state != MechanicalState::Auto || outline_available);
     let preview = (mechanical_state == MechanicalState::Disabled)
         .then(|| {
-            default_configuration(&resolved, &key.scope.board_id)
+            default_configuration(stored, &key.scope.board_id)
                 .ok()
                 .map(Rc::new)
         })

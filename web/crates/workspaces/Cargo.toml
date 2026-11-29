@@ -10,6 +10,7 @@ description = "BoardStudio Library, Keymap and Keycaps workspace features."
 boardstudio-application = { path = "../../../application" }
 boardstudio-core-mechanical = { path = "../../../core/crates/mechanical" }
 boardstudio-model = { path = "../../../core/crates/model" }
+boardstudio-web-catalogue = { path = "../catalogue" }
 boardstudio-web-host = { path = "../host", features = ["page"] }
 boardstudio-web-runtime = { path = "../runtime" }
 boardstudio-web-ui-model = { path = "../ui-model" }
