@@ -57,9 +57,16 @@ pub(super) fn try_apply(
             // Reserved from the opening's own monotonic counter, so a removed vertex
             // id can never be handed out again within that opening.
             let vertex_id = reserve_vertex_identity(opening, identity_floor.vertex)?;
+            // Split the closing edge so inserting an editable vertex preserves
+            // the current footprint and remains valid for concave openings.
+            let first = opening.vertices.first().ok_or(OPENING_UNAVAILABLE)?.point;
+            let last = opening.vertices.last().ok_or(OPENING_UNAVAILABLE)?.point;
             opening.vertices.push(MechanicalOpeningVertex {
                 id: vertex_id.clone(),
-                point: Vec2 { x: 0.0, y: 0.0 },
+                point: Vec2 {
+                    x: f64::midpoint(first.x, last.x),
+                    y: f64::midpoint(first.y, last.y),
+                },
             });
             let opening_id = opening.id.clone();
             validate_openings(openings)?;
@@ -124,6 +131,7 @@ pub(super) fn try_apply(
                 }
                 changed.push(opening_id.clone());
             }
+            validate_openings(configuration.openings.as_deref().unwrap_or_default())?;
         }
         _ => return Ok(None),
     };

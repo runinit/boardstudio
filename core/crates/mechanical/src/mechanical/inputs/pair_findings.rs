@@ -1,6 +1,9 @@
 //! Accepted mechanical pair findings for a board or physical half.
 
 use super::*;
+use crate::geometry2d::{
+    distance, inside_outline, overlaps, point_segment_distance, polygon_within_contours,
+};
 
 /// The accepted mechanical pair findings that concern one board.
 /// The accepted pair findings that concern one target.
@@ -95,9 +98,17 @@ pub fn pair_findings(document: &ProjectDoc, board_contours: &[BoardContours]) ->
                 let Some(point) = value_point(&value) else {
                     continue;
                 };
-                let outside =
-                    !contours.is_empty() && !super::super::inside_outline(point, &contours);
-                let conflicts = local_conflict(&value, instance, pair);
+                let outside = !contours.is_empty()
+                    && match &value {
+                        MechanicalFeatureValue::Opening { opening } => {
+                            !polygon_within_contours(&opening.points(), &contours)
+                        }
+                        MechanicalFeatureValue::Mount { .. } => {
+                            !disk_within_contours(point, value_radius(&value), &contours)
+                        }
+                        MechanicalFeatureValue::GasketSupport { .. } => false,
+                    };
+                let conflicts = local_conflict(&value, instance, pair, None);
                 let subject = match feature.kind {
                     MechanicalFeatureKind::Mount => "mount",
                     MechanicalFeatureKind::ClosureMount => "closure mount",
@@ -232,40 +243,86 @@ pub(super) fn value_radius(value: &MechanicalFeatureValue) -> f64 {
     }
 }
 
-/// The local feature a linked mount overlaps on its destination half, if any.
-///
-/// Only features that half owns locally are considered; a feature id belonging to the
-/// pair is never treated as local hardware, so a link cannot clash with itself.
+fn disk_within_contours(at: Vec2, radius: f64, contours: &[Contour]) -> bool {
+    inside_outline(at, contours)
+        && contours.iter().all(|ring| {
+            ring.points
+                .iter()
+                .zip(ring.points.iter().cycle().skip(1))
+                .all(|(&a, &b)| point_segment_distance(at, a, b) >= radius)
+        })
+}
+
+fn disk_overlaps_polygon(at: Vec2, radius: f64, points: &[Vec2]) -> bool {
+    boardstudio_contracts::polygon_contains(points, at)
+        || points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .any(|(&a, &b)| point_segment_distance(at, a, b) < radius)
+}
+
+enum Footprint<'a> {
+    Disk(Vec2, f64),
+    Polygon(&'a [Vec2]),
+}
+
+impl Footprint<'_> {
+    fn overlaps(&self, other: &Footprint<'_>) -> bool {
+        match (self, other) {
+            (Footprint::Disk(a, ar), Footprint::Disk(b, br)) => distance(*a, *b) < ar + br,
+            (Footprint::Disk(at, radius), Footprint::Polygon(points))
+            | (Footprint::Polygon(points), Footprint::Disk(at, radius)) => {
+                disk_overlaps_polygon(*at, *radius, points)
+            }
+            (Footprint::Polygon(a), Footprint::Polygon(b)) => overlaps(a, b),
+        }
+    }
+}
+
+/// The local feature a linked feature overlaps on its destination half.
 pub(super) fn local_conflict(
     value: &MechanicalFeatureValue,
     instance: &PhysicalBoardInstance,
     pair: &MechanicalMirrorPair,
+    resolved_pad: Option<&[Vec2]>,
 ) -> Option<String> {
-    let MechanicalFeatureValue::Mount { mount } = value else {
-        return None;
+    let opening_points;
+    let footprint = match value {
+        MechanicalFeatureValue::Mount { mount } => Footprint::Disk(mount.at, value_radius(value)),
+        MechanicalFeatureValue::Opening { opening } => {
+            opening_points = opening.points();
+            Footprint::Polygon(&opening_points)
+        }
+        MechanicalFeatureValue::GasketSupport { .. } => Footprint::Polygon(resolved_pad?),
     };
-    let owned: std::collections::BTreeSet<&str> = pair
-        .features
-        .iter()
-        .flat_map(|feature| feature.members.iter())
-        .filter(|member| member.instance_id == instance.id)
-        .map(|member| member.feature_id.as_str())
-        .collect();
     let configuration = instance.mechanical.as_ref()?;
-    let radius = value_radius(value);
-    let candidates = configuration
+    let local = |id: &str| {
+        !pair
+            .features
+            .iter()
+            .flat_map(|feature| &feature.members)
+            .any(|member| {
+                member.instance_id == instance.id
+                    && member.feature_id == id
+                    && member.state != MechanicalFeatureState::Local
+            })
+    };
+    for other in configuration
         .mounts
         .iter()
-        .chain(configuration.closure_mounts.iter().flatten());
-    for other in candidates {
-        if owned.contains(other.id.as_str()) {
-            continue;
-        }
-        let other_radius = other.boss_diameter.unwrap_or(other.hole_diameter) / 2.0;
-        let distance = crate::geometry2d::distance(mount.at, other.at);
-        if distance < radius + other_radius {
+        .chain(configuration.closure_mounts.iter().flatten())
+    {
+        let radius = other.boss_diameter.unwrap_or(other.hole_diameter) / 2.0;
+        if local(&other.id) && footprint.overlaps(&Footprint::Disk(other.at, radius)) {
             return Some(other.id.clone());
         }
     }
-    None
+    configuration
+        .openings
+        .iter()
+        .flatten()
+        .find(|opening| {
+            local(&opening.id) && footprint.overlaps(&Footprint::Polygon(&opening.points()))
+        })
+        .map(|opening| opening.id.clone())
 }

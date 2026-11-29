@@ -48,7 +48,17 @@ pub fn prepare_preview(
                 }]
             };
             if is_board {
-                contours.extend(module.board_holes.clone())
+                // A module can contain multiple PCB islands. Clip its shared
+                // drill set to the material represented by this preview body.
+                for hole in &module.board_holes {
+                    if contours
+                        .iter()
+                        .filter(|contour| !contour.hole)
+                        .any(|contour| crate::geometry2d::overlaps(&contour.points, &hole.points))
+                    {
+                        contours = crate::geometry2d::subtract_polygon(&contours, &hole.points);
+                    }
+                }
             }
             let name = format!(
                 "{} · {}",

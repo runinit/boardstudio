@@ -289,8 +289,8 @@ fn case_mounts_walls_and_gasket_are_validated() {
         clearance: 0.5,
         material_id: None,
         z: Some(0.0),
-        wall_height: None,
-        wall_thickness: None,
+        wall_height: Some(3.0),
+        wall_thickness: Some(0.0),
         mounts: Some(vec![Mount {
             id: "mount".into(),
             at: Vec2 { x: 0.0, y: 0.0 },
@@ -317,10 +317,10 @@ fn case_mounts_walls_and_gasket_are_validated() {
         assert!(bad.findings.iter().any(|finding| finding.id == id));
     }
     doc.case_bodies[0].wall_height = Some(8.0);
-    doc.case_bodies[0].wall_thickness = Some(2.0);
+    doc.case_bodies[0].wall_thickness = Some(4.0);
     doc.case_bodies[0].mounts.as_mut().unwrap()[0].boss_diameter = Some(5.0);
     doc.case_bodies[0].mounts.as_mut().unwrap()[0].height = Some(4.0);
-    doc.case_bodies[0].gasket.as_mut().unwrap().depth = 1.0;
+    // A groove as deep as the floor is valid when it fits in the wall rim.
     let (good, document) = scene(engine.open(doc));
     assert!(good.readiness.case_ready);
     let wire = serde_json::to_value(&document).unwrap();
@@ -520,4 +520,31 @@ fn deleting_matrix_row_preserves_surviving_part_and_binding_identity() {
             .bindings
             .contains_key("matrix/main/r2c0")
     );
+}
+
+#[test]
+fn configured_case_preparation_requires_current_outline_material() {
+    use boardstudio_model::case_readiness::{case_preparation_ready, is_case_material_finding_id};
+    let mut engine = CoreEngine::new();
+    let mut doc = ProjectDoc::empty("p", "Project");
+    doc.outline
+        .push(fixture::rect("edge", 0.0, 0.0, 20.0, 20.0, Operation::Add));
+    doc.boards.push(Board {
+        outline_ids: vec!["edge".into()],
+        ..fixture::board("board", "Board")
+    });
+    let (accepted, doc) = scene(engine.open(doc));
+    assert!(case_preparation_ready(&doc, &accepted, "board", true));
+    assert!(!case_preparation_ready(&doc, &accepted, "board", false));
+    let mut stale = accepted.clone();
+    stale.revision += 1;
+    let mut unready = accepted.clone();
+    unready.board_readiness[0].outline = false;
+    let mut hole_only = accepted;
+    hole_only.board_contours[0].contours[0].hole = true;
+    for invalid in [stale, unready, hole_only] {
+        assert!(!case_preparation_ready(&doc, &invalid, "board", true));
+    }
+    assert!(is_case_material_finding_id("case:body:material"));
+    assert!(!is_case_material_finding_id("mechanical:plate:material"));
 }

@@ -66,14 +66,14 @@ fn create_generated_registers_the_envelope_and_board_membership() {
         "the created envelope is registered as the board's generated outline"
     );
 
-    // A second creation is Unchanged and adds no revision or history step.
+    // A second creation with a fresh seed is Unchanged and adds no history step.
     let again = edit(
         &mut engine,
         committed.revision,
         serde_json::json!({
             "target": { "kind": "board", "boardId": "board" },
             "change": change,
-            "seed": 91
+            "seed": 92
         }),
     );
     assert!(again.changed_ids.is_empty());
@@ -88,7 +88,7 @@ fn create_generated_registers_the_envelope_and_board_membership() {
             settings: reference_generated_settings(),
             part_ids: vec!["a".into(), "b".into()],
         },
-        seed: 91,
+        seed: 92,
         reviewed: None,
     };
     assert_eq!(

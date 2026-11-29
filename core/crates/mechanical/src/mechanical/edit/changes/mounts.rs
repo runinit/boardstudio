@@ -376,6 +376,7 @@ pub(super) fn try_apply(
                 }
                 _ => return Err("The selected mount dimension is unavailable.".into()),
             }
+            validate_mounts(std::slice::from_ref(mount))?;
             changed.push(mount_id.clone());
         }
         MechanicalChange::SetMountPosition {

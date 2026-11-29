@@ -491,3 +491,53 @@ fn a_flipped_instance_mirrors_parts_references_and_contours() {
     assert_eq!(contours, expected);
     assert!(!contours.is_empty(), "the board outline resolves");
 }
+
+#[test]
+fn stabilizer_defaults_only_propose_supported_units_and_preserve_authored_geometry() {
+    let definition = generator_definition("mx", "ceoloide/switch_mx", serde_json::json!({}));
+    let mut document = ProjectDoc::empty("defaults", "Defaults");
+    document.definitions.push(definition);
+    for (id, units) in [
+        ("2u", 2.),
+        ("3u", 3.),
+        ("6u", 6.),
+        ("6.25u", 6.25),
+        ("7u", 7.),
+        ("custom", 7.),
+    ] {
+        let mut part = part_at(id, "mx", 0., 0.);
+        part.keycap = Some(Vec2 {
+            x: 19.05 * units - 1.,
+            y: 18.05,
+        });
+        document.parts.push(part);
+    }
+    document.boards.push(board(
+        "board",
+        document.parts.iter().map(|part| part.id.clone()).collect(),
+        1.6,
+    ));
+    let mut config = configuration("board");
+    let explicit = MechanicalStabilizerOverride {
+        part_id: "custom".into(),
+        units: 3.0,
+        rotation: Some(43.0),
+        kind: MechanicalStabilizerKind::PlateMount,
+        profile: Some(profile("custom")),
+    };
+    config.stabilizers = Some(vec![explicit.clone()]);
+    let result = apply_mechanical_defaults(&document, config, "board", false);
+    let stabilizers = result.stabilizers.unwrap();
+    assert_eq!(stabilizers.len(), 3);
+    assert!(stabilizers.contains(&explicit));
+    assert!(
+        stabilizers
+            .iter()
+            .any(|s| s.part_id == "2u" && s.units == 2.)
+    );
+    assert!(
+        stabilizers
+            .iter()
+            .any(|s| s.part_id == "6.25u" && s.units == 6.25)
+    );
+}

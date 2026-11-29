@@ -1,6 +1,6 @@
 //! Versioned internal plate-tab construction. Legacy projects never enter this path.
 use super::*;
-use crate::geometry2d::{point_segment_distance, polygon_path};
+use crate::geometry2d::{point_segment_distance, polygon_within_contours as contained};
 mod motion;
 mod placement;
 
@@ -12,15 +12,6 @@ const TAB_MARGIN: f64 = 0.5;
 const ROOT_OVERLAP: f64 = 0.6;
 // The preparer quantizes both boundaries to 0.001 mm; reserve both roundings.
 const OFFSET_GRID_ALLOWANCE: f64 = 0.002;
-
-fn contained(points: &[Vec2], outline: &[Contour]) -> bool {
-    crate::geometry::overlay(
-        &polygon_path(points),
-        &paths(outline),
-        crate::geometry::BooleanOverlayRule::Difference,
-    )
-    .is_empty()
-}
 
 fn remaining_wall(pocket: &[Vec2], outer: &[Contour]) -> f64 {
     let mut minimum = f64::INFINITY;
@@ -132,7 +123,10 @@ fn validate(
                 .into(),
         );
     }
-    let travel = config.gasket_travel.unwrap_or(0.3);
+    let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL);
+    if !travel.is_finite() || travel <= 0. {
+        return Err("Gasket travel must be positive and finite.".into());
+    }
     if foam
         .adhesive_thickness
         .is_some_and(|v| !v.is_finite() || v < 0.)
@@ -162,6 +156,9 @@ fn candidates(ring: &Contour, margin: f64) -> Vec<Candidate> {
     let mut travelled = 0.;
     let mut candidates = vec![];
     for (edge, length) in lengths.into_iter().enumerate() {
+        if length == 0. {
+            continue;
+        }
         let a = ring.points[edge];
         let b = ring.points[(edge + 1) % ring.points.len()];
         let tangent = Vec2 {
@@ -236,8 +233,9 @@ fn keycap_envelopes(
             return Err(format!("Keycap {} needs positive finite bounds", part.id));
         }
         let local = crate::geometry2d::centered_rect(size);
+        let evaluated = crate::matrix::layout::evaluated_part(document, part);
         let outline = Contour {
-            points: transform_part_points(part, &local),
+            points: transform_part_points(&evaluated, &local),
             hole: false,
         };
         caps.extend(
@@ -387,7 +385,7 @@ fn resolve_internal_envelope(
     let clearance = config.clearance.max(settings.tolerance);
     let compressed =
         foam.thickness * (1. - foam.compression) + foam.adhesive_thickness.unwrap_or(0.);
-    let travel = config.gasket_travel.unwrap_or(0.3);
+    let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL);
     let front = settings.support_clearance.unwrap_or(config.clearance) + settings.tolerance;
     let seam = config.plate_to_pcb + config.plate_thickness + compressed;
     let mut caps = keycap_envelopes(document, config)?;
@@ -422,14 +420,17 @@ fn resolve_internal_envelope(
         .iter()
         .find(|b| b.body.id == "bottom")
         .ok_or("Bottom case is missing")?;
-    // Lower the floor, not the floating assembly, to preserve the downward motion reserve.
-    let component_bottom = component_volumes
+    // Apply the motion reserve to occupied layers. A fixed module support
+    // can extend below that envelope and already sets the nominal floor.
+    let occupied_bottom = result
+        .stack
         .iter()
-        .map(|(_, v)| v.z)
+        .filter(|layer| matches!(layer.id.as_str(), "pcb" | "bottom-foam" | "battery"))
+        .map(|layer| layer.z)
+        .chain(component_volumes.iter().map(|(_, volume)| volume.z))
         .fold(-config.pcb_thickness, f64::min);
-    let floor_z = (old_bottom.body.z.unwrap_or(0.) + config.bottom_thickness).min(component_bottom)
-        - travel
-        - settings.tolerance;
+    let nominal_floor = old_bottom.body.z.unwrap_or(0.) + config.bottom_thickness;
+    let floor_z = nominal_floor.min(occupied_bottom - travel - settings.tolerance);
     let bottom_z = floor_z
         - config
             .bottom_thickness
@@ -511,7 +512,8 @@ impl InternalGasket<'_> {
         let ring = &self.rings[index];
         let env = self.env;
         let id = region_id(self.document, &self.config.board_id, ring, index);
-        let available: Vec<_> = candidates(ring, env.closure_radius + 1.)
+        let closure_ring = placement::closure_ring(ring);
+        let available: Vec<_> = candidates(&closure_ring, env.closure_radius + 1.)
             .into_iter()
             .filter(|c| {
                 let land = closure_land(c, env, 0., self.settings.tolerance);
@@ -538,7 +540,7 @@ impl InternalGasket<'_> {
                         let center = add(c.at, scale(c.normal, env.front + env.closure_radius));
                         let delta = sub(mount.at, center);
                         let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
-                        if (delta.x * c.normal.x + delta.y * c.normal.y).abs() > 1e-6
+                        if (delta.x * c.normal.x + delta.y * c.normal.y).abs() > 1e-2
                             || along.abs() > 0.51
                         {
                             return None;
@@ -593,7 +595,7 @@ impl InternalGasket<'_> {
                 .cloned()
                 .collect();
             let candidate = placement::closure(
-                ring,
+                &closure_ring,
                 &clear,
                 env.closure_radius + 1.,
                 slot as f64 / closure_count as f64,
@@ -698,7 +700,14 @@ impl InternalGasket<'_> {
             -self.env.pad_inner,
             self.env.pad_inner + width,
         );
+        let tower = rectangle(
+            candidate,
+            length + 2. * TAB_MARGIN,
+            -self.env.front,
+            self.env.outer_offset - self.settings.tolerance,
+        );
         contained(&root, self.outer)
+            && contained(&tower, self.outer)
             && remaining_wall(&pocket, self.outer) + 1e-9
                 >= self.settings.minimum_wall + self.settings.tolerance
             && !self
@@ -840,11 +849,23 @@ impl InternalGasket<'_> {
             candidates: vec![],
             tracks: placement::tracks(ring, &id),
         };
-        let pinned: Vec<_> = foam
+        let prefix = format!("{id}:");
+        let linked: Vec<_> = chosen
+            .iter()
+            .filter(|(id, ..)| id.starts_with(&prefix))
+            .map(|(id, candidate, _, _)| (id.as_str(), candidate.clone()))
+            .collect();
+        let local: Vec<_> = foam
             .supports
             .iter()
             .filter(|s| s.region_id == id && s.placement != Some(GasketPlacement::Generated))
+            .filter(|s| !linked.iter().any(|(id, _)| *id == s.id))
             .filter_map(|s| on_track(&region, s.anchor).map(|c| (s, c)))
+            .collect();
+        let pinned: Vec<_> = local
+            .iter()
+            .map(|(support, c)| (support.id.as_str(), c.clone()))
+            .chain(linked)
             .collect();
         let lengths: Vec<f64> = if automatic {
             (1..=8)
@@ -865,7 +886,7 @@ impl InternalGasket<'_> {
             |c, length, planned| {
                 let pocket = self.pocket(c, length, foam.width);
                 self.valid_support(c, length, foam.width)
-                    && !pinned.iter().any(|(s, other)| {
+                    && !local.iter().any(|(s, other)| {
                         overlaps(
                             &pocket,
                             &self.pocket(
@@ -892,11 +913,10 @@ impl InternalGasket<'_> {
                         })
             },
         );
-        let prefix = format!("{id}:");
         let slots: Vec<usize> = if automatic_count {
             let mut taken: Vec<usize> = pinned
                 .iter()
-                .filter_map(|(s, _)| s.id.strip_prefix(&prefix)?.parse().ok())
+                .filter_map(|(id, _)| id.strip_prefix(&prefix)?.parse().ok())
                 .filter(|slot| *slot < MAX_SUPPORTS)
                 .collect();
             let mut slot = 0;
@@ -924,7 +944,12 @@ impl InternalGasket<'_> {
         });
         let mut planned = plan.into_iter();
         for (_, slot) in indexed {
-            self.resolve_slot(&region, &mut planned, chosen, slot, result)?;
+            if !chosen
+                .iter()
+                .any(|(id, ..)| *id == format!("{prefix}{slot}"))
+            {
+                self.resolve_slot(&region, &mut planned, chosen, slot, result)?;
+            }
         }
         result.gasket_tracks.extend(region.tracks);
         Ok(())
@@ -932,9 +957,48 @@ impl InternalGasket<'_> {
 
     fn plan_supports(
         &self,
+        projected: Vec<MechanicalGasketSupport>,
         result: &mut MechanicalAssembly,
     ) -> Result<Vec<(String, Candidate, f64, f64)>, String> {
-        let mut chosen: Vec<(String, Candidate, f64, f64)> = vec![];
+        let mut chosen = Vec::new();
+        for mut support in projected {
+            // Pinned pair placements participate in planning from the start,
+            // so generated neighbors and local anchors see their actual footprint.
+            let region = self.rings.iter().enumerate().find_map(|(index, ring)| {
+                let id = region_id(self.document, &self.config.board_id, ring, index);
+                let slot = support
+                    .id
+                    .strip_prefix(&format!("{id}:"))?
+                    .parse::<usize>()
+                    .ok()?;
+                let limit = if self
+                    .settings
+                    .auto_count
+                    .unwrap_or(self.settings.support_count == 4)
+                {
+                    MAX_SUPPORTS
+                } else {
+                    self.settings.support_count.max(4)
+                };
+                (slot < limit).then(|| (id, outline_key(ring)))
+            });
+            let Some((id, key)) = region else {
+                result.gasket_supports.push(support);
+                return Err("Pair-linked gasket support has no destination slot.".into());
+            };
+            support.region_id = id;
+            support.outline_key = key;
+            support.z = self.env.contact;
+            support.thickness = self.env.compressed;
+            let candidate = Candidate {
+                at: support.at,
+                normal: support.normal,
+                tangent: support.tangent,
+                anchor: support.anchor,
+            };
+            chosen.push((support.id.clone(), candidate, support.length, support.width));
+            result.gasket_supports.push(support);
+        }
         for index in 0..self.rings.len() {
             self.plan_region(index, &mut chosen, result)?;
         }
@@ -1020,7 +1084,7 @@ impl InternalGasket<'_> {
                     .tracks
                     .iter()
                     .filter_map(|track| {
-                        let fraction = track_fraction(track, reflected);
+                        let fraction = track_fraction(track, reflected)?;
                         if !(0. ..=1.).contains(&fraction) {
                             return None;
                         }
@@ -1063,6 +1127,31 @@ impl InternalGasket<'_> {
                 );
             }
         }
+        for support in result
+            .gasket_supports
+            .iter_mut()
+            .filter(|support| support.pair_id.is_some() && support.mirror_axis.is_none())
+        {
+            let Some((_, candidate, length, width)) =
+                chosen.iter().find(|(id, ..)| *id == support.id)
+            else {
+                return Err("Linked gasket support is missing its placement.".into());
+            };
+            let pad = rectangle(
+                candidate,
+                *length,
+                -self.env.pad_inner,
+                self.env.pad_inner + width,
+            );
+            if support.fit_error.is_none() {
+                support.fit_error = inputs::pair_support_conflict(self.document, support, &pad)
+                    .or_else(|| {
+                        (!self.valid_support(candidate, *length, *width)).then(|| {
+                            "Linked gasket does not fit; resize, move or unlink it.".into()
+                        })
+                    });
+            }
+        }
         Ok(())
     }
 
@@ -1103,17 +1192,7 @@ impl InternalGasket<'_> {
                 result.generation_blocked = true;
             }
         }
-        for support in &result.gasket_supports {
-            if let Some(message) = &support.fit_error {
-                result.diagnostics.push(case_finding(
-                    format!("gasket-fit:{}", support.id),
-                    Severity::Error,
-                    message.clone(),
-                    vec![format!("gasket:{}:lower", support.id)],
-                ));
-                result.generation_blocked = true;
-            }
-        }
+        record_support_fit_errors(result);
     }
 
     fn build_closure_features(
@@ -1229,6 +1308,7 @@ impl InternalGasket<'_> {
     ) -> Result<(), String> {
         let env = self.env;
         let foam = self.foam;
+        let top_openings = openings.clone();
         let tabs: Vec<_> = chosen
             .iter()
             .map(|(_, c, length, width)| {
@@ -1287,7 +1367,7 @@ impl InternalGasket<'_> {
         bottom.body.features = Some(bottom_features);
         let mut top_contours = self.outer.to_vec();
         top_contours.extend(self.top_opening.iter().map(|c| Contour {
-            hole: true,
+            hole: !c.hole,
             points: c.points.clone(),
         }));
         // Retain the old ID so per-part visibility and process references remain addressable.
@@ -1301,6 +1381,7 @@ impl InternalGasket<'_> {
             top_contours,
         );
         top.body.features = Some(top_features);
+        top.body.openings = (!top_openings.is_empty()).then_some(top_openings);
         result.case.bodies.push(top);
         result.stack.push(MechanicalStackLayer {
             id: "retainer".into(),
@@ -1363,13 +1444,17 @@ pub(super) fn generate(
     settings: &InternalGasketConfiguration,
     result: &mut MechanicalAssembly,
     component_volumes: &[(String, CaseOpening)],
+    accepted_contours: &[Contour],
 ) -> Result<(), String> {
     let defaults = fallback_gasket_layout();
     let foam = config.gasket_layout.as_ref().unwrap_or(&defaults);
     validate(config, settings, foam)?;
-    let travel = config.gasket_travel.unwrap_or(0.3);
+    let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL);
     let nominal = result.plate_contours.clone();
     let rings = outer_rings(&nominal);
+    if rings.is_empty() {
+        return Err("Gasket construction needs a nondegenerate outer contour.".into());
+    }
     let (env, caps) = resolve_internal_envelope(
         document,
         config,
@@ -1429,7 +1514,8 @@ pub(super) fn generate(
         env: &env,
     };
     gasket.resolve_closures(&caps, result)?;
-    let mut chosen = gasket.plan_supports(result)?;
+    let projected = pair_supports(document, config, accepted_contours)?;
+    let mut chosen = gasket.plan_supports(projected, result)?;
     gasket.reconcile_mirrors(&mut chosen, result)?;
     gasket.validate_layout(&chosen, result);
     if result.generation_blocked {

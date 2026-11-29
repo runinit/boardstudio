@@ -22,7 +22,7 @@ pub(super) fn validate(
     if settings.support_clearance.unwrap_or(config.clearance) <= 0. {
         return Err("PCB-to-support clearance permits rigid contact at the tolerance limit; choose a positive gap.".into());
     }
-    let travel = config.gasket_travel.unwrap_or(0.3) + settings.tolerance;
+    let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL) + settings.tolerance;
     let mut moving: Vec<(String, Vec<FloatPath>, f64, f64)> = vec![];
     for body in result
         .case
@@ -172,7 +172,7 @@ pub(super) fn clear_foam(
     settings: &InternalGasketConfiguration,
     result: &mut MechanicalAssembly,
 ) -> Result<(), String> {
-    let travel = config.gasket_travel.unwrap_or(0.3) + settings.tolerance;
+    let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL) + settings.tolerance;
     // Reserve fit clearance as well as the lateral tolerance used by validation.
     let margin =
         config.clearance.max(settings.tolerance) + settings.tolerance + OFFSET_GRID_ALLOWANCE;

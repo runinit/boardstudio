@@ -100,7 +100,7 @@ pub fn effective_inputs(
 
 /// Resolves the effective inputs. `resolve_gaskets` is false while resolving an author's
 /// own assembly, which keeps the gasket read path from recursing into itself.
-fn effective_inputs_inner(
+pub(super) fn effective_inputs_inner(
     document: &ProjectDoc,
     board_contours: &[BoardContours],
     target: &MechanicalTarget,
@@ -233,11 +233,13 @@ pub fn resolved_pair_gasket_supports(
         if member.state != MechanicalFeatureState::Linked {
             continue;
         }
-        let Some(author_support) =
-            author_resolved_gasket_support(document, board_contours, feature)?
-        else {
-            continue;
-        };
+        let author_support = author_resolved_gasket_support(document, board_contours, feature)?
+            .ok_or_else(|| {
+                format!(
+                    "The author of linked gasket support {} has no resolved placement.",
+                    feature.id
+                )
+            })?;
         let mut support = if feature.author == *instance_id {
             author_support
         } else {
@@ -252,7 +254,9 @@ pub fn resolved_pair_gasket_supports(
             };
             super::features::mirror_support(mapping, &author_support)
         };
+        support.id.clone_from(&member.feature_id);
         support.pair_id = Some(feature.id.clone());
+        support.mirror_axis = None;
         if !destination.is_empty() && !super::inside_outline(support.at, &destination) {
             support.fit_error = Some(
                 "The reflected gasket support does not associate with this half's board outline."
@@ -264,12 +268,36 @@ pub fn resolved_pair_gasket_supports(
     Ok(resolved)
 }
 
+/// Checks the final linked pad against hardware owned by the destination member.
+pub(super) fn pair_support_conflict(
+    document: &ProjectDoc,
+    support: &MechanicalGasketSupport,
+    pad: &[Vec2],
+) -> Option<String> {
+    let hardware = document.hardware.as_ref()?;
+    let instance_id = document.physical_instance_id.as_ref()?;
+    let instance = hardware
+        .instances
+        .iter()
+        .find(|instance| &instance.id == instance_id)?;
+    let pair = owning_pair(hardware, instance_id)?;
+    let feature_id = support.pair_id.as_ref()?;
+    let feature = pair
+        .features
+        .iter()
+        .find(|feature| &feature.id == feature_id)?;
+    pair_findings::local_conflict(&feature.value, instance, pair, Some(pad))
+        .map(|other| format!("The linked gasket overlaps local feature {other}."))
+}
+
 /// The author's resolved support, from the author's accepted contours.
 fn author_resolved_gasket_support(
     document: &ProjectDoc,
     board_contours: &[BoardContours],
     feature: &MechanicalFeature,
 ) -> Result<Option<MechanicalGasketSupport>, String> {
+    let projected = boardstudio_core_kernel::outline_edit::resolved_doc(document);
+    let document = projected.as_ref();
     let author_target = MechanicalTarget::Instance {
         instance_id: feature.author.clone(),
     };
@@ -300,15 +328,20 @@ fn author_resolved_gasket_support(
         }
     }
     if author.flipped {
-        mirror_parts(&mut author_document.parts, document, &author.board_id);
+        mirror_document_parts(&mut author_document, document, &author.board_id);
+        for reference in &mut author_document.board_references {
+            if reference.board_id == author.board_id {
+                reference.enabled = false;
+            }
+        }
     }
     let mut contours = declared_contours(board_contours, &author.board_id);
-    if author.flipped {
-        contours = mirror_contours(contours);
-    }
     if contours.is_empty() {
         let (cache, _, _) = crate::geometry::outlines(document, None, &[]);
         contours = board_contours_for(document, &cache, &author.board_id);
+    }
+    if author.flipped {
+        contours = mirror_contours(contours);
     }
     let assembly = crate::mechanical::resolve(&author_document, &contours);
     let member_feature_id = feature
@@ -391,6 +424,30 @@ pub fn mirror_parts(parts: &mut [Part], document: &ProjectDoc, board_id: &str) {
             "side".into(),
             serde_json::Value::String(if part.side == Side::Front { "F" } else { "B" }.into()),
         );
+    }
+}
+
+/// Stores the reflected board-space pose in the effective document's part frame.
+pub(super) fn mirror_document_parts(
+    effective: &mut ProjectDoc,
+    source: &ProjectDoc,
+    board_id: &str,
+) {
+    mirror_parts(&mut effective.parts, source, board_id);
+    let Some(board) = source.boards.iter().find(|board| board.id == board_id) else {
+        return;
+    };
+    for part in effective
+        .parts
+        .iter_mut()
+        .filter(|part| board.part_ids.contains(&part.id))
+    {
+        // The anchor was evaluated before reflection. Independent parts still use
+        // the half-frame interpretation when the assembly reads their poses.
+        part.anchor = None;
+        if let Some(offset) = crate::matrix::layout::part_half_offset(source, &part.id) {
+            part.pose.at = crate::geometry2d::sub(part.pose.at, offset);
+        }
     }
 }
 
@@ -621,10 +678,8 @@ fn overlay_shared<S: serde::Serialize>(
 ///
 /// - the wireless battery default sits at the board-local part center, mirrored across
 ///   X for a flipped instance, and drives `battery_height`;
-/// - the stabilizer defaults propose a footprint for every wide MX switch keycap that
-///   has no existing `STAB_MX_` footprint, rounding the key units and deriving the
-///   rotation. Explicit stabilizer overrides keep every field except the recomputed
-///   units and rotation.
+/// - supported wide MX switch keycaps without an existing `STAB_MX_` footprint
+///   receive a default stabilizer. Explicit overrides retain their authored dimensions.
 ///
 /// The host `cad_jobs::mechanical_defaults` is now a thin delegate to this function.
 pub fn apply_mechanical_defaults(
@@ -679,9 +734,12 @@ pub fn apply_mechanical_defaults(
         configuration.battery_height = battery.size.z;
     }
 
-    let explicit = configuration.stabilizers.clone().unwrap_or_default();
-    let mut stabilizers = Vec::new();
+    let mut stabilizers = configuration.stabilizers.take().unwrap_or_default();
+    stabilizers.retain(|entry| parts.iter().any(|part| part.id == entry.part_id));
     for part in &parts {
+        if stabilizers.iter().any(|entry| entry.part_id == part.id) {
+            continue;
+        }
         let Some(definition) = document
             .definitions
             .iter()
@@ -716,22 +774,20 @@ pub fn apply_mechanical_defaults(
             continue;
         }
         let key_units = (((size.x.max(size.y) + 1.0) / 19.05) * 4.0).round() / 4.0;
-        let units = if key_units <= 2.75 { 2.0 } else { key_units };
-        let rotation = if size.y > size.x { 90.0 } else { 0.0 };
-        let mut stabilizer = explicit
-            .iter()
-            .find(|entry| entry.part_id == part.id)
-            .cloned()
-            .unwrap_or(MechanicalStabilizerOverride {
-                profile: None,
-                part_id: part.id.clone(),
-                kind: MechanicalStabilizerKind::PcbMount,
-                units,
-                rotation: Some(rotation),
-            });
-        stabilizer.units = units;
-        stabilizer.rotation = Some(rotation);
-        stabilizers.push(stabilizer);
+        let units = if key_units <= 2.75 {
+            2.0
+        } else if key_units == 6.25 {
+            key_units
+        } else {
+            continue;
+        };
+        stabilizers.push(MechanicalStabilizerOverride {
+            profile: None,
+            part_id: part.id.clone(),
+            kind: MechanicalStabilizerKind::PcbMount,
+            units,
+            rotation: Some(if size.y > size.x { 90.0 } else { 0.0 }),
+        });
     }
     configuration.stabilizers = Some(stabilizers);
     configuration
@@ -761,6 +817,8 @@ pub fn effective_document(
     document: &ProjectDoc,
     target: &MechanicalTarget,
 ) -> Result<(ProjectDoc, Vec<Contour>), String> {
+    let projected = boardstudio_core_kernel::outline_edit::resolved_doc(document);
+    let document = projected.as_ref();
     // `geometry::board_contours` reads the outline path cache, so build it from the
     // source document first; a default (empty) cache would resolve no contours. The
     // accepted contours feed the effective read and are mirrored by it for a flipped
@@ -773,7 +831,7 @@ pub fn effective_document(
             // A canonical configuration that belongs to another board is still
             // projected with this board's defaults, matching the host's previous
             // unconditional `document.mechanical.clone()` behaviour.
-            let inputs = effective_inputs(document, &per_board, target).ok();
+            let inputs = effective_inputs_inner(document, &per_board, target, false).ok();
             effective.mechanical = document.mechanical.clone().map(|configuration| {
                 inputs
                     .as_ref()
@@ -799,7 +857,7 @@ pub fn effective_document(
                 })
                 .ok_or("The selected physical instance is unavailable")?;
             effective.physical_instance_id = Some(instance_id.clone());
-            let inputs = effective_inputs(document, &per_board, target).ok();
+            let inputs = effective_inputs_inner(document, &per_board, target, false).ok();
             let contours = match &inputs {
                 Some(inputs) => inputs.board_contours.clone(),
                 None => {
@@ -817,7 +875,7 @@ pub fn effective_document(
     };
 
     if flipped {
-        mirror_parts(&mut effective.parts, document, &board_id);
+        mirror_document_parts(&mut effective, document, &board_id);
         for reference in &mut effective.board_references {
             if reference.board_id == board_id {
                 reference.enabled = false;
@@ -825,6 +883,7 @@ pub fn effective_document(
         }
     }
 
+    effective.mirrored_pairs.clear();
     Ok((effective, contours))
 }
 

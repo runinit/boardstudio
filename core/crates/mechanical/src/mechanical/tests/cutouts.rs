@@ -123,3 +123,43 @@ fn outer_expansion_preserves_nominal_holes() {
             .any(|p| p.x < 0.0)
     );
 }
+
+#[test]
+fn overlapping_cutouts_make_one_preparable_plate_aperture() {
+    let mut doc = ProjectDoc::empty("plate", "Plate");
+    doc.boards
+        .push(board("board", vec!["a".into(), "b".into()], 1.6));
+    doc.parts.extend([
+        part_at("a", "part", 10.0, 10.0),
+        part_at("b", "part", 13.0, 10.0),
+    ]);
+    let mut configuration = config();
+    let mut profile = profile("part");
+    profile.cutouts = vec![rectangle(-2.0, -2.0, 2.0, 2.0).points];
+    configuration.profiles = vec![profile];
+    doc.mechanical = Some(configuration);
+    let outline = [rectangle(0.0, 0.0, 30.0, 30.0)];
+
+    let result = resolve(&doc, &outline);
+    assert!(!result.generation_blocked, "{:?}", result.diagnostics);
+    let prepared = crate::case::prepare(&result.case).unwrap();
+    let plate = prepared
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "plate")
+        .unwrap();
+    let holes = &plate.regions[0].holes;
+    assert_eq!(holes.len(), 1);
+    assert!((polygon_signed_area(&holes[0]).abs() - 28.0).abs() < 1e-5);
+
+    doc.parts[0].pose.at.x = -3.0;
+    doc.parts[1].pose.at.x = -1.0;
+    let result = resolve(&doc, &outline);
+    assert!(result.generation_blocked);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|f| f.id.starts_with("mechanical:outside:"))
+    );
+}

@@ -4,8 +4,10 @@
 //! board/layout memberships are not another authoritative set of pair
 //! relationships.
 
+use super::MechanicalTarget;
 use crate::model::{
-    MountKind, Part, PartDefinition, PartGenerator, PartOutline, Pose2, ProjectDoc, Side, Vec2,
+    MechanicalConstructionOwnership, MountKind, Part, PartDefinition, PartGenerator, PartOutline,
+    Pose2, ProjectDoc, Side, Vec2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -106,18 +108,31 @@ fn project_with_optional_template(
     }
     if let Some(hardware) = document.hardware.as_ref() {
         for instance in &hardware.instances {
-            if let Some(configuration) = instance.mechanical.as_ref() {
-                // A linked closure mount is owned by its pair rather than stored on
-                // the half, so the generated holes are derived from the half's
-                // visible geometry, not only its ordinary configuration.
-                let configuration = super::inputs::project_linked_features(
-                    hardware,
-                    instance,
-                    configuration.clone(),
-                )
-                .unwrap_or_else(|_| configuration.clone());
-                add_configuration(&configuration, instance.flipped);
+            // Closure drills use the member's effective construction. Gasket anchors
+            // are irrelevant here and have no accepted contours in this projection.
+            if instance.mechanical.is_none()
+                && match instance.construction_ownership {
+                    MechanicalConstructionOwnership::Legacy => {
+                        hardware.shared_construction.is_none()
+                            && !hardware
+                                .instances
+                                .iter()
+                                .any(|entry| entry.mechanical.is_some())
+                    }
+                    MechanicalConstructionOwnership::Local => true,
+                    MechanicalConstructionOwnership::Pair => !hardware
+                        .pairs
+                        .iter()
+                        .any(|pair| pair.members.contains(&instance.id)),
+                }
+            {
+                continue;
             }
+            let target = MechanicalTarget::Instance {
+                instance_id: instance.id.clone(),
+            };
+            let inputs = super::inputs::effective_inputs_inner(&document, &[], &target, false)?;
+            add_configuration(&inputs.configuration, instance.flipped);
         }
     }
 

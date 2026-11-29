@@ -433,13 +433,13 @@ fn assigned_and_inferred_families_decide_compatibility_before_resolution() {
     let agreeing = single(mx(), vec![assigned("def", Mx)]);
     assert!(agreeing.incompatible_switches.is_empty());
 
-    // The definition's own profile replaces a configuration profile for the same definition.
+    // The explicit configuration profile takes precedence over the definition's fallback.
     let mut owned = mx();
     owned.mechanical_profile = Some(assigned("def", Mx));
     let overridden = single(owned, vec![assigned("def", ChocV2)]);
-    assert!(overridden.incompatible_switches.is_empty());
+    assert_eq!(overridden.incompatible_switches, ["key"]);
     assert_eq!(overridden.config.profiles.len(), 1);
-    assert_eq!(overridden.config.profiles[0].switch_family, Some(Mx));
+    assert_eq!(overridden.config.profiles[0].switch_family, Some(ChocV2));
 
     // An unknown family adds no profile and leaves the configured spacing alone.
     let unknown = single(definition("def", "switch", None), vec![]);

@@ -40,7 +40,8 @@ pub fn apply(doc: &mut ProjectDoc, edit: &OutlineEdit) -> Result<Vec<String>, St
     Ok(changed)
 }
 
-pub(super) fn resolved_doc(doc: &ProjectDoc) -> std::borrow::Cow<'_, ProjectDoc> {
+/// Materializes derived mirrored geometry for consumers of a canonical document.
+pub fn resolved_doc(doc: &ProjectDoc) -> std::borrow::Cow<'_, ProjectDoc> {
     if doc.mirrored_pairs.is_empty() {
         std::borrow::Cow::Borrowed(doc)
     } else {

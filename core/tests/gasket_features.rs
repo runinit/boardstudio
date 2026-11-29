@@ -1104,3 +1104,38 @@ fn oversized_automatic_closure_layout_is_rejected() {
             .contains("more than 64 automatic closure screws")
     }));
 }
+
+#[test]
+fn default_internal_travel_preserves_preload_and_access_reaches_the_retainer() {
+    let mut document = internal_document();
+    let settings = document["mechanical"].as_object_mut().unwrap();
+    settings.remove("gasketTravel");
+    settings.insert(
+        "gasketLayout".into(),
+        serde_json::to_value(boardstudio_core::mechanical::default_gasket_layout()).unwrap(),
+    );
+    let opening = json!({
+        "id":"access",
+        "vertices":[
+            {"id":"a","point":{"x":49,"y":-9}},
+            {"id":"b","point":{"x":51,"y":-9}},
+            {"id":"c","point":{"x":51,"y":-8}},
+            {"id":"d","point":{"x":49,"y":-8}}
+        ],
+        "z":-20,
+        "height":40
+    });
+    settings.insert("openings".into(), json!([opening]));
+    let assembly = resolve_internal(document);
+    assert_eq!(
+        assembly["generationBlocked"], false,
+        "{}",
+        assembly["diagnostics"]
+    );
+    let retainer = arr(&assembly["case"]["bodies"])
+        .iter()
+        .find(|b| b["body"]["id"] == "retainer")
+        .unwrap();
+    assert_eq!(retainer["body"]["openings"][0]["z"], -20.0);
+    assert_eq!(retainer["body"]["openings"][0]["height"], 40.0);
+}

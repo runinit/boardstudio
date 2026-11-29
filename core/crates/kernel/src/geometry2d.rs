@@ -141,6 +141,17 @@ pub fn intersect_contours(a: &[Contour], b: &[Contour]) -> Vec<Contour> {
     ))
 }
 
+/// Checks the full occupied area against the material, including concavities and holes.
+pub fn polygon_within_contours(points: &[Vec2], contours: &[Contour]) -> bool {
+    is_finite_polygon(points)
+        && geometry::overlay(
+            &polygon_path(points),
+            &paths(contours),
+            BooleanOverlayRule::Difference,
+        )
+        .is_empty()
+}
+
 pub fn subtract_polygon(contours: &[Contour], cutter: &[Vec2]) -> Vec<Contour> {
     shapes_ref_to_contours(&geometry::overlay(
         &paths(contours),

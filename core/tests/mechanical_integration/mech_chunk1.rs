@@ -656,3 +656,83 @@ fn case_findings_are_clear_is_scoped_to_the_target() {
     let clean = instance_inputs(&clean, "right");
     assert!(clean.case_findings_are_clear(), "{:?}", clean.findings);
 }
+
+#[test]
+fn flipped_gasket_author_uses_the_same_contours_with_or_without_an_accepted_scene() {
+    use boardstudio_core::mechanical::{effective_inputs, inputs};
+
+    let (mut document, _) = same_board_gasket_pair_document();
+    document.outline.push(fixture::rect(
+        "asymmetric",
+        35.0,
+        10.0,
+        400.0,
+        300.0,
+        Operation::Add,
+    ));
+    document.boards[0].outline_ids.push("asymmetric".into());
+    document.hardware.as_mut().unwrap().instances[0].flipped = true;
+    let target = instance_target("left");
+    let (author, author_contours) = inputs::effective_document(&document, &target).unwrap();
+    let resolved = boardstudio_core::mechanical::resolve(&author, &author_contours);
+    assert!(!resolved.generation_blocked, "{:?}", resolved.diagnostics);
+    let support = &resolved.gasket_supports[0];
+    let anchor = boardstudio_core::model::MechanicalGasketAnchor {
+        id: support.id.clone(),
+        region_id: support.region_id.clone(),
+        outline_key: support.outline_key.clone(),
+        anchor: support.anchor,
+        placement: Some(boardstudio_core::model::GasketPlacement::User),
+        unlinked: false,
+        length: None,
+        width: None,
+    };
+    for instance in &mut document.hardware.as_mut().unwrap().instances {
+        instance
+            .mechanical
+            .as_mut()
+            .unwrap()
+            .gasket_layout
+            .as_mut()
+            .unwrap()
+            .supports = vec![anchor.clone()];
+    }
+    link_with_correspondences(
+        &mut document,
+        vec![correspondence(
+            MechanicalFeatureKind::GasketSupport,
+            &anchor.id,
+            &anchor.id,
+            Some("left"),
+        )],
+    )
+    .unwrap();
+
+    let accepted = [BoardContours {
+        board_id: "board".into(),
+        contours: inputs::mirror_contours(author_contours),
+    }];
+    let with_scene = effective_inputs(&document, &accepted, &target).unwrap();
+    let recomputed = effective_inputs(&document, &[], &target).unwrap();
+    assert_eq!(with_scene.gasket_supports.len(), 1);
+    assert_eq!(recomputed.gasket_supports.len(), 1);
+    assert_close(
+        with_scene.gasket_supports[0].at,
+        support.at,
+        "accepted author placement",
+    );
+    assert_close(
+        recomputed.gasket_supports[0].at,
+        support.at,
+        "recomputed author placement",
+    );
+
+    let (effective, contours) = inputs::effective_document(&document, &target).unwrap();
+    let generated = boardstudio_core::mechanical::resolve(&effective, &contours);
+    assert!(!generated.generation_blocked, "{:?}", generated.diagnostics);
+    assert_close(
+        generated.gasket_supports[0].at,
+        support.at,
+        "assembled author placement",
+    );
+}

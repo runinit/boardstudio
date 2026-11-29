@@ -277,7 +277,7 @@ pub(super) fn create_generated(
         .boards
         .iter()
         .find(|board| board.id == board_id)
-        .map(|board| board.part_ids.clone())
+        .map(|board| &board.outline_ids)
         .ok_or_else(|| format!("Unknown board {board_id}"))?;
     // No second Generated envelope exists: an existing one settles Unchanged.
     if membership.iter().any(|id| {

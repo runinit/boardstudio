@@ -1,7 +1,7 @@
 //! Layer profile resolution and the resolved layer stack.
 
 use super::{
-    assigned_family, builtin_profile, effective_family, inferred_switch_family,
+    MechanicalResolver, assigned_family, builtin_profile, effective_family, inferred_switch_family,
     is_legacy_mx_stabilizer, is_switch_position, normalized_processes, profile_source_for_family,
     subtract_foam_exclusions, switch_mounting_datum,
 };
@@ -39,10 +39,12 @@ pub(super) fn resolve_profiles(
         .collect::<Vec<_>>();
     let mut effective_config = config.clone();
     for definition in &document.definitions {
-        if let Some(profile) = &definition.mechanical_profile {
-            effective_config
+        if let Some(profile) = &definition.mechanical_profile
+            && !config
                 .profiles
-                .retain(|entry| entry.definition_id != definition.id);
+                .iter()
+                .any(|entry| entry.definition_id == definition.id)
+        {
             let mut inherited = profile.clone();
             inherited.definition_id = definition.id.clone();
             effective_config.profiles.push(inherited);
@@ -118,7 +120,11 @@ pub(super) fn resolve_profiles(
     }
     if effective_config.mount == MechanicalMount::Gasket && effective_config.gasket_travel.is_none()
     {
-        effective_config.gasket_travel = Some(0.3);
+        effective_config.gasket_travel = Some(if effective_config.internal_gasket.is_some() {
+            super::gasket::INTERNAL_GASKET_TRAVEL
+        } else {
+            0.3
+        });
     }
     Some(ResolutionInputs {
         config: effective_config,
@@ -188,4 +194,70 @@ pub(super) fn resolve_foam_contours(
         return Ok(base.to_vec());
     }
     subtract_foam_exclusions(base, clearances)
+}
+
+pub(super) fn union_plate_cutouts(
+    resolver: &mut MechanicalResolver<'_>,
+    contours: Vec<Contour>,
+) -> Vec<Contour> {
+    use crate::geometry2d::{overlaps, points_bounds, ring_distance};
+    const CONTACT: f64 = 1e-9;
+
+    let holes: Vec<_> = contours
+        .iter()
+        .filter(|contour| contour.hole)
+        .map(|hole| (hole, points_bounds(&hole.points)))
+        .collect();
+    if !holes
+        .iter()
+        .enumerate()
+        .any(|(index, (a, (min_a, max_a)))| {
+            holes[..index].iter().any(|(b, (min_b, max_b))| {
+                max_a.x + CONTACT >= min_b.x
+                    && max_b.x + CONTACT >= min_a.x
+                    && max_a.y + CONTACT >= min_b.y
+                    && max_b.y + CONTACT >= min_a.y
+                    && (overlaps(&a.points, &b.points)
+                        || ring_distance(&a.points, &b.points) <= CONTACT)
+            })
+        })
+    {
+        return contours;
+    }
+    // A clipped result alone would hide a functional cutout that crosses the edge.
+    for (index, hole) in contours
+        .iter()
+        .enumerate()
+        .filter(|(_, contour)| contour.hole)
+    {
+        if !contours
+            .iter()
+            .filter(|contour| !contour.hole)
+            .any(|outer| {
+                hole.points
+                    .iter()
+                    .all(|&point| boardstudio_contracts::polygon_contains(&outer.points, point))
+                    && ring_distance(&outer.points, &hole.points) > CONTACT
+            })
+        {
+            resolver.issue(
+                &format!("outside:{index}"),
+                Severity::Error,
+                "A cutout crosses or lies outside the plate boundary.",
+                vec!["plate".into()],
+            );
+        }
+    }
+    match subtract_foam_exclusions(&contours, &[]) {
+        Ok(contours) => contours,
+        Err(message) => {
+            resolver.issue(
+                "plate-cutouts",
+                Severity::Error,
+                &message,
+                vec!["plate".into()],
+            );
+            contours
+        }
+    }
 }

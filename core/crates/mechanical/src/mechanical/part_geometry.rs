@@ -423,11 +423,28 @@ pub(super) fn collect_part_geometry(
             }
         }
         for opening in profile.openings.iter().flatten() {
-            profile_openings.push(CaseOpening {
-                z: opening.z,
+            let transformed = CaseOpening {
+                z: if part.side == Side::Back {
+                    -config.pcb_thickness - opening.z - opening.height
+                } else {
+                    opening.z
+                },
                 height: opening.height,
                 points: transform_part_points(part, &opening.points),
-            });
+            };
+            if !transformed.z.is_finite()
+                || !transformed.height.is_finite()
+                || transformed.height <= 0.0
+                || !crate::case::valid_opening_polygon(&transformed.points)
+            {
+                reporter.report(
+                    "profile-opening",
+                    Severity::Error,
+                    "Profile openings need simple in-range polygons, finite Z and positive height.",
+                );
+            } else {
+                profile_openings.push(transformed);
+            }
         }
         for polygon in profile.clearances.iter().flatten() {
             if !crate::geometry2d::is_finite_polygon(polygon) {
@@ -480,7 +497,7 @@ pub(super) fn collect_part_geometry(
             }
         }
     }
-    resolver.result.plate_contours = plate_contours;
+    resolver.result.plate_contours = super::stack::union_plate_cutouts(resolver, plate_contours);
     PartGeometry {
         pcb_reference_contours,
         component_volumes,
@@ -492,7 +509,7 @@ pub(super) fn collect_part_geometry(
 
 pub(super) struct BatterySpace {
     pub(super) height: f64,
-    pub(super) bottom_foam_contours: Vec<Contour>,
+    pub(super) foam_exclusions: Vec<Contour>,
 }
 
 pub(super) fn resolve_battery_space(
@@ -504,7 +521,7 @@ pub(super) fn resolve_battery_space(
         .battery
         .as_ref()
         .map_or(config.battery_height, |b| b.size.z);
-    let mut bottom_foam_contours = contours.to_vec();
+    let mut foam_exclusions = Vec::new();
     if let Some(battery) = &config.battery {
         if [battery.size.x, battery.size.y, battery.size.z]
             .iter()
@@ -540,7 +557,7 @@ pub(super) fn resolve_battery_space(
         ]
         .iter()
         .all(|v| v.is_finite())
-            || envelope.iter().any(|p| !inside_outline(*p, contours))
+            || !crate::geometry2d::polygon_within_contours(&envelope, contours)
             || !inside_outline(battery.cable_exit, contours)
         {
             resolver.issue(
@@ -589,7 +606,7 @@ pub(super) fn resolve_battery_space(
                 },
             ));
             let access = convex_envelope(access_points);
-            if access.iter().any(|point| !inside_outline(*point, contours)) {
+            if !crate::geometry2d::polygon_within_contours(&access, contours) {
                 resolver.issue(
                     "battery-cable-containment",
                     Severity::Error,
@@ -597,7 +614,7 @@ pub(super) fn resolve_battery_space(
                     vec!["battery".into()],
                 );
             }
-            bottom_foam_contours.push(Contour {
+            foam_exclusions.push(Contour {
                 points: access,
                 hole: true,
             });
@@ -621,6 +638,6 @@ pub(super) fn resolve_battery_space(
     }
     Some(BatterySpace {
         height: battery_height,
-        bottom_foam_contours,
+        foam_exclusions,
     })
 }

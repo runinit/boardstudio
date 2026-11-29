@@ -520,9 +520,24 @@ fn generated_gasket_geometry_uses_the_reflected_author_placement() {
     use boardstudio_core::mechanical::effective_inputs;
     use boardstudio_core::mechanical::inputs::effective_document;
 
-    // Exercise both the forward and the inverse pair map.
-    for (source, mirror) in [("left", "right"), ("right", "left")] {
+    // Exercise both directions of the pair map for both gasket constructions.
+    for (source, mirror, internal) in [
+        ("left", "right", false),
+        ("right", "left", false),
+        ("left", "right", true),
+        ("right", "left", true),
+    ] {
         let (mut document, accepted) = same_board_gasket_pair_document();
+        if internal {
+            for instance in &mut document.hardware.as_mut().unwrap().instances {
+                let config = instance.mechanical.as_mut().unwrap();
+                config.internal_gasket =
+                    Some(boardstudio_core::mechanical::default_internal_gasket());
+                let layout = config.gasket_layout.as_mut().unwrap();
+                layout.auto_size = Some(false);
+                layout.length = 20.0;
+            }
+        }
         let author = link_gasket_support(&mut document, &accepted, source, "board");
         let target = instance_target(mirror);
         let inputs = effective_inputs(&document, &accepted, &target).unwrap();

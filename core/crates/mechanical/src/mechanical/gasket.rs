@@ -2,6 +2,7 @@
 use super::*;
 use crate::geometry2d::{add, distance, overlaps, paths, polygon_path, scale, sub};
 mod internal;
+pub(super) const INTERNAL_GASKET_TRAVEL: f64 = 0.2;
 const SUPPORT_COUNT: usize = 6;
 const RETAINER_THICKNESS: f64 = 3.0;
 #[derive(Clone)]
@@ -28,35 +29,29 @@ fn rectangle(c: &Candidate, length: f64, inside: f64, outside: f64) -> Vec<Vec2>
     .to_vec()
 }
 fn union(contours: &[Contour], extras: &[Vec<Vec2>]) -> Vec<Contour> {
-    let mut shapes = paths(
-        &contours
-            .iter()
-            .filter(|c| !c.hole)
-            .cloned()
-            .collect::<Vec<_>>(),
+    let Some((first, rest)) = extras.split_first() else {
+        return contours.to_vec();
+    };
+    let mut shapes = crate::geometry::overlay(
+        &paths(contours),
+        &polygon_path(first),
+        crate::geometry::BooleanOverlayRule::Union,
     );
-    for extra in extras {
-        let p = polygon_path(extra);
-        shapes = crate::geometry::overlay(&shapes, &p, crate::geometry::BooleanOverlayRule::Union)
-            .into_iter()
-            .flatten()
-            .collect();
+    for extra in rest {
+        shapes = crate::geometry::overlay(
+            &shapes,
+            &polygon_path(extra),
+            crate::geometry::BooleanOverlayRule::Union,
+        );
     }
-    shapes
-        .into_iter()
-        .map(|p| Contour {
-            hole: false,
-            points: p.into_iter().map(|p| Vec2 { x: p[0], y: p[1] }).collect(),
-        })
-        .chain(contours.iter().filter(|c| c.hole).cloned())
-        .collect()
+    crate::geometry2d::shapes_ref_to_contours(&shapes)
 }
 fn simple_ring(contour: &Contour) -> Contour {
     let mut points = contour.points.clone();
     if points.first() == points.last() {
         points.pop();
     }
-    loop {
+    while points.len() >= 3 {
         let before = points.len();
         points = (0..before)
             .filter_map(|i| {
@@ -67,7 +62,7 @@ fn simple_ring(contour: &Contour) -> Contour {
                     .then_some(b)
             })
             .collect();
-        if points.len() == before || points.len() < 3 {
+        if points.len() == before {
             break;
         }
     }
@@ -129,10 +124,12 @@ fn outline_key(ring: &Contour) -> String {
 }
 
 fn on_track(region: &Region, anchor: f64) -> Option<Candidate> {
-    let track = region
-        .tracks
-        .iter()
-        .find(|track| anchor >= track.start_anchor && anchor <= track.end_anchor)?;
+    let track = region.tracks.iter().find(|track| {
+        anchor >= track.start_anchor
+            && anchor <= track.end_anchor
+            && track.end_anchor > track.start_anchor
+            && track.start != track.end
+    })?;
     let t = (anchor - track.start_anchor) / (track.end_anchor - track.start_anchor);
     let delta = sub(track.end, track.start);
     let length = distance(track.start, track.end);
@@ -153,10 +150,13 @@ pub(super) fn reflect_x(at: Vec2, axis_x: f64) -> Vec2 {
         y: at.y,
     }
 }
-pub(super) fn track_fraction(track: &MechanicalGasketTrack, reflected: Vec2) -> f64 {
+pub(super) fn track_fraction(track: &MechanicalGasketTrack, reflected: Vec2) -> Option<f64> {
     let delta = sub(track.end, track.start);
-    ((reflected.x - track.start.x) * delta.x + (reflected.y - track.start.y) * delta.y)
-        / (delta.x * delta.x + delta.y * delta.y)
+    let length_squared = delta.x * delta.x + delta.y * delta.y;
+    (length_squared > 0.).then(|| {
+        ((reflected.x - track.start.x) * delta.x + (reflected.y - track.start.y) * delta.y)
+            / length_squared
+    })
 }
 pub(super) fn mirrored_candidate(
     region: &Region,
@@ -239,6 +239,7 @@ pub(super) fn outer_rings(contours: &[Contour]) -> Vec<Contour> {
         .iter()
         .filter(|c| !c.hole)
         .map(simple_ring)
+        .filter(|c| c.points.len() >= 3)
         .collect()
 }
 
@@ -311,7 +312,10 @@ pub(super) fn find_mirror_pair_indices(
 ) -> Option<(usize, usize)> {
     let source_index = supports.iter().position(|s| s.id == source_id)?;
     let target_index = supports.iter().position(|s| s.id == target_id)?;
-    if supports[source_index].unlinked || supports[target_index].unlinked {
+    if [source_index, target_index].iter().any(|&index| {
+        let support = &supports[index];
+        support.unlinked || (support.pair_id.is_some() && support.mirror_axis.is_none())
+    }) {
         return None;
     }
     Some((source_index, target_index))
@@ -343,6 +347,9 @@ impl OuterGasket<'_> {
         let mut candidates = Vec::new();
         let mut tracks = Vec::new();
         for (edge, &length) in lengths.iter().enumerate() {
+            if length == 0. {
+                continue;
+            }
             let a = ring.points[edge];
             let b = ring.points[(edge + 1) % ring.points.len()];
             let tangent = Vec2 {
@@ -464,13 +471,35 @@ impl OuterGasket<'_> {
     fn select_supports(
         &self,
         regions: &[Region],
+        mut projected: Vec<MechanicalGasketSupport>,
         result: &mut MechanicalAssembly,
     ) -> Result<Vec<(String, Candidate)>, String> {
-        let mut chosen: Vec<(String, Candidate)> = Vec::new();
+        // Reserve every linked placement before selecting automatic neighbors.
+        let mut chosen: Vec<_> = projected
+            .iter()
+            .map(|support| {
+                (
+                    support.id.clone(),
+                    Candidate {
+                        at: support.at,
+                        tangent: support.tangent,
+                        normal: support.normal,
+                        anchor: support.anchor,
+                    },
+                )
+            })
+            .collect();
         for region in regions {
             let mut supports = Vec::new();
             for slot in 0..SUPPORT_COUNT {
                 let id = format!("{}:{slot}", region.id);
+                if let Some(index) = projected.iter().position(|support| support.id == id) {
+                    let mut support = projected.remove(index);
+                    support.region_id.clone_from(&region.id);
+                    support.outline_key.clone_from(&region.key);
+                    supports.push(support);
+                    continue;
+                }
                 let saved = self.settings.supports.iter().find(|a| a.id == id);
                 if let Some(saved) = saved
                     && (saved.outline_key != region.key || saved.region_id != region.id)
@@ -540,12 +569,15 @@ impl OuterGasket<'_> {
             result.gasket_supports.extend(supports);
             result.gasket_tracks.extend(region.tracks.clone());
         }
+        if !projected.is_empty() {
+            result.gasket_supports.extend(projected);
+            return Err("Pair-linked gasket support has no destination slot.".into());
+        }
         Ok(chosen)
     }
 
     fn apply_mirrors(
         &self,
-        accepted_contours: &[Contour],
         regions: &[Region],
         chosen: &mut [(String, Candidate)],
         result: &mut MechanicalAssembly,
@@ -576,6 +608,9 @@ impl OuterGasket<'_> {
                         // Preserve exact `length * length` denominator for outer track ULP stability.
                         let delta = sub(track.end, track.start);
                         let length = distance(track.start, track.end);
+                        if length == 0. {
+                            return None;
+                        }
                         let fraction = (((reflected.x - track.start.x) * delta.x
                             + (reflected.y - track.start.y) * delta.y)
                             / (length * length))
@@ -597,6 +632,7 @@ impl OuterGasket<'_> {
                 }
             }
         }
+        record_support_fit_errors(result);
         // Recheck all paired placements after reflection.
         for (index, (_, a)) in chosen.iter().enumerate() {
             for (_, b) in &chosen[..index] {
@@ -608,47 +644,6 @@ impl OuterGasket<'_> {
                         "Mirrored gasket supports collide; move or unlink the conflicting pair."
                             .into(),
                     );
-                }
-            }
-        }
-        // Pair-linked supports are pinned to the placement their author resolved, reflected
-        // into this half, instead of being re-resolved from the author's perimeter fraction
-        // on this contour. The read path already associated the reflected placement with this
-        // half's outline and recorded any incompatibility, so the intended geometry is kept
-        // exactly as placed rather than snapped to a track or moved.
-        if let Some(instance_id) = self.document.physical_instance_id.clone() {
-            let target = MechanicalTarget::Instance { instance_id };
-            // The accepted (unexpanded) contours are the geometry the author's saved anchors
-            // were captured against, so the pair resolution uses them rather than this half's
-            // expanded perimeter.
-            let accepted = [BoardContours {
-                board_id: self.config.board_id.clone(),
-                contours: accepted_contours.to_vec(),
-            }];
-            for support in crate::mechanical::inputs::resolved_pair_gasket_supports(
-                self.document,
-                &accepted,
-                &target,
-                self.config,
-            )? {
-                let candidate = Candidate {
-                    at: support.at,
-                    tangent: support.tangent,
-                    normal: support.normal,
-                    anchor: support.anchor,
-                };
-                if let Some(entry) = chosen.iter_mut().find(|(id, _)| *id == support.id) {
-                    entry.1 = candidate.clone();
-                }
-                if let Some(entry) = result
-                    .gasket_supports
-                    .iter_mut()
-                    .find(|entry| entry.id == support.id)
-                {
-                    apply_mirrored_placement(entry, &candidate);
-                    entry.pair_id = support.pair_id;
-                    entry.placement = support.placement;
-                    entry.fit_error = support.fit_error;
                 }
             }
         }
@@ -732,6 +727,7 @@ impl OuterGasket<'_> {
             part_method(self.config, "bottom"),
             PlateMethod::CutSheet | PlateMethod::PcbFr4
         ) {
+            result.generation_blocked = true;
             result.diagnostics.push(case_finding(
                 "mechanical:gasket-case-process",
                 Severity::Error,
@@ -749,6 +745,9 @@ impl OuterGasket<'_> {
     ) -> Result<(), String> {
         let config = self.config;
         let revision = self.document.revision;
+        if config.bottom_thickness <= 1.8 {
+            return Err("Bottom thickness must exceed the 1.8 mm captive-nut pocket depth.".into());
+        }
         let tabs = chosen
             .iter()
             .map(|(_, c)| rectangle(c, self.settings.length + 1., 0.6, self.tab_depth))
@@ -792,6 +791,7 @@ impl OuterGasket<'_> {
         bottom.body.wall_height = None;
         bottom.body.gasket = None;
         let mut openings = bottom.body.openings.take().unwrap_or_default();
+        let retainer_openings = openings.clone();
         openings.extend(lower_cavity.iter().map(|c| CaseOpening {
             points: c.points.clone(),
             z: floor_z,
@@ -831,6 +831,7 @@ impl OuterGasket<'_> {
             retainer_contours,
         );
         retainer.body.mounts = Some(mounts.clone());
+        retainer.body.openings = (!retainer_openings.is_empty()).then_some(retainer_openings);
         result.case.bodies.push(retainer);
         result.stack.push(MechanicalStackLayer {
             id: "retainer".into(),
@@ -850,7 +851,14 @@ pub(super) fn generate(
     accepted_contours: &[Contour],
 ) -> Result<(), String> {
     if let Some(settings) = &config.internal_gasket {
-        return internal::generate(document, config, settings, result, component_volumes);
+        return internal::generate(
+            document,
+            config,
+            settings,
+            result,
+            component_volumes,
+            accepted_contours,
+        );
     }
     let defaults = fallback_gasket_layout();
     let settings = config.gasket_layout.as_ref().unwrap_or(&defaults);
@@ -867,7 +875,8 @@ pub(super) fn generate(
     }
     let compressed = settings.thickness * (1. - settings.compression);
     let travel = config.gasket_travel.unwrap_or(0.3);
-    if travel <= 0. || travel >= compressed || travel >= config.plate_to_pcb {
+    if !travel.is_finite() || travel <= 0. || travel >= compressed || travel >= config.plate_to_pcb
+    {
         return Err(
             "Gasket travel must fit within the compressed strip and switch clearance.".into(),
         );
@@ -896,12 +905,133 @@ pub(super) fn generate(
             .then(a.points[0].y.total_cmp(&b.points[0].y))
             .then_with(|| a_index.cmp(b_index))
     });
+    if indexed.is_empty() {
+        return Err("Gasket construction needs a nondegenerate outer contour.".into());
+    }
     let rings = indexed
         .into_iter()
         .map(|(_, ring)| ring)
         .collect::<Vec<_>>();
     let regions = outer.collect_regions(result, &rings, &original)?;
-    let mut chosen = outer.select_supports(&regions, result)?;
-    outer.apply_mirrors(accepted_contours, &regions, &mut chosen, result)?;
+    let mut projected = pair_supports(document, config, accepted_contours)?;
+    for support in &mut projected {
+        let candidate = Candidate {
+            at: support.at,
+            tangent: support.tangent,
+            normal: support.normal,
+            anchor: support.anchor,
+        };
+        let pad = rectangle(&candidate, support.length, -0.5, support.width + 0.5);
+        if support.fit_error.is_none() {
+            support.fit_error = inputs::pair_support_conflict(document, support, &pad);
+        }
+    }
+    let mut chosen = outer.select_supports(&regions, projected, result)?;
+    outer.apply_mirrors(&regions, &mut chosen, result)?;
+    if result.generation_blocked {
+        return Ok(());
+    }
     outer.build_case((&rings, &original), &chosen, result)
+}
+
+fn pair_supports(
+    document: &ProjectDoc,
+    configuration: &MechanicalConfiguration,
+    accepted_contours: &[Contour],
+) -> Result<Vec<MechanicalGasketSupport>, String> {
+    let Some(instance) = document.physical_instance_id.as_ref().and_then(|id| {
+        document
+            .hardware
+            .as_ref()?
+            .instances
+            .iter()
+            .find(|instance| &instance.id == id)
+    }) else {
+        return Ok(Vec::new());
+    };
+    if !document.hardware.as_ref().is_some_and(|hardware| {
+        hardware.pairs.iter().any(|pair| {
+            pair.members.contains(&instance.id)
+                && pair
+                    .features
+                    .iter()
+                    .any(|feature| feature.kind == MechanicalFeatureKind::GasketSupport)
+        })
+    }) {
+        return Ok(Vec::new());
+    }
+
+    // Assembly receives parts and contours in the active half's frame. Pair
+    // projection consumes canonical frames so it can independently orient the author.
+    let mut canonical = document.clone();
+    let mut contours = accepted_contours.to_vec();
+    if instance.flipped {
+        inputs::mirror_document_parts(&mut canonical, document, &instance.board_id);
+        contours = inputs::mirror_contours(contours);
+    }
+    inputs::resolved_pair_gasket_supports(
+        &canonical,
+        &[BoardContours {
+            board_id: instance.board_id.clone(),
+            contours,
+        }],
+        &MechanicalTarget::Instance {
+            instance_id: instance.id.clone(),
+        },
+        configuration,
+    )
+}
+
+fn record_support_fit_errors(result: &mut MechanicalAssembly) {
+    for support in &result.gasket_supports {
+        if let Some(message) = &support.fit_error {
+            result.diagnostics.push(case_finding(
+                format!("gasket-fit:{}", support.id),
+                Severity::Error,
+                message.clone(),
+                vec![format!("gasket:{}:lower", support.id)],
+            ));
+            result.generation_blocked = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn union_retains_enclosed_voids_and_degenerate_rings_create_no_tracks() {
+        let rect = |x0, y0, x1, y1| {
+            crate::geometry2d::rect_corners(Vec2 { x: x0, y: y0 }, Vec2 { x: x1, y: y1 }).to_vec()
+        };
+        let base = Contour {
+            points: rect(0., 0., 2., 10.),
+            hole: false,
+        };
+        let out = union(
+            &[base],
+            &[
+                rect(8., 0., 10., 10.),
+                rect(1., 0., 9., 2.),
+                rect(1., 8., 9., 10.),
+            ],
+        );
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().any(|ring| ring.hole
+            && boardstudio_contracts::polygon_contains(&ring.points, Vec2 { x: 5., y: 5. })));
+        for points in [
+            vec![],
+            vec![Vec2::default()],
+            vec![Vec2::default(), Vec2 { x: 1., y: 0. }],
+        ] {
+            assert!(
+                outer_rings(&[Contour {
+                    points,
+                    hole: false
+                }])
+                .is_empty()
+            );
+        }
+    }
 }

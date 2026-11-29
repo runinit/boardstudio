@@ -90,6 +90,7 @@ pub(super) fn tracks(ring: &Contour, id: &str) -> Vec<MechanicalGasketTrack> {
     ring.points
         .iter()
         .enumerate()
+        .filter(|(i, _)| lengths[*i] > 0.)
         .map(|(i, a)| {
             let b = ring.points[(i + 1) % ring.points.len()];
             let start_anchor = travelled / perimeter;
@@ -103,6 +104,21 @@ pub(super) fn tracks(ring: &Contour, id: &str) -> Vec<MechanicalGasketTrack> {
             }
         })
         .collect()
+}
+
+pub(super) fn closure_ring(ring: &Contour) -> Contour {
+    let region = Region {
+        id: String::new(),
+        key: String::new(),
+        candidates: vec![],
+        tracks: tracks(ring, ""),
+    };
+    // Each chord represents one uninterrupted straight run. Step that span
+    // once so a tessellation vertex cannot consume the closure's edge margin.
+    Contour {
+        hole: false,
+        points: runs(&region).iter().map(|run| run.points[0]).collect(),
+    }
 }
 
 pub(super) fn closure(

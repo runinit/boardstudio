@@ -368,3 +368,83 @@ fn rejects_impossible_foam_and_rigid_gasket() {
         }
     }
 }
+
+#[test]
+fn tray_supports_follow_the_floor_and_sheet_frames_have_no_bosses() {
+    let mut doc = ProjectDoc::empty("stack", "Stack");
+    doc.boards.push(board("board", vec![], 1.6));
+    let mut configuration = config();
+    configuration.mounts = vec![Mount {
+        id: "suspension".into(),
+        at: Vec2 { x: 10.0, y: 10.0 },
+        kind: MountKind::Hole,
+        hole_diameter: 2.0,
+        boss_diameter: Some(5.0),
+        height: None,
+    }];
+    configuration.bottom_style = Some(MechanicalBottomStyle::Sheet);
+    configuration.middle_frame = Some(true);
+    for foam in [0.0, 0.5, 1.2] {
+        configuration.bottom_foam_thickness = foam;
+        doc.mechanical = Some(configuration.clone());
+        let result = resolve(&doc, &[rectangle(0.0, 0.0, 30.0, 30.0)]);
+        assert!(!result.generation_blocked, "{:?}", result.diagnostics);
+        let frame = result
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "middle-frame")
+            .unwrap();
+        assert!(
+            frame
+                .body
+                .mounts
+                .iter()
+                .flatten()
+                .all(|mount| mount.kind == MountKind::Hole)
+        );
+        let spacer = result
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "spacer:suspension");
+        if foam == 0.0 {
+            assert!(spacer.is_none());
+        } else {
+            let spacer = &spacer.unwrap().body;
+            assert!((spacer.z.unwrap() + 1.6 + foam).abs() < 1e-9);
+            assert!((spacer.thickness - foam).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn error_findings_block_generation_while_web_review_remains_advisory() {
+    let mut doc = ProjectDoc::empty("checks", "Checks");
+    doc.boards.push(board("board", vec![], 1.6));
+    let mut hole = rectangle(0.5, 10., 8., 17.);
+    hole.hole = true;
+    let outline = [rectangle(0., 0., 30., 30.), hole];
+    let mut config = config();
+    config.wall_thickness = 0.1;
+    config.clearance = 0.0;
+    doc.mechanical = Some(config);
+    let assembly = resolve(&doc, &outline);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(
+        assembly
+            .diagnostics
+            .iter()
+            .any(|f| f.id.starts_with("mechanical:process:web:") && f.severity == Severity::Warning)
+    );
+
+    let config = doc.mechanical.as_mut().unwrap();
+    config.method = PlateMethod::PcbFr4;
+    let assembly = resolve(&doc, &outline);
+    assert!(assembly.generation_blocked);
+    assert!(
+        assembly.diagnostics.iter().any(
+            |f| f.id.starts_with("mechanical:process:corner:") && f.severity == Severity::Error
+        )
+    );
+}

@@ -17,25 +17,7 @@ pub fn authored_case_geometry_ready(
     scene: &SceneDelta,
     board_id: &str,
 ) -> bool {
-    if scene.revision != document.revision
-        || !document.boards.iter().any(|board| board.id == board_id)
-    {
-        return false;
-    }
-    let Some(readiness) = scene
-        .board_readiness
-        .iter()
-        .find(|readiness| readiness.board_id == board_id)
-    else {
-        return false;
-    };
-    if !readiness.outline
-        || !scene
-            .board_contours
-            .iter()
-            .find(|contours| contours.board_id == board_id)
-            .is_some_and(|entry| entry.contours.iter().any(|contour| !contour.hole))
-    {
+    if !current_outline_ready(document, scene, board_id) {
         return false;
     }
     if !document
@@ -61,8 +43,20 @@ pub fn authored_case_geometry_ready(
     })
 }
 
+fn current_outline_ready(document: &ProjectDoc, scene: &SceneDelta, board_id: &str) -> bool {
+    scene.revision == document.revision
+        && document.boards.iter().any(|board| board.id == board_id)
+        && scene
+            .board_readiness
+            .iter()
+            .any(|r| r.board_id == board_id && r.outline)
+        && scene.board_contours.iter().any(|entry| {
+            entry.board_id == board_id && entry.contours.iter().any(|contour| !contour.hole)
+        })
+}
+
 /// Whether Case preparation may run for a selected board. A resolved
-/// mechanical configuration remains sufficient; otherwise saved authored
+/// mechanical configuration requires a current outline; otherwise saved authored
 /// Case geometry is admitted by its own capability above.
 pub fn case_preparation_ready(
     document: &ProjectDoc,
@@ -70,11 +64,11 @@ pub fn case_preparation_ready(
     board_id: &str,
     configured: bool,
 ) -> bool {
-    scene
-        .board_readiness
-        .iter()
-        .any(|readiness| readiness.board_id == board_id)
-        && (configured || authored_case_geometry_ready(document, scene, board_id))
+    if configured {
+        current_outline_ready(document, scene, board_id)
+    } else {
+        authored_case_geometry_ready(document, scene, board_id)
+    }
 }
 
 /// Id of the finding raised when a Case body references a missing material.
@@ -84,5 +78,5 @@ pub fn case_material_finding_id(body_id: &str) -> String {
 
 /// Whether a finding id was produced by [`case_material_finding_id`].
 pub fn is_case_material_finding_id(id: &str) -> bool {
-    id.ends_with(":material")
+    id.starts_with("case:") && id.ends_with(":material")
 }

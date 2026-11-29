@@ -179,3 +179,102 @@ fn foam_fallback_uses_the_shared_effective_courtyard() {
     let bare = crate::test_support::definition("bare", "custom", None);
     assert!(fallback_foam_geometry(&part, &bare).is_none());
 }
+
+#[test]
+fn battery_edges_crossing_a_notch_or_enclosing_a_hole_are_reported() {
+    let mut doc = ProjectDoc::empty("battery", "Battery");
+    doc.boards.push(board("board", vec![], 1.6));
+    let mut configuration = config();
+    configuration.clearance = 0.;
+    configuration.battery = Some(MechanicalBattery {
+        at: Vec2 { x: 10., y: 14. },
+        size: Vec3 {
+            x: 10.,
+            y: 4.,
+            z: 3.,
+        },
+        cable_exit: Vec2 { x: 15., y: 14. },
+        cable_width: Some(1.),
+    });
+    doc.mechanical = Some(configuration);
+    let outer = rectangle(0., 0., 20., 20.);
+    let notch = Contour {
+        hole: false,
+        points: [
+            [0., 0.],
+            [20., 0.],
+            [20., 20.],
+            [11., 20.],
+            [11., 13.],
+            [9., 13.],
+            [9., 20.],
+            [0., 20.],
+        ]
+        .map(|[x, y]| Vec2 { x, y })
+        .to_vec(),
+    };
+    let mut hole = rectangle(9.5, 13.5, 10.5, 14.5);
+    hole.hole = true;
+    for outline in [vec![notch], vec![outer.clone(), hole]] {
+        let assembly = resolve(&doc, &outline);
+        assert!(assembly.generation_blocked);
+        assert!(has(
+            &assembly,
+            "mechanical:battery-containment",
+            Severity::Error
+        ));
+    }
+    let assembly = resolve(&doc, &[outer]);
+    assert!(!has(
+        &assembly,
+        "mechanical:battery-containment",
+        Severity::Error
+    ));
+}
+
+#[test]
+fn profile_openings_use_component_side_and_reject_invalid_extrusions() {
+    let mut doc = ProjectDoc::empty("profile-opening", "Profile opening");
+    doc.boards
+        .push(board("board", vec!["connector".into()], 1.6));
+    doc.parts.push(part_full(
+        "connector",
+        "connector",
+        "J1",
+        20.0,
+        20.0,
+        0.0,
+        Side::Back,
+    ));
+    let mut configuration = config();
+    let mut profile = profile("connector");
+    profile.openings = Some(vec![CaseOpening {
+        points: rectangle(-2., -2., 2., 2.).points,
+        z: 0.4,
+        height: 2.0,
+    }]);
+    configuration.profiles = vec![profile];
+    doc.mechanical = Some(configuration);
+    let outline = [rectangle(0.0, 0.0, 40.0, 40.0)];
+    let assembly = resolve(&doc, &outline);
+    let bottom = assembly
+        .case
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "bottom")
+        .unwrap();
+    assert!((bottom.body.openings.as_ref().unwrap()[0].z + 4.0).abs() < 1e-9);
+
+    doc.mechanical.as_mut().unwrap().profiles[0]
+        .openings
+        .as_mut()
+        .unwrap()[0]
+        .height = 0.;
+    let assembly = resolve(&doc, &outline);
+    assert!(assembly.generation_blocked);
+    assert!(has(
+        &assembly,
+        "mechanical:profile-opening:connector",
+        Severity::Error
+    ));
+}

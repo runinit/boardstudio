@@ -502,6 +502,8 @@ impl<'a> Validator<'a> {
             }
             if !mount.at.x.is_finite()
                 || !mount.at.y.is_finite()
+                || mount.at.x.abs() > crate::model::MAX_COORDINATE_MM
+                || mount.at.y.abs() > crate::model::MAX_COORDINATE_MM
                 || !mount.hole_diameter.is_finite()
                 || mount.hole_diameter <= 0.0
             {
@@ -527,7 +529,8 @@ impl<'a> Validator<'a> {
     }
 
     fn validate_case_bodies(&self, findings: &mut Vec<Finding>) {
-        let err = |f: &mut Vec<Finding>, id, msg, t: &[&str]| push_err(f, Scope::Case, id, msg, t);
+        let err =
+            |f: &mut Vec<Finding>, id, msg: &str, t: &[&str]| push_err(f, Scope::Case, id, msg, t);
         for body in &self.doc.case_bodies {
             if !self.board_ids.contains(body.board_id.as_str()) {
                 err(
@@ -582,19 +585,35 @@ impl<'a> Validator<'a> {
             if let Some(mounts) = &body.mounts {
                 Self::validate_case_body_mounts(body, mounts, findings);
             }
-            if let Some(gasket) = &body.gasket
+            if !matches!(body.kind, CaseKind::Plate)
+                && let Some(gasket) = &body.gasket
                 && (!gasket.inset.is_finite()
                     || gasket.inset < 0.0
                     || !gasket.width.is_finite()
                     || gasket.width <= 0.0
                     || !gasket.depth.is_finite()
                     || gasket.depth <= 0.0
-                    || gasket.depth >= body.thickness)
+                    || body
+                        .wall_height
+                        .is_some_and(|height| gasket.depth >= height)
+                    || body
+                        .wall_thickness
+                        .is_some_and(|wall| gasket.inset + gasket.width >= wall))
             {
                 err(
                     findings,
                     format!("case:{}:gasket", body.id),
                     "Gasket inset, width, or depth is invalid",
+                    &[&body.id],
+                );
+            }
+            if let Err(message) =
+                boardstudio_core_kernel::case::validate_features_and_openings(body)
+            {
+                err(
+                    findings,
+                    format!("case:{}:geometry", body.id),
+                    &message,
                     &[&body.id],
                 );
             }

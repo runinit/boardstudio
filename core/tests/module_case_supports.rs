@@ -152,3 +152,56 @@ fn annular_support_must_have_uninterrupted_case_material_at_its_anchor_face() {
     );
     assert_eq!(resolved["assembly"]["generationBlocked"], true);
 }
+
+#[test]
+fn internal_gasket_keeps_the_fixed_module_support_on_the_final_floor() {
+    let (mut doc, contours) = document(
+        json!([{"mountId":"mh1","outerDiameter":6,"holeDiameter":2.2,"z":-1.8,"height":1}]),
+        false,
+    );
+    doc["mechanical"]["mount"] = json!("gasket");
+    doc["mechanical"]["internalGasket"] =
+        serde_json::to_value(boardstudio_core::mechanical::default_internal_gasket()).unwrap();
+    doc["mechanical"]["gasketLayout"] =
+        serde_json::to_value(boardstudio_core::mechanical::default_gasket_layout()).unwrap();
+
+    let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, contours);
+    let assembly = &resolved["assembly"];
+    assert_eq!(
+        assembly["generationBlocked"], false,
+        "{}",
+        assembly["diagnostics"]
+    );
+    let bottom = assembly["case"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|body| body["body"]["id"] == "bottom")
+        .unwrap();
+    let floor =
+        bottom["body"]["z"].as_f64().unwrap() + bottom["body"]["thickness"].as_f64().unwrap();
+    assert!((floor + 7.2).abs() < 1e-8, "{floor}");
+    let prepared = request(
+        &mut CoreEngine::new(),
+        json!({
+            "id":"prepare","kind":"prepare-case","ir":assembly["case"]
+        }),
+    );
+    let bottom = prepared["ir"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["body"]["id"] == "bottom")
+        .unwrap();
+    assert!(
+        bottom["regions"][0]["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|mount| {
+                mount["id"] == "module:module-1:mh1"
+                    && mount["kind"] == "boss"
+                    && mount["height"] == 1.0
+            })
+    );
+}

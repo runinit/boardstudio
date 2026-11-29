@@ -262,7 +262,7 @@ fn a_removed_opening_or_vertex_retires_a_later_queued_edit_without_redirecting_i
             opening_id: "opening-2".into(),
             vertex_id: Some("vertex-1".into()),
             field: MechanicalDimension::OpeningPointX,
-            value: 4.0,
+            value: -4.0,
         },
     )
     .unwrap();
@@ -281,14 +281,14 @@ fn a_removed_opening_or_vertex_retires_a_later_queued_edit_without_redirecting_i
             opening_id: "opening-2".into(),
             vertex_id: Some("vertex-1".into()),
             field: MechanicalDimension::OpeningPointX,
-            value: 9.0,
+            value: -9.0,
         },
     )
     .unwrap();
     let opening = &stored(&doc).openings.as_ref().unwrap()[0];
     assert_eq!(opening.id, "opening-2");
     assert_eq!(opening.vertices[0].id, "vertex-1");
-    assert_eq!(opening.vertices[0].point.x, 9.0);
+    assert_eq!(opening.vertices[0].point.x, -9.0);
 
     // An edit whose addressed vertex was removed is a Core error and mutates nothing.
     apply_change(

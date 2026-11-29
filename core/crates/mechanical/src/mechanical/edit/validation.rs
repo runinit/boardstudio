@@ -139,7 +139,12 @@ pub(super) fn validate_mounts(mounts: &[Mount]) -> Result<(), String> {
             return Err("Mount positions must be finite values.".into());
         }
         validate_mount_positive(mount.hole_diameter, "Hole diameter")?;
-        validate_mount_positive(mount.boss_diameter.unwrap_or(5.0), "Boss diameter")?;
+        if let Some(diameter) = mount.boss_diameter {
+            validate_mount_positive(diameter, "Boss diameter")?;
+            if diameter <= mount.hole_diameter {
+                return Err("Boss diameter must exceed hole diameter.".into());
+            }
+        }
         if mount.kind == MountKind::Boss {
             validate_mount_positive(mount.height.unwrap_or(5.0), "Boss height")?;
         }
@@ -164,7 +169,7 @@ pub(super) fn validate_profile_openings(
 }
 
 fn coordinate_is_valid(value: f64) -> bool {
-    value.is_finite() && value >= -boardstudio_contracts::MAX_COORDINATE_MM
+    value.is_finite() && value.abs() <= boardstudio_contracts::MAX_COORDINATE_MM
 }
 
 pub(super) fn validate_opening_geometry(
@@ -180,13 +185,19 @@ pub(super) fn validate_opening_geometry(
             .any(|point| !coordinate_is_valid(point.x) || !coordinate_is_valid(point.y))
     {
         return Err(format!(
-            "{label} {} needs at least three vertices with finite coordinates no smaller than −1,000,000 mm.",
+            "{label} {} needs at least three vertices with finite coordinates within ±1,000,000 mm.",
+            index + 1
+        ));
+    }
+    if !crate::case::valid_opening_polygon(points) {
+        return Err(format!(
+            "{label} {} needs a simple polygon with nonzero area.",
             index + 1
         ));
     }
     if !coordinate_is_valid(z) {
         return Err(format!(
-            "{label} {} bottom Z must be a finite coordinate no smaller than −1,000,000 mm.",
+            "{label} {} bottom Z must be a finite coordinate within ±1,000,000 mm.",
             index + 1
         ));
     }
@@ -345,15 +356,41 @@ pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Resu
         GasketSupportWidth => (value >= 0.5, "Pad width must be at least 0.5 mm."),
         BatteryPositionX | BatteryPositionY | BatteryCableExitX | BatteryCableExitY => (
             coordinate_is_valid(value),
-            "Battery positions and cable exits must be at least −1,000,000 mm.",
+            "Battery positions and cable exits must be finite and within ±1,000,000 mm.",
         ),
         CriticalFitFromX | CriticalFitFromY | CriticalFitToX | CriticalFitToY => (
             coordinate_is_valid(value),
-            "Critical-fit coordinates must be at least −1,000,000 mm.",
+            "Critical-fit coordinates must be finite and within ±1,000,000 mm.",
         ),
         OpeningBottomZ | OpeningPointX | OpeningPointY | MountPositionX | MountPositionY => (
             coordinate_is_valid(value),
-            "Mechanical dimensions must be finite and nonnegative.",
+            "Mechanical coordinates must be finite and within ±1,000,000 mm.",
+        ),
+        PlateThickness
+        | PcbThickness
+        | BottomThickness
+        | WallThickness
+        | MountHoleDiameter
+        | MountBossDiameter
+        | MountBossHeight
+        | ClosureThreadDiameter
+        | ClosurePitch
+        | ClosureHeadDiameter
+        | ClosureHeadHeight
+        | ClosureHoleDiameter
+        | ClosureInsertDiameter
+        | ClosureInsertLength
+        | ClosureSeatDiameter
+        | ClosureSeatDepth
+        | ClosureEngagement
+        | ClosureBottomingClearance
+        | ClosureRoof
+        | ClosureSurround
+        | ClosureSeatLeadDepth
+        | ClosureSeatLeadDiameter
+        | ClosureBearingThickness => (
+            value > 0.0,
+            "Mechanical dimensions must be finite and greater than zero.",
         ),
         _ => (
             value >= 0.0,
@@ -364,5 +401,57 @@ pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Resu
         Ok(())
     } else {
         Err(message.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dimensions_reject_zero_for_positive_fields_and_bound_both_coordinate_signs() {
+        use MechanicalDimension::*;
+        for field in [
+            PlateThickness,
+            PcbThickness,
+            BottomThickness,
+            WallThickness,
+            MountHoleDiameter,
+            MountBossDiameter,
+            MountBossHeight,
+            ClosureRoof,
+        ] {
+            assert!(validate_dimension(field, 0.).is_err(), "{field:?}");
+            assert!(validate_dimension(field, 0.1).is_ok(), "{field:?}");
+        }
+        let limit = boardstudio_contracts::MAX_COORDINATE_MM;
+        for coordinate in [-limit - 1., limit + 1., f64::NAN, f64::INFINITY] {
+            assert!(validate_dimension(OpeningPointX, coordinate).is_err());
+        }
+        assert!(validate_dimension(OpeningPointX, -limit).is_ok());
+        assert!(validate_dimension(OpeningPointX, limit).is_ok());
+        assert!(validate_dimension(HardwareQuantity, 1.5).is_err());
+        assert!(validate_dimension(HardwareQuantity, f64::from(u32::MAX) + 1.).is_err());
+        assert!(validate_dimension(BottomFoamThickness, 0.).is_ok());
+    }
+
+    #[test]
+    fn opening_validation_rejects_degenerate_crossed_and_unbounded_geometry() {
+        for points in [
+            [[0., 0.], [3., 0.], [5., 0.], [7., 0.]],
+            [[0., 0.], [8., 8.], [0., 8.], [6., 0.]],
+            [[0., 0.], [1_000_001., 0.], [3., 3.], [0., 3.]],
+        ] {
+            assert!(
+                validate_opening_geometry(
+                    &points.map(|[x, y]| Vec2 { x, y }),
+                    0.,
+                    1.,
+                    "Opening",
+                    0
+                )
+                .is_err()
+            );
+        }
     }
 }

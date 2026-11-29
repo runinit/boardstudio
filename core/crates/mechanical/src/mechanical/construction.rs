@@ -12,7 +12,7 @@ pub(super) struct ConstructionGeometry {
     pub(super) suspension_bosses: Vec<Mount>,
     pub(super) bottom_z: f64,
     pub(super) bottom_foam_z: f64,
-    pub(super) battery_z: f64,
+    pub(super) floor_z: f64,
     pub(super) support_height: f64,
 }
 
@@ -36,7 +36,7 @@ pub(super) fn construct_bodies(
         suspension_bosses,
         bottom_z,
         bottom_foam_z,
-        battery_z,
+        floor_z,
         support_height,
     } = geometry;
     let mut bodies: Vec<CaseIR> = Vec::new();
@@ -200,34 +200,47 @@ pub(super) fn construct_bodies(
         frame.body.kind = CaseKind::Tray;
         frame.body.wall_height = Some(config.plate_to_pcb - bottom_z - config.bottom_thickness);
         frame.contours = frame_outer;
-        if let Ok(prepared) = crate::case::prepare(&CaseAssemblyIR {
+        for mount in frame.body.mounts.iter_mut().flatten() {
+            mount.kind = MountKind::Hole;
+            mount.boss_diameter = None;
+            mount.height = None;
+        }
+        match crate::case::prepare(&CaseAssemblyIR {
             revision,
             bodies: vec![frame.clone()],
         }) {
-            let mut rings = Vec::new();
-            for region in &prepared.bodies[0].regions {
-                rings.push(Contour {
-                    hole: false,
-                    points: region.outer.clone(),
+            Ok(prepared) => {
+                let mut rings = Vec::new();
+                for region in &prepared.bodies[0].regions {
+                    rings.push(Contour {
+                        hole: false,
+                        points: region.outer.clone(),
+                    });
+                    rings.extend(region.cavities.iter().map(|points| Contour {
+                        hole: true,
+                        points: points.clone(),
+                    }));
+                }
+                let frame_z = bottom_z + config.bottom_thickness;
+                frame.contours = rings;
+                frame.body.kind = CaseKind::Plate;
+                frame.body.z = Some(frame_z);
+                frame.body.thickness = config.plate_to_pcb - bottom_z - config.bottom_thickness;
+                frame.body.wall_height = None;
+                frame.body.gasket = None;
+                stack.push(MechanicalStackLayer {
+                    id: "middle-frame".into(),
+                    z: frame_z,
+                    thickness: frame.body.thickness,
                 });
-                rings.extend(region.cavities.iter().map(|points| Contour {
-                    hole: true,
-                    points: points.clone(),
-                }));
+                bodies.push(frame);
             }
-            let frame_z = bottom_z + config.bottom_thickness;
-            frame.contours = rings;
-            frame.body.kind = CaseKind::Plate;
-            frame.body.z = Some(frame_z);
-            frame.body.thickness = config.plate_to_pcb - bottom_z - config.bottom_thickness;
-            frame.body.wall_height = None;
-            frame.body.gasket = None;
-            stack.push(MechanicalStackLayer {
-                id: "middle-frame".into(),
-                z: frame_z,
-                thickness: frame.body.thickness,
-            });
-            bodies.push(frame);
+            Err(message) => resolver.issue(
+                "middle-frame-preparation",
+                Severity::Error,
+                &message,
+                vec!["middle-frame".into()],
+            ),
         }
     }
     if sheet_bottom {
@@ -258,13 +271,13 @@ pub(super) fn construct_bodies(
                 &id,
                 &id,
                 &config.board_id,
-                Some(battery_z),
+                Some(floor_z),
                 support_height,
                 vec![ring(diameter, false), ring(support.hole_diameter, true)],
             ));
             stack.push(MechanicalStackLayer {
                 id,
-                z: battery_z,
+                z: floor_z,
                 thickness: support_height,
             });
         }
@@ -272,7 +285,7 @@ pub(super) fn construct_bodies(
     ConstructedBodies { bodies, stack }
 }
 
-pub(super) fn finalize_assembly(
+pub(super) fn generate_gasket(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
     result: &mut MechanicalAssembly,
@@ -299,6 +312,13 @@ pub(super) fn finalize_assembly(
             target_ids: vec!["plate".into()],
         });
     }
+}
+
+pub(super) fn finalize_assembly(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    result: &mut MechanicalAssembly,
+) {
     match crate::case::prepare(&result.case) {
         Ok(prepared) => {
             let (findings, markers) = crate::modules::case_findings(
@@ -385,4 +405,8 @@ pub(super) fn finalize_assembly(
             config,
             &result.case,
         ));
+    result.generation_blocked |= result
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error);
 }

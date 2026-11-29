@@ -2,11 +2,12 @@
 //!
 //! Coordinates are quantized to the native i_overlay grid at 1000 units/mm.
 
+use crate::geometry2d::{point_segment_distance, polygon_path};
 use crate::model::{
-    CaseAssemblyIR, CaseIR, CaseKind, Contour, PreparedCaseAssemblyIR, PreparedCaseIR,
+    CaseAssemblyIR, CaseBody, CaseIR, CaseKind, Contour, PreparedCaseAssemblyIR, PreparedCaseIR,
     PreparedCaseRegion, PreparedGasketRegion, Vec2,
 };
-use boardstudio_contracts::polygon_contains;
+use boardstudio_contracts::{MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains};
 use boardstudio_contracts::{
     support_polygon_has_self_intersection, support_polygon_outside_area_below_owner_cutoff,
 };
@@ -47,8 +48,12 @@ pub fn prepare(ir: &CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
 
 fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
     validate_body(ir)?;
+    let source = group_contours(
+        clean_unoffset_contours(&ir.contours, &ir.body.id)?,
+        &ir.body.id,
+    )?;
     let regions = if ir.body.clearance == 0.0 {
-        group_unoffset_contours(clean_unoffset_contours(&ir.contours, &ir.body.id)?)
+        source
     } else {
         let input = normalize_contours(&ir.contours, &ir.body.id)?;
         offset_shapes(&input, ir.body.clearance, &ir.body.id, "offset")?
@@ -113,11 +118,7 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
                 for groove in groove_outer {
                     let holes = groove_inner
                         .iter()
-                        .filter(|inner| {
-                            inner
-                                .first()
-                                .is_some_and(|point| polygon_contains(&groove, *point))
-                        })
+                        .filter(|inner| inner.iter().all(|&point| polygon_contains(&groove, point)))
                         .cloned()
                         .collect();
                     gaskets.push(PreparedGasketRegion {
@@ -134,7 +135,16 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
             .as_deref()
             .unwrap_or_default()
             .iter()
-            .filter(|mount| polygon_contains(&outer, mount.at))
+            .filter(|mount| {
+                let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
+                polygon_contains(&outer, mount.at)
+                    && holes.iter().all(|hole| !polygon_contains(hole, mount.at))
+                    && std::iter::once(&outer).chain(&holes).all(|ring| {
+                        ring.iter()
+                            .zip(ring.iter().cycle().skip(1))
+                            .all(|(&a, &b)| point_segment_distance(mount.at, a, b) >= radius)
+                    })
+            })
             .cloned()
             .collect::<Vec<_>>();
         prepared.push(PreparedCaseRegion {
@@ -225,35 +235,34 @@ fn clean_unoffset_contours(
     )
 }
 
-fn group_unoffset_contours(contours: Vec<(Vec<Vec2>, bool)>) -> Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)> {
-    let outers = contours
-        .iter()
-        .filter(|(_, hole)| !hole)
-        .map(|(points, _)| points.clone())
-        .collect::<Vec<_>>();
-    let mut regions = outers
-        .iter()
-        .cloned()
-        .map(|outer| (outer, Vec::new()))
-        .collect::<Vec<_>>();
-    for (hole, is_hole) in contours {
-        if !is_hole {
-            continue;
-        }
-        let Some(point) = hole.first().copied() else {
-            continue;
-        };
+type ProfileRegion = (Vec<Vec2>, Vec<Vec<Vec2>>);
+
+fn group_contours(
+    contours: Vec<(Vec<Vec2>, bool)>,
+    id: &str,
+) -> Result<Vec<ProfileRegion>, String> {
+    let (holes, outers): (Vec<_>, Vec<_>) = contours.into_iter().partition(|(_, hole)| *hole);
+    let mut regions: Vec<ProfileRegion> = outers
+        .into_iter()
+        .map(|(outer, _)| (outer, Vec::new()))
+        .collect();
+    for (hole, _) in holes {
         let parent = regions
-            .iter()
-            .enumerate()
-            .filter(|(_, (outer, _))| polygon_contains(outer, point))
-            .min_by(|(_, (a, _)), (_, (b, _))| area_float(a).total_cmp(&area_float(b)))
-            .map(|(index, _)| index);
-        if let Some(index) = parent {
-            regions[index].1.push(hole);
-        }
+            .iter_mut()
+            .filter(|(outer, _)| hole.iter().all(|&point| polygon_contains(outer, point)))
+            .min_by(|(a, _), (b, _)| area_float(a).total_cmp(&area_float(b)))
+            .ok_or_else(|| format!("Case body '{id}' has a hole outside its exterior"))?;
+        parent.1.push(hole);
     }
-    regions
+    for (outer, holes) in &regions {
+        let holes = holes
+            .iter()
+            .map(|hole| polygon_path(hole))
+            .collect::<Vec<_>>();
+        normalize_case_profile_region(&polygon_path(outer), &holes)
+            .map_err(|error| format!("Case body '{id}' has an invalid profile: {error}"))?;
+    }
+    Ok(regions)
 }
 
 fn validate_body(ir: &CaseIR) -> Result<(), String> {
@@ -294,6 +303,45 @@ fn validate_body(ir: &CaseIR) -> Result<(), String> {
             ));
         }
     }
+    validate_features_and_openings(body)?;
+    for mount in body.mounts.as_deref().unwrap_or_default() {
+        if !valid_point(mount.at) {
+            return Err(format!(
+                "Case body '{id}' mount '{}' has an invalid coordinate",
+                mount.id
+            ));
+        }
+        if !mount.hole_diameter.is_finite() || mount.hole_diameter <= 0.0 {
+            return Err(format!(
+                "Case body '{id}' mount '{}' hole diameter must be positive",
+                mount.id
+            ));
+        }
+        if let crate::model::MountKind::Boss = &mount.kind {
+            let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) else {
+                return Err(format!(
+                    "Case body '{id}' boss '{}' requires diameter and height",
+                    mount.id
+                ));
+            };
+            if !diameter.is_finite()
+                || !height.is_finite()
+                || diameter <= mount.hole_diameter
+                || height <= 0.0
+            {
+                return Err(format!(
+                    "Case body '{id}' boss '{}' diameter and height must exceed its hole and zero",
+                    mount.id
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validates authored body details independently of the source contours.
+pub fn validate_features_and_openings(body: &CaseBody) -> Result<(), String> {
+    let id = &body.id;
     let mut feature_ids = std::collections::HashSet::new();
     for feature in body.features.iter().flatten() {
         use crate::model::CaseFeature;
@@ -365,52 +413,26 @@ fn validate_body(ir: &CaseIR) -> Result<(), String> {
             }
         }
     }
-    for opening in body.openings.as_deref().unwrap_or_default() {
+    for (index, opening) in body.openings.iter().flatten().enumerate() {
         if !opening.z.is_finite()
             || !opening.height.is_finite()
             || opening.height <= 0.0
-            || opening.points.len() < 3
-            || opening.points.iter().any(|point| !valid_point(*point))
-            || area_float(&opening.points).abs() < 0.000001
+            || !valid_opening_polygon(&opening.points)
         {
             return Err(format!(
-                "Case body '{id}' opening must have a finite polygon, Z and positive height"
+                "Case body '{id}' opening {index} must have a simple finite polygon, finite Z and positive height"
             ));
-        }
-    }
-    for mount in body.mounts.as_deref().unwrap_or_default() {
-        if !valid_point(mount.at) {
-            return Err(format!(
-                "Case body '{id}' mount '{}' has an invalid coordinate",
-                mount.id
-            ));
-        }
-        if !mount.hole_diameter.is_finite() || mount.hole_diameter <= 0.0 {
-            return Err(format!(
-                "Case body '{id}' mount '{}' hole diameter must be positive",
-                mount.id
-            ));
-        }
-        if let crate::model::MountKind::Boss = &mount.kind {
-            let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) else {
-                return Err(format!(
-                    "Case body '{id}' boss '{}' requires diameter and height",
-                    mount.id
-                ));
-            };
-            if !diameter.is_finite()
-                || !height.is_finite()
-                || diameter <= mount.hole_diameter
-                || height <= 0.0
-            {
-                return Err(format!(
-                    "Case body '{id}' boss '{}' diameter and height must exceed its hole and zero",
-                    mount.id
-                ));
-            }
         }
     }
     Ok(())
+}
+
+/// Whether an opening has an in-range simple perimeter with nonzero area.
+pub fn valid_opening_polygon(points: &[Vec2]) -> bool {
+    points.len() >= 3
+        && points.iter().all(|&point| valid_point(point))
+        && area_float(points) >= 0.000001
+        && !support_polygon_has_self_intersection(&polygon_path(points))
 }
 
 fn to_int_point(point: Vec2) -> IntPoint<i64> {
@@ -443,8 +465,8 @@ fn normalize_contours(contours: &[Contour], id: &str) -> Result<Vec<Vec<IntPoint
 fn valid_point(point: Vec2) -> bool {
     point.x.is_finite()
         && point.y.is_finite()
-        && point.x.abs() * SCALE <= MAX_SCALED_COORD
-        && point.y.abs() * SCALE <= MAX_SCALED_COORD
+        && point.x.abs() <= MAX_COORDINATE_MM
+        && point.y.abs() <= MAX_COORDINATE_MM
 }
 
 fn offset_shapes(
@@ -861,6 +883,80 @@ mod tests {
         );
         assert_eq!(region.gaskets.len(), 1);
         assert_eq!(region.gaskets[0].holes.len(), 1);
+    }
+
+    #[test]
+    fn rejects_invalid_profile_topologies_at_zero_clearance() {
+        let exterior = rectangle(0.0, 0.0, 20.0, 20.0, false);
+        let hole = rectangle(3.0, 3.0, 6.0, 6.0, true);
+        let crossed = Contour {
+            points: [[0., 0.], [8., 8.], [0., 8.], [6., 0.]]
+                .map(|[x, y]| Vec2 { x, y })
+                .to_vec(),
+            hole: false,
+        };
+        for (label, contours) in [
+            ("crossed exterior", vec![crossed]),
+            (
+                "partially outside hole",
+                vec![exterior.clone(), rectangle(18., 4., 3., 6., true)],
+            ),
+            (
+                "touching hole",
+                vec![exterior.clone(), rectangle(0., 4., 3., 6., true)],
+            ),
+            (
+                "overlapping holes",
+                vec![
+                    exterior.clone(),
+                    hole.clone(),
+                    rectangle(6., 6., 5., 5., true),
+                ],
+            ),
+            (
+                "nested holes",
+                vec![exterior, hole, rectangle(4., 4., 1., 1., true)],
+            ),
+        ] {
+            let error = prepare(&assembly(input(CaseKind::Plate, contours))).unwrap_err();
+            assert!(error.contains("case-a"), "{label}: {error}");
+        }
+    }
+
+    #[test]
+    fn rejects_crossed_openings_and_excludes_mounts_without_material() {
+        let mut body = input(
+            CaseKind::Plate,
+            vec![
+                rectangle(0., 0., 20., 20., false),
+                rectangle(8., 8., 4., 4., true),
+            ],
+        );
+        body.body.mounts = Some(
+            [("solid", 4., 4.), ("hole", 9., 9.), ("breakout", 7.5, 9.)]
+                .map(|(id, x, y)| Mount {
+                    id: id.into(),
+                    at: Vec2 { x, y },
+                    kind: MountKind::Hole,
+                    hole_diameter: 2.,
+                    boss_diameter: None,
+                    height: None,
+                })
+                .to_vec(),
+        );
+        let prepared = prepare(&assembly(body.clone())).unwrap();
+        let mounts = &prepared.bodies[0].regions[0].mounts;
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].id, "solid");
+
+        body.body.openings = Some(vec![crate::model::CaseOpening {
+            points: [[0., 0.], [8., 8.], [0., 8.], [6., 0.]]
+                .map(|[x, y]| Vec2 { x, y })
+                .to_vec(),
+            z: -1.,
+            height: 2.,
+        }]);
+        assert!(prepare(&assembly(body)).unwrap_err().contains("opening"));
     }
 
     #[test]

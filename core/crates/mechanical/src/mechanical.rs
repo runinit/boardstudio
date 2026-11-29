@@ -535,7 +535,11 @@ impl<'a> MechanicalResolver<'a> {
         clearances: &[Contour],
         issue_id: &str,
         target: &str,
+        thickness: f64,
     ) -> Vec<Contour> {
+        if thickness == 0.0 {
+            return Vec::new();
+        }
         match resolve_foam_contours(base, clearances) {
             Ok(contours) => contours,
             Err(message) => {
@@ -650,7 +654,7 @@ impl<'a> MechanicalResolver<'a> {
         &mut self,
         component_volumes: &[(String, CaseOpening)],
         pcb_reference_contours: Vec<Contour>,
-        (pcb_bottom, battery_z, bottom_foam_z): (f64, f64, f64),
+        (pcb_bottom, battery_z): (f64, f64),
     ) {
         let config = self.config;
         for (part_id, volume) in component_volumes {
@@ -661,7 +665,7 @@ impl<'a> MechanicalResolver<'a> {
                     && vol_max.x > battery.at.x - hx
                     && vol_min.y < battery.at.y + hy
                     && vol_max.y > battery.at.y - hy
-                    && volume.z < bottom_foam_z
+                    && volume.z < pcb_bottom
                     && volume.z + volume.height > battery_z
                 {
                     self.issue(
@@ -694,15 +698,15 @@ impl<'a> MechanicalResolver<'a> {
         ));
     }
 
-    fn collect_suspension_bosses(&mut self, pcb_bottom: f64, battery_z: f64) -> (f64, Vec<Mount>) {
+    fn collect_suspension_bosses(&mut self, pcb_bottom: f64, floor_z: f64) -> (f64, Vec<Mount>) {
         let config = self.config;
         let support_height = if config.mount == MechanicalMount::Tray {
-            pcb_bottom - battery_z
+            pcb_bottom - floor_z
         } else {
-            config.plate_to_pcb - battery_z
+            config.plate_to_pcb - floor_z
         };
         let mut suspension_bosses = Vec::new();
-        if config.mount != MechanicalMount::Gasket {
+        if config.mount != MechanicalMount::Gasket && support_height > 0.0 {
             for mount in &config.mounts {
                 if mount.boss_diameter.is_none() {
                     self.issue(
@@ -811,7 +815,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         mut component_volumes,
         mut profile_openings,
         plate_foam_clearances,
-        bottom_foam_clearances,
+        mut bottom_foam_clearances,
     } = part_geometry;
     let module_resolution = crate::modules::resolve(document, &resolver.config.board_id);
     let module_floor = resolver.collect_module_and_hardware(
@@ -822,7 +826,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     );
     let Some(BatterySpace {
         height: battery_height,
-        bottom_foam_contours,
+        foam_exclusions,
     }) = resolve_battery_space(&mut resolver, contours)
     else {
         return resolver.result;
@@ -833,8 +837,8 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     } else {
         bottom_foam_z - battery_height
     };
-    let bottom_z =
-        bottom_foam_z.min(battery_z).min(module_floor) - resolver.config.bottom_thickness;
+    let floor_z = bottom_foam_z.min(battery_z).min(module_floor);
+    let bottom_z = floor_z - resolver.config.bottom_thickness;
     resolver.result.stack.extend(build_stack(
         resolver.config,
         pcb_bottom,
@@ -846,22 +850,25 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     resolver.check_component_clearances_and_pcb(
         &component_volumes,
         pcb_reference_contours,
-        (pcb_bottom, battery_z, bottom_foam_z),
+        (pcb_bottom, battery_z),
     );
     let (support_height, suspension_bosses) =
-        resolver.collect_suspension_bosses(pcb_bottom, battery_z);
+        resolver.collect_suspension_bosses(pcb_bottom, floor_z);
     let plate_contours = resolver.result.plate_contours.clone();
     let plate_foam_contours = resolver.resolve_foam(
         &plate_contours,
         &plate_foam_clearances,
         "plate-foam-clearance",
         "plate-foam",
+        resolver.config.plate_foam_thickness,
     );
+    bottom_foam_clearances.extend(foam_exclusions);
     let bottom_foam_contours = resolver.resolve_foam(
-        &bottom_foam_contours,
+        contours,
         &bottom_foam_clearances,
         "bottom-foam-clearance",
         "bottom-foam",
+        resolver.config.bottom_foam_thickness,
     );
     let constructed = construct_bodies(
         &mut resolver,
@@ -874,20 +881,21 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             suspension_bosses,
             bottom_z,
             bottom_foam_z,
-            battery_z,
+            floor_z,
             support_height,
         },
     );
     resolver.result.case.bodies = constructed.bodies;
-    resolver.attach_module_case_geometry(module_resolution.modules);
     resolver.result.stack.extend(constructed.stack);
-    finalize_assembly(
+    construction::generate_gasket(
         document,
         resolver.config,
         &mut resolver.result,
         &component_volumes,
         contours,
     );
+    resolver.attach_module_case_geometry(module_resolution.modules);
+    finalize_assembly(document, resolver.config, &mut resolver.result);
     resolver.result
 }
 
