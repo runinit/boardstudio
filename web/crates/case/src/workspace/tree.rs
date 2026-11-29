@@ -4,7 +4,9 @@ use crate::case_display::{is_visible, preference_ids};
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{CaseDisplay, CaseSelection};
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
-use boardstudio_model::model::{MechanicalGasketSupport, ProjectDoc};
+use boardstudio_model::model::{
+    BodyRole, MechanicalAssembly, MechanicalGasketSupport, PartDescriptor, ProjectDoc,
+};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
     selection::{self, SelectionAdapter},
@@ -112,7 +114,10 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
     let active_layer = if input.selected_layer_id == "pcb" {
         "pcb"
     } else if let Some(a) = mechanical {
-        if a.stack.iter().any(|l| l.id == input.selected_layer_id)
+        if a.part_descriptors
+            .iter()
+            .any(|d| d.id == input.selected_layer_id)
+            || a.stack.iter().any(|l| l.id == input.selected_layer_id)
             || (input.selected_layer_id == "gaskets" && !a.gasket_supports.is_empty())
             || (input.selected_layer_id.starts_with("gasket:")
                 && live_scene.is_some_and(|s| {
@@ -171,71 +176,19 @@ pub(super) fn objects(input: ObjectsInput<'_>) -> Element {
             continue;
         }
         if let Some(a) = mechanical {
-            for l in a
-                .stack
-                .iter()
-                .filter(|l| l.id != "pcb" && !l.id.starts_with("gasket:"))
-            {
-                rows.push(Row {
-                    id: format!("case-generated:{}", l.id),
-                    label: stack_label(&l.id),
-                    detail: prev_geom.then(|| "Previous geometry".into()),
-                    level: 1,
-                    expanded: None,
-                    selectable: true,
-                    selected: active_layer == l.id,
-                    action: Some(TreeAction::SelectLayer {
-                        scope: scope.clone(),
-                        layer_id: l.id.clone(),
-                    }),
-                    part_context: None,
-                    visibility_id: Some(l.id.clone()),
-                    visible: is_visible(&display, &l.id),
-                });
-            }
-            if !a.gasket_supports.is_empty() {
-                let gk = format!("case-gaskets:{}", scope.board_id);
-                let open = expanded_set.contains(&gk);
-                rows.push(Row {
-                    id: gk,
-                    label: "Gaskets".into(),
-                    detail: Some(format!("{} pairs", a.gasket_supports.len())),
-                    level: 1,
-                    expanded: Some(open),
-                    selectable: true,
-                    selected: active_layer == "gaskets",
-                    action: Some(TreeAction::SelectLayer {
-                        scope: scope.clone(),
-                        layer_id: "gaskets".into(),
-                    }),
-                    part_context: None,
-                    visibility_id: Some("gaskets".into()),
-                    visible: is_visible(&display, "gaskets"),
-                });
-                if open {
-                    for (idx, g) in a.gasket_supports.iter().enumerate() {
-                        let gid = format!("gasket:{}:lower", g.id);
-                        rows.push(Row {
-                            id: format!("case-generated:{gid}"),
-                            label: format!("Gasket {} · {}", idx + 1, gasket_side(g)),
-                            detail: Some(format!("{} × {} mm", g.length, g.width)),
-                            level: 2,
-                            expanded: None,
-                            selectable: live_scene
-                                .is_some_and(|s| s.result.bodies.iter().any(|b| b.id == gid)),
-                            selected: active_layer == gid
-                                || active_layer == format!("gasket:{}:upper", g.id),
-                            action: Some(TreeAction::SelectLayer {
-                                scope: scope.clone(),
-                                layer_id: gid.clone(),
-                            }),
-                            part_context: None,
-                            visibility_id: Some(gid.clone()),
-                            visible: is_visible(&display, &gid),
-                        });
-                    }
-                }
-            }
+            let live_body_ids: BTreeSet<&str> = live_scene
+                .map(|s| s.result.bodies.iter().map(|b| b.id.as_str()).collect())
+                .unwrap_or_default();
+            append_mechanical_rows(
+                &mut rows,
+                a,
+                &scope,
+                &display,
+                &expanded_set,
+                active_layer,
+                prev_geom,
+                &live_body_ids,
+            );
         }
         let pcb_key = format!("case-pcb:{}", inst.id);
         let pcb_open = expanded_set.contains(&pcb_key);
@@ -462,9 +415,10 @@ pub(super) fn apply_tree_action(
                     } else if layer_id.starts_with("gasket:") {
                         s.result.bodies.iter().any(|b| b.id == layer_id)
                     } else {
-                        s.mechanical
-                            .as_ref()
-                            .is_some_and(|a| a.stack.iter().any(|l| l.id == layer_id))
+                        s.mechanical.as_ref().is_some_and(|a| {
+                            a.part_descriptors.iter().any(|d| d.id == layer_id)
+                                || a.stack.iter().any(|l| l.id == layer_id)
+                        })
                     }
                 });
             if ok {
@@ -598,18 +552,194 @@ fn assembly_label(name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn stack_label(id: &str) -> String {
-    match id {
-        "plate" => "Plate",
-        "bottom" => "Bottom case",
-        "top-case" => "Top case",
-        "plate-foam" => "Plate foam",
-        "bottom-foam" => "Bottom foam",
-        "middle-frame" => "Middle frame",
-        "battery" => "Battery",
-        other => other,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum TreeRoleGroup {
+    Enclosure,
+    ModulesAndAttachments,
+    SoftElements,
+}
+
+impl TreeRoleGroup {
+    const ALL: [Self; 3] = [
+        Self::Enclosure,
+        Self::ModulesAndAttachments,
+        Self::SoftElements,
+    ];
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Enclosure => "enclosure",
+            Self::ModulesAndAttachments => "modules",
+            Self::SoftElements => "soft-elements",
+        }
     }
-    .to_owned()
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Enclosure => "Enclosure",
+            Self::ModulesAndAttachments => "Modules & Attachments",
+            Self::SoftElements => "Soft elements",
+        }
+    }
+}
+
+fn role_group(role: BodyRole) -> TreeRoleGroup {
+    match role {
+        BodyRole::TopCase | BodyRole::BottomCase | BodyRole::MidLayer | BodyRole::Plate => {
+            TreeRoleGroup::Enclosure
+        }
+        BodyRole::Weight
+        | BodyRole::SidePanel
+        | BodyRole::Badge
+        | BodyRole::PortInsert
+        | BodyRole::Spacer => TreeRoleGroup::ModulesAndAttachments,
+        BodyRole::Foam | BodyRole::GasketElement => TreeRoleGroup::SoftElements,
+    }
+}
+
+fn descriptor_label(descriptor: &PartDescriptor) -> String {
+    if descriptor.label.is_empty() {
+        descriptor.role.default_label().to_owned()
+    } else {
+        descriptor.label.clone()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_mechanical_rows(
+    rows: &mut Vec<Row>,
+    assembly: &MechanicalAssembly,
+    scope: &Scope,
+    display: &CaseDisplay,
+    expanded_set: &BTreeSet<String>,
+    active_layer: &str,
+    prev_geom: bool,
+    live_body_ids: &BTreeSet<&str>,
+) {
+    let descriptors: Vec<&PartDescriptor> = assembly
+        .part_descriptors
+        .iter()
+        .filter(|d| d.id != "pcb" && !d.id.starts_with("gasket:"))
+        .collect();
+
+    for group in TreeRoleGroup::ALL {
+        let group_items: Vec<&PartDescriptor> = descriptors
+            .iter()
+            .copied()
+            .filter(|d| role_group(d.role) == group)
+            .collect();
+        let has_gaskets =
+            group == TreeRoleGroup::SoftElements && !assembly.gasket_supports.is_empty();
+        let item_count = group_items.len() + usize::from(has_gaskets);
+        if item_count == 0 {
+            continue;
+        }
+        let group_key = format!("case-group:{}:{}", scope.board_id, group.slug());
+        let open = !expanded_set.contains(&group_key);
+        rows.push(Row {
+            id: group_key,
+            label: group.label().into(),
+            detail: Some(format!("{item_count} items")),
+            level: 1,
+            expanded: Some(open),
+            selectable: false,
+            selected: false,
+            action: None,
+            part_context: None,
+            visibility_id: None,
+            visible: true,
+        });
+        if !open {
+            continue;
+        }
+        for descriptor in group_items {
+            rows.push(Row {
+                id: format!("case-generated:{}", descriptor.id),
+                label: descriptor_label(descriptor),
+                detail: prev_geom.then(|| "Previous geometry".into()),
+                level: 2,
+                expanded: None,
+                selectable: true,
+                selected: active_layer == descriptor.id,
+                action: Some(TreeAction::SelectLayer {
+                    scope: scope.clone(),
+                    layer_id: descriptor.id.clone(),
+                }),
+                part_context: None,
+                visibility_id: Some(descriptor.id.clone()),
+                visible: is_visible(display, &descriptor.id),
+            });
+        }
+        if has_gaskets {
+            let gk = format!("case-gaskets:{}", scope.board_id);
+            let gaskets_open = expanded_set.contains(&gk);
+            rows.push(Row {
+                id: gk,
+                label: "Gaskets".into(),
+                detail: Some(format!("{} pairs", assembly.gasket_supports.len())),
+                level: 2,
+                expanded: Some(gaskets_open),
+                selectable: true,
+                selected: active_layer == "gaskets",
+                action: Some(TreeAction::SelectLayer {
+                    scope: scope.clone(),
+                    layer_id: "gaskets".into(),
+                }),
+                part_context: None,
+                visibility_id: Some("gaskets".into()),
+                visible: is_visible(display, "gaskets"),
+            });
+            if gaskets_open {
+                for (idx, g) in assembly.gasket_supports.iter().enumerate() {
+                    let gid = format!("gasket:{}:lower", g.id);
+                    rows.push(Row {
+                        id: format!("case-generated:{gid}"),
+                        label: format!("Gasket {} · {}", idx + 1, gasket_side(g)),
+                        detail: Some(format!("{} × {} mm", g.length, g.width)),
+                        level: 3,
+                        expanded: None,
+                        selectable: live_body_ids.contains(gid.as_str()),
+                        selected: active_layer == gid
+                            || active_layer == format!("gasket:{}:upper", g.id),
+                        action: Some(TreeAction::SelectLayer {
+                            scope: scope.clone(),
+                            layer_id: gid.clone(),
+                        }),
+                        part_context: None,
+                        visibility_id: Some(gid.clone()),
+                        visible: is_visible(display, &gid),
+                    });
+                }
+            }
+        }
+    }
+
+    for l in assembly.stack.iter().filter(|l| {
+        l.id != "pcb"
+            && !l.id.starts_with("gasket:")
+            && !assembly.part_descriptors.iter().any(|d| d.id == l.id)
+    }) {
+        rows.push(Row {
+            id: format!("case-generated:{}", l.id),
+            label: if l.id == "battery" {
+                "Battery".into()
+            } else {
+                l.id.clone()
+            },
+            detail: prev_geom.then(|| "Previous geometry".into()),
+            level: 1,
+            expanded: None,
+            selectable: true,
+            selected: active_layer == l.id,
+            action: Some(TreeAction::SelectLayer {
+                scope: scope.clone(),
+                layer_id: l.id.clone(),
+            }),
+            part_context: None,
+            visibility_id: Some(l.id.clone()),
+            visible: is_visible(display, &l.id),
+        });
+    }
 }
 
 fn gasket_side(g: &MechanicalGasketSupport) -> &'static str {

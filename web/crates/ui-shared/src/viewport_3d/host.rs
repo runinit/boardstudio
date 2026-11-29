@@ -10,7 +10,7 @@ use controls::ViewerOverlayConfig;
 pub(super) use scene::layout_delivered_parts;
 use scene::*;
 
-use super::assembly_projection::{assembly_layers_with_stack, physical_component_layers};
+use super::assembly_projection::{assembly_layers_with_descriptors, physical_component_layers};
 use super::camera::ProjectionInputs;
 use crate::case_display::CaseDisplay;
 use boardstudio_application::{Scope, SnapshotToken};
@@ -418,17 +418,46 @@ pub fn Viewport3D(
         .filter(|(id, _)| id != "pcb")
         .cloned();
     let stack = view.cad.and_then(|scene| scene.mechanical.as_ref());
-    let assembly_layers = assembly_layers_with_stack(
+    let assembly_layers = assembly_layers_with_descriptors(
         generated_layers,
-        stack
-            .into_iter()
-            .flat_map(|assembly| assembly.stack.iter().map(|layer| layer.id.clone())),
+        stack.into_iter().flat_map(|assembly| {
+            assembly
+                .part_descriptors
+                .iter()
+                .map(|descriptor| (descriptor.id.clone(), descriptor.label.clone()))
+                .chain(
+                    assembly
+                        .stack
+                        .iter()
+                        .filter(|layer| {
+                            !assembly
+                                .part_descriptors
+                                .iter()
+                                .any(|descriptor| descriptor.id == layer.id)
+                        })
+                        .map(|layer| {
+                            let label = if layer.id == "battery" {
+                                "Battery".to_owned()
+                            } else {
+                                layer.id.clone()
+                            };
+                            (layer.id.clone(), label)
+                        }),
+                )
+        }),
     );
     let selectable_layers = {
         let mut layers = vec!["pcb".to_owned()];
         if let Some(scene) = view.cad.map(Rc::as_ref) {
             if let Some(assembly) = &scene.mechanical {
-                layers.extend(assembly.stack.iter().map(|layer| layer.id.clone()));
+                layers.extend(assembly.part_descriptors.iter().map(|d| d.id.clone()));
+                layers.extend(
+                    assembly
+                        .stack
+                        .iter()
+                        .filter(|layer| !assembly.part_descriptors.iter().any(|d| d.id == layer.id))
+                        .map(|layer| layer.id.clone()),
+                );
                 if !assembly.gasket_supports.is_empty() {
                     layers.push("gaskets".to_owned());
                 }

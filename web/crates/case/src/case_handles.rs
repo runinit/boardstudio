@@ -3,7 +3,8 @@
 use crate::case_gesture_math::{MountMoveConstraints, mount_radius};
 use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
 use boardstudio_model::model::{
-    CaseKind, MechanicalConfiguration, MechanicalGasketSupport, MechanicalMount, Mount,
+    BodyRole, CaseKind, MechanicalAssembly, MechanicalConfiguration, MechanicalGasketSupport,
+    MechanicalMount, Mount,
 };
 use boardstudio_web_runtime::case_generation_lifecycle::CadScene;
 
@@ -39,12 +40,7 @@ pub(super) fn project_handles(
 
     let mut handles = Vec::new();
     if gaskets_editable && let Some(assembly) = scene.mechanical.as_ref() {
-        let z = assembly
-            .stack
-            .iter()
-            .find(|layer| layer.id == "top-case")
-            .map(|layer| layer.z + layer.thickness + 0.7)
-            .unwrap_or(9.0);
+        let z = gasket_handle_z(assembly);
         handles.extend(
             assembly
                 .gasket_supports
@@ -57,16 +53,58 @@ pub(super) fn project_handles(
         && let Some(assembly) = scene.mechanical.as_ref()
     {
         for collection in [Collection::Suspension, Collection::Closure] {
-            let (body, mounts) = mechanical_mounts(configuration, collection);
-            let z = assembly
-                .stack
+            let (fallback_body, mounts) = mechanical_mounts(configuration, collection);
+            let role = mount_role(configuration, collection);
+            let z = mount_handle_z(assembly, role, fallback_body);
+            let body = assembly
+                .part_descriptors
                 .iter()
-                .find(|layer| layer.id == body)
-                .map_or(0.8, |layer| layer.z + 0.8);
+                .find(|descriptor| descriptor.role == role)
+                .map(|descriptor| descriptor.id.as_str())
+                .unwrap_or(fallback_body);
             append_mounts(&mut handles, scene, body, mounts, z, collection);
         }
     }
     handles
+}
+
+fn gasket_handle_z(assembly: &MechanicalAssembly) -> f64 {
+    assembly
+        .part_descriptors
+        .iter()
+        .find(|descriptor| descriptor.role == BodyRole::TopCase)
+        .map(|descriptor| descriptor.z_max + 0.7)
+        .or_else(|| {
+            assembly
+                .part_descriptors
+                .iter()
+                .map(|descriptor| descriptor.z_max + 0.7)
+                .max_by(f64::total_cmp)
+        })
+        .unwrap_or(9.0)
+}
+
+fn mount_role(configuration: &MechanicalConfiguration, collection: Collection) -> BodyRole {
+    match collection {
+        Collection::Suspension if configuration.mount == MechanicalMount::Rigid => BodyRole::Plate,
+        Collection::Suspension | Collection::Closure => BodyRole::BottomCase,
+    }
+}
+
+fn mount_handle_z(assembly: &MechanicalAssembly, role: BodyRole, fallback_body_id: &str) -> f64 {
+    assembly
+        .part_descriptors
+        .iter()
+        .find(|descriptor| descriptor.role == role)
+        .map(|descriptor| descriptor.z_min + 0.8)
+        .or_else(|| {
+            assembly
+                .stack
+                .iter()
+                .find(|layer| layer.id == fallback_body_id)
+                .map(|layer| layer.z + 0.8)
+        })
+        .unwrap_or(0.8)
 }
 
 fn gasket_handle(support: &MechanicalGasketSupport, z: f64) -> ViewerHandle {
@@ -327,6 +365,95 @@ mod tests {
                 },
                 closure
             ]
+        );
+    }
+
+    fn descriptor(
+        id: &str,
+        role: BodyRole,
+        z_min: f64,
+        z_max: f64,
+    ) -> boardstudio_model::model::PartDescriptor {
+        boardstudio_model::model::PartDescriptor {
+            id: id.into(),
+            label: id.into(),
+            role,
+            z_min,
+            z_max,
+            thickness: z_max - z_min,
+            pose: Default::default(),
+            process_configurable: false,
+            preset_configurable: false,
+            thickness_configurable: false,
+            editable_fields: Vec::new(),
+        }
+    }
+
+    fn empty_assembly() -> MechanicalAssembly {
+        serde_json::from_value(serde_json::json!({
+            "revision": 1,
+            "case": { "revision": 1, "bodies": [] },
+            "stack": [],
+            "suggestedMounts": [],
+            "nominalPlateContours": [],
+            "plateContours": [],
+            "diagnostics": []
+        }))
+        .expect("empty MechanicalAssembly parses")
+    }
+
+    #[test]
+    fn gasket_and_mount_handle_z_derive_from_part_descriptors_by_role() {
+        let mut assembly = empty_assembly();
+        // Empty descriptors -> 9.0 default for gaskets, 0.8 default for mounts.
+        assert_eq!(gasket_handle_z(&assembly), 9.0);
+        assert_eq!(mount_handle_z(&assembly, BodyRole::Plate, "plate"), 0.8);
+
+        // No TopCase -> falls back to max z_max across part_descriptors + 0.7.
+        assembly.part_descriptors = vec![
+            descriptor("bottom-tray", BodyRole::BottomCase, -3.2, 2.0),
+            descriptor("switch-plate", BodyRole::Plate, 3.5, 5.0),
+        ];
+        assert!((gasket_handle_z(&assembly) - 5.7).abs() < 1e-6);
+        assert!((mount_handle_z(&assembly, BodyRole::BottomCase, "bottom") - (-2.4)).abs() < 1e-6);
+        assert!((mount_handle_z(&assembly, BodyRole::Plate, "plate") - 4.3).abs() < 1e-6);
+
+        // With TopCase -> uses TopCase z_max + 0.7 even if another part is taller.
+        assembly
+            .part_descriptors
+            .push(descriptor("upper-shell", BodyRole::TopCase, 5.0, 12.5));
+        assert!((gasket_handle_z(&assembly) - 13.2).abs() < 1e-6);
+
+        let mut config: MechanicalConfiguration = serde_json::from_value(serde_json::json!({
+            "boardId": "board",
+            "method": "printed",
+            "mount": "rigid",
+            "integratedPlateFrame": false,
+            "bottomStyle": "sheet",
+            "middleFrame": false,
+            "plateThickness": 1.5,
+            "plateFoamThickness": 0.0,
+            "pcbThickness": 1.6,
+            "bottomFoamThickness": 0.0,
+            "batteryHeight": 0.0,
+            "bottomThickness": 3.0,
+            "plateToPcb": 3.5,
+            "wallThickness": 2.0,
+            "clearance": 0.3,
+            "mounts": [],
+            "closureMounts": [],
+            "profiles": []
+        }))
+        .expect("MechanicalConfiguration parses");
+        assert_eq!(mount_role(&config, Collection::Suspension), BodyRole::Plate);
+        assert_eq!(
+            mount_role(&config, Collection::Closure),
+            BodyRole::BottomCase
+        );
+        config.mount = MechanicalMount::Tray;
+        assert_eq!(
+            mount_role(&config, Collection::Suspension),
+            BodyRole::BottomCase
         );
     }
 }
