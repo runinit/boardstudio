@@ -45,15 +45,29 @@ impl Arc {
     }
 
     fn matches(self, points: &[Vec2]) -> bool {
+        // Reject straight-edged polygons (hexagons, octagons, chamfered squares)
+        // whose vertices happen to lie on a circle by enforcing that every chord's
+        // sagitta stays within the tessellation chord-error budget.
+        const MAX_SAGITTA_MM: f64 = 0.055;
         let mut previous = 0.0;
-        points[1..points.len() - 1].iter().all(|&point| {
+        for &point in &points[1..points.len() - 1] {
             let progress = self.progress(point);
-            let matches = progress > previous
+            if !(progress > previous
                 && progress < self.sweep.abs()
-                && (distance(point, self.center) - self.radius).abs() <= FIT_MM;
+                && (distance(point, self.center) - self.radius).abs() <= FIT_MM)
+            {
+                return false;
+            }
+            let delta = progress - previous;
+            let sagitta = self.radius * (1.0 - (delta * 0.5).cos());
+            if sagitta > MAX_SAGITTA_MM {
+                return false;
+            }
             previous = progress;
-            matches
-        })
+        }
+        let final_delta = self.sweep.abs() - previous;
+        let final_sagitta = self.radius * (1.0 - (final_delta * 0.5).cos());
+        final_sagitta <= MAX_SAGITTA_MM
     }
 }
 

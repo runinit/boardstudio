@@ -215,7 +215,7 @@ fn resolve_interface(dims: &Dims) -> Result<MountingTabInterface> {
             Ok(MountingTabInterface {
                 local_id: "tab-0".into(),
                 outward_normal: point(0.0, 1.0),
-                material_polygon: rounded_top_bar(hw, p, rt),
+                material_polygon: rounded_top_bar(hw, p, rt, rf),
                 root_relief_cutouts: Vec::new(),
                 contact_pads: vec![GasketContactZone {
                     id: "pad-0".into(),
@@ -315,10 +315,10 @@ fn resolve_interface(dims: &Dims) -> Result<MountingTabInterface> {
             Ok(MountingTabInterface {
                 local_id: "tab-0".into(),
                 outward_normal: point(0.0, 1.0),
-                material_polygon: rounded_top_bar(hw, p, rt),
+                material_polygon: rounded_top_bar(hw, p, rt, 0.0),
                 root_relief_cutouts: vec![
                     ExactRing {
-                        start: point(-nw, 0.0),
+                        start: point(-nw - s / 2.0, 0.0),
                         segments: vec![
                             RingSegment::Line {
                                 end: point(-hw - SLOT_MOUTH_OVERSHOOT, 0.0),
@@ -326,16 +326,18 @@ fn resolve_interface(dims: &Dims) -> Result<MountingTabInterface> {
                             RingSegment::Line {
                                 end: point(-hw - SLOT_MOUTH_OVERSHOOT, s),
                             },
-                            RingSegment::Line { end: point(-nw, s) },
+                            RingSegment::Line {
+                                end: point(-nw - s / 2.0, s),
+                            },
                             RingSegment::Arc {
-                                end: point(-nw, 0.0),
-                                center: point(-nw, s / 2.0),
-                                ccw: true,
+                                end: point(-nw - s / 2.0, 0.0),
+                                center: point(-nw - s / 2.0, s / 2.0),
+                                ccw: false,
                             },
                         ],
                     },
                     ExactRing {
-                        start: point(nw, s),
+                        start: point(nw + s / 2.0, s),
                         segments: vec![
                             RingSegment::Line {
                                 end: point(hw + SLOT_MOUTH_OVERSHOOT, s),
@@ -344,12 +346,12 @@ fn resolve_interface(dims: &Dims) -> Result<MountingTabInterface> {
                                 end: point(hw + SLOT_MOUTH_OVERSHOOT, 0.0),
                             },
                             RingSegment::Line {
-                                end: point(nw, 0.0),
+                                end: point(nw + s / 2.0, 0.0),
                             },
                             RingSegment::Arc {
-                                end: point(nw, s),
-                                center: point(nw, s / 2.0),
-                                ccw: true,
+                                end: point(nw + s / 2.0, s),
+                                center: point(nw + s / 2.0, s / 2.0),
+                                ccw: false,
                             },
                         ],
                     },
@@ -369,11 +371,23 @@ fn resolve_interface(dims: &Dims) -> Result<MountingTabInterface> {
     }
 }
 
-/// Counter-clockwise solid ring of a tab ear: full-width bar from the root
-/// overlap (`-ROOT_OVERLAP`) to `protrusion`, with `tip`-radius top corners.
-fn rounded_top_bar(half_width: f64, protrusion: f64, tip: f64) -> ExactRing {
-    let start = point(-half_width, -ROOT_OVERLAP);
-    let mut segments = Vec::with_capacity(6);
+/// Solid ring of a tab ear from the root overlap (`-ROOT_OVERLAP`) to
+/// `protrusion`, with `tip`-radius outer corners and optional concave
+/// `root_fillet` stress-relief arcs at `y in [0, root_fillet]`.
+fn rounded_top_bar(half_width: f64, protrusion: f64, tip: f64, root_fillet: f64) -> ExactRing {
+    let base_hw = half_width + root_fillet;
+    let start = point(-base_hw, -ROOT_OVERLAP);
+    let mut segments = Vec::with_capacity(10);
+    if root_fillet > 0.0 {
+        segments.push(RingSegment::Line {
+            end: point(-base_hw, 0.0),
+        });
+        segments.push(RingSegment::Arc {
+            end: point(-half_width, root_fillet),
+            center: point(-base_hw, root_fillet),
+            ccw: true,
+        });
+    }
     if tip > 0.0 {
         segments.push(RingSegment::Line {
             end: point(-half_width, protrusion - tip),
@@ -399,8 +413,18 @@ fn rounded_top_bar(half_width: f64, protrusion: f64, tip: f64) -> ExactRing {
             end: point(half_width, protrusion),
         });
     }
+    if root_fillet > 0.0 {
+        segments.push(RingSegment::Line {
+            end: point(half_width, root_fillet),
+        });
+        segments.push(RingSegment::Arc {
+            end: point(base_hw, 0.0),
+            center: point(base_hw, root_fillet),
+            ccw: true,
+        });
+    }
     segments.push(RingSegment::Line {
-        end: point(half_width, -ROOT_OVERLAP),
+        end: point(base_hw, -ROOT_OVERLAP),
     });
     segments.push(RingSegment::Line { end: start });
     ExactRing { start, segments }
@@ -488,10 +512,10 @@ fn sketch_simple(sketch: &mut Sketch, dims: &Dims) {
     }
     sketch.line(hw, -ROOT_OVERLAP, -hw, -ROOT_OVERLAP);
     if rf > 0.0 {
-        let mid = corner_mid((-hw - rf, -rf), rf, 1.0, 1.0);
-        sketch.arc(-hw, -rf, mid.0, mid.1, -hw - rf, 0.0);
-        let mid = corner_mid((hw + rf, -rf), rf, -1.0, 1.0);
-        sketch.arc(hw, -rf, mid.0, mid.1, hw + rf, 0.0);
+        let mid = corner_mid((-hw - rf, rf), rf, 1.0, -1.0);
+        sketch.arc(-hw - rf, 0.0, mid.0, mid.1, -hw, rf);
+        let mid = corner_mid((hw + rf, rf), rf, -1.0, -1.0);
+        sketch.arc(hw, rf, mid.0, mid.1, hw + rf, 0.0);
     }
     sketch.line(-hw - rf, 0.0, -hw - rf - 1.0, 0.0);
     sketch.line(hw + rf, 0.0, hw + rf + 1.0, 0.0);
@@ -524,29 +548,31 @@ fn sketch_double_wing(sketch: &mut Sketch, dims: &Dims) {
     sketch.line(-nw, 0.0, -nw, -ROOT_OVERLAP);
     sketch.line(-nw, -ROOT_OVERLAP, nw, -ROOT_OVERLAP);
     sketch.line(nw, -ROOT_OVERLAP, nw, 0.0);
-    sketch.line(-hw, 0.0, -nw, 0.0);
-    sketch.arc(-nw, 0.0, -nw - s / 2.0, s / 2.0, -nw, s);
-    sketch.line(-nw, s, -hw, s);
-    sketch.line(nw, 0.0, hw, 0.0);
-    sketch.arc(nw, 0.0, nw + s / 2.0, s / 2.0, nw, s);
-    sketch.line(nw, s, hw, s);
+    sketch.line(-hw, 0.0, -nw - s / 2.0, 0.0);
+    sketch.arc(-nw - s / 2.0, 0.0, -nw, s / 2.0, -nw - s / 2.0, s);
+    sketch.line(-nw - s / 2.0, s, -hw, s);
+    sketch.line(nw + s / 2.0, 0.0, hw, 0.0);
+    sketch.arc(nw + s / 2.0, 0.0, nw, s / 2.0, nw + s / 2.0, s);
+    sketch.line(nw + s / 2.0, s, hw, s);
     sketch.crosshair(0.0, 0.0, 0.6);
     let wing_center = (nw + hw) / 2.0;
     sketch.crosshair(-wing_center, (s + p) / 2.0, 0.4);
     sketch.crosshair(wing_center, (s + p) / 2.0, 0.4);
 }
 
-fn emit_keepout_zone(
-    w: &mut SexprWriter,
-    p: &RenderContext<'_>,
-    face: &str,
-    corners: [[f64; 2]; 4],
-) {
-    w.raw("\n  (zone (net 0) (net_name \"\") (locked no) (layers \"")
+fn emit_keepout_zone(w: &mut SexprWriter, face: &str, corners: [[f64; 2]; 4]) {
+    // Emit inside the footprint with `(footprints allowed)` so the GasketTab
+    // footprint itself passes KiCad DRC while blocking tracks, vias, pads, and
+    // copper pours across the flex neck and gasket contact zones.
+    w.raw("\n    (zone (net 0) (net_name \"\") (layers \"")
         .raw(face)
-        .raw(".Cu\") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no) (keepout (tracks not_allowed) (vias not_allowed) (pads not_allowed) (copperpour not_allowed) (footprints not_allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts");
+        .raw(".Cu\") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no) (keepout (tracks not_allowed) (vias not_allowed) (pads not_allowed) (copperpour not_allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts");
     for [x, y] in corners {
-        w.raw(" (xy ").raw(&p.esxy(x, y)).raw(")");
+        w.raw(" (xy ")
+            .raw(&js_number(x))
+            .raw(" ")
+            .raw(&js_number(y))
+            .raw(")");
     }
     w.raw(")))");
 }
@@ -633,7 +659,6 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             Some("none"),
         );
     }
-    w.raw("\n  )\n");
     if dims.electrical_keepout {
         let corners = [
             [-half_width - TAB_MARGIN, -(protrusion + TAB_MARGIN)],
@@ -641,9 +666,10 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
             [half_width + TAB_MARGIN, ROOT_OVERLAP + TAB_MARGIN],
             [-half_width - TAB_MARGIN, ROOT_OVERLAP + TAB_MARGIN],
         ];
-        emit_keepout_zone(&mut w, p, "F", corners);
-        emit_keepout_zone(&mut w, p, "B", corners);
+        emit_keepout_zone(&mut w, "F", corners);
+        emit_keepout_zone(&mut w, "B", corners);
     }
+    w.raw("\n  )\n");
     Ok(w.finish())
 }
 
@@ -718,7 +744,7 @@ mod tests {
                 "(vias not_allowed)",
                 "(pads not_allowed)",
                 "(copperpour not_allowed)",
-                "(footprints not_allowed)",
+                "(footprints allowed)",
             ] {
                 assert!(text.contains(rule), "{rule}");
             }
@@ -749,10 +775,11 @@ mod tests {
         let interface = &found[0];
         assert_eq!(interface.local_id, "tab-0");
         assert_eq!(interface.outward_normal, point(0.0, 1.0));
-        assert_eq!(interface.material_polygon.start, point(-7.0, -1.0));
+        assert_eq!(interface.material_polygon.start, point(-7.8, -1.0));
         let radii = arc_radii(&interface.material_polygon);
-        assert_eq!(radii.len(), 2);
-        assert!((radii[0] - 1.2).abs() < 1e-9 && (radii[1] - 1.2).abs() < 1e-9);
+        assert_eq!(radii.len(), 4);
+        assert!((radii[0] - 0.8).abs() < 1e-9 && (radii[1] - 1.2).abs() < 1e-9);
+        assert!((radii[2] - 1.2).abs() < 1e-9 && (radii[3] - 0.8).abs() < 1e-9);
         assert!(interface.root_relief_cutouts.is_empty());
         assert_eq!(interface.contact_pads.len(), 1);
         assert_eq!(interface.contact_pads[0].id, "pad-0");

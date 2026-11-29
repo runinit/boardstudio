@@ -469,7 +469,18 @@ pub(super) fn compose_pcb_features(
         };
         prepared.push((tab, path, interface.root_relief_cutouts));
     }
-    if !fixed {
+    // Fixed outlines imported from KiCad may already include the tab geometry;
+    // BoardStudio fixed snapshots taken from the pre-tab base outline do not,
+    // so compose tabs whenever any tab's contact pad is not yet enclosed.
+    let needs_tab_union = !fixed
+        || prepared.iter().any(|(tab, _, _)| {
+            let shape = &shapes[tab.region_id];
+            tab.contact_pads.iter().any(|pad| {
+                let path = polygon_path(&pad.points);
+                !simple(&path) || !clipper.difference(&path, shape).is_empty()
+            })
+        });
+    if needs_tab_union {
         for (tab, path, _) in &prepared {
             let shape = &mut shapes[tab.region_id];
             *shape = apply_to_region(&mut clipper, shape, path, OverlayRule::Union)
@@ -490,7 +501,7 @@ pub(super) fn compose_pcb_features(
             }
         }
     }
-    let changed = !fixed || slots.peek().is_some();
+    let changed = needs_tab_union || slots.peek().is_some();
     for slot in slots {
         let path = fabrication_path(&slot_ring(slot)?)
             .ok_or_else(|| format!("Flex slot {} collapses at PCB outline precision", slot.id))?;

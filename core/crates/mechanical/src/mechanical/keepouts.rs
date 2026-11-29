@@ -420,11 +420,13 @@ pub(super) fn add_part(
             // and the under-PCB screw/clip footprint, so reserve the full stack.
             add(KeepoutKind::Stabilizer, stack_range, &courtyard.points);
         } else if definition.kind == PartKind::Utility {
-            add(
-                KeepoutKind::ExistingHardware,
-                stack_range,
-                &courtyard.points,
-            );
+            if definition.mounting_tabs.is_empty() {
+                add(
+                    KeepoutKind::ExistingHardware,
+                    stack_range,
+                    &courtyard.points,
+                );
+            }
         } else if !has_body_volume(config, definition) {
             // Volumes supplied by the profile are added after part geometry
             // collection. A courtyard supplies only XY, so reserve the cavity

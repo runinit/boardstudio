@@ -1069,7 +1069,7 @@ fn rotated_and_mirrored_gasket_tabs_and_flex_slot_round_trip() {
         .collect();
     assert_eq!(footprints.len(), 2);
     assert_eq!(sexpr::field(footprints[1], "layer"), Some("B.Cu"));
-    for footprint in footprints {
+    for &footprint in &footprints {
         let layers: BTreeSet<_> = sexpr::items(footprint)
             .into_iter()
             .flatten()
@@ -1079,7 +1079,9 @@ fn rotated_and_mirrored_gasket_tabs_and_flex_slot_round_trip() {
         assert!(!layers.contains("Edge.Cuts"));
     }
     assert_eq!(
-        sexpr::children(parsed.root(), "zone")
+        footprints
+            .iter()
+            .flat_map(|fp| sexpr::children(fp, "zone"))
             .filter(|zone| sexpr::child(zone, "keepout").is_some())
             .count(),
         4
@@ -1129,7 +1131,7 @@ fn rotated_and_mirrored_gasket_tabs_and_flex_slot_round_trip() {
         }
     }
     radii.sort_by(f64::total_cmp);
-    let expected = [0.381, 0.381, 0.5, 0.5, 1.2, 1.2, 1.5, 1.5];
+    let expected = [0.381, 0.381, 0.5, 0.5, 0.8, 0.8, 1.2, 1.2, 1.5, 1.5];
     assert_eq!(radii.len(), expected.len(), "{radii:?}");
     for (radius, expected) in radii.into_iter().zip(expected) {
         assert!((radius - expected).abs() <= 0.001, "{radius} vs {expected}");
@@ -1180,5 +1182,50 @@ fn rotated_and_mirrored_gasket_tabs_and_flex_slot_round_trip() {
         // The exact Edge.Cuts support and 0.001 mm joints are checked above.
         // Preview approximates the imported arcs with up to 0.0005 mm sagitta.
         assert!(gap <= 0.0015, "Imported ring deviates by {gap} mm");
+    }
+}
+
+#[test]
+fn straight_edged_polygons_never_export_as_gr_arc() {
+    let regular = |sides: usize, r: f64| -> Contour {
+        Contour {
+            hole: false,
+            points: (0..sides)
+                .map(|i| {
+                    let a = (i as f64) * std::f64::consts::TAU / (sides as f64);
+                    Vec2 {
+                        x: r * a.cos(),
+                        y: r * a.sin(),
+                    }
+                })
+                .collect(),
+        }
+    };
+    let chamfered_square = Contour {
+        hole: false,
+        points: vec![
+            Vec2 { x: -25.0, y: -30.0 },
+            Vec2 { x: 25.0, y: -30.0 },
+            Vec2 { x: 30.0, y: -25.0 },
+            Vec2 { x: 30.0, y: 25.0 },
+            Vec2 { x: 25.0, y: 30.0 },
+            Vec2 { x: -25.0, y: 30.0 },
+            Vec2 { x: -30.0, y: 25.0 },
+            Vec2 { x: -30.0, y: -25.0 },
+        ],
+    };
+    let doc = board_document();
+    for (label, contour) in [
+        ("hexagon", regular(6, 30.0)),
+        ("octagon", regular(8, 30.0)),
+        ("chamfered-square", chamfered_square),
+    ] {
+        let forms = super::edges::edge_forms(&[contour], &doc, &doc.boards[0]);
+        assert!(
+            forms
+                .iter()
+                .all(|form| !form.iter().any(|line| line.contains("gr_arc"))),
+            "{label} must export only gr_line, got {forms:?}"
+        );
     }
 }
