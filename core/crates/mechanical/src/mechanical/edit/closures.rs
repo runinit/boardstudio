@@ -71,7 +71,8 @@ pub(super) fn apply_settings(
     apply_change(
         &mut configuration,
         change,
-        doc,
+        &mut *doc,
+        board_contours,
         board_id,
         identity_floor,
         &mut changed,
