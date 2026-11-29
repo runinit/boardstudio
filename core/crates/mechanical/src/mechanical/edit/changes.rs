@@ -210,7 +210,9 @@ pub(super) fn apply_change(
 /// variants along different axes: most settings edits normalize the layer
 /// processes without moving generated holes, while geometry edits move holes
 /// without touching processes. One table answers both so the two
-/// classifications cannot drift apart.
+/// classifications cannot drift apart. (Outline-cache invalidation follows the
+/// projection arm with one exception - floating-PCB `SetArchitecture`
+/// auto-places outline-relevant gasket-tab parts - handled in `affects_outline`.)
 ///
 /// Only the clearance dimension changes a generated closure-hole diameter, so
 /// it is the one `SetDimension` field that projects; battery, opening and
@@ -237,6 +239,8 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::SetBottomStyle(_)
         | MechanicalChange::SetMiddleFrame(_)
         | MechanicalChange::SetIntegratedPlateFrame(_)
+        | MechanicalChange::SetTrayProfile(_)
+        | MechanicalChange::SetTrayRimHeight(_)
         | MechanicalChange::SetArchitecture(_)
         | MechanicalChange::SetAttachments(_)
         | MechanicalChange::SetExteriorProfile(_)

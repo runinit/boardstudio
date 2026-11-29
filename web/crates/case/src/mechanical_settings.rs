@@ -54,6 +54,8 @@ use crate::runtime::Runtime;
 mod architecture;
 mod attachments;
 mod exterior_profile;
+mod gasket;
+mod tray;
 
 /// The accepted snapshot a request was rendered from; stale requests are refused.
 /// The request scope with its snapshot token and revision, backed directly by
@@ -1289,7 +1291,7 @@ fn MechanicalSettingsBody(
                     ToggleField { label: "Integrate plate frame into case", checked: config.integrated_plate_frame,
                         disabled_reason: (config.mount == MechanicalMount::Gasket).then(|| "Not available for a gasket mount.".to_owned()),
                         on_commit: move |v| send.send(MechanicalSettingsPatch::SetIntegratedPlateFrame(v)) }
-                    architecture::ArchitectureSection { architecture: config.architecture.clone(), send }
+                    architecture::ArchitectureSection { architecture: config.architecture.clone(), tray_profile: config.tray_profile, tray_rim_height: config.tray_rim_height, send }
                 }
                 boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
                     title: "Linked halves".to_owned(),

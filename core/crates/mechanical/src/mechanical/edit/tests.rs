@@ -1335,3 +1335,42 @@ fn scoped_enclosure_ir_changes_validate_persist_and_share_across_pairs() {
         assert_eq!(doc, snapshot);
     }
 }
+
+#[test]
+fn tray_profile_and_rim_height_commit_as_pure_settings() {
+    let mut doc = document();
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetTrayProfile(TrayProfile::LowProfile),
+    )
+    .unwrap();
+    assert_eq!(stored(&doc).tray_profile, Some(TrayProfile::LowProfile));
+    apply_change(&mut doc, MechanicalChange::SetTrayRimHeight(Some(4.5))).unwrap();
+    assert_eq!(stored(&doc).tray_rim_height, Some(4.5));
+    // Clearing the override restores the profile default rim.
+    apply_change(&mut doc, MechanicalChange::SetTrayRimHeight(None)).unwrap();
+    assert_eq!(stored(&doc).tray_rim_height, None);
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetTrayProfile(TrayProfile::Recessed),
+    )
+    .unwrap();
+    assert_eq!(stored(&doc).tray_profile, Some(TrayProfile::Recessed));
+    // Non-positive and non-finite rim heights are rejected without mutation.
+    let snapshot = doc.clone();
+    for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            apply_change(&mut doc, MechanicalChange::SetTrayRimHeight(Some(invalid))).is_err(),
+            "rim height {invalid} should be rejected"
+        );
+        assert_eq!(doc, snapshot);
+    }
+    // Tray settings normalize processes but never project holes or outlines.
+    for change in [
+        MechanicalChange::SetTrayProfile(TrayProfile::Recessed),
+        MechanicalChange::SetTrayRimHeight(Some(8.0)),
+    ] {
+        assert!(!requires_projection(&change), "{change:?}");
+        assert!(!affects_outline(&change), "{change:?}");
+    }
+}

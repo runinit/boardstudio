@@ -3,10 +3,13 @@
 //! [`MechanicalSettingsPatch::SetArchitecture`] patch; the pure helpers below
 //! keep current nested specs when the kind is unchanged and supply valid
 //! defaults when it changes.
+use super::gasket::{GasketSection, default_compression};
+use super::tray::TraySection;
 use super::{MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{
-    AlignmentLipSpec, BlockerSpec, EnclosureArchitecture, GasketCarrier, GasketStyle,
-    MechanicalBottomStyle, PlateMode, StackLayerKind, StackLayerSpec, TwoPieceSpec,
+    AlignmentLipSpec, BlockerSpec, CaseClosureSpec, EnclosureArchitecture, GasketCarrier,
+    GasketStyle, MechanicalBottomStyle, PlateMode, StackLayerKind, StackLayerSpec, TrayProfile,
+    TwoPieceSpec,
 };
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -64,6 +67,42 @@ pub(crate) fn default_two_piece() -> TwoPieceSpec {
     }
 }
 
+/// Framed 4-layer sandwich stack: 3.0 mm solid base (clears the PCB), an 8.1 mm
+/// auto-solved open mid frame, the 1.5 mm switch plate, and a 3.0 mm open upper
+/// bezel. Shared by the kind default and the curated Sandwich preset.
+pub(crate) fn default_sandwich_layers() -> Vec<StackLayerSpec> {
+    vec![
+        StackLayerSpec {
+            id: "bottom".into(),
+            name: "Bottom plate".into(),
+            kind: StackLayerKind::ClosedPlate,
+            thickness: 3.0,
+            inset: None,
+        },
+        StackLayerSpec {
+            id: "mid".into(),
+            name: "Mid frame".into(),
+            kind: StackLayerKind::OpenMidFrame,
+            thickness: 8.1,
+            inset: None,
+        },
+        StackLayerSpec {
+            id: "plate".into(),
+            name: "Switch plate".into(),
+            kind: StackLayerKind::SwitchPlate,
+            thickness: 1.5,
+            inset: None,
+        },
+        StackLayerSpec {
+            id: "bezel".into(),
+            name: "Upper bezel".into(),
+            kind: StackLayerKind::OpenMidFrame,
+            thickness: 3.0,
+            inset: None,
+        },
+    ]
+}
+
 pub(crate) fn default_stack_layer(id: String) -> StackLayerSpec {
     StackLayerSpec {
         name: id.clone(),
@@ -102,36 +141,7 @@ pub(crate) fn default_architecture(kind: ArchitectureKind) -> Option<EnclosureAr
             two_piece: default_two_piece(),
         }),
         Sandwich => Some(EnclosureArchitecture::Sandwich {
-            layers: vec![
-                StackLayerSpec {
-                    id: "bottom".into(),
-                    name: "Bottom plate".into(),
-                    kind: StackLayerKind::ClosedPlate,
-                    thickness: 3.0,
-                    inset: None,
-                },
-                StackLayerSpec {
-                    id: "mid".into(),
-                    name: "Mid frame".into(),
-                    kind: StackLayerKind::OpenMidFrame,
-                    thickness: 8.1,
-                    inset: None,
-                },
-                StackLayerSpec {
-                    id: "plate".into(),
-                    name: "Switch plate".into(),
-                    kind: StackLayerKind::SwitchPlate,
-                    thickness: 1.5,
-                    inset: None,
-                },
-                StackLayerSpec {
-                    id: "bezel".into(),
-                    name: "Upper bezel".into(),
-                    kind: StackLayerKind::OpenMidFrame,
-                    thickness: 3.0,
-                    inset: None,
-                },
-            ],
+            layers: default_sandwich_layers(),
         }),
         TwoPiece => Some(EnclosureArchitecture::TwoPiece {
             spec: default_two_piece(),
@@ -179,30 +189,6 @@ pub(crate) fn with_two_piece(
             EnclosureArchitecture::IntegratedPlate { two_piece: spec }
         }
         EnclosureArchitecture::TwoPiece { .. } => EnclosureArchitecture::TwoPiece { spec },
-        other => other.clone(),
-    }
-}
-
-pub(crate) fn with_gasket_style(
-    architecture: &EnclosureArchitecture,
-    style: GasketStyle,
-) -> EnclosureArchitecture {
-    match architecture {
-        EnclosureArchitecture::Gasket {
-            two_piece,
-            carrier,
-            plate_mode,
-            compression,
-            closure,
-            ..
-        } => EnclosureArchitecture::Gasket {
-            style,
-            two_piece: two_piece.clone(),
-            carrier: *carrier,
-            plate_mode: *plate_mode,
-            compression: compression.clone(),
-            closure: closure.clone(),
-        },
         other => other.clone(),
     }
 }
@@ -263,14 +249,58 @@ pub(crate) fn moved_layer(
     next
 }
 
-fn gasket_options() -> Vec<(GasketStyle, String)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CasePreset {
+    RecessedTray,
+    TopMount,
+    FloatingPcbGasket,
+    PlateTabGasket,
+    SandwichFramed,
+}
+
+pub(crate) fn preset_options() -> Vec<(CasePreset, String)> {
     vec![
-        (GasketStyle::PoronStrip, "Poron strip".into()),
-        (GasketStyle::GasketSock, "Gasket sock".into()),
-        (GasketStyle::Tadpole, "Tadpole".into()),
-        (GasketStyle::ORing, "O-ring".into()),
-        (GasketStyle::LeafSpring, "Leaf spring".into()),
+        (CasePreset::RecessedTray, "Recessed Tray".into()),
+        (CasePreset::TopMount, "Top Mount".into()),
+        (CasePreset::FloatingPcbGasket, "Floating-PCB Gasket".into()),
+        (CasePreset::PlateTabGasket, "Plate-Tab Gasket".into()),
+        (CasePreset::SandwichFramed, "Sandwich (Framed)".into()),
     ]
+}
+
+/// Curated one-click architecture for `preset`. Unlike the kind selector (which
+/// preserves nested specs on same-kind switches), a preset always resets to the
+/// curated values: the Recessed Tray selects the Tray architecture over the
+/// sticky Recessed / auto-rim tray settings, and both gasket presets carry the
+/// 2.0 mm @ 15% Poron stack with outboard-screw closure.
+pub(crate) fn preset_architecture(preset: CasePreset) -> EnclosureArchitecture {
+    match preset {
+        CasePreset::RecessedTray => EnclosureArchitecture::Tray,
+        CasePreset::TopMount => {
+            let mut two_piece = default_two_piece();
+            two_piece.parting_seam_z = Some(3.0);
+            EnclosureArchitecture::TopMount { two_piece }
+        }
+        CasePreset::FloatingPcbGasket => EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: Some(default_compression()),
+            closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+            two_piece: None,
+        },
+        CasePreset::PlateTabGasket => EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: Some(default_compression()),
+            closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+            two_piece: None,
+        },
+        CasePreset::SandwichFramed => EnclosureArchitecture::Sandwich {
+            layers: default_sandwich_layers(),
+        },
+    }
 }
 
 fn layer_kind_options() -> Vec<(StackLayerKind, String)> {
@@ -299,15 +329,32 @@ fn commit_two_piece(
     )));
 }
 
-/// Architecture kind selector with the nested gasket, two-piece, and sandwich
-/// editors. Rendered inside the Construction fields so the surrounding
-/// fieldset owns editability.
+/// Architecture kind selector with the curated presets and the nested tray,
+/// gasket, two-piece, and sandwich editors. Rendered inside the Construction
+/// fields so the surrounding fieldset owns editability.
 #[component]
 pub(crate) fn ArchitectureSection(
     architecture: Option<EnclosureArchitecture>,
+    tray_profile: Option<TrayProfile>,
+    tray_rim_height: Option<f64>,
     send: Sender,
 ) -> Element {
     rsx! {
+        div { class: "od-field-row", role: "group", "aria-label": "Quick presets",
+            for (preset, label) in preset_options() {
+                Button {
+                    variant: ButtonVariant::Secondary,
+                    size: ButtonSize::Sm,
+                    aria_label: "Apply {label} preset",
+                    onclick: move |_| {
+                        send.send(MechanicalSettingsPatch::SetArchitecture(Some(
+                            preset_architecture(preset),
+                        )));
+                    },
+                    "{label}"
+                }
+            }
+        }
         SelectField::<ArchitectureKind> {
             label: "Enclosure architecture",
             value: architecture_kind(architecture.as_ref()),
@@ -321,21 +368,12 @@ pub(crate) fn ArchitectureSection(
                 }
             },
         }
+        if architecture_kind(architecture.as_ref()) == ArchitectureKind::Tray {
+            TraySection { tray_profile, tray_rim_height, send }
+        }
         if let Some(arch) = architecture.clone() {
-            if let EnclosureArchitecture::Gasket { style, .. } = &arch {
-                SelectField::<GasketStyle> {
-                    label: "Gasket style",
-                    value: *style,
-                    options: gasket_options(),
-                    on_commit: {
-                        let arch = arch.clone();
-                        move |next| {
-                            send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                                with_gasket_style(&arch, next),
-                            )));
-                        }
-                    },
-                }
+            if matches!(arch, EnclosureArchitecture::Gasket { .. }) {
+                GasketSection { architecture: arch, send }
             }
         }
         if two_piece_of(architecture.as_ref()).is_some() {

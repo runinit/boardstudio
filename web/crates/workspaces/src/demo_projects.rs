@@ -1,10 +1,12 @@
 use boardstudio_application::CoreEngine;
+use boardstudio_core_mechanical::mechanical::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
-    Board, ColumnLayout, EditCommand, EditOperation, EditPhase, EnvelopeOrigin, EnvelopeSource,
-    Follow, KeymapConfiguration, Layout, Material, Matrix, MatrixAnchor, Mirror, Operation,
-    OutlineFeature, OutlineSettings, Part, PartDefinition, PartKind, Pose2, ProjectDoc, RowLayout,
-    Side, Transform, Vec2,
+    Board, CaseClosureSpec, ColumnLayout, EditCommand, EditOperation, EditPhase,
+    EnclosureArchitecture, EnvelopeOrigin, EnvelopeSource, Follow, GasketCarrier,
+    GasketCompressionSpec, GasketStyle, KeymapConfiguration, Layout, Material, Matrix,
+    MatrixAnchor, Mirror, Operation, OutlineFeature, OutlineSettings, Part, PartDefinition,
+    PartKind, PlateMode, Pose2, ProjectDoc, RowLayout, Side, Transform, Vec2,
 };
 use boardstudio_web_catalogue::catalogue::load_generator_definition;
 mod keymaps;
@@ -194,6 +196,37 @@ fn single_matrix(
     doc
 }
 
+/// Flagship Split 42 default (Locked-In Decision #1): Cherish-style Floating-PCB
+/// Tab Gasket - PCB carrier, Poron strip, plated, outboard screws, 2.0 mm @ 15%
+/// preload - over a 2-piece framed case. Mirrors the Case inspector's
+/// Floating-PCB Gasket quick-preset; Core auto-places editable
+/// `BoardStudio:GasketTab` parts when it commits.
+fn floating_pcb_gasket() -> EnclosureArchitecture {
+    EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression: Some(GasketCompressionSpec {
+            free_thickness_mm: 2.0,
+            preload_ratio: 0.15,
+            downward_travel_mm: 0.25,
+            upward_travel_mm: 0.2,
+            tolerance_mm: 0.05,
+            max_compression_ratio: 0.5,
+            lateral_clearance_mm: 0.5,
+            hard_stop_clearance_mm: 0.4,
+        }),
+        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+        two_piece: None,
+    }
+}
+
+/// Outboard shift of each Split 42 half from the pre-gasket layout: the
+/// Floating-PCB gasket shells expand ~10.6 mm per side and the inner-edge tabs
+/// protrude 4.0 mm into the gap, so the halves sit 10 mm further apart to keep
+/// the per-half case offsets from merging across the split.
+const SPLIT42_GASKET_HALF_SHIFT: f64 = 10.0;
+
 fn split42(name: &str) -> ProjectDoc {
     let mut shell = demo_shell(name);
     let switch_def = (*load_generator_definition("ceoloide/switch_mx", false)
@@ -223,7 +256,7 @@ fn split42(name: &str) -> ProjectDoc {
         3,
         6,
         Vec2 {
-            x: -46.0,
+            x: -46.0 - SPLIT42_GASKET_HALF_SHIFT,
             y: -19.05,
         },
     );
@@ -253,7 +286,10 @@ fn split42(name: &str) -> ProjectDoc {
         reference: "U1".into(),
         definition_id: mcu_def_id,
         pose: Pose2 {
-            at: Vec2 { x: -24.5, y: 11.0 },
+            at: Vec2 {
+                x: -24.5 - SPLIT42_GASKET_HALF_SHIFT,
+                y: 11.0,
+            },
             rotation: 0.0,
         },
         side: Side::Front,
@@ -381,7 +417,10 @@ fn split42(name: &str) -> ProjectDoc {
         reference: "RST1".into(),
         definition_id: reset_def_id,
         pose: Pose2 {
-            at: Vec2 { x: -24.5, y: -6.5 },
+            at: Vec2 {
+                x: -24.5 - SPLIT42_GASKET_HALF_SHIFT,
+                y: -6.5,
+            },
             rotation: 90.0,
         },
         side: Side::Front,
@@ -427,11 +466,25 @@ fn split42(name: &str) -> ProjectDoc {
             }
         }
     }
-    let (mut doc, transforms) = b
+    let (_, transforms) = b
         .commit(EditOperation::ReplaceDocument {
             document: Box::new(doc),
         })
         .expect("replace");
+    // Split 42 opens as the flagship Floating-PCB Tab Gasket: committing the
+    // preset through the engine auto-places editable `BoardStudio:GasketTab`
+    // parts on both halves and recomputes the outline around them.
+    let (mut doc, _) = b
+        .commit(EditOperation::ApplyMechanicalEdit {
+            edit: Box::new(MechanicalEdit {
+                target: MechanicalTarget::Board {
+                    board_id: "demo-board".into(),
+                },
+                change: MechanicalChange::SetArchitecture(Some(floating_pcb_gasket())),
+                mounting_hole: None,
+            }),
+        })
+        .expect("split42 gasket preset");
     doc.keymap = Some(default_split42_keymap(&doc, &transforms));
     doc.keycaps = Some(boardstudio_model::model::KeycapConfiguration::default());
     doc.revision = 0;
@@ -576,6 +629,50 @@ mod demo_rebuild_tests {
     #[test]
     fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
         let doc = build_demo("Split 42");
+        // Flagship default (Locked-In Decision #1): Floating-PCB Tab Gasket.
+        let mechanical = doc
+            .mechanical
+            .as_ref()
+            .expect("Split 42 mechanical default");
+        assert!(
+            matches!(
+                mechanical.architecture,
+                Some(EnclosureArchitecture::Gasket {
+                    carrier: GasketCarrier::Pcb,
+                    ..
+                })
+            ),
+            "Split 42 should open as a Floating-PCB Tab Gasket: {:?}",
+            mechanical.architecture
+        );
+        // Editable BoardStudio:GasketTab parts are pre-placed on both halves
+        // (left at x < 0, mirrored right at x > 0).
+        let tab_definitions: BTreeSet<&str> = doc
+            .definitions
+            .iter()
+            .filter(|definition| {
+                definition
+                    .generator
+                    .as_ref()
+                    .is_some_and(|generator| generator.source == "boardstudio/gasket_tab")
+            })
+            .map(|definition| definition.id.as_str())
+            .collect();
+        assert!(
+            !tab_definitions.is_empty(),
+            "Split 42 should carry the BoardStudio:GasketTab definition"
+        );
+        let tab_halves: BTreeSet<bool> = doc
+            .parts
+            .iter()
+            .filter(|part| tab_definitions.contains(part.definition_id.as_str()))
+            .map(|part| part.pose.at.x < 0.0)
+            .collect();
+        assert_eq!(
+            tab_halves,
+            BTreeSet::from([false, true]),
+            "Split 42 should pre-place gasket tabs on both halves"
+        );
         let mut engine = CoreEngine::new();
         let opened = engine.open(doc.clone()).expect("open Split 42");
         let outline_errors: Vec<_> = opened
@@ -592,19 +689,43 @@ mod demo_rebuild_tests {
         let outer_count = contours.iter().filter(|c| !c.hole).count();
         assert_eq!(outer_count, 2, "Split 42 should form 2 clean split halves");
         let resolved = boardstudio_core::project_document(&doc);
-        let mut case_doc = resolved.geometry().clone();
-        case_doc.mechanical = Some(
-            boardstudio_core_mechanical::mechanical::edit::default_configuration(
-                &case_doc,
-                "demo-board",
-            )
-            .expect("default mechanical configuration"),
+        let case_doc = resolved.geometry().clone();
+        assert!(
+            case_doc.mechanical.is_some(),
+            "the resolved case should keep the demo gasket configuration"
         );
         let assembly = CoreEngine::resolve_mechanical(&case_doc, contours);
         assert!(
             !assembly.generation_blocked,
             "Split 42 case generation must not be blocked: {:?}",
             assembly.diagnostics
+        );
+        let case_errors: Vec<_> = assembly
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == boardstudio_model::model::Severity::Error)
+            .collect();
+        assert!(
+            case_errors.is_empty(),
+            "Split 42 gasket case should resolve with zero errors: {case_errors:?}"
+        );
+        for side in ["lower", "upper"] {
+            assert!(
+                assembly
+                    .case
+                    .bodies
+                    .iter()
+                    .any(|entry| entry.body.id.ends_with(&format!(":{side}"))),
+                "Split 42 gasket case should emit {side} Poron pads"
+            );
+        }
+        assert!(
+            assembly.case.bodies.iter().any(|entry| entry
+                .body
+                .openings
+                .as_ref()
+                .is_some_and(|openings| !openings.is_empty())),
+            "Split 42 gasket case should cut USB port openings"
         );
         assert!(
             boardstudio_core_kernel::case::prepare(&assembly.case).is_ok(),

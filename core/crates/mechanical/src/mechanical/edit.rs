@@ -276,16 +276,27 @@ pub fn requires_projection(change: &MechanicalChange) -> bool {
 /// parts/definitions or closure geometry - enable/disable, closure
 /// initialization, openings, mounts and mount collections, closure clearance and
 /// the dimensions that change generated holes, gasket support placement/reset and
-/// profiles - feed the outline composer and must recompute. This is exactly the
-/// projection classification: those are the changes that can alter the generated
-/// clearances the composer reads.
+/// profiles - feed the outline composer and must recompute. That is the
+/// projection classification, plus one exception below.
 ///
 /// The pair lifecycle shares that classification: it changes the ordinary
 /// mounts/openings/supports the generated clearance geometry is derived from, so
 /// the composer's generated parts/definitions can change and the outline cache
 /// must recompute.
+///
+/// Exception: switching to a floating-PCB gasket architecture auto-places
+/// editable `BoardStudio:GasketTab` parts (see `changes::construction`), which
+/// union into the PCB outline. It needs no closure-hole projection template, so
+/// `requires_projection` stays false while the outline cache must recompute.
 pub fn affects_outline(change: &MechanicalChange) -> bool {
     requires_projection(change)
+        || matches!(
+            change,
+            MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
+                carrier: GasketCarrier::Pcb,
+                ..
+            }))
+        )
 }
 
 #[cfg(test)]

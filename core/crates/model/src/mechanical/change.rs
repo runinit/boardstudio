@@ -213,6 +213,8 @@ pub enum MechanicalChange {
     SetBottomStyle(MechanicalBottomStyle),
     SetMiddleFrame(bool),
     SetIntegratedPlateFrame(bool),
+    SetTrayProfile(TrayProfile),
+    SetTrayRimHeight(Option<f64>),
     SetArchitecture(Option<EnclosureArchitecture>),
     SetAttachments(ModularAttachments),
     SetExteriorProfile(ExteriorProfileSpec),

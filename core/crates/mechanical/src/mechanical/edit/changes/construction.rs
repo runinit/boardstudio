@@ -55,6 +55,17 @@ pub(super) fn try_apply(
         MechanicalChange::SetIntegratedPlateFrame(enabled) => {
             configuration.integrated_plate_frame = *enabled;
         }
+        MechanicalChange::SetTrayProfile(profile) => {
+            configuration.tray_profile = Some(*profile);
+        }
+        MechanicalChange::SetTrayRimHeight(height) => {
+            if let Some(height) = height
+                && (!height.is_finite() || *height <= 0.0)
+            {
+                return Err("The tray rim height must be finite and positive.".into());
+            }
+            configuration.tray_rim_height = *height;
+        }
         MechanicalChange::SetArchitecture(architecture) => {
             if let Some(arch) = architecture {
                 arch.validate()?;

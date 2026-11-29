@@ -395,3 +395,31 @@ fn outline_classification_covers_the_projection_changes() {
         assert_eq!(requires_projection(&change), expected, "{change:?}");
     }
 }
+
+#[test]
+fn floating_pcb_gasket_switch_recomputes_the_outline_without_hole_projection() {
+    use boardstudio_core::model::{EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode};
+    // Switching to a floating-PCB gasket auto-places BoardStudio:GasketTab parts,
+    // which union into the PCB outline, but needs no closure-hole template.
+    let pcb_gasket = MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: None,
+        two_piece: None,
+    }));
+    assert!(affects_outline(&pcb_gasket));
+    assert!(!requires_projection(&pcb_gasket));
+    // Plate-carried gaskets place no parts, so the outline cache is reused.
+    let plate_gasket = MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: None,
+        two_piece: None,
+    }));
+    assert!(!affects_outline(&plate_gasket));
+    assert!(!requires_projection(&plate_gasket));
+}

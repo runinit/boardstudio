@@ -79,6 +79,7 @@ fn only_rejoin_and_mirror_link_patches_are_reviewed_link_actions() {
 #[test]
 fn architecture_kind_switching_preserves_nested_specs() {
     use super::architecture::*;
+    use super::gasket::with_gasket_style;
     use boardstudio_model::model::{
         EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode, StackLayerKind,
     };
@@ -269,6 +270,254 @@ fn attachment_port_options_list_part_ports_and_the_daughterboard_corridor() {
         ]
     );
     assert!(attachment_port_options(&[], None).is_empty());
+}
+
+#[test]
+fn curated_presets_resolve_to_valid_reference_architectures() {
+    use super::architecture::*;
+    use boardstudio_model::model::{
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
+        StackLayerKind,
+    };
+    // Recessed Tray: the Tray architecture over the sticky Recessed / auto-rim
+    // tray settings (Recessed + 8.0 mm rim from the Core defaults).
+    assert_eq!(
+        preset_architecture(CasePreset::RecessedTray),
+        EnclosureArchitecture::Tray
+    );
+    // Top Mount: +8.0 mm bezel with a +3.0 mm parting seam.
+    let EnclosureArchitecture::TopMount { two_piece } = preset_architecture(CasePreset::TopMount)
+    else {
+        panic!("top mount preset");
+    };
+    assert_eq!(
+        (two_piece.bezel_top_height, two_piece.parting_seam_z),
+        (8.0, Some(3.0))
+    );
+    // Floating-PCB Gasket (Cherish-style): PCB carrier, Poron strip, plated,
+    // outboard screws, 2.0 mm @ 15% preload.
+    let EnclosureArchitecture::Gasket {
+        style,
+        carrier,
+        plate_mode,
+        compression,
+        closure,
+        ..
+    } = preset_architecture(CasePreset::FloatingPcbGasket)
+    else {
+        panic!("floating-pcb preset");
+    };
+    assert_eq!(
+        (style, carrier, plate_mode),
+        (
+            GasketStyle::PoronStrip,
+            GasketCarrier::Pcb,
+            PlateMode::Plated
+        )
+    );
+    let compression = compression.expect("curated compression");
+    assert_eq!(
+        (compression.free_thickness_mm, compression.preload_ratio),
+        (2.0, 0.15)
+    );
+    assert!(matches!(
+        closure,
+        Some(CaseClosureSpec::Screws { hardware_id: None })
+    ));
+    // Plate-Tab Gasket (Blossom-style): same stack on the plate carrier.
+    let EnclosureArchitecture::Gasket {
+        carrier,
+        compression,
+        closure,
+        ..
+    } = preset_architecture(CasePreset::PlateTabGasket)
+    else {
+        panic!("plate-tab preset");
+    };
+    assert_eq!(carrier, GasketCarrier::Plate);
+    assert!(compression.is_some() && closure.is_some());
+    // Sandwich (Framed): 3.0 mm base, 8.1 mm mid, 1.5 mm plate, 3.0 mm bezel.
+    let EnclosureArchitecture::Sandwich { layers } =
+        preset_architecture(CasePreset::SandwichFramed)
+    else {
+        panic!("sandwich preset");
+    };
+    assert_eq!(
+        layers
+            .iter()
+            .map(|layer| (layer.kind, layer.thickness))
+            .collect::<Vec<_>>(),
+        vec![
+            (StackLayerKind::ClosedPlate, 3.0),
+            (StackLayerKind::OpenMidFrame, 8.1),
+            (StackLayerKind::SwitchPlate, 1.5),
+            (StackLayerKind::OpenMidFrame, 3.0),
+        ]
+    );
+    for (_, label) in preset_options() {
+        let preset = preset_options()
+            .into_iter()
+            .find(|(_, candidate)| candidate == &label)
+            .map(|(preset, _)| preset)
+            .expect("preset round-trips through its label");
+        preset_architecture(preset)
+            .validate()
+            .expect("valid preset");
+    }
+    assert_eq!(preset_options().len(), 5);
+}
+
+#[test]
+fn tray_profile_helpers_default_to_recessed_with_an_8mm_rim() {
+    use super::tray::*;
+    use boardstudio_model::model::TrayProfile;
+    assert_eq!(effective_tray_profile(None), TrayProfile::Recessed);
+    assert_eq!(
+        effective_tray_profile(Some(TrayProfile::LowProfile)),
+        TrayProfile::LowProfile
+    );
+    assert_eq!(default_rim_height(TrayProfile::Recessed), 8.0);
+    assert_eq!(default_rim_height(TrayProfile::LowProfile), 4.5);
+    assert_eq!(
+        tray_profile_options(),
+        vec![
+            (TrayProfile::Recessed, "Recessed / High-profile".to_owned()),
+            (
+                TrayProfile::LowProfile,
+                "Low-profile / Floating-key".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn gasket_axis_edits_keep_the_untouched_axes_stable() {
+    use super::gasket::*;
+    use boardstudio_model::model::{
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
+    };
+    let start = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: Some(default_compression()),
+        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+        two_piece: None,
+    };
+    // Carrier flips Plate <-> Pcb without touching style, plate mode, or closure.
+    let pcb = with_carrier(&start, GasketCarrier::Pcb);
+    let EnclosureArchitecture::Gasket {
+        style,
+        carrier,
+        plate_mode,
+        compression,
+        closure,
+        ..
+    } = &pcb
+    else {
+        panic!("carrier edit keeps the gasket kind");
+    };
+    assert_eq!(
+        (*style, *carrier, *plate_mode),
+        (
+            GasketStyle::PoronStrip,
+            GasketCarrier::Pcb,
+            PlateMode::Plated
+        )
+    );
+    assert_eq!(compression, &Some(default_compression()));
+    assert_eq!(
+        closure,
+        &Some(CaseClosureSpec::Screws { hardware_id: None })
+    );
+    let back = with_carrier(&pcb, GasketCarrier::Plate);
+    assert_eq!(back, start);
+    // Plate mode and style transitions are equally orthogonal.
+    let plateless = with_plate_mode(&start, PlateMode::Plateless);
+    assert!(matches!(
+        plateless,
+        EnclosureArchitecture::Gasket {
+            plate_mode: PlateMode::Plateless,
+            carrier: GasketCarrier::Plate,
+            ..
+        }
+    ));
+    let sock = with_gasket_style(&start, GasketStyle::GasketSock);
+    assert!(matches!(
+        sock,
+        EnclosureArchitecture::Gasket {
+            style: GasketStyle::GasketSock,
+            carrier: GasketCarrier::Plate,
+            ..
+        }
+    ));
+    // Non-gasket architectures pass through untouched.
+    assert_eq!(
+        with_carrier(&EnclosureArchitecture::Tray, GasketCarrier::Pcb),
+        EnclosureArchitecture::Tray
+    );
+    // Compression edits preserve the other axes too.
+    let cleared = with_compression(&start, None);
+    assert!(matches!(
+        cleared,
+        EnclosureArchitecture::Gasket {
+            compression: None,
+            carrier: GasketCarrier::Plate,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn gasket_closure_kinds_keep_tuned_dimensions() {
+    use super::gasket::*;
+    use boardstudio_model::model::CaseClosureSpec;
+    // Absent and snap closures read as the outboard-screw path the compiler builds.
+    assert_eq!(closure_kind(None), ClosureKind::Screws);
+    assert_eq!(
+        closure_kind(Some(&CaseClosureSpec::Snap {
+            clip_width_mm: 6.0,
+            undercut_mm: 0.6,
+        })),
+        ClosureKind::Screws
+    );
+    assert_eq!(
+        closure_kind(Some(&CaseClosureSpec::Screws { hardware_id: None })),
+        ClosureKind::Screws
+    );
+    let magnets = default_magnets();
+    assert_eq!(closure_kind(Some(&magnets)), ClosureKind::Magnets);
+    // Re-selecting a kind keeps tuned values; switching applies curated defaults.
+    let tuned = CaseClosureSpec::Magnets {
+        diameter_mm: 4.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.2,
+        min_per_half: 6,
+    };
+    assert_eq!(closure_for_kind(Some(&tuned), ClosureKind::Magnets), tuned);
+    assert_eq!(
+        closure_for_kind(Some(&tuned), ClosureKind::Screws),
+        CaseClosureSpec::Screws { hardware_id: None }
+    );
+    assert_eq!(
+        closure_for_kind(None, ClosureKind::Magnets),
+        default_magnets()
+    );
+    let CaseClosureSpec::Magnets {
+        diameter_mm,
+        depth_mm,
+        step_height_mm,
+        min_per_half,
+        ..
+    } = default_magnets()
+    else {
+        panic!("magnet defaults");
+    };
+    assert_eq!(
+        (diameter_mm, depth_mm, step_height_mm, min_per_half),
+        (3.0, 2.1, 3.0, 4)
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
