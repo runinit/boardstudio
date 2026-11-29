@@ -1,7 +1,7 @@
 use crate::{
     ExactModel,
     layered::{brep::Point3, tessellation},
-    mesh::{closed_oriented_edges_iter, degraded_triangle_normal},
+    mesh::{closed_oriented_edges_iter, degraded_triangle_normal, place_triangle},
     profile::shell_signed_volume,
 };
 use boardstudio_contracts::{ExportMeshOptions, StlVerificationReport};
@@ -23,6 +23,7 @@ pub fn export_stl_with_report(
     options: ExportMeshOptions,
 ) -> Result<(Vec<u8>, StlVerificationReport), String> {
     tessellation::validate_options(options)?;
+    let pose = model.tessellation_pose()?;
     let mut facets = Vec::new();
     let mut bounds_mm = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
     let mut volume_mm3 = 0.;
@@ -36,7 +37,7 @@ pub fn export_stl_with_report(
             .flat_map(|mesh| mesh.triangle_points())
             .enumerate()
         {
-            let vertices = points.map(|p| [p.x, p.y, p.z].map(canonical_f32));
+            let vertices = place_triangle(points, pose).map(|p| [p.x, p.y, p.z].map(canonical_f32));
             let context = || format!("STL body shell {shell_index}, triangle {index}");
             if vertices.iter().flatten().any(|v| !v.is_finite()) {
                 return Err(format!("{} has non-finite f32 coordinates", context()));

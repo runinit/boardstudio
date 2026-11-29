@@ -230,8 +230,17 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
     ir.bodies[0].body.name = "Bottom's tray".into();
     ir.bodies[1].body.id = "top".into();
     ir.bodies[1].body.name = "Top lid".into();
+    let local = preview_body_data(&ir.bodies[1], "", |_| Ok(())).unwrap();
+    ir.bodies[1].body.pose = boardstudio_contracts::Pose3::translation(100., 0., 0.);
+    let (revision, cached_step) = step_only_data(&ir, &[String::new(), String::new()]).unwrap();
     let result = build_assembly_data(ir).unwrap();
     assert_eq!(result.revision, 42);
+    assert_eq!(revision, result.revision);
+    assert_eq!(cached_step, result.step);
+    assert_eq!(
+        boardstudio_cad::import_step(cached_step).unwrap().bounds(),
+        [[0., 0., 0.], [160., 40., 20.]],
+    );
     assert!((mesh_volume(&result.mesh) - 18244.).abs() < 1e-5);
     let bodies = result.bodies.unwrap();
     assert_eq!(
@@ -265,10 +274,22 @@ fn generated_assembly_keeps_body_order_names_revision_and_combined_material() {
         result.mesh.positions.len(),
         bodies.iter().map(|b| b.mesh.positions.len()).sum::<usize>()
     );
+    assert_eq!(bodies[1].mesh.positions.len(), local.positions.len());
+    for (world, local) in bodies[1]
+        .mesh
+        .positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(local.positions.as_chunks::<3>().0)
+    {
+        assert_eq!(*world, [local[0] + 100., local[1], local[2]]);
+    }
     let step = String::from_utf8(result.step).unwrap();
     assert_eq!(
         step_products(&step),
         [
+            ("assembly".into(), "BoardStudio Assembly".into()),
             ("bottom".into(), "Bottom's tray".into()),
             ("top".into(), "Top lid".into())
         ]

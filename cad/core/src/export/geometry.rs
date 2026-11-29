@@ -1,8 +1,20 @@
 use super::{List, Ref, StepResult, Writer};
 use crate::layered::brep::{Point3, Vector3};
+use boardstudio_contracts::Pose3;
 use std::fmt::{self, Display};
 
 impl Writer {
+    pub(super) fn pose_placement(&mut self, pose: Pose3) -> StepResult<Ref> {
+        let origin = pose.origin;
+        let z = pose.z_axis;
+        let x = pose.x_axis;
+        self.placement(
+            Point3::new(origin.x, origin.y, origin.z),
+            Vector3::new(z.x, z.y, z.z),
+            Vector3::new(x.x, x.y, x.z),
+        )
+    }
+
     pub(super) fn point(&mut self, p: Point3) -> StepResult<Ref> {
         if ![p.x, p.y, p.z].into_iter().all(f64::is_finite) {
             return Err("non-finite vertex or placement");
