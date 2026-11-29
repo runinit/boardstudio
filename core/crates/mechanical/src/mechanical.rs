@@ -1600,6 +1600,12 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             gasket,
             &mut resolver.result.diagnostics,
         );
+        compilers::top_windows::apply(
+            resolver.document,
+            resolver.config,
+            &mut resolver.result.case.bodies,
+            &mut resolver.result.diagnostics,
+        );
     }
     resolver.attach_module_case_geometry(modules.modules);
     let lowering_findings = compilers::two_piece::lower_pending_exact_shells(
