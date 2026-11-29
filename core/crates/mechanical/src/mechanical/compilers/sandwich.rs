@@ -143,12 +143,66 @@ impl ArchitectureCompiler for SandwichCompiler {
                 contours,
             );
             layer.body.role = Some(role);
+            // Clip manual/profile openings into each overlapping sandwich layer (B2).
+            let (manual_openings, _) = super::enclosure_openings(ctx, false);
+            for opening in manual_openings {
+                let lo = opening.z.max(z);
+                let hi = (opening.z + opening.height).min(z + spec.thickness);
+                if hi > lo {
+                    layer
+                        .body
+                        .openings
+                        .get_or_insert_with(Vec::new)
+                        .push(CaseOpening {
+                            points: opening.points,
+                            z: lo,
+                            height: hi - lo,
+                        });
+                }
+            }
             out.bodies.push(layer);
             out.stack.push(MechanicalStackLayer {
                 id,
                 z,
                 thickness: spec.thickness,
             });
+        }
+
+        // Single-layer automatic ports are clipped directly here; ports straddling
+        // two or more layers are split across all straddled layers in Stage 3.
+        for port in ctx.auto_openings {
+            let opening = &port.opening;
+            let mut overlapping: Vec<(usize, f64, f64)> = out
+                .bodies
+                .iter()
+                .enumerate()
+                .filter_map(|(i, body)| {
+                    if !matches!(
+                        body.body.role,
+                        Some(BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer)
+                    ) {
+                        return None;
+                    }
+                    let bz = body.body.z?;
+                    let lo = opening.z.max(bz);
+                    let hi = (opening.z + opening.height).min(bz + body.body.thickness);
+                    (hi > lo).then_some((i, lo, hi))
+                })
+                .collect();
+            if overlapping.len() == 1 {
+                let (idx, lo, hi) = overlapping.remove(0);
+                let list = out.bodies[idx].body.openings.get_or_insert_with(Vec::new);
+                let pos = list.len();
+                list.push(CaseOpening {
+                    points: opening.points.clone(),
+                    z: lo,
+                    height: hi - lo,
+                });
+                out.bodies[idx]
+                    .body
+                    .feature_semantics
+                    .insert(format!("opening:{pos}"), FeatureSemantic::PortCutout);
+            }
         }
 
         let pass_through: Vec<_> = out.bodies.iter().map(|body| body.body.id.clone()).collect();
@@ -288,5 +342,61 @@ mod tests {
                         && finding.severity == Severity::Error)
             );
         }
+    }
+
+    #[test]
+    fn sandwich_cuts_manual_openings_and_single_layer_auto_ports() {
+        let mut doc = document(EnclosureArchitecture::Sandwich {
+            layers: vec![
+                layer("bot", StackLayerKind::ClosedPlate, 2.0, None),
+                layer("mid", StackLayerKind::OpenMidFrame, 7.5, Some(4.0)),
+                layer("plate", StackLayerKind::SwitchPlate, 1.5, None),
+            ],
+        });
+        let mut usb = crate::test_support::definition("usb", "connector", None);
+        usb.port_interfaces.push(PortInterface {
+            id: "usb-c".into(),
+            label: "USB-C".into(),
+            at: Vec2 { x: 0.0, y: 15.0 },
+            out: Vec2 { x: 0.0, y: 1.0 },
+            width: 9.0,
+            z_bottom: 0.2,
+            height: 2.0,
+            corner_radius: 1.0,
+            max_reach: None,
+        });
+        doc.definitions.push(usb);
+        doc.parts
+            .push(crate::test_support::part_at("mcu", "usb", 30.0, 20.0));
+        doc.boards[0].part_ids.push("mcu".into());
+        doc.mechanical.as_mut().unwrap().openings = Some(vec![MechanicalOpening {
+            id: "manual-slot".into(),
+            vertices: rectangle(10.0, -5.0, 20.0, 5.0)
+                .points
+                .into_iter()
+                .enumerate()
+                .map(|(i, point)| MechanicalOpeningVertex {
+                    id: format!("v{i}"),
+                    point,
+                })
+                .collect(),
+            z: -1.0,
+            height: 2.0,
+            next_vertex_identity: 4,
+        }]);
+        let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 60.0, 40.0)]);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert!(crate::case::prepare(&assembly.case).is_ok());
+        let mid = assembly
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "layer:mid")
+            .unwrap();
+        let openings = mid.body.openings.as_deref().unwrap_or(&[]);
+        assert!(
+            openings.len() >= 2,
+            "sandwich mid-layer must receive both manual opening and single-layer auto port: {openings:?}"
+        );
     }
 }

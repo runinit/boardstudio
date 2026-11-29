@@ -30,7 +30,15 @@ pub(in crate::mechanical) fn compile_attachments(
     if ctx.config.attachments.is_empty() || out.generation_blocked {
         return;
     }
-    let Some(frame) = FrameGeometry::of(ctx.frame_contours) else {
+    // Derive the enclosure envelope from the actual built outer shell contours
+    // (respecting wide TwoPiece bezels and CNC corner relief), falling back to
+    // `ctx.frame_contours` when no outer shell exists yet (H5).
+    let shell_contours = body_index_by_role(&out.bodies, BodyRole::BottomCase)
+        .or_else(|| body_index_by_role(&out.bodies, BodyRole::TopCase))
+        .map(|index| out.bodies[index].contours.as_slice())
+        .filter(|contours| !contours.is_empty())
+        .unwrap_or(ctx.frame_contours);
+    let Some(frame) = FrameGeometry::of(shell_contours) else {
         push_issue(
             out,
             "attachments-no-outline",
@@ -215,10 +223,27 @@ fn compile_weights(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure, frame:
         }
         let cx = frame.centroid.x + spec.offset.x;
         let cy = frame.centroid.y + spec.offset.y;
+        // Preserve a minimum 0.8 mm structural roof/floor behind weight pockets so
+        // exposed weights never punch a through-hole and recessed weights sit in
+        // real bottom material rather than floating in empty cavity air (H2).
+        let max_pocket_depth = (ctx.datums.bottom_thickness - 0.8).max(0.4);
+        let pocket_depth = spec.thickness.min(max_pocket_depth);
+        if spec.thickness > max_pocket_depth + 1e-6 {
+            push_issue(
+                out,
+                "weight-thickness",
+                Severity::Warning,
+                &format!(
+                    "Weight bay {} thickness ({:.2} mm) leaves less than 0.8 mm of bottom floor; pocket depth was clamped to {:.2} mm.",
+                    spec.id, spec.thickness, pocket_depth
+                ),
+                vec![format!("weight:{}", spec.id)],
+            );
+        }
         let z = if spec.exposed {
             ctx.datums.bottom_z
         } else {
-            ctx.datums.floor_z
+            ctx.datums.floor_z - pocket_depth
         };
         let body_id = format!("weight:{}", spec.id);
         let points = rect_points(cx, cy, spec.width, spec.depth);
@@ -259,24 +284,20 @@ fn compile_weights(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure, frame:
                 bottom,
                 points,
                 z,
-                spec.thickness,
+                pocket_depth,
                 FeatureSemantic::WeightPocket,
             );
         }
         let receiver = bottom
             .map(|index| out.bodies[index].body.id.clone())
             .unwrap_or_default();
-        // Fastener travel runs from the weight's entry face into the bottom
-        // skin: upward from the underside for exposed weights, downward from
-        // the cavity for recessed ones.
+        // Fastener seats anchor in the remaining structural roof/floor behind the pocket:
+        // upward from the pocket roof into `floor_z` for exposed weights, downward from
+        // the pocket floor into `bottom_z` for recessed weights.
         let (axis_z, z_from, z_to) = if spec.exposed {
-            (1.0, z, ctx.datums.floor_z)
+            (1.0, z + pocket_depth, ctx.datums.floor_z)
         } else {
-            (
-                -1.0,
-                z + spec.thickness,
-                ctx.datums.floor_z - (ctx.datums.bottom_thickness * 0.5).clamp(0.5, 2.0),
-            )
+            (-1.0, z, ctx.datums.bottom_z)
         };
         let inset_x = WEIGHT_FASTENER_INSET.min(spec.width / 4.0);
         let inset_y = WEIGHT_FASTENER_INSET.min(spec.depth / 4.0);
@@ -591,16 +612,9 @@ fn compile_daughterboard(
         y: frame.centroid.y + spec.offset.y,
     };
     let bay_floor_z = ctx.datums.floor_z;
-    if let Some(bottom) = body_index_by_role(&out.bodies, BodyRole::BottomCase) {
-        push_pocket(
-            out,
-            bottom,
-            rect_points(bay_center.x, bay_center.y, spec.width, spec.depth),
-            bay_floor_z,
-            spec.thickness,
-            FeatureSemantic::DaughterboardBay,
-        );
-    }
+    // Daughterboard standoffs rise from `bay_floor_z` into the empty cavity above;
+    // do not subtract a cavity-height pocket across the same Z span, which would
+    // delete the standoffs on legacy bodies (H1).
     let receiver = body_index_by_role(&out.bodies, BodyRole::BottomCase)
         .map(|index| out.bodies[index].body.id.clone())
         .unwrap_or_default();
@@ -715,7 +729,7 @@ fn push_daughterboard_port(
     let top = bay_floor_z + spec.thickness + interface.z_bottom + interface.height + pad;
     out.extra_ports.push(AutoPort {
         part_id: format!("{}:usb-c", spec.id),
-        max_reach: reach + PORT_THROUGH_WALL + 1.0,
+        max_reach: (reach + PORT_THROUGH_WALL + 4.0).max(18.0),
         opening: CaseOpening {
             points: vec![
                 Vec2 {
@@ -1267,9 +1281,12 @@ mod tests {
         assert!((hi.y - 30.0).abs() < 1e-9);
 
         let openings = bottom.body.openings.as_ref().unwrap();
+        let expected_pocket_depth = (bottom.body.thickness - 0.8).clamp(0.4, 3.0);
         let pocket = openings
             .iter()
-            .find(|opening| opening.z == bottom_z && opening.height == 3.0)
+            .find(|opening| {
+                opening.z == bottom_z && (opening.height - expected_pocket_depth).abs() < 1e-9
+            })
             .expect("weight pocket in bottom");
         assert_eq!(pocket.points.len(), 4);
         let position = openings.iter().position(|o| o == pocket).unwrap();
@@ -1326,18 +1343,21 @@ mod tests {
         assert_prepares(&assembly);
         let bottom = body(&assembly, "bottom");
         let floor_z = bottom.body.z.unwrap() + bottom.body.thickness;
+        let expected_recess = (bottom.body.thickness - 0.8).clamp(0.4, 3.0);
+        let expected_z = floor_z - expected_recess;
         let weight = body(&assembly, "weight:steel");
         let weight_z = weight.body.z.unwrap();
         assert!(
-            (weight_z - floor_z).abs() < 1e-9,
-            "recessed weight on the cavity floor: {weight_z} vs {floor_z}"
+            (weight_z - expected_z).abs() < 1e-9,
+            "recessed weight seats into the bottom floor: {weight_z} vs {expected_z}"
         );
         let openings = bottom.body.openings.as_ref().unwrap();
         assert!(
-            openings
-                .iter()
-                .any(|opening| (opening.z - floor_z).abs() < 1e-9 && opening.height == 3.0),
-            "recessed pocket at the cavity floor: {openings:?}"
+            openings.iter().any(|opening| {
+                (opening.z - expected_z).abs() < 1e-9
+                    && (opening.height - expected_recess).abs() < 1e-9
+            }),
+            "recessed pocket milled into bottom floor: {openings:?}"
         );
     }
 
@@ -1399,11 +1419,15 @@ mod tests {
             .filter(|joint| joint.kind == JointKind::WeightFastener)
             .collect();
         assert_eq!(joints.len(), 4);
+        let expected_pocket_depth = (harness.datums.bottom_thickness - 0.8).clamp(0.4, 3.0);
         for joint in joints {
             assert!(!joint.needs_pcb_hole);
             assert_eq!(joint.receiver_body_id, "bottom");
             assert_eq!(joint.pass_through_body_ids, vec!["weight:brass"]);
-            assert_eq!(joint.z_from, harness.datums.bottom_z);
+            // Seat anchors in the remaining roof above the pocket, not inside removed material.
+            assert!(
+                (joint.z_from - (harness.datums.bottom_z + expected_pocket_depth)).abs() < 1e-9
+            );
             assert_eq!(joint.z_to, harness.datums.floor_z);
             assert!(joint.axis.z > 0.0);
         }
@@ -1521,29 +1545,25 @@ mod tests {
         assert_prepares(&assembly);
         let bottom = body(&assembly, "bottom");
         let floor_z = bottom.body.z.unwrap() + bottom.body.thickness;
-        let openings = bottom.body.openings.as_ref().unwrap();
-        let bay = openings
-            .iter()
-            .find(|opening| (opening.z - floor_z).abs() < 1e-9 && opening.height == 1.6)
-            .expect("daughterboard bay in bottom");
-        assert_eq!(bay.points.len(), 4);
-        let position = openings.iter().position(|o| o == bay).unwrap();
-        assert_eq!(
-            bottom
-                .body
-                .feature_semantics
-                .get(&format!("opening:{position}")),
-            Some(&FeatureSemantic::DaughterboardBay)
+        // Standoffs sit intact on the solid bottom floor without a cavity-level pocket
+        // deleting them across the same Z span (H1).
+        let openings = bottom.body.openings.as_deref().unwrap_or(&[]);
+        assert!(
+            !openings
+                .iter()
+                .any(|opening| (opening.z - floor_z).abs() < 1e-9 && opening.height == 1.6),
+            "daughterboard cavity pocket must not delete standoffs: {openings:?}"
         );
-        let mounts = bottom
+        let mounts: Vec<_> = bottom
             .body
             .mounts
             .as_ref()
             .unwrap()
             .iter()
             .filter(|mount| mount.id.starts_with("daughterboard-mount:db1:"))
-            .count();
-        assert_eq!(mounts, 4);
+            .collect();
+        assert_eq!(mounts.len(), 4);
+        assert!(mounts.iter().all(|mount| mount.kind == MountKind::Boss));
         assert!(
             assembly
                 .pcb_mount_requirements
@@ -1551,6 +1571,92 @@ mod tests {
                 .all(|requirement| { !requirement.id.starts_with("daughterboard-mount:") }),
             "daughterboard mounts need no PCB holes"
         );
+    }
+
+    #[test]
+    fn two_piece_with_lip_and_integrated_plate_compose_cleanly_with_attachments() {
+        for architecture in [
+            EnclosureArchitecture::TwoPiece {
+                spec: TwoPieceSpec {
+                    bezel_top_height: 8.0,
+                    bezel_margin: 3.0,
+                    parting_seam_z: Some(3.5),
+                    lip: Some(AlignmentLipSpec {
+                        width: 1.0,
+                        height: 1.2,
+                        radial_clearance: 0.15,
+                        vertical_clearance: 0.15,
+                    }),
+                    blocker: None,
+                },
+            },
+            EnclosureArchitecture::IntegratedPlate {
+                two_piece: TwoPieceSpec {
+                    bezel_top_height: 8.0,
+                    bezel_margin: 3.0,
+                    parting_seam_z: Some(3.5),
+                    lip: None,
+                    blocker: None,
+                },
+            },
+        ] {
+            let (assembly, _) = resolve_with(|config| {
+                config.architecture = Some(architecture);
+                config.bottom_thickness = 3.0;
+                config.attachments.weights.push(WeightBaySpec {
+                    thickness: 1.5,
+                    ..weight_spec("brass", true)
+                });
+                config.attachments.daughterboard =
+                    Some(daughterboard_spec(DaughterboardPreset::UnifiedC3));
+            });
+            assert_prepares(&assembly);
+            assert!(
+                !assembly
+                    .diagnostics
+                    .iter()
+                    .any(|f| f.id == "mechanical:weight-footprint"),
+                "ops shells must keep footprint contours so weights do not falsely warn: {:?}",
+                assembly.diagnostics
+            );
+            let bottom = body(&assembly, "bottom");
+            assert!(
+                !bottom.contours.is_empty(),
+                "ops shell keeps footprint contours"
+            );
+            assert!(!bottom.body.ops.is_empty(), "lowered to BodyOp ops");
+            assert!(bottom.body.ops.iter().any(|op| matches!(
+                op,
+                BodyOp::SubtractPrism {
+                    semantic: Some(FeatureSemantic::WeightPocket),
+                    ..
+                }
+            )));
+            let db_bosses = bottom
+                .body
+                .ops
+                .iter()
+                .filter(|op| {
+                    matches!(op, BodyOp::UnionCylinder { id, .. } if id.starts_with("boss:daughterboard-mount:"))
+                })
+                .count();
+            assert_eq!(db_bosses, 4);
+            let has_port = assembly.case.bodies.iter().any(|b| {
+                b.body.ops.iter().any(|op| {
+                    matches!(
+                        op,
+                        BodyOp::SubtractPrism {
+                            semantic: Some(FeatureSemantic::PortCutout),
+                            ..
+                        }
+                    )
+                })
+            });
+            assert!(
+                has_port,
+                "daughterboard USB-C corridor must be cut into ops shells"
+            );
+        }
     }
 
     #[test]

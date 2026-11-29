@@ -118,6 +118,9 @@ pub fn case_findings(
             .collect::<Result<Vec<_>, _>>();
         let Ok(solids) = solids else { continue }; // Resolution already reports invalid service envelopes.
         for body in &prepared.bodies {
+            if !body.body.pose.is_identity() {
+                continue;
+            }
             let base = body.body.z.unwrap_or(0.0);
             let wall_height = if body.body.kind == CaseKind::Plate {
                 0.0

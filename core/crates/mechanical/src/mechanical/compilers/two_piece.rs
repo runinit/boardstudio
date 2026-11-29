@@ -409,7 +409,8 @@ fn build_shells(
             integrated,
         )
         .map_err(geometry_error)?;
-        finish_exact_shells(ctx, &mut out, shells, [bottom_ops, top_ops]);
+        out.pending_exact_shells.push(("bottom".into(), bottom_ops));
+        out.pending_exact_shells.push(("top-case".into(), top_ops));
     }
     Ok(out)
 }
@@ -659,28 +660,37 @@ fn shell_ops(
     Ok((bottom_ops, top_ops))
 }
 
-fn finish_exact_shells(
-    ctx: &CompileContext<'_>,
-    out: &mut CompiledEnclosure,
-    shells: usize,
-    ops: [Vec<BodyOp>; 2],
+/// Lower deferred exact `BodyOp` shells at the end of Stage 3, after attachments,
+/// compiled joints, seam-split ports/inserts, and module openings have all settled
+/// against the shells' real footprint contours. Preserves `shell.contours` so kernel
+/// preparation still populates `PreparedCaseIR.regions` for DFM and module occupancy.
+pub(in crate::mechanical) fn lower_pending_exact_shells(
+    bodies: &mut [CaseIR],
+    mut pending: Vec<(String, Vec<BodyOp>)>,
 ) {
-    // Stage 3 writes legacy fields, so settle cuts before converting both shells.
-    // Empty contours identify self-contained bodies and keep the later port pass from recutting them.
-    ports::fit_openings(
-        &mut out.bodies[shells..],
-        ctx.auto_openings,
-        &[],
-        false,
-        &mut out.diagnostics,
-    );
-    let [mut bottom_ops, top_ops] = ops;
-    if let Some(lip_top) = bottom_ops.iter().find_map(|op| match op {
-        BodyOp::StepRabbet { z_max, .. } => Some(*z_max),
-        _ => None,
-    }) {
-        let top = &out.bodies[shells + 1].body;
-        for (index, opening) in top.openings.iter().flatten().enumerate() {
+    if pending.is_empty() {
+        return;
+    }
+    // If bottom carries an upward alignment lip, relieve it wherever top-case openings
+    // dip below `lip_top` (including seam-split ports and daughterboard corridors).
+    let lip_top = pending
+        .iter()
+        .find(|(id, _)| id == "bottom")
+        .and_then(|(_, ops)| {
+            ops.iter().find_map(|op| match op {
+                BodyOp::StepRabbet { z_max, .. } => Some(*z_max),
+                _ => None,
+            })
+        });
+    if let Some(lip_top) = lip_top
+        && let Some(top_openings) = bodies
+            .iter()
+            .find(|b| b.body.id == "top-case")
+            .and_then(|b| b.body.openings.as_ref())
+            .cloned()
+        && let Some((_, bottom_ops)) = pending.iter_mut().find(|(id, _)| id == "bottom")
+    {
+        for (index, opening) in top_openings.iter().enumerate() {
             let z_max = (opening.z + opening.height).min(lip_top);
             if z_max > opening.z {
                 bottom_ops.push(BodyOp::SubtractPrism {
@@ -693,15 +703,10 @@ fn finish_exact_shells(
             }
         }
     }
-    let compiled = joints::compile_joints(&out.joints, &out.bodies, ctx.config);
-    joints::apply_compiled_joints(&mut out.bodies, &compiled);
-    out.generated_hardware.extend(compiled.hardware);
-    out.joints.retain_mut(|joint| {
-        joint.receiver_body_id.clear();
-        joint.pass_through_body_ids.clear();
-        joint.needs_pcb_hole
-    });
-    for (shell, mut ops) in out.bodies[shells..].iter_mut().zip([bottom_ops, top_ops]) {
+    for (body_id, mut ops) in pending {
+        let Some(shell) = bodies.iter_mut().find(|b| b.body.id == body_id) else {
+            continue;
+        };
         let body = &mut shell.body;
         let base = body.z.unwrap_or(0.0);
         let top = base + body.thickness + body.wall_height.unwrap_or(0.0);
@@ -729,7 +734,6 @@ fn finish_exact_shells(
             });
         }
         for feature in body.features.take().into_iter().flatten() {
-            // The joint compiler emits round seats for the mount architectures.
             if let CaseFeature::RoundSeat {
                 id,
                 at,
@@ -740,7 +744,7 @@ fn finish_exact_shells(
             {
                 ops.push(BodyOp::SubtractCylinder {
                     semantic: body.feature_semantics.remove(&id),
-                    id,
+                    id: format!("{id}:{}", ops.len()),
                     at,
                     radius: diameter / 2.0,
                     z_min: z,
@@ -749,10 +753,10 @@ fn finish_exact_shells(
             }
         }
         for (index, opening) in body.openings.take().into_iter().flatten().enumerate() {
-            let id = format!("opening:{index}");
+            let key = format!("opening:{index}");
             ops.push(BodyOp::SubtractPrism {
-                semantic: body.feature_semantics.remove(&id),
-                id,
+                semantic: body.feature_semantics.remove(&key),
+                id: format!("{key}:{}", ops.len()),
                 ring: ExactRing::from_polygon(&opening.points),
                 z_min: opening.z,
                 z_max: opening.z + opening.height,
@@ -766,7 +770,6 @@ fn finish_exact_shells(
             .is_some();
         body.cavity_corner_radius = None;
         body.ops = ops;
-        shell.contours.clear();
     }
 }
 

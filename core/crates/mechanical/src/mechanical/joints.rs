@@ -191,7 +191,10 @@ fn pcb_drill_diameter(joint: &JointSpec, clearance: f64) -> f64 {
     match joint.kind {
         // Tray standoffs seat against the PCB underside; only the fastener passes through.
         JointKind::TrayStandoff => joint.hole_diameter,
-        JointKind::RigidSupport | JointKind::ClosureScrew | JointKind::SandwichThroughBolt => joint
+        JointKind::RigidSupport
+        | JointKind::ClosureScrew
+        | JointKind::BottomMountScrew
+        | JointKind::SandwichThroughBolt => joint
             .boss_diameter
             .map_or(joint.hole_diameter, |boss| boss + 2.0 * clearance),
         _ => joint.hole_diameter,

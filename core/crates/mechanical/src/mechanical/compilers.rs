@@ -15,7 +15,7 @@ mod mounts;
 mod rigid;
 mod sandwich;
 mod tray;
-mod two_piece;
+pub(super) mod two_piece;
 
 pub(super) struct CompileContext<'a> {
     pub(super) document: &'a ProjectDoc,
@@ -48,6 +48,7 @@ pub(super) struct CompiledEnclosure {
     pub(super) plate_contours: Option<Vec<Contour>>,
     pub(super) nominal_plate_contours: Option<Vec<Contour>>,
     pub(super) extra_ports: Vec<AutoPort>,
+    pub(super) pending_exact_shells: Vec<(String, Vec<BodyOp>)>,
     pub(super) generation_blocked: bool,
 }
 

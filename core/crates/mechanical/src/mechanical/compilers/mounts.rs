@@ -105,6 +105,20 @@ pub(super) fn emit_plate_mounts(
         config.mounts.clone()
     };
     for mount in &mounts {
+        let boss_diameter = (mode == PlateMount::Bottom).then(|| {
+            mount
+                .boss_diameter
+                .unwrap_or(mount.hole_diameter + 2.0 * placement::radial_wall(config))
+        });
+        let pcb_keepout_diameter = boss_diameter.map(|d| d + 2.0 * config.clearance);
+        // Bottom-mount bosses rise from the case floor through the PCB plane up to the plate,
+        // so any anchor intersecting the PCB requires a boss-clearance PCB hole (B3).
+        let needs_pcb_hole = mode == PlateMount::Bottom
+            && crate::mechanical::clearance::overlaps_pcb(
+                mount.at,
+                pcb_keepout_diameter.unwrap_or(mount.hole_diameter),
+                ctx.contours,
+            );
         out.joints.push(JointSpec {
             id: mount.id.clone(),
             kind,
@@ -117,15 +131,11 @@ pub(super) fn emit_plate_mounts(
             z_from,
             z_to,
             hole_diameter: mount.hole_diameter,
-            boss_diameter: (mode == PlateMount::Bottom).then(|| {
-                mount
-                    .boss_diameter
-                    .unwrap_or(mount.hole_diameter + 2.0 * placement::radial_wall(config))
-            }),
+            boss_diameter,
             receiver_body_id: receiver.into(),
             pass_through_body_ids: vec!["plate".into()],
-            needs_pcb_hole: false,
-            pcb_keepout_diameter: None,
+            needs_pcb_hole,
+            pcb_keepout_diameter,
             hardware: None,
         });
     }
@@ -201,7 +211,10 @@ mod tests {
             assert_eq!((joint.z_from, joint.z_to), (from, to));
             assert_eq!(joint.receiver_body_id, receiver);
             assert_eq!(joint.pass_through_body_ids, ["plate"]);
-            assert!(!joint.needs_pcb_hole);
+            // BottomMount bosses cross the PCB at (2.5, 20) inside the 60x40 board,
+            // so they MUST emit a boss-clearance PCB hole requirement (B3).
+            let expects_pcb_hole = kind == JointKind::BottomMountScrew;
+            assert_eq!(joint.needs_pcb_hole, expects_pcb_hole);
             let closure = compiled
                 .joints
                 .iter()
@@ -229,11 +242,12 @@ mod tests {
             assert!(body(&assembly, receiver).body.features.iter().flatten().any(|feature| {
                 matches!(feature, CaseFeature::RoundSeat { id, .. } if id == "seat:plate-screw")
             }));
-            assert!(
+            assert_eq!(
                 assembly
                     .pcb_mount_requirements
                     .iter()
-                    .all(|req| req.id != "plate-screw")
+                    .any(|req| req.id == "plate-screw"),
+                expects_pcb_hole
             );
         }
     }

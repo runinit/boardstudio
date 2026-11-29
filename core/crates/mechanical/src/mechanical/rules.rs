@@ -94,7 +94,6 @@ pub fn is_mechanical_process_target(part_id: &str) -> bool {
         part_id,
         "plate" | "plate-foam" | "bottom-foam" | "bottom" | "top-case" | "middle-frame"
     ) || part_id.starts_with("layer:")
-        || part_id.starts_with("sandwich:")
         || part_id.starts_with("weight:")
         || part_id.starts_with("badge:")
         || part_id.starts_with("side-panel:")

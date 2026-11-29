@@ -557,7 +557,17 @@ mod tests {
                     );
                 }
                 GasketStyle::GasketSock => {
-                    assert!(gasket_bodies.iter().all(|b| b.body.id.ends_with(":sock")));
+                    assert!(gasket_bodies.iter().any(|b| b.body.id.ends_with(":sock")));
+                    assert!(
+                        gasket_bodies
+                            .iter()
+                            .any(|b| b.body.id.ends_with(":sock-upper"))
+                    );
+                    assert!(
+                        gasket_bodies
+                            .iter()
+                            .any(|b| b.body.id.ends_with(":sock-cap"))
+                    );
                     assert!(
                         assembly
                             .generated_materials
@@ -569,7 +579,17 @@ mod tests {
                     assert!(
                         gasket_bodies
                             .iter()
-                            .all(|b| b.body.id.ends_with(":tadpole"))
+                            .any(|b| b.body.id.ends_with(":tadpole"))
+                    );
+                    assert!(
+                        gasket_bodies
+                            .iter()
+                            .any(|b| b.body.id.ends_with(":tadpole-stem"))
+                    );
+                    assert!(
+                        gasket_bodies
+                            .iter()
+                            .any(|b| b.body.id.ends_with(":tadpole-upper"))
                     );
                     assert!(
                         assembly
@@ -605,6 +625,31 @@ mod tests {
                             .flatten()
                             .any(|f| matches!(f, CaseFeature::SupportPrism { id, .. } if id.starts_with("retainer:")))
                     );
+                    // B4: Closure lands must remain outside every O-ring relief channel opening.
+                    let gasket_openings: Vec<_> = bottom
+                        .body
+                        .openings
+                        .iter()
+                        .flatten()
+                        .enumerate()
+                        .filter(|(idx, _)| {
+                            bottom.body.feature_semantics.get(&format!("opening:{idx}"))
+                                == Some(&FeatureSemantic::GasketSeat)
+                        })
+                        .map(|(_, opening)| opening)
+                        .collect();
+                    for feature in bottom.body.features.iter().flatten() {
+                        if let CaseFeature::RoundSeat { id, at, .. } = feature
+                            && id.starts_with("closure:")
+                        {
+                            assert!(
+                                gasket_openings.iter().all(|opening| {
+                                    !boardstudio_contracts::polygon_contains(&opening.points, *at)
+                                }),
+                                "O-ring channel must not cut away closure land {id} at {at:?}"
+                            );
+                        }
+                    }
                 }
                 GasketStyle::LeafSpring => {
                     assert!(gasket_bodies.iter().any(|b| b.body.id.ends_with(":lower")));
@@ -653,7 +698,8 @@ mod tests {
             .iter()
             .find(|b| b.body.id == "top-case")
             .unwrap();
-        assert!(top.body.thickness >= 15.0);
+        // `bezel_top_height` is measured from `pcb_top = 0.0` (M2).
+        assert!(top.body.z.unwrap() + top.body.thickness >= 15.0 - 1e-9);
     }
 
     #[test]

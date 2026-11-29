@@ -129,8 +129,8 @@ fn architecture_kind_switching_preserves_nested_specs() {
     let EnclosureArchitecture::Sandwich { layers } = &sandwich else {
         panic!("sandwich default carries layers");
     };
-    assert_eq!(layers.len(), 1);
-    assert_eq!(next_layer_id(layers), "layer-2");
+    assert_eq!(layers.len(), 3);
+    assert_eq!(next_layer_id(layers), "layer-4");
     let moved = moved_layer(
         &[
             default_stack_layer("layer-1".into()),

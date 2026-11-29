@@ -74,7 +74,13 @@ pub(super) fn try_apply(
                     EnclosureArchitecture::Gasket { .. } => {
                         configuration.mount = MechanicalMount::Gasket;
                     }
-                    _ => {}
+                    EnclosureArchitecture::TopMount { .. }
+                    | EnclosureArchitecture::BottomMount { .. }
+                    | EnclosureArchitecture::IntegratedPlate { .. }
+                    | EnclosureArchitecture::Sandwich { .. }
+                    | EnclosureArchitecture::TwoPiece { .. } => {
+                        configuration.mount = MechanicalMount::Rigid;
+                    }
                 }
             }
             configuration.architecture = architecture.clone();

@@ -199,6 +199,14 @@ fn prepare_qualified_emission(
         pose.validate()?;
         let local_mesh = crate::profile::mesh_profile_for_analysis_local(model, target)?;
         let binding_ok = local_mesh.positions_mm_f64.len() == mesh.positions_mm_f64.len()
+            && mesh.positions_mm_f64.len() == mesh.mesh.positions.len()
+            && mesh
+                .positions_mm_f64
+                .iter()
+                .zip(&mesh.mesh.positions)
+                .all(|(&world, &rendered)| {
+                    rendered.is_finite() && (world as f32).to_bits() == rendered.to_bits()
+                })
             && local_mesh.triangle_face_occurrence_indices == mesh.triangle_face_occurrence_indices
             && local_mesh.source_faces == mesh.source_faces
             && mesh.mesh_closed_oriented;
@@ -212,6 +220,7 @@ fn prepare_qualified_emission(
         } else {
             let mut max_vertex_err = 0.0_f64;
             let mut max_local_radius = 0.0_f64;
+            let mut finite = true;
             for (local_chunk, world_chunk) in local_mesh
                 .positions_mm_f64
                 .chunks_exact(3)
@@ -222,18 +231,22 @@ fn prepare_qualified_emission(
                     y: local_chunk[1],
                     z: local_chunk[2],
                 };
-                max_local_radius =
-                    max_local_radius.max((lp.x * lp.x + lp.y * lp.y + lp.z * lp.z).sqrt());
+                let radius = (lp.x * lp.x + lp.y * lp.y + lp.z * lp.z).sqrt();
                 let mapped = pose.transform_point(lp);
                 let err = ((mapped.x - world_chunk[0]).powi(2)
                     + (mapped.y - world_chunk[1]).powi(2)
                     + (mapped.z - world_chunk[2]).powi(2))
                 .sqrt();
+                if !radius.is_finite() || !err.is_finite() {
+                    finite = false;
+                    break;
+                }
+                max_local_radius = max_local_radius.max(radius);
                 max_vertex_err = max_vertex_err.max(err);
             }
             // Bound non-isometry from Pose3's 1e-6 orthonormal basis tolerance across local radius.
             let basis_margin = 3e-6 * max_local_radius;
-            if max_vertex_err.is_finite() && basis_margin.is_finite() && max_vertex_err <= 1e-9 {
+            if finite && basis_margin.is_finite() && max_vertex_err <= 1e-9 {
                 (
                     final_trace::qualified_bound(model, &local_mesh),
                     max_vertex_err + basis_margin,

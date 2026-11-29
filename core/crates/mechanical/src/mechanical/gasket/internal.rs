@@ -481,9 +481,10 @@ fn resolve_internal_envelope(
     let mut top_height = (hardware.seat_depth - boss_depth + hardware.roof).max(hardware.roof);
     if let Some(spec) = two_piece
         && spec.bezel_top_height.is_finite()
-        && spec.bezel_top_height > 0.
+        && spec.bezel_top_height > seam
     {
-        top_height = top_height.max(spec.bezel_top_height);
+        // `bezel_top_height` is measured from `pcb_top = 0.0` (matching `EnclosureDatums`).
+        top_height = top_height.max(spec.bezel_top_height - seam);
     }
     let boss_radius = hardware.insert_diameter / 2. + hardware.surround;
     let closure_radius = (hardware.head_diameter.max(hardware.insert_diameter) / 2.
@@ -1281,11 +1282,14 @@ impl InternalGasket<'_> {
                 .filter(|support| support.region_id == id)
                 .map(|support| compass_side(support.normal))
                 .collect();
-            if sides.len() < 2 {
+            let balanced_pair = sides.len() == 2
+                && ((sides.contains(&0) && sides.contains(&2))
+                    || (sides.contains(&1) && sides.contains(&3)));
+            if sides.len() < 3 && !balanced_pair {
                 result.diagnostics.push(case_finding(
                     format!("gasket-coverage:{id}"),
                     Severity::Error,
-                    "Gaskets must support at least two perimeter sides; move or reset the supports to restore coverage.",
+                    "Gaskets must support opposing or at least three perimeter sides; move or reset the supports to restore coverage.",
                     vec![],
                 ));
                 result.generation_blocked = true;
@@ -1511,13 +1515,20 @@ impl InternalGasket<'_> {
             GasketStyle::ORing => {
                 let channel_height = env.seam - env.contact;
                 let top_relief_height = (o_ring_cs * 0.4).min(env.top_height * 0.5);
+                // Notch the O-ring relief channel around every closure land so closure
+                // bosses remain intact all the way up to `env.seam` (B4).
                 for ring in self.rings {
-                    let channel = expanded_outline(
+                    let mut channel = expanded_outline(
                         std::slice::from_ref(ring),
                         env.front + o_ring_cs + env.clearance,
                         self.document.revision,
                     )?;
-                    for contour in channel {
+                    for (_, closure) in &self.closures {
+                        let land =
+                            closure_land(closure, env, env.clearance, self.settings.tolerance);
+                        channel = crate::geometry2d::subtract_polygon(&channel, &land);
+                    }
+                    for contour in channel.into_iter().filter(|c| !c.hole) {
                         let bottom_idx = openings.len();
                         openings.push(CaseOpening {
                             points: contour.points.clone(),
@@ -1536,6 +1547,8 @@ impl InternalGasket<'_> {
                             .insert(format!("opening:{top_idx}"), FeatureSemantic::GasketSeat);
                     }
                 }
+                // Retainer shelves terminate at `env.contact` so they support the O-ring
+                // from underneath without being sliced by the O-ring channel above them.
                 for (id, c, _, _) in chosen {
                     bottom_features.push(CaseFeature::SupportPrism {
                         id: format!("retainer:{id}"),
@@ -1546,7 +1559,7 @@ impl InternalGasket<'_> {
                             env.outer_offset - self.settings.tolerance,
                         ),
                         z: env.floor_z,
-                        height: env.seam - env.floor_z,
+                        height: env.contact - env.floor_z,
                     });
                 }
             }
@@ -1741,23 +1754,47 @@ impl InternalGasket<'_> {
             }
             GasketStyle::GasketSock => {
                 let sock_thickness = env.seam - env.contact;
+                let plate_top = self.config.plate_to_pcb + self.config.plate_thickness;
                 for (id, c, length, width) in chosen {
-                    let sock_points = rectangle(
-                        c,
-                        *length + 2. * (TAB_MARGIN + SOCK_WALL),
-                        -env.pad_inner,
-                        env.pad_inner + *width + TAB_MARGIN + SOCK_WALL,
-                    );
+                    let span = *length + 2. * (TAB_MARGIN + SOCK_WALL);
+                    let outer_edge = env.pad_inner + *width + TAB_MARGIN;
+                    let flange = rectangle(c, span, -env.pad_inner, outer_edge + SOCK_WALL);
+                    // Lower and upper flanges wrap the plate tab without intersecting it (M1).
                     push_gasket_element_body(
                         self.config,
                         self.document.revision,
                         result,
                         format!("gasket:{id}:sock"),
                         env.contact,
-                        sock_thickness,
+                        env.compressed,
                         vec![Contour {
                             hole: false,
-                            points: sock_points,
+                            points: flange.clone(),
+                        }],
+                    );
+                    push_gasket_element_body(
+                        self.config,
+                        self.document.revision,
+                        result,
+                        format!("gasket:{id}:sock-upper"),
+                        plate_top,
+                        env.compressed,
+                        vec![Contour {
+                            hole: false,
+                            points: flange,
+                        }],
+                    );
+                    let cap = rectangle(c, span, -outer_edge, outer_edge + SOCK_WALL);
+                    push_gasket_element_body(
+                        self.config,
+                        self.document.revision,
+                        result,
+                        format!("gasket:{id}:sock-cap"),
+                        self.config.plate_to_pcb,
+                        self.config.plate_thickness,
+                        vec![Contour {
+                            hole: false,
+                            points: cap,
                         }],
                     );
                     result
@@ -1768,7 +1805,7 @@ impl InternalGasket<'_> {
                             feature_id: id.clone(),
                             quantity: 1,
                             size: Vec3 {
-                                x: *length + 2. * (TAB_MARGIN + SOCK_WALL),
+                                x: span,
                                 y: *width + SOCK_WALL,
                                 z: sock_thickness,
                             },
@@ -1780,26 +1817,61 @@ impl InternalGasket<'_> {
             }
             GasketStyle::Tadpole => {
                 let pin_height = env.seam - env.contact;
+                let plate_top = self.config.plate_to_pcb + self.config.plate_thickness;
                 for (id, c, _, width) in chosen {
                     let pin_at = add(c.at, scale(c.normal, env.pad_inner + width / 2.));
-                    let outer_dia = (width * 0.75).clamp(1.8, 3.5) + 1.2;
-                    let points = crate::geometry2d::regular_polygon(
+                    let hole_dia = (width * 0.75).clamp(1.8, 3.5);
+                    let outer_dia = hole_dia + 1.2;
+                    let stem_dia = (hole_dia - 0.1).max(0.8);
+                    let bulb_points = crate::geometry2d::regular_polygon(
                         pin_at,
                         outer_dia / 2.,
                         outer_dia / 2.,
                         24,
                         true,
                     );
+                    let stem_points = crate::geometry2d::regular_polygon(
+                        pin_at,
+                        stem_dia / 2.,
+                        stem_dia / 2.,
+                        24,
+                        true,
+                    );
+                    // Lower bulb, stem fitting strictly inside the plate hole, and upper bulb (M1).
                     push_gasket_element_body(
                         self.config,
                         self.document.revision,
                         result,
                         format!("gasket:{id}:tadpole"),
                         env.contact,
-                        pin_height,
+                        env.compressed,
                         vec![Contour {
                             hole: false,
-                            points,
+                            points: bulb_points.clone(),
+                        }],
+                    );
+                    push_gasket_element_body(
+                        self.config,
+                        self.document.revision,
+                        result,
+                        format!("gasket:{id}:tadpole-stem"),
+                        self.config.plate_to_pcb,
+                        self.config.plate_thickness,
+                        vec![Contour {
+                            hole: false,
+                            points: stem_points,
+                        }],
+                    );
+                    push_gasket_element_body(
+                        self.config,
+                        self.document.revision,
+                        result,
+                        format!("gasket:{id}:tadpole-upper"),
+                        plate_top,
+                        env.compressed,
+                        vec![Contour {
+                            hole: false,
+                            points: bulb_points,
                         }],
                     );
                     result
@@ -1825,6 +1897,11 @@ impl InternalGasket<'_> {
                     expanded_outline(self.rings, env.front + o_ring_cs, self.document.revision)?;
                 let inner_contours =
                     expanded_outline(self.rings, env.front, self.document.revision)?;
+                let centerline_contours = expanded_outline(
+                    self.rings,
+                    env.front + o_ring_cs / 2.0,
+                    self.document.revision,
+                )?;
                 let mut ring_contours = outer_contours;
                 for mut inner in inner_contours {
                     inner.hole = true;
@@ -1841,7 +1918,11 @@ impl InternalGasket<'_> {
                     o_ring_thickness,
                     ring_contours,
                 );
-                let total_perimeter: f64 = self.rings.iter().map(|r| ring_edges(r).1).sum();
+                let total_perimeter: f64 = centerline_contours
+                    .iter()
+                    .filter(|r| !r.hole)
+                    .map(|r| ring_edges(r).1)
+                    .sum();
                 result
                     .generated_materials
                     .push(MechanicalMaterialSpecification {

@@ -893,9 +893,12 @@ impl<'a> MechanicalResolver<'a> {
             .any(|finding| matches!(&finding.severity, Severity::Error));
         self.result.diagnostics.extend(board_support_findings);
         self.result.finding_markers.extend(board_support_markers);
-        // Functional access applies to every material layer it intersects, using the
-        // same prepared module geometry as preview and exact output.
+        // Functional access applies to every world-aligned material layer it intersects,
+        // using the same prepared module geometry as preview and exact output.
         for body in &mut self.result.case.bodies {
+            if !body.body.pose.is_identity() {
+                continue;
+            }
             for (idx, opening) in modules.iter().flat_map(|m| &m.openings).enumerate() {
                 if !body.body.ops.is_empty() {
                     let op_id = format!("module-opening:{idx}:{}", body.body.ops.len());
@@ -1310,6 +1313,7 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     let mut compiled = compilers::select_compiler(resolver.config).compile(&ctx);
     compilers::attachments::compile_attachments(&ctx, &mut compiled);
     let extra_ports = std::mem::take(&mut compiled.extra_ports);
+    let pending_exact_shells = std::mem::take(&mut compiled.pending_exact_shells);
     let mut all_auto_ports = auto_openings;
     all_auto_ports.extend(extra_ports.iter().cloned());
     resolver.result.case.bodies = compiled.bodies;
@@ -1355,9 +1359,19 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
             gasket,
             &mut resolver.result.diagnostics,
         );
-        ports::apply_single_body_extra_ports(&mut resolver.result.case.bodies, &extra_ports);
+        ports::apply_extra_ports(
+            &mut resolver.result.case.bodies,
+            &extra_ports,
+            &resolver.config.attachments.port_inserts,
+            gasket,
+            &mut resolver.result.diagnostics,
+        );
     }
     resolver.attach_module_case_geometry(modules.modules);
+    compilers::two_piece::lower_pending_exact_shells(
+        &mut resolver.result.case.bodies,
+        pending_exact_shells,
+    );
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
     finalize_assembly(

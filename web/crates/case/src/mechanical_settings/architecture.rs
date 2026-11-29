@@ -98,7 +98,29 @@ pub(crate) fn default_architecture(kind: ArchitectureKind) -> Option<EnclosureAr
             two_piece: default_two_piece(),
         }),
         Sandwich => Some(EnclosureArchitecture::Sandwich {
-            layers: vec![default_stack_layer("layer-1".into())],
+            layers: vec![
+                StackLayerSpec {
+                    id: "bottom".into(),
+                    name: "Bottom plate".into(),
+                    kind: StackLayerKind::ClosedPlate,
+                    thickness: 2.0,
+                    inset: None,
+                },
+                StackLayerSpec {
+                    id: "mid".into(),
+                    name: "Mid frame".into(),
+                    kind: StackLayerKind::OpenMidFrame,
+                    thickness: 4.0,
+                    inset: None,
+                },
+                StackLayerSpec {
+                    id: "plate".into(),
+                    name: "Switch plate".into(),
+                    kind: StackLayerKind::SwitchPlate,
+                    thickness: 1.5,
+                    inset: None,
+                },
+            ],
         }),
         TwoPiece => Some(EnclosureArchitecture::TwoPiece {
             spec: default_two_piece(),

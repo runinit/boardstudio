@@ -55,7 +55,7 @@ fn drill_diameter(mount: &Mount, configuration: &MechanicalConfiguration, suspen
     }
 }
 
-fn overlaps_pcb(at: Vec2, diameter: f64, contours: &[Contour]) -> bool {
+pub(super) fn overlaps_pcb(at: Vec2, diameter: f64, contours: &[Contour]) -> bool {
     crate::geometry2d::inside_outline(at, contours)
         || contours
             .iter()

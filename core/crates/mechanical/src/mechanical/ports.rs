@@ -664,10 +664,11 @@ fn emit_port_insert(
             targets.clone(),
         ));
     }
-    let Some(slot) = bodies
-        .iter_mut()
-        .find(|body| body.body.role == Some(BodyRole::PortInsert) && body.body.id == insert.id)
-    else {
+    let prefixed = format!("port-insert:{}", insert.id);
+    let Some(slot) = bodies.iter_mut().find(|body| {
+        body.body.role == Some(BodyRole::PortInsert)
+            && (body.body.id == insert.id || body.body.id == prefixed)
+    }) else {
         diagnostics.push(super::gasket::case_finding(
             format!("mechanical:port-insert-missing:{}", insert.id),
             Severity::Warning,
@@ -706,12 +707,34 @@ fn emit_port_insert(
     slot.body.thickness = insert.height;
 }
 
-/// Apply attachment-emitted ports (such as a daughterboard USB-C corridor) to
-/// single-body housings where `split_port_across_bodies` does not trigger.
-pub(super) fn apply_single_body_extra_ports(bodies: &mut [CaseIR], extra_ports: &[AutoPort]) {
+/// Apply attachment-emitted ports (such as a daughterboard USB-C corridor) across
+/// single-body OR multi-body housings (including gasket mode, where `fit_openings`
+/// skips re-splitting regular board ports), warning if no enclosure wall matches (H3).
+pub(super) fn apply_extra_ports(
+    bodies: &mut [CaseIR],
+    extra_ports: &[AutoPort],
+    port_inserts: &[PortInsertSpec],
+    gasket: bool,
+    findings: &mut Vec<Finding>,
+) {
     for port in extra_ports {
         let straddled = straddled_bodies(bodies, &port.opening, port.max_reach);
-        if straddled.len() != 1 {
+        if straddled.is_empty() {
+            findings.push(skipped(
+                &port.part_id,
+                &finished_wall_message(port.max_reach),
+            ));
+            continue;
+        }
+        if straddled.len() >= 2 {
+            // Non-gasket multi-body ports were already split in `fit_openings`;
+            // gasket mode skips that loop, so split attachment ports explicitly here.
+            if gasket {
+                let insert = port_inserts
+                    .iter()
+                    .find(|spec| spec.port_id == port.part_id);
+                split_port_across_bodies(bodies, &port.opening, port.max_reach, insert, findings);
+            }
             continue;
         }
         let (index, overlap_lo, overlap_hi) = straddled[0];
