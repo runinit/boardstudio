@@ -18,7 +18,6 @@ use super::super::gasket::case_finding;
 use super::super::keepouts::edge_distance;
 use super::super::transform_part_points;
 use crate::model::*;
-use std::collections::HashSet;
 
 /// Minimum plate clearance ring around a top-interface body (mm).
 const MIN_PLATE_CLEARANCE_MM: f64 = 0.15;
@@ -52,16 +51,17 @@ pub(in crate::mechanical) fn apply(
         diagnostics,
         enclosure_top_z,
     };
+    let definitions: std::collections::HashMap<&str, &PartDefinition> = document
+        .definitions
+        .iter()
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
     for part in document
         .parts
         .iter()
         .filter(|part| board.part_ids.contains(&part.id) && !part.is_visual_only())
     {
-        let Some(definition) = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-        else {
+        let Some(&definition) = definitions.get(part.definition_id.as_str()) else {
             continue;
         };
         let interfaces = resolve_interfaces(part, definition);
@@ -69,7 +69,13 @@ pub(in crate::mechanical) fn apply(
             continue;
         }
         let evaluated = crate::matrix::layout::evaluated_part(document, part);
-        let base_z = part_base_z(document, &board.part_ids, part);
+        let base_z = crate::mechanical::clearance::part_z_offset_mm(
+            document,
+            &config.board_id,
+            part,
+            &definitions,
+        )
+        .unwrap_or(0.0);
         for iface in &interfaces {
             cutter.cut_one(part, &evaluated, base_z, iface);
         }
@@ -96,44 +102,6 @@ fn resolve_interfaces(part: &Part, definition: &PartDefinition) -> Vec<TopInterf
         );
     }
     boardstudio_footprints::registry::top_interfaces(&generator.source, &parameters)
-}
-
-/// Vertical base of a part above its PCB mounting surface (mm): the part's own
-/// socket standoff plus, for stacked parts, the parent chain's standoffs and
-/// declared Z clearances. The parent lookup stays on the same board and is
-/// cycle-safe. Parent component body heights are not modeled, so a stack
-/// height is socket standoffs plus declared clearances.
-fn part_base_z(document: &ProjectDoc, board_part_ids: &[String], part: &Part) -> f64 {
-    stacked_base_z(document, board_part_ids, part, &mut HashSet::new())
-}
-
-fn stacked_base_z(
-    document: &ProjectDoc,
-    board_part_ids: &[String],
-    part: &Part,
-    visited: &mut HashSet<String>,
-) -> f64 {
-    if !visited.insert(part.id.clone()) {
-        return 0.0;
-    }
-    let own = part
-        .socket_kind()
-        .map(|socket| socket.standoff_height_mm())
-        .unwrap_or(0.0);
-    let mut base = if own.is_finite() { own.max(0.0) } else { 0.0 };
-    if let Some(stack) = part.stacked_on() {
-        let clearance = if stack.clearance_z_mm.is_finite() {
-            stack.clearance_z_mm.max(0.0)
-        } else {
-            0.0
-        };
-        if let Some(parent) = document.parts.iter().find(|candidate| {
-            candidate.id == stack.parent_part_id && board_part_ids.contains(&candidate.id)
-        }) {
-            base += stacked_base_z(document, board_part_ids, parent, visited) + clearance;
-        }
-    }
-    base
 }
 
 struct Cutter<'a> {
@@ -994,17 +962,18 @@ mod tests {
             parent_part_id: "mcu".into(),
             clearance_z_mm: 2.0,
         }));
-        let stacked = resolve_with(
-            display,
-            vec![mcu],
-            vec![definition("mcu", "controller", None)],
+        let mcu_def = crate::test_support::generator_definition(
+            "mcu",
+            "ceoloide/mcu_nice_nano",
+            serde_json::json!({}),
         );
+        let stacked = resolve_with(display, vec![mcu], vec![mcu_def]);
         assert!(
             !stacked.generation_blocked,
             "stacked blocked: {:?}",
             stacked.diagnostics
         );
-        let expected_base = 5.0 + 5.0 + 2.0;
+        let expected_base = 5.0 + 4.8 + 2.0 + 5.0;
         assert!(
             expected_base + interface_top > enclosure_top + iface.max_proud_mm,
             "fixture must protrude: {expected_base} + {interface_top} vs {enclosure_top} + {}",
@@ -1053,16 +1022,54 @@ mod tests {
         // parent to prove the lookup stays on the same board.
         let mut document = document;
         document.boards[0].part_ids.retain(|id| id != "off-board");
-        let board_part_ids = document.boards[0].part_ids.clone();
+        let definitions: std::collections::HashMap<&str, &PartDefinition> = document
+            .definitions
+            .iter()
+            .map(|definition| (definition.id.as_str(), definition))
+            .collect();
         let part = |id: &str| document.parts.iter().find(|part| part.id == id).unwrap();
-        // Cycle: first(5.0 + 1.0) + second(2.5 + 2.0), then the revisit
-        // contributes 0.0 instead of recursing forever.
-        assert!((part_base_z(&document, &board_part_ids, part("first")) - 10.5).abs() < 1e-9);
-        assert!((part_base_z(&document, &board_part_ids, part("second")) - 10.5).abs() < 1e-9);
-        assert!((part_base_z(&document, &board_part_ids, part("orphan")) - 0.0).abs() < 1e-9);
+        let board_id = &document.boards[0].id;
+        assert!(
+            crate::mechanical::clearance::part_z_offset_mm(
+                &document,
+                board_id,
+                part("first"),
+                &definitions
+            )
+            .is_err()
+        );
+        assert!(
+            crate::mechanical::clearance::part_z_offset_mm(
+                &document,
+                board_id,
+                part("second"),
+                &definitions
+            )
+            .is_err()
+        );
+        assert!(
+            crate::mechanical::clearance::part_z_offset_mm(
+                &document,
+                board_id,
+                part("orphan"),
+                &definitions
+            )
+            .is_err()
+        );
         let mut custom = part_at("custom", "mcu", 10.0, 10.0);
         custom.set_socket_kind(Some(SocketKind::Custom { height_mm: 3.5 }));
-        assert!((part_base_z(&document, &board_part_ids, &custom) - 3.5).abs() < 1e-9);
+        assert!(
+            (crate::mechanical::clearance::part_z_offset_mm(
+                &document,
+                board_id,
+                &custom,
+                &definitions
+            )
+            .unwrap()
+                - 3.5)
+                .abs()
+                < 1e-9
+        );
     }
 
     fn rect_points(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Vec2> {
