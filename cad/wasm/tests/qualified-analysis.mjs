@@ -187,7 +187,10 @@ for(const state of [unsupportedResponse.queryQualification.meshDistance,...unsup
 }
 unsupported.analysisHandle.free();
 const reverse=clone(vendorQuery); [reverse.left.rowTransformF64,reverse.right.rowTransformF64]=[reverse.right.rowTransformF64,reverse.left.rowTransformF64];
-assert.equal(checked(vendor,vendor,reverse).queryQualification.containment.state,'unknown');
+const reverseContainment=checked(vendor,vendor,reverse).queryQualification.containment;
+assert.equal(reverseContainment.state,'ruledOut');
+assert.equal(reverseContainment.method,'slab');
+assert(reverseContainment.leftUpperMm < reverseContainment.rightLowerMm);
 const reduced=clone(vendorQuery); reduced.qualificationLimits.maxExactPairs=1;
 assert.equal(checked(vendor,vendor,reduced).queryQualification.meshDistance.state,'unknown');
 const exponent=clone(planeQuery); exponent.qualificationLimits.minimumExponent=2;
