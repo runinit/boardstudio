@@ -1848,3 +1848,301 @@ fn ops_reject_constrained_union_without_extrude_mixed_legacy_and_duplicate_ids()
         "touching shells sharing a vertex must be rejected at build time",
     );
 }
+
+#[test]
+fn check_shell_rejects_inverted_3d_shell_via_divergence_theorem() {
+    let mut model = build_layered_case(&plate()).unwrap();
+    let (topology, faces) = model.shells().next().unwrap();
+    let vol = brep::shell_signed_volume(topology, faces).unwrap();
+    assert!(vol > 0.0, "expected positive volume, got {vol}");
+
+    let mut inverted_faces = Vec::new();
+    for face in model.regions[0].shells.remove(0) {
+        inverted_faces.push(brep::Face {
+            forward: !face.forward,
+            ..face
+        });
+    }
+    let err = brep::Region::new(model.regions.remove(0).topology, inverted_faces)
+        .err()
+        .expect("inverted 3D shell must be rejected");
+    assert!(err.contains("disconnected sealed void shell"), "{err}");
+}
+
+#[test]
+fn brep3d_clip_and_cross_bore_validation_and_hollowed_cavity_cut() {
+    let base_extrude = BodyOp::Extrude {
+        id: "base".into(),
+        outer: exact_rect(0., 0., 40., 30.),
+        holes: vec![],
+        z_min: 0.,
+        z_max: 12.,
+        semantic: None,
+    };
+
+    // 3D op before any base solid is rejected.
+    assert_rejected(
+        build_layered_case(&ops_case(
+            vec![BodyOp::ClipPlane {
+                id: "clip-first".into(),
+                origin: Vec3 {
+                    x: 0.,
+                    y: 0.,
+                    z: 5.,
+                },
+                normal: Vec3 {
+                    x: 0.,
+                    y: 0.,
+                    z: 1.,
+                },
+                semantic: None,
+            }],
+            false,
+        )),
+        "requires a base solid",
+        "ClipPlane before Extrude must fail",
+    );
+
+    // 2.5D op after 3D op is rejected.
+    assert_rejected(
+        build_layered_case(&ops_case(
+            vec![
+                base_extrude.clone(),
+                BodyOp::ClipPlane {
+                    id: "clip".into(),
+                    origin: Vec3 {
+                        x: 0.,
+                        y: 0.,
+                        z: 10.,
+                    },
+                    normal: Vec3 {
+                        x: 0.,
+                        y: 0.,
+                        z: 1.,
+                    },
+                    semantic: None,
+                },
+                BodyOp::SubtractPrism {
+                    id: "after".into(),
+                    ring: exact_rect(5., 5., 15., 15.),
+                    z_min: 0.,
+                    z_max: 10.,
+                    semantic: None,
+                },
+            ],
+            false,
+        )),
+        "cannot follow 3D B-rep operations",
+        "2.5D op after ClipPlane must fail",
+    );
+
+    // ClipPlane removing entire solid is rejected.
+    assert_rejected(
+        build_layered_case(&ops_case(
+            vec![
+                base_extrude.clone(),
+                BodyOp::ClipPlane {
+                    id: "remove-all".into(),
+                    origin: Vec3 {
+                        x: 0.,
+                        y: 0.,
+                        z: -1.,
+                    },
+                    normal: Vec3 {
+                        x: 0.,
+                        y: 0.,
+                        z: 1.,
+                    },
+                    semantic: None,
+                },
+            ],
+            false,
+        )),
+        "removes entire solid",
+        "ClipPlane removing entire solid must fail",
+    );
+
+    // CrossBore missing solid, crossing boundary, or hitting non-planar/oblique face is rejected.
+    assert_rejected(
+        build_layered_case(&ops_case(
+            vec![
+                base_extrude.clone(),
+                BodyOp::CrossBore {
+                    id: "miss".into(),
+                    origin: Vec3 {
+                        x: 0.,
+                        y: 50.,
+                        z: 6.,
+                    },
+                    axis: Vec3 {
+                        x: 1.,
+                        y: 0.,
+                        z: 0.,
+                    },
+                    radius: 2.,
+                    depth: 5.,
+                    semantic: None,
+                },
+            ],
+            false,
+        )),
+        "does not pierce",
+        "CrossBore missing solid must fail",
+    );
+
+    assert_rejected(
+        build_layered_case(&ops_case(
+            vec![
+                base_extrude.clone(),
+                BodyOp::CrossBore {
+                    id: "edge-cross".into(),
+                    origin: Vec3 {
+                        x: 0.,
+                        y: 1.,
+                        z: 6.,
+                    },
+                    axis: Vec3 {
+                        x: 1.,
+                        y: 0.,
+                        z: 0.,
+                    },
+                    radius: 2.,
+                    depth: 5.,
+                    semantic: None,
+                },
+            ],
+            false,
+        )),
+        "crosses planar face boundary",
+        "CrossBore crossing boundary must fail",
+    );
+
+    assert_rejected(
+        build_layered_case(&ops_case(
+            vec![
+                BodyOp::Extrude {
+                    id: "cyl".into(),
+                    outer: ExactRing {
+                        start: Vec2 { x: 20., y: 0. },
+                        segments: vec![
+                            RingSegment::Arc {
+                                end: Vec2 { x: 0., y: 0. },
+                                center: Vec2 { x: 10., y: 0. },
+                                ccw: true,
+                            },
+                            RingSegment::Arc {
+                                end: Vec2 { x: 20., y: 0. },
+                                center: Vec2 { x: 10., y: 0. },
+                                ccw: true,
+                            },
+                        ],
+                    },
+                    holes: vec![],
+                    z_min: 0.,
+                    z_max: 12.,
+                    semantic: None,
+                },
+                BodyOp::CrossBore {
+                    id: "hit-round".into(),
+                    origin: Vec3 {
+                        x: 20.,
+                        y: 0.,
+                        z: 6.,
+                    },
+                    axis: Vec3 {
+                        x: -1.,
+                        y: 0.,
+                        z: 0.,
+                    },
+                    radius: 2.,
+                    depth: 5.,
+                    semantic: None,
+                },
+            ],
+            false,
+        )),
+        "intersects non-planar",
+        "CrossBore hitting round cylinder must fail",
+    );
+
+    assert_rejected(
+        build_layered_case(&ops_case(
+            vec![
+                base_extrude.clone(),
+                BodyOp::ClipPlane {
+                    id: "slope".into(),
+                    origin: Vec3 {
+                        x: 0.,
+                        y: 0.,
+                        z: 6.,
+                    },
+                    normal: Vec3 {
+                        x: 0.,
+                        y: -0.5,
+                        z: 3.0_f64.sqrt() / 2.0,
+                    },
+                    semantic: None,
+                },
+                BodyOp::CrossBore {
+                    id: "hit-tilted".into(),
+                    origin: Vec3 {
+                        x: 20.,
+                        y: 5.,
+                        z: 15.,
+                    },
+                    axis: Vec3 {
+                        x: 0.,
+                        y: 0.,
+                        z: -1.,
+                    },
+                    radius: 2.,
+                    depth: 10.,
+                    semantic: None,
+                },
+            ],
+            false,
+        )),
+        "non-orthogonal",
+        "CrossBore hitting oblique face must fail",
+    );
+
+    // Oblique ClipPlane cutting into a hollowed tray cavity creates a holed clip-cap face.
+    let angle = 15.0_f64.to_radians();
+    let hollowed = build_layered_case(&ops_case(
+        vec![
+            base_extrude,
+            BodyOp::SubtractPrism {
+                id: "cavity".into(),
+                ring: exact_rect(5., 5., 35., 25.),
+                z_min: 4.,
+                z_max: 12.,
+                semantic: None,
+            },
+            BodyOp::ClipPlane {
+                id: "deep-wedge".into(),
+                origin: Vec3 {
+                    x: 0.,
+                    y: 0.,
+                    z: 0.,
+                },
+                normal: Vec3 {
+                    x: 0.,
+                    y: angle.sin(),
+                    z: -angle.cos(),
+                },
+                semantic: None,
+            },
+        ],
+        false,
+    ))
+    .expect("deep oblique wedge cutting into cavity");
+    let (_, stl) = crate::export_stl_with_report(
+        &hollowed,
+        boardstudio_contracts::ExportMeshOptions::default(),
+    )
+    .unwrap();
+    assert!(stl.watertight_f32 && stl.manifold_f32);
+    let step = step_text(&hollowed);
+    let imported = crate::import_step(step.into_bytes()).unwrap();
+    assert_eq!(imported.solid_count(), 1);
+}

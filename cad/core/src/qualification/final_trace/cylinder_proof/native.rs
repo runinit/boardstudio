@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     ExactModel,
-    layered::brep::{Face, Ring, Support, Topology},
+    layered::brep::{EdgeCurve, Face, Ring, Support, Topology, Vector3},
     profile::{GeneratedAnalysisMesh, closed_oriented_shell_triangles},
 };
 
@@ -99,16 +99,21 @@ fn shell_bound(topology: &Topology, shell: &[Face], groups: &[Vec<[P; 3]>]) -> P
     let mut bound = n(0);
     for (face, tris) in shell.iter().zip(groups) {
         if let Support::Round {
-            center,
+            origin,
+            axis,
             lower,
             upper,
             outward,
+            ..
         } = face.support
         {
+            if axis != Vector3::unit_z() {
+                return Err("unsupported non-vertical round support");
+            }
             if lower[1] != upper[1] || lower[1] <= 0. || q(lower[0])? >= q(upper[0])? {
                 return Err("unsupported conical or invalid round support");
             }
-            let center = [q(center[0])?, q(center[1])?];
+            let center = [q(origin.x)?, q(origin.y)?];
             let radius = q(lower[1])?;
             let sense = if outward == face.forward { 1 } else { -1 };
             let (circle, radial) = cylinder(topology, face, center, radius, sense, tris)?;
@@ -199,22 +204,30 @@ fn circle_ring(
         }
         let a = point(topology.vertices[a])?;
         let b = point(topology.vertices[b])?;
-        let arc = topology.edges[edge.index]
-            .circle
-            .ok_or("missing native circular carrier")?;
+        let EdgeCurve::Circle {
+            center: arc_center,
+            normal,
+            radius: arc_radius,
+            sweep,
+            ..
+        } = topology.edges[edge.index].curve
+        else {
+            return Err("missing native circular carrier");
+        };
         let level = z.get_or_insert_with(|| a[2].clone());
-        if [q(arc.center.x)?, q(arc.center.y)?] != *center
-            || q(arc.center.z)? != *level
+        if normal != Vector3::unit_z()
+            || [q(arc_center.x)?, q(arc_center.y)?] != *center
+            || q(arc_center.z)? != *level
             || a[2] != *level
             || b[2] != *level
-            || q(arc.radius)? != *radius
-            || !arc.sweep.is_finite()
-            || arc.sweep == 0.
-            || arc.sweep.abs() > std::f64::consts::PI + 1e-10
+            || q(arc_radius)? != *radius
+            || !sweep.is_finite()
+            || sweep == 0.
+            || sweep.abs() > std::f64::consts::PI + 1e-10
         {
             return Err("unbound native circular trim");
         }
-        let mut step = if arc.sweep > 0. { 1 } else { -1 };
+        let mut step = if sweep > 0. { 1 } else { -1 };
         if edge.forward != forward {
             step = -step;
         }
@@ -312,7 +325,7 @@ fn plane(
                     let [a, b] = edge.vertices(topology);
                     if a == b
                         || b != next.vertices(topology)[0]
-                        || topology.edges[edge.index].circle.is_some()
+                        || !matches!(topology.edges[edge.index].curve, EdgeCurve::Line)
                     {
                         return Err("unsupported or disconnected native plane trim");
                     }
@@ -684,8 +697,8 @@ mod tests {
         );
         for (exterior, low, high, radius) in walls {
             let (face, native) = faces.iter().enumerate().find(|(_, face)| {
-                matches!(face.support, Support::Round { center: [10., 8.], lower, upper, outward }
-                    if lower[1] == radius && upper[1] == radius && (outward == face.forward) == exterior)
+                matches!(face.support, Support::Round { origin, lower, upper, outward, .. }
+                    if origin.x == 10. && origin.y == 8. && lower[1] == radius && upper[1] == radius && (outward == face.forward) == exterior)
             }).unwrap();
             let mut end_levels = native
                 .rings
@@ -736,10 +749,10 @@ mod tests {
                 .unwrap();
             assert_eq!(face.rings.len(), 2);
             assert!(
-                face.rings
-                    .iter()
-                    .flatten()
-                    .all(|edge| topology.edges[edge.index].circle.is_some())
+                face.rings.iter().flatten().all(|edge| matches!(
+                    topology.edges[edge.index].curve,
+                    EdgeCurve::Circle { .. }
+                ))
             );
             let mut area = 0.;
             let mut witnessed = 0.0_f64;
@@ -842,11 +855,9 @@ mod tests {
             .filter(|(_, face)| {
                 matches!(face.support, Support::Plane { origin, u, v }
                     if origin.z == 1. && u.z == 0. && v.z == 0.)
-                    && face
-                        .rings
-                        .iter()
-                        .flatten()
-                        .all(|edge| topology.edges[edge.index].circle.is_some())
+                    && face.rings.iter().flatten().all(|edge| {
+                        matches!(topology.edges[edge.index].curve, EdgeCurve::Circle { .. })
+                    })
             })
             .map(|(tag, _)| tag)
             .collect::<Vec<_>>();
@@ -924,15 +935,29 @@ mod tests {
             .find_map(|(cap, face)| {
                 face.rings
                     .iter()
-                    .position(|ring| region.topology.edges[ring[0].index].circle.is_some())
+                    .position(|ring| {
+                        matches!(
+                            region.topology.edges[ring[0].index].curve,
+                            EdgeCurve::Circle { .. }
+                        )
+                    })
                     .map(|ring| (cap, ring))
             })
             .unwrap();
         let cap_ring = &mut region.shells[0][cap].rings[ring];
         let edge = region.topology.edges[cap_ring[0].index];
-        let arc = edge.circle.unwrap();
-        let center = [q(arc.center.x).unwrap(), q(arc.center.y).unwrap()];
-        let radius = q(arc.radius).unwrap();
+        let EdgeCurve::Circle {
+            center: arc_center,
+            normal: arc_normal,
+            ref_x: arc_ref_x,
+            radius: arc_radius,
+            sweep: arc_sweep,
+        } = edge.curve
+        else {
+            panic!("expected circle curve");
+        };
+        let center = [q(arc_center.x).unwrap(), q(arc_center.y).unwrap()];
+        let radius = q(arc_radius).unwrap();
         let ring_before = circle_ring(&region.topology, cap_ring, &center, &radius, true).unwrap();
         cap_ring[0].index = region.topology.edges.len();
         region.topology.edges.push(edge);
@@ -947,10 +972,10 @@ mod tests {
         let region = &mut unmatched.regions[0];
         let cap_ring = &mut region.shells[0][cap].rings[ring];
         let [a, b] = edge.vertices;
-        let start = region.topology.vertices[a] - arc.center;
-        let sign = arc.sweep.signum();
+        let start = region.topology.vertices[a] - arc_center;
+        let sign = arc_sweep.signum();
         let midpoint =
-            arc.center + crate::layered::brep::Vector3::new(-sign * start.y, sign * start.x, 0.);
+            arc_center + crate::layered::brep::Vector3::new(-sign * start.y, sign * start.x, 0.);
         let m = region.topology.vertices.len();
         region.topology.vertices.push(midpoint);
         let first = region.topology.edges.len();
@@ -959,10 +984,13 @@ mod tests {
             .edges
             .extend([[a, m], [m, b]].map(|vertices| crate::layered::brep::Edge {
                 vertices,
-                circle: Some(crate::layered::brep::Circle {
-                    sweep: arc.sweep / 2.,
-                    ..arc
-                }),
+                curve: EdgeCurve::Circle {
+                    center: arc_center,
+                    normal: arc_normal,
+                    ref_x: arc_ref_x,
+                    radius: arc_radius,
+                    sweep: arc_sweep / 2.,
+                },
             }));
         let forward = cap_ring[0].forward;
         let mut split = [first, first + 1].map(|index| EdgeUse { index, forward });

@@ -1,7 +1,9 @@
 use super::brep::{Point3, Vector3};
 use super::{
     Feature,
-    brep::{self, Circle, Edge, EdgeUse, Face, Region, Ring as EdgeRing, Strip, Support, Topology},
+    brep::{
+        self, Edge, EdgeCurve, EdgeUse, Face, Region, Ring as EdgeRing, Strip, Support, Topology,
+    },
     contours::{self, Profile, Ring},
 };
 use cavalier_contours::polyline::*;
@@ -80,7 +82,7 @@ impl Cache {
         if let Some(&index) = self.edges.get(&k) {
             return Ok(EdgeUse { index, forward });
         }
-        let circle = if let Some(circle) = circle {
+        let curve = if let Some(circle) = circle {
             let [x, y] = circle.center;
             // Measure the signed trim on the authored carrier in the shared edge direction.
             let sweep = arc_distance(
@@ -95,17 +97,19 @@ impl Cache {
                     circle.id
                 ));
             }
-            Some(Circle {
+            EdgeCurve::Circle {
                 center: Point3::new(x, y, first.z),
+                normal: Vector3::unit_z(),
+                ref_x: Vector3::unit_x(),
                 radius: circle.radius,
                 sweep: bulge.signum() * sweep,
-            })
+            }
         } else {
-            None
+            EdgeCurve::Line
         };
         let vertices = [self.vertex(first), self.vertex(last)];
         let index = self.topology.edges.len();
-        self.topology.edges.push(Edge { vertices, circle });
+        self.topology.edges.push(Edge { vertices, curve });
         self.edges.insert(k, index);
         Ok(EdgeUse { index, forward })
     }
@@ -436,12 +440,8 @@ fn surface_key(
         let reversed = top_radius == r && !positive;
         // Keep the generator's radius in local coordinates, before translating its authored axis.
         // Measuring an arbitrary intersection endpoint would round the nominal radius differently.
-        let support = Support::Round {
-            center: [x, y],
-            lower: [a.z, r],
-            upper: [c.z, top_radius],
-            outward: positive || reversed,
-        };
+        let support =
+            Support::vertical_round([x, y], [a.z, r], [c.z, top_radius], positive || reversed);
         let slope = (top_radius - r) / (c.z - a.z);
         let intercept = r - slope * a.z;
         Ok((

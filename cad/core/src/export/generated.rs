@@ -1,5 +1,5 @@
 use super::{List, Ref, StepResult, Writer, geometry::Real, logical};
-use crate::layered::brep::{Face, Point3, Support, Topology, Vector3};
+use crate::layered::brep::{EdgeCurve, Face, Support, Topology, shell_signed_volume};
 use cgmath::InnerSpace;
 
 impl Writer {
@@ -8,7 +8,7 @@ impl Writer {
         topology: &Topology,
         faces: &[Face],
     ) -> Result<Ref, String> {
-        let volume = exact_shell_signed_volume(topology, faces)?;
+        let volume = shell_signed_volume(topology, faces)?;
         if !volume.is_finite() || volume <= 0. {
             return Err("nonpositive signed shell volume".into());
         }
@@ -51,18 +51,41 @@ impl Writer {
                 *end = vertex;
             }
             let [a, b] = edge.vertices.map(|v_index| topology.vertices[v_index]);
-            let carrier = if let Some(circle) = edge.circle {
-                self.circle(circle.center, circle.radius, circle.sweep.signum(), a)?
-            } else if planar {
-                // Planar faces already own their supports and exact trims. Direct LINE
-                // carriers keep the same geometry and allow exact source qualification.
-                self.line(a, b)?
-            } else {
-                let line = self.line(a, b)?;
-                self.entity(format_args!(
-                    "SURFACE_CURVE('', {line}, {}, .CURVE_3D.)",
-                    List(edge_supports)
-                ))
+            let carrier = match edge.curve {
+                EdgeCurve::Circle {
+                    center,
+                    normal,
+                    radius,
+                    sweep,
+                    ..
+                } => self.circle(center, sweep.signum() * normal, a - center, radius)?,
+                EdgeCurve::Ellipse {
+                    center,
+                    normal,
+                    major_axis,
+                    major_radius,
+                    minor_radius,
+                    sweep,
+                    ..
+                } => self.ellipse(
+                    center,
+                    sweep.signum() * normal,
+                    major_axis,
+                    major_radius,
+                    minor_radius,
+                )?,
+                EdgeCurve::Line if planar => {
+                    // Planar faces already own their supports and exact trims. Direct LINE
+                    // carriers keep the same geometry and allow exact source qualification.
+                    self.line(a, b)?
+                }
+                EdgeCurve::Line => {
+                    let line = self.line(a, b)?;
+                    self.entity(format_args!(
+                        "SURFACE_CURVE('', {line}, {}, .CURVE_3D.)",
+                        List(edge_supports)
+                    ))
+                }
             };
             edges[index] = Some(self.entity(format_args!(
                 "EDGE_CURVE('', {}, {}, {carrier}, .T.)",
@@ -108,21 +131,23 @@ impl Writer {
                 Ok((self.entity(format_args!("PLANE('', {placement})")), true))
             }
             Support::Round {
-                center: [x, y],
-                lower: [z0, r0],
-                upper: [z1, r1],
+                origin,
+                axis,
+                ref_x,
+                lower: [t0, r0],
+                upper: [t1, r1],
                 outward,
             } => {
-                if ![z0, z1, r0, r1].into_iter().all(f64::is_finite)
-                    || z1 <= z0
+                if ![t0, t1, r0, r1].into_iter().all(f64::is_finite)
+                    || t1 <= t0
                     || r0 <= 0.
                     || r1 <= 0.
                 {
                     return Err("invalid cylindrical or conical support dimensions");
                 }
                 if r0 == r1 {
-                    let origin = Point3::new(x, y, z1);
-                    let placement = self.placement(origin, Vector3::unit_z(), Vector3::unit_x())?;
+                    let p = origin + axis * t1;
+                    let placement = self.placement(p, axis, ref_x)?;
                     return Ok((
                         self.entity(format_args!(
                             "CYLINDRICAL_SURFACE('', {placement}, {})",
@@ -132,13 +157,13 @@ impl Writer {
                     ));
                 }
                 // A positive STEP semi-angle grows in the direction of the placement axis.
-                let (z, radius, axis) = if r1 > r0 { (z0, r0, 1.) } else { (z1, r1, -1.) };
-                let placement = self.placement(
-                    Point3::new(x, y, z),
-                    axis * Vector3::unit_z(),
-                    Vector3::unit_x(),
-                )?;
-                let angle = (r1 - r0).abs().atan2(z1 - z0);
+                let (t, radius, dir) = if r1 > r0 {
+                    (t0, r0, axis)
+                } else {
+                    (t1, r1, -axis)
+                };
+                let placement = self.placement(origin + axis * t, dir, ref_x)?;
+                let angle = (r1 - r0).abs().atan2(t1 - t0);
                 let cone = self.entity(format_args!(
                     "CONICAL_SURFACE('', {placement}, {}, {})",
                     Real(radius),
@@ -148,66 +173,6 @@ impl Writer {
             }
         }
     }
-}
-
-fn exact_shell_signed_volume(topology: &Topology, faces: &[Face]) -> StepResult<f64> {
-    let z_ref = faces
-        .iter()
-        .flat_map(|face| face.rings.iter().flatten())
-        .map(|edge| topology.vertices[edge.vertices(topology)[0]].z)
-        .reduce(f64::min)
-        .ok_or("empty exact shell")?;
-    // Divergence of (0, 0, z - z_ref) is one. Vertical faces contribute zero.
-    let mut volume = 0.;
-    for face in faces {
-        match face.support {
-            Support::Plane { origin, u, v } if u.z == 0. && v.z == 0. => {
-                for ring in &face.rings {
-                    let start = ring.first().ok_or("empty exact cap wire")?;
-                    let reference = topology.vertices[start.vertices(topology)[0]];
-                    let area2: f64 = ring
-                        .iter()
-                        .map(|edge| {
-                            let [a, b] = edge.vertices(topology).map(|i| topology.vertices[i]);
-                            let segment = topology.edges[edge.index].circle.map_or(0., |arc| {
-                                let sweep = if edge.forward { arc.sweep } else { -arc.sweep };
-                                arc.radius.powi(2) * (sweep - sweep.sin())
-                            });
-                            (a - reference).cross(b - reference).z + segment
-                        })
-                        .sum();
-                    let orientation = if face.forward { 1. } else { -1. };
-                    volume += (origin.z - z_ref) * area2 * orientation / 2.;
-                }
-            }
-            Support::Round {
-                outward,
-                lower,
-                upper,
-                ..
-            } if lower[1] != upper[1] => {
-                for strip in &face.strips {
-                    let low = topology.edges[strip.lower.index]
-                        .circle
-                        .ok_or("missing lower cone trim")?;
-                    let high = topology.edges[strip.upper.index]
-                        .circle
-                        .ok_or("missing upper cone trim")?;
-                    let z0 = low.center.z - z_ref;
-                    let z1 = high.center.z - z_ref;
-                    let r0 = low.radius;
-                    let r1 = high.radius;
-                    // Simpson's rule is exact for (z - z_ref) times the linearly
-                    // varying radius. The remaining factors are dr and angular span.
-                    let integral = (z0 * r0 + (z0 + z1) * (r0 + r1) + z1 * r1) / 6.;
-                    let orientation = if face.forward == outward { 1. } else { -1. };
-                    volume += orientation * (r0 - r1) * low.sweep.abs() * integral;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(volume)
 }
 
 // Cap assembly puts the exterior first. Wall assembly discovers rings by
@@ -228,17 +193,28 @@ fn outer_bound(topology: &Topology, face: &Face) -> Option<usize> {
                     (a - first).cross(b - first).dot(u.cross(v))
                 })
                 .sum(),
-            Support::Round { outward, .. } => {
+            Support::Round {
+                origin,
+                axis,
+                outward,
+                ..
+            } => {
+                let first_t = (first - origin).dot(axis);
                 let (turn, area) = ring.iter().fold((0., 0.), |(turn, area), edge| {
-                    let sweep = topology.edges[edge.index].circle.map_or(0., |circle| {
-                        if edge.forward {
-                            circle.sweep
-                        } else {
-                            -circle.sweep
+                    let sweep = match topology.edges[edge.index].curve {
+                        EdgeCurve::Circle { normal, sweep, .. } => {
+                            let s = if edge.forward { sweep } else { -sweep };
+                            if normal.dot(axis) >= 0. { s } else { -s }
                         }
-                    });
-                    let z = topology.vertices[edge.vertices(topology)[0]].z - first.z;
-                    (turn + sweep, area - z * sweep)
+                        EdgeCurve::Ellipse { normal, sweep, .. } => {
+                            let s = if edge.forward { sweep } else { -sweep };
+                            if normal.dot(axis) >= 0. { s } else { -s }
+                        }
+                        EdgeCurve::Line => 0.,
+                    };
+                    let t = (topology.vertices[edge.vertices(topology)[0]] - origin).dot(axis)
+                        - first_t;
+                    (turn + sweep, area - t * sweep)
                 });
                 // A full periodic wall has two wrapping trims and no outer loop.
                 if turn.abs() > std::f64::consts::PI {
@@ -264,7 +240,7 @@ mod tests {
         let mut model = crate::build_case(&input).unwrap();
         let (topology, faces) = model.shells().next().unwrap();
         let expected = 1280. - 112. * std::f64::consts::PI / 3.;
-        assert!((exact_shell_signed_volume(topology, faces).unwrap() - expected).abs() < 1e-10);
+        assert!((shell_signed_volume(topology, faces).unwrap() - expected).abs() < 1e-10);
         for face in &mut model.regions[0].shells[0] {
             face.forward = !face.forward;
         }

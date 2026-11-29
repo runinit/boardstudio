@@ -5,6 +5,7 @@ use boardstudio_contracts::{
     PreparedCaseIR, RingSegment, Vec2,
 };
 pub(crate) mod brep;
+mod brep3d;
 mod contours;
 mod pcb;
 pub(crate) mod tessellation;
@@ -870,8 +871,8 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         );
     }
     let mut seen_ids = std::collections::BTreeSet::new();
-    for op in ops {
-        let id = match op {
+    fn op_id(op: &BodyOp) -> &str {
+        match op {
             BodyOp::Extrude { id, .. }
             | BodyOp::UnionPrism { id, .. }
             | BodyOp::SubtractPrism { id, .. }
@@ -881,7 +882,11 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             | BodyOp::StepRabbet { id, .. }
             | BodyOp::ClipPlane { id, .. }
             | BodyOp::CrossBore { id, .. } => id.as_str(),
-        };
+        }
+    }
+    let is_3d_op = |op: &BodyOp| matches!(op, BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. });
+    for op in ops {
+        let id = op_id(op);
         if id.is_empty() {
             return Err("Op id must not be empty".into());
         }
@@ -889,14 +894,29 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             return Err(format!("Duplicate op id '{id}'"));
         }
     }
-    let mut features = Vec::with_capacity(ops.len());
-    let mut prepared_ops = Vec::with_capacity(ops.len());
-    let mut spans = Vec::with_capacity(ops.len());
+    let split = ops.iter().position(is_3d_op).unwrap_or(ops.len());
+    if split == 0 {
+        return Err(format!(
+            "Op '{}' requires a base solid before 3D B-rep operations",
+            op_id(&ops[0])
+        ));
+    }
+    if let Some(after) = ops[split..].iter().find(|op| !is_3d_op(op)) {
+        return Err(format!(
+            "2.5D op '{}' cannot follow 3D B-rep operations",
+            op_id(after)
+        ));
+    }
+    let (layered_ops, trailing_3d_ops) = ops.split_at(split);
+
+    let mut features = Vec::with_capacity(layered_ops.len());
+    let mut prepared_ops = Vec::with_capacity(layered_ops.len());
+    let mut spans = Vec::with_capacity(layered_ops.len());
     let mut frame_rings = Vec::new();
     let mut extrude_outer_rings = Vec::new();
     let mut constrained_unions = Vec::new();
 
-    for op in ops {
+    for op in layered_ops {
         match op {
             BodyOp::Extrude {
                 id,
@@ -1131,14 +1151,9 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 });
                 spans.push([*z_min, *z_max]);
             }
-            BodyOp::ClipPlane { id, .. } => {
+            BodyOp::ClipPlane { id, .. } | BodyOp::CrossBore { id, .. } => {
                 return Err(format!(
-                    "BodyOp::ClipPlane '{id}' requires Wave 6A 3D B-rep trimming"
-                ));
-            }
-            BodyOp::CrossBore { id, .. } => {
-                return Err(format!(
-                    "BodyOp::CrossBore '{id}' requires Wave 6A 3D B-rep cross-bore subtraction"
+                    "3D op '{id}' cannot appear inside 2.5D layered ops"
                 ));
             }
         }
@@ -1217,7 +1232,7 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         });
     }
 
-    let built = topology::assemble(&bands, &features, &frame)?;
+    let mut built = topology::assemble(&bands, &features, &frame)?;
     if built.shells.is_empty() {
         return Err("Layered case has no material".into());
     }
@@ -1226,6 +1241,18 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             "Ops produce {} disconnected shells while allow_multi_shell is false",
             built.shells.len()
         ));
+    }
+    for op in trailing_3d_ops {
+        built = brep3d::apply_op(built, op)?;
+        if built.shells.is_empty() {
+            return Err("Layered case has no material".into());
+        }
+        if !input.body.allow_multi_shell && built.shells.len() != 1 {
+            return Err(format!(
+                "Ops produce {} disconnected shells while allow_multi_shell is false",
+                built.shells.len()
+            ));
+        }
     }
     Ok(ExactModel::from_region(built))
 }

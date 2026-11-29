@@ -49,16 +49,39 @@ impl Writer {
     pub(super) fn circle(
         &mut self,
         center: Point3,
+        normal: Vector3,
+        reference: Vector3,
         radius: f64,
-        axis_z: f64,
-        start: Point3,
     ) -> StepResult<Ref> {
         if !radius.is_finite() || radius <= 0. {
             return Err("non-finite or nonpositive circle radius");
         }
         // EDGE_CURVE vertices trim the positive parameter direction of the circle.
-        let placement = self.placement(center, axis_z * Vector3::unit_z(), start - center)?;
+        let placement = self.placement(center, normal, reference)?;
         Ok(self.entity(format_args!("CIRCLE('', {placement}, {})", Real(radius))))
+    }
+
+    pub(super) fn ellipse(
+        &mut self,
+        center: Point3,
+        normal: Vector3,
+        major_axis: Vector3,
+        major_radius: f64,
+        minor_radius: f64,
+    ) -> StepResult<Ref> {
+        if !major_radius.is_finite()
+            || major_radius <= 0.
+            || !minor_radius.is_finite()
+            || minor_radius <= 0.
+        {
+            return Err("non-finite or nonpositive ellipse radius");
+        }
+        let placement = self.placement(center, normal, major_axis)?;
+        Ok(self.entity(format_args!(
+            "ELLIPSE('', {placement}, {}, {})",
+            Real(major_radius),
+            Real(minor_radius)
+        )))
     }
 
     pub(super) fn line(&mut self, start: Point3, end: Point3) -> StepResult<Ref> {

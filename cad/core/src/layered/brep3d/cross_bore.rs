@@ -1,0 +1,631 @@
+//! Exact planar-wall cylindrical cross-bore subtraction (`BodyOp::CrossBore`).
+
+use super::{
+    B_REP_EPS, eval_edge_use_point, orthonormal_frame, plane_basis, point_in_poly_2d, project_2d,
+    sample_ring_2d, wrap_angle,
+};
+use crate::layered::brep::{
+    self, Edge, EdgeCurve, EdgeUse, Face, Point3, Region, Strip, Support, Topology, Vector3,
+};
+use cgmath::InnerSpace;
+use std::f64::consts::PI;
+
+pub(super) fn cross_bore_region(
+    region: Region,
+    id: &str,
+    origin: Point3,
+    axis: Vector3,
+    radius: f64,
+    depth: f64,
+) -> Result<Region, String> {
+    if !radius.is_finite() || radius <= 1e-6 {
+        return Err(format!("CrossBore '{id}' radius must be > 1e-6 mm"));
+    }
+    if !depth.is_finite() || depth <= 1e-6 {
+        return Err(format!("CrossBore '{id}' depth must be > 1e-6 mm"));
+    }
+    let axis_len = axis.magnitude();
+    if !axis_len.is_finite() || axis_len <= 1e-12 {
+        return Err(format!("CrossBore '{id}' has zero or non-finite axis"));
+    }
+    let unit_axis = axis / axis_len;
+    let (u_bore, v_bore) = orthonormal_frame(unit_axis);
+
+    let mut topology = region.topology;
+    let mut all_faces = Vec::new();
+    let mut pierced_any_shell = false;
+
+    for shell in region.shells {
+        if let Some(modified) = cross_bore_shell(
+            &mut topology,
+            shell,
+            id,
+            origin,
+            unit_axis,
+            u_bore,
+            v_bore,
+            radius,
+            depth,
+        )? {
+            pierced_any_shell = true;
+            all_faces.extend(modified);
+        }
+    }
+
+    if !pierced_any_shell {
+        return Err(format!(
+            "CrossBore '{id}' does not pierce any orthogonal planar wall"
+        ));
+    }
+
+    Region::new(topology, all_faces)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cross_bore_shell(
+    topology: &mut Topology,
+    mut faces: Vec<Face>,
+    id: &str,
+    origin: Point3,
+    unit_axis: Vector3,
+    u_bore: Vector3,
+    v_bore: Vector3,
+    radius: f64,
+    depth: f64,
+) -> Result<Option<Vec<Face>>, String> {
+    let eps = 1e-6_f64;
+
+    // 1. Reject if the bore cylinder intersects any non-planar Support::Round face.
+    for face in &faces {
+        if let Support::Round {
+            origin: c_orig,
+            axis: c_axis,
+            ref_x,
+            lower: [t0, r0],
+            upper: [t1, r1],
+            ..
+        } = face.support
+            && bore_hits_round_face(
+                face,
+                topology,
+                c_orig,
+                c_axis,
+                ref_x,
+                t0,
+                t1,
+                r0.max(r1),
+                origin,
+                unit_axis,
+                radius,
+                depth,
+                eps,
+            )
+        {
+            return Err(format!(
+                "CrossBore '{id}' intersects non-planar cylindrical or conical face"
+            ));
+        }
+    }
+
+    // 2. Inspect all planar faces for orthogonal piercings, tilted hits, or boundary crossings.
+    #[derive(Clone, Copy)]
+    struct Hit {
+        t: f64,
+        is_entry: bool,
+        face_idx: usize,
+    }
+    let mut hits: Vec<Hit> = Vec::new();
+
+    for (face_idx, face) in faces.iter().enumerate() {
+        let Support::Plane {
+            origin: f_origin,
+            u,
+            v,
+        } = face.support
+        else {
+            continue;
+        };
+        let (u_hat, v_hat, n_sup) = plane_basis(u, v)?;
+        let f_normal = if face.forward { n_sup } else { -n_sup };
+        let denom = f_normal.dot(unit_axis);
+
+        if denom.abs() <= 1e-9 {
+            // Bore axis parallel to planar face: reject if the cylinder grazes/crosses the face.
+            let plane_dist = (origin - f_origin).dot(f_normal).abs();
+            if plane_dist <= radius + eps {
+                let polys: Vec<_> = face
+                    .rings
+                    .iter()
+                    .map(|r| sample_ring_2d(r, topology, f_origin, u_hat, v_hat))
+                    .collect();
+                for s in [0.0, 0.5 * depth, depth] {
+                    let p2 = project_2d(origin + unit_axis * s, f_origin, u_hat, v_hat);
+                    let inside = parity_inside(p2, &polys);
+                    let d_edge = min_dist_to_face_2d(p2, face, topology, f_origin, u_hat, v_hat);
+                    if inside || d_edge <= radius + eps {
+                        return Err(format!(
+                            "CrossBore '{id}' grazes or crosses parallel planar face"
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
+
+        let t_hit = (f_origin - origin).dot(f_normal) / denom;
+        if t_hit < -eps || t_hit > depth + eps {
+            continue;
+        }
+        let hit_pt = origin + unit_axis * t_hit;
+        let hit_2d = project_2d(hit_pt, f_origin, u_hat, v_hat);
+        let polys: Vec<_> = face
+            .rings
+            .iter()
+            .map(|r| sample_ring_2d(r, topology, f_origin, u_hat, v_hat))
+            .collect();
+        let inside = parity_inside(hit_2d, &polys);
+        let min_d = min_dist_to_face_2d(hit_2d, face, topology, f_origin, u_hat, v_hat);
+
+        if denom.abs() <= 0.999 {
+            if inside || min_d <= radius + eps {
+                return Err(format!(
+                    "CrossBore '{id}' intersects non-orthogonal planar face"
+                ));
+            }
+            continue;
+        }
+
+        // Nearly perpendicular planar wall (`|dot| > 0.999`).
+        let tilt_radial_err = radius * (1.0 - denom * denom).max(0.0).sqrt() / denom.abs();
+        if (inside || min_d <= radius + eps) && tilt_radial_err > 1e-6 {
+            return Err(format!(
+                "CrossBore '{id}' planar wall is not sufficiently orthogonal to bore axis"
+            ));
+        }
+
+        if inside && min_d > radius + eps {
+            hits.push(Hit {
+                t: t_hit,
+                is_entry: denom < 0.,
+                face_idx,
+            });
+        } else if inside || min_d <= radius + eps {
+            return Err(format!(
+                "CrossBore '{id}' crosses planar face boundary or hole"
+            ));
+        }
+    }
+
+    if hits.is_empty() {
+        return Ok(None);
+    }
+
+    hits.sort_by(|a, b| a.t.total_cmp(&b.t));
+    if !hits[0].is_entry {
+        return Err(format!(
+            "CrossBore '{id}' origin starts inside solid without an entry planar face"
+        ));
+    }
+
+    // Group into (entry, optional exit) pairs.
+    struct BoreSegment {
+        entry_idx: usize,
+        t_entry: f64,
+        exit: Option<(usize, f64)>,
+    }
+    let mut segments: Vec<BoreSegment> = Vec::new();
+    let mut i = 0;
+    while i < hits.len() {
+        let entry = hits[i];
+        if !entry.is_entry {
+            return Err(format!(
+                "CrossBore '{id}' encountered unexpected exit face without matching entry"
+            ));
+        }
+        if i + 1 < hits.len() {
+            let next = hits[i + 1];
+            if next.is_entry {
+                return Err(format!(
+                    "CrossBore '{id}' encountered consecutive entry faces without exit"
+                ));
+            }
+            segments.push(BoreSegment {
+                entry_idx: entry.face_idx,
+                t_entry: entry.t,
+                exit: Some((next.face_idx, next.t)),
+            });
+            i += 2;
+        } else {
+            segments.push(BoreSegment {
+                entry_idx: entry.face_idx,
+                t_entry: entry.t,
+                exit: None,
+            });
+            i += 1;
+        }
+    }
+
+    // 3. Apply each bore segment to the shell topology.
+    for BoreSegment {
+        entry_idx,
+        t_entry,
+        exit: exit_opt,
+    } in segments
+    {
+        let t_end = exit_opt.map_or(depth, |(_, t_exit)| t_exit);
+        if t_end <= t_entry + eps {
+            return Err(format!("CrossBore '{id}' has non-positive bore depth"));
+        }
+
+        let p0 = origin + unit_axis * t_entry;
+        let p1 = origin + unit_axis * t_end;
+
+        let v0_pos = push_vertex(topology, p0 + u_bore * radius);
+        let v0_neg = push_vertex(topology, p0 - u_bore * radius);
+        let v1_pos = push_vertex(topology, p1 + u_bore * radius);
+        let v1_neg = push_vertex(topology, p1 - u_bore * radius);
+
+        let e0_a = push_circle_edge(topology, [v0_pos, v0_neg], p0, unit_axis, u_bore, radius);
+        let e0_b = push_circle_edge(topology, [v0_neg, v0_pos], p0, unit_axis, -u_bore, radius);
+        let e1_a = push_circle_edge(topology, [v1_pos, v1_neg], p1, unit_axis, u_bore, radius);
+        let e1_b = push_circle_edge(topology, [v1_neg, v1_pos], p1, unit_axis, -u_bore, radius);
+
+        // Entry planar face hole: effective edges wind CCW around +unit_axis (CW around -unit_axis).
+        {
+            let entry_face = &mut faces[entry_idx];
+            entry_face.strips.clear();
+            let mut hole = vec![
+                EdgeUse {
+                    index: e0_a,
+                    forward: true,
+                },
+                EdgeUse {
+                    index: e0_b,
+                    forward: true,
+                },
+            ];
+            if !entry_face.forward {
+                brep::reverse(&mut hole);
+            }
+            entry_face.rings.push(hole);
+        }
+
+        // Exit planar face hole OR blind circular planar end-cap face: effective edges wind CW around +unit_axis.
+        let mut end_cw = vec![
+            EdgeUse {
+                index: e1_b,
+                forward: false,
+            },
+            EdgeUse {
+                index: e1_a,
+                forward: false,
+            },
+        ];
+        if let Some((exit_idx, _)) = exit_opt {
+            let exit_face = &mut faces[exit_idx];
+            exit_face.strips.clear();
+            if !exit_face.forward {
+                brep::reverse(&mut end_cw);
+            }
+            exit_face.rings.push(end_cw);
+        } else {
+            // Blind bore end cap at p1 with outward normal = -unit_axis.
+            faces.push(Face {
+                rings: vec![end_cw],
+                support: Support::Plane {
+                    origin: p1,
+                    u: u_bore,
+                    v: -v_bore,
+                },
+                forward: true,
+                strips: Vec::new(),
+            });
+        }
+
+        // Inward cylindrical wall face (`outward: false`, `forward: true`).
+        faces.push(Face {
+            rings: vec![
+                vec![
+                    EdgeUse {
+                        index: e0_b,
+                        forward: false,
+                    },
+                    EdgeUse {
+                        index: e0_a,
+                        forward: false,
+                    },
+                ],
+                vec![
+                    EdgeUse {
+                        index: e1_a,
+                        forward: true,
+                    },
+                    EdgeUse {
+                        index: e1_b,
+                        forward: true,
+                    },
+                ],
+            ],
+            support: Support::Round {
+                origin,
+                axis: unit_axis,
+                ref_x: u_bore,
+                lower: [t_entry, radius],
+                upper: [t_end, radius],
+                outward: false,
+            },
+            forward: true,
+            strips: vec![
+                Strip {
+                    lower: EdgeUse {
+                        index: e0_a,
+                        forward: false,
+                    },
+                    upper: EdgeUse {
+                        index: e1_a,
+                        forward: false,
+                    },
+                },
+                Strip {
+                    lower: EdgeUse {
+                        index: e0_b,
+                        forward: false,
+                    },
+                    upper: EdgeUse {
+                        index: e1_b,
+                        forward: false,
+                    },
+                },
+            ],
+        });
+    }
+
+    Ok(Some(faces))
+}
+
+fn push_vertex(topology: &mut Topology, p: Point3) -> usize {
+    let idx = topology.vertices.len();
+    topology.vertices.push(p);
+    idx
+}
+
+fn push_circle_edge(
+    topology: &mut Topology,
+    vertices: [usize; 2],
+    center: Point3,
+    normal: Vector3,
+    ref_x: Vector3,
+    radius: f64,
+) -> usize {
+    let idx = topology.edges.len();
+    topology.edges.push(Edge {
+        vertices,
+        curve: EdgeCurve::Circle {
+            center,
+            normal,
+            ref_x,
+            radius,
+            sweep: PI,
+        },
+    });
+    idx
+}
+
+fn parity_inside(p: [f64; 2], polys: &[Vec<[f64; 2]>]) -> bool {
+    let mut inside = false;
+    for poly in polys {
+        if point_in_poly_2d(p, poly) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn min_dist_to_face_2d(
+    q: [f64; 2],
+    face: &Face,
+    topology: &Topology,
+    origin: Point3,
+    u_hat: Vector3,
+    v_hat: Vector3,
+) -> f64 {
+    let mut best = f64::INFINITY;
+    for ring in &face.rings {
+        for &eu in ring {
+            let d = match topology.edges[eu.index].curve {
+                EdgeCurve::Line => {
+                    let [a, b] = eu
+                        .vertices(topology)
+                        .map(|vi| project_2d(topology.vertices[vi], origin, u_hat, v_hat));
+                    segment_dist_2d(q, a, b)
+                }
+                EdgeCurve::Circle { .. } | EdgeCurve::Ellipse { .. } => {
+                    const STEPS: usize = 64;
+                    let mut min_u = 0.0_f64;
+                    let mut min_d = f64::INFINITY;
+                    for step in 0..=STEPS {
+                        let u = step as f64 / STEPS as f64;
+                        let p =
+                            project_2d(eval_edge_use_point(eu, topology, u), origin, u_hat, v_hat);
+                        let d = (p[0] - q[0]).hypot(p[1] - q[1]);
+                        if d < min_d {
+                            min_d = d;
+                            min_u = u;
+                        }
+                    }
+                    // Ternary refinement around closest sample.
+                    let half = 1.0 / STEPS as f64;
+                    let mut lo = (min_u - half).max(0.0);
+                    let mut hi = (min_u + half).min(1.0);
+                    for _ in 0..24 {
+                        let u1 = lo + (hi - lo) / 3.0;
+                        let u2 = hi - (hi - lo) / 3.0;
+                        let p1 =
+                            project_2d(eval_edge_use_point(eu, topology, u1), origin, u_hat, v_hat);
+                        let p2 =
+                            project_2d(eval_edge_use_point(eu, topology, u2), origin, u_hat, v_hat);
+                        let d1 = (p1[0] - q[0]).hypot(p1[1] - q[1]);
+                        let d2 = (p2[0] - q[0]).hypot(p2[1] - q[1]);
+                        min_d = min_d.min(d1).min(d2);
+                        if d1 <= d2 {
+                            hi = u2;
+                        } else {
+                            lo = u1;
+                        }
+                    }
+                    min_d
+                }
+            };
+            best = best.min(d);
+        }
+    }
+    best
+}
+
+fn segment_dist_2d(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len2 = dx * dx + dy * dy;
+    if len2 == 0. {
+        return (q[0] - a[0]).hypot(q[1] - a[1]);
+    }
+    let t = (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+    let px = a[0] + t * dx;
+    let py = a[1] + t * dy;
+    (q[0] - px).hypot(q[1] - py)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bore_hits_round_face(
+    face: &Face,
+    topology: &Topology,
+    c_orig: Point3,
+    c_axis: Vector3,
+    ref_x: Vector3,
+    t0: f64,
+    t1: f64,
+    r_max: f64,
+    bore_orig: Point3,
+    bore_axis: Vector3,
+    bore_radius: f64,
+    depth: f64,
+    eps: f64,
+) -> bool {
+    // Quick segment-to-segment distance check between bore axis and cylinder axis.
+    let d_axes = segment_segment_dist(
+        bore_orig,
+        bore_orig + bore_axis * depth,
+        c_orig + c_axis * t0,
+        c_orig + c_axis * t1,
+    );
+    if d_axes > bore_radius + r_max + eps {
+        return false;
+    }
+
+    // Check distance from bore axis segment to every boundary edge of the round face
+    // and check if the closest point on the round surface lies inside the face's angular span.
+    let ref_y = c_axis.cross(ref_x);
+    let mut face_angles = Vec::new();
+    for ring in &face.rings {
+        for &eu in ring {
+            let [a, b] = eu.vertices(topology).map(|vi| topology.vertices[vi]);
+            if segment_segment_dist(bore_orig, bore_orig + bore_axis * depth, a, b)
+                <= bore_radius + eps
+            {
+                return true;
+            }
+            for p in [a, b, eval_edge_use_point(eu, topology, 0.5)] {
+                let ct = (p - c_orig).dot(c_axis);
+                let radial = p - (c_orig + c_axis * ct);
+                face_angles.push(radial.dot(ref_y).atan2(radial.dot(ref_x)));
+            }
+        }
+    }
+
+    // Sample bore axis against the cylindrical wall interior.
+    const SAMPLES: usize = 16;
+    for k in 0..=SAMPLES {
+        let bt = depth * (k as f64 / SAMPLES as f64);
+        let bp = bore_orig + bore_axis * bt;
+        let ct = (bp - c_orig).dot(c_axis);
+        if ct < t0 - bore_radius - eps || ct > t1 + bore_radius + eps {
+            continue;
+        }
+        let radial_vec = bp - (c_orig + c_axis * ct);
+        let radial_dist = radial_vec.magnitude();
+        if (radial_dist - r_max).abs() <= bore_radius + eps {
+            // Check if this angle could lie on the face (for full rings or near any boundary angle).
+            if face.rings.len() == 2 {
+                return true;
+            }
+            if radial_dist > B_REP_EPS {
+                let theta = radial_vec.dot(ref_y).atan2(radial_vec.dot(ref_x));
+                let span_margin = (bore_radius / r_max.max(1e-6)).atan() + 0.1;
+                if face_angles
+                    .iter()
+                    .any(|&fa| wrap_angle(theta - fa).abs() <= span_margin)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn segment_segment_dist(a0: Point3, a1: Point3, b0: Point3, b1: Point3) -> f64 {
+    let u = a1 - a0;
+    let v = b1 - b0;
+    let w = a0 - b0;
+    let a = u.dot(u);
+    let b = u.dot(v);
+    let c = v.dot(v);
+    let d = u.dot(w);
+    let e = v.dot(w);
+    let denom = a * c - b * b;
+
+    let (mut s_n, mut s_d, mut t_n, t_d) = if denom < 1e-12 {
+        (0.0, 1.0, e, c)
+    } else {
+        let mut s_n = b * e - c * d;
+        let mut t_n = a * e - b * d;
+        let mut t_d = denom;
+        if s_n < 0.0 {
+            s_n = 0.0;
+            t_n = e;
+            t_d = c;
+        } else if s_n > denom {
+            s_n = denom;
+            t_n = e + b;
+            t_d = c;
+        }
+        (s_n, denom, t_n, t_d)
+    };
+
+    if t_n < 0.0 {
+        t_n = 0.0;
+        if -d < 0.0 {
+            s_n = 0.0;
+        } else if -d > a {
+            s_n = s_d;
+        } else {
+            s_n = -d;
+            s_d = a;
+        }
+    } else if t_n > t_d {
+        t_n = t_d;
+        if (-d + b) < 0.0 {
+            s_n = 0.0;
+        } else if (-d + b) > a {
+            s_n = s_d;
+        } else {
+            s_n = -d + b;
+            s_d = a;
+        }
+    }
+
+    let sc = if s_n.abs() < 1e-12 { 0.0 } else { s_n / s_d };
+    let tc = if t_n.abs() < 1e-12 { 0.0 } else { t_n / t_d };
+    let dp = w + u * sc - v * tc;
+    dp.magnitude()
+}
