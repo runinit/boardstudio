@@ -20,7 +20,6 @@ mod keepouts;
 mod part_geometry;
 mod placement;
 mod ports;
-pub use dfm::dfm_dimension_fix;
 pub use ports::auto_port_candidates;
 mod stack;
 

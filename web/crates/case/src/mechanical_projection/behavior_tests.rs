@@ -216,7 +216,16 @@ fn process_targets_derive_arbitrary_descriptor_parts() {
         .iter()
         .map(|target| target.part_id.as_str())
         .collect();
-    assert_eq!(ids, ["plate", "plate-foam", "weight-1", "side-left"]);
+    assert_eq!(
+        ids,
+        [
+            "plate",
+            "plate-foam",
+            "weight-1",
+            "side-left",
+            "bottom-foam"
+        ]
+    );
 
     let target = |id: &str| targets.iter().find(|target| target.part_id == id).unwrap();
     let foam_target = target("plate-foam");
@@ -319,4 +328,128 @@ fn layer_labels_prettify_ids_and_name_the_internal_gasket_top() {
     assert_eq!(mechanical_layer_label("top-case", false), "Top case");
     assert_eq!(mechanical_layer_label("pcb", false), "PCB");
     assert_eq!(mechanical_layer_label("plate-foam", false), "Plate foam");
+}
+
+#[test]
+fn review_regressions_walled_tray_integrated_frame_live_values_and_disabled_foams() {
+    use boardstudio_core_mechanical::mechanical::change::MechanicalDimension as D;
+    use boardstudio_model::model::MechanicalStackLayer;
+
+    // H1: live_dimension_value reads newer configuration values even when a previous
+    // descriptor still carries the older resolved value.
+    let mut cfg = configuration();
+    cfg.wall_thickness = 3.5;
+    cfg.bottom_thickness = 4.2;
+    assert_eq!(live_dimension_value(&cfg, D::WallThickness, 2.0), 3.5);
+    assert_eq!(live_dimension_value(&cfg, D::BottomThickness, 2.0), 4.2);
+
+    // H2 & M1: a walled tray's BottomCase has z_max > 0 (wall reaches plate_to_pcb),
+    // yet must sort below PCB by slab elevation; gasket pads and spacers are omitted.
+    let descriptors = vec![
+        descriptor("plate", "Plate", BodyRole::Plate, 3.5, 5.0, 1.5),
+        descriptor("plate-foam", "Plate foam", BodyRole::Foam, 0.0, 3.0, 3.0),
+        descriptor(
+            "bottom",
+            "Bottom case",
+            BodyRole::BottomCase,
+            -5.6,
+            3.5,
+            2.0,
+        ),
+        descriptor(
+            "gasket-pad-1",
+            "Gasket",
+            BodyRole::GasketElement,
+            2.0,
+            3.5,
+            1.5,
+        ),
+        descriptor("spacer:m1", "Spacer", BodyRole::Spacer, -3.6, 0.0, 3.6),
+    ];
+    let stack = vec![
+        MechanicalStackLayer {
+            id: "plate".into(),
+            z: 3.5,
+            thickness: 1.5,
+        },
+        MechanicalStackLayer {
+            id: "plate-foam".into(),
+            z: 0.0,
+            thickness: 3.0,
+        },
+        MechanicalStackLayer {
+            id: "pcb".into(),
+            z: -1.6,
+            thickness: 1.6,
+        },
+        MechanicalStackLayer {
+            id: "battery".into(),
+            z: -3.6,
+            thickness: 2.0,
+        },
+        MechanicalStackLayer {
+            id: "bottom".into(),
+            z: -5.6,
+            thickness: 2.0,
+        },
+    ];
+    let preview = stackup_preview_rows_with_stack(&descriptors, &stack, 1.6);
+    let ids: Vec<&str> = preview.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["plate", "plate-foam", "pcb", "battery", "bottom"]);
+
+    // H3: integrated plate frame Lid has descriptor.z_min at case floor (-3.6) while
+    // stack slab stays at plate_to_pcb (3.5) — plate must remain above PCB.
+    let integrated_descriptors = vec![
+        descriptor("plate", "Plate", BodyRole::Plate, -3.6, 5.0, 1.5),
+        descriptor(
+            "bottom",
+            "Bottom case",
+            BodyRole::BottomCase,
+            -5.6,
+            -3.6,
+            2.0,
+        ),
+    ];
+    let integrated_stack = vec![
+        MechanicalStackLayer {
+            id: "plate".into(),
+            z: 3.5,
+            thickness: 1.5,
+        },
+        MechanicalStackLayer {
+            id: "pcb".into(),
+            z: -1.6,
+            thickness: 1.6,
+        },
+        MechanicalStackLayer {
+            id: "bottom".into(),
+            z: -5.6,
+            thickness: 2.0,
+        },
+    ];
+    let integrated_assembly = assembly_with(
+        serde_json::to_value(&integrated_stack).unwrap(),
+        integrated_descriptors.clone(),
+    );
+    let layers = visible_mechanical_layers(&integrated_assembly);
+    let layer_ids: Vec<&str> = layers.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(layer_ids, ["plate", "pcb", "bottom"]);
+    assert!((layers[0].z - 3.5).abs() < 1e-6);
+
+    let integrated_preview =
+        stackup_preview_rows_with_stack(&integrated_descriptors, &integrated_stack, 1.6);
+    let preview_ids: Vec<&str> = integrated_preview
+        .iter()
+        .map(|row| row.id.as_str())
+        .collect();
+    assert_eq!(preview_ids, ["plate", "pcb", "bottom"]);
+
+    // M2: disabled (0 mm) foams remain configurable process targets even when Core omits
+    // zero-thickness foam bodies from part_descriptors.
+    let mut no_foam_cfg = configuration();
+    no_foam_cfg.plate_foam_thickness = 0.0;
+    no_foam_cfg.bottom_foam_thickness = 0.0;
+    let targets = process_targets(&no_foam_cfg, Some(&integrated_assembly));
+    assert!(targets.iter().any(|t| t.part_id == "plate-foam"));
+    assert!(targets.iter().any(|t| t.part_id == "bottom-foam"));
 }

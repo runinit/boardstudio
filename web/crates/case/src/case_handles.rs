@@ -96,7 +96,17 @@ fn mount_handle_z(assembly: &MechanicalAssembly, role: BodyRole, fallback_body_i
         .part_descriptors
         .iter()
         .find(|descriptor| descriptor.role == role)
-        .map(|descriptor| descriptor.z_min + 0.8)
+        .map(|descriptor| {
+            // Prefer the canonical stack slab elevation when present so an integrated
+            // plate frame (whose Lid body starts at the case floor) keeps its handles
+            // at the plate slab elevation.
+            assembly
+                .stack
+                .iter()
+                .find(|layer| layer.id == descriptor.id)
+                .map_or(descriptor.z_min, |layer| layer.z)
+                + 0.8
+        })
         .or_else(|| {
             assembly
                 .stack
@@ -455,5 +465,15 @@ mod tests {
             mount_role(&config, Collection::Suspension),
             BodyRole::BottomCase
         );
+
+        // H3: integrated plate frame Lid has descriptor.z_min at case floor (-3.6) while
+        // the canonical stack keeps the plate slab at plate_to_pcb (3.5).
+        assembly.part_descriptors = vec![descriptor("plate", BodyRole::Plate, -3.6, 5.0)];
+        assembly.stack = vec![boardstudio_model::model::MechanicalStackLayer {
+            id: "plate".into(),
+            z: 3.5,
+            thickness: 1.5,
+        }];
+        assert!((mount_handle_z(&assembly, BodyRole::Plate, "plate") - 4.3).abs() < 1e-6);
     }
 }

@@ -1,5 +1,7 @@
 //! Resolved stack, per-layer measurements and gasket support measurements.
-use crate::mechanical_projection::{MechanicalLayerRow, body_role_slug, stackup_preview_rows};
+use crate::mechanical_projection::{
+    MechanicalLayerRow, body_role_slug, live_dimension_value, stackup_preview_rows_with_stack,
+};
 use crate::mechanical_settings::{
     Fields, MechanicalDimension, MechanicalGasketSupportRow, MechanicalSettingsPatch, Sender,
     dimension, finding_list,
@@ -25,7 +27,11 @@ pub(crate) fn StackupPreview(
         .as_deref()
         .filter(|assembly| !assembly.part_descriptors.is_empty())
     {
-        let rows = stackup_preview_rows(&resolved.part_descriptors, configuration.pcb_thickness);
+        let rows = stackup_preview_rows_with_stack(
+            &resolved.part_descriptors,
+            &resolved.stack,
+            configuration.pcb_thickness,
+        );
         let height = 12 + rows.len() * 24;
         return rsx! {
             figure { class: "m-0 mb-3 [&_svg]:block [&_svg]:max-h-[180px] [&_svg]:w-full [&_rect]:fill-surface [&_rect]:stroke-primary [&_text]:fill-foreground [&_text]:text-[11px]",
@@ -117,10 +123,15 @@ pub(crate) fn ContextualLayerInspector(
             {banner}
             Fields { editable,
                 for descriptor in layer.editable_fields.iter() {
-                    {dimension(&descriptor.label, descriptor.field, descriptor.value, {
-                        let field = descriptor.field;
-                        move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value })
-                    })}
+                    {dimension(
+                        &descriptor.label,
+                        descriptor.field,
+                        live_dimension_value(&configuration, descriptor.field, descriptor.value),
+                        {
+                            let field = descriptor.field;
+                            move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value })
+                        },
+                    )}
                 }
             }
             if let Some(thickness) = layer.resolved_body_thickness { p { class: "text-muted-foreground text-sm", "Resolved thickness {thickness:.2} mm." } }

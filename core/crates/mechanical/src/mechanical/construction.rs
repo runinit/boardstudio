@@ -495,7 +495,7 @@ fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) 
                 D::PlateThickness,
                 "Plate thickness",
                 config.plate_thickness,
-                0.1,
+                0.001,
             );
         }
         BodyRole::Foam => match body.id.as_str() {
@@ -521,14 +521,14 @@ fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) 
                 D::BottomThickness,
                 "Bottom thickness",
                 config.bottom_thickness,
-                0.1,
+                0.001,
             );
             push_field(
                 &mut editable_fields,
                 D::WallThickness,
                 "Wall thickness",
                 config.wall_thickness,
-                0.1,
+                0.001,
             );
             push_field(
                 &mut editable_fields,
@@ -544,7 +544,7 @@ fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) 
                 D::WallThickness,
                 "Wall thickness",
                 config.wall_thickness,
-                0.1,
+                0.001,
             );
             push_field(
                 &mut editable_fields,

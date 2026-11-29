@@ -196,23 +196,32 @@ pub fn visible_mechanical_layers(assembly: &MechanicalAssembly) -> Vec<Mechanica
     let mut rows: Vec<MechanicalLayerRow> = assembly
         .part_descriptors
         .iter()
-        .map(|descriptor| MechanicalLayerRow {
-            id: descriptor.id.clone(),
-            label: descriptor.label.clone(),
-            z: descriptor.z_min,
-            thickness: descriptor.thickness,
-            resolved_body_thickness: assembly
-                .case
-                .bodies
+        .map(|descriptor| {
+            // Prefer the canonical stack slab elevation when present so an integrated
+            // plate frame (whose Lid body starts at the case floor) keeps its plate
+            // slab elevation above the PCB.
+            let stack_layer = assembly
+                .stack
                 .iter()
-                .find(|body| body.body.id == descriptor.id)
-                .map(|body| body.body.thickness),
-            is_previous: false,
-            role: Some(descriptor.role),
-            editable_fields: descriptor.editable_fields.clone(),
-            process_configurable: descriptor.process_configurable,
-            preset_configurable: descriptor.preset_configurable,
-            thickness_configurable: descriptor.thickness_configurable,
+                .find(|layer| layer.id == descriptor.id);
+            MechanicalLayerRow {
+                id: descriptor.id.clone(),
+                label: descriptor.label.clone(),
+                z: stack_layer.map_or(descriptor.z_min, |layer| layer.z),
+                thickness: stack_layer.map_or(descriptor.thickness, |layer| layer.thickness),
+                resolved_body_thickness: assembly
+                    .case
+                    .bodies
+                    .iter()
+                    .find(|body| body.body.id == descriptor.id)
+                    .map(|body| body.body.thickness),
+                is_previous: false,
+                role: Some(descriptor.role),
+                editable_fields: descriptor.editable_fields.clone(),
+                process_configurable: descriptor.process_configurable,
+                preset_configurable: descriptor.preset_configurable,
+                thickness_configurable: descriptor.thickness_configurable,
+            }
         })
         .collect();
     for layer in &assembly.stack {
@@ -265,20 +274,40 @@ pub struct StackupPreviewRow {
 }
 
 /// Preview rows for resolved descriptors with the PCB reference plane inserted at its true
-/// Z position (`z_max == 0`), sorted top-down so arbitrary N-layer stacks render in order.
+/// Z position (`z_max == 0`), sorted top-down by slab elevation (not wall extent) so walled
+/// trays sort below the PCB and integrated plate frames stay above it. Per-pad gasket
+/// elements and mounting spacers are omitted from the vertical cross-section preview.
 pub fn stackup_preview_rows(
     descriptors: &[PartDescriptor],
     pcb_thickness: f64,
 ) -> Vec<StackupPreviewRow> {
+    stackup_preview_rows_with_stack(descriptors, &[], pcb_thickness)
+}
+
+/// Stackup preview rows using both Core-emitted part descriptors and canonical stack slab
+/// elevations (so integrated plate frames and batteries appear at their true vertical bands).
+pub fn stackup_preview_rows_with_stack(
+    descriptors: &[PartDescriptor],
+    stack: &[boardstudio_model::model::MechanicalStackLayer],
+    pcb_thickness: f64,
+) -> Vec<StackupPreviewRow> {
     let mut rows: Vec<StackupPreviewRow> = descriptors
         .iter()
-        .filter(|descriptor| descriptor.thickness > 0.0)
-        .map(|descriptor| StackupPreviewRow {
-            id: descriptor.id.clone(),
-            label: descriptor.label.clone(),
-            role: Some(descriptor.role),
-            thickness: descriptor.thickness,
-            z_max: descriptor.z_max,
+        .filter(|descriptor| {
+            descriptor.thickness > 0.0
+                && !matches!(descriptor.role, BodyRole::GasketElement | BodyRole::Spacer)
+        })
+        .map(|descriptor| {
+            let stack_layer = stack.iter().find(|layer| layer.id == descriptor.id);
+            let slab_z = stack_layer.map_or(descriptor.z_min, |layer| layer.z);
+            let slab_thickness = stack_layer.map_or(descriptor.thickness, |layer| layer.thickness);
+            StackupPreviewRow {
+                id: descriptor.id.clone(),
+                label: descriptor.label.clone(),
+                role: Some(descriptor.role),
+                thickness: slab_thickness,
+                z_max: slab_z + slab_thickness,
+            }
         })
         .collect();
     if pcb_thickness > 0.0 {
@@ -290,8 +319,39 @@ pub fn stackup_preview_rows(
             z_max: 0.0,
         });
     }
+    if let Some(battery) = stack
+        .iter()
+        .find(|layer| layer.id == "battery" && layer.thickness > 0.0)
+    {
+        rows.push(StackupPreviewRow {
+            id: battery.id.clone(),
+            label: "Battery".to_owned(),
+            role: None,
+            thickness: battery.thickness,
+            z_max: battery.z + battery.thickness,
+        });
+    }
     rows.sort_by(|a, b| b.z_max.total_cmp(&a.z_max));
     rows
+}
+
+/// Reads the live current value for a descriptor's editable dimension from the latest
+/// configuration so previous-geometry inspector rows always display current editable values.
+pub fn live_dimension_value(
+    configuration: &MechanicalConfiguration,
+    field: MechanicalDimension,
+    fallback: f64,
+) -> f64 {
+    match field {
+        MechanicalDimension::PlateThickness => configuration.plate_thickness,
+        MechanicalDimension::PlateFoamThickness => configuration.plate_foam_thickness,
+        MechanicalDimension::PcbThickness => configuration.pcb_thickness,
+        MechanicalDimension::BottomFoamThickness => configuration.bottom_foam_thickness,
+        MechanicalDimension::BottomThickness => configuration.bottom_thickness,
+        MechanicalDimension::WallThickness => configuration.wall_thickness,
+        MechanicalDimension::Clearance => configuration.clearance,
+        _ => fallback,
+    }
 }
 
 /// Stable `data-role` slug for a stackup row; the PCB reference row reports `"pcb"`.
@@ -431,7 +491,7 @@ pub fn process_targets(
             .cloned()
     };
     if let Some(assembly) = assembly.filter(|assembly| !assembly.part_descriptors.is_empty()) {
-        return assembly
+        let mut targets: Vec<MechanicalProcessTarget> = assembly
             .part_descriptors
             .iter()
             .filter(|descriptor| descriptor.process_configurable)
@@ -445,6 +505,33 @@ pub fn process_targets(
                 thickness_configurable: descriptor.thickness_configurable,
             })
             .collect();
+        // Keep disabled (0 mm) foam targets configurable in Manufacturing so users can
+        // re-enable them or keep their material choices without losing the card.
+        for (part_id, name, default_thickness) in [
+            (
+                "plate-foam",
+                "Plate foam",
+                configuration.plate_foam_thickness,
+            ),
+            (
+                "bottom-foam",
+                "Bottom foam",
+                configuration.bottom_foam_thickness,
+            ),
+        ] {
+            if !targets.iter().any(|target| target.part_id == part_id) {
+                targets.push(MechanicalProcessTarget {
+                    part_id: part_id.to_owned(),
+                    name: name.to_owned(),
+                    default_thickness,
+                    process: process(part_id),
+                    role: BodyRole::Foam,
+                    preset_configurable: false,
+                    thickness_configurable: true,
+                });
+            }
+        }
+        return targets;
     }
     let mut seeds = vec![
         (

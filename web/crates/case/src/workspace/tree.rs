@@ -636,10 +636,15 @@ fn append_mechanical_rows(
         }
         let group_key = format!("case-group:{}:{}", scope.board_id, group.slug());
         let open = !expanded_set.contains(&group_key);
+        let count_label = if item_count == 1 {
+            "1 item".to_owned()
+        } else {
+            format!("{item_count} items")
+        };
         rows.push(Row {
             id: group_key,
             label: group.label().into(),
-            detail: Some(format!("{item_count} items")),
+            detail: Some(count_label),
             level: 1,
             expanded: Some(open),
             selectable: false,
@@ -652,10 +657,28 @@ fn append_mechanical_rows(
         if !open {
             continue;
         }
+        let mut label_counts = std::collections::BTreeMap::<String, usize>::new();
+        for descriptor in &group_items {
+            *label_counts
+                .entry(descriptor_label(descriptor))
+                .or_insert(0) += 1;
+        }
         for descriptor in group_items {
+            let base_label = descriptor_label(descriptor);
+            let label = if label_counts.get(&base_label).copied().unwrap_or(0) > 1 {
+                let suffix = descriptor
+                    .id
+                    .rsplit_once(':')
+                    .or_else(|| descriptor.id.rsplit_once('/'))
+                    .map(|(_, tail)| tail)
+                    .unwrap_or(descriptor.id.as_str());
+                format!("{base_label} · {suffix}")
+            } else {
+                base_label
+            };
             rows.push(Row {
                 id: format!("case-generated:{}", descriptor.id),
-                label: descriptor_label(descriptor),
+                label,
                 detail: prev_geom.then(|| "Previous geometry".into()),
                 level: 2,
                 expanded: None,
