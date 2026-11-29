@@ -3,7 +3,7 @@ use crate::layered::{
     tessellation,
 };
 use crate::{MeshBuffers, mesh::push_generated_triangle};
-use boardstudio_contracts::ExportMeshOptions;
+use boardstudio_contracts::{ExportMeshOptions, Pose3};
 use cgmath::InnerSpace;
 
 const PROFILE_MESH_TOLERANCE_MM: f64 = 0.1;
@@ -16,12 +16,14 @@ const PREVIEW_MESH_OPTIONS: ExportMeshOptions = ExportMeshOptions {
 /// Opaque exact solids created from a prepared case profile.
 pub struct ExactModel {
     pub(crate) regions: Vec<brep::Region>,
+    pub(crate) pose: Pose3,
 }
 
 impl ExactModel {
     pub(crate) fn empty() -> Self {
         Self {
             regions: Vec::new(),
+            pose: Pose3::IDENTITY,
         }
     }
 
@@ -29,6 +31,15 @@ impl ExactModel {
         let mut model = Self::empty();
         model.regions = vec![region];
         model
+    }
+
+    pub fn pose(&self) -> Pose3 {
+        self.pose
+    }
+
+    pub(crate) fn with_pose(mut self, pose: Pose3) -> Self {
+        self.pose = pose;
+        self
     }
 
     pub(crate) fn shells(&self) -> impl Iterator<Item = (&brep::Topology, &[brep::Face])> {

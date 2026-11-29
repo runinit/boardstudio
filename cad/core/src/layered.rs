@@ -296,13 +296,14 @@ type SupportOwner<'a> = (&'a str, &'a [Vec2], f64, f64);
 pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     (|| {
         check_coordinates(input)?;
-        if input.body.pcb_source.is_some() {
-            pcb::build(input)
+        let model = if input.body.pcb_source.is_some() {
+            pcb::build(input)?
         } else {
-            build_regions(input)
-        }
+            build_regions(input)?
+        };
+        Ok(model.with_pose(input.body.pose))
     })()
-    .map_err(|error| format!("Case body '{}': {error}", input.body.id))
+    .map_err(|error: String| format!("Case body '{}': {error}", input.body.id))
 }
 
 fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
