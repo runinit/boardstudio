@@ -1,6 +1,20 @@
 pub type Point3 = cgmath::Point3<f64>;
 pub type Vector3 = cgmath::Vector3<f64>;
+use boardstudio_contracts::{Pose3, Vec3};
 use cgmath::InnerSpace;
+
+pub(crate) fn place_triangle(points: [Point3; 3], pose: Option<Pose3>) -> [Point3; 3] {
+    // Keep the local coordinates bit-for-bit on the identity path, including signed zero.
+    let Some(pose) = pose else { return points };
+    points.map(|p| {
+        let Vec3 { x, y, z } = pose.transform_point(Vec3 {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        });
+        Point3::new(x, y, z)
+    })
+}
 
 /// Triangle-soup render buffers in millimeters, matching the CAD worker protocol.
 #[derive(Clone, Debug, Default, PartialEq)]

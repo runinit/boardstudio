@@ -1,6 +1,6 @@
 use crate::{ProfileInput, ProfileKind, ProfileRegion, build_profile, export_step};
-use boardstudio_contracts::Vec2;
-use std::collections::BTreeMap;
+use boardstudio_contracts::{ExportMeshOptions, MAX_COORDINATE_MM, Pose3, Vec2, Vec3};
+use std::collections::{BTreeMap, BTreeSet};
 use step_p21::ast::{EntityInstance, Exchange, Name, Parameter, Record};
 
 pub(crate) struct StepRecords(BTreeMap<u64, Vec<Record>>);
@@ -162,6 +162,259 @@ fn plate_profile(base_z: f64, thickness: f64, regions: Vec<ProfileRegion>) -> cr
     .unwrap()
 }
 
+fn quarter_turn_pose() -> Pose3 {
+    Pose3 {
+        x_axis: Pose3::IDENTITY.y_axis,
+        y_axis: Vec3 {
+            x: -1.,
+            y: 0.,
+            z: 0.,
+        },
+        ..Pose3::translation(40., -13., 7.)
+    }
+}
+
+fn bounds(points: impl Iterator<Item = [f64; 3]>) -> [[f64; 3]; 2] {
+    points.fold(
+        [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]],
+        |[min, max], point| {
+            [
+                std::array::from_fn(|axis| min[axis].min(point[axis])),
+                std::array::from_fn(|axis| max[axis].max(point[axis])),
+            ]
+        },
+    )
+}
+
+#[test]
+fn posed_mesh_and_stl_share_world_geometry_and_keep_stl_watertight() {
+    let (sin, cos) = 6_f64.to_radians().sin_cos();
+    let pose = Pose3 {
+        y_axis: Vec3 {
+            x: -cos,
+            y: 0.,
+            z: sin,
+        },
+        z_axis: Vec3 {
+            x: sin,
+            y: 0.,
+            z: cos,
+        },
+        ..quarter_turn_pose()
+    };
+    let model = plate_profile(0., 2., vec![rectangle(0., 0., 8., 5.)]);
+    let options = ExportMeshOptions::default();
+    let (_, local_stl) = crate::export_stl_with_report(&model, options).unwrap();
+    let model = model.with_pose(pose);
+    // A quarter turn about Z after tilting about local X. Extrema come from box corners.
+    let world = [
+        [40. - cos * 5., -13., 7.],
+        [40. + sin * 2., -5., 7. + sin * 5. + cos * 2.],
+    ];
+    let quantized = world.map(|point| point.map(|coordinate| f64::from(coordinate as f32)));
+    let preview = crate::mesh_profile(&model).unwrap();
+    let analysis = crate::mesh_profile_for_analysis(&model, None).unwrap();
+    assert_eq!(analysis.bounds, world);
+    assert!(analysis.mesh_closed_oriented);
+    assert_eq!(preview, analysis.mesh);
+    assert_eq!(
+        bounds(
+            preview
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|point| point.map(f64::from))
+        ),
+        quantized,
+    );
+
+    let (bytes, stl) = crate::export_stl_with_report(&model, options).unwrap();
+    assert!(stl.watertight_f32 && stl.manifold_f32);
+    assert_eq!(stl.triangles, local_stl.triangles);
+    assert!((stl.volume_cm3 - local_stl.volume_cm3).abs() * 1000. < 1e-2);
+    assert_eq!(stl.bounds_mm, quantized);
+    let vertices = bytes[84..].chunks_exact(50).flat_map(|facet| {
+        facet[12..48].as_chunks::<12>().0.iter().map(|vertex| {
+            [0, 4, 8].map(|offset| {
+                f64::from(f32::from_le_bytes(
+                    vertex[offset..offset + 4].try_into().unwrap(),
+                ))
+            })
+        })
+    });
+    assert_eq!(bounds(vertices), quantized);
+}
+
+#[test]
+fn invalid_poses_are_rejected_by_preview_analysis_stl_and_step() {
+    let scale = Vec3 {
+        x: 2.,
+        y: 0.,
+        z: 0.,
+    };
+    let skew = Vec3 {
+        x: 1.,
+        y: 0.,
+        z: 0.,
+    };
+    let reflection = Vec3 {
+        x: 0.,
+        y: 0.,
+        z: -1.,
+    };
+    let nonfinite = Vec3 {
+        x: f64::NAN,
+        y: 0.,
+        z: 0.,
+    };
+    let identity = Pose3::IDENTITY;
+    let cases = [
+        (
+            Pose3 {
+                x_axis: scale,
+                ..identity
+            },
+            "unit",
+        ),
+        (
+            Pose3 {
+                y_axis: skew,
+                ..identity
+            },
+            "orthogonal",
+        ),
+        (
+            Pose3 {
+                z_axis: reflection,
+                ..identity
+            },
+            "right-handed",
+        ),
+        (
+            Pose3 {
+                x_axis: nonfinite,
+                ..identity
+            },
+            "finite",
+        ),
+        (Pose3::translation(0., f64::INFINITY, 0.), "origin"),
+        (Pose3::translation(MAX_COORDINATE_MM + 1., 0., 0.), "origin"),
+    ];
+    for (pose, expected) in cases {
+        let model = plate_profile(0., 2., vec![rectangle(0., 0., 8., 5.)]).with_pose(pose);
+        for error in [
+            crate::mesh_profile(&model).unwrap_err(),
+            crate::mesh_profile_for_analysis(&model, None).unwrap_err(),
+            crate::export_stl(&model, ExportMeshOptions::default()).unwrap_err(),
+            export_step(&model).unwrap_err(),
+        ] {
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+}
+
+#[test]
+fn step_assembly_round_trips_local_breps_at_their_exact_world_placements() {
+    let build = || plate_profile(0., 2., vec![rectangle(0., 0., 8., 5.)]);
+    let fixed = build();
+    let placed = build().with_pose(quarter_turn_pose());
+    let bodies = [
+        crate::StepBody {
+            id: "fixed",
+            name: "Fixed",
+            model: &fixed,
+        },
+        crate::StepBody {
+            id: "placed",
+            name: "Placed",
+            model: &placed,
+        },
+    ];
+    for (bodies, world) in [
+        (&bodies[..], [[0., -13., 0.], [40., 5., 9.]]),
+        (&bodies[1..], [[35., -13., 7.], [40., -5., 9.]]),
+    ] {
+        let bytes = crate::export_step_bodies(bodies).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let records = StepRecords::parse(text);
+        let (_, assembly) = records.named("SHAPE_REPRESENTATION").next().unwrap();
+        let assembly_items = list(&assembly[1]);
+        assert_eq!(assembly_items.len(), bodies.len() + 1);
+        assert_eq!(
+            records.named("NEXT_ASSEMBLY_USAGE_OCCURRENCE").count(),
+            bodies.len()
+        );
+        assert_eq!(
+            records.named("ITEM_DEFINED_TRANSFORMATION").count(),
+            bodies.len()
+        );
+        for (relation, args) in records.named("REPRESENTATION_RELATIONSHIP") {
+            let child = records.args(id(&args[2]), "ADVANCED_BREP_SHAPE_REPRESENTATION");
+            assert_eq!(records.args(id(&args[3]), "SHAPE_REPRESENTATION"), assembly);
+            assert_ne!(id(&child[2]), id(&assembly[2]));
+            let transform =
+                records.args(relation, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION");
+            let frames = records.args(id(&transform[0]), "ITEM_DEFINED_TRANSFORMATION");
+            assert!(list(&child[1]).contains(&frames[2]));
+            assert!(assembly_items[1..].contains(&frames[3]));
+        }
+        let child_solids = crate::step_accuracy::inspect(&assembly_child_geometry(text)).unwrap();
+        assert!(
+            child_solids
+                .iter()
+                .all(|solid| solid.bounds == [[0.; 3], [8., 5., 2.]])
+        );
+        let imported = crate::import_step(bytes).unwrap();
+        assert!(imported.accuracy().bounds_from_source_geometry);
+        assert_eq!(imported.bounds(), world);
+        assert_eq!(imported.solid_count(), bodies.len());
+        assert_eq!(imported.occurrence_count(), bodies.len());
+        assert_eq!(imported.source_faces().len(), 6 * bodies.len());
+        assert_eq!(imported.face_occurrences().len(), 6 * bodies.len());
+    }
+}
+
+// The independent direct-solid oracle measures the actual child records in isolation.
+// Assembly placement is authenticated separately by importing the original STEP.
+fn assembly_child_geometry(text: &str) -> String {
+    let records = StepRecords::parse(text);
+    let mut removed: BTreeSet<_> = [
+        "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
+        "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION",
+        "ITEM_DEFINED_TRANSFORMATION",
+        "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
+    ]
+    .into_iter()
+    .flat_map(|name| records.named(name).map(|(entity, _)| entity))
+    .collect();
+    for (shape, args) in records.named("PRODUCT_DEFINITION_SHAPE") {
+        if removed.contains(&id(&args[2])) {
+            removed.insert(shape);
+        }
+    }
+    for (assembly_rep, _) in records.named("SHAPE_REPRESENTATION") {
+        let (sdr, args) = records
+            .named("SHAPE_DEFINITION_REPRESENTATION")
+            .find(|(_, args)| id(&args[1]) == assembly_rep)
+            .unwrap();
+        let shape = id(&args[0]);
+        let definition = id(&records.args(shape, "PRODUCT_DEFINITION_SHAPE")[2]);
+        let formation = id(&records.args(definition, "PRODUCT_DEFINITION")[2]);
+        let product = id(&records.args(formation, "PRODUCT_DEFINITION_FORMATION")[2]);
+        removed.extend([assembly_rep, sdr, shape, definition, formation, product]);
+    }
+    text.split_inclusive('\n')
+        .filter(|line| {
+            !line
+                .strip_prefix('#')
+                .and_then(|line| line.split_once(" = "))
+                .and_then(|(id, _)| id.parse::<u64>().ok())
+                .is_some_and(|id| removed.contains(&id))
+        })
+        .collect()
+}
+
 #[test]
 fn exact_step_exports_one_mm_solid() {
     let model = plate_profile(4.0, 2.0, vec![rectangle(3.0, -5.0, 20.0, 10.0)]);
@@ -207,21 +460,26 @@ fn named_step_keeps_body_identity_and_all_disconnected_solids() {
         .collect();
     assert_eq!(
         products,
-        [("first", "Plate's first body"), ("second", "two islands")]
-            .map(|(id, name)| (Parameter::String(id.into()), Parameter::String(name.into())))
-            .iter()
-            .map(|(id, name)| (id, name))
-            .collect::<Vec<_>>()
+        [
+            ("assembly", "BoardStudio Assembly"),
+            ("first", "Plate's first body"),
+            ("second", "two islands")
+        ]
+        .map(|(id, name)| (Parameter::String(id.into()), Parameter::String(name.into())))
+        .iter()
+        .map(|(id, name)| (id, name))
+        .collect::<Vec<_>>()
     );
     assert_eq!(records.named("MANIFOLD_SOLID_BREP").count(), 3);
+    let child_geometry = assembly_child_geometry(text);
     assert_eq!(
-        crate::step_accuracy::product_solid_counts(text).unwrap(),
+        crate::step_accuracy::product_solid_counts(&child_geometry).unwrap(),
         vec![
             ("first".into(), "Plate's first body".into(), 1),
             ("second".into(), "two islands".into(), 2),
         ]
     );
-    let solids = crate::step_accuracy::inspect(text).unwrap();
+    let solids = crate::step_accuracy::inspect(&child_geometry).unwrap();
     assert_eq!(
         solids.iter().map(|s| s.volume).collect::<Vec<_>>(),
         vec![400.0, 24.0, 24.0]
@@ -348,7 +606,8 @@ fn offset_products_keep_existing_compound_volume_and_placements() {
         },
     ])
     .unwrap();
-    let solids = crate::step_accuracy::inspect(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    let child_geometry = assembly_child_geometry(std::str::from_utf8(&bytes).unwrap());
+    let solids = crate::step_accuracy::inspect(&child_geometry).unwrap();
     let want = expected("compound-two-offset-plates");
     let amount = &want["expect"]["volume"];
     assert_eq!(

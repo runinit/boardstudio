@@ -333,26 +333,27 @@ fn curved_products_keep_identity_without_widening_planar_reader() {
         .unwrap(),
     )
     .unwrap();
+    let children = super::assembly_child_geometry(&text);
     compare_fixture(
-        &text,
+        &children,
         &[("vik", vik_reference()), ("slot", slot_reference())],
     )
     .unwrap();
     assert_eq!(
-        direct_product_solid_counts(&text).unwrap(),
+        direct_product_solid_counts(&children).unwrap(),
         [
             ("slot".into(), "Slot".into(), 1),
             ("vik".into(), "Vik splitter".into(), 1)
         ]
     );
     assert!(matches!(
-        crate::step_accuracy::product_solid_counts(&text),
+        crate::step_accuracy::product_solid_counts(&children),
         Err(crate::step_accuracy::Error::Unsupported)
     ));
     // Reverse all numeric IDs, including the relative order of the two B-reps. Matching
     // follows product ownership and directed geometry, rather than serialization numbers.
     let mut renumbered = String::new();
-    let mut chars = text.chars().peekable();
+    let mut chars = children.chars().peekable();
     while let Some(c) = chars.next() {
         renumbered.push(c);
         if c == '#' {
@@ -372,13 +373,13 @@ fn curved_products_keep_identity_without_widening_planar_reader() {
     .unwrap();
     assert_eq!(
         direct_product_solid_counts(&renumbered).unwrap(),
-        direct_product_solid_counts(&text).unwrap()
+        direct_product_solid_counts(&children).unwrap()
     );
-    let wrong_owners = text
+    let wrong_owners = children
         .replace("PRODUCT('vik',", "PRODUCT('temporary',")
         .replace("PRODUCT('slot',", "PRODUCT('vik',")
         .replace("PRODUCT('temporary',", "PRODUCT('slot',");
-    assert_ne!(wrong_owners, text);
+    assert_ne!(wrong_owners, children);
     assert!(
         compare_fixture(
             &wrong_owners,
@@ -461,23 +462,31 @@ fn current_assembled_gasket_pair_keeps_placed_faces_and_material() {
         })
         .collect();
     let text = String::from_utf8(export_step_bodies(&bodies).unwrap()).unwrap();
-    compare_fixture(
-        &text,
-        &[
-            ("gasket-tray", gasket_reference()),
-            ("gasket-lid", gasket_lid_reference()),
-        ],
-    )
-    .unwrap();
+    let reference = [
+        ("gasket-tray", gasket_reference()),
+        ("gasket-lid", gasket_lid_reference()),
+    ];
+    let imported = crate::import_step(text.as_bytes().to_vec()).unwrap();
+    assert_eq!(imported.bounds(), [[0., 0., 0.], [60., 40., 20.]]);
+    assert_eq!(imported.occurrence_count(), 2);
     assert_eq!(
-        direct_product_solid_counts(&text).unwrap(),
+        imported.face_occurrences().len(),
+        reference
+            .iter()
+            .map(|(_, faces)| faces.len())
+            .sum::<usize>(),
+    );
+    let children = super::assembly_child_geometry(&text);
+    compare_fixture(&children, &reference).unwrap();
+    assert_eq!(
+        direct_product_solid_counts(&children).unwrap(),
         [
             ("gasket-lid".into(), "gasket-lid".into(), 1),
             ("gasket-tray".into(), "gasket-tray".into(), 1),
         ]
     );
     // Independent planar reader measures these actual bytes, rather than a kernel mesh.
-    let solids = crate::step_accuracy::inspect(&text).unwrap();
+    let solids = crate::step_accuracy::inspect(&children).unwrap();
     assert_eq!(solids.len(), 2);
     for (solid, z) in solids.iter().zip([0., 12.]) {
         // 60*40*8 - 52*32*6 - (58*38 - 56*36)*.5 = 9122 mm³.
@@ -493,35 +502,17 @@ fn current_assembled_gasket_pair_keeps_placed_faces_and_material() {
             assert_eq!(solid.contains(point), material);
         }
     }
-    let shifted = super::map_points(&text, |mut p| {
+    let shifted = super::map_points(&children, |mut p| {
         p[2] += 1.;
         p
     });
-    assert!(
-        compare_fixture(
-            &shifted,
-            &[
-                ("gasket-tray", gasket_reference()),
-                ("gasket-lid", gasket_lid_reference())
-            ]
-        )
-        .is_err()
-    );
-    let wrong_depth = super::map_points(&text, |mut p| {
+    assert!(compare_fixture(&shifted, &reference).is_err());
+    let wrong_depth = super::map_points(&children, |mut p| {
         if p[2] == 7.5 {
             p[2] = 7.25;
         }
         p
     });
-    assert!(
-        compare_fixture(
-            &wrong_depth,
-            &[
-                ("gasket-tray", gasket_reference()),
-                ("gasket-lid", gasket_lid_reference())
-            ]
-        )
-        .is_err()
-    );
+    assert!(compare_fixture(&wrong_depth, &reference).is_err());
     output("gasket-pair", &text);
 }

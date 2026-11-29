@@ -2,8 +2,11 @@ use crate::layered::{
     brep::{self, Point3, Support},
     tessellation,
 };
-use crate::{MeshBuffers, mesh::push_generated_triangle};
-use boardstudio_contracts::{ExportMeshOptions, Pose3};
+use crate::{
+    MeshBuffers,
+    mesh::{Vector3, push_generated_triangle},
+};
+use boardstudio_contracts::{ExportMeshOptions, MAX_COORDINATE_MM, Pose3, Vec3};
 use cgmath::InnerSpace;
 
 const PROFILE_MESH_TOLERANCE_MM: f64 = 0.1;
@@ -12,6 +15,36 @@ const PREVIEW_MESH_OPTIONS: ExportMeshOptions = ExportMeshOptions {
     deflection_mm: PROFILE_MESH_TOLERANCE_MM,
     angular_rad: PROFILE_EDGE_ANGULAR_TOLERANCE_RAD,
 };
+
+pub(crate) fn validate_pose(pose: Pose3) -> Result<(), String> {
+    let Vec3 { x, y, z } = pose.origin;
+    if ![x, y, z]
+        .into_iter()
+        .all(|value| value.is_finite() && value.abs() <= MAX_COORDINATE_MM)
+    {
+        return Err(format!(
+            "Pose origin must be finite and within {MAX_COORDINATE_MM} mm"
+        ));
+    }
+    let [x, y, z] =
+        [pose.x_axis, pose.y_axis, pose.z_axis].map(|axis| Vector3::new(axis.x, axis.y, axis.z));
+    const TOLERANCE: f64 = 1e-6;
+    if ![x, y, z].into_iter().all(|v| {
+        [v.x, v.y, v.z].into_iter().all(f64::is_finite) && (v.magnitude() - 1.).abs() <= TOLERANCE
+    }) {
+        return Err("Pose axes must be finite unit vectors".into());
+    }
+    if [x.dot(y), y.dot(z), z.dot(x)]
+        .into_iter()
+        .any(|dot| dot.abs() > TOLERANCE)
+    {
+        return Err("Pose axes must be mutually orthogonal".into());
+    }
+    if x.cross(y).dot(z) <= 0.999 {
+        return Err("Pose axes must be right-handed".into());
+    }
+    Ok(())
+}
 
 /// Opaque exact solids created from a prepared case profile.
 pub struct ExactModel {
@@ -40,6 +73,14 @@ impl ExactModel {
     pub(crate) fn with_pose(mut self, pose: Pose3) -> Self {
         self.pose = pose;
         self
+    }
+
+    pub(crate) fn tessellation_pose(&self) -> Result<Option<Pose3>, String> {
+        if self.pose.is_identity() {
+            return Ok(None);
+        }
+        validate_pose(self.pose)?;
+        Ok(Some(self.pose))
     }
 
     pub(crate) fn shells(&self) -> impl Iterator<Item = (&brep::Topology, &[brep::Face])> {
@@ -117,6 +158,7 @@ fn mesh_with_options(
     model: &ExactModel,
     options: ExportMeshOptions,
 ) -> Result<MeshBuffers, String> {
+    let pose = model.tessellation_pose()?;
     let mut result = MeshBuffers::default();
     for (shell, (topology, faces)) in model.shells().enumerate() {
         let meshes =
@@ -129,7 +171,7 @@ fn mesh_with_options(
             .iter()
             .flat_map(tessellation::FaceMesh::triangle_points)
         {
-            push_generated_triangle(&mut result, points)?;
+            push_generated_triangle(&mut result, crate::mesh::place_triangle(points, pose))?;
         }
     }
     if result.positions.is_empty() {
@@ -156,6 +198,7 @@ fn emit_analysis(
     model: &ExactModel,
     target_deflection_mm: Option<f64>,
 ) -> Result<GeneratedAnalysisMesh, String> {
+    let pose = model.tessellation_pose()?;
     let deflection_mm = match target_deflection_mm {
         Some(target) => {
             if !target.is_finite() || target <= 0.0 {
@@ -193,6 +236,7 @@ fn emit_analysis(
             });
             let count_before = triangle_face_occurrence_indices.len();
             let mut emit_triangle = |points: [Point3; 3]| -> Result<(), String> {
+                let points = crate::mesh::place_triangle(points, pose);
                 push_generated_triangle(&mut mesh, points)?;
                 shell_triangles.push(points);
                 for point in points {
