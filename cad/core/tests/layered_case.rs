@@ -3,9 +3,42 @@ use boardstudio_cad::{
     mesh_profile_for_analysis, qualification::prepare_vendor_analysis,
 };
 use boardstudio_contracts::{
-    CaseFeature, CaseKind, CaseOpening, Mount, MountKind, PreparedCaseIR, Vec2, polygon_signed_area,
+    CaseFeature, CaseKind, CaseOpening, Mount, MountKind, PreparedCaseAssemblyIR, PreparedCaseIR,
+    Vec2, polygon_signed_area,
 };
 use cgmath::{InnerSpace, Point3};
+
+#[test]
+fn core_mechanical_matrix_builds_meshes_and_exports_in_cad() {
+    // Captured from CoreEngine::prepare_case in
+    // the_mechanical_configuration_matrix_prepares_all_valid_split_cases.
+    // These valid rows span the structural variants and both physical orientations.
+    let cases: [(serde_json::Value, PreparedCaseAssemblyIR); 8] = serde_json::from_str(
+        include_str!("fixtures/layered/mechanical-matrix.prepared.json"),
+    )
+    .unwrap();
+
+    for (configuration, assembly) in cases {
+        assert!(!assembly.bodies.is_empty(), "{configuration}");
+        for body in &assembly.bodies {
+            let context = format!("{configuration} / {}", body.body.id);
+            let model =
+                build_case(body).unwrap_or_else(|error| panic!("{context}: build: {error}"));
+            let analysis = checked_meshes(&model, &context);
+            assert!(
+                signed_volume(analysis_triangles(&analysis)) > 0.,
+                "{context}"
+            );
+            let step =
+                export_step(&model).unwrap_or_else(|error| panic!("{context}: STEP: {error}"));
+            let step = std::str::from_utf8(&step).unwrap();
+            assert!(
+                step.contains("MANIFOLD_SOLID_BREP(") && step.ends_with("END-ISO-10303-21;\n"),
+                "{context}: incomplete STEP solid"
+            );
+        }
+    }
+}
 
 #[test]
 fn prepared_pcb_round_drill_uses_the_public_case_entrypoint() {

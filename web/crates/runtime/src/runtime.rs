@@ -347,6 +347,16 @@ impl Runtime {
         self.notify_dirty(DirtySlices::PREVIEWS);
     }
 
+    pub fn set_native_model_delivery_test(
+        &self,
+        preview: &crate::case_preview::NativePreviewSnapshot,
+        rows: crate::model_delivery::ModelDeliveryRows,
+    ) {
+        self.previews.native_model_delivery.borrow_mut().published =
+            Some((preview.owner.clone(), rows));
+        self.notify_dirty(DirtySlices::PREVIEWS);
+    }
+
     pub fn set_keycaps_preview_executor_test(&self, executor: Rc<KeycapsPreviewTestExecutor>) {
         *self.test.keycaps_preview_test_executor.borrow_mut() = Some(executor);
     }

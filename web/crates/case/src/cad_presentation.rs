@@ -620,6 +620,9 @@ fn CasePanelBody(
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
+    // The store signal invalidates this render. The runtime read can also rebind
+    // a completed scene to the current snapshot without publishing a new slice.
+    let _cad_scene = store.previews.cad_scene.read();
     let preview = store.previews.native_case_preview.read().clone();
     let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let current_scene = runtime.cad_scene();
@@ -750,16 +753,35 @@ fn exact_scene(owner: &CaseGenerationOwner, scene: &CadScene) -> bool {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use boardstudio_web_ui_model::store::{NativeCasePreviewSlice, use_app_store_test_provider};
-    use dioxus::core::{Mutation, VirtualDom};
+    use crate::case_preview::{accept_native_preview, capture_native_preview};
+    use crate::model_delivery::{ModelDeliveryRows, ModelFailure};
+    use crate::selection::SelectionAdapter;
+    use crate::{ResolvedAppearance, WorkspaceState, use_test_case_generation_state};
+    use boardstudio_model::model::{
+        PcbModel, PcbPreview, Pose2, PreparedCaseAssemblyIR, Side, Vec2, Vec3,
+    };
+    use boardstudio_web_runtime::test_support::{TestDoc, new_native_runtime};
+    use boardstudio_web_ui_model::{
+        Workspace,
+        store::{NativeCasePreviewSlice, PreviewSlices, PtrRc, use_app_store_test_provider},
+    };
+    use dioxus::core::{DynamicNode, Mutation, ScopeId, VirtualDom};
     use std::cell::Cell;
 
     #[component]
-    fn PreviewHost(preview_signal: Rc<Cell<Option<Signal<NativeCasePreviewSlice>>>>) -> Element {
-        let runtime = use_hook(|| Runtime::new().unwrap());
-        use_context_provider(|| runtime.clone());
-        let store = use_app_store_test_provider(runtime);
-        preview_signal.set(Some(store.previews.native_case_preview));
+    fn PreviewHost(slices: PtrRc<Cell<Option<PreviewSlices>>>) -> Element {
+        let store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+        slices.0.set(Some(store.previews));
+        let workspace = use_signal(|| Workspace::Case);
+        use_context_provider(|| WorkspaceState(workspace));
+        use_context_provider(|| store.instance_selection);
+        let selected = use_signal(|| None);
+        let anchor = use_signal(|| None);
+        use_context_provider(|| SelectionAdapter::new(selected, anchor));
+        let appearance = use_memo(|| "dark");
+        use_context_provider(|| ResolvedAppearance(appearance));
+        use_test_case_generation_state();
+        crate::workspace::use_case_workspace_state();
         let live_preview = use_signal(|| false);
         let automatic_generation = use_signal(AutomaticCaseGeneration::new);
         let on_generate = use_callback(|()| {});
@@ -778,36 +800,141 @@ mod tests {
         }
     }
 
+    fn component(dom: &VirtualDom, node: &VNode, name: &str) -> Option<(Option<String>, ScopeId)> {
+        node.dynamic_nodes
+            .iter()
+            .enumerate()
+            .find_map(|(index, child)| match child {
+                DynamicNode::Component(child) => {
+                    let scope = child.mounted_scope(index, node, dom)?;
+                    if child.name.rsplit("::").next() == Some(name) {
+                        Some((node.key.clone(), scope.id()))
+                    } else {
+                        component(dom, scope.root_node(), name)
+                    }
+                }
+                DynamicNode::Fragment(nodes) => {
+                    nodes.iter().find_map(|node| component(dom, node, name))
+                }
+                _ => None,
+            })
+    }
+
+    fn publishes_text(dom: &mut VirtualDom, expected: &str) -> bool {
+        dom.render_immediate_to_vec()
+            .edits
+            .iter()
+            .any(|change| match change {
+                Mutation::CreateTextNode { value, .. } | Mutation::SetText { value, .. } => {
+                    value == expected
+                }
+                _ => false,
+            })
+    }
+
     #[test]
-    fn panel_reports_native_preview_failures_when_generation_props_are_unchanged() {
-        let preview_signal = Rc::new(Cell::new(None));
+    fn panel_updates_preview_delivery_and_scene_without_remounting_the_viewport() {
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-preview")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+            .build();
+        runtime.open_project(document).unwrap();
+        let snapshot = runtime.model().accepted.unwrap();
+        let scope = runtime.scope().unwrap();
+        let revision = snapshot.document.revision;
+        let capture = capture_native_preview(&snapshot, &scope, 1, "panel-test".into()).unwrap();
+        let preview = PcbPreview {
+            revision,
+            thickness: 1.6,
+            contours: capture.contours.clone(),
+            surfaces: vec![],
+            holes: vec![],
+            models: vec![PcbModel {
+                id: "model".into(),
+                reference: "J1".into(),
+                path: "connector.step".into(),
+                pose: Pose2 {
+                    at: Vec2::default(),
+                    rotation: 0.,
+                },
+                side: Side::Front,
+                offset: Vec3::default(),
+                rotation: Vec3::default(),
+                scale: Vec3 {
+                    x: 1.,
+                    y: 1.,
+                    z: 1.,
+                },
+            }],
+            diagnostics: vec![],
+        };
+        let preview = Rc::new(accept_native_preview(capture, preview).unwrap());
+        let slices = PtrRc(Rc::new(Cell::new(None)));
         let mut dom = VirtualDom::new_with_props(
             PreviewHost,
             PreviewHostProps {
-                preview_signal: preview_signal.clone(),
+                slices: slices.clone(),
             },
         );
-        dom.rebuild_in_place();
-        let mut preview = preview_signal.get().unwrap();
-        preview.set(NativeCasePreviewSlice {
-            pending: true,
-            ..Default::default()
-        });
-        dom.render_immediate_to_vec();
+        dom.provide_root_context(runtime.clone());
+        dom.rebuild_to_vec();
+        // Drive one store signal at a time so a different preview notification
+        // cannot hide a missing subscription in CasePanelBody.
+        runtime.unsubscribe();
+        let mut slices = slices.0.get().unwrap();
 
         let reason = "The PCB source no longer matches its saved digest.";
-        preview.set(NativeCasePreviewSlice {
+        slices.native_case_preview.set(NativeCasePreviewSlice {
             error: Some(reason.into()),
             ..Default::default()
         });
-        let changes = dom.render_immediate_to_vec();
-        assert!(
-            changes.edits.iter().any(|change| match change {
-                Mutation::CreateTextNode { value, .. } | Mutation::SetText { value, .. } =>
-                    value == reason,
-                _ => false,
-            }),
-            "the memoized panel must publish the new preview diagnostic"
+        assert!(publishes_text(&mut dom, reason));
+
+        slices.native_case_preview.set(NativeCasePreviewSlice {
+            snapshot: Some(PtrRc(preview.clone())),
+            ..Default::default()
+        });
+        dom.render_immediate_to_vec();
+        let find = |dom: &VirtualDom, name| component(dom, dom.base_scope().root_node(), name);
+        let viewport = find(&dom, "CaseViewport").expect("the accepted preview mounts a viewport");
+        assert!(viewport.0.is_some());
+        assert!(find(&dom, "CaseCollisionChecks").is_none());
+
+        runtime.set_native_model_delivery_test(
+            &preview,
+            ModelDeliveryRows {
+                failures: vec![ModelFailure {
+                    reference: "J1".into(),
+                    reason: "Model unavailable".into(),
+                }],
+                ..Default::default()
+            },
         );
+        *slices.model_delivery_tick.write() += 1;
+        assert!(publishes_text(&mut dom, "Board models: 0 of 1 decoded"));
+
+        let scene = Rc::new(CadScene {
+            scope,
+            token: snapshot.token,
+            snapshot,
+            result: boardstudio_web_host::cad_jobs::CadResult {
+                revision,
+                ..Default::default()
+            },
+            prepared: PreparedCaseAssemblyIR {
+                revision,
+                bodies: vec![],
+            },
+            physical_fingerprint: None,
+            mechanical: None,
+            exact: true,
+            contours: preview.contours.clone(),
+        });
+        runtime.set_cad_scene_test(Some(scene.clone()));
+        slices.cad_scene.set(Some(PtrRc(scene)));
+        dom.render_immediate_to_vec();
+        assert!(find(&dom, "CaseCollisionChecks").is_some());
+        assert_eq!(find(&dom, "CaseViewport"), Some(viewport));
     }
 }

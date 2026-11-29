@@ -740,6 +740,12 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
         );
     }
     let target = instance_target("right");
+    // The CAD workspace qualifies these representative Core outputs through the
+    // public adapter. Keep its serialized inputs tied to this full Core matrix.
+    let mut cad_cases: Vec<(serde_json::Value, serde_json::Value)> = serde_json::from_str(
+        include_str!("../../../cad/core/tests/fixtures/layered/mechanical-matrix.prepared.json"),
+    )
+    .unwrap();
     for (mount_style, internal) in [
         (Tray, false),
         (Rigid, false),
@@ -848,6 +854,25 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                 let prepared = boardstudio_core::CoreEngine::prepare_case(&assembly.case)
                     .unwrap_or_else(|error| panic!("{label}: {error}"));
                 assert!(!prepared.bodies.is_empty(), "{label}");
+                let configuration = serde_json::json!({
+                    "mount": mount_style,
+                    "internalGasket": internal,
+                    "bottomStyle": bottom_style,
+                    "middleFrame": middle_frame,
+                    "integratedPlateFrame": integrated,
+                    "battery": has_battery,
+                    "bottomFoamThickness": foam,
+                    "flipped": flipped,
+                });
+                if let Some(index) = cad_cases.iter().position(|(key, _)| key == &configuration) {
+                    let (_, expected) = cad_cases.swap_remove(index);
+                    let actual: serde_json::Value =
+                        serde_json::from_str(&serde_json::to_string(&prepared).unwrap()).unwrap();
+                    assert!(
+                        actual == expected,
+                        "{label}: CAD fixture differs from Core output"
+                    );
+                }
                 for body in &prepared.bodies {
                     assert!(!body.regions.is_empty(), "{label}: {}", body.body.id);
                     if body.body.id == "middle-frame" {
@@ -875,4 +900,8 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
             }
         }
     }
+    assert!(
+        cad_cases.is_empty(),
+        "CAD fixtures must match valid Core matrix rows"
+    );
 }

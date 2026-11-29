@@ -65,6 +65,12 @@ pub(super) fn construct_bodies(
         );
     }
     let frame_outer = frame_contours.clone();
+    // The internal gasket closes through the bottom and its own retainer.
+    // Its screws sit outside the suspended plate and separate middle frame.
+    let mating_closures =
+        config.closure_mounts.iter().flatten().filter(|_| {
+            !(config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some())
+        });
     for (id, kind, z, thickness, body_contours) in [
         (
             "plate",
@@ -171,7 +177,7 @@ pub(super) fn construct_bodies(
                             hole
                         })
                         .collect();
-                    mounts.extend(config.closure_mounts.iter().flatten().map(|mount| {
+                    mounts.extend(mating_closures.clone().map(|mount| {
                         let mut mating = mount.clone();
                         if !config.integrated_plate_frame {
                             mating.kind = MountKind::Hole;
@@ -201,10 +207,7 @@ pub(super) fn construct_bodies(
         frame.body.wall_height = Some(config.plate_to_pcb - bottom_z - config.bottom_thickness);
         frame.contours = frame_outer;
         frame.body.mounts = Some(
-            config
-                .closure_mounts
-                .iter()
-                .flatten()
+            mating_closures
                 .map(|mount| {
                     let mut hole = mount.clone();
                     hole.kind = MountKind::Hole;

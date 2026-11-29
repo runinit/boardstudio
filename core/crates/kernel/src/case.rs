@@ -102,6 +102,8 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
         }
     }
 
+    let mounts = ir.body.mounts.as_deref().unwrap_or_default();
+    let mut claimed_mounts = vec![false; mounts.len()];
     let mut prepared = Vec::with_capacity(regions.len());
     for (outer, holes) in regions {
         let mut cavities = Vec::new();
@@ -129,32 +131,43 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
             }
         }
 
-        let mounts = ir
-            .body
-            .mounts
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .filter(|mount| polygon_contains(&outer, mount.at))
-            .map(|mount| {
-                if ir.body.pcb_source.is_none()
-                    && holes.iter().any(|hole| polygon_contains(hole, mount.at))
-                {
-                    return Err(format!(
-                        "Case body '{}' mount '{}' lies inside a cutout hole",
-                        ir.body.id, mount.id
-                    ));
-                }
-                Ok(mount.clone())
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let mut region_mounts = Vec::new();
+        for (mount, claimed) in mounts.iter().zip(&mut claimed_mounts) {
+            if !polygon_contains(&outer, mount.at) {
+                continue;
+            }
+            if ir.body.pcb_source.is_none()
+                && holes.iter().any(|hole| polygon_contains(hole, mount.at))
+            {
+                return Err(format!(
+                    "Case body '{}' mount '{}' lies inside a cutout hole",
+                    ir.body.id, mount.id
+                ));
+            }
+            *claimed = true;
+            region_mounts.push(mount.clone());
+        }
         prepared.push(PreparedCaseRegion {
             outer,
             holes,
             cavities,
             gaskets,
-            mounts,
+            mounts: region_mounts,
         });
+    }
+
+    // Imported PCBs retain exact source geometry for the CAD adapter. Their
+    // sampled regions may omit drills that CAD classifies against that source.
+    if ir.body.pcb_source.is_none()
+        && let Some((mount, _)) = mounts
+            .iter()
+            .zip(claimed_mounts)
+            .find(|(_, claimed)| !claimed)
+    {
+        return Err(format!(
+            "Case body '{}' mount '{}' lies outside the case exterior",
+            ir.body.id, mount.id
+        ));
     }
 
     Ok(PreparedCaseIR {
@@ -847,43 +860,61 @@ mod tests {
     }
 
     #[test]
-    fn gasket_grooves_are_nested_and_mounts_outside_are_removed() {
+    fn gasket_grooves_are_nested() {
         let mut body = input(CaseKind::Tray, vec![rectangle(0.0, 0.0, 40.0, 30.0, false)]);
         body.body.gasket = Some(Gasket {
             inset: 0.2,
             width: 0.4,
             depth: 1.0,
         });
-        body.body.mounts = Some(vec![
-            Mount {
-                id: "inside".into(),
-                at: Vec2 { x: 5.0, y: 5.0 },
-                kind: MountKind::Hole,
-                hole_diameter: 2.0,
-                boss_diameter: None,
-                height: None,
-            },
-            Mount {
-                id: "outside".into(),
-                at: Vec2 { x: 45.0, y: 5.0 },
-                kind: MountKind::Hole,
-                hole_diameter: 2.0,
-                boss_diameter: None,
-                height: None,
-            },
-        ]);
         let prepared = prepare(&assembly(body)).unwrap();
         let region = &prepared.bodies[0].regions[0];
-        assert_eq!(
-            region
-                .mounts
-                .iter()
-                .map(|mount| mount.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["inside"]
-        );
         assert_eq!(region.gaskets.len(), 1);
         assert_eq!(region.gaskets[0].holes.len(), 1);
+    }
+
+    #[test]
+    fn mounts_are_claimed_across_regions_and_unclaimed_authored_mounts_are_rejected() {
+        let mut body = input(
+            CaseKind::Plate,
+            vec![
+                rectangle(0., 0., 20., 20., false),
+                rectangle(30., 0., 20., 20., false),
+            ],
+        );
+        let hole = |id: &str, x| Mount {
+            id: id.into(),
+            at: Vec2 { x, y: 5. },
+            kind: MountKind::Hole,
+            hole_diameter: 2.,
+            boss_diameter: None,
+            height: None,
+        };
+        let left = hole("left", 5.);
+        let right = hole("right", 35.);
+        body.body.mounts = Some(vec![left.clone(), right.clone()]);
+        let prepared = prepare_body(&body).unwrap();
+        assert_eq!(prepared.regions[0].mounts, std::slice::from_ref(&left));
+        assert_eq!(prepared.regions[1].mounts, std::slice::from_ref(&right));
+
+        body.body
+            .mounts
+            .as_mut()
+            .unwrap()
+            .push(hole("off-body", 25.));
+        let error = prepare_body(&body).unwrap_err();
+        for fragment in ["case-a", "off-body", "outside the case exterior"] {
+            assert!(error.contains(fragment), "{error}");
+        }
+
+        body.body.pcb_source = Some(crate::model::CasePcbSource {
+            contours: vec![],
+            slots: vec![],
+        });
+        let imported = prepare_body(&body).unwrap();
+        assert_eq!(imported.regions[0].mounts, [left]);
+        assert_eq!(imported.regions[1].mounts, [right]);
+        assert_eq!(imported.body.mounts, body.body.mounts);
     }
 
     #[test]
