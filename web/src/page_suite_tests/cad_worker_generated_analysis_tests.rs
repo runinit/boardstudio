@@ -519,7 +519,7 @@ fn worker_watchdog_tracks_only_started_requests_and_terminates_on_stall() {
     frame("progress", "queued");
     assert_eq!(timers(), 1.0, "queued work has no inactivity deadline");
     for _ in 0..3 {
-        advance(20_000);
+        advance(65_000);
         assert!(active.as_mut().poll(&mut cx).is_pending());
         assert!(queued.as_mut().poll(&mut cx).is_pending());
         frame("progress", "active");
@@ -551,6 +551,8 @@ fn worker_watchdog_tracks_only_started_requests_and_terminates_on_stall() {
 
     frame("started", "queued");
     advance(46_000);
+    assert!(queued.as_mut().poll(&mut cx).is_pending());
+    advance(75_000);
     for pending in [&mut queued, &mut stranded] {
         assert!(
             matches!(pending.as_mut().poll(&mut cx), Poll::Ready(Err(error))
