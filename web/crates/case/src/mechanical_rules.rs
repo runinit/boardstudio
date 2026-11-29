@@ -49,27 +49,9 @@ pub fn dimension_range(field: MechanicalDimension) -> (f64, Option<f64>, f64) {
     }
 }
 
-/// `(id, label, thread diameter, pitch, insert length, insert outside diameter)`.
-pub const CLOSURE_INSERT_PRESETS: [(&str, &str, f64, f64, f64, f64); 6] = [
-    ("m2-3", "M2 × L3 × OD3.2", 2.0, 0.4, 3.0, 3.2),
-    ("m2-4", "M2 × L4 × OD3.2", 2.0, 0.4, 4.0, 3.2),
-    ("m2.5-3", "M2.5 × L3 × OD3.5", 2.5, 0.45, 3.0, 3.5),
-    ("m2.5-4", "M2.5 × L4 × OD3.5", 2.5, 0.45, 4.0, 3.5),
-    ("m2.5-5", "M2.5 × L5 × OD3.5", 2.5, 0.45, 5.0, 3.5),
-    ("m3-3", "M3 × L3 × OD4.2", 3.0, 0.5, 3.0, 4.2),
-];
-
-/// The preset whose thread, insert length and insert diameter the hardware matches.
-pub fn closure_preset_id(hardware: &InternalClosureHardware) -> Option<&'static str> {
-    CLOSURE_INSERT_PRESETS
-        .iter()
-        .find(|(_, _, diameter, _, length, insert)| {
-            hardware.thread_diameter == *diameter
-                && hardware.insert_length == *length
-                && hardware.insert_diameter == *insert
-        })
-        .map(|(id, ..)| *id)
-}
+pub use boardstudio_core_mechanical::mechanical::rules::{
+    CLOSURE_INSERT_PRESETS, matching_closure_preset_id as closure_preset_id,
+};
 
 /// Positive, de-duplicated lengths from comma-separated text.
 pub fn parse_screw_lengths(text: &str) -> Result<Vec<f64>, String> {

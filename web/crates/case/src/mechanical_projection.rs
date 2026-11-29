@@ -3,9 +3,8 @@
 use boardstudio_core_mechanical::mechanical::change::MechanicalDimension;
 use boardstudio_model::model::{
     ManufacturingProcessProfile, MechanicalAssembly, MechanicalBottomStyle,
-    MechanicalConfiguration, MechanicalPartProcess, MechanicalPartProfile,
-    MechanicalStabilizerKind, MechanicalStabilizerOverride, MechanicalSwitchFamily, Mount,
-    MountKind, Part, PartKind, ProjectDoc, Vec2,
+    MechanicalConfiguration, MechanicalMount, MechanicalPartProcess, MechanicalPartProfile,
+    MechanicalStabilizerOverride, MechanicalSwitchFamily, Mount, MountKind, Part, ProjectDoc, Vec2,
 };
 use std::collections::HashSet;
 
@@ -170,11 +169,7 @@ fn is_switch(document: &ProjectDoc, definition_id: &str) -> bool {
         .iter()
         .find(|definition| definition.id == definition_id)
         .is_some_and(|definition| {
-            definition.kind == PartKind::Switch
-                || definition
-                    .generator
-                    .as_ref()
-                    .is_some_and(|generator| generator.source.ends_with("/switch_choc_v1_v2"))
+            boardstudio_core_mechanical::mechanical::rules::is_switch_definition(definition, None)
         })
 }
 
@@ -260,10 +255,7 @@ pub fn profile_targets(
         .collect()
 }
 
-pub fn process_targets(
-    document: &ProjectDoc,
-    configuration: &MechanicalConfiguration,
-) -> Vec<MechanicalProcessTarget> {
+pub fn process_targets(configuration: &MechanicalConfiguration) -> Vec<MechanicalProcessTarget> {
     let target = |part_id: &str, name: String| MechanicalProcessTarget {
         part_id: part_id.to_owned(),
         name,
@@ -280,21 +272,22 @@ pub fn process_targets(
             .find(|process| process.part_id == part_id)
             .cloned(),
     };
+    let internal_gasket = configuration.internal_gasket.is_some();
     let mut targets: Vec<_> = ["plate", "plate-foam", "bottom-foam", "bottom"]
         .into_iter()
         .map(|part_id| target(part_id, part_id.replace('-', " ")))
         .collect();
-    targets.extend(document.parts.iter().map(|part| {
-        let name = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-            .map_or_else(
-                || part.definition_id.clone(),
-                |definition| definition.name.clone(),
-            );
-        target(&part.id, format!("{} · {name}", part.reference))
-    }));
+    if configuration.mount == MechanicalMount::Gasket {
+        targets.push(target(
+            "retainer",
+            mechanical_layer_label("retainer", internal_gasket),
+        ));
+    }
+    if boardstudio_core_mechanical::mechanical::rules::uses_sheet_bottom(configuration)
+        && configuration.middle_frame == Some(true)
+    {
+        targets.push(target("middle-frame", "Middle frame".into()));
+    }
     targets
 }
 
@@ -303,73 +296,31 @@ pub fn stabilizer_fits(
     document: &ProjectDoc,
     configuration: &MechanicalConfiguration,
 ) -> Vec<MechanicalStabilizerFit> {
-    let Some(board) = document
-        .boards
-        .iter()
-        .find(|board| board.id == configuration.board_id)
-    else {
-        return Vec::new();
-    };
-    let on_board = || {
-        document
-            .parts
+    boardstudio_core_mechanical::mechanical::rules::mx_stabilizer_candidates(
+        document,
+        &configuration.board_id,
+        Some(configuration),
+    )
+    .into_iter()
+    .map(|candidate| {
+        let mut current = configuration
+            .stabilizers
             .iter()
-            .filter(|part| board.part_ids.contains(&part.id))
-    };
-    let definition_of = |part: &Part| {
-        document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-    };
-    let imported: Vec<_> = on_board()
-        .filter(|part| {
-            definition_of(part)
-                .and_then(|definition| definition.kicad_source.as_ref())
-                .is_some_and(|source| source.source.contains("(footprint \"STAB_MX_"))
-        })
-        .collect();
-    on_board()
-        .filter_map(|part| {
-            let definition = definition_of(part)?;
-            let size = part.keycap.or(definition.keycap)?;
-            let is_mx = definition
-                .generator
-                .as_ref()
-                .is_some_and(|generator| generator.source.to_lowercase() == "ceoloide/switch_mx");
-            let covered = imported.iter().any(|stabilizer| {
-                (stabilizer.pose.at.x - part.pose.at.x).hypot(stabilizer.pose.at.y - part.pose.at.y)
-                    < 0.01
-            });
-            if !is_mx || size.x.max(size.y) < 37.0 || covered {
-                return None;
-            }
-            let key_units = (((size.x.max(size.y) + 1.0) / 19.05 * 4.0).round()) / 4.0;
-            let default = MechanicalStabilizerOverride {
-                profile: None,
-                part_id: part.id.clone(),
-                kind: MechanicalStabilizerKind::PcbMount,
-                units: if key_units <= 2.75 { 2.0 } else { key_units },
-                rotation: Some(if size.y > size.x { 90.0 } else { 0.0 }),
-            };
-            let mut current = configuration
-                .stabilizers
-                .iter()
-                .flatten()
-                .find(|stabilizer| stabilizer.part_id == part.id)
-                .cloned()
-                .unwrap_or_else(|| default.clone());
-            current.units = default.units;
-            current.rotation = default.rotation;
-            Some(MechanicalStabilizerFit {
-                part_id: part.id.clone(),
-                reference: part.reference.clone(),
-                key_units,
-                default,
-                current,
-            })
-        })
-        .collect()
+            .flatten()
+            .find(|stabilizer| stabilizer.part_id == candidate.part_id)
+            .cloned()
+            .unwrap_or_else(|| candidate.default.clone());
+        current.units = candidate.default.units;
+        current.rotation = candidate.default.rotation;
+        MechanicalStabilizerFit {
+            part_id: candidate.part_id,
+            reference: candidate.reference,
+            key_units: candidate.key_units,
+            default: candidate.default,
+            current,
+        }
+    })
+    .collect()
 }
 
 /// Parts a critical fit can name; the resolved assembly's bodies win once available.
@@ -567,9 +518,19 @@ mod tests {
 
     #[test]
     fn process_targets_default_to_the_layer_thickness() {
-        let c = configuration();
-        let doc = ProjectDoc::empty("d", "d");
-        let targets = process_targets(&doc, &c);
+        let mut c = configuration();
+        let mut doc = ProjectDoc::empty("d", "d");
+        doc.parts.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "sw-1",
+                "definitionId": "switch",
+                "reference": "SW1",
+                "pose": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 0.0 },
+                "side": "front"
+            }))
+            .unwrap(),
+        );
+        let targets = process_targets(&c);
         assert_eq!(
             targets
                 .iter()
@@ -578,9 +539,40 @@ mod tests {
                 .default_thickness,
             3.0
         );
+        assert!(
+            !targets.iter().any(|t| t.part_id == "sw-1"),
+            "electrical PCB parts must not leak into Case process targets"
+        );
         assert!(targets.iter().all(|t| t.process.is_none()));
         assert!(profile_targets(&doc, "board", Some(&c)).is_empty());
         assert!(stabilizer_fits(&doc, &c).is_empty());
+
+        c.mount = MechanicalMount::Gasket;
+        c.internal_gasket =
+            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        let gasket_targets = process_targets(&c);
+        assert_eq!(
+            gasket_targets
+                .iter()
+                .find(|t| t.part_id == "retainer")
+                .map(|t| t.name.as_str()),
+            Some("Top case")
+        );
+
+        c.middle_frame = Some(true);
+        c.part_processes = Some(vec![
+            boardstudio_core_mechanical::mechanical::default_layer_process(
+                "bottom",
+                boardstudio_model::model::PlateMethod::CutSheet,
+                3.0,
+            ),
+        ]);
+        assert!(
+            process_targets(&c)
+                .iter()
+                .any(|t| t.part_id == "middle-frame"),
+            "sheet-process bottom with middle_frame should expose middle-frame target"
+        );
     }
 }
 

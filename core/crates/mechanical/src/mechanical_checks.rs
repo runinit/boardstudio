@@ -1,12 +1,12 @@
 //! Local process screening; these checks are not supplier approval.
 use crate::model::{
     Contour, Finding, ManufacturingProcessProfile, MechanicalAssembly, MechanicalConfiguration,
-    Mount, PlateMethod, Scope, Severity, Vec2,
+    Mount, Scope, Severity, Vec2,
 };
 use boardstudio_contracts::polygon_contains;
 
 use crate::case::offset_opening;
-use crate::geometry2d::{distance, point_segment_distance, points_bounds as bounds, ring_distance};
+use crate::geometry2d::{distance, point_segment_distance, ring_distance};
 use crate::mechanical::dfm::{self, JLC_VERSION, LEGACY_VERSION};
 
 const EPSILON: f64 = 1e-7;
@@ -92,7 +92,11 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             target_ids: vec!["plate".into()],
         })
     };
-    for process in config.part_processes.iter().flatten() {
+    for process in
+        config.part_processes.iter().flatten().filter(|process| {
+            crate::mechanical::rules::is_mechanical_process_target(&process.part_id)
+        })
+    {
         if !matches!(
             process.constraints_version.as_str(),
             LEGACY_VERSION | JLC_VERSION
@@ -158,55 +162,6 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
                 .filter(|_| !internal_closures),
         )
         .collect();
-    if config.method == PlateMethod::PcbFr4 {
-        let rules = dfm::DfmRuleSet::for_profile(ManufacturingProcessProfile::JlcPcbFr4);
-        let Some(slot) = rules.routed_slot else {
-            return findings;
-        };
-        let min_hole = rules.min_hole.0;
-        let min_slot = slot.min_width;
-        let tolerance = slot.tolerance;
-        add(
-            "constraints".into(),
-            Severity::Info,
-            format!(
-                "JLC PCB capability snapshot {LEGACY_VERSION}: documented minimum NPTH {min_hole:.1} mm, non-plated slot {min_slot:.1} mm; slot tolerance ±{tolerance:.1} mm. Supplier review is required for routing shape and stock selection."
-            ),
-        );
-        for mount in &plate_mounts {
-            if mount.hole_diameter < min_hole {
-                add(
-                    format!("drill:{}", mount.id),
-                    Severity::Error,
-                    format!(
-                        "Mount {} has a {:.3} mm unplated hole; JLC's documented minimum is 0.5 mm.",
-                        mount.id, mount.hole_diameter
-                    ),
-                );
-            }
-        }
-        for (index, contour) in contours.iter().enumerate().filter(|(_, c)| c.hole) {
-            let (min, max) = bounds(&contour.points);
-            if (max.x - min.x).min(max.y - min.y) + EPSILON < min_slot {
-                add(
-                    format!("slot:{index}"),
-                    Severity::Error,
-                    format!(
-                        "Opening {index} is narrower than JLC's documented 1.0 mm non-plated slot minimum."
-                    ),
-                );
-            }
-            if sharp_corner(&contour.points) {
-                add(
-                    format!("corner:{index}"),
-                    Severity::Warning,
-                    format!(
-                        "Opening {index} has a sharp corner. Review router bit radius and corner relief with the board manufacturer."
-                    ),
-                );
-            }
-        }
-    }
     for mount in &plate_mounts {
         let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
         let material = contours

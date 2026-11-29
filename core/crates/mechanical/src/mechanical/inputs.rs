@@ -762,50 +762,16 @@ fn defaults_for_board(
 
     let mut stabilizers = configuration.stabilizers.take().unwrap_or_default();
     stabilizers.retain(|entry| parts.iter().any(|part| part.id == entry.part_id));
-    for part in &parts {
-        if stabilizers.iter().any(|entry| entry.part_id == part.id) {
-            continue;
-        }
-        let Some(definition) = document
-            .definitions
+    for candidate in
+        super::rules::mx_stabilizer_candidates(document, board_id, Some(&configuration))
+    {
+        if stabilizers
             .iter()
-            .find(|definition| definition.id == part.definition_id)
-        else {
-            continue;
-        };
-        let size = part.keycap.as_ref().or(definition.keycap.as_ref());
-        let Some(size) = size.filter(|size| size.x.max(size.y) >= 37.0) else {
-            continue;
-        };
-        if super::effective_family(&configuration, part, definition)
-            != Some(MechanicalSwitchFamily::Mx)
+            .any(|entry| entry.part_id == candidate.part_id)
         {
             continue;
         }
-        let has_existing = parts.iter().any(|candidate| {
-            let is_stabilizer = document
-                .definitions
-                .iter()
-                .find(|entry| entry.id == candidate.definition_id)
-                .and_then(|entry| entry.kicad_source.as_ref())
-                .is_some_and(|source| source.source.contains("(footprint \"STAB_MX_"));
-            is_stabilizer
-                && (candidate.pose.at.x - part.pose.at.x)
-                    .hypot(candidate.pose.at.y - part.pose.at.y)
-                    < 0.01
-        });
-        if has_existing {
-            continue;
-        }
-        let key_units = (((size.x.max(size.y) + 1.0) / 19.05) * 4.0).round() / 4.0;
-        let units = if key_units <= 2.75 { 2.0 } else { key_units };
-        stabilizers.push(MechanicalStabilizerOverride {
-            profile: None,
-            part_id: part.id.clone(),
-            kind: MechanicalStabilizerKind::PcbMount,
-            units,
-            rotation: Some(if size.y > size.x { 90.0 } else { 0.0 }),
-        });
+        stabilizers.push(candidate.default);
     }
     configuration.stabilizers = Some(stabilizers);
     configuration

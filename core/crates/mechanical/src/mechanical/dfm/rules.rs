@@ -13,7 +13,6 @@ pub(super) struct PocketTool {
 
 pub(crate) struct RoutedSlot {
     pub(crate) min_width: f64,
-    pub(crate) tolerance: f64,
     pub(super) corner_radius: Minimum,
 }
 
@@ -96,7 +95,6 @@ impl DfmRuleSet {
             boss_radial_wall: boss,
             routed_slot: (profile == JlcPcbFr4).then_some(RoutedSlot {
                 min_width: 1.0,
-                tolerance: 0.2,
                 corner_radius: Minimum(0.5, 0.8),
             }),
             pocket_tool: tool,

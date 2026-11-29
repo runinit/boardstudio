@@ -52,7 +52,12 @@ pub(super) fn export(
         snapshot_token: format!("mechanical:{}:{}", document.id, document.revision),
         revision: document.revision,
         skipped_utilities: vec![],
-        diagnostics: vec![],
+        diagnostics: assembly
+            .diagnostics
+            .into_iter()
+            .filter(|finding| finding.severity == Severity::Warning)
+            .map(|finding| finding.message)
+            .collect(),
         files: vec![
             ArtifactFile {
                 filename: "mechanical-plate.kicad_pcb".into(),
@@ -138,19 +143,48 @@ mod tests {
         );
     }
     #[test]
-    fn rejects_sharp_fr4_routed_cutouts() {
-        let (doc, mut contours) = fixture();
+    fn warns_on_sharp_fr4_routed_cutouts_and_rejects_default_narrow_slots_and_drills() {
+        let (mut doc, mut contours) = fixture();
         contours[1].points = vec![
             crate::model::Vec2 { x: 10.0, y: 10.0 },
             crate::model::Vec2 { x: 24.0, y: 10.0 },
             crate::model::Vec2 { x: 24.0, y: 24.0 },
             crate::model::Vec2 { x: 10.0, y: 24.0 },
         ];
+        let exported = export(&doc, &contours).unwrap();
         assert!(
-            export(&doc, &contours)
-                .unwrap_err()
-                .message
-                .contains("sharp")
+            exported
+                .diagnostics
+                .iter()
+                .any(|message| message.contains("routed corner radius")),
+            "sharp FR-4 corners should remain advisory warnings: {:?}",
+            exported.diagnostics
+        );
+
+        // Even without an explicit JLC preset (default/legacy FR-4 config), narrow slots
+        // (< 1.0 mm) and undersized NPTH drills (< 0.5 mm) must still block FR-4 plate export.
+        let mut narrow_slot = contours.clone();
+        narrow_slot[1].points = vec![
+            crate::model::Vec2 { x: 10.0, y: 10.0 },
+            crate::model::Vec2 { x: 24.0, y: 10.0 },
+            crate::model::Vec2 { x: 24.0, y: 10.5 },
+            crate::model::Vec2 { x: 10.0, y: 10.5 },
+        ];
+        let slot_error = export(&doc, &narrow_slot).unwrap_err();
+        assert_eq!(slot_error.code, ArtifactErrorCode::Validation);
+        assert!(
+            slot_error.message.contains("slot"),
+            "{}",
+            slot_error.message
+        );
+
+        doc.mechanical.as_mut().unwrap().mounts[0].hole_diameter = 0.3;
+        let drill_error = export(&doc, &contours).unwrap_err();
+        assert_eq!(drill_error.code, ArtifactErrorCode::Validation);
+        assert!(
+            drill_error.message.contains("hole"),
+            "{}",
+            drill_error.message
         );
     }
     #[test]

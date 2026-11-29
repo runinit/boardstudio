@@ -1003,6 +1003,67 @@ fn manufacturing_presets_atomically_choose_method_material_and_jlc_rules() {
 }
 
 #[test]
+fn process_overrides_admit_retainer_and_middle_frame_and_reject_electrical_parts() {
+    let mut doc = document_with_outline();
+    doc.parts.push(part_at("sw-1", "switch", 0., 0.));
+
+    for part_id in ["retainer", "middle-frame"] {
+        apply_change(
+            &mut doc,
+            MechanicalChange::SetManufacturingPreset {
+                part_id: part_id.into(),
+                profile: ManufacturingProcessProfile::JlcCncMetal,
+            },
+        )
+        .unwrap();
+        let process = stored(&doc)
+            .part_processes
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|entry| entry.part_id == part_id)
+            .unwrap();
+        assert_eq!(
+            process.profile,
+            Some(ManufacturingProcessProfile::JlcCncMetal)
+        );
+        assert_eq!(process.method, PlateMethod::Cnc);
+        assert!(
+            apply_change(
+                &mut doc,
+                MechanicalChange::SetProcessThickness {
+                    part_id: part_id.into(),
+                    thickness: 4.0,
+                },
+            )
+            .is_err(),
+            "derived-height targets reject independent thickness edits"
+        );
+    }
+
+    assert!(
+        apply_change(
+            &mut doc,
+            MechanicalChange::AddProcessOverride {
+                part_id: "sw-1".into(),
+            },
+        )
+        .is_err(),
+        "electrical PCB components are not Case process targets"
+    );
+    assert!(
+        apply_change(
+            &mut doc,
+            MechanicalChange::SetManufacturingPreset {
+                part_id: "sw-1".into(),
+                profile: ManufacturingProcessProfile::Jlc3dpFdm,
+            },
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn auto_port_preferences_stay_local_on_a_mirrored_pair() {
     let mut doc = linked_document();
     doc.parts.push(part_at("usb", "nano", 0., 0.));

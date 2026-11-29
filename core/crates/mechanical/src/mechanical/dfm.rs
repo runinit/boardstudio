@@ -1,12 +1,13 @@
 //! JLCPCB capability screening for the generated case geometry.
 
 use super::default_material;
+use super::rules::{JLC_DFM_VERSION, LEGACY_DFM_VERSION, body_process_record};
 use crate::geometry2d::{cross, distance, point_segment_distance, points_bounds, ring_distance};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 
-pub(crate) const LEGACY_VERSION: &str = "2026-09-24";
-pub(crate) const JLC_VERSION: &str = "2026-11-jlc-v1";
+pub(crate) const LEGACY_VERSION: &str = LEGACY_DFM_VERSION;
+pub(crate) const JLC_VERSION: &str = JLC_DFM_VERSION;
 const EPSILON: f64 = 1e-7;
 
 mod rules;
@@ -20,25 +21,10 @@ struct Process<'a> {
 }
 
 fn process<'a>(config: &'a MechanicalConfiguration, part_id: &str) -> Option<Process<'a>> {
-    let record = config
-        .part_processes
-        .iter()
-        .flatten()
-        .find(|p| p.part_id == part_id)
-        .or_else(|| {
-            if matches!(part_id, "retainer" | "middle-frame") || part_id.starts_with("spacer:") {
-                config
-                    .part_processes
-                    .iter()
-                    .flatten()
-                    .find(|p| p.part_id == "plate")
-            } else {
-                None
-            }
-        });
     if part_id.ends_with("foam") || part_id.starts_with("gasket:") {
         return None;
     }
+    let record = body_process_record(config, part_id);
     let method = record.map_or(&config.method, |p| &p.method);
     let material = record.map_or_else(|| default_material(part_id, method), |p| &p.material);
     let profile = record
@@ -149,10 +135,12 @@ impl BodyCheck<'_> {
     ) {
         let Minimum(error, warning) = minimum;
         if actual + EPSILON < warning {
-            // Legacy documents adopt inferred rules as advisory screening. Existing
-            // assemblies (including 2 mm OuterGasket floors) remain buildable.
+            // Legacy documents adopt inferred rules as advisory screening, except FR-4
+            // drill/slot minimums which remain blocking errors for PCB fabrication export.
+            let blocking_fr4 = self.process.profile == ManufacturingProcessProfile::JlcPcbFr4
+                && matches!(code, "hole" | "slot");
             let severity = if (actual <= 0.0 && code == "pocket-floor")
-                || (self.process.strict && actual + EPSILON < error)
+                || ((self.process.strict || blocking_fr4) && actual + EPSILON < error)
             {
                 Severity::Error
             } else {

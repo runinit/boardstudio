@@ -7,6 +7,7 @@ pub mod features;
 mod gasket;
 pub mod halves;
 pub mod inputs;
+pub mod rules;
 pub use boardstudio_model::mechanical::pair;
 pub use change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 pub use edit::{MechanicalEditDisposition, evaluate_edit};
@@ -134,12 +135,7 @@ fn is_legacy_mx_stabilizer(profile: &MechanicalPartProfile) -> bool {
 }
 
 fn is_switch_position(part: &Part, definition: &PartDefinition) -> bool {
-    matches!(definition.kind, PartKind::Switch)
-        || inferred_switch_family(part, definition).is_some()
-        || definition
-            .generator
-            .as_ref()
-            .is_some_and(|g| g.source.ends_with("/switch_choc_v1_v2"))
+    rules::is_switch_definition(definition, part.generator_parameters.as_ref())
 }
 
 pub fn default_material(part_id: &str, method: &PlateMethod) -> &'static str {

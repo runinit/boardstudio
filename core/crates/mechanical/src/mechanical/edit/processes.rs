@@ -12,6 +12,7 @@ pub(super) fn normalize_processes(
     change: &MechanicalChange,
 ) {
     let processes = configuration.part_processes.get_or_insert_with(Vec::new);
+    processes.retain(|process| is_process_target(&process.part_id));
     let top_level_method_change = matches!(change, MechanicalChange::SetMethod(_))
         || matches!(
             change,
@@ -64,9 +65,8 @@ pub(super) fn normalize_processes(
     }
 }
 
-pub(super) fn is_process_target(document: &ProjectDoc, part_id: &str) -> bool {
-    matches!(part_id, "plate" | "plate-foam" | "bottom-foam" | "bottom")
-        || document.parts.iter().any(|part| part.id == part_id)
+pub(super) fn is_process_target(part_id: &str) -> bool {
+    crate::mechanical::rules::is_mechanical_process_target(part_id)
 }
 
 pub(super) fn process_default_thickness(
@@ -84,10 +84,9 @@ pub(super) fn process_default_thickness(
 
 pub(super) fn process_mut<'a>(
     configuration: &'a mut MechanicalConfiguration,
-    document: &ProjectDoc,
     part_id: &str,
 ) -> Result<&'a mut MechanicalPartProcess, String> {
-    if !is_process_target(document, part_id) {
+    if !is_process_target(part_id) {
         return Err("The selected Case part is no longer available.".into());
     }
     configuration
@@ -103,47 +102,13 @@ pub(super) fn process_mut<'a>(
 
 pub(super) fn stabilizer_target_exists(
     document: &ProjectDoc,
+    configuration: &MechanicalConfiguration,
     board_id: &str,
     part_id: &str,
 ) -> bool {
-    let Some(board) = document.boards.iter().find(|board| board.id == board_id) else {
-        return false;
-    };
-    let Some(part) = document
-        .parts
+    crate::mechanical::rules::mx_stabilizer_candidates(document, board_id, Some(configuration))
         .iter()
-        .find(|part| part.id == part_id && board.part_ids.contains(&part.id))
-    else {
-        return false;
-    };
-    let Some(definition) = document
-        .definitions
-        .iter()
-        .find(|definition| definition.id == part.definition_id)
-    else {
-        return false;
-    };
-    let Some(size) = part.keycap.or(definition.keycap) else {
-        return false;
-    };
-    if size.x.max(size.y) < 37.0
-        || definition
-            .generator
-            .as_ref()
-            .is_none_or(|generator| generator.source.to_lowercase() != "ceoloide/switch_mx")
-    {
-        return false;
-    }
-    !document.parts.iter().any(|stabilizer| {
-        board.part_ids.contains(&stabilizer.id)
-            && document
-                .definitions
-                .iter()
-                .find(|candidate| candidate.id == stabilizer.definition_id)
-                .and_then(|candidate| candidate.kicad_source.as_ref())
-                .is_some_and(|source| source.source.contains("(footprint \"STAB_MX_"))
-            && crate::geometry2d::distance(stabilizer.pose.at, part.pose.at) < 0.01
-    })
+        .any(|candidate| candidate.part_id == part_id)
 }
 
 pub(super) fn profile_family(
@@ -227,27 +192,21 @@ pub(super) fn resize_closure_insert(
     hardware: &mut InternalClosureHardware,
     id: &str,
 ) -> Result<(), String> {
-    let (thread_diameter, pitch, insert_length, insert_diameter) = match id {
-        "m2-3" => (2.0, 0.4, 3.0, 3.2),
-        "m2-4" => (2.0, 0.4, 4.0, 3.2),
-        "m2.5-3" => (2.5, 0.45, 3.0, 3.5),
-        "m2.5-4" => (2.5, 0.45, 4.0, 3.5),
-        "m2.5-5" => (2.5, 0.45, 5.0, 3.5),
-        "m3-3" => (3.0, 0.5, 3.0, 4.2),
-        _ => return Err("The selected insert preset is unavailable.".into()),
-    };
+    let preset = crate::mechanical::rules::closure_insert_preset(id)
+        .ok_or_else(|| "The selected insert preset is unavailable.".to_owned())?;
     hardware.id = format!("custom-{id}");
-    hardware.thread = format!("M{thread_diameter} × {pitch}");
-    hardware.thread_diameter = thread_diameter;
-    hardware.pitch = pitch;
-    hardware.insert_length = insert_length;
-    hardware.insert_diameter = insert_diameter;
-    hardware.seat_diameter = insert_diameter - 0.4;
-    hardware.seat_lead_diameter = insert_diameter - 0.2;
-    hardware.seat_depth = insert_length + hardware.bottoming_clearance;
-    hardware.engagement = (insert_length - 0.5).min(insert_length - hardware.thread_start);
-    hardware.hole_diameter = thread_diameter + 0.2;
-    hardware.head_diameter = thread_diameter * 2.0;
-    hardware.head_height = thread_diameter / 2.0;
+    hardware.thread = format!("M{} × {}", preset.thread_diameter, preset.pitch);
+    hardware.thread_diameter = preset.thread_diameter;
+    hardware.pitch = preset.pitch;
+    hardware.insert_length = preset.insert_length;
+    hardware.insert_diameter = preset.insert_diameter;
+    hardware.seat_diameter = preset.insert_diameter - 0.4;
+    hardware.seat_lead_diameter = preset.insert_diameter - 0.2;
+    hardware.seat_depth = preset.insert_length + hardware.bottoming_clearance;
+    hardware.engagement =
+        (preset.insert_length - 0.5).min(preset.insert_length - hardware.thread_start);
+    hardware.hole_diameter = preset.thread_diameter + 0.2;
+    hardware.head_diameter = preset.thread_diameter * 2.0;
+    hardware.head_height = preset.thread_diameter / 2.0;
     Ok(())
 }

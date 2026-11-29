@@ -460,7 +460,7 @@ fn legacy_web_and_fr4_corners_remain_advisory() {
         assembly
             .diagnostics
             .iter()
-            .any(|f| f.id.starts_with("mechanical:process:corner:")
+            .any(|f| f.id.starts_with("mechanical:dfm:routed-radius:plate:")
                 && f.severity == Severity::Warning)
     );
 }

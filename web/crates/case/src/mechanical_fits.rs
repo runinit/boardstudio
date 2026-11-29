@@ -47,7 +47,7 @@ pub(crate) fn ClosureHardwareSection(
     presets.extend(
         CLOSURE_INSERT_PRESETS
             .iter()
-            .map(|(id, label, ..)| ((*id).to_owned(), (*label).to_owned())),
+            .map(|preset| (preset.id.to_owned(), preset.label.to_owned())),
     );
     let fixed = hardware
         .fixed_length

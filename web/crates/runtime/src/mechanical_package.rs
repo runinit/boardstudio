@@ -109,30 +109,7 @@ fn is_dfm(finding: &Finding) -> bool {
     finding.id.starts_with("mechanical:dfm:")
 }
 
-pub(crate) fn body_process_method<'a>(
-    configuration: &'a MechanicalConfiguration,
-    id: &str,
-) -> &'a PlateMethod {
-    if id.ends_with("-foam") || id.starts_with("gasket:") {
-        return &PlateMethod::CutSheet;
-    }
-    let process = |id| {
-        configuration
-            .part_processes
-            .iter()
-            .flatten()
-            .find(|process| process.part_id == id)
-    };
-    process(id)
-        .or_else(|| {
-            if matches!(id, "retainer" | "middle-frame") || id.starts_with("spacer:") {
-                process("plate")
-            } else {
-                None
-            }
-        })
-        .map_or(&configuration.method, |process| &process.method)
-}
+pub(crate) use boardstudio_core_mechanical::mechanical::rules::body_process_method;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -327,30 +304,57 @@ pub(crate) fn mechanical_fabrication_notes(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let processes = configuration
-        .part_processes
-        .as_ref()
-        .filter(|items| !items.is_empty())
-        .map(|items| {
-            items
-                .iter()
-                .map(|part| {
-                    format!(
-                        "- {}: {}; material {}; finished thickness {} mm; constraint set {}{}",
-                        part.part_id,
-                        serialized_enum_label(&part.method),
-                        part.material,
-                        part.thickness,
-                        part.constraints_version,
-                        part.profile
-                            .map(|profile| format!("; profile {}", serialized_enum_label(&profile)))
-                            .unwrap_or_default(),
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_else(|| "- No per-part overrides.".into());
+    let processes = {
+        let lines: Vec<_> = configuration
+            .part_processes
+            .iter()
+            .flatten()
+            .filter(|part| {
+                boardstudio_core_mechanical::mechanical::rules::is_mechanical_process_target(
+                    &part.part_id,
+                )
+            })
+            .map(|part| {
+                let thickness = if boardstudio_core_mechanical::mechanical::rules::has_configurable_process_thickness(
+                    &part.part_id,
+                ) {
+                    format!("finished thickness {} mm", part.thickness)
+                } else if let Some(resolved) = assembly
+                    .stack
+                    .iter()
+                    .find(|layer| layer.id == part.part_id)
+                    .map(|layer| layer.thickness)
+                    .or_else(|| {
+                        assembly
+                            .case
+                            .bodies
+                            .iter()
+                            .find(|body| body.body.id == part.part_id)
+                            .map(|body| body.body.thickness)
+                    })
+                {
+                    format!("resolved thickness {resolved} mm")
+                } else {
+                    "thickness derived from resolved geometry".to_owned()
+                };
+                format!(
+                    "- {}: {}; material {}; {thickness}; constraint set {}{}",
+                    part.part_id,
+                    serialized_enum_label(&part.method),
+                    part.material,
+                    part.constraints_version,
+                    part.profile
+                        .map(|profile| format!("; profile {}", serialized_enum_label(&profile)))
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        if lines.is_empty() {
+            "- No per-part overrides.".into()
+        } else {
+            lines.join("\n")
+        }
+    };
     let gasket_note = if mount == "gasket" {
         let thickness = configuration
             .gasket_layout

@@ -313,7 +313,7 @@
         "boardReadiness": [
           {
             "boardId": "board",
-            "case": false,
+            "case": true,
             "outline": false,
             "pcb": false
           }
@@ -981,7 +981,7 @@
           }
         ],
         "readiness": {
-          "case": false,
+          "case": true,
           "layout": true,
           "outline": false,
           "pcb": false
@@ -1053,7 +1053,7 @@
       }
     },
     {
-      "bodyDigest": "10019:f83a62724b1aa742",
+      "bodyDigest": "10017:e2d34335bf94d894",
       "documentKeys": [
         "assets",
         "boards",
@@ -4002,7 +4002,7 @@
       "revision": 0
     },
     {
-      "bodyDigest": "8074:2ee0ec183db6820f",
+      "bodyDigest": "8072:81943fa4b1e3a733",
       "id": "preview",
       "kind": "preview",
       "sceneKeys": [
@@ -4021,7 +4021,7 @@
       ]
     },
     {
-      "bodyDigest": "10020:b04ac53c4219f163",
+      "bodyDigest": "10018:25e450c85a7b7881",
       "documentKeys": [
         "assets",
         "boards",
@@ -4270,7 +4270,7 @@
         "boardReadiness": [
           {
             "boardId": "board",
-            "case": false,
+            "case": true,
             "outline": false,
             "pcb": false
           }
@@ -4941,7 +4941,7 @@
           }
         ],
         "readiness": {
-          "case": false,
+          "case": true,
           "layout": true,
           "outline": false,
           "pcb": false
@@ -5020,7 +5020,7 @@
       "revision": 1
     },
     {
-      "bodyDigest": "10136:66982e12fbce480c",
+      "bodyDigest": "10134:5837f176457da438",
       "documentKeys": [
         "assets",
         "boards",
@@ -5058,7 +5058,7 @@
       ]
     },
     {
-      "bodyDigest": "10247:b07364f9bbf4c326",
+      "bodyDigest": "10245:f43342cfd96b191e",
       "documentKeys": [
         "assets",
         "boards",
@@ -5102,7 +5102,7 @@
       "revision": 3
     },
     {
-      "bodyDigest": "8241:a2a9c213b98931c9",
+      "bodyDigest": "8239:c0393bfe6aceb737",
       "id": "splay-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -5121,7 +5121,7 @@
       ]
     },
     {
-      "bodyDigest": "10391:bb5483ca31c93648",
+      "bodyDigest": "10389:e1e1f94d8ca346aa",
       "documentKeys": [
         "assets",
         "boards",
@@ -5159,7 +5159,7 @@
       ]
     },
     {
-      "bodyDigest": "10564:043c453ac1ef67b2",
+      "bodyDigest": "10562:3470e3aa7ef58f58",
       "documentKeys": [
         "assets",
         "boards",
@@ -5655,7 +5655,7 @@
       ]
     },
     {
-      "bodyDigest": "17916:9c1df2c4c3c61027",
+      "bodyDigest": "17970:1fa986a948dff7c6",
       "documentKeys": [
         "assets",
         "boards",
@@ -5715,7 +5715,7 @@
       ]
     },
     {
-      "bodyDigest": "22943:7dc05ce7e0365534",
+      "bodyDigest": "22885:cbdad3dbb0fb818f",
       "documentKeys": [
         "assets",
         "boards",
@@ -5756,7 +5756,7 @@
       ]
     },
     {
-      "bodyDigest": "22697:aacc92fe102d90c2",
+      "bodyDigest": "22639:2f84e69fc7eaa609",
       "documentKeys": [
         "assets",
         "boards",
@@ -5797,7 +5797,7 @@
       ]
     },
     {
-      "bodyDigest": "18241:3e8af24a949afdf4",
+      "bodyDigest": "18295:4ddb035d3014fc93",
       "documentKeys": [
         "assets",
         "boards",
@@ -5838,7 +5838,7 @@
       ]
     },
     {
-      "bodyDigest": "18456:92b3defb8e9557c0",
+      "bodyDigest": "18510:f752d14bb868bab7",
       "documentKeys": [
         "assets",
         "boards",
@@ -5879,7 +5879,7 @@
       ]
     },
     {
-      "bodyDigest": "18393:b2598768a690d035",
+      "bodyDigest": "18447:fe1e0ca29ea59d02",
       "documentKeys": [
         "assets",
         "boards",
@@ -5920,7 +5920,7 @@
       ]
     },
     {
-      "bodyDigest": "5592:c72fbd0b10cbcfa8",
+      "bodyDigest": "5644:0c55dc327431cea7",
       "documentKeys": [
         "assets",
         "boards",
@@ -5960,7 +5960,7 @@
       ]
     },
     {
-      "bodyDigest": "6857:fd06218fac07261d",
+      "bodyDigest": "6909:1544bd3fdb6d547a",
       "documentKeys": [
         "assets",
         "boards",
@@ -6000,7 +6000,7 @@
       ]
     },
     {
-      "bodyDigest": "6118:ef524e29643c68ab",
+      "bodyDigest": "6170:5b5db9f1613e0c96",
       "documentKeys": [
         "assets",
         "boards",
@@ -6040,7 +6040,7 @@
       ]
     },
     {
-      "bodyDigest": "6091:b791b53a3b4f94b3",
+      "bodyDigest": "6143:4e5064bbb542c1aa",
       "documentKeys": [
         "assets",
         "boards",
@@ -6080,7 +6080,7 @@
       ]
     },
     {
-      "bodyDigest": "6116:3b6ce3c376fdabb3",
+      "bodyDigest": "6168:31c86046e98d3dfa",
       "documentKeys": [
         "assets",
         "boards",
@@ -6120,7 +6120,7 @@
       ]
     },
     {
-      "bodyDigest": "6115:f352f62d787af21f",
+      "bodyDigest": "6167:08534d27dbb851b8",
       "documentKeys": [
         "assets",
         "boards",
@@ -6160,7 +6160,7 @@
       ]
     },
     {
-      "bodyDigest": "6457:e6c7521038d3cd40",
+      "bodyDigest": "6509:6a2465ad5cd1aaad",
       "documentKeys": [
         "assets",
         "boards",
@@ -6200,7 +6200,7 @@
       ]
     },
     {
-      "bodyDigest": "6146:1b354ba22b222135",
+      "bodyDigest": "6198:cb1aa73bd738dab6",
       "documentKeys": [
         "assets",
         "boards",
@@ -6240,7 +6240,7 @@
       ]
     },
     {
-      "bodyDigest": "8267:03a449537803419e",
+      "bodyDigest": "8393:c521530ea04ac9fd",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6282,7 +6282,7 @@
       ]
     },
     {
-      "bodyDigest": "7002:fc3acc51ef540f01",
+      "bodyDigest": "7128:097c35582e3e6ad4",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6323,7 +6323,7 @@
       ]
     },
     {
-      "bodyDigest": "7016:64b9bc2ba3c08541",
+      "bodyDigest": "7179:32e66d74beb53773",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6364,7 +6364,7 @@
       ]
     },
     {
-      "bodyDigest": "7026:98bd0586206a26ca",
+      "bodyDigest": "7189:b7a65cc0a411ccc0",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6405,7 +6405,7 @@
       ]
     },
     {
-      "bodyDigest": "8313:80cd78e799e28fb8",
+      "bodyDigest": "8476:711d79d96cc5d3e2",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6447,7 +6447,7 @@
       ]
     },
     {
-      "bodyDigest": "7050:9958ba03e1855334",
+      "bodyDigest": "7213:1540f6899b32b212",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6488,7 +6488,7 @@
       ]
     },
     {
-      "bodyDigest": "7017:d27aa8e4a6af6854",
+      "bodyDigest": "7180:f4dccdd0b486084a",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6529,7 +6529,7 @@
       ]
     },
     {
-      "bodyDigest": "7436:a41e9ef31028816a",
+      "bodyDigest": "7599:0c0c4b6c6d0d7270",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6570,7 +6570,7 @@
       ]
     },
     {
-      "bodyDigest": "8058:9d71b4f42e46ea00",
+      "bodyDigest": "8295:1a23679c497e4404",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6611,7 +6611,7 @@
       ]
     },
     {
-      "bodyDigest": "8072:d4a354665d5501bb",
+      "bodyDigest": "8309:608848ab668da3d5",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6652,7 +6652,7 @@
       ]
     },
     {
-      "bodyDigest": "8978:6d4c7e4f63796e02",
+      "bodyDigest": "9289:89f3cb463f2d8366",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6693,7 +6693,7 @@
       ]
     },
     {
-      "bodyDigest": "8670:c38fc0c43a01f717",
+      "bodyDigest": "8981:ff149b53825f0f97",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6734,7 +6734,7 @@
       ]
     },
     {
-      "bodyDigest": "8679:804adf8354e3ab82",
+      "bodyDigest": "9027:e5eb33b18daee83d",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6775,7 +6775,7 @@
       ]
     },
     {
-      "bodyDigest": "9098:60629f14c6367191",
+      "bodyDigest": "9483:2b49a8fc00073c39",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6816,7 +6816,7 @@
       ]
     },
     {
-      "bodyDigest": "9110:6d9d750496ab3e65",
+      "bodyDigest": "9458:0635050fcca96c66",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6857,7 +6857,7 @@
       ]
     },
     {
-      "bodyDigest": "9122:0d5e358479315db0",
+      "bodyDigest": "9507:9579fc98c1a1c1e0",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6898,7 +6898,7 @@
       ]
     },
     {
-      "bodyDigest": "9100:fcbf014357f7913f",
+      "bodyDigest": "9485:22cf3a243e6da3ff",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6939,7 +6939,7 @@
       ]
     },
     {
-      "bodyDigest": "9082:3f32144cd4e50ba6",
+      "bodyDigest": "9467:203904bfef0ce346",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6980,7 +6980,7 @@
       ]
     },
     {
-      "bodyDigest": "9124:e143ec612936bf69",
+      "bodyDigest": "9509:8005d1e351898cfd",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -7021,7 +7021,7 @@
       ]
     },
     {
-      "bodyDigest": "1948:f00182de87c1084c",
+      "bodyDigest": "1946:2133820a821c3abe",
       "id": "convert-preview",
       "kind": "preview",
       "sceneKeys": [
@@ -7039,7 +7039,7 @@
       ]
     },
     {
-      "bodyDigest": "9106:9e6bb9bc32eeff04",
+      "bodyDigest": "9491:51520b96908bc792",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -7080,7 +7080,7 @@
       ]
     },
     {
-      "bodyDigest": "9137:3b7d8378b3ff1623",
+      "bodyDigest": "9522:65f5970908f1df3b",
       "documentKeys": [
         "assets",
         "boardOutlines",

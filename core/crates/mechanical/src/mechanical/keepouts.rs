@@ -327,11 +327,7 @@ pub(super) fn add_part(
             map.add(&part.id, kind, band, transform_part_points(part, points));
         };
         let courtyard = definition.effective_courtyard(part.keycap);
-        let kind = if definition
-            .kicad_source
-            .as_ref()
-            .is_some_and(|source| source.source.contains("(footprint \"STAB_MX_"))
-        {
+        let kind = if super::rules::is_imported_mx_stabilizer(definition) {
             KeepoutKind::Stabilizer
         } else if definition.kind == PartKind::Utility {
             KeepoutKind::ExistingHardware

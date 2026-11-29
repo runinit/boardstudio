@@ -368,11 +368,7 @@ fn cnc_body_contours(
 }
 
 pub(super) fn uses_sheet_bottom(config: &MechanicalConfiguration) -> bool {
-    config.bottom_style == Some(MechanicalBottomStyle::Sheet)
-        || config.part_processes.iter().flatten().any(|process| {
-            process.part_id == "bottom"
-                && matches!(process.method, PlateMethod::PcbFr4 | PlateMethod::CutSheet)
-        })
+    super::rules::uses_sheet_bottom(config)
 }
 
 pub(super) fn finalize_assembly(

@@ -356,7 +356,7 @@ fn project_source(
             .into(),
         process_targets: configuration
             .as_deref()
-            .map_or_else(Vec::new, |config| process_targets(&resolved, config))
+            .map_or_else(Vec::new, process_targets)
             .into(),
         stabilizer_fits: configuration
             .as_deref()

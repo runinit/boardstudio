@@ -134,7 +134,10 @@ class Smoke:
         })()""", name, option), f"{name} selected {option}")
 
     def point(self, selector, name=None, *, scroll=False):
-        return wait_for(lambda: self.browser.execute_sync("""
+        previous = [None, 0.0]
+
+        def stable():
+            pos = self.browser.execute_sync("""
             const [selector, name, scroll] = arguments;
             for (const el of document.querySelectorAll(selector)) {
                 const label = el.getAttribute('aria-label') || el.textContent.trim();
@@ -146,7 +149,17 @@ class Smoke:
                 if (el.contains(document.elementFromPoint(x, y))) return [x, y];
             }
             return null;
-            """, selector, name, scroll), name or selector, 60)
+            """, selector, name, scroll)
+            now = time.monotonic()
+            if pos is not None and pos == previous[0]:
+                if now - previous[1] >= 0.05:
+                    return pos
+                return None
+            previous[0] = pos
+            previous[1] = now
+            return None
+
+        return wait_for(stable, name or selector, 60)
 
     def set_slider(self, selector, target):
         raw = wait_for(lambda: self.evaluate("""(() => {

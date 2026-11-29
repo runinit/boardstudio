@@ -76,7 +76,7 @@ pub(super) fn try_apply(
             set_dimension(configuration, *field, *value)?;
         }
         MechanicalChange::AddProcessOverride { part_id } => {
-            if !is_process_target(document, part_id) {
+            if !is_process_target(part_id) {
                 return Err("The selected Case part is no longer available.".into());
             }
             if configuration
@@ -113,13 +113,13 @@ pub(super) fn try_apply(
             changed.push(part_id.clone());
         }
         MechanicalChange::SetProcessMethod { part_id, method } => {
-            if !is_process_target(document, part_id) || part_id.ends_with("foam") {
+            if !is_process_target(part_id) || part_id.ends_with("foam") {
                 return Err("The selected process method is not available.".into());
             }
             if part_id == "plate" {
                 configuration.method = method.clone();
             } else {
-                let process = process_mut(configuration, document, part_id)?;
+                let process = process_mut(configuration, part_id)?;
                 let previous_method = process.method.clone();
                 process.method = method.clone();
                 if previous_method != *method
@@ -131,7 +131,7 @@ pub(super) fn try_apply(
             changed.push(part_id.clone());
         }
         MechanicalChange::SetProcessMaterial { part_id, material } => {
-            let process = process_mut(configuration, document, part_id)?;
+            let process = process_mut(configuration, part_id)?;
             if !material_is_valid(part_id, &process.method, material) {
                 return Err("The selected material is not available for this process.".into());
             }
@@ -147,7 +147,7 @@ pub(super) fn try_apply(
             changed.push(part_id.clone());
         }
         MechanicalChange::SetManufacturingPreset { part_id, profile } => {
-            if !is_process_target(document, part_id) || part_id.ends_with("foam") {
+            if !is_process_target(part_id) || part_id.ends_with("foam") {
                 return Err(
                     "The selected manufacturing preset is not available for this part.".into(),
                 );
@@ -198,6 +198,14 @@ pub(super) fn try_apply(
             }
         }
         MechanicalChange::SetProcessThickness { part_id, thickness } => {
+            if !is_process_target(part_id) {
+                return Err("The selected Case part is no longer available.".into());
+            }
+            if !crate::mechanical::rules::has_configurable_process_thickness(part_id) {
+                return Err(
+                    "This part's thickness is derived from the resolved assembly envelope.".into(),
+                );
+            }
             let min = if part_id.ends_with("foam") { 0.0 } else { 0.1 };
             if !thickness.is_finite() || *thickness < min {
                 return Err(if min == 0.0 {
@@ -206,20 +214,17 @@ pub(super) fn try_apply(
                     "Finished thickness must be at least 0.1 mm.".into()
                 });
             }
-            if !is_process_target(document, part_id) {
-                return Err("The selected Case part is no longer available.".into());
-            }
             match part_id.as_str() {
                 "plate" => configuration.plate_thickness = *thickness,
                 "plate-foam" => configuration.plate_foam_thickness = *thickness,
                 "bottom-foam" => configuration.bottom_foam_thickness = *thickness,
                 "bottom" => configuration.bottom_thickness = *thickness,
-                _ => process_mut(configuration, document, part_id)?.thickness = *thickness,
+                _ => process_mut(configuration, part_id)?.thickness = *thickness,
             }
             changed.push(part_id.clone());
         }
         MechanicalChange::SetStabilizerKind(stabilizer) => {
-            if !stabilizer_target_exists(document, board_id, &stabilizer.part_id) {
+            if !stabilizer_target_exists(document, configuration, board_id, &stabilizer.part_id) {
                 return Err("The selected wide key no longer needs a stabilizer.".into());
             }
             let values = configuration.stabilizers.get_or_insert_with(Vec::new);

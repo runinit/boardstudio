@@ -42,14 +42,11 @@ pub(super) fn validate_profile_target<'a>(
         .iter()
         .find(|definition| definition.id == definition_id);
     part.zip(definition)
-        .filter(|(_, definition)| match target_kind {
-            ProfileTargetKind::Switch => {
-                definition.kind == PartKind::Switch
-                    || definition
-                        .generator
-                        .as_ref()
-                        .is_some_and(|generator| generator.source.ends_with("/switch_choc_v1_v2"))
-            }
+        .filter(|(part, definition)| match target_kind {
+            ProfileTargetKind::Switch => crate::mechanical::rules::is_switch_definition(
+                definition,
+                part.generator_parameters.as_ref(),
+            ),
             ProfileTargetKind::Stabilizer => true,
             ProfileTargetKind::ImportedGeometry => definition.kicad_source.is_some(),
         })

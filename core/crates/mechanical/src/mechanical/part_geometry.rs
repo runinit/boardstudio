@@ -325,14 +325,8 @@ pub(super) fn collect_part_geometry(
                 .keycap
                 .or_else(|| definition.and_then(|definition| definition.keycap))
                 .is_some_and(|size| {
-                    // A 2u Choc v1 key can be smaller than 37 mm on its native pitch.
-                    let wide_threshold =
-                        if profile.switch_family == Some(MechanicalSwitchFamily::ChocV1) {
-                            33.0
-                        } else {
-                            37.0
-                        };
-                    size.x.max(size.y) >= wide_threshold
+                    size.x.max(size.y)
+                        >= super::rules::wide_key_stabilizer_threshold(profile.switch_family)
                 })
         {
             reporter.report(

@@ -6,6 +6,10 @@ use crate::mechanical_projection::{
 use crate::mechanical_settings::{
     Fields, MechanicalDimension, MechanicalSettingsPatch, Sender, dimension, method_options,
 };
+use boardstudio_core_mechanical::mechanical::rules::{
+    JLC_DFM_VERSION as JLC_CONSTRAINT_VERSION, LEGACY_DFM_VERSION as CONSTRAINT_VERSION,
+    has_configurable_process_thickness,
+};
 use boardstudio_model::model::{
     CaseOpening, ManufacturingProcessProfile, MechanicalBuiltinProfile, MechanicalExtraction,
     MechanicalGeometry, MechanicalPartProfile, MechanicalPurpose, MechanicalPurposeMapping,
@@ -51,9 +55,6 @@ fn constraint_version(version: &str) -> &str {
         version
     }
 }
-
-const CONSTRAINT_VERSION: &str = "2026-09-24";
-const JLC_CONSTRAINT_VERSION: &str = "2026-11-jlc-v1";
 
 fn preset_options() -> Vec<(Option<ManufacturingProcessProfile>, String)> {
     use ManufacturingProcessProfile as Profile;
@@ -378,7 +379,7 @@ pub(crate) fn ManufacturingSection(
             for target in targets.iter() {
                 article { key: "{target.part_id}", class: "grid gap-1.5",
                     strong { "{target.name}" }
-                    if matches!(target.part_id.as_str(), "plate" | "bottom") {
+                    if !target.part_id.ends_with("foam") {
                         SelectField::<Option<ManufacturingProcessProfile>> {
                             label: "JLCPCB Manufacturing Preset",
                             aria_label: "JLCPCB Manufacturing Preset for {target.name}",
@@ -402,12 +403,14 @@ pub(crate) fn ManufacturingSection(
                         SelectField::<String> { label: "Material", value: process.material.clone(),
                             options: process_material_options(&process),
                             on_commit: { let id = target.part_id.clone(); move |material| send.send(MechanicalSettingsPatch::SetProcessMaterial { part_id: id.clone(), material }) } }
-                        NumericField { label: "Finished thickness", unit: "mm", step: 0.1,
-                            value: if process.thickness >= 0.0 { process.thickness } else { target.default_thickness },
-                            // Core allows a zero-thickness process override only for foam.
-                            min: if target.part_id.ends_with("foam") { 0.0 } else { 0.1 },
-                            max: boardstudio_model::model::MAX_COORDINATE_MM,
-                            on_commit: { let id = target.part_id.clone(); move |thickness| send.send(MechanicalSettingsPatch::SetProcessThickness { part_id: id.clone(), thickness }) } }
+                        if has_configurable_process_thickness(&target.part_id) {
+                            NumericField { label: "Finished thickness", unit: "mm", step: 0.1,
+                                value: if process.thickness >= 0.0 { process.thickness } else { target.default_thickness },
+                                // Core allows a zero-thickness process override only for foam.
+                                min: if target.part_id.ends_with("foam") { 0.0 } else { 0.1 },
+                                max: boardstudio_model::model::MAX_COORDINATE_MM,
+                                on_commit: { let id = target.part_id.clone(); move |thickness| send.send(MechanicalSettingsPatch::SetProcessThickness { part_id: id.clone(), thickness }) } }
+                        }
                         p { class: "text-muted-foreground text-sm", "Constraint set " code { "{constraint_version(&process.constraints_version)}" } }
                         if !matches!(process.constraints_version.as_str(), "" | CONSTRAINT_VERSION | JLC_CONSTRAINT_VERSION) {
                             Alert { variant: AlertVariant::Destructive, "Unsupported constraint set. Diagnostics will block export." }
