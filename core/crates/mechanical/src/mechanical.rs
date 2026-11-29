@@ -811,13 +811,16 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
     let mut diagnostics = Vec::new();
     let fallback;
     let contours = if let Some(config) = &document.mechanical
-        && (contours.is_empty() || matches!(contours, [contour] if contour.points.len() == 4))
+        && (contours.is_empty() || !inputs::has_declared_case_contours(document, &config.board_id))
     {
         fallback = inputs::fallback_case_contours(document, &config.board_id);
-        // The document projection can already have supplied the transient
-        // rectangle. Check its provenance before reporting the same warning.
-        let projected_fallback = matches!((contours, fallback.as_slice()), ([given], [derived]) if same_ring(given, derived))
-            && !inputs::has_declared_case_contours(document, &config.board_id);
+        // `effective_document` can pass a fallback outline straight into `resolve`.
+        // Match the transient rings against the kernel fallback before adding the warning.
+        let projected_fallback = !contours.is_empty()
+            && contours.len() == fallback.len()
+            && contours
+                .iter()
+                .all(|given| fallback.iter().any(|derived| same_ring(given, derived)));
         if !fallback.is_empty() && (contours.is_empty() || projected_fallback) {
             diagnostics.push(inputs::fallback_contour_finding(&config.board_id));
         }
@@ -870,10 +873,10 @@ pub fn resolve(document: &ProjectDoc, contours: &[Contour]) -> MechanicalAssembl
         config: &effective_config,
         result,
     };
+    let frame_contours = resolver.resolve_frame_contours(contours);
     let Some(board) = resolver.validate_base_inputs(contours, incompatible_switches) else {
         return resolver.result;
     };
-    let frame_contours = resolver.resolve_frame_contours(contours);
     let pcb_bottom = -resolver.config.pcb_thickness;
     let bottom_foam_z = pcb_bottom - resolver.config.bottom_foam_thickness;
     let part_geometry = collect_part_geometry(&mut resolver, board, contours);

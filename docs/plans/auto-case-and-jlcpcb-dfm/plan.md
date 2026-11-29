@@ -81,9 +81,7 @@ Add `ManufacturingProcessProfile` (`Jlc3dpFdm`, `Jlc3dpSla`, `Jlc3dpMjfSls`, `Jl
 - **Wave 2 — Incomplete-Board Synthesis & Defaults (2 parallel lanes):**
   - Lane 2A (`core/crates/kernel`, `core/crates/engine`): fallback case envelope synthesis, `BoardReadiness.case_ready` decoupling, analytical `cavity_corner_radius` corner filleting.
   - Lane 2B (`core/crates/mechanical`): 3-state `effective_inputs` / `effective_document`, buildable `default_configuration`, resilient switch/stabilizer fallbacks, synchronous mount resolution.
-- **Wave 3 — Unified Keepouts, Placement & Auto Ports (2 parallel lanes):**
-  - Lane 3A (`core/crates/mechanical/src/mechanical/{keepouts,ports}.rs`, `mechanical.rs` read-side): `KeepoutMap` + generator auto-port specs & raycast openings.
-  - Lane 3B (`core/crates/mechanical/src/mechanical/{placement,gasket,gasket/internal}.rs`): 5-stage placement engine, battery auto-search, compact gasket fallback & hardware reconciliation.
+- **Wave 3 — Unified Keepouts, Placement & Auto Ports (`core/crates/mechanical`):** Single-crate coordinated pass implementing `keepouts.rs` (`KeepoutMap`), `ports.rs` (generator auto-port specs & raycast openings), `placement.rs` (5-stage interference-free mount/closure/battery placement), and wiring `KeepoutMap` + compact fallback/reconciliation into `gasket.rs`, `gasket/internal.rs`, `construction.rs`, and `mechanical.rs`.
 - **Wave 4 — JLCPCB DFM & Verified STL/STEP Export (2 parallel lanes):**
   - Lane 4A (`core/crates/mechanical`): `dfm.rs` multi-body checker, CNC tapped-hole `OuterGasket` substitution, `mechanical_checks.rs` + process presets.
   - Lane 4B (`cad/core`, `cad/wasm`): export-grade tessellation (`mesh_profile_for_export`), `cad/core/src/export/stl.rs` watertight binary STL verifier/writer, `export_stl_body` WASM binding.
@@ -92,8 +90,8 @@ Add `ManufacturingProcessProfile` (`Jlc3dpFdm`, `Jlc3dpSla`, `Jlc3dpMjfSls`, `Jl
   - Lane 5B (`web/crates/case`, `web/crates/ui-model`, `web/crates/workspaces`): immediate auto-case landing UX, JLCPCB Manufacturing Preset selector, grouped DFM diagnostics with 1-click fixes, per-port auto-opening toggles, and direct JLC3DP/JLCCNC quick exports in `ExportWorkspace`.
 
 ## Progress Tracker
-- [ ] Wave 1 — Foundation (`contracts/rust`, `core/crates/model`, `docs/adr`)
-- [ ] Wave 2 — Incomplete-Board Synthesis & Defaults (`kernel`/`engine` + `mechanical`)
+- [x] Wave 1 — Foundation (`contracts/rust`, `core/crates/model`, `docs/adr`) (`319d7f4b0`)
+- [x] Wave 2 — Incomplete-Board Synthesis & Defaults (`bd4ee8f14` + `204012722` + Pass XD)
 - [ ] Wave 3 — Unified Keepouts, Placement & Auto Ports
 - [ ] Wave 4 — JLCPCB DFM Engine & Verified STL/STEP Export
 - [ ] Wave 5 — Runtime, Case & Export Workspaces + Final Gate

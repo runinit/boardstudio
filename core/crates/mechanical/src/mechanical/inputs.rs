@@ -144,7 +144,9 @@ pub(super) fn effective_inputs_inner(
         || instance.is_some_and(|instance| instance.mechanical_disabled);
     let configuration = match stored {
         Some(configuration) => configuration,
-        None if !disabled && contours.iter().any(|contour| !contour.hole) => {
+        None if !disabled
+            && (instance.is_none() || contours.iter().any(|contour| !contour.hole)) =>
+        {
             super::edit::default_configuration(document, &board_id)?
         }
         None => {

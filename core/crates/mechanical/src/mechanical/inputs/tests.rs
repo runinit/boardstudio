@@ -331,7 +331,9 @@ fn ineligible_targets_return_an_error() {
     let target = MechanicalTarget::Board {
         board_id: "board".into(),
     };
+    document.mechanical_disabled = true;
     assert!(resolve_inputs(&document, &target).is_err());
+    document.mechanical_disabled = false;
 
     // An outline admits Auto even without parts, and a configuration for
     // another board must not be borrowed.

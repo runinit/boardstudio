@@ -211,6 +211,7 @@ mod tests {
         hardware.pairs.clear();
         let left = &mut hardware.instances[0];
         left.mechanical = None;
+        left.mechanical_disabled = true;
         left.construction_ownership =
             boardstudio_model::model::MechanicalConstructionOwnership::Local;
         assert!(

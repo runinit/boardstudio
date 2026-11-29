@@ -1,6 +1,6 @@
 //! Case-only geometry for documents without a usable board outline.
 
-use crate::geometry2d::{points_bounds, rect_corners};
+use crate::geometry2d::points_bounds;
 use crate::matrix::layout::evaluated_part_pose;
 use crate::model::*;
 
@@ -9,10 +9,12 @@ pub(super) fn case_contours(
     accepted: &[BoardContours],
     board_id: &str,
 ) -> (Vec<Contour>, bool) {
-    let declared = match accepted.iter().find(|entry| entry.board_id == board_id) {
-        Some(entry) => entry.contours.clone(),
-        None => recompute_contours(document, board_id),
-    };
+    let declared = accepted
+        .iter()
+        .find(|entry| entry.board_id == board_id)
+        .map(|entry| entry.contours.clone())
+        .filter(|contours| contours.iter().any(|contour| !contour.hole))
+        .unwrap_or_else(|| recompute_contours(document, board_id));
     if declared.iter().any(|contour| !contour.hole) {
         return (declared, false);
     }
@@ -36,67 +38,11 @@ pub(in crate::mechanical) fn has_declared_case_contours(
         .any(|contour| !contour.hole)
 }
 
-// Pass XD replaces this temporary bounding outline with the kernel Case envelope.
 pub(in crate::mechanical) fn fallback_case_contours(
     document: &ProjectDoc,
     board_id: &str,
 ) -> Vec<Contour> {
-    let Some(board) = document.boards.iter().find(|board| board.id == board_id) else {
-        return Vec::new();
-    };
-    let mut points = Vec::new();
-    for part in document
-        .parts
-        .iter()
-        .filter(|part| board.part_ids.contains(&part.id))
-    {
-        let Some(definition) = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-        else {
-            continue;
-        };
-        if !part.contributes_to_outline(definition) {
-            continue;
-        }
-        let pose = evaluated_part_pose(document, part);
-        let courtyard = definition.effective_courtyard(part.keycap);
-        points.push(pose.at);
-        points.extend(
-            courtyard
-                .points
-                .iter()
-                .map(|&point| crate::geometry::part_to_world(point, &pose, part.side.clone())),
-        );
-        if super::super::is_switch_position(part, definition) {
-            // Include the clip opening even when the footprint has only small pads.
-            points.extend(
-                rect_corners(Vec2 { x: -7.0, y: -7.0 }, Vec2 { x: 7.0, y: 7.0 })
-                    .map(|point| crate::geometry::part_to_world(point, &pose, part.side.clone())),
-            );
-        }
-    }
-    if points.is_empty()
-        || points
-            .iter()
-            .any(|point| !point.x.is_finite() || !point.y.is_finite())
-    {
-        return Vec::new();
-    }
-    let (min, max) = points_bounds(&points);
-    let min = Vec2 {
-        x: min.x - 4.0,
-        y: min.y - 4.0,
-    };
-    let max = Vec2 {
-        x: max.x + 4.0,
-        y: max.y + 4.0,
-    };
-    vec![Contour {
-        hole: false,
-        points: rect_corners(min, max).to_vec(),
-    }]
+    boardstudio_core_kernel::fallback_case_contours(document, board_id).unwrap_or_default()
 }
 
 pub(in crate::mechanical) fn fallback_contour_finding(board_id: &str) -> Finding {
