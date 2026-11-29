@@ -14,8 +14,51 @@ const RECOMMENDED_WEB: f64 = 1.0;
 const EPSILON: f64 = 1e-7;
 
 pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Mount> {
+    propose_mounts_for(config, contours, 3.0, 3.0, None)
+}
+
+pub(crate) fn propose_closure_bosses(
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    height: f64,
+) -> Vec<Mount> {
+    use crate::model::ManufacturingProcessProfile::*;
+    let process = config
+        .part_processes
+        .iter()
+        .flatten()
+        .find(|process| process.part_id == "bottom");
+    let radial_wall = match process.and_then(|process| process.profile) {
+        Some(Jlc3dpFdm) => 1.2,
+        Some(Jlc3dpSla | Jlc3dpMjfSls | JlcCncMetal) => 1.0,
+        Some(JlcCncPlastic) => 1.5,
+        // Match the legacy 6 mm boss used by closure initialization.
+        Some(JlcPcbFr4) | None => 1.9,
+    };
+    let hole_diameter = 2.2;
+    propose_mounts_for(
+        config,
+        contours,
+        hole_diameter,
+        hole_diameter / 2.0 + radial_wall,
+        Some(height),
+    )
+}
+
+fn propose_mounts_for(
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    hole_diameter: f64,
+    radius: f64,
+    height: Option<f64>,
+) -> Vec<Mount> {
     let mut proposals: Vec<Mount> = vec![];
-    let radius = 3.0;
+    let spacing = 2.0 * radius
+        + if height.is_some() {
+            config.clearance
+        } else {
+            0.0
+        };
     let margin = radius + config.clearance.max(0.2);
     let contour_bounds: Vec<(Vec2, Vec2)> = contours.iter().map(|c| bounds(&c.points)).collect();
     let hole_indices: Vec<usize> = contours
@@ -62,7 +105,7 @@ pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) ->
             {
                 continue;
             }
-            if proposals.iter().any(|m| distance(m.at, at) < 2.0 * radius) {
+            if proposals.iter().any(|m| distance(m.at, at) < spacing) {
                 continue;
             }
             if !polygon_contains(&contour.points, at)
@@ -97,10 +140,14 @@ pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) ->
                 proposals.push(Mount {
                     id: format!("mount-proposal-{}", proposals.len() + 1),
                     at,
-                    kind: MountKind::Hole,
-                    hole_diameter: 3.0,
-                    boss_diameter: Some(6.0),
-                    height: None,
+                    kind: if height.is_some() {
+                        MountKind::Boss
+                    } else {
+                        MountKind::Hole
+                    },
+                    hole_diameter,
+                    boss_diameter: Some(2.0 * radius),
+                    height,
                 });
             }
         }
@@ -188,12 +235,15 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
         })
     };
     for process in config.part_processes.iter().flatten() {
-        if process.constraints_version != "2026-09-24" {
+        if !matches!(
+            process.constraints_version.as_str(),
+            "2026-09-24" | "2026-11-jlc-v1"
+        ) {
             add(
                 format!("version:{}", process.part_id),
                 Severity::Error,
                 format!(
-                    "Part {} uses unsupported constraints version {}; select 2026-09-24 or review the profile before export.",
+                    "Part {} uses unsupported constraints version {}; select a supported process profile before export.",
                     process.part_id, process.constraints_version
                 ),
             );

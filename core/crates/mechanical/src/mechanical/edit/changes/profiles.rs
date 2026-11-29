@@ -41,8 +41,10 @@ pub(super) fn try_apply(
             if family_changed {
                 configuration.plate_thickness = plate_thickness;
                 configuration.plate_to_pcb = plate_to_pcb;
-                configuration.plate_foam_thickness =
-                    crate::mechanical::default_plate_foam_thickness(plate_to_pcb);
+                if configuration.plate_foam_thickness > 0.0 {
+                    configuration.plate_foam_thickness =
+                        crate::mechanical::default_plate_foam_thickness(plate_to_pcb);
+                }
             }
             configuration.profiles.push(profile);
             changed.push(definition_id.clone());
@@ -210,8 +212,10 @@ pub(super) fn try_apply(
             }
             configuration.plate_thickness = plate_thickness;
             configuration.plate_to_pcb = plate_to_pcb;
-            configuration.plate_foam_thickness =
-                crate::mechanical::default_plate_foam_thickness(plate_to_pcb);
+            if configuration.plate_foam_thickness > 0.0 {
+                configuration.plate_foam_thickness =
+                    crate::mechanical::default_plate_foam_thickness(plate_to_pcb);
+            }
             changed.push(definition_id.clone());
         }
         _ => return Ok(None),

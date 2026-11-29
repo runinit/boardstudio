@@ -8,9 +8,9 @@ use super::feature_lifecycle::{
     feature_ids, pair_mut_at, physical_hardware, physical_hardware_mut,
 };
 use super::{
-    closure_list_absent, default_configuration, find_feature_value, identity_reservation_of,
-    initialize_target_closures, instance_configuration_mut, merge_identity_floor, owner_id,
-    pair_at, pair_owner_ids, paired_index, remove_feature, reserved_identity_floor,
+    default_configuration, find_feature_value, identity_reservation_of, initialize_target_closures,
+    instance_configuration_mut, merge_identity_floor, owner_id, pair_at, pair_owner_ids,
+    paired_index, remove_feature, reserved_identity_floor,
 };
 use crate::model::*;
 
@@ -31,6 +31,7 @@ pub(super) fn persist(
                 return Err("Board is unavailable".into());
             }
             doc.mechanical = Some(configuration);
+            doc.mechanical_disabled = false;
             Ok(())
         }
         MechanicalTarget::Instance { instance_id } => {
@@ -41,6 +42,7 @@ pub(super) fn persist(
                 .find(|instance| instance.id == *instance_id)
                 .ok_or("The selected physical instance is unavailable")?;
             instance.mechanical = Some(configuration);
+            instance.mechanical_disabled = false;
             Ok(())
         }
     }
@@ -243,47 +245,46 @@ pub(super) fn enable(
     board_id: &str,
     edit: &MechanicalEdit,
 ) -> Result<Vec<String>, String> {
-    // A target that already carries its own effective configuration is unchanged;
-    // the edit reports nothing. A board with no stored configuration is still
-    // eligible and gets the Core-owned defaults, so eligibility is not the same as
-    // "has stored settings" for a canonical board.
-    let already_effective = match target {
-        MechanicalTarget::Board { board_id } => doc
+    if matches!(target, MechanicalTarget::Board { .. })
+        && doc
             .mechanical
             .as_ref()
-            .is_some_and(|configuration| configuration.board_id == *board_id),
-        MechanicalTarget::Instance { .. } => effective_inputs(doc, &[], target).is_ok(),
-    };
-    if already_effective {
-        // A legacy second half resolves from the shared source but has no closure list of its
-        // own, so enabling it still initializes its closure mounts (generator-parameters
-        // ticket 06, finding B). Any other effective half is unchanged.
-        if matches!(target, MechanicalTarget::Instance { .. }) && closure_list_absent(doc, target) {
+            .is_some_and(|configuration| configuration.board_id == board_id)
+    {
+        return Ok(Vec::new());
+    }
+    let inputs = effective_inputs(doc, board_contours, target);
+    if let Ok(inputs) = &inputs
+        && matches!(target, MechanicalTarget::Instance { .. })
+    {
+        // A legacy second half can inherit construction while still needing
+        // its own closure list (generator-parameters ticket 06, finding B).
+        if inputs.configuration.closure_mounts.is_none()
+            && inputs.configuration.mount != MechanicalMount::Gasket
+        {
             return initialize_closures(doc, board_contours, target, board_id, edit);
         }
         return Ok(Vec::new());
     }
+
     validate_supplied_template(edit.mounting_hole.as_deref())?;
-    // The fresh configuration carries the Core defaults (battery, stabilizers and the
-    // rest), exactly as the effective read would resolve it, so enabling and the
-    // initialization that follows persist the same configuration the adapter shows.
-    let mut configuration = super::super::inputs::apply_mechanical_defaults(
-        doc,
-        default_configuration(doc, board_id)?,
-        board_id,
-        false,
-    );
     let mut changed = vec![owner_id(target, board_id)];
+    let mut configuration = match inputs {
+        Ok(inputs) => inputs.configuration,
+        Err(_) => {
+            persist(doc, target, default_configuration(doc, board_id)?)?;
+            effective_inputs(doc, board_contours, target)?.configuration
+        }
+    };
     persist(doc, target, configuration.clone())?;
-    let suggested =
-        initialize_target_closures(doc, board_contours, target, &configuration, &mut changed)?;
+    let suggested = initialize_target_closures(doc, board_contours, target, &mut changed)?;
     configuration.closure_mounts = Some(suggested);
     persist(doc, target, configuration)?;
     project_changed(doc, edit.mounting_hole.as_deref(), &mut changed)?;
     Ok(changed)
 }
 
-/// Clears the target's stored configuration; absent configuration is a no-op.
+/// Disables Auto or clears the target's authored configuration.
 ///
 /// Disabling can remove generated closure geometry, so it is projection-required
 /// and must remove the stale generated clearance parts in the same edit.
@@ -293,25 +294,21 @@ pub(super) fn disable(
     board_id: &str,
     edit: &MechanicalEdit,
 ) -> Result<Vec<String>, String> {
-    let present = match target {
-        MechanicalTarget::Board { .. } => doc
-            .mechanical
-            .as_ref()
-            .is_some_and(|configuration| configuration.board_id == *board_id),
-        MechanicalTarget::Instance { instance_id } => {
-            doc.hardware
+    let (_, instance) = super::resolve_target(doc, target)?;
+    let already_disabled = match instance {
+        Some(instance) => instance.mechanical_disabled && instance.mechanical.is_none(),
+        None => {
+            if doc
+                .mechanical
                 .as_ref()
-                .and_then(|hardware| {
-                    hardware
-                        .instances
-                        .iter()
-                        .find(|instance| instance.id == *instance_id)
-                })
-                .is_some_and(|instance| instance.mechanical.is_some())
-                || pair_index(doc, instance_id).is_some()
+                .is_some_and(|config| config.board_id != board_id)
+            {
+                return Ok(Vec::new());
+            }
+            doc.mechanical_disabled && doc.mechanical.is_none()
         }
     };
-    if !present {
+    if already_disabled {
         return Ok(Vec::new());
     }
     validate_supplied_template(edit.mounting_hole.as_deref())?;
@@ -329,7 +326,10 @@ pub(super) fn disable(
         changed.extend(members);
     }
     match target {
-        MechanicalTarget::Board { .. } => doc.mechanical = None,
+        MechanicalTarget::Board { .. } => {
+            doc.mechanical = None;
+            doc.mechanical_disabled = true;
+        }
         MechanicalTarget::Instance { instance_id } => {
             let hardware = physical_hardware_mut(doc)?;
             let instance = hardware
@@ -348,6 +348,7 @@ pub(super) fn disable(
                     });
             }
             instance.mechanical = None;
+            instance.mechanical_disabled = true;
         }
     }
     changed.push(owner_id(target, board_id));
@@ -366,7 +367,7 @@ pub(super) fn initialize_closures(
     board_id: &str,
     edit: &MechanicalEdit,
 ) -> Result<Vec<String>, String> {
-    let inputs = effective_inputs(doc, &[], target)?;
+    let inputs = effective_inputs(doc, board_contours, target)?;
     if inputs.configuration.closure_mounts.is_some()
         || inputs.configuration.mount == MechanicalMount::Gasket
     {
@@ -383,8 +384,7 @@ pub(super) fn initialize_closures(
         _ => inputs.configuration,
     };
     persist(doc, target, configuration.clone())?;
-    let suggested =
-        initialize_target_closures(doc, board_contours, target, &configuration, &mut changed)?;
+    let suggested = initialize_target_closures(doc, board_contours, target, &mut changed)?;
     configuration.closure_mounts = Some(suggested);
     persist(doc, target, configuration)?;
     project_changed(doc, edit.mounting_hole.as_deref(), &mut changed)?;

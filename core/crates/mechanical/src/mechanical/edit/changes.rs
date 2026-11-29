@@ -56,16 +56,16 @@ pub fn default_configuration(
     let family = initial_switch_family(document, board_id).unwrap_or(MechanicalSwitchFamily::Mx);
     let plate_thickness = crate::mechanical::default_plate_thickness(family);
     let plate_to_pcb = crate::mechanical::mounting_datum(family) - plate_thickness;
-    let plate_foam_thickness = crate::mechanical::default_plate_foam_thickness(plate_to_pcb);
+    let plate_foam_thickness = 0.0;
     let pcb_thickness = if board.thickness.is_finite() && board.thickness > 0.0 {
         board.thickness
     } else {
         1.6
     };
-    let bottom_foam_thickness = 2.0;
+    let bottom_foam_thickness = 0.0;
     let bottom_thickness = 3.0;
     let method = PlateMethod::Printed;
-    let part_processes = vec![
+    let mut part_processes = vec![
         crate::mechanical::default_layer_process("plate", method.clone(), plate_thickness),
         crate::mechanical::default_layer_process(
             "plate-foam",
@@ -79,6 +79,12 @@ pub fn default_configuration(
         ),
         crate::mechanical::default_layer_process("bottom", method.clone(), bottom_thickness),
     ];
+    for process in &mut part_processes {
+        if process.method == PlateMethod::Printed {
+            process.profile = Some(ManufacturingProcessProfile::Jlc3dpFdm);
+            process.constraints_version = "2026-11-jlc-v1".into();
+        }
+    }
     Ok(MechanicalConfiguration {
         internal_gasket: None,
         gasket_layout: None,
@@ -112,7 +118,7 @@ pub fn default_configuration(
         bottom_thickness,
         plate_to_pcb,
         wall_thickness: 2.0,
-        clearance: 0.3,
+        clearance: 0.4,
         profiles: Vec::new(),
     })
 }

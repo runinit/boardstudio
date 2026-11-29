@@ -326,35 +326,25 @@ fn ineligible_targets_return_an_error() {
         .is_err()
     );
 
-    // An eligible board resolves the Core-owned defaults when it has no stored
-    // canonical configuration (so the adapter can drop its own defaults builder).
     let mut document = ProjectDoc::empty("doc", "Fixture");
     document.boards.push(board("board", vec![], 1.6));
-    let defaults = resolve_inputs(
-        &document,
-        &MechanicalTarget::Board {
-            board_id: "board".into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(defaults.board_id, "board");
-    assert_eq!(defaults.configuration.board_id, "board");
-    assert!(
-        defaults.configuration.mounts.is_empty(),
-        "a defaulted board keeps no authored mounts"
-    );
+    let target = MechanicalTarget::Board {
+        board_id: "board".into(),
+    };
+    assert!(resolve_inputs(&document, &target).is_err());
 
-    // A canonical configuration that belongs to another board is not borrowed:
-    // the requested board still resolves its own defaults.
-    document.mechanical = Some(configuration("other"));
-    let other = resolve_inputs(
-        &document,
-        &MechanicalTarget::Board {
-            board_id: "board".into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(other.configuration.board_id, "board");
+    // An outline admits Auto even without parts, and a configuration for
+    // another board must not be borrowed.
+    let accepted = [BoardContours {
+        board_id: "board".into(),
+        contours: vec![rectangle(0.0, 0.0, 20.0, 20.0)],
+    }];
+    for stored in [None, Some(configuration("other"))] {
+        document.mechanical = stored;
+        let inputs = effective_inputs(&document, &accepted, &target).unwrap();
+        assert_eq!(inputs.configuration.board_id, "board");
+        assert!(inputs.configuration.mounts.is_empty());
+    }
 
     // No hardware configuration at all.
     assert!(
@@ -669,5 +659,330 @@ fn linked_mount_fit_uses_the_envelope_for_case_and_the_drill_for_pcb() {
             assert_eq!(finding.scope, scope);
             assert_eq!(finding.target_ids, ["board", "right", "edge-mount"]);
         }
+    }
+}
+
+fn bare_switch_board(source: Option<&str>, keys_per_side: usize) -> ProjectDoc {
+    let mut document = ProjectDoc::empty("auto", "Bare switch board");
+    document.definitions.push(match source {
+        Some(source) => generator_definition("switch", source, serde_json::json!({})),
+        None => definition("switch", "switch", None),
+    });
+    for row in 0..keys_per_side {
+        for column in 0..keys_per_side {
+            document.parts.push(part_at(
+                &format!("key-{row}-{column}"),
+                "switch",
+                20.0 + column as f64 * 19.05,
+                10.0 + row as f64 * 19.05,
+            ));
+        }
+    }
+    document.boards.push(board(
+        "board",
+        document.parts.iter().map(|part| part.id.clone()).collect(),
+        1.6,
+    ));
+    document
+}
+
+#[test]
+fn bare_switch_boards_resolve_to_buildable_cases_without_writing_to_the_document() {
+    for (source, keys, thickness, datum, diagnostic) in [
+        (Some("ceoloide/switch_mx"), 3, 1.5, 5.0, None),
+        (
+            Some("ceoloide/switch_choc_v1_v2"),
+            1,
+            1.3,
+            3.5,
+            Some(("choc-v1-default", Severity::Info)),
+        ),
+        (Some("ceoloide/switch_gateron_ks27_ks33"), 1, 1.2, 4.0, None),
+        (
+            None,
+            1,
+            1.5,
+            5.0,
+            Some(("provisional-switch-cutout", Severity::Warning)),
+        ),
+    ] {
+        let document = bare_switch_board(source, keys);
+        let before = document.clone();
+        let target = MechanicalTarget::Board {
+            board_id: "board".into(),
+        };
+        let inputs = effective_inputs(&document, &[], &target).unwrap();
+        let (projected, contours) = effective_document(&document, &target).unwrap();
+        let config = projected.mechanical.as_ref().unwrap();
+        assert_eq!(config, &inputs.configuration);
+        assert_eq!(contours, inputs.board_contours);
+        assert_eq!(document, before);
+        assert!(projected.outline.is_empty());
+        assert_eq!(config.method, PlateMethod::Printed);
+        assert_eq!(config.mount, MechanicalMount::Tray);
+        assert_eq!(config.wall_thickness, 2.0);
+        assert_eq!(config.bottom_thickness, 3.0);
+        assert_eq!(config.clearance, 0.4);
+        assert_eq!(config.plate_foam_thickness, 0.0);
+        assert_eq!(config.bottom_foam_thickness, 0.0);
+        assert!(config.closure_mounts.is_none());
+        let assembly = super::super::resolve(&projected, &contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{source:?} {:#?}",
+            assembly.diagnostics
+        );
+        let warning = fallback_contour_finding("board");
+        assert!(inputs.findings.contains(&warning));
+        assert!(assembly.diagnostics.contains(&warning));
+        if let Some((code, severity)) = diagnostic {
+            assert!(
+                assembly.diagnostics.iter().any(|finding| {
+                    finding.id == format!("mechanical:{code}:key-0-0")
+                        && finding.severity == severity
+                }),
+                "{source:?}: {:#?}",
+                assembly.diagnostics
+            );
+        }
+        let cutouts: Vec<_> = assembly
+            .plate_contours
+            .iter()
+            .filter(|contour| contour.hole)
+            .collect();
+        assert_eq!(cutouts.len(), keys * keys);
+        for cutout in cutouts {
+            let (min, max) = crate::geometry2d::points_bounds(&cutout.points);
+            assert!((max.x - min.x - 14.0).abs() < 1e-6);
+            assert!((max.y - min.y - 14.0).abs() < 1e-6);
+        }
+        let plate = assembly
+            .stack
+            .iter()
+            .find(|layer| layer.id == "plate")
+            .unwrap();
+        assert_eq!(plate.thickness, thickness);
+        assert_eq!(plate.z + plate.thickness, datum);
+        let bottom = assembly
+            .case
+            .bodies
+            .iter()
+            .find(|item| item.body.id == "bottom")
+            .unwrap();
+        assert!(
+            -config.pcb_thickness - (bottom.body.z.unwrap() + bottom.body.thickness) >= 2.5 - 1e-9
+        );
+        let process = config
+            .part_processes
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|process| process.part_id == "bottom")
+            .unwrap();
+        assert_eq!(
+            process.profile,
+            Some(ManufacturingProcessProfile::Jlc3dpFdm)
+        );
+        assert_eq!(process.material, "PLA");
+        assert!(!assembly.suggested_mounts.is_empty());
+        assert_eq!(
+            bottom.body.mounts.as_deref(),
+            Some(assembly.suggested_mounts.as_slice())
+        );
+        assert!(assembly.suggested_mounts.iter().all(|mount| {
+            mount.kind == MountKind::Boss
+                && mount
+                    .boss_diameter
+                    .is_some_and(|boss| boss > mount.hole_diameter)
+        }));
+    }
+}
+
+#[test]
+fn compact_wireless_auto_board_omits_the_battery_with_a_warning() {
+    let mut document = bare_switch_board(Some("ceoloide/switch_mx"), 1);
+    document.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    let target = MechanicalTarget::Board {
+        board_id: "board".into(),
+    };
+    let inputs = effective_inputs(&document, &[], &target).unwrap();
+    assert!(inputs.configuration.battery.is_none());
+    assert_eq!(inputs.configuration.battery_height, 0.0);
+    let (projected, contours) = effective_document(&document, &target).unwrap();
+    let assembly = super::super::resolve(&projected, &contours);
+    assert!(!assembly.generation_blocked, "{:#?}", assembly.diagnostics);
+    let warning = battery_omitted_finding("board");
+    assert!(inputs.findings.contains(&warning));
+    assert!(assembly.diagnostics.contains(&warning));
+    assert!(assembly.stack.iter().all(|layer| layer.id != "battery"));
+}
+
+#[test]
+fn auto_resolution_keeps_incompatible_datums_and_invalid_dimensions_blocking() {
+    let mut document = bare_switch_board(Some("ceoloide/switch_choc_v1_v2"), 2);
+    document.parts[1].generator_parameters = Some(
+        serde_json::from_value(
+            serde_json::json!({"choc_v1_support": false, "choc_v2_support": true}),
+        )
+        .unwrap(),
+    );
+    let target = MechanicalTarget::Board {
+        board_id: "board".into(),
+    };
+    let (mut projected, contours) = effective_document(&document, &target).unwrap();
+    let assembly = super::super::resolve(&projected, &contours);
+    assert!(assembly.generation_blocked);
+    assert!(assembly.diagnostics.iter().any(|finding| {
+        finding.id == "mechanical:switch-family"
+            && finding.severity == Severity::Error
+            && finding.target_ids == ["key-0-1"]
+    }));
+
+    document.parts[1].generator_parameters = None;
+    (projected, _) = effective_document(&document, &target).unwrap();
+    for invalid in [0.0, f64::NAN] {
+        projected.mechanical.as_mut().unwrap().plate_to_pcb = invalid;
+        let assembly = super::super::resolve(&projected, &contours);
+        assert!(assembly.generation_blocked);
+        assert!(assembly.diagnostics.iter().any(|finding| {
+            finding.id == "mechanical:dimensions" && finding.severity == Severity::Error
+        }));
+    }
+}
+
+#[test]
+fn the_first_auto_edit_is_atomic_and_disable_persists_for_board_and_instance() {
+    use crate::mechanical::{MechanicalChange, MechanicalEdit, edit};
+    use boardstudio_model::mechanical::change::MechanicalDimension;
+
+    for instance_target in [false, true] {
+        let mut document = bare_switch_board(Some("ceoloide/switch_mx"), 1);
+        let target = if instance_target {
+            let mut half = instance(
+                "flipped",
+                "board",
+                MechanicalConstructionOwnership::Legacy,
+                None,
+            );
+            half.flipped = true;
+            document.hardware = Some(hardware(vec![half], None, HardwareTransport::None));
+            let target = MechanicalTarget::Instance {
+                instance_id: "flipped".into(),
+            };
+            document.mechanical_disabled = true;
+            assert!(effective_inputs(&document, &[], &target).is_err());
+            document.mechanical_disabled = false;
+            target
+        } else {
+            MechanicalTarget::Board {
+                board_id: "board".into(),
+            }
+        };
+        let before = document.clone();
+        let (projected, contours) = effective_document(&document, &target).unwrap();
+        assert!(projected.mechanical.is_some());
+        let (min, max) = crate::geometry2d::points_bounds(&contours[0].points);
+        assert!(if instance_target {
+            max.x < 0.0
+        } else {
+            min.x > 0.0
+        });
+        let assembly = super::super::resolve(&projected, &contours);
+        assert!(!assembly.generation_blocked, "{:#?}", assembly.diagnostics);
+        assert!(
+            assembly
+                .diagnostics
+                .contains(&fallback_contour_finding("board"))
+        );
+
+        let edit = |change, document: &mut ProjectDoc| {
+            edit::apply(
+                document,
+                &[],
+                &MechanicalEdit {
+                    target: target.clone(),
+                    change,
+                    mounting_hole: None,
+                },
+            )
+        };
+        let wall = |value| MechanicalChange::SetDimension {
+            field: MechanicalDimension::WallThickness,
+            value,
+        };
+        assert!(edit(wall(0.0), &mut document).is_err());
+        assert_eq!(document, before);
+        assert!(!edit(wall(3.0), &mut document).unwrap().is_empty());
+        let stored = |document: &ProjectDoc| {
+            if instance_target {
+                let half = &document.hardware.as_ref().unwrap().instances[0];
+                (
+                    half.mechanical.as_ref().map(|config| config.wall_thickness),
+                    half.mechanical_disabled,
+                )
+            } else {
+                (
+                    document
+                        .mechanical
+                        .as_ref()
+                        .map(|config| config.wall_thickness),
+                    document.mechanical_disabled,
+                )
+            }
+        };
+        assert_eq!(stored(&document), (Some(3.0), false));
+        edit(MechanicalChange::Disable, &mut document).unwrap();
+        assert_eq!(stored(&document), (None, true));
+        assert!(
+            effective_document(&document, &target)
+                .unwrap()
+                .0
+                .mechanical
+                .is_none()
+        );
+        assert!(
+            edit(MechanicalChange::Disable, &mut document)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn wide_keys_with_no_qualified_stabilizer_keep_the_switch_cutout() {
+    for (source, width, code) in [
+        ("ceoloide/switch_mx", 56.0, "stabilizer-size"),
+        ("ceoloide/switch_mx", 113.3, "stabilizer-size"),
+        ("ceoloide/switch_mx", 132.35, "stabilizer-size"),
+        ("ceoloide/switch_choc_v1_v2", 34.0, "stabilizer-proposal"),
+    ] {
+        let mut document = bare_switch_board(Some(source), 1);
+        document.parts[0].keycap = Some(Vec2 { x: width, y: 17.0 });
+        let target = MechanicalTarget::Board {
+            board_id: "board".into(),
+        };
+        let (projected, contours) = effective_document(&document, &target).unwrap();
+        let assembly = super::super::resolve(&projected, &contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{source} {width}: {:#?}",
+            assembly.diagnostics
+        );
+        assert_eq!(
+            assembly
+                .plate_contours
+                .iter()
+                .filter(|contour| contour.hole)
+                .count(),
+            1
+        );
+        assert!(
+            assembly.diagnostics.iter().any(|finding| {
+                finding.id == format!("mechanical:{code}:key-0-0")
+                    && finding.severity == Severity::Warning
+            }),
+            "{source} {width}: {:#?}",
+            assembly.diagnostics
+        );
     }
 }

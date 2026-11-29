@@ -160,7 +160,7 @@ pub(super) fn initial_switch_family(
     board_id: &str,
 ) -> Option<MechanicalSwitchFamily> {
     let board = document.boards.iter().find(|board| board.id == board_id)?;
-    let candidates = document
+    let mut candidates = document
         .parts
         .iter()
         .filter(|part| board.part_ids.contains(&part.id))
@@ -169,15 +169,21 @@ pub(super) fn initial_switch_family(
                 .definitions
                 .iter()
                 .find(|definition| definition.id == part.definition_id)?;
-            is_switch_position(part, definition).then(|| inferred_switch_family(part, definition))
+            if !is_switch_position(part, definition) {
+                return None;
+            }
+            definition
+                .mechanical_profile
+                .as_ref()
+                .and_then(|profile| profile.switch_family)
+                .or_else(|| inferred_switch_family(part, definition))
+        });
+    let first = candidates.next()?;
+    candidates
+        .all(|family| {
+            crate::mechanical::mounting_datum(family) == crate::mechanical::mounting_datum(first)
         })
-        .collect::<Vec<_>>();
-    let [Some(first), rest @ ..] = candidates.as_slice() else {
-        return None;
-    };
-    rest.iter()
-        .all(|family| family.as_ref() == Some(first))
-        .then_some(*first)
+        .then_some(first)
 }
 
 pub(super) fn closure_hardware_mut(

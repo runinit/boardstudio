@@ -77,9 +77,9 @@ fn custom_plate_stabilizers_rotate_into_the_plate_and_invalid_overrides_are_repo
         let mut profile = profile("custom-stabilizer");
         profile.plate_to_pcb = plate_to_pcb;
         profile.cutouts = vec![vec![
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 4.0, y: 0.0 },
-            Vec2 { x: 0.0, y: 1.0 },
+            Vec2 { x: 10.0, y: 0.0 },
+            Vec2 { x: 14.0, y: 0.0 },
+            Vec2 { x: 10.0, y: 1.0 },
         ]];
         profile
     };
@@ -100,7 +100,7 @@ fn custom_plate_stabilizers_rotate_into_the_plate_and_invalid_overrides_are_repo
             profile,
         }]);
         doc.mechanical = Some(configuration);
-        resolve(&doc, &[])
+        resolve(&doc, &[rectangle(0.0, 0.0, 45.0, 45.0)])
     };
 
     let accepted = resolve_with(MechanicalStabilizerKind::PlateMount, 2.0, Some(custom(3.5)));
@@ -120,13 +120,14 @@ fn custom_plate_stabilizers_rotate_into_the_plate_and_invalid_overrides_are_repo
         (extent(hole, |p| p.x) - 1.0).abs() < 1e-9 && (extent(hole, |p| p.y) - 4.0).abs() < 1e-9
     }));
 
-    for (label, kind, units, profile, finding) in [
+    for (label, kind, units, profile, finding, severity) in [
         (
             "mismatched engagement",
             MechanicalStabilizerKind::PlateMount,
             2.0,
             Some(custom(9.0)),
             "mechanical:plate-stabilizer:key",
+            Severity::Error,
         ),
         (
             "missing custom profile",
@@ -134,6 +135,7 @@ fn custom_plate_stabilizers_rotate_into_the_plate_and_invalid_overrides_are_repo
             2.0,
             None,
             "mechanical:plate-stabilizer:key",
+            Severity::Error,
         ),
         (
             "unqualified size",
@@ -141,11 +143,16 @@ fn custom_plate_stabilizers_rotate_into_the_plate_and_invalid_overrides_are_repo
             3.0,
             None,
             "mechanical:stabilizer-size:key",
+            Severity::Warning,
         ),
     ] {
         let rejected = resolve_with(kind, units, profile);
-        assert!(has(&rejected, finding, Severity::Error), "{label}");
-        assert!(rejected.generation_blocked, "{label}");
+        assert!(has(&rejected, finding, severity.clone()), "{label}");
+        assert_eq!(
+            rejected.generation_blocked,
+            severity == Severity::Error,
+            "{label}"
+        );
         assert_eq!(
             rejected.plate_contours.iter().filter(|c| c.hole).count(),
             1,
