@@ -262,54 +262,20 @@ fn pair_instance_uses_the_pairs_shared_construction() {
 }
 
 #[test]
-fn wireless_transport_supplies_the_battery_default_from_board_local_extents() {
-    let mut document = ProjectDoc::empty("doc", "Fixture");
-    let mut board = board("board", vec![], 1.6);
-    board.part_ids = vec!["part-a".into(), "part-b".into()];
-    document.boards.push(board);
-    document.parts = vec![
-        part_at("part-a", "switch", 3.0, 2.0),
-        part_at("part-b", "switch", 8.0, 2.0),
-    ];
-    document.mechanical = Some(configuration("board"));
+fn wireless_battery_defaults_never_replace_an_authored_battery() {
+    let mut document = bare_switch_board(Some("ceoloide/switch_mx"), 1);
     document.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
-    let board_target = MechanicalTarget::Board {
+    document.mechanical = Some(configuration("board"));
+    let target = MechanicalTarget::Board {
         board_id: "board".into(),
     };
+    let inputs = resolve_inputs(&document, &target).unwrap();
+    assert!(inputs.configuration.battery.is_none());
 
-    let inputs = resolve_inputs(&document, &board_target).unwrap();
-    let default_battery = inputs.configuration.battery.expect("wireless default");
-    assert!((default_battery.at.x - 5.5).abs() < 1e-9);
-    assert_eq!(default_battery.size.z, 6.0);
-    assert_eq!(inputs.configuration.battery_height, 6.0);
-
-    // A stored battery is never replaced by the default.
     document.mechanical.as_mut().unwrap().battery = Some(battery());
-    let inputs = resolve_inputs(&document, &board_target).unwrap();
+    let inputs = resolve_inputs(&document, &target).unwrap();
     assert_eq!(inputs.configuration.battery, Some(battery()));
-
-    // A flipped instance keeps the board-local reflection of the same default:
-    // the part-center x is (3 + 8) / 2 = 5.5 and the flip reflects it.
-    let mut flipped = instance(
-        "left",
-        "board",
-        MechanicalConstructionOwnership::Legacy,
-        Some(configuration("board")),
-    );
-    flipped.flipped = true;
-    document.hardware = Some(hardware(vec![flipped], None, HardwareTransport::Wireless));
-    let inputs = resolve_inputs(
-        &document,
-        &MechanicalTarget::Instance {
-            instance_id: "left".into(),
-        },
-    )
-    .unwrap();
-    let battery = inputs.configuration.battery.expect("wireless default");
-    assert!((battery.at.x + 5.5).abs() < 1e-9, "{:?}", battery.at);
-    assert!((battery.at.y - 2.0).abs() < 1e-9, "{:?}", battery.at);
-    assert!((battery.cable_exit.x - (-5.5 + 17.0)).abs() < 1e-9);
-    assert_eq!(inputs.configuration.battery_height, 6.0);
+    assert_eq!(inputs.configuration.battery_height, battery().size.z);
 }
 
 #[test]
@@ -735,7 +701,6 @@ fn bare_switch_boards_resolve_to_buildable_cases_without_writing_to_the_document
             assembly.diagnostics
         );
         let warning = fallback_contour_finding("board");
-        assert!(inputs.findings.contains(&warning));
         assert!(assembly.diagnostics.contains(&warning));
         if let Some((code, severity)) = diagnostic {
             assert!(
@@ -787,10 +752,14 @@ fn bare_switch_boards_resolve_to_buildable_cases_without_writing_to_the_document
         );
         assert_eq!(process.material, "PLA");
         assert!(!assembly.suggested_mounts.is_empty());
-        assert_eq!(
-            bottom.body.mounts.as_deref(),
-            Some(assembly.suggested_mounts.as_slice())
-        );
+        assert!(assembly.suggested_mounts.iter().all(|mount| {
+            bottom
+                .body
+                .mounts
+                .iter()
+                .flatten()
+                .any(|placed| placed == mount)
+        }));
         assert!(assembly.suggested_mounts.iter().all(|mount| {
             mount.kind == MountKind::Boss
                 && mount

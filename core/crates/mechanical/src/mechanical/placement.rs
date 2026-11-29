@@ -1,0 +1,308 @@
+//! Deterministic placement in the material left after reserving fixed interfaces.
+
+use super::gasket::ring_edges;
+use super::keepouts::{Band, KeepoutKind, KeepoutMap, edge_distance};
+use super::part_geometry::battery_keepout;
+use crate::geometry2d::{
+    contour_bounds, distance, inside_outline, points_bounds, polygon_within_contours,
+};
+use crate::model::*;
+
+fn grid(contours: &[Contour], inset: f64) -> impl Iterator<Item = Vec2> + '_ {
+    contours
+        .iter()
+        .filter(|ring| !ring.hole)
+        .flat_map(move |ring| {
+            let (min, max) = points_bounds(&ring.points);
+            let samples = move |start: f64, end: f64| {
+                let span = end - start - 2.0 * inset;
+                let count = (span / 1.25).ceil().clamp(1., 160.) as usize;
+                (0..=count)
+                    .filter(move |_| span >= 0.)
+                    .map(move |i| start + inset + span * i as f64 / count as f64)
+            };
+            samples(min.y, max.y)
+                .flat_map(move |y| samples(min.x, max.x).map(move |x| Vec2 { x, y }))
+        })
+}
+
+pub(super) fn battery(
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    map: &KeepoutMap,
+) -> Option<MechanicalBattery> {
+    let (min, max) = contour_bounds(contours);
+    let center = Vec2 {
+        x: (min.x + max.x) / 2.,
+        y: (min.y + max.y) / 2.,
+    };
+    let margin = config.clearance.max(0.5);
+    let obstacles: Vec<_> = map
+        .entries()
+        .iter()
+        .filter(|entry| {
+            matches!(entry.band, Band::PcbBottom | Band::FullStack)
+                || entry.kind == KeepoutKind::PortAccessCorridor
+        })
+        .collect();
+    let fits = |battery: &MechanicalBattery| {
+        let points = battery_keepout(battery, margin);
+        let bounds = points_bounds(&points);
+        !obstacles
+            .iter()
+            .any(|entry| entry.overlaps(&points, bounds))
+            && polygon_within_contours(&points, contours)
+    };
+    for (long, short, z) in [(30., 20., 6.), (25., 15., 5.)] {
+        let mut positions: Vec<_> = grid(contours, short / 2. + margin)
+            .chain(std::iter::once(center))
+            .collect();
+        positions.sort_by(|a, b| {
+            distance(*a, center)
+                .total_cmp(&distance(*b, center))
+                .then(a.x.total_cmp(&b.x))
+                .then(a.y.total_cmp(&b.y))
+        });
+        for at in positions {
+            for (x, y) in [(long, short), (short, long)] {
+                // Route toward the nearest controller when possible. The exit is a
+                // short clear length of cable past the cell, reserved with the pack.
+                let mut exits = [
+                    Vec2 {
+                        x: at.x + x / 2. + 2.,
+                        y: at.y,
+                    },
+                    Vec2 {
+                        x: at.x - x / 2. - 2.,
+                        y: at.y,
+                    },
+                    Vec2 {
+                        x: at.x,
+                        y: at.y + y / 2. + 2.,
+                    },
+                    Vec2 {
+                        x: at.x,
+                        y: at.y - y / 2. - 2.,
+                    },
+                ];
+                if let Some(controller) = map.closest_controller(at) {
+                    exits.sort_by(|a, b| {
+                        distance(*a, controller).total_cmp(&distance(*b, controller))
+                    });
+                } else {
+                    let edge = |point: Vec2| {
+                        (point.x - min.x)
+                            .min(max.x - point.x)
+                            .min(point.y - min.y)
+                            .min(max.y - point.y)
+                    };
+                    exits.sort_by(|a, b| edge(*a).total_cmp(&edge(*b)));
+                }
+                for cable_exit in exits {
+                    let battery = MechanicalBattery {
+                        at,
+                        cable_exit,
+                        size: Vec3 { x, y, z },
+                        cable_width: Some(2.),
+                    };
+                    if fits(&battery) {
+                        return Some(battery);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn target_count(contours: &[Contour]) -> usize {
+    let perimeter: f64 = contours
+        .iter()
+        .filter(|ring| !ring.hole)
+        .map(|ring| ring_edges(ring).1)
+        .sum();
+    if perimeter < 100. {
+        2
+    } else if perimeter < 160. {
+        3
+    } else {
+        (2. * (perimeter / 220.).round()).clamp(4., 12.) as usize
+    }
+}
+
+pub(super) fn radial_wall(config: &MechanicalConfiguration) -> f64 {
+    use ManufacturingProcessProfile::*;
+    match crate::mechanical_checks::bottom_process(config) {
+        Some(Jlc3dpFdm) => 1.2,
+        Some(Jlc3dpSla | Jlc3dpMjfSls | JlcCncMetal) => 1.0,
+        Some(JlcCncPlastic) => 1.5,
+        Some(JlcPcbFr4) | None => 1.9,
+    }
+}
+
+fn quantized(at: Vec2) -> (i64, i64) {
+    ((at.x * 1000.).round() as i64, (at.y * 1000.).round() as i64)
+}
+
+struct Candidate {
+    at: Vec2,
+    rim: bool,
+    margin: f64,
+}
+
+pub(in crate::mechanical) struct MountSearch<'a> {
+    pub(super) material: &'a [Contour],
+    pub(super) pcb: Option<&'a [Contour]>,
+    pub(super) keepouts: &'a KeepoutMap,
+    pub(super) clearance: f64,
+    pub(super) rim_margin: f64,
+}
+
+impl MountSearch<'_> {
+    pub(super) fn mounts(
+        &self,
+        hole_diameter: f64,
+        radius: f64,
+        count: usize,
+        prefix: &str,
+    ) -> Vec<Mount> {
+        let setback = self.clearance.max(0.2);
+        let (min, max) = contour_bounds(self.material);
+        let center = Vec2 {
+            x: (min.x + max.x) / 2.,
+            y: (min.y + max.y) / 2.,
+        };
+        let candidates: Vec<_> = grid(self.material, radius + setback)
+            .filter_map(|at| {
+                if !inside_outline(at, self.material) {
+                    return None;
+                }
+                let margin = self
+                    .material
+                    .iter()
+                    .map(|ring| edge_distance(&ring.points, at))
+                    .fold(f64::INFINITY, f64::min)
+                    - radius;
+                if margin + 1e-7 < setback
+                    || !self
+                        .keepouts
+                        .entries()
+                        .iter()
+                        .all(|entry| entry.clears_circle(at, radius + setback))
+                {
+                    return None;
+                }
+                let rim = self.pcb.is_some_and(|pcb| {
+                    margin >= self.rim_margin
+                        && !inside_outline(at, pcb)
+                        && pcb
+                            .iter()
+                            .all(|ring| edge_distance(&ring.points, at) >= radius + setback)
+                });
+                Some(Candidate { at, rim, margin })
+            })
+            .collect();
+        let angle = |at: Vec2| (at.y - center.y).atan2(at.x - center.x);
+        let angle_error = |a: f64, b: f64| {
+            let delta = (a - b).abs() % std::f64::consts::TAU;
+            delta.min(std::f64::consts::TAU - delta)
+        };
+        let mut desired = count;
+        loop {
+            let mut selected = Vec::<Mount>::new();
+            for slot in 0..desired {
+                let ideal = std::f64::consts::TAU * (slot as f64 + 0.5) / desired as f64;
+                let spacing = 2. * radius + setback;
+                let score = |candidate: &Candidate| {
+                    let angular = angle_error(angle(candidate.at), ideal);
+                    let bilateral = Vec2 {
+                        x: 2. * center.x - candidate.at.x,
+                        y: candidate.at.y,
+                    };
+                    let symmetry = selected
+                        .iter()
+                        .map(|mount| distance(mount.at, bilateral))
+                        .fold(8.0_f64, f64::min);
+                    let separation = selected
+                        .iter()
+                        .map(|mount| distance(mount.at, candidate.at))
+                        .fold(25.0_f64, f64::min);
+                    -4. * angular + 0.3 * candidate.margin.min(4.) - 0.08 * symmetry
+                        + 0.04 * separation
+                };
+                let Some(best) = candidates
+                    .iter()
+                    .filter(|candidate| {
+                        selected
+                            .iter()
+                            .all(|mount| distance(mount.at, candidate.at) >= spacing)
+                    })
+                    .max_by(|a, b| {
+                        a.rim
+                            .cmp(&b.rim)
+                            .then_with(|| score(a).total_cmp(&score(b)))
+                            .then_with(|| quantized(b.at).cmp(&quantized(a.at)))
+                    })
+                else {
+                    break;
+                };
+                selected.push(Mount {
+                    id: format!("{prefix}-{}", selected.len() + 1),
+                    at: best.at,
+                    kind: MountKind::Hole,
+                    hole_diameter,
+                    boss_diameter: Some(radius * 2.),
+                    height: None,
+                });
+            }
+            if selected.len() == desired {
+                return selected;
+            }
+            // Rebalance all sectors after reducing the count, including the gap
+            // where the original solution ran out of free positions.
+            desired = selected.len();
+        }
+    }
+}
+
+pub(super) fn closures(
+    config: &MechanicalConfiguration,
+    pcb: &[Contour],
+    material: &[Contour],
+    keepouts: &KeepoutMap,
+    height: f64,
+) -> Vec<Mount> {
+    let search = MountSearch {
+        material,
+        pcb: Some(pcb),
+        keepouts,
+        clearance: config.clearance,
+        rim_margin: config
+            .clearance
+            .max(crate::mechanical_checks::minimum_wall(config)),
+    };
+    let mut best = Vec::new();
+    let count = target_count(pcb);
+    // Legacy configurations used M2 clearance. A declared process
+    // authorizes the larger tier, with M2 as the compact fallback.
+    let tiers: &[f64] = if crate::mechanical_checks::bottom_process(config).is_some() {
+        &[2.7, 2.2]
+    } else {
+        &[2.2]
+    };
+    for &hole in tiers {
+        let radius = hole / 2. + radial_wall(config);
+        let proposal = search.mounts(hole, radius, count, "mount-proposal");
+        if proposal.len() > best.len() {
+            best = proposal;
+        }
+        if best.len() == count {
+            break;
+        }
+    }
+    for mount in &mut best {
+        mount.kind = MountKind::Boss;
+        mount.height = Some(height);
+    }
+    best
+}

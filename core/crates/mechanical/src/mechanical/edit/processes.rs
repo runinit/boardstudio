@@ -47,6 +47,12 @@ pub(super) fn normalize_processes(
             };
         }
     }
+    if top_level_method_change {
+        let method = crate::mechanical::gasket::part_method(configuration, "retainer").clone();
+        if let Some(settings) = &mut configuration.internal_gasket {
+            crate::mechanical::gasket::reconcile_installation(&method, &mut settings.hardware);
+        }
+    }
 }
 
 pub(super) fn is_process_target(document: &ProjectDoc, part_id: &str) -> bool {

@@ -1,14 +1,15 @@
 //! Body construction and final assembly of the resolved layer stack.
 
-use super::{MechanicalResolver, gasket, plate_case_ir, transform_part_points};
+use super::{MechanicalResolver, gasket, plate_case_ir};
 use crate::model::*;
 
-pub(super) struct ConstructionGeometry {
+pub(super) struct ConstructionGeometry<'a> {
     pub(super) plate_contours: Vec<Contour>,
     pub(super) frame_contours: Vec<Contour>,
     pub(super) plate_foam_contours: Vec<Contour>,
     pub(super) bottom_foam_contours: Vec<Contour>,
     pub(super) profile_openings: Vec<CaseOpening>,
+    pub(super) auto_openings: &'a [CaseOpening],
     pub(super) suspension_bosses: Vec<Mount>,
     pub(super) bottom_z: f64,
     pub(super) bottom_foam_z: f64,
@@ -23,7 +24,7 @@ pub(super) struct ConstructedBodies {
 
 pub(super) fn construct_bodies(
     resolver: &mut MechanicalResolver<'_>,
-    geometry: ConstructionGeometry,
+    geometry: ConstructionGeometry<'_>,
 ) -> ConstructedBodies {
     let revision = resolver.document.revision;
     let config = resolver.config;
@@ -33,6 +34,7 @@ pub(super) fn construct_bodies(
         plate_foam_contours,
         bottom_foam_contours,
         profile_openings,
+        auto_openings,
         suspension_bosses,
         bottom_z,
         bottom_foam_z,
@@ -127,6 +129,9 @@ pub(super) fn construct_bodies(
                         .map(MechanicalOpening::as_case_opening)
                         .collect();
                     openings.extend(profile_openings.clone());
+                    if !sheet_bottom || config.integrated_plate_frame {
+                        openings.extend(auto_openings.iter().cloned());
+                    }
                     Some(openings)
                 } else {
                     None
@@ -198,6 +203,11 @@ pub(super) fn construct_bodies(
         && let Some(bottom) = bodies.iter().find(|body| body.body.id == "bottom")
     {
         let mut frame = bottom.clone();
+        frame
+            .body
+            .openings
+            .get_or_insert_with(Vec::new)
+            .extend(auto_openings.iter().cloned());
         frame.body.id = "middle-frame".into();
         frame.body.name = "Middle frame".into();
         frame.body.kind = CaseKind::Tray;
@@ -299,6 +309,7 @@ pub(super) fn generate_gasket(
     config: &MechanicalConfiguration,
     result: &mut MechanicalAssembly,
     component_volumes: &[(String, CaseOpening)],
+    keepouts: &super::keepouts::KeepoutMap,
     accepted_contours: &[Contour],
 ) {
     crate::mechanical_checks::apply_allowance(config, result);
@@ -309,6 +320,7 @@ pub(super) fn generate_gasket(
             config,
             result,
             component_volumes,
+            keepouts,
             accepted_contours,
         )
     {
@@ -329,82 +341,6 @@ pub(super) fn uses_sheet_bottom(config: &MechanicalConfiguration) -> bool {
             process.part_id == "bottom"
                 && matches!(process.method, PlateMethod::PcbFr4 | PlateMethod::CutSheet)
         })
-}
-
-pub(super) fn suggest_closures(
-    document: &ProjectDoc,
-    config: &MechanicalConfiguration,
-    plate_contours: &[Contour],
-    component_volumes: &[(String, CaseOpening)],
-    profile_openings: &[CaseOpening],
-    height: f64,
-) -> Vec<Mount> {
-    if config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some() {
-        return Vec::new();
-    }
-    let mut mounting_contours = plate_contours.to_vec();
-    let board = document
-        .boards
-        .iter()
-        .find(|board| board.id == config.board_id);
-    for part in document
-        .parts
-        .iter()
-        .filter(|part| board.is_some_and(|board| board.part_ids.contains(&part.id)))
-    {
-        // Ticket 12: mounting holes follow the evaluated board pose of
-        // half-frame parts. The borrow extends the owned shadow only
-        // while a half-frame offset applies.
-        let part: &Part = &crate::matrix::layout::evaluated_part(document, part);
-        let Some(definition) = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-        else {
-            continue;
-        };
-        if definition.kind != PartKind::Switch {
-            let courtyard = definition.effective_courtyard(part.keycap);
-            if courtyard.points.len() >= 3 {
-                mounting_contours.push(Contour {
-                    hole: true,
-                    points: transform_part_points(part, &courtyard.points),
-                });
-            }
-        }
-        for pad in &definition.pads {
-            let (sin, cos) = pad.rotation.unwrap_or(0.0).to_radians().sin_cos();
-            let points = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| Vec2 {
-                x: pad.at.x + x * pad.size.x / 2.0 * cos - y * pad.size.y / 2.0 * sin,
-                y: pad.at.y + x * pad.size.x / 2.0 * sin + y * pad.size.y / 2.0 * cos,
-            });
-            mounting_contours.push(Contour {
-                hole: true,
-                points: transform_part_points(part, &points),
-            });
-        }
-    }
-    for opening in config.openings.iter().flatten() {
-        mounting_contours.push(Contour {
-            hole: true,
-            points: opening.points(),
-        });
-    }
-    mounting_contours.extend(component_volumes.iter().map(|(_, volume)| Contour {
-        hole: true,
-        points: volume.points.clone(),
-    }));
-    mounting_contours.extend(profile_openings.iter().map(|opening| Contour {
-        hole: true,
-        points: opening.points.clone(),
-    }));
-    if let Some(battery) = &config.battery {
-        mounting_contours.push(Contour {
-            hole: true,
-            points: super::part_geometry::battery_keepout(battery, config.clearance),
-        });
-    }
-    crate::mechanical_checks::propose_closure_bosses(config, &mounting_contours, height)
 }
 
 pub(super) fn finalize_assembly(

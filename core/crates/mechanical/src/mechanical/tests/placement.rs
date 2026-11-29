@@ -1,0 +1,442 @@
+use crate::geometry2d::{inside_outline, overlaps, points_bounds};
+use crate::mechanical::keepouts::{Band, KeepoutKind, KeepoutMap};
+use crate::model::*;
+use crate::test_support::{
+    configuration, definition, generator_definition, hardware, part_at, rectangle, switch_document,
+};
+use serde_json::json;
+
+fn configured(parts: Vec<Part>, definitions: Vec<PartDefinition>) -> ProjectDoc {
+    let mut doc = switch_document(parts, definitions);
+    let mut config = configuration("board");
+    config.plate_foam_thickness = 0.;
+    config.bottom_foam_thickness = 0.;
+    config.clearance = 0.4;
+    config.part_processes = Some(vec![MechanicalPartProcess {
+        profile: Some(ManufacturingProcessProfile::Jlc3dpFdm),
+        ..crate::mechanical::default_layer_process("bottom", PlateMethod::Printed, 2.)
+    }]);
+    doc.mechanical = Some(config);
+    doc
+}
+
+fn mx() -> PartDefinition {
+    let mut def = generator_definition("mx", "ceoloide/switch_mx", json!({"hotswap": true}));
+    def.keycap = Some(Vec2 { x: 18., y: 18. });
+    def
+}
+
+fn nano() -> PartDefinition {
+    let mut def = definition(
+        "nano",
+        "controller",
+        Some(("ceoloide/mcu_nice_nano", json!({}))),
+    );
+    def.courtyard = rectangle(-9.2, -16.82, 9.2, 18.284).points;
+    def
+}
+
+fn occupy(doc: &ProjectDoc) -> KeepoutMap {
+    let config = doc.mechanical.as_ref().unwrap();
+    let mut map = KeepoutMap::from_configuration(config);
+    for part in &doc.parts {
+        let def = doc
+            .definitions
+            .iter()
+            .find(|def| def.id == part.definition_id)
+            .unwrap();
+        crate::mechanical::keepouts::add_part(&mut map, config, part, def);
+    }
+    map
+}
+
+fn assert_clear_mounts(mounts: &[Mount], map: &KeepoutMap) {
+    for mount in mounts {
+        let radius = mount.boss_diameter.unwrap() / 2.;
+        for obstacle in map.entries() {
+            assert!(
+                obstacle.clears_circle(mount.at, radius),
+                "{} intersects {:?} of {}",
+                mount.id,
+                obstacle.kind,
+                obstacle.owner
+            );
+        }
+    }
+    for (index, mount) in mounts.iter().enumerate() {
+        for other in &mounts[..index] {
+            assert!(
+                crate::geometry2d::distance(mount.at, other.at)
+                    >= (mount.boss_diameter.unwrap() + other.boss_diameter.unwrap()) / 2.
+            );
+        }
+    }
+}
+
+fn bottom(assembly: &MechanicalAssembly) -> &CaseIR {
+    assembly
+        .case
+        .bodies
+        .iter()
+        .find(|body| body.body.id == "bottom")
+        .unwrap()
+}
+
+#[test]
+fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() {
+    let mut doc = configured(
+        vec![
+            part_at("mcu", "nano", 13., 31.),
+            part_at("a", "mx", 36., 15.),
+            part_at("b", "mx", 57., 15.),
+            part_at("c", "mx", 36., 37.),
+            part_at("d", "mx", 57., 37.),
+        ],
+        vec![mx(), nano()],
+    );
+    let pcb = [rectangle(0., 0., 73., 52.)];
+    let assembly = crate::mechanical::resolve(&doc, &pcb);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let shell = bottom(&assembly);
+    let [opening] = shell.body.openings.as_deref().unwrap() else {
+        panic!("expected the Nano connector opening");
+    };
+    assert!(opening.z >= shell.body.z.unwrap() + shell.body.thickness);
+    assert!(
+        opening
+            .points
+            .iter()
+            .any(|&point| !inside_outline(point, &shell.contours))
+    );
+    assert!(
+        opening
+            .points
+            .iter()
+            .any(|&point| inside_outline(point, &shell.contours))
+    );
+    let mut map = occupy(&doc);
+    map.add(
+        "usb",
+        KeepoutKind::PortAccessCorridor,
+        Band::FullStack,
+        opening.points.clone(),
+    );
+    assert!(!assembly.suggested_mounts.is_empty());
+    assert_clear_mounts(shell.body.mounts.as_deref().unwrap(), &map);
+
+    doc.mechanical.as_mut().unwrap().openings = Some(vec![MechanicalOpening {
+        id: "user-usb".into(),
+        vertices: opening
+            .points
+            .iter()
+            .enumerate()
+            .map(|(index, &point)| MechanicalOpeningVertex {
+                id: format!("v{index}"),
+                point,
+            })
+            .collect(),
+        z: opening.z,
+        height: opening.height,
+        next_vertex_identity: 0,
+    }]);
+    let user_opening = crate::mechanical::resolve(&doc, &pcb);
+    assert_eq!(
+        bottom(&user_opening).body.openings.as_deref(),
+        Some(std::slice::from_ref(opening))
+    );
+
+    doc.mechanical.as_mut().unwrap().openings = None;
+    doc.mechanical
+        .as_mut()
+        .unwrap()
+        .disabled_auto_ports
+        .push("mcu".into());
+    let disabled = crate::mechanical::resolve(&doc, &pcb);
+    assert!(bottom(&disabled).body.openings.as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn battery_search_uses_a_clear_void_when_the_center_is_occupied() {
+    let mut controller = part_at("mcu", "nano", 45., 31.);
+    controller.side = Side::Back;
+    let mut doc = configured(
+        vec![controller, part_at("key", "mx", 45., 41.)],
+        vec![mx(), nano()],
+    );
+    doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    let pcb = [rectangle(0., 0., 90., 50.)];
+    let config = doc.mechanical.as_ref().unwrap();
+    let mut map = occupy(&doc);
+    let wall = crate::mechanical::expanded_outline(&pcb, 2.4, doc.revision).unwrap();
+    let mut floor = -4.1;
+    assert_eq!(
+        crate::mechanical::ports::openings(
+            &doc,
+            &doc.boards[0],
+            config,
+            &wall,
+            &mut floor,
+            &mut map,
+        )
+        .len(),
+        1
+    );
+    let battery = crate::mechanical::placement::battery(config, &pcb, &map).unwrap();
+    assert!((battery.at.x - 45.).abs() >= 18.);
+    let inputs = crate::mechanical::effective_inputs(
+        &doc,
+        &[BoardContours {
+            board_id: "board".into(),
+            contours: pcb.to_vec(),
+        }],
+        &crate::mechanical::MechanicalTarget::Board {
+            board_id: "board".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(inputs.configuration.battery.as_ref(), Some(&battery));
+    assert_eq!(inputs.configuration.battery_height, battery.size.z);
+    let envelope = crate::mechanical::part_geometry::battery_keepout(&battery, config.clearance);
+    assert!(
+        map.entries()
+            .iter()
+            .all(|entry| !entry.overlaps(&envelope, points_bounds(&envelope)))
+    );
+    let assembly = crate::mechanical::resolve(&doc, &pcb);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(
+        assembly
+            .stack
+            .iter()
+            .any(|layer| layer.id == "battery" && layer.thickness == battery.size.z)
+    );
+}
+
+#[test]
+fn staggered_tray_mounts_clear_switch_housing_sockets_stabilizer_and_diode() {
+    let mut parts = Vec::new();
+    for row in 0..5 {
+        for column in 0..13 {
+            parts.push(part_at(
+                &format!("key-{row}-{column}"),
+                "mx",
+                17. + column as f64 * 19. + row as f64 * 1.75,
+                14. + row as f64 * 20.,
+            ));
+        }
+    }
+    parts.push(part_at("stabilizer", "stab", 65., 106.));
+    let mut diode = part_at("diode", "diode", 200., 106.);
+    diode.side = Side::Back;
+    parts.push(diode);
+    let mut stab = definition("stab", "passive", None);
+    stab.courtyard = rectangle(-14., -3., 14., 3.).points;
+    stab.kicad_source = Some(KicadSource {
+        source: "(footprint \"STAB_MX_2u\")".into(),
+        format_version: 1,
+    });
+    let mut diode = definition("diode", "passive", None);
+    diode.courtyard = rectangle(-2., -1., 2., 1.).points;
+    let doc = configured(parts, vec![mx(), stab, diode]);
+    let pcb = [rectangle(0., 0., 271., 114.)];
+    let assembly = crate::mechanical::resolve(&doc, &pcb);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let map = occupy(&doc);
+    for kind in [
+        KeepoutKind::SwitchHousing,
+        KeepoutKind::HotswapSocket,
+        KeepoutKind::Stabilizer,
+        KeepoutKind::ComponentBody,
+    ] {
+        assert!(
+            map.entries().iter().any(|entry| entry.kind == kind),
+            "{kind:?}"
+        );
+    }
+    let mounts = bottom(&assembly).body.mounts.as_deref().unwrap();
+    assert!(
+        mounts
+            .iter()
+            .any(|mount| mount.id.starts_with("auto-suspension-"))
+    );
+    assert!(assembly.suggested_mounts.len() >= 4);
+    assert_clear_mounts(mounts, &map);
+}
+
+fn support_outline(support: &MechanicalGasketSupport) -> [Vec2; 4] {
+    use crate::geometry2d::{add, scale};
+    let corner = |end, depth| {
+        add(
+            support.at,
+            add(
+                scale(support.tangent, end * support.length / 2.),
+                scale(support.normal, depth),
+            ),
+        )
+    };
+    [
+        corner(-1., 0.5),
+        corner(-1., support.width + 0.5),
+        corner(1., support.width + 0.5),
+        corner(1., 0.5),
+    ]
+}
+
+#[test]
+fn compact_outer_gasket_reduces_strip_length_and_count() {
+    let mut doc = configured(vec![part_at("a", "mx", 9., 9.)], vec![mx()]);
+    let config = doc.mechanical.as_mut().unwrap();
+    config.mount = MechanicalMount::Gasket;
+    config.gasket_travel = Some(0.2);
+    config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
+    let pcb = [rectangle(0., 0., 18., 18.)];
+    let assembly = crate::mechanical::resolve(&doc, &pcb);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(
+        (2..=4).contains(&assembly.gasket_supports.len()),
+        "{:?}",
+        assembly.gasket_supports
+    );
+    let map = occupy(&doc);
+    for support in &assembly.gasket_supports {
+        assert!(support.length <= 20.);
+        let points = support_outline(support);
+        assert!(
+            map.entries()
+                .iter()
+                .all(|entry| !overlaps(&entry.points, &points))
+        );
+    }
+}
+
+#[test]
+fn flipped_reverse_mount_nano_reflects_the_port_and_rejects_an_obstructed_exit() {
+    let mut part = part_at("mcu", "nano", 16., 29.);
+    part.pose.rotation = 30.;
+    part.generator_parameters = Some(std::collections::BTreeMap::from([(
+        "reverse_mount".into(),
+        json!(true),
+    )]));
+    let mut doc = configured(vec![part], vec![nano()]);
+    let pcb = vec![rectangle(-10., 0., 45., 54.)];
+    let first = crate::mechanical::resolve(&doc, &pcb);
+    let opening = &bottom(&first).body.openings.as_ref().unwrap()[0];
+    assert!(opening.z < -1.6);
+    let mut flipped = doc.parts.clone();
+    crate::mechanical::inputs::mirror_parts(&mut flipped, &doc, "board");
+    doc.parts = flipped;
+    let pcb = crate::mechanical::inputs::mirror_contours(pcb);
+    let second = crate::mechanical::resolve(&doc, &pcb);
+    let reflected = &bottom(&second).body.openings.as_ref().unwrap()[0];
+    assert!(reflected.z > 0.);
+    assert!(opening.points.iter().all(|point| {
+        reflected
+            .points
+            .iter()
+            .any(|other| (point.x + other.x).abs() < 1e-7 && (point.y - other.y).abs() < 1e-7)
+    }));
+
+    // A switch across the same ray makes the otherwise reachable port unusable.
+    let mut blocked = part_at("key", "mx", -3., 49.);
+    blocked.side = Side::Back;
+    doc.parts.push(blocked);
+    doc.definitions.push(mx());
+    doc.boards[0].part_ids.push("key".into());
+    let blocked = crate::mechanical::resolve(&doc, &pcb);
+    assert!(bottom(&blocked).body.openings.as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn outer_gasket_keeps_usb_access_through_the_final_split_shell() {
+    let mut parts = Vec::new();
+    for half in 0..2 {
+        for row in 0..4 {
+            for column in 0..5 {
+                parts.push(part_at(
+                    &format!("key-{half}-{row}-{column}"),
+                    "mx",
+                    12. + half as f64 * 169. + column as f64 * 19.,
+                    12. + row as f64 * 19.,
+                ));
+            }
+        }
+    }
+    parts.push(part_at("mcu", "nano", 115., 66.));
+    let mut doc = configured(parts, vec![mx(), nano()]);
+    let config = doc.mechanical.as_mut().unwrap();
+    config.mount = MechanicalMount::Gasket;
+    config.gasket_travel = Some(0.2);
+    let mut layout = crate::mechanical::default_gasket_layout();
+    layout.length = 20.;
+    config.gasket_layout = Some(layout);
+    let pcb = [rectangle(0., 0., 127., 91.), rectangle(169., 0., 271., 91.)];
+    let assembly = crate::mechanical::resolve(&doc, &pcb);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let shell = bottom(&assembly);
+    let port = shell
+        .body
+        .openings
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|opening| {
+            opening.points.len() == 4
+                && opening.z > 0.
+                && opening
+                    .points
+                    .iter()
+                    .any(|&point| !inside_outline(point, &shell.contours))
+        })
+        .expect("USB opening crosses the final gasket wall");
+    let mut map = occupy(&doc);
+    map.add(
+        "usb",
+        KeepoutKind::PortAccessCorridor,
+        Band::FullStack,
+        port.points.clone(),
+    );
+    assert!(!assembly.gasket_supports.is_empty());
+    for support in &assembly.gasket_supports {
+        let points = support_outline(support);
+        assert!(
+            map.entries()
+                .iter()
+                .all(|entry| !entry.overlaps(&points, points_bounds(&points)))
+        );
+    }
+}
+
+#[test]
+fn internal_default_hardware_follows_the_retainer_process() {
+    let mut doc = configured(vec![part_at("key", "mx", 60., 42.)], vec![mx()]);
+    let config = doc.mechanical.as_mut().unwrap();
+    config.mount = MechanicalMount::Gasket;
+    config.gasket_travel = Some(0.2);
+    config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
+    config.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+    let pcb = [rectangle(0., 0., 120., 84.)];
+    for (method, seat, insert) in [
+        (PlateMethod::Printed, "insert:", true),
+        (PlateMethod::Cnc, "tap:", false),
+    ] {
+        doc.mechanical.as_mut().unwrap().method = method;
+        let assembly = crate::mechanical::resolve(&doc, &pcb);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let retainer = assembly
+            .case
+            .bodies
+            .iter()
+            .find(|body| body.body.id == "retainer")
+            .unwrap();
+        assert!(retainer.body.features.iter().flatten().any(|feature| {
+            matches!(feature, CaseFeature::RoundSeat { id, .. } if id.starts_with(seat))
+        }));
+        assert_eq!(
+            assembly
+                .generated_hardware
+                .iter()
+                .any(|part| part.id.starts_with("insert:")),
+            insert
+        );
+    }
+}

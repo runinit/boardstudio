@@ -1,6 +1,9 @@
 //! Versioned internal plate-tab construction. Legacy projects never enter this path.
 use super::*;
-use crate::geometry2d::{point_segment_distance, polygon_within_contours as contained};
+use crate::geometry2d::{
+    point_segment_distance, points_bounds, polygon_within_contours as contained,
+};
+use crate::mechanical::keepouts::KeepoutMap;
 mod motion;
 mod placement;
 
@@ -34,6 +37,17 @@ fn remaining_wall(pocket: &[Vec2], outer: &[Contour]) -> f64 {
         }
     }
     minimum
+}
+
+pub(in crate::mechanical) fn reconcile_installation(
+    method: &PlateMethod,
+    hardware: &mut InternalClosureHardware,
+) {
+    match method {
+        PlateMethod::Printed => hardware.installation = InsertInstallation::HeatSet,
+        PlateMethod::Cnc => hardware.installation = InsertInstallation::Tapped,
+        _ => {}
+    }
 }
 
 fn validate(
@@ -90,6 +104,8 @@ fn validate(
     if hardware.id.is_empty()
         || hardware.thread.is_empty()
         || hardware.hole_diameter <= hardware.thread_diameter
+        || (hardware.installation == InsertInstallation::Tapped
+            && hardware.pitch >= hardware.thread_diameter)
         || hardware.thread_start + hardware.engagement > hardware.insert_length
         || hardware.seat_depth < hardware.insert_length + hardware.bottoming_clearance
         || hardware.seat_lead_depth >= hardware.seat_depth
@@ -488,12 +504,21 @@ struct InternalGasket<'a> {
     rings: &'a [Contour],
     outer: &'a [Contour],
     top_opening: &'a [Contour],
-    obstacles: &'a [Vec<Vec2>],
+    keepouts: &'a KeepoutMap,
     closures: Vec<(String, Candidate)>,
     env: &'a InternalEnvelope,
 }
 
 impl InternalGasket<'_> {
+    fn clears_keepouts(&self, polygon: &[Vec2], owner: Option<&str>) -> bool {
+        let bounds = points_bounds(polygon);
+        !self
+            .keepouts
+            .entries()
+            .iter()
+            .any(|entry| owner != Some(entry.owner.as_str()) && entry.overlaps(polygon, bounds))
+    }
+
     fn pocket(&self, c: &Candidate, length: f64, width: f64) -> Vec<Vec2> {
         rectangle(
             c,
@@ -519,11 +544,7 @@ impl InternalGasket<'_> {
                 let land = closure_land(c, env, 0., self.settings.tolerance);
                 contained(&land, self.outer)
                     && !overlaps(&land, &ring.points)
-                    && !self
-                        .obstacles
-                        .iter()
-                        .chain(caps.iter())
-                        .any(|o| overlaps(&land, o))
+                    && !caps.iter().any(|o| overlaps(&land, o))
             })
             .collect();
         let prefix = format!("closure:{id}:");
@@ -549,7 +570,7 @@ impl InternalGasket<'_> {
                         placed.at = add(c.at, scale(c.tangent, along));
                         let land = closure_land(&placed, env, 0., self.settings.tolerance);
                         (contained(&land, self.outer)
-                            && !self.obstacles.iter().any(|o| overlaps(&land, o)))
+                            && self.clears_keepouts(&land, Some(&mount.id)))
                         .then_some(placed)
                     })
                     .next()
@@ -563,6 +584,13 @@ impl InternalGasket<'_> {
             }
             return Ok(());
         }
+        let available: Vec<_> = available
+            .into_iter()
+            .filter(|candidate| {
+                let land = closure_land(candidate, env, 0., self.settings.tolerance);
+                self.clears_keepouts(&land, None)
+            })
+            .collect();
         let (_, perimeter) = ring_edges(ring);
         // Add screws in pairs to keep opposite perimeter targets balanced.
         let closure_count = ((perimeter / (2. * CLOSURE_SPACING_MM)).ceil() * 2.).max(4.) as usize;
@@ -722,7 +750,8 @@ impl InternalGasket<'_> {
                 .iter()
                 .filter(|c| c.hole)
                 .any(|hole| overlaps(&root, &hole.points))
-            && !self.obstacles.iter().any(|o| overlaps(&pocket, o))
+            && self.clears_keepouts(&pocket, None)
+            && self.clears_keepouts(&tower, None)
             && !self
                 .closures
                 .iter()
@@ -881,11 +910,7 @@ impl InternalGasket<'_> {
             .chain(linked)
             .collect();
         let lengths: Vec<f64> = if automatic {
-            (1..=8)
-                .rev()
-                .map(|n| n as f64 * 10.)
-                .chain(std::iter::once(5.))
-                .collect()
+            vec![80., 60., 40., 30., 20., 15., 10., 8., 5.]
         } else {
             vec![foam.length]
         };
@@ -1303,30 +1328,44 @@ impl InternalGasket<'_> {
                     height: env.boss_depth + env.clearance,
                 });
             }
+            let tapped = hardware.installation == InsertInstallation::Tapped;
+            let (seat, diameter, lead) = if tapped {
+                (
+                    "tap",
+                    hardware.thread_diameter - hardware.pitch,
+                    hardware.thread_diameter,
+                )
+            } else {
+                (
+                    "insert",
+                    hardware.seat_diameter,
+                    hardware.seat_lead_diameter,
+                )
+            };
             top_features.push(CaseFeature::RoundSeat {
-                id: format!("insert:{id}"),
+                id: format!("{seat}:{id}"),
                 at,
                 z: env.seam - env.boss_depth,
                 height: hardware.seat_depth,
-                diameter: hardware.seat_diameter,
+                diameter,
             });
             top_features.push(CaseFeature::ConicalSeat {
-                id: format!("insert-lead:{id}"),
+                id: format!("{seat}-lead:{id}"),
                 at,
                 z: env.seam - env.boss_depth,
                 height: hardware.seat_lead_depth,
-                diameter: hardware.seat_lead_diameter,
-                end_diameter: hardware.seat_diameter,
+                diameter: lead,
+                end_diameter: diameter,
             });
-            for (prefix, part_id, designation, dimension) in [
-                ("screw", "bottom", "Custom screw", env.length),
-                (
-                    "insert",
-                    "retainer",
-                    "Custom insert",
-                    hardware.insert_length,
-                ),
-            ] {
+            let insert = (!tapped).then_some((
+                "insert",
+                "retainer",
+                "Custom insert",
+                hardware.insert_length,
+            ));
+            for (prefix, part_id, designation, dimension) in
+                std::iter::once(("screw", "bottom", "Custom screw", env.length)).chain(insert)
+            {
                 result
                     .generated_hardware
                     .push(MechanicalHardwareSpecification {
@@ -1491,10 +1530,21 @@ pub(super) fn generate(
     settings: &InternalGasketConfiguration,
     result: &mut MechanicalAssembly,
     component_volumes: &[(String, CaseOpening)],
+    keepouts: &KeepoutMap,
     accepted_contours: &[Contour],
 ) -> Result<(), String> {
     let defaults = fallback_gasket_layout();
     let foam = config.gasket_layout.as_ref().unwrap_or(&defaults);
+    let mut reconciled;
+    let mut default = crate::mechanical::default_internal_gasket().hardware;
+    default.installation = settings.hardware.installation.clone();
+    let settings = if settings.hardware == default {
+        reconciled = settings.clone();
+        reconcile_installation(part_method(config, "retainer"), &mut reconciled.hardware);
+        &reconciled
+    } else {
+        settings
+    };
     validate(config, settings, foam)?;
     let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL);
     let nominal = result.plate_contours.clone();
@@ -1539,14 +1589,6 @@ pub(super) fn generate(
         .find(|b| b.body.id == "bottom")
         .and_then(|b| b.body.openings.clone())
         .unwrap_or_default();
-    let obstacles: Vec<_> = result
-        .case
-        .bodies
-        .iter()
-        .flat_map(|b| b.body.openings.iter().flatten())
-        .chain(component_volumes.iter().map(|(_, v)| v))
-        .map(|o| o.points.clone())
-        .collect();
     let mut gasket = InternalGasket {
         document,
         config,
@@ -1556,7 +1598,7 @@ pub(super) fn generate(
         rings: &rings,
         outer: &outer,
         top_opening: &top_opening,
-        obstacles: &obstacles,
+        keepouts,
         closures: vec![],
         env: &env,
     };
