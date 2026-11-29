@@ -14,6 +14,9 @@ impl Writer {
             .iter()
             .map(|face| self.generated_support(face.support))
             .collect::<StepResult<_>>()?;
+        let planar = faces
+            .iter()
+            .all(|face| matches!(face.support, Support::Plane { .. }));
         for (face, &(surface, _)) in faces.iter().zip(&surfaces) {
             for edge in face.rings.iter().flatten() {
                 supports[edge.index].push(surface);
@@ -39,6 +42,10 @@ impl Writer {
             let [a, b] = edge.vertices.map(|v_index| topology.vertices[v_index]);
             let carrier = if let Some(circle) = edge.circle {
                 self.circle(circle.center, circle.radius, circle.sweep.signum(), a)?
+            } else if planar {
+                // Planar faces already own their supports and exact trims. Direct LINE
+                // carriers keep the same geometry and allow exact source qualification.
+                self.line(a, b)?
             } else {
                 let line = self.line(a, b)?;
                 self.entity(format_args!(

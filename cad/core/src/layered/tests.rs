@@ -1152,10 +1152,56 @@ fn opening_that_clips_a_conical_wall_identifies_both_features() {
     let mut input = plate();
     input.regions[0].mounts.clear();
     input.body.features = Some(vec![conical_seat("taper", 10., 8., 0., 4., 4., 2.)]);
-    input.body.openings = Some(vec![wall_opening(11., 7.5, 2., 1., 0.5, 2.)]);
+    for (opening, section) in [
+        (wall_opening(11.8, 7.5, 1., 1., 0., 1.), "wide bottom"),
+        (wall_opening(10.8, 7.5, 1., 1., 3., 1.), "narrow top"),
+        (
+            wall_opening(10.85, 7.9, 0.25, 0.2, 3., 1.),
+            "narrow top with the opening inside the wider disc",
+        ),
+    ] {
+        input.body.openings = Some(vec![opening]);
+        assert_rejected_all(
+            build_layered_case(&input),
+            &["opening-0", "taper", "clips"],
+            section,
+        );
+    }
+
+    for opening in [
+        // The bottom clip's XY footprint clears the cone when moved to the top band.
+        wall_opening(11.8, 7.5, 1., 1., 3., 1.),
+        // An opening wholly inside the narrowest disc leaves the cone intact.
+        wall_opening(9.75, 7.75, 0.5, 0.5, 0., 4.),
+    ] {
+        input.body.openings = Some(vec![opening]);
+        let model = build_layered_case(&input).expect("opening leaves the cone intact");
+        assert!(
+            crate::mesh_profile_for_analysis(&model, None)
+                .unwrap()
+                .mesh_closed_oriented
+        );
+        assert_eq!(step_text(&model).matches("CONICAL_SURFACE(").count(), 1);
+    }
+
+    input.body.openings = Some(vec![wall_opening(7.5, 5.5, 5., 5., 0., 4.)]);
+    verify(
+        &input,
+        1180.,
+        [[0., 0., 0.], [20., 16., 4.]],
+        &[
+            ([10., 8., 1.], false),
+            ([12.25, 8., 3.], false),
+            ([13., 8., 1.], true),
+        ],
+        0,
+        0,
+    );
+
+    input.body.features = Some(vec![conical_seat("upward-flare", 10., 8., 0., 4., 2., 4.)]);
     assert_rejected_all(
         build_layered_case(&input),
-        &["opening-0", "taper", "clips"],
-        "opening intersects the conical wall within its height interval",
+        &["upward-flare", "dimensions"],
+        "a conical seat cannot flare upward",
     );
 }
