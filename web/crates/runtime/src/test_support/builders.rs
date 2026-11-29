@@ -6,8 +6,8 @@
 
 use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
 use boardstudio_model::model::{
-    Board, MechanicalConfiguration, Part, PartDefinition, PartKind, Pose2, ProjectDoc, SceneDelta,
-    Side, Vec2,
+    Board, MechanicalConfiguration, Operation, OutlineFeature, Part, PartDefinition, PartKind,
+    Pose2, ProjectDoc, SceneDelta, Side, Vec2,
 };
 use std::{
     future::Future,
@@ -40,6 +40,27 @@ impl TestDoc {
             traces: vec![],
             vias: vec![],
         });
+        self
+    }
+
+    pub fn rect_outline(mut self, board_id: &str, center: Vec2, size: Vec2) -> Self {
+        let id = format!("{board_id}-outline");
+        self.0.outline.push(OutlineFeature::Rect {
+            id: id.clone(),
+            center,
+            size,
+            radius: 0.0,
+            operation: Operation::Add,
+            rotation: None,
+            anchor_part_id: None,
+        });
+        self.0
+            .boards
+            .iter_mut()
+            .find(|board| board.id == board_id)
+            .unwrap_or_else(|| panic!("outline fixture board {board_id} must exist"))
+            .outline_ids
+            .push(id);
         self
     }
 

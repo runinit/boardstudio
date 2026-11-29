@@ -426,26 +426,58 @@ impl Store for DocumentStore {
     }
 }
 
-/// CAD is unavailable natively; construction and every request fail fast.
-pub struct CadWorker;
+/// CAD is unavailable natively; tests can supply a provider at the request boundary.
+pub struct CadWorker {
+    #[cfg(test)]
+    reply: Box<MockCadReply>,
+    #[cfg(test)]
+    closed: Cell<bool>,
+}
+
+#[cfg(test)]
+type MockCadReply = dyn Fn(&CadRequest) -> Result<CadReply, String>;
 
 impl CadWorker {
+    #[cfg(test)]
+    pub fn mock(reply: impl Fn(&CadRequest) -> Result<CadReply, String> + 'static) -> Self {
+        Self {
+            reply: Box::new(reply),
+            closed: Cell::new(false),
+        }
+    }
+
     pub fn new(_url: &str) -> Result<Self, String> {
         Err("CAD unavailable natively".into())
     }
 
     pub fn is_closed(&self) -> bool {
-        true
+        #[cfg(test)]
+        {
+            self.closed.get()
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
     }
 
     pub async fn ready(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if !self.is_closed() {
+            return Ok(());
+        }
         Err("CAD unavailable natively".into())
     }
 
     pub async fn request(
         &self,
-        _request: impl std::borrow::Borrow<CadRequest>,
+        request: impl std::borrow::Borrow<CadRequest>,
     ) -> Result<CadReply, String> {
+        #[cfg(test)]
+        if !self.is_closed() {
+            return (self.reply)(request.borrow());
+        }
+        let _ = request;
         Err("CAD unavailable natively".into())
     }
 
@@ -477,7 +509,10 @@ impl CadWorker {
         Ok(())
     }
 
-    pub fn close(&self) {}
+    pub fn close(&self) {
+        #[cfg(test)]
+        self.closed.set(true);
+    }
 }
 
 impl CadTransport for CadWorker {

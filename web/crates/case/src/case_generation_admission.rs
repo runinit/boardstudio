@@ -202,6 +202,10 @@ mod tests {
 
     #[test]
     fn authored_body_admits_a_physical_half_without_a_mechanical_stack() {
+        use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
+        use boardstudio_web_host::cad_jobs::{CadJobError, prepare_captured_case};
+        use std::sync::Arc;
+
         let (mut document, scene) = conflicted_pair_scene();
         let hardware = document.hardware.as_mut().unwrap();
         hardware.pairs.clear();
@@ -219,31 +223,49 @@ mod tests {
             )
             .is_err()
         );
-        assert!(!is_ready(
-            &document,
-            &scene,
-            "main-board",
-            false,
-            Some("left")
+        let body = crate::case_body_edit::new_case_body(1, &document, "main-board").unwrap();
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: document.id.clone(),
+            board_id: "main-board".into(),
+            instance_id: Some("left".into()),
+        };
+        let scene = Arc::new(scene);
+        let mut snapshot = AcceptedSnapshot {
+            token: SnapshotToken(1),
+            session_epoch: scope.session_epoch,
+            document: Arc::new(document),
+            scene,
+        };
+        let admitted = |snapshot: &AcceptedSnapshot, configured| {
+            is_ready(
+                &snapshot.document,
+                &snapshot.scene,
+                &scope.board_id,
+                configured,
+                scope.instance_id.as_deref(),
+            )
+        };
+        assert!(!admitted(&snapshot, false));
+        assert!(matches!(
+            prepare_captured_case(&snapshot, &scope, false),
+            Err(CadJobError::Blocked(_))
         ));
 
-        document
+        Arc::make_mut(&mut snapshot.document)
             .case_bodies
-            .push(crate::case_body_edit::new_case_body(1, &document, "main-board").unwrap());
-        assert!(is_ready(
-            &document,
-            &scene,
-            "main-board",
-            false,
-            Some("left")
-        ));
-        assert!(!is_ready(
-            &document,
-            &scene,
-            "main-board",
-            true,
-            Some("left")
-        ));
+            .push(body.clone());
+        assert!(admitted(&snapshot, false));
+        assert!(!admitted(&snapshot, true));
+        let prepared = prepare_captured_case(&snapshot, &scope, false).unwrap();
+        assert_eq!(prepared.identity.instance_id.as_deref(), Some("left"));
+        assert!(prepared.mechanical_assembly.is_none());
+        let [prepared_body] = prepared.prepared.bodies.as_slice() else {
+            panic!("expected one authored body")
+        };
+        assert_eq!(prepared_body.body.id, body.id);
+        assert!(!prepared_body.regions.is_empty());
     }
 
     #[test]

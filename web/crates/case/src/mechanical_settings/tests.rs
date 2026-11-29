@@ -106,3 +106,100 @@ fn closure_initialization_becomes_eligible_when_its_revision_finishes_saving() {
         &Durability::Saved { revision: 3 }
     ));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod render_tests {
+    use super::*;
+    use boardstudio_model::model::{HardwareConfiguration, Vec2};
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
+    use dioxus::core::{AttributeValue, Mutation};
+    use std::cell::Cell;
+
+    fn settings_host() -> Element {
+        let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+        let ready = use_context::<Rc<Cell<Option<bool>>>>();
+        use_hook(move || store.workspace.set(Workspace::Case));
+        let case_state = crate::workspace::use_case_workspace_state();
+        let on_finding = use_callback(|_: String| {});
+        let state = use_mechanical_settings(case_state, on_finding);
+        assert!(state.status.as_ref().is_some_and(|status| status.editable));
+        ready.set(Some(state.generation_ready));
+        let slot = use_reactive_slot(state);
+        use_context_provider(|| MechanicalSettingsSlot(slot));
+        rsx! { MechanicalSettings { basics_only: true } }
+    }
+
+    fn mount_settings(transport: HardwareTransport, blocked: bool) -> (bool, Vec<Mutation>) {
+        let mut configuration = default_mech_config("board");
+        configuration.closure_mounts = Some(vec![]);
+        configuration.opening_allowance = blocked.then_some(2.0);
+        let document = TestDoc::new("mechanical-settings")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .with(|document| {
+                document.hardware = Some(HardwareConfiguration {
+                    transport,
+                    ..HardwareConfiguration::default()
+                });
+                document.mechanical = Some(configuration);
+            })
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime
+            .open_project(document)
+            .expect("the settings fixture opens");
+        let (assembly, _) = runtime
+            .resolve_accepted_mechanical_settings(
+                runtime.model().accepted.unwrap(),
+                runtime.scope().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            assembly.generation_blocked, blocked,
+            "{:?}",
+            assembly.diagnostics
+        );
+        let ready = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new(settings_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context(ready.clone());
+        let changes = dom.rebuild_to_vec();
+        (
+            ready.get().expect("settings state was projected"),
+            changes.edits,
+        )
+    }
+
+    #[test]
+    fn wireless_disables_the_battery_toggle_on_an_editable_inspector() {
+        for (transport, expected_disabled) in [
+            (HardwareTransport::Wired, false),
+            (HardwareTransport::Wireless, true),
+        ] {
+            let (_, edits) = mount_settings(transport, false);
+            let checkbox = edits
+                .iter()
+                .find_map(|edit| match edit {
+                    Mutation::SetAttribute {
+                        name: "aria-label",
+                        value: AttributeValue::Text(label),
+                        id,
+                        ..
+                    } if label == "Include a battery" => Some(id),
+                    _ => None,
+                })
+                .expect("the named battery toggle is rendered");
+            assert_eq!(edits.iter().any(|edit| matches!(edit,
+                Mutation::SetAttribute { name: "disabled", value: AttributeValue::Bool(true), id, .. }
+                    if id == checkbox
+            )), expected_disabled, "{transport:?}");
+        }
+    }
+
+    #[test]
+    fn blocked_mechanical_resolution_keeps_generation_unready() {
+        assert!(mount_settings(HardwareTransport::Wired, false).0);
+        assert!(!mount_settings(HardwareTransport::Wired, true).0);
+    }
+}

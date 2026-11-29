@@ -389,3 +389,181 @@ async fn raw_worker_preview_without_prepared_or_keycap_input_fails_cleanly_and_w
     assert_eq!(replies.borrow()[2].header.request_id, "raw-preview-keycaps");
     assert_eq!(replies.borrow()[2].outcome, CadReplyOutcome::Completed);
 }
+
+// Install a synchronous clock while this test owns the stack. The mock peer exposes the
+// real Worker handler properties so CadWorker still receives and settles its own wire frames.
+struct WatchdogClock(js_sys::Function);
+
+impl Drop for WatchdogClock {
+    fn drop(&mut self) {
+        self.0.call0(&JsValue::UNDEFINED).unwrap();
+    }
+}
+
+#[wasm_bindgen_test]
+fn cad_worker_diagnostic_extracts_the_javascript_error_name_and_message() {
+    let error = js_sys::TypeError::new("provider rejected the CAD payload");
+    assert_eq!(
+        js_message(error.into()),
+        "TypeError: provider rejected the CAD payload"
+    );
+}
+
+#[wasm_bindgen_test]
+fn worker_watchdog_tracks_only_started_requests_and_terminates_on_stall() {
+    use boardstudio_web_host::cad_jobs::CadRequest;
+    use boardstudio_web_host::cad_worker::test_hooks::worker_client;
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    let harness = js_sys::Function::new_no_args(r#"
+        const savedSet = window.setTimeout;
+        const savedClear = window.clearTimeout;
+        const timers = new Map();
+        let now = 0;
+        let next = 0;
+        const peer = {posted: [], terminations: 0,
+            postMessage(message) { this.posted.push(JSON.parse(message.frame).requestId); },
+            terminate() { this.terminations++; }
+        };
+        return {
+            peer,
+            install() {
+                window.setTimeout = (run, delay) => {
+                    timers.set(++next, {run, expires: now + delay});
+                    return next;
+                };
+                window.clearTimeout = id => timers.delete(id);
+                return () => { window.setTimeout = savedSet; window.clearTimeout = savedClear; };
+            },
+            frame(kind, frame) { peer.onmessage(new MessageEvent('message', {data:{kind, frame}})); },
+            advance(ms) {
+                now += ms;
+                for (const [id, timer] of timers) {
+                    if (timer.expires <= now) { timers.delete(id); timer.run(); }
+                }
+            },
+            timerCount() { return timers.size; }
+        };
+    "#)
+    .call0(&JsValue::UNDEFINED)
+    .unwrap();
+    let method = |name: &str| -> js_sys::Function {
+        Reflect::get(&harness, &name.into())
+            .unwrap()
+            .unchecked_into()
+    };
+    let peer = Reflect::get(&harness, &"peer".into()).unwrap();
+    let _clock = WatchdogClock(method("install").call0(&harness).unwrap().unchecked_into());
+    let worker = worker_client(peer.clone().unchecked_into());
+    let frame = |kind: &str, value: &str| {
+        method("frame")
+            .call2(&harness, &kind.into(), &value.into())
+            .unwrap();
+    };
+    let advance = |ms: u32| {
+        method("advance").call1(&harness, &ms.into()).unwrap();
+    };
+    let timers = || {
+        method("timerCount")
+            .call0(&harness)
+            .unwrap()
+            .as_f64()
+            .unwrap()
+    };
+
+    let request = |id: &str| CadRequest {
+        request_id: id.into(),
+        job_id: id.into(),
+        identity: CadSnapshotIdentity {
+            token: 1,
+            session_epoch: 1,
+            document_id: "watchdog".into(),
+            board_id: "board".into(),
+            instance_id: None,
+            revision: 1,
+        },
+        operation: CadOperation::Preview,
+        prepared: Some(PreparedCaseAssemblyIR {
+            revision: 1,
+            bodies: vec![],
+        }),
+        generated_analysis_request: None,
+        source_sha256: None,
+        step_import_options: None,
+        collision_query: None,
+        collision_meshes: None,
+        input_bytes: vec![],
+    };
+    let active_request = request("active");
+    frame("ready", "");
+    let mut active = std::pin::pin!(worker.request(&active_request));
+    let mut queued = std::pin::pin!(worker.request(request("queued")));
+    let mut stranded = std::pin::pin!(worker.request(request("stranded")));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(active.as_mut().poll(&mut cx).is_pending());
+    assert!(queued.as_mut().poll(&mut cx).is_pending());
+    assert!(stranded.as_mut().poll(&mut cx).is_pending());
+    let posted: js_sys::Array = Reflect::get(&peer, &"posted".into())
+        .unwrap()
+        .unchecked_into();
+    assert_eq!(
+        posted.to_vec(),
+        ["active", "queued", "stranded"].map(JsValue::from_str)
+    );
+    assert_eq!(timers(), 0.0);
+
+    frame("started", "active");
+    frame("progress", "queued");
+    assert_eq!(timers(), 1.0, "queued work has no inactivity deadline");
+    for _ in 0..3 {
+        advance(20_000);
+        assert!(active.as_mut().poll(&mut cx).is_pending());
+        assert!(queued.as_mut().poll(&mut cx).is_pending());
+        frame("progress", "active");
+    }
+
+    frame(
+        "reply",
+        &serde_json::to_string(&WireReply {
+            header: boardstudio_web_host::cad_worker::test_hooks::CadEnvelope {
+                request_id: active_request.request_id.clone(),
+                job_id: active_request.job_id.clone(),
+                identity: active_request.identity.clone(),
+                operation: active_request.operation,
+            },
+            outcome: CadReplyOutcome::Cancelled,
+            error: None,
+        })
+        .unwrap(),
+    );
+    assert!(
+        matches!(active.as_mut().poll(&mut cx), Poll::Ready(Ok(reply))
+        if reply.outcome == CadReplyOutcome::Cancelled)
+    );
+    assert_eq!(
+        timers(),
+        0.0,
+        "settling the active request disarms its deadline"
+    );
+
+    frame("started", "queued");
+    advance(46_000);
+    for pending in [&mut queued, &mut stranded] {
+        assert!(
+            matches!(pending.as_mut().poll(&mut cx), Poll::Ready(Err(error))
+            if error.0.contains("timed out"))
+        );
+    }
+    assert!(worker.is_closed());
+    worker.close();
+    assert_eq!(
+        Reflect::get(&peer, &"terminations".into())
+            .unwrap()
+            .as_f64(),
+        Some(1.0)
+    );
+    assert_eq!(timers(), 0.0);
+}
