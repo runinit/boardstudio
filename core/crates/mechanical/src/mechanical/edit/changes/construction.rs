@@ -1,5 +1,6 @@
 //! Case-body construction, battery, process and profile-engagement changes.
 use super::*;
+use crate::mechanical::material_is_valid;
 
 /// Applies one change in this domain, or `None` when another domain owns it.
 pub(super) fn try_apply(
@@ -122,7 +123,7 @@ pub(super) fn try_apply(
                 let previous_method = process.method.clone();
                 process.method = method.clone();
                 if previous_method != *method
-                    && !material_options(part_id, method).contains(&process.material.as_str())
+                    && !material_is_valid(part_id, method, &process.material)
                 {
                     process.material = crate::mechanical::default_material(part_id, method).into();
                 }
@@ -131,10 +132,18 @@ pub(super) fn try_apply(
         }
         MechanicalChange::SetProcessMaterial { part_id, material } => {
             let process = process_mut(configuration, document, part_id)?;
-            if !material_options(part_id, &process.method).contains(&material.as_str()) {
+            if !material_is_valid(part_id, &process.method, material) {
                 return Err("The selected material is not available for this process.".into());
             }
             process.material = material.clone();
+            let selected = ManufacturingProcessProfile::from_material(&process.method, material);
+            let default = ManufacturingProcessProfile::from_material(
+                &process.method,
+                crate::mechanical::default_material(part_id, &process.method),
+            );
+            if process.profile.is_some() || selected != default {
+                process.profile = selected;
+            }
             changed.push(part_id.clone());
         }
         MechanicalChange::SetProcessThickness { part_id, thickness } => {

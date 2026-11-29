@@ -10,12 +10,12 @@ use super::validation::{
 };
 use super::{
     IdentityFloor, ProfileTargetKind, closure_hardware_mut, critical_fit_mut, hardware_mut,
-    identity_index_for, initial_switch_family, is_process_target, material_options,
-    mount_collection_mut, normalize_processes, process_default_thickness, process_mut,
-    profile_family, reserve_identity, reserve_opening_identity, reserve_vertex_identity,
-    resize_closure_insert, set_dimension, stabilizer_target_exists, valid_profile_polygons,
-    validate_dimension, validate_gasket_support_anchors, validate_mounts, validate_openings,
-    validate_profile_openings, validate_profile_target,
+    identity_index_for, initial_switch_family, is_process_target, mount_collection_mut,
+    normalize_processes, process_default_thickness, process_mut, profile_family, reserve_identity,
+    reserve_opening_identity, reserve_vertex_identity, resize_closure_insert, set_dimension,
+    stabilizer_target_exists, valid_profile_polygons, validate_dimension,
+    validate_gasket_support_anchors, validate_mounts, validate_openings, validate_profile_openings,
+    validate_profile_target,
 };
 use crate::model::*;
 
@@ -82,7 +82,7 @@ pub fn default_configuration(
     for process in &mut part_processes {
         if process.method == PlateMethod::Printed {
             process.profile = Some(ManufacturingProcessProfile::Jlc3dpFdm);
-            process.constraints_version = "2026-11-jlc-v1".into();
+            super::super::normalize_process_profile(process);
         }
     }
     Ok(MechanicalConfiguration {

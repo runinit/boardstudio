@@ -6,6 +6,8 @@ pub(super) use internal::reconcile_installation;
 pub(super) const INTERNAL_GASKET_TRAVEL: f64 = 0.2;
 const SUPPORT_COUNT: usize = 6;
 const RETAINER_THICKNESS: f64 = 3.0;
+const TAP_DEPTH: f64 = 2.5;
+const TAP_DRILL: f64 = 1.6;
 #[derive(Clone)]
 pub(super) struct Candidate {
     at: Vec2,
@@ -693,6 +695,7 @@ impl OuterGasket<'_> {
         retainer_z: f64,
         bottom_z: f64,
         mounts: &[Mount],
+        tapped: bool,
         result: &mut MechanicalAssembly,
     ) {
         for support in result.gasket_supports.clone() {
@@ -719,7 +722,11 @@ impl OuterGasket<'_> {
                 self.compressed,
             );
         }
-        let screw_length = ((retainer_z + RETAINER_THICKNESS - bottom_z) / 2.).ceil() * 2.;
+        let screw_length = if tapped {
+            RETAINER_THICKNESS + 2.0
+        } else {
+            ((retainer_z + RETAINER_THICKNESS - bottom_z) / 2.).ceil() * 2.
+        };
         let spec = |prefix: &str,
                     part_id: &str,
                     feature_id: &str,
@@ -741,24 +748,27 @@ impl OuterGasket<'_> {
         result.generated_hardware = mounts
             .iter()
             .flat_map(|mount| {
-                [
-                    spec(
-                        "screw",
-                        "retainer",
-                        &mount.id,
-                        "Socket screw",
-                        screw_length,
+                let (notes, nut) = if tapped {
+                    (
+                        "M2 × 0.4 blind tap in the bottom shell, Ø1.6 mm pilot, 2.5 mm deep",
+                        None,
+                    )
+                } else {
+                    (
                         "Through-bolt; length derived from closure stack",
-                    ),
-                    spec(
-                        "nut",
-                        "bottom",
-                        &mount.id,
-                        "Captive M2 hex nut",
-                        1.6,
-                        "4 mm across flats; 5 mm pocket circumscribed diameter, 1.8 mm pocket depth",
-                    ),
-                ]
+                        Some(spec(
+                            "nut",
+                            "bottom",
+                            &mount.id,
+                            "Captive M2 hex nut",
+                            1.6,
+                            "4 mm across flats; 5 mm pocket circumscribed diameter, 1.8 mm pocket depth",
+                        )),
+                    )
+                };
+                std::iter::once(spec(
+                    "screw", "retainer", &mount.id, "Socket screw", screw_length, notes,
+                )).chain(nut)
             })
             .collect();
         if matches!(
@@ -783,7 +793,9 @@ impl OuterGasket<'_> {
     ) -> Result<(), String> {
         let config = self.config;
         let revision = self.document.revision;
-        if config.bottom_thickness <= 1.8 {
+        let cnc_radius = dfm::cavity_corner_radius(config, "bottom");
+        let tapped = cnc_radius.is_some();
+        if !tapped && config.bottom_thickness <= 1.8 {
             return Err("Bottom thickness must exceed the 1.8 mm captive-nut pocket depth.".into());
         }
         let tabs = chosen
@@ -824,41 +836,108 @@ impl OuterGasket<'_> {
         let bottom_z = bottom.body.z.unwrap_or(0.);
         let floor_z = bottom_z + config.bottom_thickness;
         bottom.contours = outer;
-        bottom.body.kind = CaseKind::Plate;
-        bottom.body.thickness = retainer_z - bottom_z;
-        bottom.body.wall_height = None;
+        bottom.body.cavity_corner_radius = cnc_radius;
         bottom.body.gasket = None;
         let mut openings = bottom.body.openings.take().unwrap_or_default();
         let retainer_openings = openings.clone();
-        openings.extend(lower_cavity.iter().map(|c| CaseOpening {
-            points: c.points.clone(),
-            z: floor_z,
-            height: retainer_z - floor_z + 0.01,
-        }));
-        openings.extend(upper_cavity.iter().map(|c| CaseOpening {
-            points: c.points.clone(),
-            z: config.plate_to_pcb - self.compressed,
-            height: retainer_z - (config.plate_to_pcb - self.compressed) + 0.01,
-        }));
-        let mut mounts = bottom.body.mounts.take().unwrap_or_default();
+        let mut features = bottom.body.features.take().unwrap_or_default();
+        let mut bottom_mounts = bottom.body.mounts.take().unwrap_or_default();
+        let mut mating_mounts = bottom_mounts.clone();
+        if tapped {
+            // A tray cavity reaches the exact CAD fillet path. Stock added back
+            // inside each lobe forms the stepped gasket ledge and blind-tap land.
+            bottom.body.kind = CaseKind::Tray;
+            bottom.body.thickness = config.bottom_thickness;
+            bottom.body.wall_height = Some(retainer_z - floor_z);
+        } else {
+            bottom.body.kind = CaseKind::Plate;
+            bottom.body.thickness = retainer_z - bottom_z;
+            bottom.body.wall_height = None;
+            openings.extend(lower_cavity.iter().map(|c| CaseOpening {
+                points: c.points.clone(),
+                z: floor_z,
+                height: retainer_z - floor_z + 0.01,
+            }));
+            openings.extend(upper_cavity.iter().map(|c| CaseOpening {
+                points: c.points.clone(),
+                z: config.plate_to_pcb - self.compressed,
+                height: retainer_z - (config.plate_to_pcb - self.compressed) + 0.01,
+            }));
+        }
         for (id, c) in chosen {
             let at = add(c.at, scale(c.normal, self.bolt_distance));
-            mounts.push(Mount {
+            let mount = Mount {
                 id: format!("closure:{id}"),
                 at,
                 kind: MountKind::Hole,
                 hole_diameter: 2.2,
                 boss_diameter: None,
                 height: None,
-            });
-            openings.push(CaseOpening {
-                points: crate::geometry2d::regular_polygon(at, 2.5, 2.5, 6, true),
-                z: bottom_z - 0.01,
-                height: 1.81,
-            });
+            };
+            if let Some(radius) = cnc_radius {
+                features.push(CaseFeature::SupportPrism {
+                    id: format!("land:{}", mount.id),
+                    // Inset the land from the quantized exterior and keep
+                    // its front clear of the cavity fillet's tangent points.
+                    points: rectangle(
+                        c,
+                        self.lobe_length - 0.004,
+                        -(config.clearance + 0.02),
+                        self.lobe_depth - 0.002,
+                    ),
+                    z: floor_z,
+                    height: retainer_z - floor_z,
+                });
+                let tab_floor = config.plate_to_pcb - self.compressed;
+                let depth = retainer_z - tab_floor + 0.01;
+                let length = self.length + 1.0 + 2.0 * config.clearance;
+                let tab_edge = self.tab_depth + config.clearance;
+                // The two bars and two circular cuts leave exact tool-radius
+                // corners on the closed end of the relief. Allow travel for
+                // the square tab up to tab_edge along its full width.
+                for (length, outside) in [
+                    (length, tab_edge),
+                    (length - 2.0 * radius, tab_edge + radius),
+                ] {
+                    openings.push(CaseOpening {
+                        points: rectangle(c, length, 0.6 + config.clearance, outside),
+                        z: tab_floor,
+                        height: depth,
+                    });
+                }
+                for direction in [-1.0, 1.0] {
+                    let corner = add(
+                        add(c.at, scale(c.normal, tab_edge)),
+                        scale(c.tangent, direction * (length / 2.0 - radius)),
+                    );
+                    features.push(CaseFeature::RoundSeat {
+                        id: format!("tab-relief:{id}:{direction}"),
+                        at: corner,
+                        z: tab_floor,
+                        height: depth,
+                        diameter: 2.0 * radius,
+                    });
+                }
+                features.push(CaseFeature::RoundSeat {
+                    id: format!("tap:{}", mount.id),
+                    at,
+                    z: retainer_z - TAP_DEPTH,
+                    height: TAP_DEPTH,
+                    diameter: TAP_DRILL,
+                });
+            } else {
+                openings.push(CaseOpening {
+                    points: crate::geometry2d::regular_polygon(at, 2.5, 2.5, 6, true),
+                    z: bottom_z - 0.01,
+                    height: 1.81,
+                });
+                bottom_mounts.push(mount.clone());
+            }
+            mating_mounts.push(mount);
         }
         bottom.body.openings = Some(openings);
-        bottom.body.mounts = Some(mounts.clone());
+        bottom.body.features = (!features.is_empty()).then_some(features);
+        bottom.body.mounts = Some(bottom_mounts);
         let mut retainer = plate_case_ir(
             revision,
             "retainer",
@@ -868,7 +947,8 @@ impl OuterGasket<'_> {
             RETAINER_THICKNESS,
             retainer_contours,
         );
-        retainer.body.mounts = Some(mounts.clone());
+        retainer.body.cavity_corner_radius = dfm::cavity_corner_radius(config, "retainer");
+        retainer.body.mounts = Some(mating_mounts.clone());
         retainer.body.openings = (!retainer_openings.is_empty()).then_some(retainer_openings);
         result.case.bodies.push(retainer);
         result.stack.push(MechanicalStackLayer {
@@ -876,7 +956,8 @@ impl OuterGasket<'_> {
             z: retainer_z,
             thickness: RETAINER_THICKNESS,
         });
-        self.append_hardware(retainer_z, bottom_z, &mounts, result);
+        // Retain retainer-before-pads assembly order for the native CAD fixture.
+        self.append_hardware(retainer_z, bottom_z, &mating_mounts, tapped, result);
         Ok(())
     }
 }
@@ -923,6 +1004,9 @@ pub(super) fn generate(
     }
     let tab_depth = settings.width + 1.;
     let bolt_distance = tab_depth + config.clearance + config.wall_thickness + 2.5;
+    let lobe_margin = dfm::bottom_rules(config).map_or(2.0, |rules| {
+        (1.0 + 2.0 * (config.clearance + rules.min_web.0)).max(2.0)
+    });
     let mut outer = OuterGasket {
         document,
         config,
@@ -931,7 +1015,7 @@ pub(super) fn generate(
         tab_depth,
         bolt_distance,
         lobe_depth: bolt_distance + 2.5 + config.wall_thickness,
-        lobe_length: (settings.length + 2.).max(5. + 2. * config.wall_thickness),
+        lobe_length: (settings.length + lobe_margin).max(5. + 2. * config.wall_thickness),
         support_count: SUPPORT_COUNT,
         length: settings.length,
     };
@@ -989,7 +1073,7 @@ pub(super) fn generate(
         for &length in &lengths {
             outer.length = length;
             outer.support_count = count;
-            outer.lobe_length = (length + 2.).max(5. + 2. * config.wall_thickness);
+            outer.lobe_length = (length + lobe_margin).max(5. + 2. * config.wall_thickness);
             let resolved = outer
                 .collect_regions(keepouts, &rings, &original)
                 .and_then(|regions| {

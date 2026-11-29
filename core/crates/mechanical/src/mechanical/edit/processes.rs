@@ -1,7 +1,9 @@
 //! Layer process normalization, material options and configuration accessors.
 
 use super::super::change::MechanicalChange;
-use super::super::{inferred_switch_family, is_switch_position};
+use super::super::{
+    inferred_switch_family, is_switch_position, material_is_valid, normalize_process_profile,
+};
 use super::validation::find_item_mut;
 use crate::model::*;
 
@@ -30,8 +32,7 @@ pub(super) fn normalize_processes(
         };
         let method_changed =
             method != process.method || (top_level_method_change && is_standard && !is_foam);
-        let valid_material =
-            material_options(&process.part_id, &method).contains(&process.material.as_str());
+        let valid_material = material_is_valid(&process.part_id, &method, &process.material);
         if is_standard {
             if method_changed || !valid_material {
                 process.material =
@@ -46,6 +47,7 @@ pub(super) fn normalize_processes(
                 _ => process.thickness,
             };
         }
+        normalize_process_profile(process);
     }
     if top_level_method_change {
         let method = crate::mechanical::gasket::part_method(configuration, "retainer").clone();
@@ -135,19 +137,6 @@ pub(super) fn stabilizer_target_exists(
                 .is_some_and(|source| source.source.contains("(footprint \"STAB_MX_"))
             && crate::geometry2d::distance(stabilizer.pose.at, part.pose.at) < 0.01
     })
-}
-
-pub(super) fn material_options(part_id: &str, method: &PlateMethod) -> &'static [&'static str] {
-    if part_id.ends_with("foam") {
-        &["EVA"]
-    } else {
-        match method {
-            PlateMethod::Printed => &["PLA", "ABS"],
-            PlateMethod::Cnc => &["Aluminium"],
-            PlateMethod::CutSheet => &["Acrylic"],
-            PlateMethod::PcbFr4 => &["FR-4"],
-        }
-    }
 }
 
 pub(super) fn profile_family(

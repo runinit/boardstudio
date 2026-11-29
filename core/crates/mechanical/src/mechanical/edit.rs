@@ -47,7 +47,7 @@ use ownership::{
 };
 use processes::{
     closure_hardware_mut, critical_fit_mut, hardware_mut, initial_switch_family, is_process_target,
-    material_options, normalize_processes, process_default_thickness, process_mut, profile_family,
+    normalize_processes, process_default_thickness, process_mut, profile_family,
     resize_closure_insert, stabilizer_target_exists,
 };
 use validation::{

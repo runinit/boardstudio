@@ -131,13 +131,9 @@ pub(super) fn target_count(contours: &[Contour]) -> usize {
 }
 
 pub(super) fn radial_wall(config: &MechanicalConfiguration) -> f64 {
-    use ManufacturingProcessProfile::*;
-    match crate::mechanical_checks::bottom_process(config) {
-        Some(Jlc3dpFdm) => 1.2,
-        Some(Jlc3dpSla | Jlc3dpMjfSls | JlcCncMetal) => 1.0,
-        Some(JlcCncPlastic) => 1.5,
-        Some(JlcPcbFr4) | None => 1.9,
-    }
+    super::dfm::bottom_rules(config)
+        .and_then(|rules| rules.boss_radial_wall)
+        .map_or(1.9, |(clearance, _)| clearance)
 }
 
 fn quantized(at: Vec2) -> (i64, i64) {

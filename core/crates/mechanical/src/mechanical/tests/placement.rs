@@ -287,6 +287,7 @@ fn compact_outer_gasket_reduces_strip_length_and_count() {
     let mut doc = configured(vec![part_at("a", "mx", 9., 9.)], vec![mx()]);
     let config = doc.mechanical.as_mut().unwrap();
     config.mount = MechanicalMount::Gasket;
+    config.bottom_thickness = 3.0; // Leave a manufacturable floor under the captive nuts.
     config.gasket_travel = Some(0.2);
     config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
     let pcb = [rectangle(0., 0., 18., 18.)];
@@ -365,6 +366,7 @@ fn outer_gasket_keeps_usb_access_through_the_final_split_shell() {
     let mut doc = configured(parts, vec![mx(), nano()]);
     let config = doc.mechanical.as_mut().unwrap();
     config.mount = MechanicalMount::Gasket;
+    config.bottom_thickness = 3.0; // Leave a manufacturable floor under the captive nuts.
     config.gasket_travel = Some(0.2);
     let mut layout = crate::mechanical::default_gasket_layout();
     layout.length = 20.;

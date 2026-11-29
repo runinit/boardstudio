@@ -2,7 +2,7 @@
 
 use super::keepouts::{Band, KeepoutKind, KeepoutMap, component_band};
 use crate::geometry2d::{add, distance, points_bounds, scale, sub};
-use crate::mechanical_checks::{minimum_wall, minimum_web};
+use crate::mechanical_checks::minimum_web;
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 
@@ -193,7 +193,8 @@ pub(super) fn openings(
         // A connector mounted under the PCB may set the enclosure depth.
         // Keep the cut entirely above the structural bottom skin.
         *floor = floor.min(bottom);
-        let min_floor = minimum_wall(config).max(0.8);
+        let min_floor =
+            super::dfm::bottom_rules(config).map_or(0.8, |rules| rules.min_pocket_floor.0);
         let z =
             bottom.max(*floor - config.bottom_thickness + min_floor.max(config.bottom_thickness));
         if top <= z {

@@ -7,10 +7,8 @@ use boardstudio_contracts::polygon_contains;
 
 use crate::case::offset_opening;
 use crate::geometry2d::{distance, point_segment_distance, points_bounds as bounds, ring_distance};
+use crate::mechanical::dfm::{self, JLC_VERSION, LEGACY_VERSION};
 
-const JLC_NPTH_MIN: f64 = 0.5;
-const JLC_SLOT_MIN: f64 = 1.0;
-const RECOMMENDED_WEB: f64 = 1.0;
 const EPSILON: f64 = 1e-7;
 
 pub(crate) fn bottom_process(
@@ -25,21 +23,13 @@ pub(crate) fn bottom_process(
 }
 
 pub(crate) fn minimum_wall(config: &MechanicalConfiguration) -> f64 {
-    match bottom_process(config) {
-        Some(ManufacturingProcessProfile::JlcCncPlastic) => 1.2,
-        Some(_) => 0.8,
-        None => 0.2,
-    }
+    dfm::bottom_rules(config)
+        .and_then(|rules| rules.min_wall)
+        .map_or(0.2, |minimum| minimum.0)
 }
 
 pub(crate) fn minimum_web(config: &MechanicalConfiguration) -> f64 {
-    match bottom_process(config) {
-        Some(ManufacturingProcessProfile::JlcCncPlastic) => 1.2,
-        Some(
-            ManufacturingProcessProfile::Jlc3dpSla | ManufacturingProcessProfile::Jlc3dpMjfSls,
-        ) => 0.6,
-        _ => 0.8,
-    }
+    dfm::bottom_rules(config).map_or(0.8, |rules| rules.min_web.0)
 }
 
 pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Mount> {
@@ -105,7 +95,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
     for process in config.part_processes.iter().flatten() {
         if !matches!(
             process.constraints_version.as_str(),
-            "2026-09-24" | "2026-11-jlc-v1"
+            LEGACY_VERSION | JLC_VERSION
         ) {
             add(
                 format!("version:{}", process.part_id),
@@ -152,9 +142,22 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
         }
     }
     if config.method == PlateMethod::PcbFr4 {
-        add("constraints".into(), Severity::Info, "JLC PCB capability snapshot 2026-09-24: documented minimum NPTH 0.5 mm, non-plated slot 1.0 mm; slot tolerance ±0.2 mm. Supplier review is required for routing shape and stock selection.".into());
+        let rules = dfm::DfmRuleSet::for_profile(ManufacturingProcessProfile::JlcPcbFr4);
+        let Some(slot) = rules.routed_slot else {
+            return findings;
+        };
+        let min_hole = rules.min_hole.0;
+        let min_slot = slot.min_width;
+        let tolerance = slot.tolerance;
+        add(
+            "constraints".into(),
+            Severity::Info,
+            format!(
+                "JLC PCB capability snapshot {LEGACY_VERSION}: documented minimum NPTH {min_hole:.1} mm, non-plated slot {min_slot:.1} mm; slot tolerance ±{tolerance:.1} mm. Supplier review is required for routing shape and stock selection."
+            ),
+        );
         for mount in &config.mounts {
-            if mount.hole_diameter < JLC_NPTH_MIN {
+            if mount.hole_diameter < min_hole {
                 add(
                     format!("drill:{}", mount.id),
                     Severity::Error,
@@ -167,7 +170,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
         }
         for (index, contour) in contours.iter().enumerate().filter(|(_, c)| c.hole) {
             let (min, max) = bounds(&contour.points);
-            if (max.x - min.x).min(max.y - min.y) + EPSILON < JLC_SLOT_MIN {
+            if (max.x - min.x).min(max.y - min.y) + EPSILON < min_slot {
                 add(
                     format!("slot:{index}"),
                     Severity::Error,
@@ -186,24 +189,6 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
                 );
             }
         }
-    }
-    if config.method == PlateMethod::Cnc {
-        for (index, contour) in contours.iter().enumerate().filter(|(_, c)| c.hole) {
-            if sharp_corner(&contour.points) {
-                add(
-                    format!("cnc-corner:{index}"),
-                    Severity::Warning,
-                    format!(
-                        "Opening {index} has sharp internal corners. Review tool radius or a profile-approved relief without changing switch engagement."
-                    ),
-                );
-            }
-        }
-    }
-    if matches!(config.method, PlateMethod::Printed | PlateMethod::Cnc)
-        && config.wall_thickness < 1.0
-    {
-        add("wall".into(), Severity::Warning, "Walls below 1.0 mm require material and supplier review; 1.0 mm is a screening recommendation, not a documented process limit.".into());
     }
     // Internal closures are validated against their case lands by the generator;
     // their independent positions intentionally lie outside the floating plate.
@@ -290,14 +275,6 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
                         "Contours {index} and {other} intersect; resolve overlapping openings or openings crossing the plate boundary."
                     ),
                 );
-            } else if distance < RECOMMENDED_WEB {
-                add(
-                    format!("web:{index}:{other}"),
-                    Severity::Warning,
-                    format!(
-                        "Contours {index} and {other} leave {distance:.3} mm of material. The 1.0 mm web screening recommendation requires material and supplier review."
-                    ),
-                );
             }
         }
     }
@@ -314,7 +291,7 @@ fn expected_layer_thickness(config: &MechanicalConfiguration, part_id: &str) -> 
     }
 }
 
-fn sharp_corner(points: &[Vec2]) -> bool {
+pub(crate) fn sharp_corner(points: &[Vec2]) -> bool {
     if points.len() < 3 {
         return false;
     }

@@ -13,6 +13,7 @@ pub use edit::{MechanicalEditDisposition, evaluate_edit};
 pub use inputs::{MechanicalInputs, effective_inputs};
 
 mod construction;
+pub(crate) mod dfm;
 mod foam;
 mod keepouts;
 mod part_geometry;
@@ -167,7 +168,7 @@ pub fn default_layer_process(
         method,
         thickness,
         profile: None,
-        constraints_version: "2026-09-24".into(),
+        constraints_version: dfm::LEGACY_VERSION.into(),
     }
 }
 
@@ -247,14 +248,34 @@ pub fn default_internal_gasket() -> InternalGasketConfiguration {
 }
 
 fn material_is_valid(part_id: &str, method: &PlateMethod, material: &str) -> bool {
-    if part_id.ends_with("foam") {
-        return material == "EVA";
+    if part_id.ends_with("foam") || *method == PlateMethod::CutSheet {
+        return material == default_material(part_id, method);
     }
-    match method {
-        PlateMethod::Printed => matches!(material, "PLA" | "ABS"),
-        PlateMethod::Cnc => material == "Aluminium",
-        PlateMethod::CutSheet => material == "Acrylic",
-        PlateMethod::PcbFr4 => material == "FR-4",
+    ManufacturingProcessProfile::from_material(method, material).is_some()
+}
+
+fn normalize_process_profile(process: &mut MechanicalPartProcess) {
+    if process.profile.is_some() || process.constraints_version == dfm::JLC_VERSION {
+        if process
+            .profile
+            .is_none_or(|profile| profile.method() != process.method)
+        {
+            process.profile =
+                ManufacturingProcessProfile::from_material(&process.method, &process.material);
+        }
+        if process.constraints_version.is_empty()
+            || process.constraints_version == dfm::LEGACY_VERSION
+            || process.constraints_version == dfm::JLC_VERSION
+        {
+            process.constraints_version = if process.profile.is_some() {
+                dfm::JLC_VERSION
+            } else {
+                dfm::LEGACY_VERSION
+            }
+            .into();
+        }
+    } else if process.constraints_version.trim().is_empty() {
+        process.constraints_version = dfm::LEGACY_VERSION.into();
     }
 }
 
@@ -283,9 +304,7 @@ fn normalized_processes(config: &MechanicalConfiguration) -> Vec<MechanicalPartP
         if !material_is_valid(&process.part_id, &process.method, &process.material) {
             process.material = default_material(&process.part_id, &process.method).into();
         }
-        if process.constraints_version.trim().is_empty() {
-            process.constraints_version = "2026-09-24".into();
-        }
+        normalize_process_profile(process);
         let stack_thickness = match process.part_id.as_str() {
             "plate" => Some(config.plate_thickness),
             "plate-foam" => Some(config.plate_foam_thickness),

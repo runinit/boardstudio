@@ -880,3 +880,67 @@ fn one_invalid_saved_opening_can_be_repaired_while_another_remains_invalid() {
     first.height = 3.5;
     assert_eq!(stored(&doc).openings.as_deref().unwrap(), [first, second]);
 }
+
+#[test]
+fn material_selection_activates_profiles_and_method_changes_reconcile_them() {
+    let mut doc = document_with_outline();
+    let part_id = "bottom".to_owned();
+    apply_change(
+        &mut doc,
+        MechanicalChange::AddProcessOverride {
+            part_id: part_id.clone(),
+        },
+    )
+    .unwrap();
+    let bottom = |doc: &ProjectDoc| {
+        stored(doc)
+            .part_processes
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|process| process.part_id == "bottom")
+            .unwrap()
+            .clone()
+    };
+    use crate::mechanical::dfm::{JLC_VERSION, LEGACY_VERSION};
+    assert_eq!(bottom(&doc).constraints_version, LEGACY_VERSION);
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetProcessMaterial {
+            part_id: part_id.clone(),
+            material: "SLA resin".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        bottom(&doc).profile,
+        Some(ManufacturingProcessProfile::Jlc3dpSla)
+    );
+    assert_eq!(bottom(&doc).constraints_version, JLC_VERSION);
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetProcessMethod {
+            part_id: part_id.clone(),
+            method: PlateMethod::Cnc,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        bottom(&doc).profile,
+        Some(ManufacturingProcessProfile::JlcCncMetal)
+    );
+    assert_eq!(bottom(&doc).material, "Aluminium");
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetProcessMaterial {
+            part_id,
+            material: "Acrylic".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        bottom(&doc).profile,
+        Some(ManufacturingProcessProfile::JlcCncPlastic)
+    );
+    assert_eq!(bottom(&doc).constraints_version, JLC_VERSION);
+}

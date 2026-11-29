@@ -1447,6 +1447,7 @@ impl InternalGasket<'_> {
         bottom.body.thickness = env.floor_z - env.bottom_z;
         bottom.body.wall_height = Some(env.seam - env.floor_z);
         bottom.body.wall_thickness = Some(self.config.wall_thickness);
+        bottom.body.cavity_corner_radius = dfm::cavity_corner_radius(self.config, "bottom");
         bottom.body.mounts = None;
         bottom.body.gasket = None;
         bottom.body.openings = Some(openings);
@@ -1466,6 +1467,7 @@ impl InternalGasket<'_> {
             env.top_height,
             top_contours,
         );
+        top.body.cavity_corner_radius = dfm::cavity_corner_radius(self.config, "retainer");
         top.body.features = Some(top_features);
         top.body.openings = (!top_openings.is_empty()).then_some(top_openings);
         result.case.bodies.push(top);

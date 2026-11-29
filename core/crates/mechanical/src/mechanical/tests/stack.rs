@@ -449,7 +449,7 @@ fn error_findings_block_generation_while_web_review_remains_advisory() {
         assembly
             .diagnostics
             .iter()
-            .any(|f| f.id.starts_with("mechanical:process:web:") && f.severity == Severity::Warning)
+            .any(|f| f.id.starts_with("mechanical:dfm:web:") && f.severity == Severity::Warning)
     );
 
     let config = doc.mechanical.as_mut().unwrap();

@@ -1,6 +1,6 @@
 //! Body construction and final assembly of the resolved layer stack.
 
-use super::{MechanicalResolver, gasket, plate_case_ir};
+use super::{MechanicalResolver, dfm, gasket, plate_case_ir};
 use crate::model::*;
 
 pub(super) struct ConstructionGeometry<'a> {
@@ -114,6 +114,9 @@ pub(super) fn construct_bodies(
         if thickness <= 0.0 {
             continue;
         }
+        let cavity_corner_radius = (kind != CaseKind::Plate)
+            .then(|| dfm::cavity_corner_radius(config, id))
+            .flatten();
         bodies.push(CaseIR {
             revision,
             contours: body_contours,
@@ -191,7 +194,7 @@ pub(super) fn construct_bodies(
                 } else {
                     vec![]
                 }),
-                cavity_corner_radius: None,
+                cavity_corner_radius,
                 pcb_source: None,
                 gasket: None,
             },
@@ -350,6 +353,8 @@ pub(super) fn finalize_assembly(
 ) {
     match crate::case::prepare(&result.case) {
         Ok(prepared) => {
+            let dfm_findings = dfm::check(config, result, &prepared);
+            result.diagnostics.extend(dfm_findings);
             let (findings, markers) = crate::modules::case_findings(
                 document,
                 &config.board_id,
