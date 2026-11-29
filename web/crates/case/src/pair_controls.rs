@@ -56,7 +56,7 @@ pub(crate) fn PairRowControls(
     editable: bool,
     send: Sender,
 ) -> Element {
-    let mut sources = use_signal(BTreeMap::<String, String>::new);
+    let mut sources = use_signal(BTreeMap::<(String, String), String>::new);
     rsx! {
         section { aria_label: "Mirrored pair features", class: "grid gap-2",
             p { class: "text-muted-foreground text-sm", "Shared mechanical features stay linked to the other half. Make one local, remove it on this half, or rejoin it from the other half." }
@@ -69,7 +69,8 @@ pub(crate) fn PairRowControls(
                     };
                     // A local half may rejoin from its own geometry, keeping its placement; an omitted half has none.
                     let own_source = row.state == MechanicalFeatureState::Local && row.own_geometry.is_some();
-                    let chosen = sources.read().get(&row.feature_id).cloned().unwrap_or_else(|| row.counterpart_instance_id.clone());
+                    let source_key = (row.instance_id.clone(), row.feature_id.clone());
+                    let chosen = sources.read().get(&source_key).cloned().unwrap_or_else(|| row.counterpart_instance_id.clone());
                     let from_own = chosen == row.instance_id;
                     let source_label = if from_own { "this half" } else { "the other half" };
                     let geometry = if from_own { row.own_geometry.clone() } else { row.preview.clone() };
@@ -90,7 +91,7 @@ pub(crate) fn PairRowControls(
                                             (row.instance_id.clone(), format!("this half · {}", row.own_geometry.clone().unwrap_or_default())),
                                             (row.counterpart_instance_id.clone(), format!("the other half · {}", row.preview.clone().unwrap_or_else(|| "no geometry".into()))),
                                         ],
-                                        on_commit: { let f = feature_id.clone(); move |next: String| { sources.write().insert(f.clone(), next); } } }
+                                        on_commit: move |next: String| { sources.write().insert(source_key.clone(), next); } }
                                 }
                                 if let Some(geometry) = geometry.clone() {
                                     p { class: "text-muted-foreground text-sm", "Rejoin takes {geometry} from {chosen}." }
@@ -120,11 +121,44 @@ pub(crate) fn PairLinkControls(
     snapshot: u64,
     send: Sender,
 ) -> Element {
-    let mut selected = use_signal(|| 0_usize);
+    let mut selected = use_signal(String::new);
+    let selected_id = selected();
+    let Some(option) = options
+        .iter()
+        .find(|option| option.other_instance_id == selected_id)
+        .or_else(|| options.first())
+        .cloned()
+    else {
+        return rsx! {};
+    };
+    rsx! {
+        section { aria_label: "Link a mechanical mirror pair", class: "grid gap-2",
+            h3 { "Mirror another half" }
+            Fields { editable,
+                SelectField::<String> { label: "Link with", value: option.other_instance_id.clone(),
+                    options: options.iter().map(|item| (item.other_instance_id.clone(), item.other_name.clone())).collect::<Vec<_>>(),
+                    on_commit: move |id| selected.set(id) }
+            }
+            PairLinkReview {
+                key: "{option.instance_id}:{option.other_instance_id}",
+                option, editable, port, snapshot, send,
+            }
+        }
+    }
+}
+
+#[component]
+fn PairLinkReview(
+    option: MechanicalPairLinkOption,
+    editable: bool,
+    port: Option<MechanicalPairProjectionPort>,
+    snapshot: u64,
+    send: Sender,
+) -> Element {
     let mut from_other = use_signal(|| false);
+    // The enclosing review is keyed by both instances; the feature IDs are local to that pair.
     let mut sources = use_signal(BTreeMap::<String, String>::new);
     let mut mapping = use_signal(|| None::<(f64, f64, f64)>);
-    let option = options[selected().min(options.len() - 1)].clone();
     let entered = mapping().map(|(x, y, rotation)| Pose2 {
         at: Vec2 { x, y },
         rotation,
@@ -147,12 +181,9 @@ pub(crate) fn PairLinkControls(
     };
     let (x, y, rotation) = mapping().unwrap_or((0.0, 0.0, 0.0));
     rsx! {
-        section { aria_label: "Link a mechanical mirror pair", class: "grid gap-2",
-            h3 { "Mirror another half" }
+        div { class: "grid gap-2",
             p { class: "text-muted-foreground text-sm", "Linking keeps shared mounts, closure mounts, openings and gasket supports reflected and linked. Features without a match stay local to their half." }
             Fields { editable,
-                SelectField::<usize> { label: "Link with", value: selected(), options: options.iter().enumerate().map(|(index, item)| (index, item.other_name.clone())).collect::<Vec<_>>(),
-                    on_commit: move |index| selected.set(index) }
                 SelectField::<bool> { label: "Construction from", aria_label: "Pair construction source", value: from_other(),
                     options: vec![(false, option.instance_id.clone()), (true, option.other_instance_id.clone())], on_commit: move |v| from_other.set(v) }
                 if option.derived_mapping.is_none() {

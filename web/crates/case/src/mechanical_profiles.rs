@@ -365,8 +365,12 @@ pub(crate) fn ManufacturingSection(
                         SelectField::<String> { label: "Material", value: process.material.clone(),
                             options: process_material_options(&target.part_id, &process.method).iter().map(|material| ((*material).to_owned(), (*material).to_owned())).collect::<Vec<_>>(),
                             on_commit: { let id = target.part_id.clone(); move |material| send.send(MechanicalSettingsPatch::SetProcessMaterial { part_id: id.clone(), material }) } }
-                        {dimension("Finished thickness", MechanicalDimension::PlateThickness, if process.thickness >= 0.0 { process.thickness } else { target.default_thickness },
-                            { let id = target.part_id.clone(); move |thickness| send.send(MechanicalSettingsPatch::SetProcessThickness { part_id: id.clone(), thickness }) })}
+                        NumericField { label: "Finished thickness", unit: "mm", step: 0.1,
+                            value: if process.thickness >= 0.0 { process.thickness } else { target.default_thickness },
+                            // Core allows a zero-thickness process override only for foam.
+                            min: if target.part_id.ends_with("foam") { 0.0 } else { 0.1 },
+                            max: boardstudio_model::model::MAX_COORDINATE_MM,
+                            on_commit: { let id = target.part_id.clone(); move |thickness| send.send(MechanicalSettingsPatch::SetProcessThickness { part_id: id.clone(), thickness }) } }
                         p { class: "text-muted-foreground text-sm", "Constraint set " code { "{constraint_version(&process.constraints_version)}" } }
                         if !process.constraints_version.is_empty() && process.constraints_version != CONSTRAINT_VERSION {
                             Alert { variant: AlertVariant::Destructive, "Unsupported constraint set. Diagnostics will block export." }

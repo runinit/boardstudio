@@ -10,11 +10,11 @@ fn dimension_ranges_bound_signed_coordinates_and_positive_counts() {
     );
     for (field, expected) in [
         (D::OpeningAllowance, (-1.0, Some(1.0), 0.1)),
-        (D::BatteryWidth, (0.1, None, 0.1)),
-        (D::HardwareQuantity, (1.0, None, 1.0)),
-        (D::GasketSupportLength, (5.0, None, 5.0)),
-        (D::GasketSupportWidth, (0.5, None, 0.5)),
-        (D::PlateThickness, (0.0, None, 0.1)),
+        (D::BatteryWidth, (0.1, Some(MAX_COORDINATE_MM), 0.1)),
+        (D::HardwareQuantity, (1.0, Some(f64::from(u32::MAX)), 1.0)),
+        (D::GasketSupportLength, (5.0, Some(MAX_COORDINATE_MM), 5.0)),
+        (D::GasketSupportWidth, (0.5, Some(MAX_COORDINATE_MM), 0.5)),
+        (D::PlateThickness, (0.001, Some(MAX_COORDINATE_MM), 0.1)),
     ] {
         assert_eq!(dimension_range(field), expected);
     }

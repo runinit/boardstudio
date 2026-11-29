@@ -88,10 +88,20 @@ async fn execute_operation(
     check_cancelled()?;
     let get = |value: &JsValue, field: &str| js_get(value, field).map_err(failed);
     let invoke = |name: &str, args: &[JsValue]| {
+        if let Some(reason) = &queue.borrow().fatal {
+            return Err(failed(reason.clone()));
+        }
         get(module, name)?
             .dyn_into::<Function>()
             .and_then(|function| function.apply(&JsValue::NULL, &Array::from_iter(args.iter())))
-            .map_err(|error| failed(js_message(error)))
+            .map_err(|error| {
+                let trapped = error.is_instance_of::<js_sys::WebAssembly::RuntimeError>();
+                let reason = js_message(error);
+                if trapped {
+                    queue.borrow_mut().fatal = Some(reason.clone());
+                }
+                failed(reason)
+            })
     };
     let prepare = || {
         request

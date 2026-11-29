@@ -37,6 +37,8 @@ use web_sys::{
     DedicatedWorkerGlobalScope, ErrorEvent, Event, MessageEvent, Worker, WorkerOptions, WorkerType,
 };
 
+const READY_TIMEOUT_MS: i32 = 15_000;
+const REQUEST_TIMEOUT_MS: i32 = 45_000;
 const MAX_STEP_BYTES: usize = 32 * 1024 * 1024;
 const KEYCAPS_PREVIEW_BATCH_SIZE: usize = 8;
 // Keep batching within cad/wasm's whole-request keycap limit.
@@ -127,6 +129,7 @@ struct Pending {
     sender: oneshot::Sender<Result<CadReply, CadWorkerError>>,
 }
 struct ClientState {
+    worker: Worker,
     ready: bool,
     closed: bool,
     ready_waiters: Vec<oneshot::Sender<Result<(), CadWorkerError>>>,
@@ -137,9 +140,9 @@ struct ClientState {
 pub struct CadWorker {
     worker: Worker,
     state: Rc<RefCell<ClientState>>,
-    message: Closure<dyn FnMut(MessageEvent)>,
-    error: Closure<dyn FnMut(Event)>,
-    message_error: Closure<dyn FnMut(Event)>,
+    _message: Closure<dyn FnMut(MessageEvent)>,
+    _error: Closure<dyn FnMut(Event)>,
+    _message_error: Closure<dyn FnMut(Event)>,
 }
 
 impl CadWorker {
@@ -148,6 +151,7 @@ impl CadWorker {
         options.set_type(WorkerType::Module);
         let worker = Worker::new_with_options(url, &options).map_err(js_error)?;
         let state = Rc::new(RefCell::new(ClientState {
+            worker: worker.clone(),
             ready: false,
             closed: false,
             ready_waiters: vec![],
@@ -161,7 +165,7 @@ impl CadWorker {
         let error = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
             let reason = event
                 .dyn_ref::<ErrorEvent>()
-                .map(|error| error.message())
+                .map(|event| js_message_or(event.error(), &event.message()))
                 .filter(|message| !message.is_empty())
                 .unwrap_or_else(|| "CAD worker failed".into());
             fail_all(&failed, CadWorkerError(reason));
@@ -179,9 +183,9 @@ impl CadWorker {
         Ok(Self {
             worker,
             state,
-            message,
-            error,
-            message_error,
+            _message: message,
+            _error: error,
+            _message_error: message_error,
         })
     }
 
@@ -194,17 +198,47 @@ impl CadWorker {
         let (sender, receiver) = oneshot::channel();
         {
             let mut state = self.state.borrow_mut();
-            if state.ready {
-                return Ok(());
-            }
             if state.closed {
                 return Err(CadWorkerError("CAD worker is closed".into()));
             }
+            if state.ready {
+                return Ok(());
+            }
             state.ready_waiters.push(sender);
         }
+        let _deadline = self.deadline(READY_TIMEOUT_MS, "CAD worker initialization timed out")?;
         receiver
             .await
             .map_err(|_| CadWorkerError("CAD worker readiness was abandoned".into()))?
+    }
+
+    fn deadline(&self, ms: i32, reason: &'static str) -> Result<WorkerDeadline, CadWorkerError> {
+        let state = Rc::downgrade(&self.state);
+        let callback = Closure::<dyn FnMut()>::new(move || {
+            if let Some(state) = state.upgrade() {
+                fail_all(&state, CadWorkerError(reason.into()));
+            }
+        });
+        let result: Result<_, CadWorkerError> = (|| {
+            let window = web_sys::window().ok_or_else(|| {
+                CadWorkerError("CAD worker client requires a browser window".into())
+            })?;
+            let handle = window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(
+                    callback.as_ref().unchecked_ref(),
+                    ms,
+                )
+                .map_err(js_error)?;
+            Ok(WorkerDeadline {
+                window,
+                handle,
+                _callback: callback,
+            })
+        })();
+        if let Err(error) = &result {
+            fail_all(&self.state, error.clone());
+        }
+        result
     }
 
     pub async fn request(
@@ -421,11 +455,12 @@ impl CadWorker {
         } else {
             self.worker.post_message_with_transfer(&object, &transfers)
         };
-        if let Err(error) = posted
-            && let Some(pending) = self.state.borrow_mut().pending.remove(request_id)
-        {
-            let _ = pending.sender.send(Err(js_error(error)));
+        if let Err(error) = posted {
+            let error = js_error(error);
+            fail_all(&self.state, error.clone());
+            return Err(error);
         }
+        let _deadline = self.deadline(REQUEST_TIMEOUT_MS, "CAD worker request timed out")?;
         receiver
             .await
             .map_err(|_| CadWorkerError("CAD worker reply caller was abandoned".into()))?
@@ -438,11 +473,14 @@ impl CadWorker {
         let object = Object::new();
         Reflect::set(&object, &"kind".into(), &"cancel".into()).map_err(js_error)?;
         Reflect::set(&object, &"jobId".into(), &JsValue::from_str(job_id)).map_err(js_error)?;
-        self.worker.post_message(&object).map_err(js_error)
+        self.worker.post_message(&object).map_err(|error| {
+            let error = js_error(error);
+            fail_all(&self.state, error.clone());
+            error
+        })
     }
 
     pub fn close(&self) {
-        self.worker.terminate();
         fail_all(
             &self.state,
             CadWorkerError("CAD worker closed; pending jobs were cancelled".into()),
@@ -452,13 +490,25 @@ impl CadWorker {
 
 impl Drop for CadWorker {
     fn drop(&mut self) {
-        self.worker.terminate();
         fail_all(
             &self.state,
             CadWorkerError("CAD worker client dropped".into()),
         );
-        // Closures stay installed until Worker termination; fields are then dropped together.
-        let _ = (&self.message, &self.error, &self.message_error);
+        self.worker.set_onmessage(None);
+        self.worker.set_onerror(None);
+        self.worker.set_onmessageerror(None);
+    }
+}
+
+struct WorkerDeadline {
+    window: web_sys::Window,
+    handle: i32,
+    _callback: Closure<dyn FnMut()>,
+}
+
+impl Drop for WorkerDeadline {
+    fn drop(&mut self) {
+        self.window.clear_timeout_with_handle(self.handle);
     }
 }
 
@@ -585,7 +635,7 @@ fn receive(state: &Rc<RefCell<ClientState>>, data: JsValue) {
                 let _ = waiter.send(Ok(()));
             }
         }
-        Some("init-failed") => {
+        Some("init-failed" | "fatal") => {
             let reason = Reflect::get(&data, &"frame".into())
                 .ok()
                 .and_then(|value| value.as_string())
@@ -634,6 +684,9 @@ fn receive(state: &Rc<RefCell<ClientState>>, data: JsValue) {
                     result,
                     error: wire.error,
                 });
+                if let Err(error) = &reply {
+                    fail_all(state, error.clone());
+                }
                 let _ = sender.send(reply);
             }
         }
@@ -650,6 +703,7 @@ fn fail_all(state: &Rc<RefCell<ClientState>>, error: CadWorkerError) {
         return;
     }
     state.closed = true;
+    state.worker.terminate();
     for waiter in state.ready_waiters.drain(..) {
         let _ = waiter.send(Err(error.clone()));
     }
@@ -736,6 +790,7 @@ async fn initialize_cad_module(url: &str) -> Result<JsValue, String> {
 }
 
 pub struct WorkerQueue {
+    fatal: Option<String>,
     load_baked_step: Option<Function>,
     pub pending: VecDeque<(WireRequest, Vec<u8>)>,
     pub cancelled: BTreeSet<String>,
@@ -757,6 +812,7 @@ impl Default for WorkerQueue {
             .as_string()
             .expect("worker UUID");
         Self {
+            fatal: None,
             load_baked_step: None,
             pending: VecDeque::new(),
             cancelled: BTreeSet::new(),
@@ -1103,10 +1159,20 @@ fn pump_worker(
         let completed_job_id = request.job_id.clone();
         let completed_request_id = request.request_id.clone();
         let reply = run_request(&queue, &module, request, bytes).await;
-        match reply {
-            Ok((wire, result)) => {
-                let _ = post_owned_result(&queue, &scope, wire, result);
-            }
+        let fatal = {
+            let mut queue = queue.borrow_mut();
+            queue.active = false;
+            queue.active_job = None;
+            queue.active_request = None;
+            queue.cancelled.remove(&completed_job_id);
+            queue.fatal.take()
+        };
+        if let Some(reason) = fatal {
+            stop_worker(&scope, &reason);
+            return;
+        }
+        let posted = match reply {
+            Ok((wire, result)) => post_owned_result(&queue, &scope, wire, result),
             Err((header, reason, cancelled)) => {
                 queue
                     .borrow_mut()
@@ -1120,15 +1186,20 @@ fn pump_worker(
                     },
                     error: Some(reason),
                 };
-                let _ = post_reply(&scope, metadata, None, Array::new());
+                post_reply(&scope, metadata, None, Array::new())
             }
+        };
+        if let Err(error) = posted {
+            stop_worker(&scope, &js_message(error));
+        } else {
+            pump_worker(next_queue, next_scope, next_module);
         }
-        next_queue.borrow_mut().active = false;
-        next_queue.borrow_mut().active_job = None;
-        next_queue.borrow_mut().active_request = None;
-        next_queue.borrow_mut().cancelled.remove(&completed_job_id);
-        pump_worker(next_queue, next_scope, next_module);
     });
+}
+
+fn stop_worker(scope: &DedicatedWorkerGlobalScope, reason: &str) {
+    let _ = scope.post_message(&worker_message("fatal", reason));
+    scope.close();
 }
 
 fn post_result(
@@ -1146,22 +1217,10 @@ pub fn post_owned_result(
     wire: WireReply,
     result: JsValue,
 ) -> Result<(), JsValue> {
-    if let Err(error) = post_result(scope, wire.clone(), result) {
-        queue
-            .borrow_mut()
-            .remove_task_evidence(&wire.header.request_id);
-        return post_reply(
-            scope,
-            WireReply {
-                outcome: CadReplyOutcome::Failed,
-                error: Some(js_message(error)),
-                ..wire
-            },
-            None,
-            Array::new(),
-        );
-    }
-    Ok(())
+    let request_id = wire.header.request_id.clone();
+    post_result(scope, wire, result).inspect_err(|_| {
+        queue.borrow_mut().remove_task_evidence(&request_id);
+    })
 }
 
 fn post_reply(
@@ -1275,5 +1334,17 @@ pub fn js_message(value: JsValue) -> String {
 }
 
 fn js_message_or(value: JsValue, fallback: &str) -> String {
-    value.as_string().unwrap_or_else(|| fallback.into())
+    if let Some(text) = value.as_string() {
+        return text;
+    }
+    let field = |name: &str| {
+        Reflect::get(&value, &name.into())
+            .ok()
+            .and_then(|field| field.as_string())
+    };
+    crate::cad_diagnostics::error_message(
+        field("name").as_deref(),
+        field("message").as_deref(),
+        fallback,
+    )
 }

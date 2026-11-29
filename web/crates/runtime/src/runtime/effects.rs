@@ -163,12 +163,22 @@ macro_rules! typed_commands {
 impl Runtime {
     typed_commands!(self, self: &Rc<Self>);
 
-    pub fn start_generation(self: &Rc<Self>, scope: Scope) {
+    pub fn start_generation(self: &Rc<Self>, scope: Scope) -> bool {
         if !self.allow_generation() {
-            return;
+            return false;
         }
         let operation_id = self.operation();
-        self.apply_async(|session| session.start_generation(operation_id, scope));
+        let before = self.session_identity();
+        let step = self
+            .session
+            .borrow_mut()
+            .start_generation(operation_id, scope);
+        let admitted = step
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::RunGeneration { .. }));
+        self.apply_step(step, before);
+        admitted
     }
 
     fn allow_generation(&self) -> bool {

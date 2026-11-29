@@ -6,7 +6,7 @@
 use boardstudio_application::AcceptedSnapshot;
 use boardstudio_application::{GenerationStatus, Scope, SnapshotToken};
 use boardstudio_core_kernel::hash::sha256_hex;
-use boardstudio_model::model::{ProjectDoc, SceneDelta};
+use boardstudio_model::model::{BoardReference, ProjectDoc, SceneDelta};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -88,12 +88,20 @@ pub fn physical_case_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
     }
     let captured =
         boardstudio_web_host::cad_jobs::captured_case_inputs_cached(snapshot, scope).ok()?;
-    case_fingerprint_for_inputs(&captured.0, &captured.1, scope)
+    // Flipped Case projections disable native references. The accepted PCB source and
+    // its enabled state still matter to physical assembly export.
+    case_fingerprint_for_inputs(
+        &captured.0,
+        &captured.1,
+        &snapshot.document.board_references,
+        scope,
+    )
 }
 
 fn case_fingerprint_for_inputs(
     document: &ProjectDoc,
     scene: &SceneDelta,
+    board_references: &[BoardReference],
     scope: &Scope,
 ) -> Option<[u8; 32]> {
     let board = document
@@ -149,6 +157,29 @@ fn case_fingerprint_for_inputs(
             }
         },
     )?;
+    let board_references = board_references
+        .iter()
+        .filter(|reference| reference.board_id == scope.board_id)
+        .collect::<Vec<_>>();
+    let asset_ids = board_references
+        .iter()
+        .flat_map(|reference| {
+            std::iter::once(&reference.asset_id).chain(reference.model_assets.values())
+        })
+        .chain(definitions.iter().flat_map(|definition| {
+            definition
+                .models
+                .iter()
+                .flatten()
+                .map(|model| &model.asset_id)
+        }))
+        .collect::<BTreeSet<_>>();
+    let assets = document
+        .assets
+        .iter()
+        .filter(|asset| asset_ids.contains(&asset.id))
+        .map(|asset| (&asset.id, &asset.sha256, &asset.media_type))
+        .collect::<Vec<_>>();
     let definitions = retain_fingerprint_values(
         &definitions,
         &[
@@ -157,6 +188,10 @@ fn case_fingerprint_for_inputs(
             "pads",
             "courtyard",
             "mechanicalProfile",
+            "envelopeSource",
+            "hardwareProfile",
+            "kicadSource",
+            "models",
             "generator",
         ],
         |definition, value| {
@@ -202,6 +237,8 @@ fn case_fingerprint_for_inputs(
         "mechanical": document.mechanical,
         "parts": parts,
         "definitions": definitions,
+        "boardReferences": board_references,
+        "assets": assets,
         "contours": contours,
         "transforms": transforms,
         "bodies": bodies,
@@ -276,6 +313,17 @@ impl AutomaticCaseGeneration {
         }
         self.attempted = Some(owner);
         true
+    }
+
+    /// Suppress automatic restart of a manually cancelled job for this snapshot.
+    pub fn record_attempt(&mut self, owner: CaseGenerationOwner) {
+        self.attempted = Some(owner);
+    }
+
+    pub fn clear_attempt(&mut self, owner: &CaseGenerationOwner) {
+        if self.attempted.as_ref() == Some(owner) {
+            self.attempted = None;
+        }
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -523,20 +571,57 @@ mod tests {
                 case_ready: true,
             },
         };
-        let original = case_fingerprint_for_inputs(&document, &scene(4), &scope).unwrap();
+        let original =
+            case_fingerprint_for_inputs(&document, &scene(4), &document.board_references, &scope)
+                .unwrap();
         assert_eq!(
             original,
-            case_fingerprint_for_inputs(&document, &scene(4), &scope).unwrap(),
+            case_fingerprint_for_inputs(&document, &scene(4), &document.board_references, &scope)
+                .unwrap(),
             "the fingerprint is deterministic"
         );
         document.revision = 5;
         document.name = "Renamed without physical change".into();
-        let next_revision = case_fingerprint_for_inputs(&document, &scene(5), &scope).unwrap();
+        let next_revision =
+            case_fingerprint_for_inputs(&document, &scene(5), &document.board_references, &scope)
+                .unwrap();
         assert_eq!(original, next_revision);
 
         document.boards[0].thickness = 1.2;
-        let changed_geometry = case_fingerprint_for_inputs(&document, &scene(5), &scope).unwrap();
+        let changed_geometry =
+            case_fingerprint_for_inputs(&document, &scene(5), &document.board_references, &scope)
+                .unwrap();
         assert_ne!(original, changed_geometry);
+
+        use boardstudio_model::model::{Asset, Pose2, Vec2};
+        document.board_references.push(BoardReference {
+            id: "imported-pcb".into(),
+            board_id: scope.board_id.clone(),
+            asset_id: "pcb-source".into(),
+            enabled: true,
+            pose: Pose2 {
+                at: Vec2::default(),
+                rotation: 0.0,
+            },
+            elevation: 0.0,
+            model_assets: Default::default(),
+        });
+        document.assets.push(Asset {
+            id: "pcb-source".into(),
+            name: "source.kicad_pcb".into(),
+            media_type: "application/vnd.kicad.pcb".into(),
+            sha256: "0".repeat(64),
+            license: None,
+            source: None,
+        });
+        let fingerprint = |document: &ProjectDoc| {
+            case_fingerprint_for_inputs(document, &scene(5), &document.board_references, &scope)
+                .unwrap()
+        };
+        let imported = fingerprint(&document);
+        assert_ne!(changed_geometry, imported);
+        document.assets[0].sha256 = "1".repeat(64);
+        assert_ne!(imported, fingerprint(&document));
     }
 }
 

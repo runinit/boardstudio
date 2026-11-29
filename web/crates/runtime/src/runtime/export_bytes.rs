@@ -29,12 +29,8 @@ impl Runtime {
     ) -> Result<Vec<u8>, String> {
         let guard = || self.require_export_current(operation_id, snapshot, scope);
         guard()?;
-        let contours = snapshot
-            .scene
-            .board_contours
-            .iter()
-            .find(|entry| entry.board_id == scope.board_id)
-            .map(|entry| entry.contours.as_slice())
+        let contours = captured_board_contours(snapshot, scope)
+            .map_err(|error| error.to_string())?
             .unwrap_or_default();
         let bodies = snapshot
             .document
@@ -45,7 +41,7 @@ impl Runtime {
             .map(|body| CaseIR {
                 revision: snapshot.document.revision,
                 body,
-                contours: contours.to_vec(),
+                contours: contours.clone(),
             })
             .collect::<Vec<_>>();
         if bodies.is_empty() {

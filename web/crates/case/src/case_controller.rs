@@ -38,15 +38,20 @@ pub fn CaseBodyInspector(on_show_configured_board: EventHandler<String>) -> Elem
         let runtime = runtime.clone();
         let commit = commit.clone();
         move || {
-            Rc::new(move |edit: CaseBodyEdit, scope: Scope, _, _| {
-                let (mut selected_body, commit) = (selected_body, commit.clone());
-                let result = commit_edit(&runtime, &commit, instance_selection, &scope, edit);
+            Rc::new(move |edit: CaseBodyEdit, scope: Scope, token, revision| {
+                let mut selected_body = selected_body;
+                let owner = ScopedOwner::new(scope.clone(), token, revision);
+                let result = commit_edit(&runtime, &commit, instance_selection, &owner, edit);
                 if let Ok(Some(body_id)) = &result {
                     selected_body.set(Some(BodySelection {
                         scope,
                         body_id: body_id.clone(),
                     }));
                 }
+                if let Err(error) = &result {
+                    commit.set_error(None, error.clone());
+                }
+                result.map(|_| ())
             }) as CaseBodyEditDispatch
         }
     });
@@ -151,23 +156,23 @@ pub fn CaseBodyInspector(on_show_configured_board: EventHandler<String>) -> Elem
             on_edit: {
                 let dispatch = dispatch.clone();
                 let (token, revision) = (snapshot.token, snapshot.document.revision);
-                move |edit| dispatch(edit, scope.clone(), token, revision)
+                move |edit| { let _ = dispatch(edit, scope.clone(), token, revision); }
             },
             on_show_configured_board,
         }
     }
 }
 
-/// Admit `edit` for `scope` and commit it; returns the id of a newly added body.
 /// Admit `edit` for `scope` and commit it through the shared scoped-commit
 /// helper; returns the id of a newly added body.
 fn commit_edit(
     runtime: &Rc<Runtime>,
     commit: &ScopedCommit,
     instance_selection: super::InstanceSelection,
-    scope: &Scope,
+    scoped: &ScopedOwner,
     edit: CaseBodyEdit,
 ) -> Result<Option<String>, String> {
+    let scope = &scoped.scope;
     let model = runtime.model();
     if !instance_selection.is_current(&model)
         || model.lifecycle != Lifecycle::Ready
@@ -181,7 +186,6 @@ fn commit_edit(
     };
     // Snapshot-exact body ownership: the edit lands only while the scope that
     // produced the inspector still names the live accepted snapshot.
-    let scoped: ScopedOwner = ScopedOwner::new(scope.clone(), live.token, live.document.revision);
     if !scoped.is_current(runtime.scope().as_ref(), Some(live), None) {
         return Err("The case cannot be edited right now.".into());
     }
@@ -200,7 +204,7 @@ fn commit_edit(
     };
     commit
         .commit_or_report(
-            &scoped,
+            scoped,
             LiveOwner::snapshot(runtime.scope().as_ref()),
             "The case cannot be edited right now.",
             "case-body",

@@ -1,9 +1,9 @@
 mod common;
 
 use boardstudio_application::{
-    CommitOutcome, DirtySlices, Durability, Effect, ExportCommitOutcome, ExportCommitRequest,
-    GenerationStatus, MatrixCellSelection, OperationId, Resolution, SaveResult, SelectionMode,
-    Session, SnapshotToken, TerminalOutcome,
+    CommitOutcome, Completion, DirtySlices, Durability, Effect, ExportCommitOutcome,
+    ExportCommitRequest, GenerationStatus, MatrixCellSelection, OperationId, Resolution,
+    SaveResult, SelectionMode, Session, SnapshotToken, TerminalOutcome,
 };
 use boardstudio_core::model::{Position, ProjectDoc, Vec2};
 use boardstudio_model::electrical::{ElectricalMode, ElectricalPlan};
@@ -227,10 +227,36 @@ fn open_after_save_failure_stale_resolver_refusal_and_generation_cancel() {
         cancelled.dirty,
         COMMIT_DIRTY.union(DirtySlices::INTERACTION)
     );
-    assert_eq!(
+    assert_eq!(session.read_model().generation, GenerationStatus::Idle);
+}
+
+#[test]
+fn opening_a_project_retires_the_previous_generation_error() {
+    let mut session = Session::new();
+    open(&mut session, 1, ProjectDoc::empty("first", "First"));
+    let scope = session.scope().unwrap();
+    let starting = session.start_generation(OperationId(2), scope.clone());
+    let job_id = starting
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::RunGeneration { job_id, .. } => Some(*job_id),
+            _ => None,
+        })
+        .unwrap();
+    session.complete(Completion::GenerationFailed {
+        job_id,
+        scope,
+        reason: "Missing case outline".into(),
+        blocked: true,
+    });
+    assert!(matches!(
         session.read_model().generation,
-        GenerationStatus::Cancelled { job_id }
-    );
+        GenerationStatus::Blocked { .. }
+    ));
+
+    open(&mut session, 3, ProjectDoc::empty("second", "Second"));
+    assert_eq!(session.read_model().generation, GenerationStatus::Idle);
 }
 
 #[test]

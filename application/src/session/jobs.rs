@@ -262,10 +262,7 @@ mod tests {
             blocked: false,
         });
         assert!(late_fail.effects.is_empty());
-        assert_eq!(
-            session.read_model().generation,
-            GenerationStatus::Cancelled { job_id: second_job }
-        );
+        assert_eq!(session.read_model().generation, GenerationStatus::Idle);
         assert!(session.read_model().last_error.is_none());
     }
 
