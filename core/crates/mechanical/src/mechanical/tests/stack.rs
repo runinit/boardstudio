@@ -557,3 +557,128 @@ fn profiled_tray_standoffs_clear_bottom_components_and_the_pcb() {
         }
     }
 }
+
+#[test]
+fn pure_middle_frame_produces_exact_outer_and_inner_ring_contours_for_printed_and_cnc() {
+    let mut doc = ProjectDoc::empty("mid", "Middle");
+    doc.boards.push(board("board", vec![], 1.6));
+    let mut cfg = config();
+    cfg.bottom_style = Some(MechanicalBottomStyle::Sheet);
+    cfg.middle_frame = Some(true);
+    cfg.wall_thickness = 6.0;
+    cfg.clearance = 0.2;
+    cfg.closure_mounts = Some(vec![Mount {
+        id: "c1".into(),
+        at: Vec2 { x: -3.2, y: 20.0 },
+        kind: MountKind::Hole,
+        hole_diameter: 2.2,
+        boss_diameter: None,
+        height: None,
+    }]);
+    doc.mechanical = Some(cfg);
+
+    let outline = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let printed = resolve(&doc, &outline);
+    assert!(!printed.generation_blocked, "{:?}", printed.diagnostics);
+    let mid = printed
+        .case
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "middle-frame")
+        .unwrap();
+    assert_eq!(mid.body.role, Some(BodyRole::MidLayer));
+    assert_eq!(mid.body.kind, CaseKind::Plate);
+    assert_eq!(mid.body.wall_height, None);
+    let outers: Vec<_> = mid.contours.iter().filter(|c| !c.hole).collect();
+    let holes: Vec<_> = mid.contours.iter().filter(|c| c.hole).collect();
+    assert_eq!(outers.len(), 1);
+    assert_eq!(holes.len(), 1);
+    let bounds = |pts: &[Vec2]| {
+        (
+            pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min),
+            pts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min),
+            pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max),
+            pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max),
+        )
+    };
+    assert_eq!(bounds(&outers[0].points), (-6.2, -6.2, 66.2, 46.2));
+    assert_eq!(bounds(&holes[0].points), (-0.2, -0.2, 60.2, 40.2));
+
+    // CNC middle-frame applies corner clearance relief and rounds internal ring corners.
+    let mut cnc_doc = doc.clone();
+    let cnc_cfg = cnc_doc.mechanical.as_mut().unwrap();
+    cnc_cfg.part_processes = Some(vec![MechanicalPartProcess {
+        profile: Some(ManufacturingProcessProfile::JlcCncMetal),
+        ..default_layer_process("middle-frame", PlateMethod::Cnc, 1.0)
+    }]);
+    let cnc = resolve(&cnc_doc, &outline);
+    assert!(!cnc.generation_blocked, "{:?}", cnc.diagnostics);
+    let cnc_mid = cnc
+        .case
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "middle-frame")
+        .unwrap();
+    assert!(cnc_mid.body.cavity_corner_radius.is_some());
+    let cnc_hole = cnc_mid.contours.iter().find(|c| c.hole).unwrap();
+    assert!(cnc_hole.points.len() > 4);
+    assert!(!cnc.diagnostics.iter().any(|f| {
+        f.id.starts_with("mechanical:dfm:routed-radius:middle-frame")
+    }));
+}
+
+#[test]
+fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
+    let mut doc = ProjectDoc::empty("arch", "Arch");
+    doc.boards.push(board("board", vec![], 1.6));
+    let mut cfg = config();
+    cfg.mount = MechanicalMount::Rigid;
+    cfg.architecture = Some(EnclosureArchitecture::Tray);
+    cfg.mounts = vec![Mount {
+        id: "m1".into(),
+        at: Vec2 { x: 15.0, y: 15.0 },
+        kind: MountKind::Hole,
+        hole_diameter: 2.2,
+        boss_diameter: Some(5.0),
+        height: None,
+    }];
+    doc.mechanical = Some(cfg);
+    let outline = [rectangle(0.0, 0.0, 40.0, 40.0)];
+
+    // Explicit EnclosureArchitecture::Tray routes through TrayCompiler even if legacy mount=Rigid.
+    let tray = resolve(&doc, &outline);
+    assert!(!tray.generation_blocked, "{:?}", tray.diagnostics);
+    let plate = tray
+        .case
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "plate")
+        .unwrap();
+    assert!(
+        !plate.body.mounts.iter().flatten().any(|m| m.id == "m1"),
+        "Tray architecture must not drill suspension holes through plate"
+    );
+    assert!(
+        tray.pcb_mount_requirements
+            .iter()
+            .any(|req| req.id == "m1" && (req.drill_diameter - 2.2).abs() < 1e-9)
+    );
+
+    // Wave 5B architecture emits a non-blocking pending warning and compiles cleanly.
+    doc.mechanical.as_mut().unwrap().architecture = Some(EnclosureArchitecture::TwoPiece {
+        spec: TwoPieceSpec {
+            bezel_top_height: 5.0,
+            bezel_margin: 2.0,
+            parting_seam_z: None,
+            lip: None,
+            blocker: None,
+        },
+    });
+    let two_piece = resolve(&doc, &outline);
+    assert!(!two_piece.generation_blocked, "{:?}", two_piece.diagnostics);
+    assert!(
+        two_piece.diagnostics.iter().any(|f| {
+            f.id == "mechanical:architecture-pending" && f.severity == Severity::Warning
+        })
+    );
+}

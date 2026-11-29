@@ -134,6 +134,38 @@ pub(super) fn resolve_profiles(
         effective_config.plate_to_pcb =
             switch_mounting_datum(family) - effective_config.plate_thickness;
     }
+    if let Some(architecture) = &effective_config.architecture {
+        match architecture {
+            EnclosureArchitecture::Tray => {
+                effective_config.mount = MechanicalMount::Tray;
+            }
+            EnclosureArchitecture::Rigid {
+                integrated_plate_frame,
+                bottom_style,
+                middle_frame,
+            } => {
+                effective_config.mount = MechanicalMount::Rigid;
+                effective_config.integrated_plate_frame = *integrated_plate_frame;
+                if bottom_style.is_some() {
+                    effective_config.bottom_style = bottom_style.clone();
+                }
+                effective_config.middle_frame = Some(*middle_frame);
+            }
+            EnclosureArchitecture::Gasket { .. } => {
+                effective_config.mount = MechanicalMount::Gasket;
+            }
+            EnclosureArchitecture::IntegratedPlate { .. } => {
+                effective_config.mount = MechanicalMount::Rigid;
+                effective_config.integrated_plate_frame = true;
+            }
+            EnclosureArchitecture::TopMount { .. }
+            | EnclosureArchitecture::BottomMount { .. }
+            | EnclosureArchitecture::Sandwich { .. }
+            | EnclosureArchitecture::TwoPiece { .. } => {
+                effective_config.mount = MechanicalMount::Rigid;
+            }
+        }
+    }
     if effective_config.mount == MechanicalMount::Gasket && effective_config.gasket_travel.is_none()
     {
         effective_config.gasket_travel = Some(super::gasket::INTERNAL_GASKET_TRAVEL);
