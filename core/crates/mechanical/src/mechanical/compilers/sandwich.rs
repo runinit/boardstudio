@@ -1,9 +1,13 @@
-//! Arbitrary N-layer Sandwich / Stacked case compiler with full-stack through-bolts.
-use super::{ArchitectureCompiler, CompileContext, CompiledEnclosure, rigid};
-use crate::model::StackLayerSpec;
+//! Consecutive sandwich layers with a shared through-bolt pattern.
+use super::two_piece::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
+use super::{
+    ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance,
+    closure_joint, push_issue,
+};
+use crate::mechanical::{joints::JointKind, placement, plate_case_ir};
+use crate::model::*;
 
 pub(super) struct SandwichCompiler {
-    #[allow(dead_code)]
     pub(super) layers: Vec<StackLayerSpec>,
 }
 
@@ -13,9 +17,276 @@ impl ArchitectureCompiler for SandwichCompiler {
     }
 
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        rigid::RigidCompiler {
-            pending_architecture: Some("sandwich"),
+        let mut out = CompiledEnclosure::default();
+        if self.layers.is_empty()
+            || self
+                .layers
+                .iter()
+                .any(|layer| !layer.thickness.is_finite() || layer.thickness <= 0.0)
+        {
+            push_issue(
+                &mut out,
+                "sandwich-layers",
+                Severity::Error,
+                "A sandwich requires layers with finite positive thickness.",
+                vec![],
+            );
+            return out;
         }
-        .compile(ctx)
+
+        let anchor = self
+            .layers
+            .iter()
+            .position(|layer| layer.kind == StackLayerKind::SwitchPlate);
+        let mut elevations = vec![ctx.datums.bottom_z; self.layers.len() + 1];
+        let start = anchor.unwrap_or(0);
+        if anchor.is_some() {
+            elevations[start] = ctx.datums.plate_bottom;
+            for index in (0..start).rev() {
+                elevations[index] = elevations[index + 1] - self.layers[index].thickness;
+            }
+        }
+        for index in start..self.layers.len() {
+            elevations[index + 1] = elevations[index] + self.layers[index].thickness;
+        }
+        if elevations
+            .windows(2)
+            .any(|pair| !pair[0].is_finite() || !pair[1].is_finite() || pair[0] >= pair[1])
+        {
+            push_issue(
+                &mut out,
+                "sandwich-elevations",
+                Severity::Error,
+                "Sandwich layers must advance to distinct finite elevations.",
+                vec![],
+            );
+            return out;
+        }
+
+        let low = elevations[0];
+        let high = elevations[self.layers.len()];
+        let outer = outer_rings(ctx.frame_contours);
+        let config = ctx.config;
+        let bolts = config.closure_mounts.clone().unwrap_or_else(|| {
+            placement::closures(config, ctx.contours, &outer, ctx.keepouts, high - low)
+        });
+
+        for (index, spec) in self.layers.iter().enumerate() {
+            let (id, role, inset) = match spec.kind {
+                StackLayerKind::ClosedPlate if index == 0 => {
+                    ("bottom".into(), BodyRole::BottomCase, None)
+                }
+                StackLayerKind::ClosedPlate | StackLayerKind::OpenMidFrame => {
+                    let role = if index == self.layers.len() - 1 {
+                        BodyRole::TopCase
+                    } else {
+                        BodyRole::MidLayer
+                    };
+                    let inset = (spec.kind == StackLayerKind::OpenMidFrame)
+                        .then_some(spec.inset.unwrap_or(config.wall_thickness));
+                    (format!("layer:{}", spec.id), role, inset)
+                }
+                StackLayerKind::Diffuser => {
+                    (format!("layer:{}", spec.id), BodyRole::MidLayer, spec.inset)
+                }
+                StackLayerKind::SwitchPlate => (
+                    if Some(index) == anchor {
+                        "plate".into()
+                    } else {
+                        format!("layer:{}", spec.id)
+                    },
+                    BodyRole::Plate,
+                    None,
+                ),
+            };
+            let contours = if role == BodyRole::Plate {
+                ctx.plate_contours.to_vec()
+            } else if let Some(inset) = inset {
+                if inset <= 0.0 || !inset.is_finite() {
+                    push_issue(
+                        &mut out,
+                        "sandwich-inset",
+                        Severity::Error,
+                        "A sandwich frame requires a finite positive wall inset.",
+                        vec![id],
+                    );
+                    return out;
+                }
+                let mut windows = match inset_windows(&outer, inset, &id) {
+                    Ok(windows) => windows,
+                    Err(message) => {
+                        push_issue(
+                            &mut out,
+                            "sandwich-inset",
+                            Severity::Error,
+                            &message,
+                            vec![id],
+                        );
+                        return out;
+                    }
+                };
+                for bolt in &bolts {
+                    reserve_fastener_material(&mut windows, bolt);
+                }
+                frame_profile(&outer, &windows)
+            } else {
+                outer.clone()
+            };
+            let z = elevations[index];
+            let mut layer = plate_case_ir(
+                ctx.document.revision,
+                &id,
+                &spec.name,
+                &config.board_id,
+                Some(z),
+                spec.thickness,
+                contours,
+            );
+            layer.body.role = Some(role);
+            out.bodies.push(layer);
+            out.stack.push(MechanicalStackLayer {
+                id,
+                z,
+                thickness: spec.thickness,
+            });
+        }
+
+        let pass_through: Vec<_> = out.bodies.iter().map(|body| body.body.id.clone()).collect();
+        for bolt in &bolts {
+            let mut joint = closure_joint(
+                bolt,
+                ctx.datums,
+                config.clearance,
+                "",
+                pass_through.clone(),
+                true,
+            );
+            joint.kind = JointKind::SandwichThroughBolt;
+            joint.z_from = low;
+            joint.z_to = high;
+            joint.boss_diameter = None;
+            out.joints.push(joint);
+        }
+        apply_opening_allowance(ctx, &mut out);
+        if let Some(adjusted) = &out.plate_contours {
+            for body in out
+                .bodies
+                .iter_mut()
+                .filter(|body| body.body.role == Some(BodyRole::Plate))
+            {
+                body.contours.clone_from(adjusted);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mechanical::compilers::two_piece::tests::{compile, document};
+    use crate::mechanical::resolve;
+    use crate::test_support::rectangle;
+
+    fn layer(id: &str, kind: StackLayerKind, thickness: f64, inset: Option<f64>) -> StackLayerSpec {
+        StackLayerSpec {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            thickness,
+            inset,
+        }
+    }
+
+    #[test]
+    fn five_layer_sandwich_anchors_to_switch_plate_and_drills_every_layer() {
+        let layers = vec![
+            layer("base", StackLayerKind::ClosedPlate, 2.0, None),
+            layer("diffuser", StackLayerKind::Diffuser, 1.0, Some(3.0)),
+            layer("spacer", StackLayerKind::OpenMidFrame, 4.0, None),
+            layer("switches", StackLayerKind::SwitchPlate, 1.5, None),
+            layer("bezel", StackLayerKind::OpenMidFrame, 2.0, Some(3.0)),
+        ];
+        let doc = document(EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        });
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
+        let expected = [
+            ("bottom", BodyRole::BottomCase, -3.5, 2.0),
+            ("layer:diffuser", BodyRole::MidLayer, -1.5, 1.0),
+            ("layer:spacer", BodyRole::MidLayer, -0.5, 4.0),
+            ("plate", BodyRole::Plate, 3.5, 1.5),
+            ("layer:bezel", BodyRole::TopCase, 5.0, 2.0),
+        ];
+        assert_eq!(compiled.joints.len(), 1);
+        let bolt = &compiled.joints[0];
+        assert_eq!(bolt.kind, JointKind::SandwichThroughBolt);
+        assert_eq!((bolt.z_from, bolt.z_to), (-3.5, 7.0));
+        assert_eq!(bolt.pass_through_body_ids, expected.map(|(id, _, _, _)| id));
+        assert!(bolt.needs_pcb_hole);
+
+        let assembly = resolve(&doc, &pcb);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert!(crate::case::prepare(&assembly.case).is_ok());
+        assert_eq!(assembly.stack.len(), expected.len());
+        assert_eq!(assembly.case.bodies.len(), expected.len());
+        for ((body, layer), (id, role, z, thickness)) in assembly
+            .case
+            .bodies
+            .iter()
+            .zip(&assembly.stack)
+            .zip(expected)
+        {
+            assert_eq!((&*layer.id, layer.z, layer.thickness), (id, z, thickness));
+            assert_eq!(
+                (
+                    &*body.body.id,
+                    body.body.role,
+                    body.body.z,
+                    body.body.thickness
+                ),
+                (id, Some(role), Some(z), thickness)
+            );
+            assert!(
+                body.body
+                    .mounts
+                    .iter()
+                    .flatten()
+                    .any(|mount| mount.id == bolt.id && mount.kind == MountKind::Hole)
+            );
+        }
+    }
+
+    #[test]
+    fn sandwich_without_switch_plate_starts_at_bottom_and_invalid_thickness_is_blocked() {
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        let layers = vec![
+            layer("base", StackLayerKind::ClosedPlate, 2.0, None),
+            layer("diffuser", StackLayerKind::Diffuser, 1.0, None),
+        ];
+        let mut doc = document(EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        });
+        doc.mechanical.as_mut().unwrap().closure_mounts = None;
+        let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
+        assert_eq!(compiled.stack[0].z, -4.1);
+        assert_eq!(compiled.stack[1].z, compiled.stack[0].z + 2.0);
+        assert!(!compiled.joints.is_empty());
+        for layers in [
+            vec![],
+            vec![layer("base", StackLayerKind::ClosedPlate, 0.0, None)],
+            vec![layer("base", StackLayerKind::ClosedPlate, f64::NAN, None)],
+        ] {
+            let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
+            assert!(compiled.generation_blocked);
+            assert!(
+                compiled
+                    .diagnostics
+                    .iter()
+                    .any(|finding| finding.id == "mechanical:sandwich-layers"
+                        && finding.severity == Severity::Error)
+            );
+        }
     }
 }
