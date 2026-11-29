@@ -185,7 +185,10 @@ pub(super) fn product_solid_counts(text: &str) -> Result<Vec<(String, String, us
         .map(|id| {
             let definition = doc.record(id, "SHAPE_DEFINITION_REPRESENTATION")?;
             let product = doc.product(definition)?;
-            let representation = doc.record(reference(&definition[1])?, "SHAPE_REPRESENTATION")?;
+            let representation = reference(&definition[1])?;
+            let representation = doc
+                .record(representation, "ADVANCED_BREP_SHAPE_REPRESENTATION")
+                .or_else(|_| doc.record(representation, "SHAPE_REPRESENTATION"))?;
             let shapes = refs(&representation[1])?;
             let count = shapes
                 .iter()

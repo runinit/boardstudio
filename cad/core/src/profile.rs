@@ -2,7 +2,7 @@ use crate::layered::{
     brep::{self, Point3, Support},
     tessellation,
 };
-use crate::{MeshBuffers, mesh::push_triangle};
+use crate::{MeshBuffers, mesh::push_generated_triangle};
 use cgmath::InnerSpace;
 
 const PROFILE_MESH_TOLERANCE_MM: f64 = 0.1;
@@ -86,13 +86,14 @@ pub struct GeneratedAnalysisMesh {
 /// Tessellates exact profile solids into complete, oriented triangle buffers.
 pub fn mesh_profile(model: &ExactModel) -> Result<MeshBuffers, String> {
     let mut result = MeshBuffers::default();
-    for (topology, faces) in model.shells() {
+    for (shell, (topology, faces)) in model.shells().enumerate() {
         let meshes = tessellation::tessellate(
             topology,
             faces,
             PROFILE_MESH_TOLERANCE_MM,
             PROFILE_EDGE_ANGULAR_TOLERANCE_RAD,
-        )?;
+        )
+        .map_err(|error| format!("Generated shell {shell}: {error}"))?;
         let tri_count: usize = meshes.iter().map(|m| m.triangles.len()).sum();
         result.positions.reserve(tri_count * 9);
         result.normals.reserve(tri_count * 9);
@@ -100,7 +101,7 @@ pub fn mesh_profile(model: &ExactModel) -> Result<MeshBuffers, String> {
             .iter()
             .flat_map(tessellation::FaceMesh::triangle_points)
         {
-            push_triangle(&mut result, points)?;
+            push_generated_triangle(&mut result, points)?;
         }
     }
     if result.positions.is_empty() {
@@ -164,7 +165,7 @@ fn emit_analysis(
             });
             let count_before = triangle_face_occurrence_indices.len();
             let mut emit_triangle = |points: [Point3; 3]| -> Result<(), String> {
-                push_triangle(&mut mesh, points)?;
+                push_generated_triangle(&mut mesh, points)?;
                 shell_triangles.push(points);
                 for point in points {
                     for (axis, coord) in [point.x, point.y, point.z].into_iter().enumerate() {

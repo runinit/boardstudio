@@ -33,8 +33,8 @@ fn planar_frame(frame: [Point; 3]) -> Check<(Point, Point, Point, Q)> {
     if length[0] <= 0.0 {
         return Err("source frame normalization");
     }
-    let hi = Q::from_float(length[1]).unwrap();
-    let lo = Q::from_float(length[0]).unwrap();
+    let hi = rational(length[1])?;
+    let lo = rational(length[0])?;
     let x = mul(&reference, &(Q::one() / &hi));
     let y = [-x[1].clone(), x[0].clone(), Q::zero()];
     Ok((origin, x, y, (hi.clone() - lo) / hi))
@@ -617,7 +617,10 @@ pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> 
         .take(ring.len())
         .map(|(a, b)| cross(a, b))
         .fold(std::array::from_fn(|_| Q::zero()), |a, b| add(&a, &b));
-    let axis = (0..3).max_by_key(|&i| n[i].abs()).unwrap();
+    let axis = [0, 1, 2]
+        .into_iter()
+        .max_by_key(|&i| n[i].abs())
+        .unwrap_or(0);
     if n[axis].is_zero() {
         return Err("source zero area");
     }
@@ -667,6 +670,7 @@ pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> 
         .collect::<Vec<_>>();
     let mut maximum = Q::zero();
     let mut snap = BTreeMap::new();
+    let corner_tolerance = decimal("1e-16")?;
     for p in actual.iter().flatten() {
         if snap.contains_key(p) {
             continue;
@@ -684,7 +688,7 @@ pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> 
             let corners = loops
                 .iter()
                 .flatten()
-                .filter(|q| norm2(&sub(p, q)) <= decimal("1e-16").unwrap())
+                .filter(|q| norm2(&sub(p, q)) <= corner_tolerance)
                 .collect::<BTreeSet<_>>();
             projected = match corners.len() {
                 0 => source_edges
@@ -692,7 +696,7 @@ pub(super) fn face_bound(loops: &[Vec<Point>], actual: &[Triangle]) -> Check<Q> 
                     .map(|(a, b)| closest_segment(&projected, a, b))
                     .min_by_key(|q| norm2(&sub(p, q)))
                     .ok_or("source boundary")?,
-                1 => (*corners.first().unwrap()).clone(),
+                1 => (*corners.first().ok_or("missing source corner")?).clone(),
                 _ => return Err("ambiguous source corner"),
             };
         }

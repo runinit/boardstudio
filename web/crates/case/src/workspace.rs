@@ -460,19 +460,15 @@ pub fn on_show_mechanical_finding_handler(
             return;
         };
         let (token, revision) = (snapshot.token, snapshot.document.revision);
-        let resolved_assembly = runtime
-            .resolve_mechanical_settings(
-                snapshot.clone(),
-                scope.clone(),
-                snapshot.document.as_ref().clone(),
-            )
-            .ok()
-            .map(|(assembly, _)| assembly);
+        let resolution = runtime
+            .resolve_accepted_mechanical_settings(snapshot.clone(), scope.clone())
+            .ok();
         let scene = runtime
             .cad_scene()
             .filter(|scene| &scene.scope == scope && Some(scene.token) == captured_token);
-        let assembly = resolved_assembly
+        let assembly = resolution
             .as_ref()
+            .map(|(assembly, _)| assembly.as_ref())
             .or_else(|| scene.as_ref().and_then(|scene| scene.mechanical.as_ref()));
         let Some(assembly) = assembly else {
             return;
@@ -485,7 +481,61 @@ pub fn on_show_mechanical_finding_handler(
         else {
             return;
         };
-        if let Some(layer) = assembly.stack.iter().find(|layer| {
+        let target = |id: &str| finding.target_ids.iter().any(|target| target == id);
+        let code = finding
+            .id
+            .strip_prefix("mechanical:")
+            .unwrap_or(&finding.id);
+        let configuration = resolution.as_ref().map(|(_, config)| config);
+        let selector = if code.starts_with("pair:") {
+            Some("[data-case-finding='pair']")
+        } else if target("battery") || code.starts_with("battery-") {
+            Some("[data-case-finding='battery']")
+        } else if configuration.is_some_and(|config| {
+            config.openings.iter().flatten().any(|opening| {
+                target(&opening.id) || opening.vertices.iter().any(|vertex| target(&vertex.id))
+            })
+        }) || code.starts_with("opening-")
+        {
+            Some("[data-case-finding='opening']")
+        } else if matches!(
+            code.split(':').next(),
+            Some(
+                "switch-family"
+                    | "profile"
+                    | "profile-empty"
+                    | "engagement"
+                    | "thickness"
+                    | "qualification"
+            )
+        ) || configuration.is_some_and(|config| {
+            config
+                .profiles
+                .iter()
+                .any(|profile| target(&profile.definition_id))
+        }) {
+            Some("[data-case-finding='profile']")
+        } else {
+            None
+        };
+        if let Some(support) = assembly.gasket_supports.iter().find(|support| {
+            target(&support.id)
+                || finding.target_ids.iter().any(|id| {
+                    crate::mechanical_settings::gasket_support_id(id) == Some(support.id.as_str())
+                })
+        }) {
+            case_selection.focus_layer(
+                scope.clone(),
+                token,
+                revision,
+                format!("gasket:{}:lower", support.id),
+            );
+            workspace.set(Workspace::Case);
+        } else if let Some(selector) = selector {
+            case_selection.clear_layer_for_scope(scope);
+            workspace.set(Workspace::Case);
+            jump_to_inspector_selector(store, workspace, PanelSide::Inspector, selector, false);
+        } else if let Some(layer) = assembly.stack.iter().find(|layer| {
             finding.target_ids.contains(&layer.id)
                 || assembly.case.bodies.iter().any(|entry| {
                     entry.body.id == layer.id

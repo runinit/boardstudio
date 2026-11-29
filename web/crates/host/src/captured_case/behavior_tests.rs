@@ -105,3 +105,31 @@ fn preparation_refuses_boards_that_are_not_ready_or_beyond_the_cad_integer_range
         Err(CadJobError::Blocked(_))
     ));
 }
+
+#[test]
+fn blocked_case_preparation_preserves_the_assembly_diagnostics() {
+    use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
+    let (mut snapshot, scope) = snapshot_with_reference(&"0".repeat(64), 0.0);
+    let mut config = effective_inputs(
+        &snapshot.document,
+        &snapshot.scene.board_contours,
+        &MechanicalTarget::Board {
+            board_id: scope.board_id.clone(),
+        },
+    )
+    .unwrap()
+    .configuration;
+    config.plate_foam_thickness = config.plate_to_pcb + 10.0;
+    Arc::make_mut(&mut snapshot.document).mechanical = Some(config);
+    let (assembly, _) = resolved_mechanical_cached(&snapshot, &scope).unwrap();
+    let foam = assembly
+        .diagnostics
+        .iter()
+        .find(|finding| finding.id == "mechanical:foam-engagement")
+        .expect("the mechanical assembly reports the excessive foam thickness");
+    assert!(assembly.generation_blocked);
+    let Err(CadJobError::Blocked(reason)) = prepare_captured_case(&snapshot, &scope, false) else {
+        panic!("the invalid mechanical assembly was admitted");
+    };
+    assert!(reason.lines().any(|line| line == foam.message));
+}

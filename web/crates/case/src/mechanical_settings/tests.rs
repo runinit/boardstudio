@@ -75,3 +75,34 @@ fn only_rejoin_and_mirror_link_patches_are_reviewed_link_actions() {
         MechanicalSettingsPatch::Enable
     )));
 }
+
+#[test]
+fn closure_initialization_becomes_eligible_when_its_revision_finishes_saving() {
+    let key = SourceKey {
+        scope: Scope {
+            session_epoch: boardstudio_application::SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: "keyboard".into(),
+            board_id: "board".into(),
+            instance_id: None,
+        },
+        token: SnapshotToken(7),
+        revision: 3,
+        hole_loaded: true,
+    };
+    assert!(!closure_init_ready(
+        &key,
+        true,
+        &Durability::Saving { revision: 3 }
+    ));
+    assert!(!closure_init_ready(
+        &key,
+        true,
+        &Durability::Saved { revision: 2 }
+    ));
+    assert!(closure_init_ready(
+        &key,
+        true,
+        &Durability::Saved { revision: 3 }
+    ));
+}

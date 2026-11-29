@@ -42,7 +42,8 @@ pub struct CaseBodyEditPortal {
     pub editable: Signal<bool>,
 }
 
-pub type CaseBodyEditDispatch = Rc<dyn Fn(CaseBodyEdit, Scope, SnapshotToken, u64)>;
+pub type CaseBodyEditDispatch =
+    Rc<dyn Fn(CaseBodyEdit, Scope, SnapshotToken, u64) -> Result<(), String>>;
 
 impl CaseSelection {
     pub fn layer_id(self, scope: &Scope) -> String {
@@ -454,6 +455,10 @@ pub(crate) fn CaseViewport(
             selection.save_display(&event.identity.scope, event.display);
         }
     };
+    // Gesture delivery can change while the accepted scene and viewport props stay identical.
+    let _preview_tick = (boardstudio_web_ui_model::use_app_store()
+        .previews
+        .model_delivery_tick)();
     let displayed_scene = scene.as_ref().map(|scene| {
         runtime
             .case_gesture_preview_scene(scene)

@@ -1,5 +1,5 @@
 //! Exact authored PCB source; polygon fields are only a compatibility projection.
-use super::{circle, contours, feature, topology};
+use super::{check_ring_coordinates, circle, contours, feature, topology};
 use crate::ExactModel;
 use boardstudio_contracts::{
     CaseKind, CasePcbCircularSupport, CasePcbSourceContour, CasePcbSourcePrimitive,
@@ -10,6 +10,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 // Same source residual budget as the existing line/arc lineage validator; never selects geometry.
 const SOURCE_RESIDUAL: f64 = 1e-10;
+const TAU: f64 = std::f64::consts::TAU;
+
+fn same_endpoint(a: [f64; 2], b: [f64; 2]) -> bool {
+    a.into_iter()
+        .zip(b)
+        .all(|(a, b)| a == b || a.next_up() == b || b.next_up() == a)
+}
+
+fn joins(a: ([f64; 2], bool), b: ([f64; 2], bool)) -> bool {
+    a.0 == b.0 || ((a.1 || b.1) && same_endpoint(a.0, b.0))
+}
+
+fn full_turn(sweep: f64) -> bool {
+    (TAU.next_down()..=TAU.next_up()).contains(&sweep.abs())
+}
 
 pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let body = &input.body;
@@ -75,6 +90,7 @@ pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             exterior_indices.insert(contour.id.as_str(), exterior_indices.len());
         }
         let ring = contour_ring(contour)?;
+        check_ring_coordinates(&format!("PCB contour '{}'", contour.id), &ring)?;
         if let Some(owner) = &contour.outer_id {
             declared_holes.push((contour.id.as_str(), owner.as_str(), ring.clone()));
         }
@@ -122,6 +138,7 @@ pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             mount.hole_diameter / 2.,
             &mount.id,
         );
+        check_ring_coordinates(&format!("PCB drill '{}'", mount.id), &cut)?;
         contours::validate(&cut).map_err(|error| format!("PCB drill '{}': {error}", mount.id))?;
         cuts.push((mount.id.as_str(), cut));
     }
@@ -133,6 +150,7 @@ pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             ));
         }
         let cut = slot_ring(slot)?;
+        check_ring_coordinates(&format!("PCB slot '{}'", slot.id), &cut)?;
         cuts.push((slot.id.as_str(), cut));
     }
     // Source holes declare material ownership; drill/slot operands are separate subtractions.
@@ -209,11 +227,9 @@ fn witness(
     actual: [f64; 2],
     expected: [f64; 2],
 ) -> Result<(), String> {
-    if actual
-        .into_iter()
-        .zip(expected)
-        .any(|(a, b)| !a.is_finite() || (a - b).abs() > SOURCE_RESIDUAL)
-    {
+    if actual.into_iter().zip(expected).any(|(a, b)| {
+        !a.is_finite() || ((a - b).abs() > SOURCE_RESIDUAL && a.next_up() != b && b.next_up() != a)
+    }) {
         Err(fail(
             primitive,
             "point witness disagrees with authored support",
@@ -239,7 +255,7 @@ fn circular_support(primitive: &CasePcbSourcePrimitive) -> Result<&CasePcbCircul
     .all(f64::is_finite)
         || support.radius_mm <= 0.
         || support.sweep_radians == 0.
-        || support.sweep_radians.abs() > std::f64::consts::TAU
+        || support.sweep_radians.abs() > TAU.next_up()
         || (support.start_direction.x.hypot(support.start_direction.y) - 1.).abs() > SOURCE_RESIDUAL
     {
         return Err(fail(primitive, "invalid authored circular support"));
@@ -274,7 +290,7 @@ fn contour_ring(contour: &CasePcbSourceContour) -> Result<contours::Ring, String
         let primitive = &contour.primitives[0];
         if let MechanicalShape::Circle { center, end, .. } = &primitive.geometry {
             let support = circular_support(primitive)?;
-            if support.sweep_radians.abs() != std::f64::consts::TAU {
+            if !full_turn(support.sweep_radians) {
                 return Err(fail(primitive, "circle requires one full signed turn"));
             }
             witness(primitive, xy(center), xy(&support.center))?;
@@ -319,7 +335,7 @@ fn contour_ring(contour: &CasePcbSourceContour) -> Result<contours::Ring, String
             } => {
                 let support = circular_support(primitive)?;
                 let (start, end) = (xy(start), xy(end));
-                if start == end || support.sweep_radians.abs() == std::f64::consts::TAU {
+                if same_endpoint(start, end) || full_turn(support.sweep_radians) {
                     return Err(fail(primitive, "midpoint arc has degenerate endpoints"));
                 }
                 witness(primitive, start, support_point(support, 0.))?;
@@ -378,20 +394,23 @@ fn contour_ring(contour: &CasePcbSourceContour) -> Result<contours::Ring, String
                 ));
             }
         };
-        if previous.is_some_and(|point| point != start) {
+        let arc = matches!(primitive.geometry, MechanicalShape::Arc { .. });
+        if previous.is_some_and(|point| !joins(point, (start, arc))) {
             return Err(fail(
                 primitive,
                 "open loop: adjacent authored endpoints differ",
             ));
         }
-        first.get_or_insert(start);
-        previous = Some(end);
+        first.get_or_insert((start, arc));
+        previous = Some((end, arc));
         for (vertex, source) in vertices {
-            ring.add(vertex.x, vertex.y, vertex.bulge);
-            *ring.sources.last_mut().unwrap() = Some(source);
+            ring.add_sourced(vertex, source);
         }
     }
-    if previous != first || first.is_none() {
+    if !previous
+        .zip(first)
+        .is_some_and(|(last, first)| joins(last, first))
+    {
         return Err(format!("PCB contour '{}' is open", contour.id));
     }
     contours::validate(&ring).map_err(|error| format!("PCB contour '{}': {error}", contour.id))?;
@@ -466,8 +485,7 @@ fn slot_ring(slot: &boardstudio_contracts::CasePcbSlot) -> Result<contours::Ring
     for index in 0..4 {
         let vertex = vertices[index];
         let bulge = if index % 2 == 0 { 0. } else { 1. };
-        ring.add(vertex[0], vertex[1], bulge);
-        *ring.sources.last_mut().unwrap() = Some(if bulge == 0. {
+        let source = if bulge == 0. {
             contours::Source::Line(vertex, vertices[(index + 1) % 4])
         } else {
             let end = usize::from(index == 1);
@@ -476,7 +494,8 @@ fn slot_ring(slot: &boardstudio_contracts::CasePcbSlot) -> Result<contours::Ring
                 center: ends[end],
                 radius,
             })
-        });
+        };
+        ring.add_sourced(PlineVertex::new(vertex[0], vertex[1], bulge), source);
     }
     contours::validate(&ring).map_err(|message| error(&message))?;
     Ok(ring)

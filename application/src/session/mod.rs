@@ -530,10 +530,16 @@ impl Session {
                 (board_ok, instance_ok)
             };
             if board_ok && instance_ok {
+                if self.model.active_board_id == board_id
+                    && self.model.active_instance_id == instance_id
+                {
+                    return Ok(());
+                }
                 self.model.active_board_id = board_id;
                 self.model.active_instance_id = instance_id;
                 self.invalidate_gesture(effects);
                 self.cancel_job(effects);
+                self.model.generation = GenerationStatus::Idle;
                 self.retain_export(None, effects);
                 Ok(())
             } else {
@@ -615,6 +621,7 @@ impl Session {
             Ok(EditOutcome::Committed(CommittedScene { scene, document })) => {
                 let epoch = self.epoch();
                 self.cancel_job(effects);
+                self.model.generation = GenerationStatus::Idle;
                 self.retain_export(export_owner, effects);
                 let token = SnapshotToken(self.next_token);
                 self.next_token += 1;

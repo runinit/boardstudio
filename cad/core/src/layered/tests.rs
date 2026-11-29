@@ -1052,3 +1052,110 @@ fn outward_material_split_by_opening_remains_two_valid_solids() {
 }
 
 mod prepared_geometry;
+
+#[test]
+fn near_coincident_feature_and_body_tops_make_one_cap_level() {
+    let mut input = plate();
+    input.regions[0].mounts.clear();
+    input.body.z = Some(0.1);
+    input.body.thickness = 0.2;
+    let top = 0.1_f64 + 0.2;
+    let seat_height = 0.1_f64.next_down();
+    let seat_top = 0.2 + seat_height;
+    assert_ne!(top, seat_top);
+    input.body.features = Some(vec![round_seat("open-seat", 10., 8., 0.2, seat_height, 2.)]);
+    let model = build_layered_case(&input).unwrap();
+    let (_, faces) = model.shells().next().unwrap();
+    let caps = faces
+        .iter()
+        .filter(
+            |face| matches!(face.support, brep::Support::Plane { origin, .. } if origin.z > 0.29),
+        )
+        .filter(|face| face.strips.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(caps.len(), 1);
+    assert!(matches!(caps[0].support, brep::Support::Plane { origin, .. } if origin.z == top));
+    assert_eq!(caps[0].rings.len(), 2, "seat opens through the top cap");
+    assert!(
+        crate::mesh_profile_for_analysis(&model, None)
+            .unwrap()
+            .mesh_closed_oriented
+    );
+}
+
+#[test]
+fn neighboring_mount_hole_stops_at_the_body_even_with_a_tall_boss() {
+    let mut input = plate();
+    input.regions[0].mounts = vec![
+        boss_mount_at("tall", 10., 8., 1., 6., 4.),
+        hole_mount("neighbor", 12., 8., 0.5),
+    ];
+    let model = build_layered_case(&input).unwrap();
+    let solid = &model.test_solids()[0];
+    let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
+    material(&mesh, [12., 8., 2.], false);
+    material(&mesh, [12., 8., 6.], true);
+    material(&mesh, [10., 8., 6.], false);
+}
+
+#[test]
+fn invalid_outer_ring_is_reported_before_support_ownership() {
+    let mut input = plate();
+    input.regions[0].outer.swap(1, 2);
+    input.body.features = Some(vec![CaseFeature::SupportPrism {
+        id: "unrelated-support".into(),
+        points: rectangle(3., 3., 2., 2.),
+        z: 3.,
+        height: 2.,
+    }]);
+    let error = build_layered_case(&input).err().unwrap();
+    assert!(error.contains("plate") && error.contains("Region 0") && error.contains("exterior"));
+    assert!(!error.contains("unrelated-support"));
+}
+
+#[test]
+fn invalid_case_coordinates_report_the_offending_authored_feature() {
+    type Corruption = fn(&mut PreparedCaseIR);
+    let controls: [(&str, Corruption); 4] = [
+        ("invalid-seat", |input| {
+            input.body.features = Some(vec![round_seat("invalid-seat", f64::NAN, 8., 1., 1., 2.)])
+        }),
+        ("opening-0", |input| {
+            input.body.openings = Some(vec![wall_opening(2., 2., 4., 4., 1., f64::INFINITY)])
+        }),
+        ("body-mount", |input| {
+            input.body.mounts = Some(vec![hole_mount(
+                "body-mount",
+                2. * MAX_COORDINATE_MM,
+                8.,
+                1.,
+            )])
+        }),
+        ("invalid-support", |input| {
+            input.body.features = Some(vec![CaseFeature::SupportPrism {
+                id: "invalid-support".into(),
+                points: rectangle(2., 3., 2., 2.),
+                z: MAX_COORDINATE_MM,
+                height: 1.,
+            }])
+        }),
+    ];
+    for (id, corrupt) in controls {
+        let mut input = plate();
+        corrupt(&mut input);
+        assert_rejected_all(build_layered_case(&input), &["plate", id], id);
+    }
+}
+
+#[test]
+fn opening_that_clips_a_conical_wall_identifies_both_features() {
+    let mut input = plate();
+    input.regions[0].mounts.clear();
+    input.body.features = Some(vec![conical_seat("taper", 10., 8., 0., 4., 4., 2.)]);
+    input.body.openings = Some(vec![wall_opening(11., 7.5, 2., 1., 0.5, 2.)]);
+    assert_rejected_all(
+        build_layered_case(&input),
+        &["opening-0", "taper", "clips"],
+        "opening intersects the conical wall within its height interval",
+    );
+}

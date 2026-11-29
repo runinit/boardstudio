@@ -1,5 +1,6 @@
 //! Export entry points, export leases and artifact generation.
 use super::*;
+use boardstudio_web_host::cad_jobs::CadReplyOutcome;
 
 impl Runtime {
     fn require_accepted_scope(&self, alert: Option<&str>) -> Option<(AcceptedSnapshot, Scope)> {
@@ -107,10 +108,11 @@ impl Runtime {
                 "The selected board is still resolving; export the current revision again.",
             );
         }
-        let exact_generation = self.with_model(|model| {
+        let generating = self.with_model(|model| {
             matches!(
                 model.generation,
-                boardstudio_application::GenerationStatus::Ready { exact: true, .. }
+                boardstudio_application::GenerationStatus::Preparing { .. }
+                    | boardstudio_application::GenerationStatus::Running { .. }
             )
         });
         let exact_scene_ready = self.cad_scene().is_some_and(|cad| {
@@ -126,7 +128,7 @@ impl Runtime {
                             .any(|f| f.severity == Severity::Error)
                 })
         });
-        if !exact_generation || !exact_scene_ready {
+        if generating || !exact_scene_ready {
             return self.alert("Update the current mechanical preview before export.");
         }
         let instance_suffix = match scope.instance_id.as_deref() {
@@ -278,12 +280,6 @@ impl Runtime {
             .generate_current(job_id, &scope, &snapshot, &cancelled)
             .await;
         self.workers.cad_jobs.borrow_mut().remove(&job_id);
-        let current_job = self.with_model(|model| matches!(model.generation,
-            boardstudio_application::GenerationStatus::Preparing { job_id: active }
-            | boardstudio_application::GenerationStatus::Running { job_id: active } if active == job_id));
-        if result.is_err() && current_job {
-            state::CadWorkerPool::close_slot(&self.workers.cad_worker);
-        }
         match result {
             Ok(()) => self.complete(Completion::GenerationFinished {
                 job_id,
@@ -330,6 +326,8 @@ impl Runtime {
         let job = format!("case-{}", job_id.0);
         let prepared = prepare_captured_case(snapshot, scope, false)?;
         guard()?;
+        let contours = captured_board_contours(snapshot, scope)?
+            .ok_or_else(|| CadJobError::Blocked("Case contours unavailable".into()))?;
         let worker = self
             .workers
             .case_worker(scope, false)
@@ -339,8 +337,6 @@ impl Runtime {
             .await
             .map_err(|error| CadJobError::Failed(error.to_string()))?;
         guard()?;
-        let contours = captured_board_contours(snapshot, scope)?
-            .ok_or_else(|| CadJobError::Blocked("Case contours unavailable".into()))?;
         let physical_fingerprint =
             crate::case_generation_lifecycle::physical_case_fingerprint(snapshot, scope);
         // Run `CadOperation::Exact` directly: the worker warms each body through
@@ -355,12 +351,19 @@ impl Runtime {
             operation,
             prepared.prepared.clone(),
         );
-        let reply = worker
-            .request(request.clone())
-            .await
-            .map_err(|e| CadJobError::Failed(e.to_string()))?;
+        let reply = worker.request(request.clone()).await.map_err(|error| {
+            worker.close();
+            CadJobError::Failed(error.to_string())
+        })?;
         guard()?;
-        let mut result = validate_reply(&request, reply, &prepared.identity)?;
+        // A correlated provider refusal is safe to report without discarding the worker.
+        // Worker transport failures arrive as request errors; malformed success is fatal too.
+        let provider_refused = reply.outcome == CadReplyOutcome::Failed;
+        let result = validate_reply(&request, reply, &prepared.identity);
+        if !provider_refused && matches!(&result, Err(CadJobError::Failed(_))) {
+            worker.close();
+        }
+        let mut result = result?;
         // Renderer retention needs meshes only; manufacturing exports have their own worker.
         result.step = Vec::new();
         *self.previews.cad_scene.borrow_mut() = Some(Rc::new(CadScene {
@@ -409,4 +412,42 @@ pub(super) fn outline_geometry<'a>(
         .map(|entry| entry.contours.as_slice())
         .ok_or_else(|| "The selected board has no resolved outline.".to_owned())?;
     Ok((board, contours))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::test_support::{block_on, in_process_support::opened_session};
+
+    #[test]
+    fn blocked_preparation_preserves_the_shared_worker_slot() {
+        let runtime = crate::runtime::test_hooks::new_runtime().unwrap();
+        let (mut session, snapshot, scope) = opened_session();
+        let start = session.start_generation(OperationId(2), scope.clone());
+        let job_id = start
+            .effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::RunGeneration { job_id, .. } => Some(*job_id),
+                _ => None,
+            })
+            .unwrap();
+        *runtime.session.borrow_mut() = session;
+        let worker = Rc::new(CadWorker);
+        *runtime.workers.cad_worker.borrow_mut() = Some((scope.clone(), worker.clone()));
+
+        block_on(runtime.generate(job_id, scope, snapshot));
+        assert!(matches!(
+            runtime.model().generation,
+            boardstudio_application::GenerationStatus::Blocked { .. }
+        ));
+        assert!(
+            runtime
+                .workers
+                .cad_worker
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, retained)| Rc::ptr_eq(retained, &worker))
+        );
+    }
 }

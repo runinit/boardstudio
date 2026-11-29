@@ -199,13 +199,20 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
             generate.start_generation(scope);
         }
     });
-    let mut cancel_live_preview = live_preview;
     let mut cancel_automatic = automatic_generation;
+    let cancel_owner = generation_owner.clone();
     let cancel = runtime.clone();
     let on_cancel = use_callback(move |()| {
-        cancel_live_preview.set(false);
-        cancel_automatic.write().set_enabled(false);
-        cancel.cancel_generation();
+        if let Some(owner) = cancel_owner.clone()
+            && cancel.scope().as_ref() == Some(&owner.scope)
+            && cancel
+                .model()
+                .accepted
+                .is_some_and(|accepted| accepted.token == owner.token)
+        {
+            cancel_automatic.write().record_attempt(owner);
+            cancel.cancel_generation();
+        }
     });
     let export_mechanical = runtime.clone();
     let export_owner = generation_owner.clone();
@@ -266,15 +273,10 @@ fn use_case_actions(generation_ready_override: Option<bool>) -> Option<CaseActio
             snapshot.document.boards.len() <= 1 && snapshot.scene.readiness.outline,
             |item| item.outline,
         );
-    let exact_generation = matches!(
-        generation_status,
-        GenerationStatus::Ready { exact: true, .. }
-    );
     let mechanical_export_ready = mechanical_export_configured
         && generation_ready
         && !generation_busy
         && export_outline_ready
-        && exact_generation
         && has_reusable_result
         && current_scene.as_ref().is_some_and(|scene| {
             scene.mechanical.as_ref().is_some_and(|assembly| {
@@ -562,7 +564,6 @@ pub fn CasePanel(
     let _scene = store.scene.read().clone();
     let _cad_scene_slice = store.previews.cad_scene.read().clone();
     let native_preview_slice = store.previews.native_case_preview.read().clone();
-    let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let actions = use_case_actions(generation_ready);
     crate::case_preview_lifecycle::use_native_case_preview(
         runtime.clone(),
@@ -596,7 +597,8 @@ pub fn CasePanel(
             has_reusable_result: actions.has_reusable_result,
             generation_busy: actions.generation_busy,
             title: actions.title.clone(),
-            show_inline_controls: show_inline_controls,
+            show_inline_controls,
+            on_generate: actions.on_generate,
         }
     }
 }
@@ -614,10 +616,35 @@ fn CasePanelBody(
     generation_busy: bool,
     title: String,
     show_inline_controls: bool,
+    on_generate: Callback<()>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
-    let accepted_preview = runtime.native_case_preview();
+    let store = use_app_store();
+    let preview = store.previews.native_case_preview.read().clone();
+    let _model_delivery_tick = (store.previews.model_delivery_tick)();
     let current_scene = runtime.cad_scene();
+    let accepted_preview = preview.snapshot.map(|snapshot| snapshot.0);
+    let generation_failed = matches!(
+        (store.generation)(),
+        GenerationStatus::Blocked { .. }
+            | GenerationStatus::Failed { .. }
+            | GenerationStatus::Cancelled { .. }
+    );
+    let blockers = try_use_context::<crate::mechanical_settings::MechanicalSettingsSlot>()
+        .and_then(|slot| slot.current().scene.map(|scene| scene.findings));
+    let retry_preview = use_callback({
+        let runtime = runtime.clone();
+        move |()| {
+            if let Some((scope, token, revision)) = runtime.native_case_preview_key() {
+                let runtime = runtime.clone();
+                spawn(async move {
+                    let _ = runtime
+                        .prepare_native_case_preview(scope, token, revision)
+                        .await;
+                });
+            }
+        }
+    });
     use_effect(use_reactive(
         (
             &generation_ready,
@@ -637,18 +664,18 @@ fn CasePanelBody(
                             && accepted.document.revision == owner.revision
                     });
                 let mut generation = automatic_generation;
-                if generation.write().observe(
+                let should_start = generation.write().observe(
                     Some(owner.clone()),
                     generation_ready && live && accepted_is_current,
                     has_reusable_result,
                     generation_busy,
-                ) {
-                    runtime.start_generation(owner.scope);
+                );
+                if should_start && !runtime.start_generation(owner.scope.clone()) {
+                    generation.write().clear_attempt(&owner);
                 }
             }
         },
     ));
-    let preview_only = current_scene.is_none();
     let source = match current_scene {
         Some(scene) => Some(CaseViewportSource::Scene {
             scene,
@@ -663,7 +690,7 @@ fn CasePanelBody(
         let scope = source.scope();
         rsx! {
             CaseViewport {
-                key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}:{preview_only}",
+                key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}",
                 model_rows: model_rows.clone(),
                 source,
             }
@@ -672,10 +699,19 @@ fn CasePanelBody(
     rsx! {
         section { class: "relative flex h-full min-h-0 flex-1 flex-col gap-0 overflow-hidden bg-canvas p-0 [&_h2]:m-0 [&_p]:m-0", "aria-label": "Case assembly",
             p { class: "order-[9] m-0 flex-none px-3 py-1 text-xs leading-[1.35] text-muted-foreground", role: "status", "aria-live": "polite", "{title}" }
-            if runtime.native_case_preview_pending() {
+            if generation_failed && generation_ready && !generation_busy {
+                Button { variant: ButtonVariant::Secondary, class: "order-[9] self-start", onclick: move |_| on_generate.call(()), "Retry generation" }
+            }
+            if let Some(findings) = blockers.as_ref().filter(|_| !generation_ready && !generation_failed) {
+                for finding in findings.iter().filter(|finding| finding.severity == boardstudio_model::model::Severity::Error) {
+                    p { key: "{finding.id}", class: "order-[9] m-0 flex-none px-3 py-1 text-xs text-destructive", role: "alert", "{finding.message}" }
+                }
+            }
+            if preview.pending {
                 p { class: "order-[9] m-0 flex-none px-3 py-1 text-xs leading-[1.35] text-muted-foreground", role: "status", "aria-live": "polite", "Preparing the accepted PCB preview…" }
-            } else if runtime.native_case_preview_error().is_some() {
-                p { class: "order-[9] m-0 flex-none px-3 py-1 text-xs leading-[1.35] text-destructive", role: "alert", "The accepted PCB preview could not be prepared." }
+            } else if let Some(error) = preview.error {
+                p { class: "order-[9] m-0 flex-none px-3 py-1 text-xs leading-[1.35] text-destructive", role: "alert", "{error}" }
+                Button { variant: ButtonVariant::Secondary, class: "order-[9] self-start", onclick: move |_| retry_preview.call(()), "Retry PCB preview" }
             }
             if let Some(preview) = accepted_preview.as_ref()
                 && let Some(rows) = model_rows
@@ -709,4 +745,69 @@ fn exact_scene(owner: &CaseGenerationOwner, scene: &CadScene) -> bool {
         scene.prepared.revision,
         scene.exact,
     )
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use boardstudio_web_ui_model::store::{NativeCasePreviewSlice, use_app_store_test_provider};
+    use dioxus::core::{Mutation, VirtualDom};
+    use std::cell::Cell;
+
+    #[component]
+    fn PreviewHost(preview_signal: Rc<Cell<Option<Signal<NativeCasePreviewSlice>>>>) -> Element {
+        let runtime = use_hook(|| Runtime::new().unwrap());
+        use_context_provider(|| runtime.clone());
+        let store = use_app_store_test_provider(runtime);
+        preview_signal.set(Some(store.previews.native_case_preview));
+        let live_preview = use_signal(|| false);
+        let automatic_generation = use_signal(AutomaticCaseGeneration::new);
+        let on_generate = use_callback(|()| {});
+        rsx! {
+            CasePanelBody {
+                live_preview,
+                automatic_generation,
+                generation_owner: None,
+                generation_ready: false,
+                has_reusable_result: false,
+                generation_busy: false,
+                title: "Case".to_owned(),
+                show_inline_controls: false,
+                on_generate,
+            }
+        }
+    }
+
+    #[test]
+    fn panel_reports_native_preview_failures_when_generation_props_are_unchanged() {
+        let preview_signal = Rc::new(Cell::new(None));
+        let mut dom = VirtualDom::new_with_props(
+            PreviewHost,
+            PreviewHostProps {
+                preview_signal: preview_signal.clone(),
+            },
+        );
+        dom.rebuild_in_place();
+        let mut preview = preview_signal.get().unwrap();
+        preview.set(NativeCasePreviewSlice {
+            pending: true,
+            ..Default::default()
+        });
+        dom.render_immediate_to_vec();
+
+        let reason = "The PCB source no longer matches its saved digest.";
+        preview.set(NativeCasePreviewSlice {
+            error: Some(reason.into()),
+            ..Default::default()
+        });
+        let changes = dom.render_immediate_to_vec();
+        assert!(
+            changes.edits.iter().any(|change| match change {
+                Mutation::CreateTextNode { value, .. } | Mutation::SetText { value, .. } =>
+                    value == reason,
+                _ => false,
+            }),
+            "the memoized panel must publish the new preview diagnostic"
+        );
+    }
 }

@@ -289,7 +289,7 @@ fn non_finite_contours_are_rejected() {
                 vec![],
             )],
         )),
-        "not finite",
+        "non-finite",
         "non-finite contour must not create a solid",
     );
 }
@@ -340,11 +340,13 @@ fn holes_must_be_strictly_inside_and_disjoint() {
 }
 
 #[test]
-fn profile_mesh_rejects_triangles_collapsed_by_render_precision() {
+fn profile_mesh_preserves_exact_triangles_that_collapse_at_render_precision() {
+    let base_z = 1000.0;
+    let thickness = 1e-5;
     let model = build_profile(ProfileInput {
         kind: ProfileKind::Plate,
-        base_z: 1_000_000_000.0,
-        thickness: 2.0,
+        base_z,
+        thickness,
         wall_height: 0.0,
         regions: vec![region(
             vec![
@@ -356,10 +358,23 @@ fn profile_mesh_rejects_triangles_collapsed_by_render_precision() {
             vec![],
         )],
     })
-    .expect("the exact solid can represent a two-millimetre plate at this elevation");
-    let error =
-        mesh_profile(&model).expect_err("f32 collapses the top and bottom at this elevation");
-    assert!(error.contains("render precision"), "{error}");
+    .unwrap();
+    let render = mesh_profile(&model).unwrap();
+    assert!(
+        render
+            .positions
+            .iter()
+            .skip(2)
+            .step_by(3)
+            .all(|&z| z == base_z as f32)
+    );
+    let analysis = crate::mesh_profile_for_analysis(&model, None).unwrap();
+    assert_eq!(analysis.mesh, render);
+    assert_eq!(
+        analysis.bounds,
+        [[0., 0., base_z], [4., 3., base_z + thickness]]
+    );
+    assert!(analysis.mesh_closed_oriented);
 }
 
 #[test]

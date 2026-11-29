@@ -152,6 +152,7 @@ impl Session {
                 SaveResult::Committed => {
                     self.invalidate_gesture(effects);
                     self.cancel_job(effects);
+                    self.model.generation = GenerationStatus::Idle;
                     self.retain_export(None, effects);
                     self.core = pending.core;
                     if let Some(operation) =

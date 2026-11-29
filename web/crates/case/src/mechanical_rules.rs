@@ -8,21 +8,44 @@ use boardstudio_model::model::{InternalClosureHardware, MAX_COORDINATE_MM};
 /// `(min, max, step)` the inspector offers for one dimension. Core still validates the commit.
 pub fn dimension_range(field: MechanicalDimension) -> (f64, Option<f64>, f64) {
     use MechanicalDimension::*;
+    let max = Some(MAX_COORDINATE_MM);
     match field {
         OpeningAllowance => (-1.0, Some(1.0), 0.1),
         OpeningHeight | BatteryWidth | BatteryDepth | BatteryHeight | BatteryCableWidth
-        | MountHoleDiameter | MountBossDiameter | MountBossHeight | HardwareLength => {
-            (0.1, None, 0.1)
-        }
-        HardwareQuantity => (1.0, None, 1.0),
-        GasketSupportLength => (5.0, None, 5.0),
-        GasketSupportWidth => (0.5, None, 0.5),
+        | HardwareLength => (0.1, max, 0.1),
+        PlateThickness
+        | PcbThickness
+        | BottomThickness
+        | WallThickness
+        | MountHoleDiameter
+        | MountBossDiameter
+        | MountBossHeight
+        | ClosureThreadDiameter
+        | ClosurePitch
+        | ClosureHeadDiameter
+        | ClosureHeadHeight
+        | ClosureHoleDiameter
+        | ClosureInsertDiameter
+        | ClosureInsertLength
+        | ClosureSeatDiameter
+        | ClosureSeatDepth
+        | ClosureEngagement
+        | ClosureBottomingClearance
+        | ClosureRoof
+        | ClosureSurround
+        | ClosureSeatLeadDepth
+        | ClosureSeatLeadDiameter
+        | ClosureBearingThickness => (0.001, max, 0.1),
+        HardwareQuantity => (1.0, Some(f64::from(u32::MAX)), 1.0),
+        GasketSupportLength => (5.0, max, 5.0),
+        GasketSupportWidth => (0.5, max, 0.5),
         OpeningBottomZ | OpeningPointX | OpeningPointY | BatteryPositionX | BatteryPositionY
         | BatteryCableExitX | BatteryCableExitY | MountPositionX | MountPositionY
         | CriticalFitFromX | CriticalFitFromY | CriticalFitToX | CriticalFitToY => {
-            (-MAX_COORDINATE_MM, Some(MAX_COORDINATE_MM), 0.1)
+            (-MAX_COORDINATE_MM, max, 0.1)
         }
-        _ => (0.0, None, 0.1),
+        PlateFoamThickness | BottomFoamThickness | Clearance | ClosureThreadStart
+        | ClosureTipAllowance => (0.0, max, 0.1),
     }
 }
 

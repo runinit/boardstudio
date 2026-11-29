@@ -94,7 +94,23 @@ pub fn resolved_mechanical_cached(
         .find(|entry| entry.board_id == scope.board_id)
         .map(|entry| entry.contours.as_slice())
         .unwrap_or_default();
-    let assembly = Rc::new(CoreEngine::resolve_mechanical(effective_document, contours));
+    let mut assembly = CoreEngine::resolve_mechanical(effective_document, contours);
+    // Linked features can block a single half even if its stack still resolves.
+    if effective_document
+        .hardware
+        .as_ref()
+        .is_some_and(|hardware| !hardware.pairs.is_empty())
+        && let Ok(inputs) = target_case_inputs(snapshot, scope)
+    {
+        assembly.generation_blocked |= !inputs.case_findings_are_clear();
+        assembly.diagnostics.extend(
+            inputs
+                .findings
+                .into_iter()
+                .filter(|finding| finding.scope == boardstudio_model::model::Scope::Case),
+        );
+    }
+    let assembly = Rc::new(assembly);
     RESOLVED_MECHANICAL_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         cache.retain(|entry| entry.doc_weak.strong_count() > 0);
@@ -304,6 +320,17 @@ pub fn prepare_captured_case(
 ) -> Result<PreparedCadSnapshot, CadJobError> {
     let (identity, document, contours, configured) = preparation_inputs(snapshot, scope)?;
     if !configured {
+        if let Ok(inputs) = target_case_inputs(snapshot, scope)
+            && !inputs.case_findings_are_clear()
+        {
+            let errors = error_messages(
+                inputs
+                    .findings
+                    .iter()
+                    .filter(|finding| finding.scope == boardstudio_model::model::Scope::Case),
+            );
+            return Err(CadJobError::Blocked(errors));
+        }
         let bodies = document
             .case_bodies
             .iter()
@@ -323,28 +350,20 @@ pub fn prepare_captured_case(
         return validate_prepared(identity, prepared, None);
     }
 
-    let assembly = match resolved_mechanical_cached(snapshot, scope) {
-        Ok((cached, _)) => (*cached).clone(),
-        Err(_) => CoreEngine::resolve_mechanical(&document, &contours),
-    };
+    let (assembly, _) = resolved_mechanical_cached(snapshot, scope)?;
     if assembly.revision != identity.revision || assembly.case.revision != identity.revision {
         return Err(CadJobError::Stale(
             "core resolved another case revision".into(),
         ));
     }
+    let errors = error_messages(&assembly.diagnostics);
+    if !errors.is_empty() {
+        return Err(CadJobError::Blocked(errors));
+    }
     if assembly.generation_blocked {
         return Err(CadJobError::Blocked(
             "mechanical findings block case generation".into(),
         ));
-    }
-    let errors = assembly
-        .diagnostics
-        .iter()
-        .filter(|finding| finding.severity == Severity::Error)
-        .map(|finding| finding.message.as_str())
-        .collect::<Vec<_>>();
-    if !errors.is_empty() {
-        return Err(CadJobError::Blocked(errors.join("\n")));
     }
     let mut prepared = CoreEngine::prepare_case(&assembly.case).map_err(CadJobError::Blocked)?;
     if include_pcb_reference {
@@ -384,7 +403,16 @@ pub fn prepare_captured_case(
         }
         prepared.bodies.extend(pcb.bodies);
     }
-    validate_prepared(identity, prepared, Some(assembly))
+    validate_prepared(identity, prepared, Some((*assembly).clone()))
+}
+
+fn error_messages<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> String {
+    findings
+        .into_iter()
+        .filter(|finding| finding.severity == Severity::Error)
+        .map(|finding| finding.message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn validate_prepared(
@@ -500,26 +528,16 @@ fn mechanical_target(scope: &Scope) -> boardstudio_core_mechanical::mechanical::
     }
 }
 
-/// Whether the selected target's own accepted findings leave its Case output clear.
-///
-/// Uses the approved target-scoped effective read, so a finding naming a sibling half of
-/// the same board never blocks this target, and a finding naming this target does.
-fn target_case_findings_are_clear(
-    document: &ProjectDoc,
-    scene: &SceneDelta,
+/// Resolve target findings against the accepted contours before any physical reflection.
+fn target_case_inputs(
+    snapshot: &AcceptedSnapshot,
     scope: &Scope,
-) -> bool {
-    let target = mechanical_target(scope);
-    match boardstudio_core_mechanical::mechanical::effective_inputs(
-        document,
-        &scene.board_contours,
-        &target,
-    ) {
-        // Core owns the rule; the adapter only selects the target.
-        Ok(inputs) => inputs.case_findings_are_clear(),
-        // An unresolvable target is decided by the shared board-level admission.
-        Err(_) => true,
-    }
+) -> Result<boardstudio_core_mechanical::mechanical::MechanicalInputs, String> {
+    boardstudio_core_mechanical::mechanical::effective_inputs(
+        &boardstudio_application::resolved_document(&snapshot.document),
+        &snapshot.scene.board_contours,
+        &mechanical_target(scope),
+    )
 }
 
 fn preparation_inputs(
@@ -527,7 +545,6 @@ fn preparation_inputs(
     scope: &Scope,
 ) -> Result<(CadSnapshotIdentity, ProjectDoc, Vec<Contour>, bool), CadJobError> {
     let document = &snapshot.document;
-    let scene = &snapshot.scene;
     if !revision_supported_by_cad_boundary(document.revision) {
         return Err(CadJobError::Blocked(
             "case revision exceeds the exact integer range of the existing CAD JavaScript boundary"
@@ -539,17 +556,12 @@ fn preparation_inputs(
         .mechanical
         .as_ref()
         .is_some_and(|case| case.board_id == scope.board_id);
-    // Admission is decided per selected target: the target-scoped effective read is the
-    // authority for this half's Case problems. A conflict that names a sibling half of
-    // the same PCB is not this target's problem, while this target's own conflict blocks
-    // its case generation even though the board-level admission cannot see the half.
     if !boardstudio_model::case_readiness::case_preparation_ready(
         &effective_document,
         &effective_scene,
         &scope.board_id,
         configured,
-    ) || !target_case_findings_are_clear(document, scene, scope)
-    {
+    ) {
         return Err(CadJobError::Blocked(
             "selected board is not ready for case generation".into(),
         ));

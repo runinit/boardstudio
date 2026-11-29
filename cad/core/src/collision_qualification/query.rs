@@ -144,13 +144,13 @@ struct Tree {
     root: usize,
 }
 impl Tree {
-    fn new(mesh: &[FTriangle]) -> Self {
+    fn new(mesh: &[FTriangle]) -> Check<Self> {
         fn build(nodes: &mut Vec<Node>, mesh: &[FTriangle], indices: &mut [usize]) -> usize {
-            let b = indices
+            let b = indices[1..]
                 .iter()
-                .map(|&i| bounds(&mesh[i]))
-                .reduce(merge)
-                .unwrap();
+                .fold(bounds(&mesh[indices[0]]), |b, &i| {
+                    merge(b, bounds(&mesh[i]))
+                });
             let id = nodes.len();
             nodes.push(Node {
                 bounds: b,
@@ -160,7 +160,7 @@ impl Tree {
             if indices.len() > 1 {
                 let axis = (0..3)
                     .max_by(|&i, &j| (b[1][i] - b[0][i]).total_cmp(&(b[1][j] - b[0][j])))
-                    .unwrap();
+                    .unwrap_or(0);
                 indices.sort_unstable_by(|&i, &j| {
                     bounds(&mesh[i])[0][axis].total_cmp(&bounds(&mesh[j])[0][axis])
                 });
@@ -170,9 +170,12 @@ impl Tree {
             }
             id
         }
+        if mesh.is_empty() {
+            return Err("empty triangle tree");
+        }
         let mut nodes = Vec::new();
         let root = build(&mut nodes, mesh, &mut (0..mesh.len()).collect::<Vec<_>>());
-        Self { nodes, root }
+        Ok(Self { nodes, root })
     }
 }
 #[derive(Clone, Copy)]
@@ -216,7 +219,8 @@ fn bracket(lower: f64, upper: &Q) -> Check<[f64; 2]> {
 }
 
 fn within_width(mm: [f64; 2], width: f64) -> bool {
-    Q::from_float(mm[1]).unwrap() - Q::from_float(mm[0]).unwrap() <= Q::from_float(width).unwrap()
+    let exact = || -> Check<bool> { Ok(rational(mm[1])? - rational(mm[0])? <= rational(width)?) };
+    exact().unwrap_or(false)
 }
 
 pub(super) fn distance(
@@ -256,8 +260,8 @@ pub(super) fn distance(
     let mut witness = seed;
     let mut exact_pairs = 1;
     let mut node_pairs = 0;
-    let ta = Tree::new(a);
-    let tb = Tree::new(b);
+    let ta = Tree::new(a)?;
+    let tb = Tree::new(b)?;
     let mut queue = BinaryHeap::new();
     let initial = [ta.root, tb.root];
     queue.push(Pending {
@@ -292,7 +296,7 @@ pub(super) fn distance(
         if node_pairs > limits.max_node_pairs {
             return Err("node pair cap");
         }
-        if Q::from_float(p.lower).unwrap() > upper {
+        if rational(p.lower)? > upper {
             continue;
         }
         let children = split(&ta, &tb, p.pair);
@@ -308,7 +312,7 @@ pub(super) fn distance(
         let i = ta.nodes[p.pair[0]].triangle;
         let j = tb.nodes[p.pair[1]].triangle;
         let lower = triangle_lower(&a[i], &b[j]);
-        if Q::from_float(lower).unwrap() > upper {
+        if rational(lower)? > upper {
             continue;
         }
         if lower > 0.0 && approximate_upper - lower.sqrt().next_down() <= limits.numerical_width_mm
@@ -416,20 +420,25 @@ fn contact_boxes(
     Ok(out)
 }
 pub(super) fn slab(a: &QualifiedSurface, b: &QualifiedSurface) -> Check<Containment> {
+    let inflation = [rational(a.bound.total_mm)?, rational(b.bound.total_mm)?];
     for axis in 0..3 {
-        let left = &a.source_hull[1][axis] + Q::from_float(a.bound.total_mm).unwrap();
-        let right = &b.source_hull[0][axis] - Q::from_float(b.bound.total_mm).unwrap();
-        if left < right {
-            let left_upper = super::exact::upper(&left)?;
-            let right_lower = -super::exact::upper(&(-right))?;
-            if left_upper >= right_lower {
-                continue;
+        for [(left, left_bound), (right, right_bound)] in [
+            [(a, &inflation[0]), (b, &inflation[1])],
+            [(b, &inflation[1]), (a, &inflation[0])],
+        ] {
+            let left = &left.source_hull[1][axis] + left_bound;
+            let right = &right.source_hull[0][axis] - right_bound;
+            if left < right {
+                let left_upper = super::exact::upper(&left)?;
+                let right_lower = -super::exact::upper(&(-right))?;
+                if left_upper < right_lower {
+                    return Ok(Containment::RuledOutSlab {
+                        axis,
+                        left_upper,
+                        right_lower,
+                    });
+                }
             }
-            return Ok(Containment::RuledOutSlab {
-                axis,
-                left_upper,
-                right_lower,
-            });
         }
     }
     Ok(Containment::Unknown(

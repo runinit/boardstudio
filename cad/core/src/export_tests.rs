@@ -107,6 +107,36 @@ pub(crate) fn assert_step_round_trip(
     imported
 }
 
+#[test]
+fn step_holed_caps_label_only_the_exterior_as_outer() {
+    let model = crate::build_case(&crate::test_support::plate()).unwrap();
+    let text = step_text(&model);
+    let records = StepRecords::parse(&text);
+    assert_eq!(
+        records.named("ADVANCED_BREP_SHAPE_REPRESENTATION").count(),
+        1
+    );
+    let caps = records
+        .named("ADVANCED_FACE")
+        .filter(|(_, face)| list(&face[1]).len() == 2)
+        .filter(|(_, face)| {
+            records
+                .named("PLANE")
+                .any(|(plane, _)| plane == id(&face[2]))
+        });
+    let mut cap_count = 0;
+    for (_, face) in caps {
+        let bounds = list(&face[1]);
+        let outer = records.args(id(&bounds[0]), "FACE_OUTER_BOUND");
+        let inner = records.args(id(&bounds[1]), "FACE_BOUND");
+        assert_eq!(list(&records.args(id(&outer[1]), "EDGE_LOOP")[1]).len(), 4);
+        assert_eq!(list(&records.args(id(&inner[1]), "EDGE_LOOP")[1]).len(), 2);
+        cap_count += 1;
+    }
+    assert_eq!(cap_count, 2);
+    assert_step_round_trip(&text, [[0., 0., 0.], [20., 16., 4.]], 7);
+}
+
 fn rectangle(x: f64, y: f64, width: f64, height: f64) -> ProfileRegion {
     ProfileRegion {
         outer: [

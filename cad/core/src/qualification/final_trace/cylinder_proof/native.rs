@@ -588,12 +588,14 @@ mod tests {
 
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
-    fn native_same_support_sub_ulp_break_retessellates_but_shallow_cut_refuses() {
+    fn native_same_support_sub_f32_break_retessellates_and_a_real_shallow_cut_keeps_its_floor() {
         let mut input = drilled_plate();
+        input.body.thickness = 8.;
         let original = crate::build_case(&input).unwrap();
         let original_mesh = mesh_profile_for_analysis(&original, None).unwrap();
-        let top = 2.0_f64;
-        let breaks = [top.next_down(), top.next_down().next_down()];
+        let top = 8.0_f64;
+        // Distinct authored elevations beyond the Z snap budget, all within one f32 rounding interval.
+        let breaks = [top - 1.1e-7, top - 2.2e-7];
         assert!(breaks.iter().all(|&z| z < top && z as f32 == top as f32));
         let cut = |x, z| round_seat(&format!("sub-ulp-seat-{z}"), x, 5., z, top - z, 2.);
         // Two outside cutters introduce consecutive collapsed strips without
@@ -630,15 +632,18 @@ mod tests {
         );
         assert_eq!(bounded(&split, None), bounded(&original, None));
 
-        // Bringing the cutter inside adds a real floor and a cylindrical wall
-        // of positive f64 height. The delivery has no valid f32 triangles for
-        // that wall, so it must fail before a source certificate can be issued.
+        // A cutter inside adds a real floor and a cylindrical wall that survives in f64.
         input.body.features = Some(vec![cut(5., breaks[0])]);
         let deformed = crate::build_case(&input).unwrap();
-        let error = prepare_generated_analysis(&deformed, None)
-            .err()
-            .expect("shallow cut must refuse");
-        assert!(error.contains("loses its orientation at f32"), "{error}");
+        let mesh = mesh_profile_for_analysis(&deformed, None).unwrap();
+        assert!(mesh.mesh_closed_oriented);
+        assert!(
+            mesh.positions_mm_f64
+                .iter()
+                .skip(2)
+                .step_by(3)
+                .any(|&z| z == breaks[0])
+        );
     }
 
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

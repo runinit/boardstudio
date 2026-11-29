@@ -74,7 +74,7 @@ pub fn use_native_case_preview(runtime: Rc<Runtime>, source: Option<(Scope, Snap
     use_native_case_preview_port(runtime, source);
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod native_tests {
     //! Native `VirtualDom` lifecycle invariants for the preview hook, driven through the shared
     //! detached queue instead of the browser microtask queue.

@@ -100,7 +100,10 @@ impl Region {
                 for (edge, next) in ring.iter().zip(ring.iter().cycle().skip(1)) {
                     let [start, end] = edge.vertices(&topology);
                     if end != next.vertices(&topology)[0] || vertex_stamp[start] == stamp {
-                        return Err("layered face rings are open or touch at a vertex".into());
+                        return Err(format!(
+                            "layered face {face_index} rings are open or touch on edge {:?}",
+                            [start, end].map(|vertex| topology.vertices[vertex])
+                        ));
                     }
                     vertex_stamp[start] = stamp;
                     let use_slot = uses[edge.index]
@@ -125,7 +128,13 @@ impl Region {
                         adjacency[b].push(a);
                     }
                 }
-                _ => return Err("layered exact solid is not a closed oriented shell".into()),
+                _ => {
+                    return Err(format!(
+                        "layered exact solid is not a closed oriented shell at edge {:?}",
+                        edge.vertices(&topology)
+                            .map(|vertex| topology.vertices[vertex])
+                    ));
+                }
             }
         }
 
@@ -164,13 +173,15 @@ fn check_shell(topology: &Topology, faces: &[Face]) -> Result<()> {
         matches!(face.support, Support::Plane { origin, u, v }
             if origin.z == top && u.z == 0. && v.z == 0. && face.forward)
     }) {
-        return Err("disconnected sealed void shell has unsupported ownership".into());
+        return Err(format!(
+            "disconnected sealed void shell has unsupported ownership at z={top}"
+        ));
     }
 
     // Every vertex link must be one connected cycle within this material shell.
     let mut visited_edges: Vec<usize> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
-    for pairs in links {
+    for (vertex, pairs) in links.into_iter().enumerate() {
         if pairs.is_empty() {
             continue;
         }
@@ -198,7 +209,10 @@ fn check_shell(topology: &Topology, faces: &[Face]) -> Result<()> {
             .iter()
             .any(|&(a, b)| !visited_edges.contains(&a) || !visited_edges.contains(&b))
         {
-            return Err("layered exact solid has a non-manifold vertex".into());
+            return Err(format!(
+                "layered exact solid has a non-manifold vertex at {:?}",
+                topology.vertices[vertex]
+            ));
         }
     }
     Ok(())

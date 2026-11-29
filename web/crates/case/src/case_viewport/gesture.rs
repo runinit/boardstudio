@@ -257,13 +257,15 @@ pub(super) fn handle_case_gesture(
                 }
             } else if let Some(edit) = body_edit {
                 if let Some(dispatch) = selection.body_edit_portal.dispatch.read().clone() {
-                    dispatch(
-                        edit,
-                        identity.scope.clone(),
-                        identity.snapshot_token,
-                        scene.snapshot.document.revision,
+                    message.set(
+                        dispatch(
+                            edit,
+                            identity.scope.clone(),
+                            identity.snapshot_token,
+                            scene.snapshot.document.revision,
+                        )
+                        .err(),
                     );
-                    message.set(Some("Saving body mount position…".into()));
                 } else {
                     message.set(Some("The Case body edit owner is unavailable.".into()));
                 }

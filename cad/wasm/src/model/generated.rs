@@ -209,7 +209,7 @@ fn generated_body_analysis_data(
         return Err("Invalid generated analysis body identity or revision".into());
     }
     // Reuse exact geometry only; analysis is never part of ordinary preview admission.
-    let entry = cache::body(ir, "", false, &mut |_| Ok(()))?;
+    let entry = cache::analysis_body(ir)?;
     boardstudio_cad::mesh_profile_for_analysis(&entry.model, options.target_deflection_mm)
 }
 
@@ -237,7 +237,7 @@ pub fn analyze_generated_body(input: JsValue, options: JsValue) -> Result<JsValu
             "Invalid generated analysis body identity or revision",
         ));
     }
-    let entry = cache::body(&ir, "", false, &mut |_| Ok(())).map_err(js_error)?;
+    let entry = cache::analysis_body(&ir).map_err(js_error)?;
     let prepared = boardstudio_cad::qualification::prepare_generated_analysis(
         &entry.model,
         options.target_deflection_mm,

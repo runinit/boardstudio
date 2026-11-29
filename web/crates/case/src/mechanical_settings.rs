@@ -176,6 +176,8 @@ pub struct MechanicalSettingsState {
     pub(crate) extract_profile: Option<MechanicalProfileExtractionPort>,
     pub(crate) scene: Option<MechanicalSceneData>,
     pub(crate) feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
+    hole_error: Option<String>,
+    retry_hole: EventHandler<()>,
     pub(crate) on_select_layer: EventHandler<String>,
     pub(crate) on_show_finding: EventHandler<String>,
 }
@@ -232,6 +234,15 @@ struct SourceKey {
     token: SnapshotToken,
     revision: u64,
     hole_loaded: bool,
+}
+
+fn closure_init_ready(key: &SourceKey, eligible: bool, durability: &Durability) -> bool {
+    eligible
+        && key.hole_loaded
+        && *durability
+            == Durability::Saved {
+                revision: key.revision,
+            }
 }
 
 /// Everything projected from the accepted document for one scope, token and revision.
@@ -345,13 +356,23 @@ pub fn use_mechanical_settings(
     let mut request_sequence = case_state.request_sequence();
     let mut feedback = case_state.feedback();
     let mut hole = use_signal(|| None::<Rc<PartDefinition>>);
-    use_hook(|| {
+    let mut hole_error = use_signal(|| None::<String>);
+    let mut hole_loading = use_signal(|| false);
+    let retry_hole = use_callback(move |()| {
+        if *hole_loading.peek() || hole.peek().is_some() {
+            return;
+        }
+        hole_loading.set(true);
+        hole_error.set(None);
         spawn(async move {
-            if let Ok(definition) = parts::load_mounting_hole_definition().await {
-                hole.set(Some(definition));
+            match parts::load_mounting_hole_definition().await {
+                Ok(definition) => hole.set(Some(definition)),
+                Err(error) => hole_error.set(Some(error)),
             }
+            hole_loading.set(false);
         });
     });
+    use_effect(move || retry_hole.call(()));
 
     let model = runtime.model();
     let current = model
@@ -365,6 +386,12 @@ pub fn use_mechanical_settings(
                 && scope.instance_id == model.active_instance_id
                 && accepted.scene.revision == accepted.document.revision
         });
+    let feedback_scope = current.as_ref().map(|(_, scope)| scope.clone());
+    use_effect(use_reactive((&feedback_scope,), move |_| {
+        if !feedback.peek().is_empty() {
+            feedback.set(Rc::from([]));
+        }
+    }));
     let key = current
         .as_ref()
         .filter(|_| in_case)
@@ -488,15 +515,14 @@ pub fn use_mechanical_settings(
                 Ok(_) => (MechanicalSettingsFeedbackState::Landed, None),
                 Err(message) => (MechanicalSettingsFeedbackState::Failed, Some(message)),
             };
-            let mut entries = feedback.peek().to_vec();
-            entries.retain(|entry| entry.field_id != request.field_id);
-            entries.push(MechanicalSettingsFeedback {
-                request_id: request.request_id,
-                field_id: request.field_id,
-                state,
-                message,
-            });
-            feedback.set(entries.into());
+            if runtime.scope().as_ref() == Some(&request.identity.scope) {
+                feedback.set(Rc::from([MechanicalSettingsFeedback {
+                    request_id: request.request_id,
+                    field_id: request.field_id,
+                    state,
+                    message,
+                }]));
+            }
         }
     });
 
@@ -504,19 +530,10 @@ pub fn use_mechanical_settings(
     // accepted snapshot is saved and editable.
     let init_key = key
         .clone()
-        .filter(|key| editable && needs_closures && key.hole_loaded);
-    let runtime_for_closures = runtime.clone();
+        .filter(|key| closure_init_ready(key, editable && needs_closures, &model.durability));
     let mut last_closure_init = use_signal(|| None::<SourceKey>);
     use_effect(use_reactive((&init_key,), move |(init,)| {
         let Some(key) = init else { return };
-        if !runtime_for_closures.with_model(|m| {
-            m.durability
-                == (Durability::Saved {
-                    revision: key.revision,
-                })
-        }) {
-            return;
-        }
         if last_closure_init.peek().as_ref() == Some(&key) {
             return;
         }
@@ -533,14 +550,23 @@ pub fn use_mechanical_settings(
 
     let generation_ready = current.as_ref().is_some_and(|(accepted, scope)| {
         let resolved = store.resolved_document_or(accepted);
+        let configured = configuration
+            .as_deref()
+            .is_some_and(|config| config.board_id == scope.board_id);
         admitted
+            && (!configured
+                || resolution.as_ref().is_some_and(|assembly| {
+                    !assembly.generation_blocked
+                        && !assembly
+                            .diagnostics
+                            .iter()
+                            .any(|finding| finding.severity == Severity::Error)
+                }))
             && crate::case_generation_admission::is_ready(
                 &resolved,
                 &accepted.scene,
                 &scope.board_id,
-                configuration
-                    .as_deref()
-                    .is_some_and(|config| config.board_id == scope.board_id),
+                configured,
                 scope.instance_id.as_deref(),
             )
             && model.lifecycle == Lifecycle::Ready
@@ -649,6 +675,8 @@ pub fn use_mechanical_settings(
         extract_profile,
         scene: scene_data,
         feedback,
+        hole_error: hole_error(),
+        retry_hole,
         on_select_layer,
         on_show_finding,
     }
@@ -825,7 +853,7 @@ pub(crate) fn dimension(
     label: &str,
     field: MechanicalDimension,
     value: f64,
-    on_commit: impl FnMut(f64) + 'static,
+    mut on_commit: impl FnMut(f64) + 'static,
 ) -> Element {
     let (min, max, step) = dimension_range(field);
     let unit = if field == MechanicalDimension::HardwareQuantity {
@@ -833,7 +861,7 @@ pub(crate) fn dimension(
     } else {
         "mm"
     };
-    rsx! { NumericField { key: "{label}", label: label.to_owned(), unit, value, min, max, step, on_commit: EventHandler::new(on_commit) } }
+    rsx! { NumericField { key: "{label}", label: label.to_owned(), unit, value, min, max, step, on_commit: move |value: f64| on_commit(if field == MechanicalDimension::HardwareQuantity { value.round() } else { value }) } }
 }
 
 /// Fields inside are natively disabled while the stack is read-only.
@@ -944,6 +972,9 @@ fn MechanicalSettingsBody(
         on_request: status.on_request,
     };
 
+    let wireless_battery = (status.transport == HardwareTransport::Wireless).then(|| {
+        "Wireless battery envelopes are managed by the wireless configuration.".to_owned()
+    });
     if basics_only {
         let Some(config) = source.configuration.or(source.preview) else {
             return rsx! { p { role: "status", "Case settings are loading." } };
@@ -953,9 +984,8 @@ fn MechanicalSettingsBody(
             section { class: "grid gap-4 border-0 bg-transparent p-0", aria_label: "Basic case setup",
                 SelectField::<MechanicalMount> { label: "Mounting style", aria_label: "Case mounting style", value: config.mount.clone(), disabled_reason: reason.clone(),
                     options: mount_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMount(v)) }
-                ToggleField { label: "Include a battery", aria_label: "Include wireless battery", checked: config.battery.is_some(),
-                    description: if status.transport == HardwareTransport::Wireless { "For the wireless split." } else { "Choose wireless transport to add a battery." },
-                    disabled_reason: reason.clone().or_else(|| (status.transport != HardwareTransport::Wireless).then(|| "Choose wireless transport to add a battery.".to_owned())),
+                ToggleField { label: "Include a battery", aria_label: "Include a battery", checked: config.battery.is_some(),
+                    disabled_reason: wireless_battery.or_else(|| reason.clone()),
                     on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
                 SelectField::<PlateMethod> { label: "Case process", aria_label: "Case fabrication process", value: config.method.clone(), disabled_reason: reason,
                     options: method_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMethod(v)) }
@@ -979,6 +1009,12 @@ fn MechanicalSettingsBody(
     let banner = rsx! {
         if let Some(reason) = disabled { div { role: "status", Callout { "{reason}" } } }
         if let Some(message) = failure { Alert { variant: AlertVariant::Destructive, "{message}" } }
+        if let Some(error) = state.hole_error.as_ref() {
+            Alert { variant: AlertVariant::Destructive, "Mounting hole definition could not be loaded. {error}" }
+            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: move |_| state.retry_hole.call(()), "Retry loading mounting hole" }
+        } else if failed_init {
+            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Retry mounting locations" }
+        }
     };
 
     let Some(config) = source
@@ -1059,6 +1095,7 @@ fn MechanicalSettingsBody(
     }
 
     let counterpart = source.pair_counterpart.clone();
+    let scope = &status.identity.scope;
     let openings = config.openings.clone().unwrap_or_default();
     let suggested = scene.suggested_mounts.clone();
     let gasket_supports = scene.gasket_supports.clone();
@@ -1081,9 +1118,6 @@ fn MechanicalSettingsBody(
             section { class: "od-panel-section", "aria-label": "Construction",
                 SectionHeading { title: "Construction".to_owned() }
                 {banner}
-                if failed_init {
-                    Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Retry mounting locations" }
-                }
                 Fields { editable,
                     SelectField::<PlateMethod> { label: "Plate method", value: config.method.clone(), options: method_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMethod(v)) }
                     SelectField::<MechanicalMount> { label: "Mount style", value: config.mount.clone(), options: mount_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMount(v)) }
@@ -1100,18 +1134,22 @@ fn MechanicalSettingsBody(
                 boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
                     title: "Linked halves".to_owned(),
                     default_open: false,
-                    if let Some(features) = source.pair_features.clone().filter(|features| !features.is_empty()) {
-                        PairRowControls { features, editable, send }
-                    } else if let Some(options) = source.pair_link_options.clone().filter(|options| !options.is_empty()) {
-                        PairLinkControls { options, editable, port: source.pair_port.clone(), snapshot: status.identity.token.0, send }
+                    div { "data-case-finding": "pair", tabindex: "-1",
+                        if let Some(features) = source.pair_features.clone().filter(|features| !features.is_empty()) {
+                            PairRowControls { key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}", features, editable, send }
+                        } else if let Some(options) = source.pair_link_options.clone().filter(|options| !options.is_empty()) {
+                            PairLinkControls { key: "{scope.session_epoch.0}:{scope.board_id}:{scope.instance_id:?}", options, editable, port: source.pair_port.clone(), snapshot: status.identity.token.0, send }
                     } else {
-                        p { class: "od-hint", "This half has no mirror pair or link candidates." }
+                            p { class: "od-hint", "This half has no mirror pair or link candidates." }
+                    }
                     }
                 }
                 boardstudio_web_ui_shared::inspector_primitives::DisclosureCard {
                     title: "Switch fit profiles".to_owned(),
                     default_open: false,
-                    ProfileSection { profiles: source.profiles.clone(), targets: source.profile_targets.clone(), extract: state.extract_profile.clone(), plate_thickness: config.plate_thickness, plate_to_pcb: config.plate_to_pcb, editable, send }
+                    div { "data-case-finding": "profile", tabindex: "-1",
+                        ProfileSection { profiles: source.profiles.clone(), targets: source.profile_targets.clone(), extract: state.extract_profile.clone(), plate_thickness: config.plate_thickness, plate_to_pcb: config.plate_to_pcb, editable, send }
+                    }
                 }
 
             }
@@ -1162,20 +1200,22 @@ fn MechanicalSettingsBody(
                     title: "Battery".to_owned(),
                     badge: config.battery.is_some().then(|| "Enabled".to_owned()),
                     default_open: false,
-                    Fields { editable,
-                        ToggleField { label: "Include a battery envelope", checked: config.battery.is_some(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
-                        if let Some(battery) = config.battery.clone() {
-                            for (label, field, value) in [
-                                ("Width", MechanicalDimension::BatteryWidth, battery.size.x),
-                                ("Depth", MechanicalDimension::BatteryDepth, battery.size.y),
-                                ("Height", MechanicalDimension::BatteryHeight, battery.size.z),
-                                ("Cable width", MechanicalDimension::BatteryCableWidth, battery.cable_width.unwrap_or(2.0)),
-                                ("Position X", MechanicalDimension::BatteryPositionX, battery.at.x),
-                                ("Position Y", MechanicalDimension::BatteryPositionY, battery.at.y),
-                                ("Cable exit X", MechanicalDimension::BatteryCableExitX, battery.cable_exit.x),
-                                ("Cable exit Y", MechanicalDimension::BatteryCableExitY, battery.cable_exit.y),
-                            ] {
-                                {dimension(label, field, value, move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value }))}
+                    div { "data-case-finding": "battery", tabindex: "-1",
+                        Fields { editable,
+                            ToggleField { label: "Include a battery envelope", checked: config.battery.is_some(), disabled_reason: wireless_battery, on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
+                            if let Some(battery) = config.battery.clone() {
+                                for (label, field, value) in [
+                                    ("Width", MechanicalDimension::BatteryWidth, battery.size.x),
+                                    ("Depth", MechanicalDimension::BatteryDepth, battery.size.y),
+                                    ("Height", MechanicalDimension::BatteryHeight, battery.size.z),
+                                    ("Cable width", MechanicalDimension::BatteryCableWidth, battery.cable_width.unwrap_or(2.0)),
+                                    ("Position X", MechanicalDimension::BatteryPositionX, battery.at.x),
+                                    ("Position Y", MechanicalDimension::BatteryPositionY, battery.at.y),
+                                    ("Cable exit X", MechanicalDimension::BatteryCableExitX, battery.cable_exit.x),
+                                    ("Cable exit Y", MechanicalDimension::BatteryCableExitY, battery.cable_exit.y),
+                                ] {
+                                    {dimension(label, field, value, move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value }))}
+                                }
                             }
                         }
                     }
@@ -1184,29 +1224,31 @@ fn MechanicalSettingsBody(
                     title: "Case openings".to_owned(),
                     badge: (!openings.is_empty()).then(|| openings.len().to_string()),
                     default_open: false,
-                    Fields { editable,
-                        Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddOpening), "Add volume" }
-                        for (index, opening) in openings.into_iter().enumerate() {
-                            fieldset { key: "{opening.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
-                                legend { "Volume {index + 1}" }
-                                for (label, field, value) in [("Bottom Z", MechanicalDimension::OpeningBottomZ, opening.z), ("Height", MechanicalDimension::OpeningHeight, opening.height)] {
-                                    {dimension(label, field, value, { let id = opening.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: None, field, value }) })}
-                                }
-                                for (point, vertex) in opening.vertices.iter().cloned().enumerate() {
-                                    div { key: "{vertex.id}", class: "grid gap-1",
-                                        span { "Vertex {point + 1}" }
-                                        for (label, field, value) in [("X", MechanicalDimension::OpeningPointX, vertex.point.x), ("Y", MechanicalDimension::OpeningPointY, vertex.point.y)] {
-                                            {dimension(label, field, value, { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: Some(vertex_id.clone()), field, value }) })}
-                                        }
-                                        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, disabled: opening.vertices.len() <= 3, aria_label: "Remove access opening {index + 1} vertex {point + 1}",
-                                            onclick: { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |_| send.send(MechanicalSettingsPatch::RemoveOpeningVertex { opening_id: id.clone(), vertex_id: vertex_id.clone() }) }, "Remove vertex" }
+                    div { "data-case-finding": "opening", tabindex: "-1",
+                        Fields { editable,
+                            Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddOpening), "Add volume" }
+                            for (index, opening) in openings.into_iter().enumerate() {
+                                fieldset { key: "{opening.id}", class: "grid gap-2 rounded-md border border-border p-2.5",
+                                    legend { "Volume {index + 1}" }
+                                    for (label, field, value) in [("Bottom Z", MechanicalDimension::OpeningBottomZ, opening.z), ("Height", MechanicalDimension::OpeningHeight, opening.height)] {
+                                        {dimension(label, field, value, { let id = opening.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: None, field, value }) })}
                                     }
+                                    for (point, vertex) in opening.vertices.iter().cloned().enumerate() {
+                                        div { key: "{vertex.id}", class: "grid gap-1",
+                                            span { "Vertex {point + 1}" }
+                                            for (label, field, value) in [("X", MechanicalDimension::OpeningPointX, vertex.point.x), ("Y", MechanicalDimension::OpeningPointY, vertex.point.y)] {
+                                                {dimension(label, field, value, { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: Some(vertex_id.clone()), field, value }) })}
+                                            }
+                                            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, disabled: opening.vertices.len() <= 3, aria_label: "Remove access opening {index + 1} vertex {point + 1}",
+                                                onclick: { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |_| send.send(MechanicalSettingsPatch::RemoveOpeningVertex { opening_id: id.clone(), vertex_id: vertex_id.clone() }) }, "Remove vertex" }
+                                        }
+                                    }
+                                    if opening.vertices.len() < 3 { Alert { variant: AlertVariant::Destructive, "An opening footprint needs at least three vertices." } }
+                                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Add vertex to volume {index + 1}",
+                                        onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::AddOpeningVertex { opening_id: id.clone() }) }, "Add vertex" }
+                                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove volume {index + 1}",
+                                        onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveOpening { opening_id: id.clone() }) }, "Remove" }
                                 }
-                                if opening.vertices.len() < 3 { Alert { variant: AlertVariant::Destructive, "An opening footprint needs at least three vertices." } }
-                                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Add vertex to volume {index + 1}",
-                                    onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::AddOpeningVertex { opening_id: id.clone() }) }, "Add vertex" }
-                                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove volume {index + 1}",
-                                    onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveOpening { opening_id: id.clone() }) }, "Remove" }
                             }
                         }
                     }

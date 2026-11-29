@@ -161,7 +161,7 @@ pub fn CaseBodies(props: CaseBodiesProps) -> Element {
                                         {
                                             let (label, rule) = field.meta();
                                             let (body_id, mount_id) = (body.id.clone(), mount.id.clone());
-                                            rsx! { NumericField { key: "{label}", label, unit: "mm", value, min: rule.min(), disabled_reason: reason.clone(),
+                                            rsx! { NumericField { key: "{label}", label, unit: "mm", value, min: rule.min(), max: boardstudio_model::model::MAX_COORDINATE_MM, step: 0.1, disabled_reason: reason.clone(),
                                                 on_commit: move |value| edit.call(CaseBodyEdit::SetMountField { body_id: body_id.clone(), mount_id: mount_id.clone(), field, value }) } }
                                         }
                                     }
@@ -171,7 +171,12 @@ pub fn CaseBodies(props: CaseBodiesProps) -> Element {
                     }
                     InspectorSection { title: "Gasket channel", default_open: body.gasket.is_some(), badge: if body.gasket.is_some() { "Configured" } else { "Optional" },
                         Button { variant: ButtonVariant::Secondary, disabled: !can_edit,
-                            onclick: { let body_id = body.id.clone(); let gasket = body.gasket.is_none().then_some(Gasket { inset: 2.0, width: 2.0, depth: 1.5 }); move |_| edit.call(CaseBodyEdit::SetGasket { body_id: body_id.clone(), gasket: gasket.clone() }) },
+                            onclick: { let body_id = body.id.clone(); let gasket = body.gasket.is_none().then(|| {
+                                let rim = body.wall_thickness.unwrap_or(2.0);
+                                let width = (rim / 3.0).min(2.0);
+                                let depth = (body.thickness / 2.0).min(body.wall_height.unwrap_or(14.0) / 2.0).min(1.5);
+                                Gasket { inset: width, width, depth }
+                            }); move |_| edit.call(CaseBodyEdit::SetGasket { body_id: body_id.clone(), gasket: gasket.clone() }) },
                             if body.gasket.is_some() { "Remove" } else { "+ Add gasket" } }
                         if let Some(gasket) = body.gasket.as_ref() {
                             div { class: "grid grid-cols-2 gap-2.5 max-[760px]:grid-cols-1",
@@ -204,7 +209,7 @@ fn body_field(
     let (label, rule) = field.meta();
     let body_id = body.id.clone();
     rsx! {
-        NumericField { key: "{label}", label, unit: "mm", value, min: rule.min(), disabled_reason: reason.clone(),
+        NumericField { key: "{label}", label, unit: "mm", value, min: rule.min(), max: boardstudio_model::model::MAX_COORDINATE_MM, step: 0.1, disabled_reason: reason.clone(),
             on_commit: move |value| edit.call(CaseBodyEdit::SetField { body_id: body_id.clone(), field, value }) }
     }
 }

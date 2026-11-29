@@ -1,6 +1,8 @@
 //! Authored case-body edits and their validation, shared by the inspector and the viewer's
 //! mount drags. Pure model code so it is unit-tested natively.
-use boardstudio_model::model::{CaseBody, CaseKind, Gasket, Mount, MountKind, ProjectDoc, Vec2};
+use boardstudio_model::model::{
+    CaseBody, CaseKind, Gasket, MAX_COORDINATE_MM, Mount, MountKind, ProjectDoc, Vec2,
+};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -12,15 +14,18 @@ pub enum Rule {
 
 impl Rule {
     /// The lowest value the inspector offers (Core still validates the commit).
-    pub fn min(self) -> Option<f64> {
+    pub fn min(self) -> f64 {
         match self {
-            Self::Finite => None,
-            Self::Nonnegative => Some(0.0),
-            Self::Positive => Some(0.01),
+            Self::Finite => -MAX_COORDINATE_MM,
+            Self::Nonnegative => 0.0,
+            Self::Positive => 0.001,
         }
     }
 
     fn check(self, value: f64, label: &str) -> Result<(), String> {
+        if value.abs() > MAX_COORDINATE_MM {
+            return Err(format!("{label} must be within {MAX_COORDINATE_MM} mm."));
+        }
         let (ok, need) = match self {
             Self::Finite => (value.is_finite(), "finite"),
             Self::Nonnegative => (value.is_finite() && value >= 0.0, "zero or greater"),
@@ -148,29 +153,73 @@ impl CaseBodyEdit {
         match self {
             Self::AddBody => {}
             Self::SetKind { kind, .. } => {
+                let wall_height = body.wall_height.unwrap_or(14.0);
+                let wall_thickness = body.wall_thickness.unwrap_or(2.0);
+                check_gasket(
+                    body.gasket.as_ref(),
+                    kind,
+                    body.thickness,
+                    Some(wall_height),
+                    Some(wall_thickness),
+                )?;
                 body.kind = kind.clone();
-                body.wall_height.get_or_insert(14.0);
-                body.wall_thickness.get_or_insert(2.0);
+                body.wall_height = Some(wall_height);
+                body.wall_thickness = Some(wall_thickness);
             }
             Self::SetField { field, value, .. } => {
                 let (label, rule) = field.meta();
                 rule.check(*value, label)?;
                 match field {
-                    BodyField::Thickness => body.thickness = *value,
+                    BodyField::Thickness => {
+                        check_gasket(
+                            body.gasket.as_ref(),
+                            &body.kind,
+                            *value,
+                            body.wall_height,
+                            body.wall_thickness,
+                        )?;
+                        body.thickness = *value;
+                    }
                     BodyField::Clearance => body.clearance = *value,
                     BodyField::Z => body.z = Some(*value),
-                    BodyField::WallHeight => body.wall_height = Some(*value),
-                    BodyField::WallThickness => body.wall_thickness = Some(*value),
+                    BodyField::WallHeight => {
+                        check_gasket(
+                            body.gasket.as_ref(),
+                            &body.kind,
+                            body.thickness,
+                            Some(*value),
+                            body.wall_thickness,
+                        )?;
+                        body.wall_height = Some(*value);
+                    }
+                    BodyField::WallThickness => {
+                        check_gasket(
+                            body.gasket.as_ref(),
+                            &body.kind,
+                            body.thickness,
+                            body.wall_height,
+                            Some(*value),
+                        )?;
+                        body.wall_thickness = Some(*value);
+                    }
                     BodyField::GasketInset | BodyField::GasketWidth | BodyField::GasketDepth => {
-                        let gasket = body
+                        let mut gasket = body
                             .gasket
-                            .as_mut()
+                            .clone()
                             .ok_or("Gasket is no longer available.")?;
                         match field {
                             BodyField::GasketInset => gasket.inset = *value,
                             BodyField::GasketWidth => gasket.width = *value,
                             _ => gasket.depth = *value,
                         }
+                        check_gasket(
+                            Some(&gasket),
+                            &body.kind,
+                            body.thickness,
+                            body.wall_height,
+                            body.wall_thickness,
+                        )?;
+                        body.gasket = Some(gasket);
                     }
                 }
             }
@@ -192,7 +241,22 @@ impl CaseBodyEdit {
                 });
             }
             Self::SetMountKind { mount_id, kind, .. } => {
-                mount_mut(body, mount_id)?.kind = kind.clone()
+                let mount = mount_mut(body, mount_id)?;
+                if *kind == MountKind::Boss {
+                    let boss = mount
+                        .boss_diameter
+                        .filter(|diameter| diameter.is_finite() && *diameter > mount.hole_diameter)
+                        .unwrap_or_else(|| (mount.hole_diameter + 2.0).max(5.0));
+                    Rule::Positive.check(boss, "Boss diameter")?;
+                    let height = mount
+                        .height
+                        .filter(|height| height.is_finite() && *height > 0.0)
+                        .unwrap_or(5.0);
+                    Rule::Positive.check(height, "Boss height")?;
+                    mount.boss_diameter = Some(boss);
+                    mount.height = Some(height);
+                }
+                mount.kind = kind.clone();
             }
             Self::SetMountField {
                 mount_id,
@@ -206,8 +270,14 @@ impl CaseBodyEdit {
                 match field {
                     MountField::X => mount.at.x = *value,
                     MountField::Y => mount.at.y = *value,
-                    MountField::HoleDiameter => mount.hole_diameter = *value,
-                    MountField::BossDiameter => mount.boss_diameter = Some(*value),
+                    MountField::HoleDiameter => {
+                        check_boss(&mount.kind, *value, mount.boss_diameter)?;
+                        mount.hole_diameter = *value;
+                    }
+                    MountField::BossDiameter => {
+                        check_boss(&mount.kind, mount.hole_diameter, Some(*value))?;
+                        mount.boss_diameter = Some(*value);
+                    }
                     MountField::Height => mount.height = Some(*value),
                 }
             }
@@ -233,11 +303,45 @@ impl CaseBodyEdit {
                     Rule::Positive.check(gasket.width, "Gasket width")?;
                     Rule::Positive.check(gasket.depth, "Gasket depth")?;
                 }
+                check_gasket(
+                    gasket.as_ref(),
+                    &body.kind,
+                    body.thickness,
+                    body.wall_height,
+                    body.wall_thickness,
+                )?;
                 body.gasket = gasket.clone();
             }
         }
         Ok(())
     }
+}
+
+fn check_gasket(
+    gasket: Option<&Gasket>,
+    kind: &CaseKind,
+    thickness: f64,
+    wall_height: Option<f64>,
+    wall_thickness: Option<f64>,
+) -> Result<(), String> {
+    if let Some(gasket) = gasket
+        && (gasket.depth >= thickness
+            || (*kind != CaseKind::Plate
+                && (wall_height.is_none_or(|height| gasket.depth >= height)
+                    || wall_thickness.is_none_or(|rim| gasket.inset + gasket.width >= rim))))
+    {
+        return Err("The gasket groove must fit within the body thickness and wall rim.".into());
+    }
+    Ok(())
+}
+
+fn check_boss(kind: &MountKind, hole: f64, boss: Option<f64>) -> Result<(), String> {
+    if *kind == MountKind::Boss
+        && boss.is_none_or(|diameter| !diameter.is_finite() || diameter <= hole)
+    {
+        return Err("Boss diameter must exceed hole diameter.".into());
+    }
+    Ok(())
 }
 
 pub fn new_case_body(seed: u64, document: &ProjectDoc, board_id: &str) -> Result<CaseBody, String> {
@@ -306,6 +410,63 @@ mod tests {
             pcb_source: None,
             gasket: None,
         }
+    }
+
+    #[test]
+    fn boss_and_gasket_edits_keep_authored_dimensions_buildable() {
+        let document = ProjectDoc::empty("fixture", "Fixture");
+        let mut body = body();
+        body.kind = CaseKind::Tray;
+        body.wall_thickness = Some(2.0);
+        body.wall_height = Some(10.0);
+        body.mounts = Some(vec![Mount {
+            id: "mount".into(),
+            at: Vec2::default(),
+            kind: MountKind::Hole,
+            hole_diameter: 5.5,
+            boss_diameter: None,
+            height: None,
+        }]);
+        let apply = |edit: CaseBodyEdit, body: &mut CaseBody| edit.apply(1, &document, body);
+        apply(
+            CaseBodyEdit::SetMountKind {
+                body_id: "b".into(),
+                mount_id: "mount".into(),
+                kind: MountKind::Boss,
+            },
+            &mut body,
+        )
+        .unwrap();
+        let mount = &body.mounts.as_ref().unwrap()[0];
+        let diameter = mount.boss_diameter.unwrap();
+        assert!(diameter > mount.hole_diameter);
+        assert!(
+            apply(
+                CaseBodyEdit::SetMountField {
+                    body_id: "b".into(),
+                    mount_id: "mount".into(),
+                    field: MountField::HoleDiameter,
+                    value: diameter,
+                },
+                &mut body
+            )
+            .is_err()
+        );
+        assert!(
+            apply(
+                CaseBodyEdit::SetGasket {
+                    body_id: "b".into(),
+                    gasket: Some(Gasket {
+                        inset: 1.0,
+                        width: 1.0,
+                        depth: 0.5
+                    }),
+                },
+                &mut body
+            )
+            .is_err()
+        );
+        assert!(body.gasket.is_none());
     }
 
     #[test]

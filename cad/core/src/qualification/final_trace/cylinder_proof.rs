@@ -194,7 +194,11 @@ fn cylinder_mesh<Id>(
         if !levels.insert(level.clone()) {
             return Err("incomplete cylinder end rings");
         }
-        let height = ring.iter().map(|p| (&p[2] - level).abs()).max().unwrap();
+        let height = ring
+            .iter()
+            .map(|p| (&p[2] - level).abs())
+            .max()
+            .ok_or("empty cylinder boundary")?;
         if n(2) * &height >= gap {
             return Err("final cylinder height enclosure exceeds half interval");
         }
@@ -265,7 +269,7 @@ fn rectangle(points: Vec<P>, axis: usize, level: &Q) -> Proof<(Vec<P>, Q)> {
         .iter()
         .map(|p| (&p[axis] - level).abs())
         .max()
-        .unwrap();
+        .ok_or("empty rectangular trim")?;
     let mut points = points
         .iter()
         .map(|p| project(p, axis, level))
@@ -281,10 +285,10 @@ fn rectangle(points: Vec<P>, axis: usize, level: &Q) -> Proof<(Vec<P>, Q)> {
                     b[k] >= a[k].clone().min(c[k].clone()) && b[k] <= a[k].clone().max(c[k].clone())
                 })
         });
-        if count <= 4 || removable.is_none() {
+        let Some(removable) = removable.filter(|_| count > 4) else {
             break;
-        }
-        points.remove(removable.unwrap());
+        };
+        points.remove(removable);
     }
     if points.len() != 4 {
         return Err("unsupported subdivided rectangle trim");
@@ -393,7 +397,11 @@ fn planar_domain<Id>(
     let mut tri_sign = 0;
     let mut mesh_height = n(0);
     for tri in tris {
-        mesh_height = mesh_height.max(tri.iter().map(|p| (&p[axis] - &level).abs()).max().unwrap());
+        mesh_height = mesh_height.max(
+            tri.iter()
+                .map(|p| (&p[axis] - &level).abs())
+                .fold(n(0), Q::max),
+        );
         let nn = cross(&sub(&tri[1], &tri[0]), &sub(&tri[2], &tri[0]));
         if &nn[axis] * &normal[axis] <= n(0) {
             return Err("plane triangle orientation/degeneracy");
@@ -515,12 +523,18 @@ fn planar_domain<Id>(
         .iter()
         .map(|spec| -> Proof<[[Q; 2]; 2]> {
             match spec {
-                CapRing::Rectangle(points) => Ok(std::array::from_fn(|a| {
-                    [
-                        points.iter().map(|p| p[axes[a]].clone()).min().unwrap(),
-                        points.iter().map(|p| p[axes[a]].clone()).max().unwrap(),
-                    ]
-                })),
+                CapRing::Rectangle(points) => {
+                    let first = points.first().ok_or("empty rectangular trim")?;
+                    Ok(std::array::from_fn(|a| {
+                        let initial = first[axes[a]].clone();
+                        points[1..]
+                            .iter()
+                            .map(|p| &p[axes[a]])
+                            .fold([initial.clone(), initial], |[lo, hi], value| {
+                                [lo.min(value.clone()), hi.max(value.clone())]
+                            })
+                    }))
+                }
                 CapRing::Circular(ci) => {
                     let c = &circles[*ci];
                     let r = &c.radius + &band;

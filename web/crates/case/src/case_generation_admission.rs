@@ -34,12 +34,10 @@ pub fn is_ready(
             board_id: board_id.to_owned(),
         },
     };
-    // Core owns the findings rule; this admission only selects the target. A target
-    // whose effective inputs cannot be resolved is not admitted on the page (the host
-    // resolves the target first, so its predicate arm defers to the board-level gate).
+    // Authored bodies can pass the preparation gate without an effective mechanical stack.
     match effective_inputs(document, &scene.board_contours, &target) {
         Ok(inputs) => inputs.case_findings_are_clear(),
-        Err(_) => false,
+        Err(_) => !configured,
     }
 }
 
@@ -200,6 +198,52 @@ mod tests {
             !is_ready(&document, &scene, "main-board", true, None),
             "the board-level admission covers the conflicted half"
         );
+    }
+
+    #[test]
+    fn authored_body_admits_a_physical_half_without_a_mechanical_stack() {
+        let (mut document, scene) = conflicted_pair_scene();
+        let hardware = document.hardware.as_mut().unwrap();
+        hardware.pairs.clear();
+        let left = &mut hardware.instances[0];
+        left.mechanical = None;
+        left.construction_ownership =
+            boardstudio_model::model::MechanicalConstructionOwnership::Local;
+        assert!(
+            effective_inputs(
+                &document,
+                &scene.board_contours,
+                &MechanicalTarget::Instance {
+                    instance_id: "left".into()
+                },
+            )
+            .is_err()
+        );
+        assert!(!is_ready(
+            &document,
+            &scene,
+            "main-board",
+            false,
+            Some("left")
+        ));
+
+        document
+            .case_bodies
+            .push(crate::case_body_edit::new_case_body(1, &document, "main-board").unwrap());
+        assert!(is_ready(
+            &document,
+            &scene,
+            "main-board",
+            false,
+            Some("left")
+        ));
+        assert!(!is_ready(
+            &document,
+            &scene,
+            "main-board",
+            true,
+            Some("left")
+        ));
     }
 
     #[test]

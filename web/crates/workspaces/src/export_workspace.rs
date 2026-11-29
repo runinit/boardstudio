@@ -7,7 +7,7 @@ use boardstudio_application::{AcceptedSnapshot, GenerationStatus, Scope, Selecti
 use boardstudio_model::case_readiness::authored_case_geometry_ready;
 use boardstudio_model::model::{OutlineExportFormat, Severity};
 use boardstudio_web_ui_model::{
-    AppStore, PtrRc, Workspace, selection::SelectionAdapter, store::SnapshotMeta, use_app_store,
+    AppStore, Workspace, selection::SelectionAdapter, store::SnapshotMeta, use_app_store,
     wiring::PcbWiringSource,
 };
 use boardstudio_web_ui_shared::{
@@ -132,17 +132,18 @@ pub fn ExportWorkspace(
         .map_or_else(|| "this board".into(), |b| b.name.clone());
     let durability = durability_label(&store.durability.read());
     let embed_used_models = store.status.read().embed_used_models;
-    let gen_exact = matches!(
+    let generating = matches!(
         &*store.generation.read(),
-        GenerationStatus::Ready { exact: true, .. }
+        GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }
     );
-    let cad_scene = store.previews.cad_scene.read().clone();
+    let _cad_scene_slice = store.previews.cad_scene.read();
+    let cad_scene = store.runtime().cad_scene();
     let rows = export_rows(
         snap.as_ref(),
         scope.as_ref(),
         active_board_id,
         cad_scene.as_ref(),
-        gen_exact,
+        generating,
         zmk_firmware.ready,
         zmk_firmware.wiring_ready,
         callbacks,
@@ -316,8 +317,8 @@ fn export_rows(
     snap: Option<&AcceptedSnapshot>,
     scope: Option<&Scope>,
     bid: &str,
-    cad_scene: Option<&PtrRc<CadScene>>,
-    gen_exact: bool,
+    cad_scene: Option<&Rc<CadScene>>,
+    generating: bool,
     firmware_ready: bool,
     wiring_ready: bool,
     callbacks: ExportCallbacks,
@@ -425,7 +426,7 @@ fn export_rows(
                 Some(&c.scope) == scope
                     && c.token == snap.token
                     && c.exact
-                    && gen_exact
+                    && !generating
                     && c.mechanical.as_ref().is_some_and(|a| {
                         a.revision == doc.revision
                             && !a.generation_blocked
