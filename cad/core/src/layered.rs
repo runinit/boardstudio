@@ -1,7 +1,8 @@
 //! Layered case and PCB construction. Every operation before topology assembly is planar.
 use crate::ExactModel;
 use boardstudio_contracts::{
-    CaseFeature, CaseKind, MechanicalShape, Mount, MountKind, PreparedCaseIR, Vec2,
+    BodyOp, CaseFeature, CaseKind, ExactRing, MechanicalShape, Mount, MountKind, Pose3,
+    PreparedCaseIR, RingSegment, Vec2, Vec3,
 };
 pub(crate) mod brep;
 mod contours;
@@ -164,6 +165,48 @@ fn check_shape(context: &str, shape: &MechanicalShape) -> Result<(), String> {
     }
 }
 
+fn check_exact_ring_points(context: &str, ring: &ExactRing) -> Result<(), String> {
+    check_points(context, std::iter::once(&ring.start))?;
+    for segment in &ring.segments {
+        match segment {
+            RingSegment::Line { end } => check_points(context, [end])?,
+            RingSegment::Arc { end, center, .. } => check_points(context, [end, center])?,
+        }
+    }
+    Ok(())
+}
+
+fn check_pose(context: &str, pose: &Pose3) -> Result<(), String> {
+    const POSE_TOL: f64 = 1e-6;
+    check_values(context, [pose.origin.x, pose.origin.y, pose.origin.z])?;
+    let vecs = [pose.x_axis, pose.y_axis, pose.z_axis];
+    for v in vecs {
+        if ![v.x, v.y, v.z].into_iter().all(f64::is_finite) {
+            return Err(format!("{context}: pose basis vector must be finite"));
+        }
+    }
+    let dot = |a: Vec3, b: Vec3| a.x * b.x + a.y * b.y + a.z * b.z;
+    let len = |v: Vec3| dot(v, v).sqrt();
+    if (len(pose.x_axis) - 1.0).abs() > POSE_TOL
+        || (len(pose.y_axis) - 1.0).abs() > POSE_TOL
+        || (len(pose.z_axis) - 1.0).abs() > POSE_TOL
+        || dot(pose.x_axis, pose.y_axis).abs() > POSE_TOL
+        || dot(pose.y_axis, pose.z_axis).abs() > POSE_TOL
+        || dot(pose.z_axis, pose.x_axis).abs() > POSE_TOL
+    {
+        return Err(format!("{context}: pose basis must be orthonormal"));
+    }
+    let cross_xy = Vec3 {
+        x: pose.x_axis.y * pose.y_axis.z - pose.x_axis.z * pose.y_axis.y,
+        y: pose.x_axis.z * pose.y_axis.x - pose.x_axis.x * pose.y_axis.z,
+        z: pose.x_axis.x * pose.y_axis.y - pose.x_axis.y * pose.y_axis.x,
+    };
+    if (dot(cross_xy, pose.z_axis) - 1.0).abs() > POSE_TOL {
+        return Err(format!("{context}: pose basis must be right-handed"));
+    }
+    Ok(())
+}
+
 fn check_ring_coordinates(context: &str, ring: &Ring) -> Result<(), String> {
     use cavalier_contours::polyline::PlineSource;
     if let Some(bounds) = ring.extents() {
@@ -179,6 +222,7 @@ fn check_ring_coordinates(context: &str, ring: &Ring) -> Result<(), String> {
 fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
     let body = &input.body;
     let context = "coordinates";
+    check_pose(context, &body.pose)?;
     let base = body.z.unwrap_or(0.);
     check_values(
         context,
@@ -287,6 +331,88 @@ fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
             )?;
         }
     }
+    for op in &body.ops {
+        match op {
+            BodyOp::Extrude {
+                id,
+                outer,
+                holes,
+                z_min,
+                z_max,
+                ..
+            } => {
+                let op_ctx = format!("{context}, op '{id}'");
+                check_exact_ring_points(&op_ctx, outer)?;
+                for hole in holes {
+                    check_exact_ring_points(&op_ctx, hole)?;
+                }
+                check_values(&op_ctx, [*z_min, *z_max])?;
+            }
+            BodyOp::UnionPrism {
+                id,
+                ring,
+                z_min,
+                z_max,
+                ..
+            }
+            | BodyOp::SubtractPrism {
+                id,
+                ring,
+                z_min,
+                z_max,
+                ..
+            } => {
+                let op_ctx = format!("{context}, op '{id}'");
+                check_exact_ring_points(&op_ctx, ring)?;
+                check_values(&op_ctx, [*z_min, *z_max])?;
+            }
+            BodyOp::UnionCylinder {
+                id,
+                at,
+                radius,
+                z_min,
+                z_max,
+                ..
+            }
+            | BodyOp::SubtractCylinder {
+                id,
+                at,
+                radius,
+                z_min,
+                z_max,
+                ..
+            } => {
+                let op_ctx = format!("{context}, op '{id}'");
+                check_points(&op_ctx, [at])?;
+                check_values(&op_ctx, [*radius, *z_min, *z_max])?;
+            }
+            BodyOp::SubtractCone {
+                id,
+                at,
+                r_bottom,
+                r_top,
+                z_min,
+                z_max,
+                ..
+            } => {
+                let op_ctx = format!("{context}, op '{id}'");
+                check_points(&op_ctx, [at])?;
+                check_values(&op_ctx, [*r_bottom, *r_top, *z_min, *z_max])?;
+            }
+            BodyOp::StepRabbet {
+                id,
+                ring,
+                z_min,
+                z_max,
+                inset,
+                ..
+            } => {
+                let op_ctx = format!("{context}, op '{id}'");
+                check_exact_ring_points(&op_ctx, ring)?;
+                check_values(&op_ctx, [*z_min, *z_max, *inset])?;
+            }
+        }
+    }
     Ok(())
 }
 /// A support prism borrowed from the case body: identity, polygon, base elevation, height.
@@ -296,7 +422,9 @@ type SupportOwner<'a> = (&'a str, &'a [Vec2], f64, f64);
 pub(crate) fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     (|| {
         check_coordinates(input)?;
-        let model = if input.body.pcb_source.is_some() {
+        let model = if !input.body.ops.is_empty() {
+            build_ops(input)?
+        } else if input.body.pcb_source.is_some() {
             pcb::build(input)?
         } else {
             build_regions(input)?
@@ -668,7 +796,10 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 });
             }
         }
-        if !before.is_empty() && topology::assemble(&before, &features, &frame)?.shells.len() != 1 {
+        if !body.allow_multi_shell
+            && !before.is_empty()
+            && topology::assemble(&before, &features, &frame)?.shells.len() != 1
+        {
             return Err(format!(
                 "Region {region_index}: features leave disconnected material before openings"
             ));
@@ -681,7 +812,11 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
                 .join(", ");
             format!("Region {region_index}, features [{ids}]: {error}")
         })?;
-        if before_openings == features.len() && !features.is_empty() && built.shells.len() != 1 {
+        if !body.allow_multi_shell
+            && before_openings == features.len()
+            && !features.is_empty()
+            && built.shells.len() != 1
+        {
             return Err(format!(
                 "Region {region_index}: features leave disconnected material"
             ));
@@ -693,11 +828,391 @@ fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     }
     Ok(model)
 }
+
+enum PreparedOp {
+    UnionProfile(Profile),
+    UnionRing(Ring),
+    SubtractRing(Ring),
+    SubtractCone,
+    PendingRabbet {
+        ring: Ring,
+        inner: Profile,
+        inset: f64,
+    },
+    SubtractProfile(Profile),
+}
+
+fn check_op_span(id: &str, z_min: f64, z_max: f64) -> Result<(), String> {
+    if !admissible_coordinate(z_min) || !admissible_coordinate(z_max) || z_max <= z_min {
+        return Err(format!("Op '{id}' has invalid Z span ({z_min}..{z_max})"));
+    }
+    Ok(())
+}
+
+fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
+    let ops = &input.body.ops;
+    if ops.is_empty() {
+        return Err("Case body has no ops".into());
+    }
+    let mut features = Vec::with_capacity(ops.len());
+    let mut prepared_ops = Vec::with_capacity(ops.len());
+    let mut spans = Vec::with_capacity(ops.len());
+    let mut frame_rings = Vec::new();
+    let mut extrude_outer_rings = Vec::new();
+    let mut constrained_unions = Vec::new();
+
+    for op in ops {
+        match op {
+            BodyOp::Extrude {
+                id,
+                outer,
+                holes,
+                z_min,
+                z_max,
+                ..
+            } => {
+                if id.is_empty() {
+                    return Err("Op id must not be empty".into());
+                }
+                check_op_span(id, *z_min, *z_max)?;
+                let outer_ring = contours::exact_ring_to_ring(outer, id, false)?;
+                frame_rings.push(outer_ring.clone());
+                extrude_outer_rings.push(outer_ring.clone());
+                let mut rings = Vec::with_capacity(1 + holes.len());
+                rings.push((outer_ring.clone(), true));
+                for (h_idx, hole) in holes.iter().enumerate() {
+                    let h = contours::exact_ring_to_ring(hole, &format!("{id}:hole{h_idx}"), true)?;
+                    frame_rings.push(h.clone());
+                    rings.push((h, false));
+                }
+                let profile = from_rings(rings).map_err(|e| format!("Extrude '{id}': {e}"))?;
+                features.push(Feature {
+                    id: id.clone(),
+                    ring: outer_ring,
+                    low: *z_min,
+                    high: *z_max,
+                    add: true,
+                    cone: None,
+                    cutter: None,
+                });
+                prepared_ops.push(PreparedOp::UnionProfile(profile));
+                spans.push([*z_min, *z_max]);
+            }
+            BodyOp::UnionPrism {
+                id,
+                ring,
+                z_min,
+                z_max,
+                allow_exterior,
+                ..
+            } => {
+                if id.is_empty() {
+                    return Err("Op id must not be empty".into());
+                }
+                check_op_span(id, *z_min, *z_max)?;
+                let ring = contours::exact_ring_to_ring(ring, id, false)?;
+                frame_rings.push(ring.clone());
+                if !allow_exterior {
+                    constrained_unions.push((id.clone(), ring.clone()));
+                }
+                features.push(Feature {
+                    id: id.clone(),
+                    ring: ring.clone(),
+                    low: *z_min,
+                    high: *z_max,
+                    add: true,
+                    cone: None,
+                    cutter: None,
+                });
+                prepared_ops.push(PreparedOp::UnionRing(ring));
+                spans.push([*z_min, *z_max]);
+            }
+            BodyOp::SubtractPrism {
+                id,
+                ring,
+                z_min,
+                z_max,
+                ..
+            } => {
+                if id.is_empty() {
+                    return Err("Op id must not be empty".into());
+                }
+                check_op_span(id, *z_min, *z_max)?;
+                let ring = contours::exact_ring_to_ring(ring, id, false)?;
+                frame_rings.push(ring.clone());
+                features.push(Feature {
+                    id: id.clone(),
+                    ring: ring.clone(),
+                    low: *z_min,
+                    high: *z_max,
+                    add: false,
+                    cone: None,
+                    cutter: None,
+                });
+                prepared_ops.push(PreparedOp::SubtractRing(ring));
+                spans.push([*z_min, *z_max]);
+            }
+            BodyOp::UnionCylinder {
+                id,
+                at,
+                radius,
+                z_min,
+                z_max,
+                ..
+            } => {
+                if id.is_empty() {
+                    return Err("Op id must not be empty".into());
+                }
+                check_op_span(id, *z_min, *z_max)?;
+                if !radius.is_finite() || *radius <= contours::POSITION_EPS {
+                    return Err(format!("UnionCylinder '{id}' radius must be positive"));
+                }
+                let ring = circle([at.x, at.y], *radius, id);
+                contours::validate(&ring).map_err(|e| format!("UnionCylinder '{id}': {e}"))?;
+                frame_rings.push(ring.clone());
+                features.push(Feature {
+                    id: id.clone(),
+                    ring: ring.clone(),
+                    low: *z_min,
+                    high: *z_max,
+                    add: true,
+                    cone: None,
+                    cutter: None,
+                });
+                prepared_ops.push(PreparedOp::UnionRing(ring));
+                spans.push([*z_min, *z_max]);
+            }
+            BodyOp::SubtractCylinder {
+                id,
+                at,
+                radius,
+                z_min,
+                z_max,
+                ..
+            } => {
+                if id.is_empty() {
+                    return Err("Op id must not be empty".into());
+                }
+                check_op_span(id, *z_min, *z_max)?;
+                if !radius.is_finite() || *radius <= contours::POSITION_EPS {
+                    return Err(format!("SubtractCylinder '{id}' radius must be positive"));
+                }
+                let ring = circle([at.x, at.y], *radius, id);
+                contours::validate(&ring).map_err(|e| format!("SubtractCylinder '{id}': {e}"))?;
+                frame_rings.push(ring.clone());
+                features.push(Feature {
+                    id: id.clone(),
+                    ring: ring.clone(),
+                    low: *z_min,
+                    high: *z_max,
+                    add: false,
+                    cone: None,
+                    cutter: None,
+                });
+                prepared_ops.push(PreparedOp::SubtractRing(ring));
+                spans.push([*z_min, *z_max]);
+            }
+            BodyOp::SubtractCone {
+                id,
+                at,
+                r_bottom,
+                r_top,
+                z_min,
+                z_max,
+                ..
+            } => {
+                if id.is_empty() {
+                    return Err("Op id must not be empty".into());
+                }
+                check_op_span(id, *z_min, *z_max)?;
+                if !r_bottom.is_finite()
+                    || !r_top.is_finite()
+                    || *r_bottom <= contours::POSITION_EPS
+                    || *r_top <= contours::POSITION_EPS
+                    || *r_bottom == *r_top
+                {
+                    return Err(format!(
+                        "SubtractCone '{id}' requires positive distinct r_bottom and r_top"
+                    ));
+                }
+                let max_ring = circle([at.x, at.y], r_bottom.max(*r_top), id);
+                let min_ring = circle([at.x, at.y], r_bottom.min(*r_top), id);
+                contours::validate(&max_ring).map_err(|e| format!("SubtractCone '{id}': {e}"))?;
+                contours::validate(&min_ring).map_err(|e| format!("SubtractCone '{id}': {e}"))?;
+                frame_rings.push(max_ring.clone());
+                features.push(Feature {
+                    id: id.clone(),
+                    ring: max_ring,
+                    low: *z_min,
+                    high: *z_max,
+                    add: false,
+                    cone: Some(([at.x, at.y], *r_bottom, *r_top)),
+                    cutter: None,
+                });
+                prepared_ops.push(PreparedOp::SubtractCone);
+                spans.push([*z_min, *z_max]);
+            }
+            BodyOp::StepRabbet {
+                id,
+                ring,
+                z_min,
+                z_max,
+                inset,
+                ..
+            } => {
+                if id.is_empty() {
+                    return Err("Op id must not be empty".into());
+                }
+                check_op_span(id, *z_min, *z_max)?;
+                if !inset.is_finite() || *inset == 0.0 {
+                    return Err(format!(
+                        "StepRabbet '{id}' inset must be finite and non-zero"
+                    ));
+                }
+                let ring = contours::exact_ring_to_ring(ring, id, false)?;
+                let inner = contours::offset_ring(&ring, -inset.abs(), id)?;
+                if inner.is_empty() {
+                    return Err(format!(
+                        "StepRabbet '{id}' inset {inset} collapses the contour"
+                    ));
+                }
+                frame_rings.push(ring.clone());
+                for region in &inner {
+                    frame_rings.push(region.outer().clone());
+                }
+                features.push(Feature {
+                    id: id.clone(),
+                    ring: ring.clone(),
+                    low: *z_min,
+                    high: *z_max,
+                    add: false,
+                    cone: None,
+                    cutter: None,
+                });
+                prepared_ops.push(PreparedOp::PendingRabbet {
+                    ring,
+                    inner,
+                    inset: *inset,
+                });
+                spans.push([*z_min, *z_max]);
+            }
+        }
+    }
+
+    let heights = snap_spans(&mut spans, false);
+    for (feature, &[low, high]) in features.iter_mut().zip(&spans) {
+        if high <= low {
+            return Err(format!("Op '{}' has collapsed Z span", feature.id));
+        }
+        feature.low = low;
+        feature.high = high;
+    }
+    let frame = contours::frame(frame_rings.iter())?;
+
+    if !constrained_unions.is_empty() && !extrude_outer_rings.is_empty() {
+        let mut extrude_outers = Vec::new();
+        for outer in &extrude_outer_rings {
+            extrude_outers = union(&extrude_outers, outer, &frame)?;
+        }
+        for (id, ring) in constrained_unions {
+            let prism = from_rings(vec![(ring, true)])?;
+            if !contours::subtract_profile(&prism, &extrude_outers, &frame)?.is_empty() {
+                return Err(format!(
+                    "UnionPrism '{id}' extends outside body exterior with allow_exterior=false"
+                ));
+            }
+        }
+    }
+
+    for (op, feature) in prepared_ops.iter_mut().zip(features.iter_mut()) {
+        if let PreparedOp::PendingRabbet { ring, inner, inset } = op {
+            let cutter = if *inset > 0.0 {
+                let base = from_rings(vec![(ring.clone(), true)])?;
+                contours::subtract_profile(&base, inner, &frame)?
+            } else {
+                inner.clone()
+            };
+            feature.cutter = Some(cutter.clone());
+            *op = PreparedOp::SubtractProfile(cutter);
+        }
+    }
+
+    let mut bands = Vec::with_capacity(heights.len().saturating_sub(1));
+    for window in heights.windows(2) {
+        let [low, high] = [window[0], window[1]];
+        let active: Vec<bool> = features
+            .iter()
+            .map(|f| low >= f.low && high <= f.high)
+            .collect();
+        let has_cone = features
+            .iter()
+            .zip(&active)
+            .any(|(f, &is_active)| is_active && f.cone.is_some());
+        let lower = apply_ops(low, high, low, &prepared_ops, &features, &active, &frame)?;
+        let upper = if has_cone {
+            apply_ops(low, high, high, &prepared_ops, &features, &active, &frame)?
+        } else {
+            lower.clone()
+        };
+        bands.push(topology::Band {
+            low,
+            high,
+            initial: false,
+            active,
+            lower,
+            upper,
+        });
+    }
+
+    let built = topology::assemble(&bands, &features, &frame)?;
+    if built.shells.is_empty() {
+        return Err("Layered case has no material".into());
+    }
+    if !input.body.allow_multi_shell && built.shells.len() != 1 {
+        return Err(format!(
+            "Ops produce {} disconnected shells while allow_multi_shell is false",
+            built.shells.len()
+        ));
+    }
+    Ok(ExactModel::from_region(built))
+}
+
+fn apply_ops(
+    low: f64,
+    high: f64,
+    z: f64,
+    ops: &[PreparedOp],
+    features: &[Feature],
+    active: &[bool],
+    frame: &Ring,
+) -> Result<Profile, String> {
+    let mut p = Vec::new();
+    for ((op, f), &is_active) in ops.iter().zip(features).zip(active) {
+        if !is_active {
+            continue;
+        }
+        p = match op {
+            PreparedOp::UnionProfile(profile) => contours::union_profile(&p, profile, frame),
+            PreparedOp::UnionRing(ring) => union(&p, ring, frame),
+            PreparedOp::SubtractRing(ring) => difference(&p, ring),
+            PreparedOp::SubtractCone => {
+                contours::check_contained_cone(&p, f, low, high)
+                    .map_err(|e| format!("SubtractCone '{}': {e}", f.id))?;
+                difference(&p, &f.at(z))
+            }
+            PreparedOp::SubtractProfile(cutter) => contours::subtract_profile(&p, cutter, frame),
+            PreparedOp::PendingRabbet { .. } => {
+                return Err(format!("StepRabbet '{}' was not finalized", f.id));
+            }
+        }
+        .map_err(|e| format!("Op '{}' at z={z}: {e}", f.id))?;
+    }
+    Ok(p)
+}
+
 const Z_EPS: f64 = 1e-7;
 
-fn snap_heights(body: [f64; 2], features: &mut [Feature]) -> (Vec<f64>, [f64; 2]) {
-    let mut spans = vec![body];
-    spans.extend(features.iter().map(|feature| [feature.low, feature.high]));
+fn snap_spans(spans: &mut [[f64; 2]], preserve_first: bool) -> Vec<f64> {
     let mut levels: Vec<_> = spans
         .iter()
         .enumerate()
@@ -721,16 +1236,27 @@ fn snap_heights(body: [f64; 2], features: &mut [Feature]) -> (Vec<f64>, [f64; 2]
         }
         let (cluster, rest) = remaining.split_at(count);
         remaining = rest;
-        // Preserve the authored body bounds when a feature ends at nearly the same height.
-        let level = cluster
-            .iter()
-            .find(|&&(_, span, _)| span == 0)
-            .map_or(first, |entry| entry.0);
+        let level = if preserve_first {
+            // Preserve the authored body bounds when a feature ends at nearly the same height.
+            cluster
+                .iter()
+                .find(|&&(_, span, _)| span == 0)
+                .map_or(first, |entry| entry.0)
+        } else {
+            first
+        };
         heights.push(level);
         for &(_, span, end) in cluster {
             spans[span][end] = level;
         }
     }
+    heights
+}
+
+fn snap_heights(body: [f64; 2], features: &mut [Feature]) -> (Vec<f64>, [f64; 2]) {
+    let mut spans = vec![body];
+    spans.extend(features.iter().map(|feature| [feature.low, feature.high]));
+    let heights = snap_spans(&mut spans, true);
     for (feature, &[low, high]) in features.iter_mut().zip(&spans[1..]) {
         feature.low = low;
         feature.high = high;

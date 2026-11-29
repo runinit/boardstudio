@@ -8,9 +8,10 @@ use crate::model::{
     CaseAssemblyIR, CaseBody, CaseIR, CaseKind, Contour, PreparedCaseAssemblyIR, PreparedCaseIR,
     PreparedCaseRegion, PreparedGasketRegion, Vec2,
 };
-use boardstudio_contracts::{MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains};
 use boardstudio_contracts::{
-    support_polygon_has_self_intersection, support_polygon_outside_area_below_owner_cutoff,
+    BodyOp, ExactRing, MAX_COORDINATE_MM, Pose3, RingSegment, Vec3, normalize_case_profile_region,
+    polygon_contains, support_polygon_has_self_intersection,
+    support_polygon_outside_area_below_owner_cutoff,
 };
 use i_overlay::i_float::int::{angle::Angle, point::IntPoint};
 use i_overlay::mesh::{
@@ -49,6 +50,13 @@ pub fn prepare(ir: &CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
 
 fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
     validate_body(ir)?;
+    if !ir.body.ops.is_empty() && ir.contours.is_empty() {
+        return Ok(PreparedCaseIR {
+            revision: ir.revision,
+            body: ir.body.clone(),
+            regions: Vec::new(),
+        });
+    }
     let source = group_contours(
         clean_unoffset_contours(&ir.contours, &ir.body.id)?,
         &ir.body.id,
@@ -328,10 +336,247 @@ fn group_contours(
     Ok(regions)
 }
 
+fn validate_pose(pose: &Pose3, id: &str) -> Result<(), String> {
+    const POSE_TOL: f64 = 1e-6;
+    if ![pose.origin.x, pose.origin.y, pose.origin.z]
+        .into_iter()
+        .all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE_MM)
+    {
+        return Err(format!("Case body '{id}' pose origin is invalid"));
+    }
+    for v in [pose.x_axis, pose.y_axis, pose.z_axis] {
+        if ![v.x, v.y, v.z].into_iter().all(f64::is_finite) {
+            return Err(format!("Case body '{id}' pose axis is non-finite"));
+        }
+    }
+    let dot = |a: Vec3, b: Vec3| a.x * b.x + a.y * b.y + a.z * b.z;
+    let len = |v: Vec3| dot(v, v).sqrt();
+    if (len(pose.x_axis) - 1.0).abs() > POSE_TOL
+        || (len(pose.y_axis) - 1.0).abs() > POSE_TOL
+        || (len(pose.z_axis) - 1.0).abs() > POSE_TOL
+        || dot(pose.x_axis, pose.y_axis).abs() > POSE_TOL
+        || dot(pose.y_axis, pose.z_axis).abs() > POSE_TOL
+        || dot(pose.z_axis, pose.x_axis).abs() > POSE_TOL
+    {
+        return Err(format!("Case body '{id}' pose basis must be orthonormal"));
+    }
+    let cross_xy = Vec3 {
+        x: pose.x_axis.y * pose.y_axis.z - pose.x_axis.z * pose.y_axis.y,
+        y: pose.x_axis.z * pose.y_axis.x - pose.x_axis.x * pose.y_axis.z,
+        z: pose.x_axis.x * pose.y_axis.y - pose.x_axis.y * pose.y_axis.x,
+    };
+    if (dot(cross_xy, pose.z_axis) - 1.0).abs() > POSE_TOL {
+        return Err(format!("Case body '{id}' pose basis must be right-handed"));
+    }
+    Ok(())
+}
+
+fn validate_exact_ring(ring: &ExactRing, body_id: &str, op_id: &str) -> Result<(), String> {
+    const RING_TOL: f64 = 1e-5;
+    const POS_EPS: f64 = 1e-10;
+    if ring.segments.is_empty() {
+        return Err(format!(
+            "Case body '{body_id}' op '{op_id}' ring has no segments"
+        ));
+    }
+    if !valid_point(ring.start) {
+        return Err(format!(
+            "Case body '{body_id}' op '{op_id}' ring start is invalid"
+        ));
+    }
+    let mut cur = ring.start;
+    let last_idx = ring.segments.len() - 1;
+    let is_single = ring.segments.len() == 1;
+    for (idx, seg) in ring.segments.iter().enumerate() {
+        let end = match *seg {
+            RingSegment::Line { end } => end,
+            RingSegment::Arc { end, center, .. } => {
+                if !valid_point(center) {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{op_id}' arc center is invalid"
+                    ));
+                }
+                end
+            }
+        };
+        if !valid_point(end) {
+            return Err(format!(
+                "Case body '{body_id}' op '{op_id}' segment endpoint is invalid"
+            ));
+        }
+        let actual_end = if idx == last_idx {
+            if (end.x - ring.start.x).hypot(end.y - ring.start.y) > RING_TOL {
+                return Err(format!(
+                    "Case body '{body_id}' op '{op_id}' ring is not closed"
+                ));
+            }
+            ring.start
+        } else {
+            end
+        };
+        match *seg {
+            RingSegment::Line { .. } => {
+                if (actual_end.x - cur.x).hypot(actual_end.y - cur.y) <= POS_EPS {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{op_id}' has degenerate zero-length line"
+                    ));
+                }
+            }
+            RingSegment::Arc { center, .. } => {
+                let r0 = (cur.x - center.x).hypot(cur.y - center.y);
+                let r1 = (actual_end.x - center.x).hypot(actual_end.y - center.y);
+                if !r0.is_finite()
+                    || !r1.is_finite()
+                    || r0 <= POS_EPS
+                    || r1 <= POS_EPS
+                    || (r0 - r1).abs() > RING_TOL
+                {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{op_id}' arc has invalid or mismatched radii"
+                    ));
+                }
+                if !is_single && (actual_end.x - cur.x).hypot(actual_end.y - cur.y) <= POS_EPS {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{op_id}' has degenerate arc"
+                    ));
+                }
+            }
+        }
+        cur = actual_end;
+    }
+    Ok(())
+}
+
+fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
+    let body_id = &body.id;
+    let check_span = |op_id: &str, z_min: f64, z_max: f64| -> Result<(), String> {
+        if op_id.is_empty() {
+            return Err(format!("Case body '{body_id}' op id must not be empty"));
+        }
+        if !z_min.is_finite()
+            || !z_max.is_finite()
+            || z_min.abs() > MAX_COORDINATE_MM
+            || z_max.abs() > MAX_COORDINATE_MM
+            || z_max <= z_min
+        {
+            return Err(format!(
+                "Case body '{body_id}' op '{op_id}' requires finite z_max > z_min"
+            ));
+        }
+        Ok(())
+    };
+    for op in &body.ops {
+        match op {
+            BodyOp::Extrude {
+                id,
+                outer,
+                holes,
+                z_min,
+                z_max,
+                ..
+            } => {
+                check_span(id, *z_min, *z_max)?;
+                validate_exact_ring(outer, body_id, id)?;
+                for hole in holes {
+                    validate_exact_ring(hole, body_id, id)?;
+                }
+            }
+            BodyOp::UnionPrism {
+                id,
+                ring,
+                z_min,
+                z_max,
+                ..
+            }
+            | BodyOp::SubtractPrism {
+                id,
+                ring,
+                z_min,
+                z_max,
+                ..
+            } => {
+                check_span(id, *z_min, *z_max)?;
+                validate_exact_ring(ring, body_id, id)?;
+            }
+            BodyOp::UnionCylinder {
+                id,
+                at,
+                radius,
+                z_min,
+                z_max,
+                ..
+            }
+            | BodyOp::SubtractCylinder {
+                id,
+                at,
+                radius,
+                z_min,
+                z_max,
+                ..
+            } => {
+                check_span(id, *z_min, *z_max)?;
+                if !valid_point(*at)
+                    || !radius.is_finite()
+                    || *radius <= 0.0
+                    || *radius > MAX_COORDINATE_MM
+                {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{id}' cylinder requires valid center and positive radius"
+                    ));
+                }
+            }
+            BodyOp::SubtractCone {
+                id,
+                at,
+                r_bottom,
+                r_top,
+                z_min,
+                z_max,
+                ..
+            } => {
+                check_span(id, *z_min, *z_max)?;
+                if !valid_point(*at)
+                    || !r_bottom.is_finite()
+                    || !r_top.is_finite()
+                    || *r_bottom <= 0.0
+                    || *r_top <= 0.0
+                    || *r_bottom > MAX_COORDINATE_MM
+                    || *r_top > MAX_COORDINATE_MM
+                    || r_bottom == r_top
+                {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{id}' cone requires positive distinct r_bottom and r_top"
+                    ));
+                }
+            }
+            BodyOp::StepRabbet {
+                id,
+                ring,
+                z_min,
+                z_max,
+                inset,
+                ..
+            } => {
+                check_span(id, *z_min, *z_max)?;
+                validate_exact_ring(ring, body_id, id)?;
+                if !inset.is_finite() || *inset == 0.0 || inset.abs() > MAX_COORDINATE_MM {
+                    return Err(format!(
+                        "Case body '{body_id}' op '{id}' rabbet inset must be finite and non-zero"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_body(ir: &CaseIR) -> Result<(), String> {
     let body = &ir.body;
     let id = &body.id;
-    if !body.thickness.is_finite() || body.thickness <= 0.0 {
+    validate_pose(&body.pose, id)?;
+    validate_body_ops(body)?;
+    let self_contained_ops = !body.ops.is_empty() && ir.contours.is_empty();
+    if !body.thickness.is_finite() || (!self_contained_ops && body.thickness <= 0.0) {
         return Err(format!("Case body '{id}' thickness must be positive"));
     }
     if !body.clearance.is_finite() || body.clearance < 0.0 {
@@ -340,7 +585,7 @@ fn validate_body(ir: &CaseIR) -> Result<(), String> {
     if body.z.is_some_and(|z| !z.is_finite()) {
         return Err(format!("Case body '{id}' z must be finite"));
     }
-    if !matches!(&body.kind, CaseKind::Plate) {
+    if !self_contained_ops && !matches!(&body.kind, CaseKind::Plate) {
         let (Some(height), Some(thickness)) = (body.wall_height, body.wall_thickness) else {
             return Err(format!(
                 "Case body '{id}' tray and lid require wall height and thickness"
@@ -1177,5 +1422,163 @@ mod tests {
                 .unwrap_err()
                 .contains("derived offset exceeds")
         );
+    }
+
+    #[test]
+    fn prepares_self_contained_ops_body_with_empty_contours_and_validates_pose_and_ops() {
+        let rect_ring = ExactRing::from_polygon(&[
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 20.0, y: 0.0 },
+            Vec2 { x: 20.0, y: 16.0 },
+            Vec2 { x: 0.0, y: 16.0 },
+        ]);
+        let ops_body = |ops: Vec<BodyOp>, pose: Pose3| CaseIR {
+            revision: 7,
+            body: CaseBody {
+                id: "ops-case".into(),
+                name: "Ops Case".into(),
+                board_id: "board-a".into(),
+                kind: CaseKind::Tray,
+                pose,
+                ops,
+                ..CaseBody::default()
+            },
+            contours: vec![],
+        };
+        let valid_ops = vec![
+            BodyOp::Extrude {
+                id: "base".into(),
+                outer: rect_ring.clone(),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 4.0,
+                semantic: None,
+            },
+            BodyOp::SubtractCone {
+                id: "cone".into(),
+                at: Vec2 { x: 10.0, y: 8.0 },
+                r_bottom: 1.5,
+                r_top: 2.5,
+                z_min: 0.0,
+                z_max: 4.0,
+                semantic: None,
+            },
+        ];
+
+        // Self-contained ops with empty contours prepares cleanly with empty regions.
+        let mut rotated = Pose3::translation(10.0, 20.0, 5.0);
+        rotated.x_axis = Vec3 {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        };
+        rotated.y_axis = Vec3 {
+            x: -1.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let prepared = prepare(&assembly(ops_body(valid_ops.clone(), rotated))).unwrap();
+        assert!(prepared.bodies[0].regions.is_empty());
+        assert_eq!(prepared.bodies[0].body.ops.len(), 2);
+        assert_eq!(prepared.bodies[0].body.pose, rotated);
+
+        // Non-empty contours with ops still prepares regions.
+        let mut with_contours = input(
+            CaseKind::Plate,
+            vec![rectangle(0.0, 0.0, 20.0, 16.0, false)],
+        );
+        with_contours.body.ops = valid_ops.clone();
+        let prepared_regions = prepare(&assembly(with_contours)).unwrap();
+        assert_eq!(prepared_regions.bodies[0].regions.len(), 1);
+
+        // Reject reflected (left-handed) Pose3.
+        let mut reflected = Pose3::IDENTITY;
+        reflected.z_axis.z = -1.0;
+        assert!(
+            prepare(&assembly(ops_body(valid_ops.clone(), reflected)))
+                .unwrap_err()
+                .contains("right-handed")
+        );
+
+        // Reject non-orthonormal Pose3 (scaled axis & non-orthogonal).
+        let mut scaled = Pose3::IDENTITY;
+        scaled.x_axis.x = 2.0;
+        assert!(
+            prepare(&assembly(ops_body(valid_ops.clone(), scaled)))
+                .unwrap_err()
+                .contains("orthonormal")
+        );
+        let mut skewed = Pose3::IDENTITY;
+        skewed.y_axis = Vec3 {
+            x: 0.1,
+            y: (1.0 - 0.01_f64).sqrt(),
+            z: 0.0,
+        };
+        assert!(
+            prepare(&assembly(ops_body(valid_ops.clone(), skewed)))
+                .unwrap_err()
+                .contains("orthonormal")
+        );
+
+        // Reject non-finite Pose3 origin.
+        let mut bad_origin = Pose3::IDENTITY;
+        bad_origin.origin.x = f64::NAN;
+        assert!(
+            prepare(&assembly(ops_body(valid_ops, bad_origin)))
+                .unwrap_err()
+                .contains("origin")
+        );
+
+        // Reject invalid ops: inverted Z span, equal cone radii, zero rabbet inset, open ring.
+        let bad_z = vec![BodyOp::UnionCylinder {
+            id: "bad-z".into(),
+            at: Vec2 { x: 0.0, y: 0.0 },
+            radius: 1.0,
+            z_min: 4.0,
+            z_max: 2.0,
+            semantic: None,
+        }];
+        assert!(prepare(&assembly(ops_body(bad_z, Pose3::IDENTITY))).is_err());
+
+        let equal_cone = vec![BodyOp::SubtractCone {
+            id: "eq-cone".into(),
+            at: Vec2 { x: 0.0, y: 0.0 },
+            r_bottom: 2.0,
+            r_top: 2.0,
+            z_min: 0.0,
+            z_max: 2.0,
+            semantic: None,
+        }];
+        assert!(prepare(&assembly(ops_body(equal_cone, Pose3::IDENTITY))).is_err());
+
+        let zero_inset = vec![BodyOp::StepRabbet {
+            id: "zero-inset".into(),
+            ring: rect_ring,
+            z_min: 0.0,
+            z_max: 2.0,
+            inset: 0.0,
+            semantic: None,
+        }];
+        assert!(prepare(&assembly(ops_body(zero_inset, Pose3::IDENTITY))).is_err());
+
+        let open_ring = vec![BodyOp::UnionPrism {
+            id: "open".into(),
+            ring: ExactRing {
+                start: Vec2 { x: 0.0, y: 0.0 },
+                segments: vec![
+                    RingSegment::Line {
+                        end: Vec2 { x: 5.0, y: 0.0 },
+                    },
+                    RingSegment::Line {
+                        end: Vec2 { x: 5.0, y: 5.0 },
+                    },
+                ],
+            },
+            z_min: 0.0,
+            z_max: 2.0,
+            allow_exterior: true,
+            semantic: None,
+        }];
+        assert!(prepare(&assembly(ops_body(open_ring, Pose3::IDENTITY))).is_err());
     }
 }
