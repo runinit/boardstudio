@@ -91,7 +91,7 @@ Add `ManufacturingProcessProfile` (`Jlc3dpFdm`, `Jlc3dpSla`, `Jlc3dpMjfSls`, `Jl
 
 ## Progress Tracker
 - [x] Wave 1 — Foundation (`contracts/rust`, `core/crates/model`, `docs/adr`) (`319d7f4b0`)
-- [x] Wave 2 — Incomplete-Board Synthesis & Defaults (`bd4ee8f14` + `204012722` + Pass XD)
-- [ ] Wave 3 — Unified Keepouts, Placement & Auto Ports
-- [ ] Wave 4 — JLCPCB DFM Engine & Verified STL/STEP Export
+- [x] Wave 2 — Incomplete-Board Synthesis & Defaults (`bd4ee8f14` + `204012722` + Pass XD `e60f4514`)
+- [x] Wave 3 — Unified Keepouts, Placement & Auto Ports (`1ac9f50d3`)
+- [ ] Wave 4 — JLCPCB DFM Engine (`Lane 4A` pending) & Verified STL/STEP Export (`Lane 4B`: `d4d311330` merged)
 - [ ] Wave 5 — Runtime, Case & Export Workspaces + Final Gate
