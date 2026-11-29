@@ -79,7 +79,9 @@ fn only_rejoin_and_mirror_link_patches_are_reviewed_link_actions() {
 #[test]
 fn architecture_kind_switching_preserves_nested_specs() {
     use super::architecture::*;
-    use boardstudio_model::model::{EnclosureArchitecture, GasketStyle, StackLayerKind};
+    use boardstudio_model::model::{
+        EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode, StackLayerKind,
+    };
     assert_eq!(architecture_kind(None), ArchitectureKind::Auto);
     assert_eq!(default_architecture(ArchitectureKind::Auto), None);
     for kind in [
@@ -98,6 +100,10 @@ fn architecture_kind_switching_preserves_nested_specs() {
     }
     let custom = EnclosureArchitecture::Gasket {
         style: GasketStyle::Tadpole,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: None,
         two_piece: None,
     };
     assert_eq!(

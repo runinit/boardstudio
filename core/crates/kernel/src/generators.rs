@@ -422,7 +422,7 @@ mod tests {
     #[test]
     fn the_catalogue_converts_to_part_definitions() {
         let catalogue = catalogue().unwrap();
-        assert_eq!(catalogue.len(), 36);
+        assert_eq!(catalogue.len(), 37);
         assert!(
             catalogue
                 .iter()

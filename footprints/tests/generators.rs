@@ -600,6 +600,7 @@ macro_rules! generator_goldens {
 }
 
 generator_goldens! {
+    golden_boardstudio_gasket_tab: "boardstudio__gasket_tab.json",
     golden_ceoloide_battery_connector_jst_ph_2: "ceoloide__battery_connector_jst_ph_2.json",
     golden_ceoloide_battery_connector_molex_pico_ezmate_1x02: "ceoloide__battery_connector_molex_pico_ezmate_1x02.json",
     golden_ceoloide_diode_tht_sod123: "ceoloide__diode_tht_sod123.json",

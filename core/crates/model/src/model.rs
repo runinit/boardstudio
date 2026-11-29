@@ -19,9 +19,10 @@ pub use boardstudio_contracts::{
 pub use boardstudio_contracts::{
     BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening,
     CasePcbCircularSupport, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
-    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, Gasket, Mount,
-    MountKind, PortInterface, Pose3, PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion,
-    PreparedGasketRegion, RingSegment,
+    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, Gasket,
+    GasketContactZone, Mount, MountKind, MountingTabInterface, PortInterface, Pose3,
+    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, RecessSpec,
+    RingSegment, TabKeepoutPolicy, TopInterface,
 };
 pub use boardstudio_contracts::{
     KeycapBoardSettings, KeycapConfiguration, KeycapKeySettings, KeycapMatrixSettings, KeycapMount,

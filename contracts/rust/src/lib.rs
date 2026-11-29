@@ -25,9 +25,10 @@ pub use collision::{
 pub use case::{
     BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening,
     CasePcbCircularSupport, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
-    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, Gasket, Mount,
-    MountKind, PortInterface, Pose3, PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion,
-    PreparedGasketRegion, RingSegment,
+    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, Gasket,
+    GasketContactZone, Mount, MountKind, MountingTabInterface, PortInterface, Pose3,
+    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, RecessSpec,
+    RingSegment, TabKeepoutPolicy, TopInterface,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

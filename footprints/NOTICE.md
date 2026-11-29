@@ -2,8 +2,9 @@
 
 The crate is a mix of licences. The framework (everything outside
 `src/generators/`) is MIT OR Apache-2.0, like the other BoardStudio crates. Each
-file under `src/generators/` is a Rust port of a footprint generator and keeps the
-licence and attribution of its source:
+file under `src/generators/ceoloide/` or `src/generators/infused_kim/` is a Rust
+port of a footprint generator and keeps the licence and attribution of its
+source; files under `src/generators/boardstudio/` are BoardStudio-original:
 
 - **MIT** (13 generators): `ceoloide/ergogen-footprints` files marked MIT. The
   licence text is in [licenses/MIT-ceoloide-ergogen-footprints.txt](licenses/MIT-ceoloide-ergogen-footprints.txt).
@@ -13,6 +14,8 @@ licence and attribution of its source:
   commercial use, and adaptations (these ports) must be shared under the same
   licence. The licence text is in
   [licenses/CC-BY-NC-SA-4.0-infused-kim.txt](licenses/CC-BY-NC-SA-4.0-infused-kim.txt).
+- **MIT OR Apache-2.0** (1 generator): BoardStudio-original generators with no
+  upstream source.
 
 The crate's `Cargo.toml` expression describes the whole crate; individual files are
 marked with their own `SPDX-License-Identifier`.
@@ -25,10 +28,12 @@ Upstream sources:
   `bb80a207d8a6fa7b9245caad2c2d97e2adc2f612`
 
 A test (`tests/licenses.rs`) checks that every generator's declared licence matches
-the SPDX identifier in its file header, is one of the two above, and is listed here.
+the SPDX identifier in its file header, is one of the licences above, and is
+listed here.
 
 | Generator | Licence | Authors |
 | --- | --- | --- |
+| `boardstudio/gasket_tab` | MIT OR Apache-2.0 | BoardStudio |
 | `ceoloide/battery_connector_jst_ph_2` | MIT | @ceoloide |
 | `ceoloide/battery_connector_molex_pico_ezmate_1x02` | CC-BY-NC-SA-4.0 | @infused-kim + @ceoloide improvements |
 | `ceoloide/diode_tht_sod123` | CC-BY-NC-SA-4.0 | @ergogen + (@infused-kim, @ceoloide, @achamian, @im-AMS improvements) |

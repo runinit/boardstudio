@@ -1,7 +1,7 @@
 //! The generator registry and the provider operations over it.
 use std::collections::BTreeMap;
 
-use boardstudio_contracts::PortInterface;
+use boardstudio_contracts::{MountingTabInterface, PortInterface, TopInterface};
 use serde_json::Value;
 
 use crate::context::{NetRef, RenderContext, Resolved};
@@ -288,8 +288,37 @@ pub fn port_interfaces(source: &str, parameters: &BTreeMap<String, Value>) -> Ve
         "ceoloide/reset_switch_smd_side" => {
             crate::generators::ceoloide::reset_switch_smd_side::port_interfaces(parameters)
         }
+        "infused-kim/switch_power" => {
+            crate::generators::infused_kim::switch_power::port_interfaces(parameters)
+        }
+        "infused-kim/switch_reset" => {
+            crate::generators::infused_kim::switch_reset::port_interfaces(parameters)
+        }
         _ => Vec::new(),
     }
+}
+
+/// Declarative PCB gasket-tab interfaces for one generator.
+///
+/// Only `boardstudio/gasket_tab` declares one; every other generator has none.
+pub fn mounting_tab_interfaces(
+    source: &str,
+    parameters: &BTreeMap<String, Value>,
+) -> Vec<MountingTabInterface> {
+    match source {
+        "boardstudio/gasket_tab" => {
+            crate::generators::boardstudio::gasket_tab::mounting_tab_interfaces(parameters)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Declarative top-face interfaces for one generator.
+///
+/// No generator declares one yet; this is the Wave F seam for displays and
+/// top-actuated switches.
+pub fn top_interfaces(_source: &str, _parameters: &BTreeMap<String, Value>) -> Vec<TopInterface> {
+    Vec::new()
 }
 
 fn validate(spec: &GeneratorSpec) -> std::result::Result<(), String> {

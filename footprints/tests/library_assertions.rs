@@ -580,7 +580,7 @@ fn the_plated_oval_hole_courtyard_is_closed_and_can_be_disabled() {
 fn the_catalogue_lists_every_bundled_generator_with_shape() {
     let registry = bundled();
     let entries = registry.catalogue().unwrap();
-    assert_eq!(entries.len(), 36);
+    assert_eq!(entries.len(), 37);
     assert!(
         !entries
             .iter()
@@ -894,8 +894,8 @@ fn gateron_courtyard_contains_the_socket_outline_at_narrow_pad_widths() {
     );
 }
 
-/// The six edge-access generators declare their exterior port interfaces: the
-/// five registered ones through the catalogue, the shared ProMicro source
+/// The eight edge-access generators declare their exterior port interfaces: the
+/// seven registered ones through the catalogue, the shared ProMicro source
 /// through the registry dispatch (it declares no standalone `SPEC`).
 #[test]
 fn edge_access_generators_declare_their_port_interfaces() {
@@ -964,6 +964,28 @@ fn edge_access_generators_declare_their_port_interfaces() {
             2.2,
             0.5,
         ),
+        (
+            "infused-kim/switch_power",
+            "power-switch",
+            "Power switch",
+            (2.845, 0.0),
+            (1.0, 0.0),
+            7.0,
+            0.0,
+            2.5,
+            0.5,
+        ),
+        (
+            "infused-kim/switch_reset",
+            "reset-switch",
+            "Reset switch",
+            (2.1, 0.0),
+            (1.0, 0.0),
+            4.0,
+            0.0,
+            2.2,
+            0.5,
+        ),
     ] {
         let found = interfaces(source);
         assert_eq!(found.len(), 1, "{source} declares one port interface");
@@ -1009,6 +1031,8 @@ fn edge_access_generators_declare_their_port_interfaces() {
             && !entry.generator.source.contains("trrs_pj320a")
             && !entry.generator.source.contains("power_switch_smd_side")
             && !entry.generator.source.contains("reset_switch_smd_side")
+            && !entry.generator.source.contains("switch_power")
+            && !entry.generator.source.contains("switch_reset")
         {
             assert!(
                 entry.port_interfaces.is_empty(),

@@ -64,6 +64,8 @@ pub enum FeatureSemantic {
     CrossBore,
     ExteriorChamfer,
     TypingWedge,
+    DisplayWindow,
+    AccessHole,
 }
 
 /// Right-handed rigid 3D frame locating a body's local XY construction plane in world coordinates.
@@ -325,6 +327,77 @@ pub struct PortInterface {
     /// Optional max reach from anchor to exterior wall (defaults to 18.0 mm when None).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reach: Option<f64>,
+}
+
+/// Copper policy for the keepout emitted with a PCB gasket tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TabKeepoutPolicy {
+    /// Mechanical clearance only (routing may use the tab neck).
+    MechanicalOnly,
+    /// Full electrical + mechanical keepout: KiCad rule areas blocking tracks,
+    /// vias, copper pours, and footprints across the flex neck and contact pads.
+    #[default]
+    ElectricalAndMechanical,
+}
+
+/// One Poron/sock contact zone on a gasket tab, in footprint-local XY.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GasketContactZone {
+    pub id: String,
+    pub points: Vec<Vec2>,
+}
+
+/// Declarative PCB gasket-tab interface carried by a component definition.
+///
+/// `BoardStudio:GasketTab` placements resolve through this metadata: the
+/// outline composer unions `material_polygon` into the PCB contour (its
+/// `-1.0 mm` root overlap keeps the union watertight) and subtracts
+/// `root_relief_cutouts`, while the case compiler builds opposed gasket
+/// pockets around `contact_pads`. Arc segments preserve tab tip radii and
+/// root-relief ends losslessly. All geometry is footprint-local; `outward_normal`
+/// is a unit vector in the same frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MountingTabInterface {
+    pub local_id: String,
+    pub outward_normal: Vec2,
+    pub material_polygon: ExactRing,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root_relief_cutouts: Vec<ExactRing>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contact_pads: Vec<GasketContactZone>,
+    #[serde(default)]
+    pub keepout_policy: TabKeepoutPolicy,
+}
+
+/// Recessed ledge a top-side part sits in (Wave F seam for displays/top switches).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecessSpec {
+    pub depth_mm: f64,
+    pub ledge_width_mm: f64,
+}
+
+/// Declarative top-face interface carried by a component definition.
+///
+/// Parallel to [`PortInterface`] for parts the top shell must expose or clear
+/// (displays, top-actuated switches); no generator declares one yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopInterface {
+    pub id: String,
+    pub label: String,
+    pub body: Vec<Vec2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aperture: Option<Vec<Vec2>>,
+    pub z_bottom: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub max_proud_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recess: Option<RecessSpec>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -319,6 +319,10 @@ mod tests {
             (
                 EnclosureArchitecture::Gasket {
                     style: GasketStyle::PoronStrip,
+                    carrier: GasketCarrier::Plate,
+                    plate_mode: PlateMode::Plated,
+                    compression: None,
+                    closure: None,
                     two_piece: None,
                 },
                 6.7,

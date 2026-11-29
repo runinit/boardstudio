@@ -410,7 +410,9 @@ fn native_footprint(
 
 fn is_generated(definition: &PartDefinition) -> bool {
     definition.generator.as_ref().is_some_and(|generator| {
-        generator.source.starts_with("ceoloide/") || generator.source.starts_with("infused-kim/")
+        generator.source.starts_with("boardstudio/")
+            || generator.source.starts_with("ceoloide/")
+            || generator.source.starts_with("infused-kim/")
     })
 }
 

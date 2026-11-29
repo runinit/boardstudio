@@ -523,6 +523,10 @@ mod tests {
             document.mechanical.as_mut().unwrap().architecture =
                 Some(EnclosureArchitecture::Gasket {
                     style,
+                    carrier: GasketCarrier::Plate,
+                    plate_mode: PlateMode::Plated,
+                    compression: None,
+                    closure: None,
                     two_piece: None,
                 });
             let assembly = crate::mechanical::resolve(&document, &contours);
@@ -689,6 +693,10 @@ mod tests {
         let (mut document, contours) = rectangle_gasket_fixture();
         document.mechanical.as_mut().unwrap().architecture = Some(EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: None,
             two_piece: Some(TwoPieceSpec {
                 bezel_top_height: 15.0,
                 bezel_margin: 3.0,

@@ -658,6 +658,8 @@ mod tests {
             }),
             mechanical_profile: None,
             port_interfaces: vec![],
+            mounting_tabs: vec![],
+            top_interfaces: vec![],
         });
         let mut part_params = std::collections::BTreeMap::new();
         part_params.insert("pin_a".into(), json!("ROW0"));

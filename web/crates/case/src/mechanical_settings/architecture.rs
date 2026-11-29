@@ -5,8 +5,8 @@
 //! defaults when it changes.
 use super::{MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{
-    AlignmentLipSpec, BlockerSpec, EnclosureArchitecture, GasketStyle, MechanicalBottomStyle,
-    StackLayerKind, StackLayerSpec, TwoPieceSpec,
+    AlignmentLipSpec, BlockerSpec, EnclosureArchitecture, GasketCarrier, GasketStyle,
+    MechanicalBottomStyle, PlateMode, StackLayerKind, StackLayerSpec, TwoPieceSpec,
 };
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -86,6 +86,10 @@ pub(crate) fn default_architecture(kind: ArchitectureKind) -> Option<EnclosureAr
         }),
         Gasket => Some(EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: None,
             two_piece: None,
         }),
         TopMount => Some(EnclosureArchitecture::TopMount {
@@ -184,9 +188,20 @@ pub(crate) fn with_gasket_style(
     style: GasketStyle,
 ) -> EnclosureArchitecture {
     match architecture {
-        EnclosureArchitecture::Gasket { two_piece, .. } => EnclosureArchitecture::Gasket {
+        EnclosureArchitecture::Gasket {
+            two_piece,
+            carrier,
+            plate_mode,
+            compression,
+            closure,
+            ..
+        } => EnclosureArchitecture::Gasket {
             style,
             two_piece: two_piece.clone(),
+            carrier: *carrier,
+            plate_mode: *plate_mode,
+            compression: compression.clone(),
+            closure: closure.clone(),
         },
         other => other.clone(),
     }

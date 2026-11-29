@@ -15,6 +15,111 @@ pub enum GasketStyle {
     LeafSpring,
 }
 
+/// What the gasket suspends: the switch plate (Blossom-style) or the PCB
+/// itself via `Edge.Cuts` gasket tabs (Cherish-75-style). Orthogonal to
+/// [`GasketStyle`], [`PlateMode`], and [`CaseClosureSpec`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GasketCarrier {
+    /// Switch plate carries integral perimeter tabs; PCB hangs from switches.
+    #[default]
+    Plate,
+    /// PCB carries `BoardStudio:GasketTab` ears; the switch plate (if present)
+    /// floats freely on switches with zero case contact.
+    Pcb,
+}
+
+/// Whether a switch plate is present. Orthogonal to carrier and closure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlateMode {
+    #[default]
+    Plated,
+    /// Omits the switch plate; validates 5-pin PCB-mount switches and
+    /// PCB-mount stabilizers.
+    Plateless,
+}
+
+/// How the two case halves close. Orthogonal to carrier and plate mode.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(rename_all_fields = "camelCase")]
+pub enum CaseClosureSpec {
+    /// Outboard bottom-entry screws into blind upper receivers outside the
+    /// floating envelope.
+    Screws {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hardware_id: Option<String>,
+    },
+    /// Cherish-75-style magnetic closure rails + interlocking step lip.
+    Magnets {
+        diameter_mm: f64,
+        depth_mm: f64,
+        step_height_mm: f64,
+        radial_clearance_mm: f64,
+        min_per_half: u32,
+    },
+    /// Integrated snap-fit clips along the perimeter seam.
+    Snap {
+        clip_width_mm: f64,
+        undercut_mm: f64,
+    },
+}
+
+/// Assembled gasket pad stack: free thickness, preload, travel, and clearances.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GasketCompressionSpec {
+    pub free_thickness_mm: f64,
+    pub preload_ratio: f64,
+    pub downward_travel_mm: f64,
+    pub upward_travel_mm: f64,
+    pub tolerance_mm: f64,
+    pub max_compression_ratio: f64,
+    pub lateral_clearance_mm: f64,
+    pub hard_stop_clearance_mm: f64,
+}
+
+/// Parametric PCB gasket-tab profile, mirrored by the `boardstudio/gasket_tab`
+/// footprint generator parameters.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "profile", rename_all = "kebab-case")]
+#[serde(rename_all_fields = "camelCase")]
+pub enum GasketTabProfile {
+    /// Compact rounded rectangular tab for tight perimeters (Split 42 default:
+    /// 14 mm wide, 4.0 mm protrusion, R1.2 tip, R0.8 root fillet).
+    SimpleRounded {
+        width_mm: f64,
+        protrusion_mm: f64,
+        tip_radius_mm: f64,
+        root_fillet_mm: f64,
+    },
+    /// Cherish-75 double-wing leaf ear: central neck with symmetrical wings
+    /// separated from the main PCB edge by open root-relief slots (defaults:
+    /// 57.0 mm total width, 11.5 mm neck, 4.0 mm protrusion, 1.0 mm relief
+    /// with R0.5 ends, R1.5 outer tips).
+    DoubleWing {
+        total_width_mm: f64,
+        neck_width_mm: f64,
+        protrusion_mm: f64,
+        root_relief_mm: f64,
+        tip_radius_mm: f64,
+        wing_pad_length_mm: f64,
+    },
+}
+
+/// Internal PCB flex slot routed inside the board outline (Cherish-75: 0.762 mm
+/// wide with semicircular ends), subtracted from the accepted PCB contour.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlexSlotSpec {
+    pub id: String,
+    pub start: Vec2,
+    pub end: Vec2,
+    pub width_mm: f64,
+    pub end_radius_mm: f64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StackLayerKind {
@@ -104,6 +209,14 @@ pub enum EnclosureArchitecture {
     },
     Gasket {
         style: GasketStyle,
+        #[serde(default)]
+        carrier: GasketCarrier,
+        #[serde(default)]
+        plate_mode: PlateMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compression: Option<GasketCompressionSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        closure: Option<CaseClosureSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         two_piece: Option<TwoPieceSpec>,
     },
@@ -592,4 +705,125 @@ pub struct PcbMountRequirement {
     pub at: Vec2,
     pub drill_diameter: f64,
     pub keepout_diameter: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_gasket_json_without_orthogonal_axes_still_deserializes() {
+        let legacy = json!({
+            "kind": "gasket",
+            "style": "poron-strip",
+            "twoPiece": {
+                "bezelTopHeight": 8.0,
+                "bezelMargin": 2.0,
+            },
+        });
+        let parsed: EnclosureArchitecture = serde_json::from_value(legacy).unwrap();
+        let EnclosureArchitecture::Gasket {
+            style,
+            carrier,
+            plate_mode,
+            compression,
+            closure,
+            two_piece,
+        } = &parsed
+        else {
+            panic!("legacy gasket keeps its kind");
+        };
+        assert_eq!(*style, GasketStyle::PoronStrip);
+        assert_eq!(*carrier, GasketCarrier::Plate);
+        assert_eq!(*plate_mode, PlateMode::Plated);
+        assert_eq!(*compression, None);
+        assert_eq!(*closure, None);
+        assert_eq!(two_piece.as_ref().unwrap().bezel_top_height, 8.0);
+        parsed.validate().unwrap();
+
+        let minimal: EnclosureArchitecture = serde_json::from_value(json!({
+            "kind": "gasket",
+            "style": "tadpole",
+        }))
+        .unwrap();
+        assert!(matches!(
+            minimal,
+            EnclosureArchitecture::Gasket {
+                carrier: GasketCarrier::Plate,
+                plate_mode: PlateMode::Plated,
+                compression: None,
+                closure: None,
+                two_piece: None,
+                ..
+            }
+        ));
+        minimal.validate().unwrap();
+    }
+
+    #[test]
+    fn floating_pcb_gasket_with_magnetic_closure_round_trips() {
+        let architecture = EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plateless,
+            compression: Some(GasketCompressionSpec {
+                free_thickness_mm: 2.0,
+                preload_ratio: 0.15,
+                downward_travel_mm: 0.25,
+                upward_travel_mm: 0.2,
+                tolerance_mm: 0.05,
+                max_compression_ratio: 0.5,
+                lateral_clearance_mm: 0.5,
+                hard_stop_clearance_mm: 0.4,
+            }),
+            closure: Some(CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.1,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.15,
+                min_per_half: 4,
+            }),
+            two_piece: None,
+        };
+        let encoded = serde_json::to_value(&architecture).unwrap();
+        assert_eq!(encoded["carrier"], "pcb");
+        assert_eq!(encoded["plateMode"], "plateless");
+        assert_eq!(encoded["closure"]["kind"], "magnets");
+        assert_eq!(
+            serde_json::from_value::<EnclosureArchitecture>(encoded).unwrap(),
+            architecture
+        );
+        architecture.validate().unwrap();
+    }
+
+    #[test]
+    fn gasket_tab_profiles_and_flex_slots_round_trip() {
+        let profile = GasketTabProfile::DoubleWing {
+            total_width_mm: 57.0,
+            neck_width_mm: 11.5,
+            protrusion_mm: 4.0,
+            root_relief_mm: 1.0,
+            tip_radius_mm: 1.5,
+            wing_pad_length_mm: 12.0,
+        };
+        let encoded = serde_json::to_value(&profile).unwrap();
+        assert_eq!(encoded["profile"], "double-wing");
+        assert_eq!(
+            serde_json::from_value::<GasketTabProfile>(encoded).unwrap(),
+            profile
+        );
+        let slot = FlexSlotSpec {
+            id: "flex-0".into(),
+            start: Vec2 { x: 0.0, y: 0.0 },
+            end: Vec2 { x: 10.0, y: 0.0 },
+            width_mm: 0.762,
+            end_radius_mm: 0.381,
+        };
+        let encoded = serde_json::to_value(&slot).unwrap();
+        assert_eq!(
+            serde_json::from_value::<FlexSlotSpec>(encoded).unwrap(),
+            slot
+        );
+    }
 }

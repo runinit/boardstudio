@@ -3,7 +3,7 @@
 //! saved pad IDs, nets and authored envelopes.
 use std::collections::BTreeMap;
 
-use boardstudio_contracts::PortInterface;
+use boardstudio_contracts::{MountingTabInterface, PortInterface, TopInterface};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -80,6 +80,18 @@ pub struct CatalogueEntry {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub port_interfaces: Vec<PortInterface>,
+    #[serde(
+        rename = "mountingTabs",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub mounting_tabs: Vec<MountingTabInterface>,
+    #[serde(
+        rename = "topInterfaces",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub top_interfaces: Vec<TopInterface>,
 }
 
 fn valid_polygon(points: &[Vec2]) -> bool {
@@ -252,6 +264,9 @@ impl Registry {
             })?
             .expect("catalogue definitions have a generator");
         let port_interfaces = crate::registry::port_interfaces(spec.source, &generator.parameters);
+        let mounting_tabs =
+            crate::registry::mounting_tab_interfaces(spec.source, &generator.parameters);
+        let top_interfaces = crate::registry::top_interfaces(spec.source, &generator.parameters);
         Ok(CatalogueEntry {
             id,
             name: spec.display_name.to_owned(),
@@ -268,6 +283,8 @@ impl Registry {
             generator,
             envelope_notice: normalized.envelope_notice,
             port_interfaces,
+            mounting_tabs,
+            top_interfaces,
         })
     }
 }

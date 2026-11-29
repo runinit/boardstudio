@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use crate::registry::{GeneratorSpec, Registry};
 
+pub mod boardstudio;
 pub mod ceoloide;
 pub mod infused_kim;
 pub(crate) mod switch_shared;
@@ -14,6 +15,7 @@ pub(crate) mod util;
 
 /// Every bundled generator.
 pub static SPECS: &[&GeneratorSpec] = &[
+    &boardstudio::gasket_tab::SPEC,
     &infused_kim::smd_0805::SPEC,
     &infused_kim::nice_view::SPEC,
     &infused_kim::trackpoint_mount::SPEC,
